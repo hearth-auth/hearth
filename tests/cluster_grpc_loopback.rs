@@ -17,10 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hearth::cluster::{
-    serve, ClusterEngine, FollowerStamp, HearthNetworkFactory, HearthNode, IncomingRpcDispatch,
-    PeerFaults, PeerServer,
-};
+use hearth::cluster::{serve, ClusterEngine, HearthNode, PeerFaults};
 use hearth::config::ClusterConfig;
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -46,9 +43,13 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
 
     let mut leafs = Vec::with_capacity(n_nodes);
     for i in 1..=n_nodes {
-        let leaf_params =
+        let mut leaf_params =
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
                 .expect("leaf params");
+        // Each peer certificate names its node ID (cluster-membership-changes 1.3).
+        leaf_params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).expect("node uri"),
+        ));
         let leaf_key = rcgen::KeyPair::generate().expect("leaf keygen");
         let leaf_cert = leaf_params
             .signed_by(&leaf_key, &ca_cert, &ca_key)
@@ -91,7 +92,7 @@ struct TestCluster {
     faults: Vec<Arc<PeerFaults>>,
     server_handles: Vec<tokio::task::JoinHandle<()>>,
     // Held to keep cert + data files alive for the lifetime of the test.
-    _tempdir: TempDir,
+    tempdir: TempDir,
 }
 
 impl TestCluster {
@@ -188,7 +189,7 @@ impl TestCluster {
             engines,
             faults,
             server_handles,
-            _tempdir: tempdir,
+            tempdir,
         }
     }
 
@@ -747,142 +748,125 @@ async fn transfer_leadership_moves_leadership_off_this_node() {
     cluster.shutdown();
 }
 
-// ── Contact dating echo (#957) ───────────────────────────────────────────────
+// ── Test: peer identity (cluster-membership-changes 1.3) ─────────────────────
 
-/// A follower stand-in that answers every `AppendEntries` with `Success` and
-/// a stamp 100 ms later than the previous one, and records the echo each
-/// request carried.
-struct StampingFollower {
-    answers: std::sync::atomic::AtomicU64,
-    echoes: std::sync::Mutex<Vec<Option<FollowerStamp>>>,
+/// The PEM files of node `node_id`'s peer certificate and key, and the CA.
+fn peer_material(cluster: &TestCluster, node_id: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let dir = cluster.tempdir.path();
+    let read = |name: String| std::fs::read(dir.join(name)).expect("read test PKI");
+    (
+        read(format!("node-{node_id}.crt.pem")),
+        read(format!("node-{node_id}.key.pem")),
+        read("ca.pem".to_string()),
+    )
 }
 
-impl StampingFollower {
-    const EPOCH: u64 = 0x5EED;
-
-    fn echoes(&self) -> Vec<Option<FollowerStamp>> {
-        self.echoes.lock().expect("echoes lock").clone()
-    }
-}
-
-impl IncomingRpcDispatch for StampingFollower {
-    async fn append_entries(
-        &self,
-        _payload: &[u8],
-        _age: Option<u64>,
-        echo: Option<FollowerStamp>,
-    ) -> Result<(Vec<u8>, FollowerStamp), String> {
-        self.echoes.lock().expect("echoes lock").push(echo);
-        let n = self
-            .answers
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        let mut payload = Vec::new();
-        ciborium::into_writer(
-            &openraft::raft::AppendEntriesResponse::<u64>::Success,
-            &mut payload,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok((
-            payload,
-            FollowerStamp {
-                process_epoch: Self::EPOCH,
-                monotonic_ms: 100 * n,
+/// A Raft client to `target` at `addr`, speaking as node `source` with
+/// node `cert_of`'s certificate.
+async fn peer_client(
+    cluster: &TestCluster,
+    source: u64,
+    cert_of: u64,
+    target: u64,
+    addr: &str,
+) -> hearth::cluster::network::HearthPeerNetwork {
+    use openraft::network::RaftNetworkFactory;
+    let (cert, key, ca) = peer_material(cluster, cert_of);
+    let cluster_id = cluster.engines[0].cluster_id();
+    let identity = hearth::cluster::ClusterIdentity::in_memory(cluster_id);
+    let mut factory = hearth::cluster::HearthNetworkFactory::new(source, identity, cert, key, ca);
+    factory
+        .new_client(
+            target,
+            &HearthNode {
+                addr: addr.to_string(),
             },
-        ))
-    }
-
-    async fn vote(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
-        Err("not a voter".to_string())
-    }
-
-    async fn install_snapshot(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
-        Err("no snapshots".to_string())
-    }
-
-    async fn forward_write(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
-        Err("no writes".to_string())
-    }
+        )
+        .await
 }
 
-/// #957 (`cluster-read-echo-dating` 2.3), over the real mTLS transport: each
-/// answer to an `AppendEntries` carries the follower's stamp, and the
-/// leader's peer client echoes the stamp of its latest answer in the next
-/// request it sends. The first request of a client echoes none, and so does
-/// a new client (a new leadership): the follower then counts no contact
-/// until one round trip.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
-    use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
-
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let (ca_path, leafs) = generate_cluster_certs(tempdir.path(), 2);
-    let (follower_cert, follower_key) = leafs[1].clone();
-    let follower_cfg = ClusterConfig {
-        node_id: 2,
-        peer_address: "127.0.0.1:0".to_string(),
-        peers: vec![],
-        tls_cert_path: follower_cert,
-        tls_key_path: follower_key,
-        tls_ca_cert_path: ca_path.clone(),
-        read_lag_threshold_ms: None,
-        write_timeout_ms: None,
-        experimental_opt_in: true,
-    };
-    let server = PeerServer::bind(&follower_cfg).await.expect("bind");
-    let addr = server.local_addr().to_string();
-    let follower = Arc::new(StampingFollower {
-        answers: std::sync::atomic::AtomicU64::new(0),
-        echoes: std::sync::Mutex::new(Vec::new()),
-    });
-    let serving =
-        tokio::spawn(server.serve_with_shutdown(Arc::clone(&follower), std::future::pending()));
-
-    let (leader_cert, leader_key) = &leafs[0];
-    let mut factory = HearthNetworkFactory::new(
-        std::fs::read(leader_cert).expect("leader cert"),
-        std::fs::read(leader_key).expect("leader key"),
-        std::fs::read(&ca_path).expect("ca"),
-    );
-    let node = HearthNode { addr };
-    let heartbeat = || openraft::raft::AppendEntriesRequest {
-        vote: openraft::Vote::new_committed(1, 1),
-        prev_log_id: None,
-        entries: vec![],
-        leader_commit: None,
-    };
-    let stamp = |ms| {
-        Some(FollowerStamp {
-            process_epoch: StampingFollower::EPOCH,
-            monotonic_ms: ms,
-        })
-    };
-
-    let mut client = factory.new_client(2, &node).await;
-    for _ in 0..3 {
-        let answer = client
-            .append_entries(heartbeat(), RPCOption::new(Duration::from_secs(10)))
-            .await
-            .expect("append_entries over loopback");
-        assert_eq!(answer, openraft::raft::AppendEntriesResponse::Success);
-    }
-    assert_eq!(
-        follower.echoes(),
-        vec![None, stamp(100), stamp(200)],
-        "each request echoes the stamp of the answer before it, the first none"
-    );
-
-    let mut next_leadership = factory.new_client(2, &node).await;
-    next_leadership
-        .append_entries(heartbeat(), RPCOption::new(Duration::from_secs(10)))
+/// A vote request of term 0: every node answers it without granting it, so
+/// it cannot disturb the cluster.
+async fn stale_vote(
+    client: &mut hearth::cluster::network::HearthPeerNetwork,
+    candidate: u64,
+) -> Result<(), String> {
+    use openraft::network::{RPCOption, RaftNetwork};
+    let request = openraft::raft::VoteRequest::new(openraft::Vote::new(0, candidate), None);
+    client
+        .vote(request, RPCOption::new(Duration::from_secs(5)))
         .await
-        .expect("append_entries over loopback");
-    assert_eq!(
-        follower.echoes().last().copied(),
-        Some(None),
-        "a new client has received no answer, so it echoes none"
-    );
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
-    serving.abort();
+/// Task 1.3: a peer whose certificate names node 2 and whose RPCs claim node
+/// 5 is refused by the node it dials, and a node that dials node 5 refuses a
+/// server whose certificate names node 2. Every node holds the cluster ID
+/// node 1 generated when it initialised the cluster.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = tracing_subscriber::fmt::try_init();
+    let cluster = TestCluster::build(3).await;
+    cluster.wait_for_leader(Duration::from_secs(15)).await;
+
+    let cluster_id = cluster.engines[0]
+        .cluster_id()
+        .expect("node 1 initialised the cluster under a cluster ID");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while cluster
+        .engines
+        .iter()
+        .any(|e| e.cluster_id() != Some(cluster_id))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "a follower did not adopt the cluster ID"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: poll interval; a follower adopts the cluster ID on its first AppendEntries, which has no notification hook
+    }
+
+    let addr = |node: u64| {
+        cluster.engines[0]
+            .raft_metrics()
+            .expect("metrics")
+            .membership_config
+            .membership()
+            .get_node(&node)
+            .expect("member")
+            .addr
+            .clone()
+    };
+    let term_before = cluster.current_term(1);
+
+    // Server side: node 2's certificate, claiming to be node 5.
+    let mut impostor = peer_client(&cluster, 5, 2, 1, &addr(1)).await;
+    let refused = stale_vote(&mut impostor, 5)
+        .await
+        .expect_err("node 1 served an impostor");
+    assert!(refused.contains("CERTIFICATE_MISMATCH"), "{refused}");
+    // The same certificate under its own node ID is served.
+    let mut honest = peer_client(&cluster, 2, 2, 1, &addr(1)).await;
+    stale_vote(&mut honest, 2)
+        .await
+        .expect("node 1 refused node 2");
+
+    // Client side: node 1 dials node 5 at node 2's address.
+    let mut misdialled = peer_client(&cluster, 1, 1, 5, &addr(2)).await;
+    let refused = stale_vote(&mut misdialled, 1)
+        .await
+        .expect_err("node 1 accepted node 2's certificate as node 5's");
+    assert!(refused.contains("names node 2, not node 5"), "{refused}");
+    let mut dialled = peer_client(&cluster, 1, 1, 2, &addr(2)).await;
+    stale_vote(&mut dialled, 1)
+        .await
+        .expect("node 1 could not reach node 2");
+
+    assert_eq!(
+        cluster.current_term(1),
+        term_before,
+        "a refused RPC moved the term"
+    );
+    cluster.shutdown();
 }
