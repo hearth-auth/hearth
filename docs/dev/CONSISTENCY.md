@@ -128,29 +128,35 @@ Evidence:
   (`engine.rs:891-902`, `await_applied` at `:895`). The leader answers after its own apply.
 - **R2.** Every read, and every credential check (V2), asks the node's read gate
   (`src/cluster/read_gate.rs`): one atomic word that holds a deadline on a monotonic clock and
-  two holds. A **follower** moves the deadline to `read_lag_threshold_ms` after the arrival of
-  each `AppendEntries` it accepts, under three conditions: the leader's quorum acknowledged it
-  less than 2 s before it sent the request (`leader_quorum_ack_age_ms`, so a deposed leader cut
-  off with one follower cannot keep that follower in contact); the request reaches the leader's
+  two holds. A **follower** moves the deadline to `read_lag_threshold_ms` after a time of its
+  own clock that each accepted `AppendEntries` echoes, under four conditions: the request
+  echoes a stamp of this follower process (below); the leader's quorum acknowledged it less
+  than 2 s before it sent the request (`leader_quorum_ack_age_ms`, so a deposed leader cut off
+  with one follower cannot keep that follower in contact); the request reaches the leader's
   commit index; and the follower has applied that index (`record_contact_once_applied`). A
   **leader** moves it to `read_lag_threshold_ms` after its last quorum acknowledgement
   (`millis_since_quorum_ack`, read by the 50 ms lag monitor). The lag hold still closes the gate
   when `(last_log_index − last_applied) × 5 ms` exceeds the threshold. A closed gate answers
   `503` `HEARTH_CLUSTER_UNAVAILABLE`, and `/readyz` reports `not_in_contact`,
   `replication_lag` or `installing_snapshot`. The heartbeat is 250 ms and the threshold may not
-  be below 500 ms, so a healthy follower stays in contact between heartbeats. No read uses
+  be below 1000 ms, so a healthy follower stays in contact between heartbeats. No read uses
   `ensure_linearizable` or a read index: R2 is bounded staleness, not linearizability.
-- **R2 assumption (contact check, `cluster-read-fencing`).** A follower counts an
-  `AppendEntries` as contact only if a quorum acknowledged its leader less than 2,000 ms
-  (lease − 1 s) before it was sent. That excludes a deposed leader only if the request reaches
-  the follower **within 1 s of being sent**. Hearth assumes this and does not enforce it:
-  openraft's call timeout stops the sender waiting, not a request already on the wire (for
-  example one held in a TCP buffer during a partition and delivered when it heals). If a
-  deposed leader's request arrives `d` > 1 s after it was sent, at a follower that has not yet
-  learned the new term, the follower counts it as contact. For `read_lag_threshold_ms` after
-  that arrival its reads can miss writes the new leader acknowledged, so R2's bound is exceeded
-  by up to `d` − 1 s. The follower refuses the deposed leader's requests once it learns the new
-  term.
+- **R2 contact dating (#957).** Each answer to an `AppendEntries` carries a `FollowerStamp`:
+  the follower's read-gate clock when it answered, and a random epoch of the follower process.
+  Each leader peer client keeps the stamp of its latest answer and echoes it in every request
+  it sends next; openraft builds a request on a client, and reads the commit index it carries,
+  only after the previous call returned. The follower dates the contact from the echoed time,
+  never from the arrival. So for a contact dated `t`, every write the leader acknowledged
+  before `t` is in the request's commit index, which the follower has applied before the
+  contact counts, however long the request spent on the wire (for example in a TCP buffer
+  through a partition, delivered when it heals: before #957 such a request, dated from its
+  arrival, opened the gate on state seconds old). An echo of another epoch (the follower
+  restarted, and its clock with it), a time after the follower's clock, or no echo at all (the
+  first request of a new peer client: a new leader, or a membership change) is no contact, so
+  contact resumes about one round trip after an election, a restart or a heal. No clock is compared across nodes. An idle
+  follower's echo is one heartbeat plus one round trip old when it arrives, hence the
+  `1000 ms` floor (4 heartbeats). The deposed-leader bound no longer assumes delivery within
+  1 s either: a request delivered late is dated from before its sending.
 - **R3, R4.** `install_snapshot` sets the gate's install hold before Phase 1 of
   `restore_snapshot_in_place` deletes a key. It clears the hold only after `on_replicated_reset`
   has rebuilt the node-local caches, and leaves the deadline at zero, so only an
@@ -205,7 +211,7 @@ Evidence:
 
 Evidence:
 
-- Raft timers: heartbeat 500 ms, election timeout 1,500–3,000 ms (`engine.rs:361-370`).
+- Raft timers: heartbeat 250 ms, election timeout 1,500–3,000 ms (`raft_config` in `engine.rs`).
 - Every `RaftCommand` carries a `leader_timestamp`, and the leader restamps forwarded commands.
   But the state machine discards it at apply (`leader_timestamp: _`,
   `state_machine.rs:499-531`). Timestamps inside the stored records come from the node that

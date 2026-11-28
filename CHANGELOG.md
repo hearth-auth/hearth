@@ -9,8 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 ### Changed
 - **A cluster node out of contact with the leader refuses storage reads** (OpenSpec change
   `cluster-read-fencing`): a follower serves a read only within `cluster.read_lag_threshold_ms`
-  of the last `AppendEntries` it accepted from a leader that a quorum acknowledged less than
-  2 s earlier, once it has applied that leader's commit index; a leader only within that
+  of its own answer to the leader's previous request, which the last `AppendEntries` it accepted
+  echoes back (#957), from a leader that a quorum acknowledged less than 2 s earlier, once it
+  has applied that leader's commit index; a leader only within that
   threshold of its last quorum acknowledgement. Otherwise reads answer `503` with
   `HEARTH_CLUSTER_UNAVAILABLE`, where they used to return data that could be stale. A single
   node is not affected. `/readyz` on such a node answers
@@ -28,13 +29,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   the first answer. They used to see a partly installed store, so a valid token could get `401`
   or `403`, whatever `cluster.read_lag_threshold_ms` was set to. A failed install, or a failed
   cache rebuild, keeps the node refusing until it restarts.
-- **Raft heartbeat 250 ms, `cluster.read_lag_threshold_ms` at least 500 ms**: the heartbeat
-  goes from 500 ms to 250 ms (openraft also uses it as the `AppendEntries` timeout), and
-  `hearth config validate` and `serve` refuse a threshold below twice the heartbeat. The
-  default stays 500 ms.
-- **Peer wire format**: the cluster `AppendEntries` message gains the field
-  `leader_quorum_ack_age_ms`. A node of this release counts no contact from an older-build
-  leader, so upgrade every node together. There are no deployed clusters to migrate.
+- **Breaking (cluster mode): Raft heartbeat 250 ms; `cluster.read_lag_threshold_ms` defaults
+  to, and may not be below, 1000 ms** (#957): the heartbeat goes from 500 ms to 250 ms (openraft
+  also uses it as the `AppendEntries` timeout). The default threshold goes from 500 ms to
+  1000 ms: a follower's contact counts from its answer to the leader's previous request, about
+  one heartbeat plus one round trip before the request arrives, so by default a follower may
+  serve reads up to 1000 ms behind the leader. `hearth config validate` and `serve` refuse a
+  threshold below 1000 ms (four heartbeats). After an election, a node restart or a healed
+  partition, a follower is in contact again one round trip later.
+- **Breaking (cluster mode): peer wire format**: the cluster `AppendEntries` message gains the
+  fields `leader_quorum_ack_age_ms` and `follower_stamp_echo`, and its answer the field
+  `follower_stamp` (the follower's clock reading, which the leader echoes; #957). A node of this
+  release counts no contact from an older-build leader, so upgrade every node together.
+  Mixed-version clusters are unsupported. There are no deployed clusters to migrate.
 - **Raft snapshots are files, streamed, not held in memory** (P-2, `cluster-file-snapshots`):
   a clustered node keeps its snapshot in `{data_dir}/raft-snapshots/`, encrypted at rest under
   its system KEK, and serves it again after a restart. A build and an install each need well
@@ -47,6 +54,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   (openraft's `install_snapshot_timeout`, previously 200 ms, which made large installs repeat).
 
 ### Fixed
+- **A cluster node that rejoins after a partition no longer serves stale reads** (#957): a
+  follower dated its contact with the leader from the arrival of an `AppendEntries`, so a
+  request held in a TCP buffer through a partition and delivered when it healed opened the read
+  gate on the commit index of when it was sent, seconds earlier. Reads then missed writes
+  acknowledged more than `cluster.read_lag_threshold_ms` before (Jepsen `staleness`). A follower
+  now dates each contact from its own clock as the leader echoes it back (see `### Changed`), so
+  a late request gives no contact.
 - **A Raft snapshot holds exactly the state at its index** (#818): the build read the live
   store while the node kept applying entries, so a snapshot could hold writes after the index
   its metadata declared. It now reads one point-in-time view taken when the build is asked for.
