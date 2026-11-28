@@ -4000,12 +4000,14 @@ impl ClusterConfig {
     pub const RAFT_HEARTBEAT_INTERVAL_MS: u64 = 250;
 
     /// Default for [`ClusterConfig::read_lag_threshold_ms`], in milliseconds.
-    pub const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = 500;
+    pub const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = 1_000;
 
-    /// The lowest valid [`ClusterConfig::read_lag_threshold_ms`]: two
-    /// heartbeats, so a healthy follower stays in contact when one
+    /// The lowest valid [`ClusterConfig::read_lag_threshold_ms`]: four
+    /// heartbeats. A follower dates each contact from its own clock as the
+    /// leader echoes it, about one heartbeat plus one round trip before the
+    /// request arrives (#957), so a healthy follower stays in contact when a
     /// heartbeat is late.
-    pub const MIN_READ_LAG_THRESHOLD_MS: u64 = 2 * Self::RAFT_HEARTBEAT_INTERVAL_MS;
+    pub const MIN_READ_LAG_THRESHOLD_MS: u64 = 4 * Self::RAFT_HEARTBEAT_INTERVAL_MS;
 
     fn default_peer_address() -> String {
         "127.0.0.1:8421".to_string()

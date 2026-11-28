@@ -389,28 +389,41 @@ fn config_with_read_lag_threshold(threshold_ms: u64) -> String {
     )
 }
 
-/// cluster-read-fencing 1.5 (R2): a follower is in contact for
-/// `read_lag_threshold_ms` after each heartbeat, and the heartbeat is
-/// 250 ms. A threshold below 2 x 250 ms lets a healthy follower fall out of
-/// contact when one heartbeat is late, so validation refuses it.
+/// cluster-read-fencing 1.5 and #957 (R2): a follower dates each contact
+/// from its own clock as the leader echoes it, one heartbeat (250 ms) plus
+/// one round trip before the request arrives. A threshold below 4 x 250 ms
+/// leaves too little of it before the next heartbeat, so validation refuses
+/// it.
 #[test]
-fn validate_returns_1_for_a_read_lag_threshold_below_twice_the_heartbeat() {
-    let output = run_validate(&config_with_read_lag_threshold(450));
+fn validate_returns_1_for_a_read_lag_threshold_below_four_heartbeats() {
+    let output = run_validate(&config_with_read_lag_threshold(999));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(
-        stderr.contains("cluster.read_lag_threshold_ms") && stderr.contains("500"),
+        stderr.contains("cluster.read_lag_threshold_ms") && stderr.contains("1000"),
         "the report must name the field and the floor: {stderr}"
+    );
+}
+
+/// The former floor of 500 ms is refused too.
+#[test]
+fn validate_returns_1_for_the_former_500_ms_floor() {
+    let output = run_validate(&config_with_read_lag_threshold(500));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
 /// Control: the floor itself (the default) validates.
 #[test]
 fn validate_accepts_a_read_lag_threshold_at_the_floor() {
-    let output = run_validate(&config_with_read_lag_threshold(500));
+    let output = run_validate(&config_with_read_lag_threshold(1000));
     assert!(
         output.status.success(),
-        "a 500 ms threshold must validate; stderr: {}",
+        "a 1000 ms threshold must validate; stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 }

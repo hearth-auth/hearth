@@ -3195,6 +3195,31 @@ mod tests {
         assert!(!gate.allows_at(1_000));
     }
 
+    /// With the default threshold (1000 ms) and the 250 ms heartbeat, an
+    /// idle follower stays in contact: each heartbeat echoes the answer to
+    /// the previous one, one heartbeat plus one round trip old, and the next
+    /// heartbeat arrives well before that contact expires.
+    #[test]
+    fn idle_heartbeats_keep_a_follower_in_contact_at_the_default_threshold() {
+        use openraft::raft::AppendEntriesResponse as R;
+        let gate = ReadGate::new(ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS);
+        gate.note_applied(7);
+        let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
+        let heartbeat = ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS;
+        let round_trip = 50;
+        let first = 10_000;
+        let mut answered = first - heartbeat;
+        for beat in 0..40 {
+            let arrival = first + beat * heartbeat;
+            let contact_ms = gate.echoed_ms_at(Some(gate.stamp_at(answered)), arrival);
+            note_append_entries(&gate, contact_ms, Some(100), reach, &R::Success);
+            answered = arrival;
+            for now in arrival..arrival + heartbeat + round_trip {
+                assert!(gate.allows_at(now), "in contact at {now}");
+            }
+        }
+    }
+
     /// Task 1.6: a deposed leader cut off with this follower. Its heartbeats
     /// are accepted (the follower knows no higher term), but no quorum has
     /// acknowledged it for longer than the lease allows.
