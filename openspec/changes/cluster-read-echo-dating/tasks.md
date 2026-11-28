@@ -1,7 +1,7 @@
 ## 1. Tests first (red)
 
 - [x] 1.1 `src/cluster/engine.rs`: an `AppendEntries` delivered long after it was sent, with its commit index already applied, opens no gate; red against arrival dating.
-- [x] 1.2 `src/cluster/read_gate.rs`: an echo counts from its own time; an echo of another process or from the future is no contact. `src/cluster/engine.rs`: idle heartbeats keep a follower in contact at the default threshold. `tests/cli_config.rs`: `999` and `500` are refused, `1000` validates. `tests/cluster_grpc_loopback.rs`: over the real transport, a peer client echoes the stamp of its latest answer, and a new client echoes none.
+- [x] 1.2 `src/cluster/read_gate.rs`: an echo counts from its own time; an echo of another process or from the future is no contact. `src/cluster/engine.rs`: idle heartbeats keep a follower in contact at the default threshold. `tests/cli_config.rs`: `999` and `500` are refused, `1000` validates. `src/cluster/network.rs`: over mTLS, a peer client echoes the stamp of its latest answer, and a new client echoes none. `src/cluster/server.rs`: the server hands the echo to the dispatcher and answers with its stamp.
 
 ## 2. Implementation
 
