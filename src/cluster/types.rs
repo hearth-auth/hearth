@@ -14,6 +14,22 @@ pub struct HearthNode {
     pub addr: String,
 }
 
+/// A reading of a follower's monotonic read-gate clock, which the follower
+/// sends with each `AppendEntries` answer and the leader echoes in its next
+/// request (`cluster-consistency` R2).
+///
+/// The leader sends a request carrying the echo only after it received the
+/// stamp, so the follower dates its contact from the stamp's time: a request
+/// held on the wire carries an old stamp, whatever its arrival.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowerStamp {
+    /// Random per follower process: an echo from an earlier process of the
+    /// same node, whose clock had another zero, is ignored.
+    pub process_epoch: u64,
+    /// Milliseconds on the follower's read-gate clock.
+    pub monotonic_ms: u64,
+}
+
 /// Commands replicated through Raft and applied to the storage engine.
 ///
 /// Every variant carries `leader_timestamp` — the wall-clock microseconds

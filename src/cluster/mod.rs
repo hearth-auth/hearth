@@ -102,8 +102,8 @@ pub use server::{
 };
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode, HearthRaftConfig,
-    RaftCommand,
+    FollowerStamp, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
+    HearthRaftConfig, RaftCommand,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,

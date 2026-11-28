@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file hearth/cluster/v1/raft.proto.
  */
 export const file_hearth_cluster_v1_raft: GenFile = /*@__PURE__*/
-  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSJrChRBcHBlbmRFbnRyaWVzUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEiUKGGxlYWRlcl9xdW9ydW1fYWNrX2FnZV9tcxgCIAEoBEgAiAEBQhsKGV9sZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMiKAoVQXBwZW5kRW50cmllc1Jlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiHgoLVm90ZVJlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDCIfCgxWb3RlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIpChZJbnN0YWxsU25hcHNob3RSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiKgoXSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCImChNGb3J3YXJkV3JpdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiJwoURm9yd2FyZFdyaXRlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDDKFAwoLUmFmdFNlcnZpY2USYgoNQXBwZW5kRW50cmllcxInLmhlYXJ0aC5jbHVzdGVyLnYxLkFwcGVuZEVudHJpZXNSZXF1ZXN0GiguaGVhcnRoLmNsdXN0ZXIudjEuQXBwZW5kRW50cmllc1Jlc3BvbnNlEkcKBFZvdGUSHi5oZWFydGguY2x1c3Rlci52MS5Wb3RlUmVxdWVzdBofLmhlYXJ0aC5jbHVzdGVyLnYxLlZvdGVSZXNwb25zZRJoCg9JbnN0YWxsU25hcHNob3QSKS5oZWFydGguY2x1c3Rlci52MS5JbnN0YWxsU25hcHNob3RSZXF1ZXN0GiouaGVhcnRoLmNsdXN0ZXIudjEuSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USXwoMRm9yd2FyZFdyaXRlEiYuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZFdyaXRlUmVxdWVzdBonLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRXcml0ZVJlc3BvbnNlQkNaQWdpdGh1Yi5jb20vaGVhcnRoZGIvaGVhcnRoL3Nka3MvZ28vZ2VuZXJhdGVkL2NsdXN0ZXIvdjE7Y2x1c3RlcnYxYgZwcm90bzM");
+  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSKqAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcEIbChlfbGVhZGVyX3F1b3J1bV9hY2tfYWdlX21zImIKFUFwcGVuZEVudHJpZXNSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMEjgKDmZvbGxvd2VyX3N0YW1wGAIgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcCI8Cg1Gb2xsb3dlclN0YW1wEhUKDXByb2Nlc3NfZXBvY2gYASABKAQSFAoMbW9ub3RvbmljX21zGAIgASgEIh4KC1ZvdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiHwoMVm90ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiKQoWSW5zdGFsbFNuYXBzaG90UmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIioKF0luc3RhbGxTbmFwc2hvdFJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiJgoTRm9yd2FyZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIicKFEZvcndhcmRXcml0ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwyhQMKC1JhZnRTZXJ2aWNlEmIKDUFwcGVuZEVudHJpZXMSJy5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVxdWVzdBooLmhlYXJ0aC5jbHVzdGVyLnYxLkFwcGVuZEVudHJpZXNSZXNwb25zZRJHCgRWb3RlEh4uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlcXVlc3QaHy5oZWFydGguY2x1c3Rlci52MS5Wb3RlUmVzcG9uc2USaAoPSW5zdGFsbFNuYXBzaG90EikuaGVhcnRoLmNsdXN0ZXIudjEuSW5zdGFsbFNuYXBzaG90UmVxdWVzdBoqLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlc3BvbnNlEl8KDEZvcndhcmRXcml0ZRImLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRXcml0ZVJlcXVlc3QaJy5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXNwb25zZUJDWkFnaXRodWIuY29tL2hlYXJ0aGRiL2hlYXJ0aC9zZGtzL2dvL2dlbmVyYXRlZC9jbHVzdGVyL3YxO2NsdXN0ZXJ2MWIGcHJvdG8z");
 
 /**
  * AppendEntries RPC request.
@@ -35,6 +35,18 @@ export type AppendEntriesRequest = Message<"hearth.cluster.v1.AppendEntriesReque
    * @generated from field: optional uint64 leader_quorum_ack_age_ms = 2;
    */
   leaderQuorumAckAgeMs?: bigint | undefined;
+
+  /**
+   * The latest follower_stamp this leader received from the follower, echoed
+   * back. The leader sent this request after it received that stamp, so the
+   * follower dates its contact (its read gate) from the stamp's time, not
+   * from the request's arrival: a request held on the wire carries an old
+   * stamp. Unset until the leader has an answer from this follower; a
+   * request without it is no contact.
+   *
+   * @generated from field: hearth.cluster.v1.FollowerStamp follower_stamp_echo = 3;
+   */
+  followerStampEcho?: FollowerStamp | undefined;
 };
 
 /**
@@ -55,6 +67,14 @@ export type AppendEntriesResponse = Message<"hearth.cluster.v1.AppendEntriesResp
    * @generated from field: bytes payload = 1;
    */
   payload: Uint8Array;
+
+  /**
+   * The follower's clock when it answered, for the leader to echo in its
+   * next AppendEntries.
+   *
+   * @generated from field: hearth.cluster.v1.FollowerStamp follower_stamp = 2;
+   */
+  followerStamp?: FollowerStamp | undefined;
 };
 
 /**
@@ -63,6 +83,35 @@ export type AppendEntriesResponse = Message<"hearth.cluster.v1.AppendEntriesResp
  */
 export const AppendEntriesResponseSchema: GenMessage<AppendEntriesResponse> = /*@__PURE__*/
   messageDesc(file_hearth_cluster_v1_raft, 1);
+
+/**
+ * A reading of a follower's monotonic clock.
+ *
+ * @generated from message hearth.cluster.v1.FollowerStamp
+ */
+export type FollowerStamp = Message<"hearth.cluster.v1.FollowerStamp"> & {
+  /**
+   * Random per follower process. A follower ignores an echo from another
+   * process: its monotonic clock restarted with it.
+   *
+   * @generated from field: uint64 process_epoch = 1;
+   */
+  processEpoch: bigint;
+
+  /**
+   * Milliseconds on the follower's monotonic read-gate clock.
+   *
+   * @generated from field: uint64 monotonic_ms = 2;
+   */
+  monotonicMs: bigint;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.FollowerStamp.
+ * Use `create(FollowerStampSchema)` to create a new message.
+ */
+export const FollowerStampSchema: GenMessage<FollowerStamp> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 2);
 
 /**
  * Vote RPC request.
@@ -82,7 +131,7 @@ export type VoteRequest = Message<"hearth.cluster.v1.VoteRequest"> & {
  * Use `create(VoteRequestSchema)` to create a new message.
  */
 export const VoteRequestSchema: GenMessage<VoteRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 2);
+  messageDesc(file_hearth_cluster_v1_raft, 3);
 
 /**
  * Vote RPC response.
@@ -102,7 +151,7 @@ export type VoteResponse = Message<"hearth.cluster.v1.VoteResponse"> & {
  * Use `create(VoteResponseSchema)` to create a new message.
  */
 export const VoteResponseSchema: GenMessage<VoteResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 3);
+  messageDesc(file_hearth_cluster_v1_raft, 4);
 
 /**
  * InstallSnapshot RPC request (one chunk per call).
@@ -122,7 +171,7 @@ export type InstallSnapshotRequest = Message<"hearth.cluster.v1.InstallSnapshotR
  * Use `create(InstallSnapshotRequestSchema)` to create a new message.
  */
 export const InstallSnapshotRequestSchema: GenMessage<InstallSnapshotRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 4);
+  messageDesc(file_hearth_cluster_v1_raft, 5);
 
 /**
  * InstallSnapshot RPC response.
@@ -142,7 +191,7 @@ export type InstallSnapshotResponse = Message<"hearth.cluster.v1.InstallSnapshot
  * Use `create(InstallSnapshotResponseSchema)` to create a new message.
  */
 export const InstallSnapshotResponseSchema: GenMessage<InstallSnapshotResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 5);
+  messageDesc(file_hearth_cluster_v1_raft, 6);
 
 /**
  * ForwardWrite RPC request.
@@ -162,7 +211,7 @@ export type ForwardWriteRequest = Message<"hearth.cluster.v1.ForwardWriteRequest
  * Use `create(ForwardWriteRequestSchema)` to create a new message.
  */
 export const ForwardWriteRequestSchema: GenMessage<ForwardWriteRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 6);
+  messageDesc(file_hearth_cluster_v1_raft, 7);
 
 /**
  * ForwardWrite RPC response.
@@ -182,7 +231,7 @@ export type ForwardWriteResponse = Message<"hearth.cluster.v1.ForwardWriteRespon
  * Use `create(ForwardWriteResponseSchema)` to create a new message.
  */
 export const ForwardWriteResponseSchema: GenMessage<ForwardWriteResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 7);
+  messageDesc(file_hearth_cluster_v1_raft, 8);
 
 /**
  * Raft consensus peer-to-peer RPC service.

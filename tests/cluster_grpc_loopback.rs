@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hearth::cluster::{serve, ClusterEngine, HearthNode, PeerFaults};
+use hearth::cluster::{
+    serve, ClusterEngine, FollowerStamp, HearthNetworkFactory, HearthNode, IncomingRpcDispatch,
+    PeerFaults, PeerServer,
+};
 use hearth::config::ClusterConfig;
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -742,4 +745,144 @@ async fn transfer_leadership_moves_leadership_off_this_node() {
     );
 
     cluster.shutdown();
+}
+
+// ── Contact dating echo (#957) ───────────────────────────────────────────────
+
+/// A follower stand-in that answers every `AppendEntries` with `Success` and
+/// a stamp 100 ms later than the previous one, and records the echo each
+/// request carried.
+struct StampingFollower {
+    answers: std::sync::atomic::AtomicU64,
+    echoes: std::sync::Mutex<Vec<Option<FollowerStamp>>>,
+}
+
+impl StampingFollower {
+    const EPOCH: u64 = 0x5EED;
+
+    fn echoes(&self) -> Vec<Option<FollowerStamp>> {
+        self.echoes.lock().expect("echoes lock").clone()
+    }
+}
+
+impl IncomingRpcDispatch for StampingFollower {
+    async fn append_entries(
+        &self,
+        _payload: &[u8],
+        _age: Option<u64>,
+        echo: Option<FollowerStamp>,
+    ) -> Result<(Vec<u8>, FollowerStamp), String> {
+        self.echoes.lock().expect("echoes lock").push(echo);
+        let n = self
+            .answers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let mut payload = Vec::new();
+        ciborium::into_writer(
+            &openraft::raft::AppendEntriesResponse::<u64>::Success,
+            &mut payload,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((
+            payload,
+            FollowerStamp {
+                process_epoch: Self::EPOCH,
+                monotonic_ms: 100 * n,
+            },
+        ))
+    }
+
+    async fn vote(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+        Err("not a voter".to_string())
+    }
+
+    async fn install_snapshot(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+        Err("no snapshots".to_string())
+    }
+
+    async fn forward_write(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+        Err("no writes".to_string())
+    }
+}
+
+/// #957 (`cluster-read-echo-dating` 2.3), over the real mTLS transport: each
+/// answer to an `AppendEntries` carries the follower's stamp, and the
+/// leader's peer client echoes the stamp of its latest answer in the next
+/// request it sends. The first request of a client echoes none, and so does
+/// a new client (a new leadership): the follower then counts no contact
+/// until one round trip.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
+    use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let (ca_path, leafs) = generate_cluster_certs(tempdir.path(), 2);
+    let (follower_cert, follower_key) = leafs[1].clone();
+    let follower_cfg = ClusterConfig {
+        node_id: 2,
+        peer_address: "127.0.0.1:0".to_string(),
+        peers: vec![],
+        tls_cert_path: follower_cert,
+        tls_key_path: follower_key,
+        tls_ca_cert_path: ca_path.clone(),
+        read_lag_threshold_ms: None,
+        write_timeout_ms: None,
+        experimental_opt_in: true,
+    };
+    let server = PeerServer::bind(&follower_cfg).await.expect("bind");
+    let addr = server.local_addr().to_string();
+    let follower = Arc::new(StampingFollower {
+        answers: std::sync::atomic::AtomicU64::new(0),
+        echoes: std::sync::Mutex::new(Vec::new()),
+    });
+    let serving =
+        tokio::spawn(server.serve_with_shutdown(Arc::clone(&follower), std::future::pending()));
+
+    let (leader_cert, leader_key) = &leafs[0];
+    let mut factory = HearthNetworkFactory::new(
+        std::fs::read(leader_cert).expect("leader cert"),
+        std::fs::read(leader_key).expect("leader key"),
+        std::fs::read(&ca_path).expect("ca"),
+    );
+    let node = HearthNode { addr };
+    let heartbeat = || openraft::raft::AppendEntriesRequest {
+        vote: openraft::Vote::new_committed(1, 1),
+        prev_log_id: None,
+        entries: vec![],
+        leader_commit: None,
+    };
+    let stamp = |ms| {
+        Some(FollowerStamp {
+            process_epoch: StampingFollower::EPOCH,
+            monotonic_ms: ms,
+        })
+    };
+
+    let mut client = factory.new_client(2, &node).await;
+    for _ in 0..3 {
+        let answer = client
+            .append_entries(heartbeat(), RPCOption::new(Duration::from_secs(10)))
+            .await
+            .expect("append_entries over loopback");
+        assert_eq!(answer, openraft::raft::AppendEntriesResponse::Success);
+    }
+    assert_eq!(
+        follower.echoes(),
+        vec![None, stamp(100), stamp(200)],
+        "each request echoes the stamp of the answer before it, the first none"
+    );
+
+    let mut next_leadership = factory.new_client(2, &node).await;
+    next_leadership
+        .append_entries(heartbeat(), RPCOption::new(Duration::from_secs(10)))
+        .await
+        .expect("append_entries over loopback");
+    assert_eq!(
+        follower.echoes().last().copied(),
+        Some(None),
+        "a new client has received no answer, so it echoes none"
+    );
+
+    serving.abort();
 }

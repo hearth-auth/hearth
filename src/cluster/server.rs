@@ -14,10 +14,12 @@ use tonic::{Request, Response, Status};
 use tracing::{debug, info, warn};
 
 use crate::cluster::rpc::{
+    self,
     raft_service_server::{RaftService, RaftServiceServer},
     AppendEntriesRequest, AppendEntriesResponse, ForwardWriteRequest, ForwardWriteResponse,
     InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
 };
+use crate::cluster::types::FollowerStamp;
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 use crate::config::ClusterConfig;
 
@@ -33,12 +35,17 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     /// `leader_quorum_ack_age_ms` is the request's field of that name: how
     /// long before sending it a quorum last acknowledged the leader (see
     /// the read gate). `None` from a leader with none on record, or from an
-    /// older build.
+    /// older build. `follower_stamp_echo` is the request's echo of this
+    /// node's latest [`FollowerStamp`] the leader received, if any.
+    ///
+    /// Answers the encoded response and this node's stamp, which the leader
+    /// echoes in its next request.
     fn append_entries(
         &self,
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
-    ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
+        follower_stamp_echo: Option<FollowerStamp>,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, FollowerStamp), String>> + Send;
 
     /// Handle a `Vote` RPC from a cluster candidate.
     fn vote(
@@ -91,10 +98,22 @@ impl<D: IncomingRpcDispatch> RaftService for RaftRpcHandler<D> {
         let request = request.into_inner();
         debug!("received AppendEntries from peer");
 
+        let echo = request.follower_stamp_echo.map(|e| FollowerStamp {
+            process_epoch: e.process_epoch,
+            monotonic_ms: e.monotonic_ms,
+        });
         self.dispatch
-            .append_entries(&request.payload, request.leader_quorum_ack_age_ms)
+            .append_entries(&request.payload, request.leader_quorum_ack_age_ms, echo)
             .await
-            .map(|resp| Response::new(AppendEntriesResponse { payload: resp }))
+            .map(|(payload, stamp)| {
+                Response::new(AppendEntriesResponse {
+                    payload,
+                    follower_stamp: Some(rpc::FollowerStamp {
+                        process_epoch: stamp.process_epoch,
+                        monotonic_ms: stamp.monotonic_ms,
+                    }),
+                })
+            })
             .map_err(|e| {
                 warn!(error = %e, "AppendEntries dispatch error");
                 Status::internal(e)
@@ -297,7 +316,12 @@ impl PeerServer {
 pub struct NoopDispatch;
 
 impl IncomingRpcDispatch for NoopDispatch {
-    async fn append_entries(&self, _payload: &[u8], _age: Option<u64>) -> Result<Vec<u8>, String> {
+    async fn append_entries(
+        &self,
+        _payload: &[u8],
+        _age: Option<u64>,
+        _echo: Option<FollowerStamp>,
+    ) -> Result<(Vec<u8>, FollowerStamp), String> {
         Err("Raft engine not initialised".to_string())
     }
 
@@ -331,7 +355,7 @@ mod tests {
     #[tokio::test]
     async fn noop_dispatch_returns_error() {
         let d = NoopDispatch;
-        let result = d.append_entries(b"{}", None).await;
+        let result = d.append_entries(b"{}", None, None).await;
         assert!(result.is_err());
     }
 }

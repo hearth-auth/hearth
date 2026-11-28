@@ -26,9 +26,10 @@ use crate::cluster::error::TransportError;
 use crate::cluster::read_gate::ReadGate;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    ForwardWriteRequest as GrpcFwr, InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    FollowerStamp as GrpcStamp, ForwardWriteRequest as GrpcFwr, InstallSnapshotRequest as GrpcIsr,
+    VoteRequest as GrpcVr,
 };
-use crate::cluster::types::{HearthNode, HearthRaftConfig};
+use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
 /// How long the leader waits for the answer to a snapshot chunk other than
@@ -277,6 +278,7 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
             faults: self.faults.clone(),
             read_gate: self.read_gate.clone(),
             reported_older_build: std::sync::atomic::AtomicBool::new(false),
+            echo: None,
         }
     }
 }
@@ -305,6 +307,13 @@ pub struct HearthPeerNetwork {
     read_gate: Option<Arc<ReadGate>>,
     /// Set once this peer has been reported as unable to decode our log.
     reported_older_build: std::sync::atomic::AtomicBool,
+    /// The [`FollowerStamp`] of the peer's latest `AppendEntries` answer to
+    /// this client, echoed in each request it sends next. openraft builds a
+    /// request on one client only after the previous call returned, so the
+    /// echo is older than the request and the commit index it carries (#957).
+    /// A new client (a new leadership) has none: the peer counts no contact
+    /// until one round trip.
+    echo: Option<FollowerStamp>,
 }
 
 impl HearthPeerNetwork {
@@ -401,20 +410,32 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .read_gate
             .as_ref()
             .and_then(|gate| gate.quorum_ack_age_ms());
+        let follower_stamp_echo = self.echo.map(|e| GrpcStamp {
+            process_epoch: e.process_epoch,
+            monotonic_ms: e.monotonic_ms,
+        });
         let resp = client
             .append_entries(GrpcAer {
                 payload,
                 leader_quorum_ack_age_ms,
+                follower_stamp_echo,
             })
             .await
             .map_err(|e| {
                 self.invalidate_channel();
                 self.report_older_build(&e);
                 net_err(TransportError::Rpc(e))
-            })?;
+            })?
+            .into_inner();
 
-        let resp: AppendEntriesResponse<u64> = wire::decode(&resp.into_inner().payload)
-            .map_err(|e| net_err(TransportError::Deserialize(e)))?;
+        if let Some(stamp) = resp.follower_stamp {
+            self.echo = Some(FollowerStamp {
+                process_epoch: stamp.process_epoch,
+                monotonic_ms: stamp.monotonic_ms,
+            });
+        }
+        let resp: AppendEntriesResponse<u64> =
+            wire::decode(&resp.payload).map_err(|e| net_err(TransportError::Deserialize(e)))?;
         Ok(match (resp, sent_through) {
             (AppendEntriesResponse::Success, Some(last)) => {
                 AppendEntriesResponse::PartialSuccess(Some(last))

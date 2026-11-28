@@ -2388,6 +2388,10 @@
         "payload": {
           "type": "string",
           "format": "byte"
+        },
+        "follower_stamp": {
+          "$ref": "#/definitions/v1FollowerStamp",
+          "description": "The follower's clock when it answered, for the leader to echo in its\nnext AppendEntries."
         }
       },
       "description": "AppendEntries RPC response.\nPayload is CBOR-encoded openraft::AppendEntriesResponse\u003cu64\u003e."
@@ -2847,6 +2851,22 @@
     "v1Empty": {
       "type": "object",
       "description": "Empty response type for delete RPCs."
+    },
+    "v1FollowerStamp": {
+      "type": "object",
+      "properties": {
+        "process_epoch": {
+          "type": "string",
+          "format": "uint64",
+          "description": "Random per follower process. A follower ignores an echo from another\nprocess: its monotonic clock restarted with it."
+        },
+        "monotonic_ms": {
+          "type": "string",
+          "format": "uint64",
+          "description": "Milliseconds on the follower's monotonic read-gate clock."
+        }
+      },
+      "description": "A reading of a follower's monotonic clock."
     },
     "v1ForwardWriteResponse": {
       "type": "object",

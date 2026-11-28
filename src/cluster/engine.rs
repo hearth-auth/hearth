@@ -23,11 +23,12 @@
 //! ## Read path (cluster mode)
 //! Reads are local, behind the read gate ([`ReadGate`]): a node serves a read
 //! only while it is in contact (`cluster-consistency` R2). A follower is in
-//! contact for `cluster.read_lag_threshold_ms` after each `AppendEntries` it
-//! accepts from the current leader; a leader, for that long after a quorum
-//! acknowledged it. A background task checks every 50 ms that applied entries do not lag
-//! received ones beyond the threshold, holds the gate closed while they do,
-//! and refreshes a leader's contact.
+//! contact for `cluster.read_lag_threshold_ms` from the time of its own clock
+//! that each `AppendEntries` it accepts from the current leader echoes; a
+//! leader, for that long after a quorum acknowledged it. A background task
+//! checks every 50 ms that applied entries do not lag received ones beyond
+//! the threshold, holds the gate closed while they do, and refreshes a
+//! leader's contact.
 //! A refused read returns
 //! [`ClusterError::ReadsFenced`].
 
@@ -50,7 +51,8 @@ use crate::cluster::read_gate::{leader_contact, LeaderContact, ReadGate, Refusal
 use crate::cluster::server::IncomingRpcDispatch;
 use crate::cluster::state_machine::HearthStateMachine;
 use crate::cluster::types::{
-    ForwardedWriteOutcome, HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand,
+    FollowerStamp, ForwardedWriteOutcome, HearthLogResponse, HearthNode, HearthRaftConfig,
+    RaftCommand,
 };
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES, SNAPSHOT_CHUNK_BYTES};
 use crate::cluster::ReplicatedWriteObserver;
@@ -1622,18 +1624,22 @@ impl IncomingRpcDispatch for ClusterEngine {
         &self,
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
-    ) -> Result<Vec<u8>, String> {
+        follower_stamp_echo: Option<FollowerStamp>,
+    ) -> Result<(Vec<u8>, FollowerStamp), String> {
         let raft = self.raft.as_ref().ok_or("Raft not initialised")?;
         let req: AppendEntriesRequest<HearthRaftConfig> = wire::decode(payload)?;
         self.note_clock_offset(&req);
-        // Dated from its arrival, before Raft handles it: the contact cannot
-        // be later than the leader's state the request carries.
+        // Dated from the echoed stamp, not from the arrival: the leader built
+        // the request, and read its commit index, after it received that
+        // stamp. A request held on the wire echoes an old one (#957).
         let gate = self.read_gate.as_ref().ok_or("Raft not initialised")?;
-        let received_ms = gate.now_ms();
+        let contact_ms = gate.echoed_ms_at(follower_stamp_echo, gate.now_ms());
         let reach = LogReach::of(&req);
         let resp = raft.append_entries(req).await.map_err(|e| e.to_string())?;
-        note_append_entries(gate, received_ms, leader_quorum_ack_age_ms, reach, &resp);
-        wire::encode(&resp)
+        note_append_entries(gate, contact_ms, leader_quorum_ack_age_ms, reach, &resp);
+        // Taken once the answer is made, before it is sent: the leader's
+        // next request, which echoes it, is built after it.
+        Ok((wire::encode(&resp)?, gate.stamp()))
     }
 
     async fn vote(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -1755,9 +1761,15 @@ async fn run_lag_monitor(
 /// stops counting it earlier serves no state older than that.
 const MAX_LEADER_ACK_AGE_MS: u64 = ELECTION_TIMEOUT_MAX_MS - 1_000;
 
-/// Records a follower's contact when it accepted an `AppendEntries` that
-/// arrived at `received_ms` ([`accepted_through_commit`]), from a leader a
-/// quorum acknowledged `leader_quorum_ack_age_ms` before it sent the request.
+/// Records a follower's contact when it accepted an `AppendEntries`
+/// ([`accepted_through_commit`]) that echoes this follower's stamp of
+/// `contact_ms` ([`ReadGate::echoed_ms_at`]), from a leader a quorum
+/// acknowledged `leader_quorum_ack_age_ms` before it sent the request.
+///
+/// The leader sent the request after it received the stamp, so every write
+/// it acknowledged before `contact_ms` is in the request's commit index: the
+/// contact counts from `contact_ms`, however long the request took to
+/// arrive. A request with no valid echo (`None`) is no contact.
 ///
 /// The highest term this node knows can be stale: a leader cut off from its
 /// quorum together with this node goes on sending heartbeats while the
@@ -1767,14 +1779,17 @@ const MAX_LEADER_ACK_AGE_MS: u64 = ELECTION_TIMEOUT_MAX_MS - 1_000;
 /// acknowledgement on record, or an older build) is no contact.
 fn note_append_entries(
     gate: &ReadGate,
-    received_ms: u64,
+    contact_ms: Option<u64>,
     leader_quorum_ack_age_ms: Option<u64>,
     reach: LogReach,
     resp: &openraft::raft::AppendEntriesResponse<u64>,
 ) {
+    let Some(contact_ms) = contact_ms else {
+        return;
+    };
     let leader_acked = leader_quorum_ack_age_ms.is_some_and(|age| age < MAX_LEADER_ACK_AGE_MS);
     if leader_acked && accepted_through_commit(reach, resp) {
-        gate.record_contact_once_applied(received_ms, reach.leader_commit);
+        gate.record_contact_once_applied(contact_ms, reach.leader_commit);
     }
 }
 
@@ -3016,7 +3031,7 @@ mod tests {
 
     /// Task 1.4: an `AppendEntries` that openraft accepted (`Success`, or
     /// `PartialSuccess`) came from the leader of the highest term this node
-    /// knows, and its log matched: contact from its arrival. A refused one
+    /// knows, and its log matched: contact from its echoed stamp. A refused one
     /// (`Conflict`: log mismatch; `HigherVote`: a stale leader) is none.
     #[test]
     fn an_accepted_append_entries_is_contact_and_a_refused_one_is_not() {
@@ -3026,17 +3041,23 @@ mod tests {
         gate.note_applied(7);
         let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
         let age = Some(100);
-        note_append_entries(&gate, 1_000, age, reach, &R::Conflict);
-        note_append_entries(&gate, 1_000, age, reach, &R::HigherVote(Vote::new(9, 9)));
+        note_append_entries(&gate, Some(1_000), age, reach, &R::Conflict);
+        note_append_entries(
+            &gate,
+            Some(1_000),
+            age,
+            reach,
+            &R::HigherVote(Vote::new(9, 9)),
+        );
         assert!(!gate.allows_at(1_000), "refused requests are no contact");
 
-        note_append_entries(&gate, 1_000, age, reach, &R::Success);
+        note_append_entries(&gate, Some(1_000), age, reach, &R::Success);
         assert!(gate.allows_at(1_499));
-        assert!(!gate.allows_at(1_500), "dated from its arrival");
+        assert!(!gate.allows_at(1_500), "dated from its echoed stamp");
 
         note_append_entries(
             &gate,
-            2_000,
+            Some(2_000),
             age,
             reach,
             &R::PartialSuccess(Some(log_id(7))),
@@ -3120,18 +3141,58 @@ mod tests {
     }
 
     /// Task 1.7: an accepted `AppendEntries` counts only once this node has
-    /// applied the leader's commit index, dated from its arrival.
+    /// applied the leader's commit index, dated from its echoed stamp.
     #[test]
     fn an_append_entries_counts_once_its_commit_index_is_applied() {
         use openraft::raft::AppendEntriesResponse as R;
         let gate = ReadGate::new(500);
         gate.note_applied(5);
         let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
-        note_append_entries(&gate, 1_000, Some(100), reach, &R::Success);
+        note_append_entries(&gate, Some(1_000), Some(100), reach, &R::Success);
         assert!(!gate.allows_at(1_000), "index 7 is not applied yet");
         gate.note_applied(7);
         assert!(gate.allows_at(1_000));
-        assert!(!gate.allows_at(1_500), "dated from the arrival");
+        assert!(!gate.allows_at(1_500), "dated from the echoed stamp");
+    }
+
+    /// #957 (Jepsen `staleness`, 2026-11-27): a heartbeat the leader sent
+    /// just after this follower's answer stamped `0`, when the leader had
+    /// committed through index 7, sat in its TCP send buffer through a
+    /// partition and reached this follower at `6_400`, after the heal.
+    /// Meanwhile the leader committed and acknowledged later writes. Dated
+    /// from its arrival, it opened the gate and a read at `6_450` missed
+    /// writes acknowledged seconds before it began (R2). Dated from its
+    /// echo, its contact expired long before it arrived.
+    #[test]
+    fn an_append_entries_delivered_long_after_it_was_sent_is_no_contact() {
+        use openraft::raft::AppendEntriesResponse as R;
+        let gate = ReadGate::new(1_000);
+        gate.note_applied(7);
+        let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
+        let contact_ms = gate.echoed_ms_at(Some(gate.stamp_at(0)), 6_400);
+        // The leader's quorum acknowledged it 100 ms before it sent the
+        // request: within the 2 s rule, which is measured at the sending.
+        note_append_entries(&gate, contact_ms, Some(100), reach, &R::Success);
+        assert!(
+            !gate.allows_at(6_450),
+            "a request 6.4 s on the wire carries a commit index 6.4 s old"
+        );
+    }
+
+    /// A request that echoes no stamp of this follower (a new leader's
+    /// first, or one sent before this follower restarted) is no contact.
+    #[test]
+    fn an_append_entries_without_a_valid_echo_is_no_contact() {
+        use openraft::raft::AppendEntriesResponse as R;
+        let gate = ReadGate::new(1_000);
+        gate.note_applied(7);
+        let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
+        note_append_entries(&gate, None, Some(100), reach, &R::Success);
+        assert!(!gate.allows_at(1_000));
+        let earlier_process = ReadGate::new(1_000).stamp_at(900);
+        let contact_ms = gate.echoed_ms_at(Some(earlier_process), 1_000);
+        note_append_entries(&gate, contact_ms, Some(100), reach, &R::Success);
+        assert!(!gate.allows_at(1_000));
     }
 
     /// Task 1.6: a deposed leader cut off with this follower. Its heartbeats
@@ -3145,17 +3206,17 @@ mod tests {
         let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
         note_append_entries(
             &gate,
-            1_000,
+            Some(1_000),
             Some(MAX_LEADER_ACK_AGE_MS),
             reach,
             &R::Success,
         );
         assert!(!gate.allows_at(1_000), "an acknowledgement too old");
-        note_append_entries(&gate, 1_000, None, reach, &R::Success);
+        note_append_entries(&gate, Some(1_000), None, reach, &R::Success);
         assert!(!gate.allows_at(1_000), "no acknowledgement on record");
         note_append_entries(
             &gate,
-            1_000,
+            Some(1_000),
             Some(MAX_LEADER_ACK_AGE_MS - 1),
             reach,
             &R::Success,

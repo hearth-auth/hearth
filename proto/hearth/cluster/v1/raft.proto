@@ -44,12 +44,31 @@ message AppendEntriesRequest {
   // leader lease less 1 s, so a deposed leader cut off with it cannot keep it
   // serving reads.
   optional uint64 leader_quorum_ack_age_ms = 2;
+  // The latest follower_stamp this leader received from the follower, echoed
+  // back. The leader sent this request after it received that stamp, so the
+  // follower dates its contact (its read gate) from the stamp's time, not
+  // from the request's arrival: a request held on the wire carries an old
+  // stamp. Unset until the leader has an answer from this follower; a
+  // request without it is no contact.
+  FollowerStamp follower_stamp_echo = 3;
 }
 
 // AppendEntries RPC response.
 // Payload is CBOR-encoded openraft::AppendEntriesResponse<u64>.
 message AppendEntriesResponse {
   bytes payload = 1;
+  // The follower's clock when it answered, for the leader to echo in its
+  // next AppendEntries.
+  FollowerStamp follower_stamp = 2;
+}
+
+// A reading of a follower's monotonic clock.
+message FollowerStamp {
+  // Random per follower process. A follower ignores an echo from another
+  // process: its monotonic clock restarted with it.
+  uint64 process_epoch = 1;
+  // Milliseconds on the follower's monotonic read-gate clock.
+  uint64 monotonic_ms = 2;
 }
 
 // Vote RPC request.
