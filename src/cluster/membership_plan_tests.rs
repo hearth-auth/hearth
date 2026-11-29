@@ -437,3 +437,398 @@ fn a_node_id_without_the_role_the_request_acts_on_is_refused() {
         );
     }
 }
+
+// ── Property: request sequences on a model cluster (task 2.2) ────────────────
+
+/// A model cluster of up to seven nodes, some of them dead, that applies the
+/// plans the planner accepts. Every accepted plan must keep at least
+/// [`MIN_VOTERS`] voters, reuse no node ID, and have a live majority in both
+/// the joint and the new voter set.
+mod model {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use openraft::Membership;
+    use proptest::prelude::*;
+
+    use super::addr;
+    use crate::cluster::membership_plan::{
+        plan_membership_change, CurrentMembership, LeaderView, Leadership, MembershipRequest,
+        NotReady, Plan, Readiness, Refusal, MIN_VOTERS,
+    };
+    use crate::cluster::types::HearthNode;
+
+    /// Node IDs `1..=NODES`.
+    const NODES: u64 = 7;
+
+    /// What becomes of a plan once the planner accepted it.
+    #[derive(Debug, Clone, Copy)]
+    enum Outcome {
+        /// Every step commits.
+        Done,
+        /// The leader dies after the ID is retired and before the
+        /// membership change commits (design decision 6), or the change's
+        /// entry is lost with it.
+        Interrupted,
+        /// The joint entry commits, then the leader dies: the cluster stays
+        /// joint until a leader finishes it (design decision 8).
+        Joint,
+    }
+
+    #[derive(Debug, Clone)]
+    enum Event {
+        Request(MembershipRequest, Outcome),
+        Kill(u64),
+        Revive(u64),
+        /// Leadership moves to this node, if it is a live voter.
+        Elect(u64),
+        /// A leader finishes a joint configuration.
+        Finish,
+    }
+
+    /// An event, with the live nodes that acknowledged the leader and the
+    /// learners that are ready when a request is planned (bit `n - 1` for
+    /// node `n`).
+    #[derive(Debug, Clone)]
+    struct Step {
+        event: Event,
+        acked: u8,
+        ready: u8,
+    }
+
+    fn bit(mask: u8, id: u64) -> bool {
+        mask & (1_u8 << (id - 1)) != 0
+    }
+
+    /// Whether a majority of `voters` is live.
+    fn live_majority(voters: &BTreeSet<u64>, alive: &BTreeSet<u64>) -> bool {
+        voters.intersection(alive).count() * 2 > voters.len()
+    }
+
+    #[derive(Debug)]
+    struct Cluster {
+        /// One voter set, or two while joint.
+        configs: Vec<BTreeSet<u64>>,
+        nodes: BTreeMap<u64, HearthNode>,
+        retired: BTreeSet<u64>,
+        alive: BTreeSet<u64>,
+        leader: Option<u64>,
+        /// Every node ID that was ever a member.
+        ever: BTreeSet<u64>,
+    }
+
+    impl Cluster {
+        fn new(voters: u64, learners: u64, alive: u8) -> Self {
+            let members: BTreeSet<u64> = (1..=voters + learners).collect();
+            let mut cluster = Self {
+                configs: vec![(1..=voters).collect()],
+                nodes: members
+                    .iter()
+                    .map(|&id| (id, HearthNode { addr: addr(id) }))
+                    .collect(),
+                retired: BTreeSet::new(),
+                alive: (1..=NODES).filter(|&id| bit(alive, id)).collect(),
+                leader: None,
+                ever: members,
+            };
+            cluster.keep_a_leader();
+            cluster
+        }
+
+        fn voters(&self) -> BTreeSet<u64> {
+            self.configs.iter().flatten().copied().collect()
+        }
+
+        fn members(&self) -> BTreeSet<u64> {
+            let mut members = self.voters();
+            members.extend(self.nodes.keys());
+            members
+        }
+
+        fn learners(&self) -> BTreeSet<u64> {
+            let voters = self.voters();
+            self.nodes
+                .keys()
+                .copied()
+                .filter(|id| !voters.contains(id))
+                .collect()
+        }
+
+        /// A dead or removed leader is followed by the lowest live voter, if
+        /// any; whether it has a live majority is the planner's to check.
+        fn keep_a_leader(&mut self) {
+            let voters = self.voters();
+            let leads = |id: &u64| voters.contains(id) && self.alive.contains(id);
+            if !self.leader.as_ref().is_some_and(leads) {
+                self.leader = voters.iter().copied().find(|id| self.alive.contains(id));
+            }
+        }
+
+        fn leadership(&self, acked: u8, ready: u8) -> Leadership {
+            let Some(leader_id) = self.leader else {
+                return Leadership::Follower { leader: None };
+            };
+            let readiness = |id: u64| {
+                if bit(ready, id) {
+                    Readiness::Ready
+                } else {
+                    Readiness::NotReady(NotReady::NotCaughtUp)
+                }
+            };
+            Leadership::Leader(LeaderView {
+                leader_id,
+                acknowledged: self
+                    .members()
+                    .into_iter()
+                    .filter(|&id| self.alive.contains(&id) && bit(acked, id))
+                    .collect(),
+                learners: self
+                    .learners()
+                    .into_iter()
+                    .map(|id| (id, readiness(id)))
+                    .collect(),
+            })
+        }
+
+        fn step(&mut self, step: &Step) -> Result<(), TestCaseError> {
+            match &step.event {
+                Event::Kill(id) => {
+                    self.alive.remove(id);
+                }
+                Event::Revive(id) => {
+                    self.alive.insert(*id);
+                }
+                Event::Elect(id) => {
+                    if self.voters().contains(id) && self.alive.contains(id) {
+                        self.leader = Some(*id);
+                    }
+                }
+                Event::Finish => self.finish(),
+                Event::Request(request, outcome) => {
+                    self.request(request, *outcome, step.acked, step.ready)?;
+                }
+            }
+            self.keep_a_leader();
+            self.check_invariants()
+        }
+
+        fn finish(&mut self) {
+            if self.configs.len() < 2 || self.leader.is_none() {
+                return;
+            }
+            let old = self.configs.remove(0);
+            for id in old.difference(&self.configs[0]) {
+                self.nodes.remove(id);
+            }
+        }
+
+        fn request(
+            &mut self,
+            request: &MembershipRequest,
+            outcome: Outcome,
+            acked: u8,
+            ready: u8,
+        ) -> Result<(), TestCaseError> {
+            let membership = Membership::new(self.configs.clone(), self.nodes.clone());
+            let current = CurrentMembership {
+                membership: &membership,
+                committed: true,
+            };
+            let leadership = self.leadership(acked, ready);
+            let got = plan_membership_change(&current, &leadership, &self.retired, request);
+            let Some(leader) = self.leader else {
+                prop_assert_eq!(got, Err(Refusal::Unavailable));
+                return Ok(());
+            };
+            if self.configs.len() > 1 {
+                prop_assert_eq!(got, Err(Refusal::InProgress));
+                return Ok(());
+            }
+            let Ok(plan) = got else {
+                return Ok(());
+            };
+            self.check_plan(&plan, request, leader)?;
+            self.apply(&plan, outcome);
+            Ok(())
+        }
+
+        /// The properties of an accepted plan, on the settled membership it
+        /// was planned on.
+        fn check_plan(
+            &self,
+            plan: &Plan,
+            request: &MembershipRequest,
+            leader: u64,
+        ) -> Result<(), TestCaseError> {
+            let voters = self.voters();
+            let learners = self.learners();
+            match plan {
+                Plan::Unchanged => prop_assert!(
+                    self.target_holds(request),
+                    "{request:?} answered Unchanged on {self:?}"
+                ),
+                Plan::AddLearner { node_id, node } => {
+                    prop_assert!(!self.ever.contains(node_id), "re-used ID {node_id}");
+                    prop_assert!(
+                        self.nodes.values().all(|n| n.addr != node.addr),
+                        "shared address {}",
+                        node.addr
+                    );
+                    prop_assert!(voters.len() >= MIN_VOTERS);
+                    prop_assert!(live_majority(&voters, &self.alive), "{plan:?} on {self:?}");
+                }
+                Plan::RemoveLearner { node_id } => {
+                    prop_assert!(learners.contains(node_id), "{plan:?} on {self:?}");
+                    prop_assert!(voters.len() >= MIN_VOTERS);
+                    prop_assert!(live_majority(&voters, &self.alive), "{plan:?} on {self:?}");
+                }
+                Plan::ChangeVoters(change) => {
+                    prop_assert_eq!(change.old_voters(), &voters);
+                    prop_assert_eq!(change.new_voters(), &requested_voters(&voters, request));
+                    prop_assert!(change.new_voters().len() >= MIN_VOTERS, "{change:?}");
+                    prop_assert!(
+                        live_majority(change.old_voters(), &self.alive)
+                            && live_majority(change.new_voters(), &self.alive),
+                        "no live quorum for {change:?} with live nodes {:?}",
+                        self.alive
+                    );
+                    for id in change.new_voters().difference(change.old_voters()) {
+                        prop_assert!(
+                            learners.contains(id) && !self.retired.contains(id),
+                            "{change:?} makes {id} a voter on {self:?}"
+                        );
+                    }
+                    prop_assert_ne!(change.retires(), Some(leader), "removes the leader");
+                }
+            }
+            Ok(())
+        }
+
+        /// Design decision 1's target state of `request`.
+        fn target_holds(&self, request: &MembershipRequest) -> bool {
+            let gone = |id: &u64| !self.members().contains(id) && self.retired.contains(id);
+            match request {
+                MembershipRequest::Add { .. } => false,
+                MembershipRequest::Promote { node_id } => self.voters().contains(node_id),
+                MembershipRequest::Remove { node_id } => gone(node_id),
+                MembershipRequest::Replace { dead, new } => {
+                    gone(dead) && self.voters().contains(new)
+                }
+            }
+        }
+
+        fn apply(&mut self, plan: &Plan, outcome: Outcome) {
+            if let Some(id) = plan.retires() {
+                self.retired.insert(id);
+            }
+            match (plan, outcome) {
+                (Plan::AddLearner { node_id, node }, Outcome::Done) => {
+                    self.nodes.insert(*node_id, node.clone());
+                }
+                (Plan::RemoveLearner { node_id }, Outcome::Done) => {
+                    self.nodes.remove(node_id);
+                }
+                (Plan::ChangeVoters(change), Outcome::Done) => {
+                    self.configs = vec![change.new_voters().clone()];
+                    for id in change.old_voters().difference(change.new_voters()) {
+                        self.nodes.remove(id);
+                    }
+                }
+                (Plan::ChangeVoters(change), Outcome::Joint) => {
+                    self.configs = vec![change.old_voters().clone(), change.new_voters().clone()];
+                }
+                _ => {}
+            }
+            let members = self.members();
+            self.ever.extend(members);
+        }
+
+        fn check_invariants(&self) -> Result<(), TestCaseError> {
+            for config in &self.configs {
+                prop_assert!(config.len() >= MIN_VOTERS, "{self:?}");
+            }
+            let members = self.members();
+            for id in self.ever.difference(&members) {
+                prop_assert!(self.retired.contains(id), "{id} left unretired: {self:?}");
+            }
+            Ok(())
+        }
+    }
+
+    /// The voters `request` asks for, from `voters`.
+    fn requested_voters(voters: &BTreeSet<u64>, request: &MembershipRequest) -> BTreeSet<u64> {
+        let mut next = voters.clone();
+        match *request {
+            MembershipRequest::Add { .. } => {}
+            MembershipRequest::Promote { node_id } => {
+                next.insert(node_id);
+            }
+            MembershipRequest::Remove { node_id } => {
+                next.remove(&node_id);
+            }
+            MembershipRequest::Replace { dead, new } => {
+                next.remove(&dead);
+                next.insert(new);
+            }
+        }
+        next
+    }
+
+    fn node() -> impl Strategy<Value = u64> {
+        1..=NODES
+    }
+
+    fn request() -> impl Strategy<Value = MembershipRequest> {
+        prop_oneof![
+            (node(), node()).prop_map(|(node_id, at)| MembershipRequest::Add {
+                node_id,
+                addr: addr(at),
+            }),
+            node().prop_map(|node_id| MembershipRequest::Promote { node_id }),
+            node().prop_map(|node_id| MembershipRequest::Remove { node_id }),
+            (node(), node()).prop_map(|(dead, new)| MembershipRequest::Replace { dead, new }),
+        ]
+    }
+
+    fn event() -> impl Strategy<Value = Event> {
+        let outcome = prop_oneof![
+            6 => Just(Outcome::Done),
+            1 => Just(Outcome::Interrupted),
+            1 => Just(Outcome::Joint),
+        ];
+        prop_oneof![
+            8 => (request(), outcome).prop_map(|(r, o)| Event::Request(r, o)),
+            1 => node().prop_map(Event::Kill),
+            1 => node().prop_map(Event::Revive),
+            1 => node().prop_map(Event::Elect),
+            1 => Just(Event::Finish),
+        ]
+    }
+
+    /// Everyone, half the time; any subset otherwise.
+    fn mask() -> impl Strategy<Value = u8> {
+        prop_oneof![Just(u8::MAX), any::<u8>()]
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        (event(), mask(), mask()).prop_map(|(event, acked, ready)| Step {
+            event,
+            acked,
+            ready,
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn every_accepted_plan_keeps_three_voters_a_live_quorum_and_fresh_ids(
+            voters in 3..=5_u64,
+            learners in 0..=2_u64,
+            alive in mask(),
+            steps in proptest::collection::vec(step(), 1..48),
+        ) {
+            let mut cluster = Cluster::new(voters, learners, alive);
+            for step in &steps {
+                cluster.step(step)?;
+            }
+        }
+    }
+}
