@@ -138,8 +138,8 @@ Evidence:
   (`millis_since_quorum_ack`, read by the 50 ms lag monitor). The lag hold still closes the gate
   when `(last_log_index − last_applied) × 5 ms` exceeds the threshold. A closed gate answers
   `503` `HEARTH_CLUSTER_UNAVAILABLE`, and `/readyz` reports `not_in_contact`,
-  `replication_lag` or `installing_snapshot`. The heartbeat is 250 ms and the threshold may not
-  be below 1000 ms, so a healthy follower stays in contact between heartbeats. No read uses
+  `replication_lag` or `installing_snapshot`. The threshold may not be below 1250 ms, so a
+  healthy follower stays in contact between heartbeats, also when one answer is lost. No read uses
   `ensure_linearizable` or a read index: R2 is bounded staleness, not linearizability.
 - **R2 contact dating (#957).** Each answer to an `AppendEntries` carries a `FollowerStamp`:
   the follower's read-gate clock when it answered, and a random epoch of the follower process.
@@ -153,10 +153,14 @@ Evidence:
   arrival, opened the gate on state seconds old). An echo of another epoch (the follower
   restarted, and its clock with it), a time after the follower's clock, or no echo at all (the
   first request of a new peer client: a new leader, or a membership change) is no contact, so
-  contact resumes about one round trip after an election, a restart or a heal. No clock is compared across nodes. An idle
-  follower's echo is one heartbeat plus one round trip old when it arrives, hence the
-  `1000 ms` floor (4 heartbeats). The deposed-leader bound no longer assumes delivery within
-  1 s either: a request delivered late is dated from before its sending.
+  contact resumes about one round trip after an election, a restart or a heal. No clock is
+  compared across nodes. openraft 0.9 sends a heartbeat only on a tick, every 375 ms (1.5 x
+  the 250 ms heartbeat setting), so an idle follower's echo is a tick old when it arrives and
+  its contact must last two ticks; when one answer is lost or times out, the leader echoes the
+  answer before it again, and the contact must last three ticks. Hence the `1250 ms` floor:
+  three ticks plus a 125 ms margin (`ClusterConfig::MIN_READ_LAG_THRESHOLD_MS`). The
+  deposed-leader bound no longer assumes delivery within 1 s either: a request delivered late
+  is dated from before its sending.
 - **R3, R4.** `install_snapshot` sets the gate's install hold before Phase 1 of
   `restore_snapshot_in_place` deletes a key. It clears the hold only after `on_replicated_reset`
   has rebuilt the node-local caches, and leaves the deadline at zero, so only an
@@ -211,7 +215,8 @@ Evidence:
 
 Evidence:
 
-- Raft timers: heartbeat 250 ms, election timeout 1,500–3,000 ms (`raft_config` in `engine.rs`).
+- Raft timers: heartbeat 250 ms (openraft ticks, and sends heartbeats, every 375 ms), election
+  timeout 1,500–3,000 ms (`raft_config` in `engine.rs`).
 - Every `RaftCommand` carries a `leader_timestamp`, and the leader restamps forwarded commands.
   But the state machine discards it at apply (`leader_timestamp: _`,
   `state_machine.rs:499-531`). Timestamps inside the stored records come from the node that

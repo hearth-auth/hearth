@@ -3999,15 +3999,34 @@ impl ClusterConfig {
     /// shorter (cluster-read-fencing design decision 5).
     pub const RAFT_HEARTBEAT_INTERVAL_MS: u64 = 250;
 
-    /// Default for [`ClusterConfig::read_lag_threshold_ms`], in milliseconds.
-    pub const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = 1_000;
+    /// How often openraft 0.9 ticks: 1.5 x
+    /// [`ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS`], 375 ms (`Raft::new`
+    /// spawns its tick at `heartbeat_interval * 3 / 2`). A leader sends a
+    /// heartbeat only on a tick, so an idle follower hears from it once per
+    /// tick, not once per heartbeat interval.
+    pub const RAFT_TICK_INTERVAL_MS: u64 = Self::RAFT_HEARTBEAT_INTERVAL_MS * 3 / 2;
 
-    /// The lowest valid [`ClusterConfig::read_lag_threshold_ms`]: four
-    /// heartbeats. A follower dates each contact from its own clock as the
-    /// leader echoes it, about one heartbeat plus one round trip before the
-    /// request arrives (#957), so a healthy follower stays in contact when a
-    /// heartbeat is late.
-    pub const MIN_READ_LAG_THRESHOLD_MS: u64 = 4 * Self::RAFT_HEARTBEAT_INTERVAL_MS;
+    /// Default for [`ClusterConfig::read_lag_threshold_ms`], in milliseconds:
+    /// the floor, [`ClusterConfig::MIN_READ_LAG_THRESHOLD_MS`].
+    pub const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = Self::MIN_READ_LAG_THRESHOLD_MS;
+
+    /// What a contact must last beyond three ticks: the time from a
+    /// heartbeat's arrival to its recorded contact (Raft's append and the
+    /// apply), and the jitter of the tick.
+    pub const READ_LAG_MARGIN_MS: u64 = 125;
+
+    /// The lowest valid [`ClusterConfig::read_lag_threshold_ms`]: three
+    /// ticks ([`ClusterConfig::RAFT_TICK_INTERVAL_MS`]) plus
+    /// [`ClusterConfig::READ_LAG_MARGIN_MS`], 1250 ms. A follower dates each
+    /// contact at its own answer to the leader's previous request, which the
+    /// leader echoes (#957). An idle follower's contact is therefore a tick
+    /// old when the heartbeat carrying it arrives, and must last until the
+    /// next heartbeat counts: two ticks. An answer that is lost or times out
+    /// never updates the leader's echo, so the next heartbeat echoes the
+    /// answer before it again: three ticks. Below this floor a healthy
+    /// follower would refuse reads whenever one heartbeat answer is lost.
+    pub const MIN_READ_LAG_THRESHOLD_MS: u64 =
+        3 * Self::RAFT_TICK_INTERVAL_MS + Self::READ_LAG_MARGIN_MS;
 
     fn default_peer_address() -> String {
         "127.0.0.1:8421".to_string()

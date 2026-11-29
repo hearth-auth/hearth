@@ -1156,9 +1156,10 @@ async fn a_cold_three_node_cluster_starts_every_node_without_a_manual_bootstrap(
 async fn the_start_up_sequence_completes_on_a_leader_whose_read_gate_is_closed() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tempdir = tempfile::tempdir().unwrap();
-    // The default threshold, so the gate closes 1000 ms after the last quorum
+    // The default threshold, so the gate closes 1250 ms after the last quorum
     // acknowledgement.
-    let (engines, handles, faults) = cold_cluster_nodes(&tempdir, 3, 1_000).await;
+    let threshold = hearth::config::ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS;
+    let (engines, handles, faults) = cold_cluster_nodes(&tempdir, 3, threshold).await;
     // The cold test above covers the cold start; here every gate is open
     // before it, so only the start-up after the cut depends on the exemption.
     wait_for_leader(&engines, Duration::from_secs(20)).await;

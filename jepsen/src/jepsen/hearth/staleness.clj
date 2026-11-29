@@ -17,8 +17,8 @@
 
 (def read-lag-ms
   "cluster.read_lag_threshold_ms: gen-configs.sh leaves it at the server's
-  default, 1000."
-  1000)
+  default, 1250."
+  1250)
 
 (def ^:private ns-per-ms 1000000)
 

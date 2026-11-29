@@ -49,12 +49,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   or `403`, whatever `cluster.read_lag_threshold_ms` was set to. A failed install, or a failed
   cache rebuild, keeps the node refusing until it restarts.
 - **Breaking (cluster mode): Raft heartbeat 250 ms; `cluster.read_lag_threshold_ms` defaults
-  to, and may not be below, 1000 ms** (#957): the heartbeat goes from 500 ms to 250 ms (openraft
-  also uses it as the `AppendEntries` timeout). The default threshold goes from 500 ms to
-  1000 ms: a follower's contact counts from its answer to the leader's previous request, about
-  one heartbeat plus one round trip before the request arrives, so by default a follower may
-  serve reads up to 1000 ms behind the leader. `hearth config validate` and `serve` refuse a
-  threshold below 1000 ms (four heartbeats). After an election, a node restart or a healed
+  to, and may not be below, 1250 ms** (#957): the heartbeat setting goes from 500 ms to 250 ms
+  (openraft also uses it as the `AppendEntries` timeout, and sends a heartbeat on each of its
+  ticks, every 375 ms). The default threshold goes from 500 ms to 1250 ms: a follower's contact
+  counts from its answer to the leader's previous request, one tick before the next heartbeat
+  arrives, or two when one answer was lost, so by default a follower may serve reads up to
+  1250 ms behind the leader. `hearth config validate` and `serve` refuse a threshold below
+  1250 ms (three ticks plus 125 ms). After an election, a node restart or a healed
   partition, a follower is in contact again one round trip later.
 - **Breaking (cluster mode): peer wire format**: the cluster `AppendEntries` message gains the
   fields `leader_quorum_ack_age_ms` and `follower_stamp_echo`, and its answer the field

@@ -689,4 +689,4 @@ realms:
 #   tls_cert_path:    "/etc/hearth/certs/node1.crt"
 #   tls_key_path:     "/etc/hearth/certs/node1.key"
 #   tls_ca_cert_path: "/etc/hearth/certs/ca.crt"
-#   read_lag_threshold_ms: 1000
+#   read_lag_threshold_ms: 1250

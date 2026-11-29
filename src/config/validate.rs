@@ -1210,11 +1210,12 @@ fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<Valida
             issues.push(ValidationIssue {
                 field: "cluster.read_lag_threshold_ms".to_string(),
                 reason: format!(
-                    "{threshold} ms is below the minimum of {} ms (4 x the {} ms Raft \
-                     heartbeat): a healthy follower would fall out of contact and refuse \
-                     reads whenever one heartbeat is late",
+                    "{threshold} ms is below the minimum of {} ms (three {} ms Raft ticks \
+                     plus {} ms): a healthy follower would fall out of contact and refuse \
+                     reads whenever one heartbeat answer is lost",
                     ClusterConfig::MIN_READ_LAG_THRESHOLD_MS,
-                    ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS
+                    ClusterConfig::RAFT_TICK_INTERVAL_MS,
+                    ClusterConfig::READ_LAG_MARGIN_MS
                 ),
             });
         }

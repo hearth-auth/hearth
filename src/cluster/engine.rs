@@ -3346,29 +3346,57 @@ mod tests {
         assert!(!gate.allows_at(1_000));
     }
 
-    /// With the default threshold (1000 ms) and the 250 ms heartbeat, an
-    /// idle follower stays in contact: each heartbeat echoes the answer to
-    /// the previous one, one heartbeat plus one round trip old, and the next
-    /// heartbeat arrives well before that contact expires.
-    #[test]
-    fn idle_heartbeats_keep_a_follower_in_contact_at_the_default_threshold() {
+    /// Drives an idle follower's gate, at the default threshold, through 40
+    /// heartbeats on openraft's tick, and returns the first millisecond at
+    /// which it refused a read, if any. openraft 0.9 sends a heartbeat only on
+    /// a tick, every [`ClusterConfig::RAFT_TICK_INTERVAL_MS`] (375 ms), and
+    /// each heartbeat echoes the stamp of the latest answer the leader
+    /// received: the answers to the heartbeats in `lost` never reach it.
+    /// `slack` stands for the time from a heartbeat's arrival to its recorded
+    /// contact, and for the tick's jitter.
+    fn first_refusal_of_an_idle_follower(lost: &[u64]) -> Option<u64> {
         use openraft::raft::AppendEntriesResponse as R;
         let gate = ReadGate::new(ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS);
         gate.note_applied(7);
         let reach = LogReach::of(&append_request(Some(7), &[], Some(7)));
-        let heartbeat = ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS;
-        let round_trip = 50;
+        let tick = ClusterConfig::RAFT_TICK_INTERVAL_MS;
+        let slack = 100;
         let first = 10_000;
-        let mut answered = first - heartbeat;
+        let mut echoed = first - tick;
         for beat in 0..40 {
-            let arrival = first + beat * heartbeat;
-            let contact_ms = gate.echoed_ms_at(Some(gate.stamp_at(answered)), arrival);
+            let arrival = first + beat * tick;
+            let contact_ms = gate.echoed_ms_at(Some(gate.stamp_at(echoed)), arrival);
             note_append_entries(&gate, contact_ms, Some(100), reach, &R::Success);
-            answered = arrival;
-            for now in arrival..arrival + heartbeat + round_trip {
-                assert!(gate.allows_at(now), "in contact at {now}");
+            if !lost.contains(&beat) {
+                echoed = arrival;
+            }
+            let next_contact = arrival + tick + slack;
+            if let Some(now) = (arrival..next_contact).find(|&now| !gate.allows_at(now)) {
+                return Some(now);
             }
         }
+        None
+    }
+
+    /// #957: at the default threshold an idle follower stays in contact.
+    /// Each heartbeat echoes the answer to the one before it, a tick old, so
+    /// its contact must last two ticks, until the next heartbeat counts.
+    #[test]
+    fn idle_heartbeats_keep_a_follower_in_contact_at_the_default_threshold() {
+        assert_eq!(first_refusal_of_an_idle_follower(&[]), None);
+    }
+
+    /// #957: an answer to a heartbeat that is lost or times out never updates
+    /// the leader's echo, so the next heartbeat echoes the answer before it
+    /// again, and the contact must last three ticks. At the default
+    /// threshold the follower stays in contact.
+    #[test]
+    fn an_idle_follower_stays_in_contact_through_one_lost_heartbeat_answer() {
+        assert_eq!(
+            first_refusal_of_an_idle_follower(&[10]),
+            None,
+            "refused a read after the answer to heartbeat 10 was lost"
+        );
     }
 
     /// Task 1.6: a deposed leader cut off with this follower. Its heartbeats

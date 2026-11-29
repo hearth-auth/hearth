@@ -26,5 +26,5 @@ A node SHALL serve a read only while it is in contact. A node that is not in con
 - **THEN** that message gives the follower no contact
 
 #### Scenario: A threshold below the heartbeat floor
-- **WHEN** `cluster.read_lag_threshold_ms` is less than `4 ×` the Raft heartbeat interval of `250 ms`, that is less than `1000 ms`
+- **WHEN** `cluster.read_lag_threshold_ms` is less than three Raft ticks of `375 ms` (openraft 0.9 ticks, and sends heartbeats, at `1.5 ×` the `250 ms` heartbeat interval) plus a `125 ms` margin, that is less than `1250 ms`
 - **THEN** `hearth config validate` exits with `1` and names `cluster.read_lag_threshold_ms`

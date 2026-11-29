@@ -188,7 +188,7 @@ follower; a lost reply applied once and never retried; the leader killed mid-for
 A cluster node serves a read, and accepts a token or session, only while it is **in contact**
 ([CONSISTENCY.md](../dev/CONSISTENCY.md) R2, V2):
 
-* a **follower**, within `cluster.read_lag_threshold_ms` (default and minimum 1000 ms) of the
+* a **follower**, within `cluster.read_lag_threshold_ms` (default and minimum 1250 ms) of the
   time, on its own clock, that the last `AppendEntries` it accepted echoes back: the follower's
   answer to the leader's previous request, which the leader received before it sent this one.
   The leader must have had a quorum acknowledgement less than 2 s before it sent the request,
@@ -210,11 +210,12 @@ retry a `503` `HEARTH_CLUSTER_UNAVAILABLE` on another node. Do not treat it as a
 token may still be valid. A browser whose request reaches such a node is sent to the sign-in
 page; route browser traffic by `/readyz` too.
 
-The Raft heartbeat is 250 ms. Each heartbeat's contact counts from the follower's answer to the
-previous one, so it is about one heartbeat and one round trip old when it arrives; the smallest
-threshold leaves a healthy follower in contact for about three more heartbeats.
-`hearth config validate` and `hearth serve` refuse a `cluster.read_lag_threshold_ms` below
-1000 ms. After an election, a node restart or a healed partition, a follower is in contact again
+The Raft heartbeat setting is 250 ms, and openraft sends a heartbeat on each of its ticks, every
+375 ms. Each heartbeat's contact counts from the follower's answer to the previous one, so it is
+one tick old when it arrives and must last until the next heartbeat; if one answer is lost, the
+next heartbeat echoes the answer before it again, and the contact must last three ticks. The
+smallest threshold, 1250 ms, is three ticks plus a 125 ms margin. `hearth config validate` and
+`hearth serve` refuse a `cluster.read_lag_threshold_ms` below 1250 ms. After an election, a node restart or a healed partition, a follower is in contact again
 after one round trip with the leader.
 
 ### Peer transport and message sizes

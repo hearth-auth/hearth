@@ -281,7 +281,7 @@ When present, Hearth starts a Raft engine and participates in peer-to-peer log r
 | `tls_cert_path` | path | — | **Required.** Path to this node's PEM certificate (presented to peers during mTLS). |
 | `tls_key_path` | path | — | **Required.** Path to this node's PEM private key. |
 | `tls_ca_cert_path` | path | — | **Required.** Path to the CA certificate used to verify peer certificates. All nodes must share the same CA. |
-| `read_lag_threshold_ms` | integer | `1000` | Read gate. A follower serves reads only within this many milliseconds of the time, on its own clock, that the last `AppendEntries` it accepted from a leader with a recent quorum acknowledgement echoes back (its answer to the leader's previous request), once it applied that leader's commit index; a leader only within this many milliseconds of its last quorum acknowledgement. Every 50 ms the node also estimates its lag as 5 ms per received-but-unapplied Raft entry, and refuses reads above this value. Refused reads answer `503` / `HEARTH_CLUSTER_UNAVAILABLE`. Minimum `1000` (four times the 250 ms Raft heartbeat); `config validate` refuses less. |
+| `read_lag_threshold_ms` | integer | `1250` | Read gate. A follower serves reads only within this many milliseconds of the time, on its own clock, that the last `AppendEntries` it accepted from a leader with a recent quorum acknowledgement echoes back (its answer to the leader's previous request), once it applied that leader's commit index; a leader only within this many milliseconds of its last quorum acknowledgement. Every 50 ms the node also estimates its lag as 5 ms per received-but-unapplied Raft entry, and refuses reads above this value. Refused reads answer `503` / `HEARTH_CLUSTER_UNAVAILABLE`. Minimum `1250`: three 375 ms Raft ticks (openraft sends a heartbeat once per tick, 1.5 times the 250 ms heartbeat setting), so a follower stays in contact when one heartbeat answer is lost, plus a 125 ms margin; `config validate` refuses less. |
 | `write_timeout_ms` | integer | `10000` | Upper bound on how long a single replicated write waits for quorum commit before the caller is told the outcome is **unknown**. See the write-bound note below. |
 
 ```yaml
@@ -297,7 +297,7 @@ cluster:
   tls_cert_path: "/etc/hearth/certs/node1.crt"
   tls_key_path:  "/etc/hearth/certs/node1.key"
   tls_ca_cert_path: "/etc/hearth/certs/ca.crt"
-  read_lag_threshold_ms: 1000  # optional — omit to use the default
+  read_lag_threshold_ms: 1250  # optional — omit to use the default
   write_timeout_ms: 10000      # optional — omit to use the default
 ```
 
@@ -2154,7 +2154,7 @@ Every field's default value at a glance.
 | `server` | `trusted_proxies` | `[]` (disabled) |
 | `server` | `trust_forwarded_proto` | `false` |
 | `cluster` | `peer_address` | `"127.0.0.1:8421"` |
-| `cluster` | `read_lag_threshold_ms` | `1000` |
+| `cluster` | `read_lag_threshold_ms` | `1250` |
 | `cluster` | `write_timeout_ms` | `10000` |
 | `storage` | `data_dir` | `"./data"` |
 | `storage` | `wal_max_size_bytes` | `268435456` (256 MiB) |
