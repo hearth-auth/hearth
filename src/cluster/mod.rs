@@ -96,7 +96,7 @@ pub trait ReplicatedWriteObserver: Send + Sync {
 
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
-    StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
+    MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
 };
 pub use log_store::{ClusterIdentity, HearthLogReader, HearthLogStore};
 pub use network::{HearthNetworkFactory, PeerFaults};

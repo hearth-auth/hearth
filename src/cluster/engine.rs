@@ -64,6 +64,11 @@ use crate::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine,
 };
 
+#[path = "engine_membership.rs"]
+mod membership;
+
+pub use membership::MembershipChange;
+
 // ── Error types ───────────────────────────────────────────────────────────────
 
 /// Error produced by cluster-layer storage operations.
@@ -161,6 +166,23 @@ pub enum ClusterError {
         /// The lowest node ID of the membership.
         designated: u64,
     },
+
+    /// The membership planner refused the change (`cluster-membership-changes`
+    /// design decision 7), or another change is running on this node.
+    /// Nothing was proposed.
+    #[error("membership change refused: {0:?}")]
+    MembershipRefused(crate::cluster::membership_plan::Refusal),
+
+    /// A membership change was proposed and its outcome is unknown: its
+    /// commit was not seen within `cluster.write_timeout_ms`, or this node
+    /// stopped leading during it. The change may still commit; the caller
+    /// re-reads the membership before retrying (each call is idempotent on
+    /// its target state).
+    #[error(
+        "the membership change was proposed and its outcome is unknown ({reason}); re-read the \
+         membership before retrying"
+    )]
+    MembershipOutcomeUnknown { reason: String },
 
     /// Raft or runtime error.
     #[error("raft: {0}")]
@@ -328,6 +350,9 @@ pub struct ClusterEngine {
     /// The replicated retired-ID set the state machine applies to (shared
     /// with it, like `observer_slot`). `None` in single-node mode.
     retired: Option<Arc<RetiredNodes>>,
+    /// Online membership changes (see [`membership`]). `None` in single-node
+    /// mode.
+    membership: Option<membership::MembershipOps>,
 }
 
 impl ClusterEngine {
@@ -358,6 +383,7 @@ impl ClusterEngine {
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: None,
             retired: None,
+            membership: None,
         }
     }
 
@@ -503,6 +529,7 @@ impl ClusterEngine {
             Some(f) => network_factory.with_peer_faults(f),
             None => network_factory,
         };
+        let membership = membership::MembershipOps::new(network_factory.peer_acks());
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
@@ -562,6 +589,7 @@ impl ClusterEngine {
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: Some(cluster_identity),
             retired: Some(retired),
+            membership: Some(membership),
         })
     }
 
@@ -2475,13 +2503,17 @@ pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::Storage
         ClusterError::ReadsFenced { cause, .. } => unavailable(cause, &e),
         ClusterError::WriteTimeout { .. }
         | ClusterError::ForwardOutcomeUnknown { .. }
-        | ClusterError::NotAppliedLocally { .. } => StorageError::ClusterWriteOutcomeUnknown {
-            reason: format!("raft: {e}"),
-        },
+        | ClusterError::NotAppliedLocally { .. }
+        | ClusterError::MembershipOutcomeUnknown { .. } => {
+            StorageError::ClusterWriteOutcomeUnknown {
+                reason: format!("raft: {e}"),
+            }
+        }
         e @ (ClusterError::CommandTooLarge { .. }
         | ClusterError::ForwardRejected { .. }
         | ClusterError::AlreadyInitialized(_)
-        | ClusterError::NotTheInitialiser { .. }) => {
+        | ClusterError::NotTheInitialiser { .. }
+        | ClusterError::MembershipRefused(_)) => {
             StorageError::Io(std::io::Error::other(format!("raft: {e}")))
         }
         ClusterError::Raft(msg) => StorageError::Io(std::io::Error::other(format!("raft: {msg}"))),
