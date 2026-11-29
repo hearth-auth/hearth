@@ -8,9 +8,10 @@
 //! applied that index before it returns — so the caller reads its own write on
 //! the node it wrote to.
 //!
-//! Every test here stands up **three real nodes** on loopback (real openraft,
-//! real mTLS gRPC sockets) and sends the writes to a **follower**. The fixture
-//! lives in `tests/cluster_fixture/`; nextest runs this binary in the `three-node-cluster`
+//! Every test here stands up **real nodes** on loopback (real openraft, real
+//! mTLS gRPC sockets; three, or two for the new-follower case of #961) and
+//! sends the writes to a **follower**. The fixture lives in
+//! `tests/cluster_fixture/`; nextest runs this binary in the `three-node-cluster`
 //! group so it never shares the machine with another cluster.
 
 #![allow(clippy::unwrap_used)]
@@ -26,7 +27,10 @@ use cluster_fixture::{
     blocking, counter, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
 };
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
-use hearth::cluster::ClusterEngine;
+use hearth::cluster::peer_identity::PeerStanding;
+use hearth::cluster::{
+    ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer,
+};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
@@ -754,4 +758,224 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
     assert_applied_at_most_once(&cluster, &survivor_ids, &realm, &claims, &incs).await;
 
     cluster.shutdown();
+}
+
+// ── A new follower before it holds the cluster ID (#961) ─────────────────────
+
+/// Node 2's peer dispatcher: the engine's own, except that it holds every
+/// cluster-ID adoption until the test releases it. The peer server calls
+/// `adopt_cluster_id` only once Raft has accepted the leader's RPC, so while
+/// it is held the node knows its leader (and the leader's address) but holds
+/// no cluster ID: the window of #961, held open for as long as the test
+/// needs it. On a real node it lasts about one `raft.db` fsync.
+///
+/// The held adoption runs on a task of its own: the leader gives up on an
+/// `AppendEntries` after one heartbeat interval, which drops the peer
+/// server's handler, and the test wants the adoption to finish on release,
+/// as a slow fsync would.
+struct HeldAdoption {
+    engine: Arc<ClusterEngine>,
+    release: tokio::sync::watch::Receiver<bool>,
+}
+
+impl IncomingRpcDispatch for HeldAdoption {
+    fn cluster_id(&self) -> Option<ClusterId> {
+        IncomingRpcDispatch::cluster_id(&*self.engine)
+    }
+
+    fn peer_standing(&self, node: u64) -> PeerStanding {
+        IncomingRpcDispatch::peer_standing(&*self.engine, node)
+    }
+
+    async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+        let engine = Arc::clone(&self.engine);
+        let mut release = self.release.clone();
+        tokio::spawn(async move {
+            release
+                .wait_for(|released| *released)
+                .await
+                .map_err(|e| e.to_string())?;
+            IncomingRpcDispatch::adopt_cluster_id(&*engine, id).await
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    async fn append_entries(
+        &self,
+        payload: &[u8],
+        leader_quorum_ack_age_ms: Option<u64>,
+        follower_stamp_echo: Option<FollowerStamp>,
+        arrived: std::time::Instant,
+    ) -> Result<LeaderRpcAnswer, String> {
+        IncomingRpcDispatch::append_entries(
+            &*self.engine,
+            payload,
+            leader_quorum_ack_age_ms,
+            follower_stamp_echo,
+            arrived,
+        )
+        .await
+    }
+
+    async fn vote(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::vote(&*self.engine, payload).await
+    }
+
+    async fn install_snapshot(&self, payload: &[u8]) -> Result<LeaderRpcAnswer, String> {
+        IncomingRpcDispatch::install_snapshot(&*self.engine, payload).await
+    }
+
+    async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_write(&*self.engine, payload).await
+    }
+}
+
+/// Nodes 1 and 2 of one cluster; node 1 initialised it and leads, and node
+/// 2's adoption of the cluster ID is held ([`HeldAdoption`]) until
+/// `release` sends `true`.
+struct HeldNewFollower {
+    leader: Arc<ClusterEngine>,
+    follower: Arc<ClusterEngine>,
+    follower_faults: Arc<hearth::cluster::PeerFaults>,
+    release: tokio::sync::watch::Sender<bool>,
+    _tempdir: tempfile::TempDir,
+}
+
+/// Starts [`HeldNewFollower`] and returns once node 2 is in the window of
+/// #961: its Raft accepted the leader's entries, so it knows the leader and
+/// its address, and it holds no cluster ID.
+async fn held_new_follower() -> HeldNewFollower {
+    use hearth::cluster::{HearthNode, PeerFaults, PeerServer};
+    use hearth::config::ClusterConfig;
+    use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
+    use std::collections::BTreeMap;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tempdir = tempfile::tempdir().unwrap();
+    let (ca_path, leafs) = cluster_fixture::generate_cluster_certs(tempdir.path(), 2);
+    let ports = cluster_fixture::pick_free_loopback_ports(2);
+    let (release, held) = tokio::sync::watch::channel(false);
+
+    let mut nodes = Vec::new();
+    let mut members = BTreeMap::new();
+    for (i, (cert_path, key_path)) in leafs.into_iter().enumerate() {
+        let id = i as u64 + 1;
+        let data_dir = tempdir.path().join(format!("node-{id}-data"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let storage_cfg = StorageConfig::dev(data_dir);
+        let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
+        let cfg = ClusterConfig {
+            node_id: id,
+            peer_address: format!("127.0.0.1:{}", ports[i]),
+            peers: vec![],
+            tls_cert_path: cert_path,
+            tls_key_path: key_path,
+            tls_ca_cert_path: ca_path.clone(),
+            read_lag_threshold_ms: Some(30_000),
+            write_timeout_ms: None,
+            experimental_opt_in: true,
+        };
+        let faults = PeerFaults::new();
+        let engine = Arc::new(
+            ClusterEngine::build_clustered_with_peer_faults(
+                inner,
+                &cfg,
+                &storage_cfg,
+                Arc::clone(&faults),
+            )
+            .await
+            .unwrap(),
+        );
+        let server = PeerServer::bind(&cfg).await.unwrap();
+        let pending = std::future::pending::<()>();
+        if id == 2 {
+            let dispatch = Arc::new(HeldAdoption {
+                engine: Arc::clone(&engine),
+                release: held.clone(),
+            });
+            tokio::spawn(server.serve_with_shutdown(dispatch, pending));
+        } else {
+            tokio::spawn(server.serve_with_shutdown(Arc::clone(&engine), pending));
+        }
+        members.insert(
+            id,
+            HearthNode {
+                addr: cfg.peer_address.clone(),
+            },
+        );
+        nodes.push((engine, faults));
+    }
+    let (follower, follower_faults) = nodes.pop().unwrap();
+    let (leader, _) = nodes.pop().unwrap();
+    leader.initialize_cluster(members).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let m = follower.raft_metrics().unwrap();
+        if m.current_leader == Some(1) && m.membership_config.membership().get_node(&1).is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "node 2 never learnt its leader: {m:?}"
+        );
+        // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for Raft metrics, which have no notification hook here
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(follower.cluster_id(), None, "node 2 adopted the cluster ID");
+    HeldNewFollower {
+        leader,
+        follower,
+        follower_faults,
+        release,
+        _tempdir: tempdir,
+    }
+}
+
+/// #961: a new follower learns its leader from the leader's first
+/// `AppendEntries` that Raft accepts, and adopts the cluster ID only after
+/// that, once the ID is on disk. A write it forwarded in between carried no
+/// cluster ID, and the leader refused it (`WRONG_CLUSTER`) as it must: on
+/// `serve` that write is a start-up write, and the node failed to start.
+///
+/// The follower must treat "no cluster ID yet" like "no leader yet": send
+/// nothing, wait for the ID within the write's bound, then forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_follower_forwards_no_write_before_it_holds_the_cluster_id() {
+    let nodes = held_new_follower().await;
+    let cluster_id = nodes
+        .leader
+        .cluster_id()
+        .expect("the initialiser holds a cluster ID");
+
+    let engine = Arc::clone(&nodes.follower);
+    let r = realm();
+    let mut put = tokio::spawn(async move { engine.put(&r, b"k", b"v").await });
+    // Far inside the write's bound (10 s + 2 s): a fixed follower is still
+    // waiting for its cluster ID here, a broken one has long been refused.
+    if let Ok(done) = tokio::time::timeout(Duration::from_secs(2), &mut put).await {
+        panic!(
+            "node 2 forwarded a write before it held the cluster ID, and it ended: {:?}",
+            done.unwrap()
+        );
+    }
+    assert_eq!(
+        nodes.follower_faults.forwards_sent(1),
+        0,
+        "node 2 sent the leader a forward that carries no cluster ID"
+    );
+
+    nodes.release.send(true).unwrap();
+    let done = tokio::time::timeout(Duration::from_secs(20), put)
+        .await
+        .expect("the write never ended once node 2 held the cluster ID");
+    done.unwrap()
+        .expect("the write failed once node 2 held the cluster ID");
+    assert_eq!(nodes.follower.cluster_id(), Some(cluster_id));
+    assert_eq!(
+        nodes.follower_faults.forwards_sent(1),
+        1,
+        "the write was forwarded once, with the cluster ID"
+    );
 }
