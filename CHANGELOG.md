@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [4.16.0] — 2026-11-29
+
 ### Changed
 - **Breaking (cluster mode): peers prove their node ID and cluster ID** (OpenSpec change
   `cluster-membership-changes`, phase 1; #652). Each peer certificate must name its node's
