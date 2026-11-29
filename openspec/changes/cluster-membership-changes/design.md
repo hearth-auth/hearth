@@ -68,6 +68,8 @@ CLI: `hearth cluster members list|add|promote|remove|replace --url <base> --toke
 
 A call whose commit wait times out answers `503` with `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`. The caller re-reads `GET /admin/cluster/members`. Every call is idempotent on its target state: promoting a voter, or removing a retired ID, answers `200` with no change.
 
+**Owner decision (2026-11-29, planner gap 1): a repeated add.** An add whose node ID is already a member at the same address, and is not retired, answers success with no change: it is a retry of an add whose answer was lost after its entry committed. "Member" means a learner or a voter, so a retry that arrives after the node was also promoted still succeeds and proposes nothing. The same ID at another address, and a retired ID, still answer `409` `HEARTH_CLUSTER_NODE_ID_USED`.
+
 **Schema.** The existing `/admin/cluster/*` endpoints use hand-written JSON DTOs documented in `docs/api/openapi.supplement.yaml`, with node IDs as JSON numbers.
 
 | Option | Pros | Cons |
@@ -149,9 +151,9 @@ All rules live in one pure function, `plan_membership_change(current membership,
 |---|---|
 | Not the leader and the leader is unknown | `503` `HEARTH_CLUSTER_UNAVAILABLE` |
 | A membership entry is uncommitted, or the configuration is joint | `409` `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS` |
-| The new voter set has fewer than 3 voters | `409` `HEARTH_CLUSTER_TOO_FEW_VOTERS` |
+| The new voter set has fewer voters than the current one, and fewer than 3 | `409` `HEARTH_CLUSTER_TOO_FEW_VOTERS` |
 | The new voter set, or the joint configuration, has no quorum among the voters that acknowledged the leader within the last 2 election timeouts | `409` `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE` |
-| The node ID is a member (for add) or is retired | `409` `HEARTH_CLUSTER_NODE_ID_USED` |
+| The node ID is a member at another address (for add) or is retired | `409` `HEARTH_CLUSTER_NODE_ID_USED` |
 | The address is another member's address | `409` `HEARTH_CLUSTER_ADDRESS_IN_USE` |
 | Promote or replace with a learner that is not caught up, or fails preflight | `409` `HEARTH_CLUSTER_LEARNER_NOT_READY` with the reason |
 | Remove or replace the current leader | `409` `HEARTH_CLUSTER_TARGET_IS_LEADER`; step it down first |
@@ -159,7 +161,10 @@ All rules live in one pure function, `plan_membership_change(current membership,
 Owner choices inside this table (each recommendation approved 2026-11-26):
 
 - **Minimum of 3 voters.** Pro: a cluster never shrinks into a size with no fault tolerance by accident. Con: a 3-node cluster cannot drop to 2 on purpose. The alternative is no minimum. **Recommendation: minimum 3.** An operator who wants one node uses single-node mode.
+  **Owner decision (2026-11-29, planner gap 3):** the floor applies only to a plan that leaves fewer voters than before and fewer than 3. A cluster formed with 1 or 2 voters can add learners, promote them, remove learners and replace a voter. A 3-voter cluster still cannot drop to 2, and a 2-voter cluster cannot drop to 1.
 - **Removing the leader.** openraft allows it: the leader commits the change and steps down. Pro of allowing: one call. Con: the change's outcome depends on an election, which adds failure paths to test. **Recommendation: refuse**, and point to `POST /admin/cluster/transfer-leadership`.
+- **Precedence (owner decision 2026-11-29, planner gap 4).** The rules are checked in the table's order, and the first that fails is the answer. For example, removing the leader of a 3-voter cluster answers `HEARTH_CLUSTER_TOO_FEW_VOTERS`, not `HEARTH_CLUSTER_TARGET_IS_LEADER`.
+- **"Acknowledged the leader" (planner gap 5, task 2.4).** openraft 0.9 reports no per-follower acknowledgement time, so Hearth records one. The leader's peer client stores, per peer, the time it sent the latest `AppendEntries` that the peer answered under the leader's current vote with anything but a higher vote (an identity refusal is no answer). A member acknowledged the leader when that time is within the last 2 election timeouts, `2 × election_timeout_max` = 6 s. The leader always counts itself. An answer from an earlier leadership of the same node does not count.
 - **Which node takes the call.** Leader only (a follower answers `409` with `leader_id`) is less code, but the operator cannot reach the leader's HTTP address from a peer ID. **Recommendation: any node**, forwarding over a new internal `ForwardMembershipChange` RPC, as writes are forwarded (H-3).
 
 ### 8. An interrupted change

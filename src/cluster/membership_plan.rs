@@ -14,9 +14,9 @@
 //! |---|---|
 //! | This node does not lead and knows no leader | [`Refusal::Unavailable`] |
 //! | The newest membership entry is uncommitted, or joint | [`Refusal::InProgress`] |
-//! | The voter set after the change has fewer than [`MIN_VOTERS`] voters | [`Refusal::TooFewVoters`] |
+//! | The voter set after the change has fewer voters than before, and fewer than [`MIN_VOTERS`] | [`Refusal::TooFewVoters`] |
 //! | The voter set after the change, or the joint configuration, has no majority among the members that acknowledged the leader | [`Refusal::NoQuorumAfterChange`] |
-//! | The ID to add is a member, or the ID to add or promote is retired | [`Refusal::NodeIdUsed`] |
+//! | The ID to add is a member at another address, or the ID to add or promote is retired | [`Refusal::NodeIdUsed`] |
 //! | The address to add is another member's | [`Refusal::AddressInUse`] |
 //! | The learner to promote, or the replacement, is not ready | [`Refusal::LearnerNotReady`] |
 //! | The voter to remove or replace is the leader | [`Refusal::TargetIsLeader`] |
@@ -24,7 +24,10 @@
 //! Between the second rule and the third, a request whose target state
 //! already holds is answered [`Plan::Unchanged`] (design decision 1: every
 //! call is idempotent on its target state), and a request whose node ID does
-//! not have the role it acts on is refused with [`Refusal::WrongRole`].
+//! not have the role it acts on is refused with [`Refusal::WrongRole`]. The
+//! target state of an add holds when its ID is a member, learner or voter,
+//! at the same address and is not retired: a retry of an add that committed
+//! (owner decision on planner gap 1, 2026-11-29).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +35,9 @@ use openraft::{ChangeMembers, Membership};
 
 use crate::cluster::types::HearthNode;
 
-/// The fewest voters a membership change may leave (design decision 7).
+/// The fewest voters a change that shrinks the voter set may leave (design
+/// decision 7). A cluster with fewer voters may still grow (owner decision on
+/// planner gap 3, 2026-11-29).
 pub const MIN_VOTERS: usize = 3;
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
@@ -189,9 +194,9 @@ pub enum VoterStep {
 }
 
 /// A voter change the planner accepted. Only [`plan_membership_change`]
-/// makes one, so its new voter set has at least [`MIN_VOTERS`] voters, and
-/// both voter sets had a majority of acknowledged members when it was
-/// planned.
+/// makes one, so its new voter set has at least [`MIN_VOTERS`] voters or no
+/// fewer than its old one, and both voter sets had a majority of
+/// acknowledged members when it was planned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoterChange {
     step: VoterStep,
@@ -258,15 +263,15 @@ pub enum Refusal {
     /// A membership entry is uncommitted, or the configuration is joint:
     /// `409` `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`.
     InProgress,
-    /// The voter set after the change would have fewer than [`MIN_VOTERS`]
-    /// voters: `409` `HEARTH_CLUSTER_TOO_FEW_VOTERS`.
+    /// The voter set after the change would have fewer voters than before,
+    /// and fewer than [`MIN_VOTERS`]: `409` `HEARTH_CLUSTER_TOO_FEW_VOTERS`.
     TooFewVoters,
     /// The voter set after the change, or the joint configuration, has no
     /// majority among the members that acknowledged the leader: `409`
     /// `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`.
     NoQuorumAfterChange,
-    /// The node ID to add is a member, or the ID to add or promote is
-    /// retired: `409` `HEARTH_CLUSTER_NODE_ID_USED`.
+    /// The node ID to add is a member at another address, or the ID to add
+    /// or promote is retired: `409` `HEARTH_CLUSTER_NODE_ID_USED`.
     NodeIdUsed,
     /// The address to add is another member's: `409`
     /// `HEARTH_CLUSTER_ADDRESS_IN_USE`.
@@ -327,7 +332,7 @@ pub fn plan_membership_change(
         Draft::Voters { new, .. } => new,
         Draft::AddLearner { .. } | Draft::RemoveLearner { .. } => &members.voters,
     };
-    if after.len() < MIN_VOTERS {
+    if after.len() < members.voters.len() && after.len() < MIN_VOTERS {
         return Err(Refusal::TooFewVoters);
     }
     // For a voter change the joint configuration needs a majority of both
@@ -382,10 +387,16 @@ impl<'a> Members<'a> {
     fn draft(&self, request: &MembershipRequest) -> Result<Option<Draft>, Refusal> {
         let voters = &self.voters;
         let draft = match request {
-            MembershipRequest::Add { node_id, addr } => Draft::AddLearner {
-                node_id: *node_id,
-                addr: addr.clone(),
-            },
+            MembershipRequest::Add { node_id, addr } => {
+                let here = self.membership.get_node(node_id);
+                if here.is_some_and(|node| node.addr == *addr) && !self.retired.contains(node_id) {
+                    return Ok(None);
+                }
+                Draft::AddLearner {
+                    node_id: *node_id,
+                    addr: addr.clone(),
+                }
+            }
             MembershipRequest::Promote { node_id } => {
                 if voters.contains(node_id) {
                     return Ok(None);

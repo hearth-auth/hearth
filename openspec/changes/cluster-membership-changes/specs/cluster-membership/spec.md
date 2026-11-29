@@ -64,11 +64,16 @@ Every change to the set of voters SHALL pass through a joint configuration that 
 - **THEN** the second call gets `409` with `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`
 
 ### Requirement: A change never leaves the cluster without a quorum
-Hearth SHALL refuse a change whose new voter set has fewer than `3` voters. It SHALL answer `409` with `HEARTH_CLUSTER_TOO_FEW_VOTERS`. Hearth SHALL refuse a change when the new voter set, or the joint configuration, has no majority among the voters that recently acknowledged the leader. It SHALL answer `409` with `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`.
+Hearth SHALL refuse a change whose new voter set has fewer voters than the current one and fewer than `3`. It SHALL answer `409` with `HEARTH_CLUSTER_TOO_FEW_VOTERS`. Hearth SHALL refuse a change when the new voter set, or the joint configuration, has no majority among the voters that recently acknowledged the leader. It SHALL answer `409` with `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`.
 
 #### Scenario: Shrinking a 3-voter cluster
 - **WHEN** the operator removes a voter from a cluster of `3` voters
 - **THEN** Hearth answers `409` with `HEARTH_CLUSTER_TOO_FEW_VOTERS`
+
+#### Scenario: Growing a 1-voter cluster
+- **WHEN** a cluster has `1` voter and node `2` is a ready learner
+- **AND** the operator promotes node `2`
+- **THEN** the voters become `1` and `2`
 
 #### Scenario: Removing a live voter while another is dead
 - **WHEN** a cluster has `5` voters and `2` of them are dead
@@ -76,12 +81,18 @@ Hearth SHALL refuse a change whose new voter set has fewer than `3` voters. It S
 - **THEN** Hearth answers `409` with `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`
 
 ### Requirement: Node IDs and addresses are never shared
-Hearth SHALL refuse to add a node ID that is a member or that was ever removed. It SHALL answer `409` with `HEARTH_CLUSTER_NODE_ID_USED`. A removed node ID SHALL stay retired for the life of the cluster. Hearth SHALL refuse to add a node at an address another member has. It SHALL answer `409` with `HEARTH_CLUSTER_ADDRESS_IN_USE`.
+Hearth SHALL refuse to add a node ID that is a member at another address or that was ever removed. It SHALL answer `409` with `HEARTH_CLUSTER_NODE_ID_USED`. An add of a node ID that is a member, learner or voter, at the same address and is not retired SHALL answer success and change nothing. A removed node ID SHALL stay retired for the life of the cluster. Hearth SHALL refuse to add a node at an address another member has. It SHALL answer `409` with `HEARTH_CLUSTER_ADDRESS_IN_USE`.
 
 #### Scenario: A replacement reuses the dead node's ID
 - **WHEN** voter `3` was replaced by node `4`
 - **AND** the operator adds a node with ID `3`
 - **THEN** Hearth answers `409` with `HEARTH_CLUSTER_NODE_ID_USED`
+
+#### Scenario: An add is repeated
+- **WHEN** node `4` was added at `10.0.0.4:8421`
+- **AND** the operator adds node `4` at `10.0.0.4:8421` again
+- **THEN** Hearth answers success
+- **AND** no membership entry is proposed
 
 #### Scenario: A new node at a member's address
 - **WHEN** voter `2` has address `10.0.0.2:8421`
