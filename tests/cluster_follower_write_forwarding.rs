@@ -787,6 +787,10 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::peer_standing(&*self.engine, node)
     }
 
+    fn expect_cluster_id(&self) {
+        IncomingRpcDispatch::expect_cluster_id(&*self.engine);
+    }
+
     async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
         let engine = Arc::clone(&self.engine);
         let mut release = self.release.clone();

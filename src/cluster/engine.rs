@@ -1081,7 +1081,8 @@ impl ClusterEngine {
     /// for acknowledgements that cannot arrive. Every caller above this is an
     /// HTTP handler holding a connection and, on the login path, an advisory
     /// lock, so every wait here is bounded: the local proposal by
-    /// `cluster.write_timeout_ms` (default 10 s), finding a leader and the
+    /// `cluster.write_timeout_ms` (default 10 s), finding a leader (and, on a
+    /// new follower, the cluster ID it adopts from that leader, #961) and the
     /// forwarded call together by that plus a 2 s grace, and the local apply
     /// wait by `cluster.write_timeout_ms` again. A timeout does **not** cancel
     /// a proposal — openraft may still commit it afterwards — so it is
@@ -1120,6 +1121,7 @@ impl ClusterEngine {
                 // This node has just been elected: propose it here.
                 continue;
             }
+            self.await_cluster_id(deadline).await?;
             let leader_addr = self.node_addr(leader);
             forwards += 1;
             match self
@@ -1205,6 +1207,30 @@ impl ClusterEngine {
                 leader_addr: self.current_leader_addr(),
             }),
         }
+    }
+
+    /// Waits (until `deadline`) until this node may forward a write: a
+    /// node that a leader offered a cluster ID forwards nothing before it
+    /// holds one, since the leader refuses a forward that carries none
+    /// (`WRONG_CLUSTER`). A new follower learns its leader from the first
+    /// leader RPC Raft accepts, and the peer server adopts that leader's
+    /// cluster ID only after that, once it is on disk (#961). Until then the
+    /// node has no leader to forward to, and a wait that ends without the ID
+    /// is answered as one that found no leader.
+    async fn await_cluster_id(&self, deadline: tokio::time::Instant) -> Result<(), ClusterError> {
+        let Some(identity) = self.cluster_identity.as_ref() else {
+            return Ok(());
+        };
+        if identity.await_forwardable(deadline).await {
+            return Ok(());
+        }
+        warn!(
+            "a leader offered this node a cluster ID that it has not adopted within the write \
+             bound; no write was forwarded"
+        );
+        Err(ClusterError::NotLeader {
+            leader_addr: self.current_leader_addr(),
+        })
     }
 
     /// The peer address of `node` in the current membership.
@@ -1704,6 +1730,12 @@ impl IncomingRpcDispatch for ClusterEngine {
             PeerStanding::Retired
         } else {
             PeerStanding::NotAMember
+        }
+    }
+
+    fn expect_cluster_id(&self) {
+        if let Some(identity) = &self.cluster_identity {
+            identity.expect();
         }
     }
 

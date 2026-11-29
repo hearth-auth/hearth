@@ -45,6 +45,13 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     /// learner, not a member, retired, or unknown on a pristine node.
     fn peer_standing(&self, node: u64) -> PeerStanding;
 
+    /// Records that a leader RPC which passed the identity checks offers
+    /// this pristine node a cluster ID. Called before Raft sees the RPC:
+    /// Raft may name that leader before the node holds the ID, and from now
+    /// on the node forwards no write until it does, since the leader refuses
+    /// a forwarded write that carries no cluster ID (#961).
+    fn expect_cluster_id(&self);
+
     /// Makes `id` this node's cluster ID unless it has one, durably, and
     /// returns the one it holds afterwards. Called once Raft has accepted
     /// the leader RPC that carried `id`, and before it is answered, so the
@@ -184,7 +191,10 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         })
         .map_err(|r| self.refuse(r, Some(&claim), rpc))?;
         let offered = match admission {
-            Admission::AdoptClusterId(id) => Some(id),
+            Admission::AdoptClusterId(id) => {
+                self.dispatch.expect_cluster_id();
+                Some(id)
+            }
             Admission::Serve => None,
         };
         Ok(Admitted { claim, offered })
@@ -579,6 +589,8 @@ impl IncomingRpcDispatch for NoopDispatch {
         PeerStanding::Pristine
     }
 
+    fn expect_cluster_id(&self) {}
+
     async fn adopt_cluster_id(&self, _id: ClusterId) -> Result<ClusterId, String> {
         Err("Raft engine not initialised".to_string())
     }
@@ -641,6 +653,9 @@ mod tests {
         arrivals: Mutex<Vec<Instant>>,
         /// The echo each `AppendEntries` carried.
         echoes: Mutex<Vec<Option<FollowerStamp>>>,
+        /// How many RPCs had reached the dispatcher at each
+        /// `expect_cluster_id`.
+        expected_after: Mutex<Vec<usize>>,
     }
 
     impl FakeDispatch {
@@ -653,6 +668,7 @@ mod tests {
                 standing_looked_up: Mutex::new(Vec::new()),
                 arrivals: Mutex::new(Vec::new()),
                 echoes: Mutex::new(Vec::new()),
+                expected_after: Mutex::new(Vec::new()),
             })
         }
 
@@ -690,6 +706,12 @@ mod tests {
                 3 => PeerStanding::Retired,
                 _ => PeerStanding::NotAMember,
             }
+        }
+
+        fn expect_cluster_id(&self) {
+            let served = self.served.load(Ordering::SeqCst);
+            self.expected_after.lock().unwrap().push(served);
+            self.identity.expect();
         }
 
         async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
@@ -892,6 +914,56 @@ mod tests {
         let other = send(&handler, &ca, (Some(B), 1, 2), 1).await;
         assert_eq!(refusal(other), PeerRefusal::WrongCluster);
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
+    }
+
+    /// #961: a pristine node is told to expect a cluster ID by each leader
+    /// RPC that offers one, before the RPC reaches the dispatcher (Raft can
+    /// name the leader before the ID is adopted), and also when Raft then
+    /// rejects it. A vote, a leader that sends no ID (a cluster an older
+    /// release formed) and an RPC to a node that holds a membership offer
+    /// none.
+    #[tokio::test]
+    async fn a_pristine_node_expects_a_cluster_id_before_raft_sees_the_offer() {
+        let ca = TestCa::new();
+        let certs = cert_of(&ca, 1);
+        let member = FakeDispatch::new(ClusterIdentity::in_memory(None), false);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&member));
+        send(&handler, &ca, (Some(A), 1, 2), 1)
+            .await
+            .expect("served");
+        assert_eq!(*member.expected_after.lock().unwrap(), Vec::<usize>::new());
+
+        let pristine = FakeDispatch::new(ClusterIdentity::in_memory(None), true);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&pristine));
+        handler
+            .serve_vote(
+                &metadata(Some(A), 1, 2),
+                Some(&certs),
+                VoteRequest { payload: vec![] },
+            )
+            .await
+            .expect("vote served");
+        send(&handler, &ca, (None, 1, 2), 1).await.expect("served");
+        assert_eq!(
+            *pristine.expected_after.lock().unwrap(),
+            Vec::<usize>::new(),
+            "expected a cluster ID nobody offered"
+        );
+
+        let rejected = AppendEntriesRequest {
+            payload: REJECTED.to_vec(),
+            ..aer()
+        };
+        handler
+            .serve_append_entries(&metadata(Some(A), 1, 2), Some(&certs), rejected)
+            .await
+            .expect("answered");
+        assert_eq!(pristine.cluster_id(), None);
+        assert_eq!(
+            *pristine.expected_after.lock().unwrap(),
+            vec![2],
+            "the offer was recorded after the RPC reached the dispatcher"
+        );
     }
 
     /// Finding 4 on #955: an `AppendEntries`'s arrival is taken before the
