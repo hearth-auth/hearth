@@ -50,7 +50,7 @@ use crate::cluster::network::{ForwardFailure, HearthNetworkFactory, LeaderForwar
 use crate::cluster::peer_identity::PeerStanding;
 use crate::cluster::read_gate::{leader_contact, LeaderContact, ReadGate, Refusal};
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
-use crate::cluster::state_machine::HearthStateMachine;
+use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
 use crate::cluster::types::{
     ClusterId, FollowerStamp, ForwardedWriteOutcome, HearthLogResponse, HearthNode,
     HearthRaftConfig, RaftCommand,
@@ -325,6 +325,9 @@ pub struct ClusterEngine {
     clock_offset: ClockOffsetMonitor,
     /// This node's cluster ID, kept in `raft.db`. `None` in single-node mode.
     cluster_identity: Option<Arc<ClusterIdentity>>,
+    /// The replicated retired-ID set the state machine applies to (shared
+    /// with it, like `observer_slot`). `None` in single-node mode.
+    retired: Option<Arc<RetiredNodes>>,
 }
 
 impl ClusterEngine {
@@ -354,6 +357,7 @@ impl ClusterEngine {
             forwarding: None,
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: None,
+            retired: None,
         }
     }
 
@@ -471,6 +475,7 @@ impl ClusterEngine {
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
         .with_read_gate(Arc::clone(&read_gate));
+        let retired = state_machine.retired_nodes();
         if state_machine.has_no_applied_state() {
             let log_state = openraft::storage::RaftLogStorage::get_log_state(&mut log_store)
                 .await
@@ -556,6 +561,7 @@ impl ClusterEngine {
             forwarding: Some(forwarding),
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: Some(cluster_identity),
+            retired: Some(retired),
         })
     }
 
@@ -1682,7 +1688,7 @@ impl IncomingRpcDispatch for ClusterEngine {
     }
 
     fn peer_standing(&self, node: u64) -> PeerStanding {
-        let Some(raft) = self.raft.as_ref() else {
+        let (Some(raft), Some(retired)) = (self.raft.as_ref(), self.retired.as_ref()) else {
             return PeerStanding::Pristine;
         };
         let metrics = raft.metrics();
@@ -1691,10 +1697,12 @@ impl IncomingRpcDispatch for ClusterEngine {
         if membership.nodes().next().is_none() {
             PeerStanding::Pristine
         } else if membership.get_node(&node).is_some() {
+            // Still a member though retired: the ID is retired before the
+            // change that removes the node (design decision 6).
             PeerStanding::Member
+        } else if retired.load().contains(&node) {
+            PeerStanding::Retired
         } else {
-            // Retired IDs (`PeerStanding::Retired`) arrive with the
-            // replicated retired-ID set (cluster-membership-changes 2.3).
             PeerStanding::NotAMember
         }
     }
@@ -2128,6 +2136,9 @@ fn min_in_flight_age(req: &AppendEntriesRequest<HearthRaftConfig>, now_micros: i
                     leader_timestamp, ..
                 }
                 | RaftCommand::IncrementU64 {
+                    leader_timestamp, ..
+                }
+                | RaftCommand::RetireNode {
                     leader_timestamp, ..
                 },
             ) => Some(*leader_timestamp),
@@ -4392,6 +4403,38 @@ mod tests {
         );
         assert_eq!(engine.cluster_id(), None);
         assert_eq!(persisted_cluster_id(&engine), None);
+    }
+
+    /// cluster-membership-changes 2.3, through the engine: a peer RPC from a
+    /// retired node ID stands as `Retired` (answered `REMOVED`) once the
+    /// entry that retires it is applied. A member stays a member though its
+    /// ID is retired (the ID is retired before the change that removes the
+    /// node, design decision 6), and any other ID is not a member.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_retired_node_id_stands_as_retired() {
+        use crate::cluster::server::IncomingRpcDispatch;
+
+        let dir = tempdir().unwrap();
+        let engine = clustered_node(dir.path(), 1, &[]).await;
+        assert_eq!(engine.peer_standing(7), PeerStanding::Pristine);
+        let members = engine.initial_members().cloned().unwrap();
+        engine.initialize_cluster(members).await.unwrap();
+        assert_eq!(engine.peer_standing(7), PeerStanding::NotAMember);
+
+        for node_id in [7, 1] {
+            engine
+                .propose(RaftCommand::RetireNode {
+                    leader_timestamp: 0,
+                    node_id,
+                })
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(engine.peer_standing(7), PeerStanding::Retired);
+        assert_eq!(engine.peer_standing(1), PeerStanding::Member);
+        assert_eq!(engine.peer_standing(8), PeerStanding::NotAMember);
     }
 
     /// Finding 1, scenario B: only the designated initialiser (the lowest

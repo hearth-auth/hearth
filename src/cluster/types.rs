@@ -156,6 +156,22 @@ pub enum RaftCommand {
         #[serde(with = "crate::cluster::wire::bytes")]
         key: Vec<u8>,
     },
+    /// Adds `node_id` to the replicated set of retired node IDs
+    /// (cluster-membership-changes design decision 11). A retired ID is never
+    /// a member again: the membership planner refuses to add it, and a peer
+    /// RPC from it is answered `REMOVED` once it is no longer a member. It is
+    /// proposed before the membership change that removes the node (design
+    /// decision 6).
+    ///
+    /// Added after `IncrementU64`, so a node running an older build cannot
+    /// decode it; as with `WriteBatch`, a mixed-version cluster is
+    /// unsupported.
+    RetireNode {
+        /// Leader wall-clock timestamp (microseconds since UNIX epoch).
+        leader_timestamp: i64,
+        /// The node ID to retire.
+        node_id: u64,
+    },
 }
 
 impl RaftCommand {
@@ -184,6 +200,9 @@ impl RaftCommand {
                 leader_timestamp, ..
             }
             | Self::IncrementU64 {
+                leader_timestamp, ..
+            }
+            | Self::RetireNode {
                 leader_timestamp, ..
             } => *leader_timestamp = now,
         }
@@ -215,6 +234,7 @@ impl RaftCommand {
                         .sum::<usize>()
                         + deletes.iter().map(item).sum::<usize>()
                 }
+                Self::RetireNode { .. } => 0,
             }
     }
 }

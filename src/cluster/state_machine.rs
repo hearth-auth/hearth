@@ -14,6 +14,7 @@
 //! checked whole before an install changes the store, and restored a batch of
 //! rows at a time, so neither side holds the store in memory.
 
+use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ use crate::cluster::snapshot_store::{Part, SnapshotStore, StoredSnapshot};
 use crate::cluster::snapshot_stream::{Record, StreamReader, StreamWriter};
 use crate::cluster::types::{HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::ReplicatedWriteObserver;
-use crate::core::RealmId;
+use crate::core::{RealmId, SwapCell};
 use crate::storage::{EmbeddedStorageEngine, StorageEngine, SEALED_CHUNK_LEN};
 
 // ── Error helpers ─────────────────────────────────────────────────────────────
@@ -248,6 +249,38 @@ fn write_snapshot(
     }
 }
 
+// ── RetiredNodes ──────────────────────────────────────────────────────────────
+
+/// The node IDs retired from the cluster (cluster-membership-changes design
+/// decision 11). Replicated state: [`RaftCommand::RetireNode`] adds an ID, a
+/// snapshot carries the set, and no command removes one, so a retired ID stays
+/// retired for the life of the cluster.
+///
+/// Shared like the observer slot: `Raft::new` consumes the state machine, so
+/// the engine keeps a clone (see [`HearthStateMachine::retired_nodes`]) to
+/// answer a peer RPC from a retired ID, and for the membership planner
+/// (cluster-membership-changes 2.4). Not on the hot path: a reader takes the
+/// cell's read lock to clone an `Arc`.
+#[derive(Debug)]
+pub struct RetiredNodes(SwapCell<BTreeSet<u64>>);
+
+impl RetiredNodes {
+    fn new(ids: BTreeSet<u64>) -> Self {
+        Self(SwapCell::from_pointee(ids))
+    }
+
+    /// The retired node IDs, as applied so far.
+    #[must_use]
+    pub fn load(&self) -> Arc<BTreeSet<u64>> {
+        self.0.load()
+    }
+
+    /// Replaces the set, once the storage holds `ids`.
+    fn store(&self, ids: BTreeSet<u64>) {
+        self.0.store(Arc::new(ids));
+    }
+}
+
 // ── HearthStateMachine ────────────────────────────────────────────────────────
 
 /// Applies committed Raft entries to [`EmbeddedStorageEngine`].
@@ -283,13 +316,16 @@ pub struct HearthStateMachine {
     /// install (see [`ReadGate::note_applied`]). `None` in tests that need
     /// no gate.
     read_gate: Option<Arc<ReadGate>>,
+    /// The replicated retired-ID set, as persisted in [`SM_RETIRED_KEY`].
+    retired: Arc<RetiredNodes>,
 }
 
 impl HearthStateMachine {
     /// Create a state machine wrapping an existing storage engine.
     ///
     /// Loads the applied state persisted by earlier applies (see
-    /// [`load_applied_state`]) and the newest snapshot file that checks and
+    /// [`load_applied_state`]), the retired-ID set and the newest snapshot
+    /// file that checks and
     /// is not ahead of it (reading that file whole). Synchronous storage and
     /// file reads — call it from the blocking pool in async code.
     ///
@@ -318,6 +354,7 @@ impl HearthStateMachine {
             SnapshotStore::open(engine.sealed_files(), engine.data_dir()).map_err(io_read_err)?;
         let engine: Arc<dyn StorageEngine> = engine;
         let (last_applied, last_membership) = load_applied_state(engine.as_ref())?;
+        let retired = load_retired(engine.as_ref())?;
         let current = store.recover(last_applied).map_err(io_read_err)?;
         Ok(Self {
             engine,
@@ -327,7 +364,15 @@ impl HearthStateMachine {
             store,
             observer,
             read_gate: None,
+            retired: Arc::new(RetiredNodes::new(retired)),
         })
+    }
+
+    /// The retired-ID set this state machine applies to. Take it before
+    /// `Raft::new` consumes the state machine.
+    #[must_use]
+    pub fn retired_nodes(&self) -> Arc<RetiredNodes> {
+        Arc::clone(&self.retired)
     }
 
     /// Tells `gate` the applied index after every apply and install,
@@ -506,12 +551,15 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         }
         let files = self.store.files().clone();
         let restore_from = part.clone();
-        spawn_blocking(move || {
+        let retired = spawn_blocking(move || {
             let stream = open_stream(&files, &restore_from)?;
-            restore_snapshot_in_place(&engine, stream, &snapshot_id, &meta_rows)
+            restore_snapshot_in_place(&engine, stream, &snapshot_id, &meta_rows)?;
+            load_retired(engine.as_ref())
         })
         .await
         .map_err(join_err)??;
+        // The storage holds the snapshot's retired IDs now.
+        self.retired.store(retired);
 
         // The store holds the snapshot now: keep its file as this node's
         // snapshot, durably, before the install is acknowledged (design
@@ -604,8 +652,9 @@ impl Drop for UnkeptFile {
 }
 
 impl HearthStateMachine {
-    /// Writes applied-state rows that belong to no data realm (a blank or a
-    /// membership entry) in one atomic batch in [`meta_realm`].
+    /// Writes rows that belong to no data realm (the applied state of a
+    /// blank, membership or retire entry, and the retired-ID set) in one
+    /// atomic batch in [`meta_realm`].
     async fn write_meta_rows(
         &self,
         rows: Vec<(Vec<u8>, Vec<u8>)>,
@@ -687,6 +736,10 @@ impl HearthStateMachine {
                     .apply_increment(log_index, applied_row, realm, key)
                     .await
             }
+            RaftCommand::RetireNode {
+                leader_timestamp: _,
+                node_id,
+            } => return self.apply_retire(applied_row, node_id).await,
         };
 
         let (e_realm, e_puts, e_deletes) = (realm.clone(), puts.clone(), deletes.clone());
@@ -759,6 +812,26 @@ impl HearthStateMachine {
             success,
             payload: Vec::new(),
         })
+    }
+
+    /// Applies [`RaftCommand::RetireNode`]: the set with `node_id` added and
+    /// the entry's applied-state row, in one batch in [`meta_realm`], then the
+    /// in-memory copy. Applying the entry again writes the same set.
+    async fn apply_retire(
+        &self,
+        applied_row: Vec<u8>,
+        node_id: u64,
+    ) -> Result<HearthLogResponse, StorageError<u64>> {
+        let mut retired = BTreeSet::clone(&self.retired.load());
+        retired.insert(node_id);
+        self.write_meta_rows(vec![
+            (SM_APPLIED_KEY.to_vec(), applied_row),
+            (SM_RETIRED_KEY.to_vec(), encode_row(&retired)?),
+        ])
+        .await?;
+        self.retired.store(retired);
+        info!(node_id, "node ID retired");
+        Ok(HearthLogResponse::default())
     }
 
     /// Applies [`RaftCommand::IncrementU64`], returning the counter's value
@@ -838,7 +911,13 @@ const SM_APPLIED_KEY: &[u8] = b"\0raft:sm:applied";
 /// The last applied membership ([`StoredMembership`]), in [`meta_realm`].
 const SM_MEMBERSHIP_KEY: &[u8] = b"\0raft:sm:membership";
 
-/// The realm holding the applied-state rows that belong to no data realm.
+/// The replicated retired-ID set ([`RetiredNodes`]), a JSON array of node
+/// IDs, in [`meta_realm`]. Not an applied-state row: it is replicated data,
+/// and a snapshot carries it as a row of that realm.
+const SM_RETIRED_KEY: &[u8] = b"\0raft:retired";
+
+/// The realm holding the rows that belong to no data realm: the applied
+/// state, the membership and the retired-ID set.
 fn meta_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
@@ -880,6 +959,19 @@ fn load_applied_state(engine: &dyn StorageEngine) -> Result<AppliedState, Storag
         None => StoredMembership::default(),
     };
     Ok((last_applied, membership))
+}
+
+/// Reads the retired-ID set persisted by [`RaftCommand::RetireNode`] applies
+/// and snapshot installs. Empty when no ID was ever retired.
+fn load_retired(engine: &dyn StorageEngine) -> Result<BTreeSet<u64>, StorageError<u64>> {
+    match engine
+        .get(&meta_realm(), SM_RETIRED_KEY)
+        .map_err(io_read_err)?
+    {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| io_read_err(std::io::Error::other(e.to_string()))),
+        None => Ok(BTreeSet::new()),
+    }
 }
 
 /// Suffix of the row, next to a counter, that records the index of the last
@@ -2688,6 +2780,16 @@ mod restart_tests {
         }
     }
 
+    fn retire(index: u64, node_id: u64) -> Entry<HearthRaftConfig> {
+        Entry {
+            log_id: log_id(index),
+            payload: EntryPayload::Normal(RaftCommand::RetireNode {
+                leader_timestamp: 0,
+                node_id,
+            }),
+        }
+    }
+
     fn membership(index: u64) -> Entry<HearthRaftConfig> {
         let nodes = BTreeMap::from([(
             1_u64,
@@ -2859,5 +2961,62 @@ mod restart_tests {
         let (last, stored_membership) = follower.applied_state().await.unwrap();
         assert_eq!(last, Some(log_id(2)));
         assert_eq!(stored_membership.log_id().map(|l| l.index), Some(0));
+    }
+
+    /// cluster-membership-changes 2.3: a removed node ID lands in the
+    /// replicated retired-ID set, which a snapshot carries to a follower and
+    /// a restart reloads from storage (the log is purged, so nothing could
+    /// be replayed).
+    #[tokio::test]
+    async fn a_retired_node_id_survives_a_snapshot_install_and_a_restart() {
+        let leader_dir = tempdir().unwrap();
+        let realm = RealmId::new(uuid::Uuid::new_v4());
+        let entries = vec![
+            membership(0),
+            retire(1, 4),
+            put(2, &realm, b"k", b"v"),
+            retire(3, 5),
+            retire(4, 4),
+        ];
+        first_life(leader_dir.path(), entries, Some(4)).await;
+        let (mut leader, applied) = restart(leader_dir.path()).await;
+        assert_eq!(applied.map(|l| l.index), Some(4));
+        assert_eq!(
+            *leader.retired_nodes().load(),
+            BTreeSet::from([4, 5]),
+            "the set survives a restart; retiring 4 again changes nothing"
+        );
+
+        let mut snapshot = leader
+            .get_snapshot_builder()
+            .await
+            .build_snapshot()
+            .await
+            .unwrap();
+        let rows = super::tests::snapshot_rows(&mut snapshot.snapshot).await;
+        assert!(
+            rows.iter()
+                .any(|(r, k, _)| *r == meta_realm() && k == SM_RETIRED_KEY),
+            "the snapshot carries the set"
+        );
+
+        let dir = tempdir().unwrap();
+        {
+            let mut follower = HearthStateMachine::new(engine(dir.path())).unwrap();
+            let retired = follower.retired_nodes();
+            assert!(retired.load().is_empty());
+            install(&mut follower, snapshot).await.unwrap();
+            assert_eq!(
+                *retired.load(),
+                BTreeSet::from([4, 5]),
+                "the install replaces the set the engine holds"
+            );
+        }
+        let follower = HearthStateMachine::new(engine(dir.path())).unwrap();
+        assert_eq!(
+            *follower.retired_nodes().load(),
+            BTreeSet::from([4, 5]),
+            "the installed set survives a restart"
+        );
     }
 }
