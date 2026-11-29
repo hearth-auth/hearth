@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+- **Cluster mode: a new node could fail to start** (#961). A node that joined a cluster could
+  forward its first start-up write to the leader before it held the cluster ID. The leader
+  refused the write (`WRONG_CLUSTER`) and the node's start-up stopped with an error. The node
+  now waits until it holds the cluster ID before it forwards a write. The leader still refuses
+  a forwarded write without the cluster ID.
+
 ## [4.16.0] — 2026-11-29
 
 ### Changed

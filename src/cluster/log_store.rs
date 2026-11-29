@@ -11,11 +11,13 @@
 use std::fmt::Debug;
 use std::ops::RangeBounds;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{Entry, LogId, StorageError, StorageIOError, Vote};
 use redb::{Database, ReadableTable, TableDefinition};
+use tokio::sync::Notify;
 use tracing::{debug, trace};
 
 use crate::cluster::types::{ClusterId, HearthRaftConfig};
@@ -229,6 +231,8 @@ impl HearthLogStore {
         let identity = ClusterIdentity {
             slot: OnceLock::new(),
             store: Some(Arc::clone(&self.inner)),
+            expected: AtomicBool::new(false),
+            held: Notify::new(),
         };
         if let Some(id) = identity.persisted()? {
             let _ = identity.slot.set(id);
@@ -245,10 +249,18 @@ impl HearthLogStore {
 /// it before `initialize()`, and every other node adopts the first one a
 /// leader sends it. Both write it to `raft.db` (meta key `cluster_id`)
 /// before they act on it, so a restart keeps it.
+///
+/// A node that a leader has offered an ID but that holds none yet forwards
+/// no write ([`Self::await_forwardable`], #961): the leader would refuse it.
 pub struct ClusterIdentity {
     slot: OnceLock<ClusterId>,
     /// `None` for [`Self::in_memory`], which persists nothing.
     store: Option<Arc<Mutex<Inner>>>,
+    /// Set once a leader has offered this node a cluster ID
+    /// ([`Self::expect`]): its cluster has one, so this node will adopt it.
+    expected: AtomicBool,
+    /// Wakes [`Self::await_forwardable`] once `slot` is set.
+    held: Notify,
 }
 
 impl ClusterIdentity {
@@ -261,7 +273,12 @@ impl ClusterIdentity {
         if let Some(id) = id {
             let _ = slot.set(id);
         }
-        Arc::new(Self { slot, store: None })
+        Arc::new(Self {
+            slot,
+            store: None,
+            expected: AtomicBool::new(false),
+            held: Notify::new(),
+        })
     }
 
     /// The cluster ID, or `None` while this node has none.
@@ -300,7 +317,7 @@ impl ClusterIdentity {
             return Ok(current);
         }
         let Some(store) = self.store.clone() else {
-            return Ok(*self.slot.get_or_init(|| id));
+            return Ok(self.hold(id));
         };
         let held = tokio::task::spawn_blocking(move || -> Result<ClusterId, StorageError<u64>> {
             let inner = store
@@ -316,7 +333,52 @@ impl ClusterIdentity {
         })
         .await
         .map_err(|e| io_err(std::io::Error::other(e.to_string())))??;
-        Ok(*self.slot.get_or_init(|| held))
+        Ok(self.hold(held))
+    }
+
+    /// Makes `id` the cluster ID held in memory unless one is, wakes every
+    /// [`Self::await_forwardable`], and returns the one held.
+    fn hold(&self, id: ClusterId) -> ClusterId {
+        let held = *self.slot.get_or_init(|| id);
+        self.held.notify_waiters();
+        held
+    }
+
+    /// Records that a leader RPC which passed the peer identity checks
+    /// offered this node a cluster ID. The peer server calls it before Raft
+    /// sees the RPC, and adopts the ID only once Raft has accepted it, so
+    /// Raft can name this leader before the ID is held (#961).
+    pub(crate) fn expect(&self) {
+        self.expected.store(true, Ordering::Release);
+    }
+
+    /// Whether this node may forward a write to its leader: it holds a
+    /// cluster ID, or no leader has offered it one (a cluster an older
+    /// release formed has none, and its leader accepts a write without one).
+    fn forwardable(&self) -> bool {
+        self.get().is_some() || !self.expected.load(Ordering::Acquire)
+    }
+
+    /// Waits until this node may forward a write ([`Self::forwardable`]),
+    /// or until `deadline`. Returns whether it may.
+    ///
+    /// A leader that holds a cluster ID refuses a forwarded write that
+    /// carries none (`WRONG_CLUSTER`), so a node that was offered one and
+    /// has not adopted it yet has no leader to forward to.
+    pub(crate) async fn await_forwardable(&self, deadline: tokio::time::Instant) -> bool {
+        loop {
+            let held = self.held.notified();
+            tokio::pin!(held);
+            // Registered before the check: an adoption between the check
+            // and the wait still wakes it.
+            held.as_mut().enable();
+            if self.forwardable() {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, held).await.is_err() {
+                return self.forwardable();
+            }
+        }
     }
 }
 
@@ -735,5 +797,57 @@ mod tests {
             }
         }
         txn.commit().unwrap();
+    }
+
+    // ── Forwarding before the cluster ID (#961) ──────────────────────────────
+
+    const A: ClusterId = ClusterId::new(uuid::Uuid::from_u128(0xA));
+
+    /// A node no leader offered a cluster ID forwards at once, with or
+    /// without one: a cluster an older release formed has none.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_no_leader_offered_an_id_may_forward_at_once() {
+        let soon = tokio::time::Instant::now();
+        for held in [None, Some(A)] {
+            let identity = ClusterIdentity::in_memory(held);
+            assert!(identity.await_forwardable(soon).await, "{held:?}");
+        }
+    }
+
+    /// #961: a node a leader offered a cluster ID forwards nothing until it
+    /// holds one, and is woken by the adoption.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_node_offered_an_id_waits_until_it_holds_one() {
+        let dir = tempdir().unwrap();
+        let store = open_store(dir.path().join("raft.db").as_path());
+        let identity = store.cluster_identity().unwrap();
+        identity.expect();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        let waiter = {
+            let identity = Arc::clone(&identity);
+            tokio::spawn(async move { identity.await_forwardable(deadline).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "forwardable without a cluster ID");
+        identity.adopt(A).await.unwrap();
+
+        assert!(waiter.await.unwrap(), "not forwardable once adopted");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "woken by the deadline, not by the adoption"
+        );
+    }
+
+    /// The wait ends at its deadline when no cluster ID arrives.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_offered_an_id_that_never_arrives_may_not_forward() {
+        let identity = ClusterIdentity::in_memory(None);
+        identity.expect();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        assert!(!identity.await_forwardable(deadline).await);
+        assert_eq!(tokio::time::Instant::now(), deadline);
     }
 }
