@@ -4426,6 +4426,94 @@ mod tests {
             .unwrap());
     }
 
+    /// Sends node 2 a heartbeat from node 1 that echoes `echo`, through the
+    /// peer server and the engine's dispatcher; checks Raft accepted it and
+    /// returns the stamp of the answer.
+    async fn accepted_heartbeat(
+        handler: &crate::cluster::server::RaftRpcHandler<ClusterEngine>,
+        ca: &TestCa,
+        echo: Option<crate::cluster::rpc::FollowerStamp>,
+    ) -> crate::cluster::rpc::FollowerStamp {
+        use crate::cluster::peer_identity::PeerClaim;
+        use crate::cluster::rpc::AppendEntriesRequest as WireAppendEntries;
+        use openraft::raft::AppendEntriesRequest;
+        use tokio_rustls::rustls::pki_types::CertificateDer;
+        use tonic::metadata::MetadataMap;
+
+        let mut md = MetadataMap::new();
+        PeerClaim {
+            cluster_id: Some(ClusterId::new(Uuid::from_u128(0xA))),
+            source: 1,
+            target: 2,
+        }
+        .stamp(&mut md);
+        let certs = vec![CertificateDer::from(ca.leaf_for_node(1).der)];
+        let heartbeat: AppendEntriesRequest<HearthRaftConfig> = AppendEntriesRequest {
+            vote: Vote::new_committed(1, 1),
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        };
+        let request = WireAppendEntries {
+            payload: wire::encode(&heartbeat).expect("encode"),
+            leader_quorum_ack_age_ms: Some(1),
+            follower_stamp_echo: echo,
+        };
+        let answer = handler
+            .serve_append_entries(&md, Some(&certs), request)
+            .await
+            .expect("answered");
+        let resp: openraft::raft::AppendEntriesResponse<u64> =
+            wire::decode(&answer.payload).expect("decode");
+        assert!(resp.is_success(), "{resp:?}");
+        answer.follower_stamp.expect("an answer without a stamp")
+    }
+
+    /// #957, through the engine's dispatcher: an `AppendEntries` Raft
+    /// accepts counts as contact only from the stamp it echoes. No echo, an
+    /// echo of another process, one from the future or one older than the
+    /// threshold leaves the gate closed; the echo of this node's previous
+    /// answer opens it.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn the_engine_counts_an_append_entries_only_from_a_valid_echo() {
+        use crate::cluster::rpc::FollowerStamp as WireStamp;
+        use crate::cluster::server::RaftRpcHandler;
+
+        let ca = TestCa::new();
+        let dir = tempdir().unwrap();
+        let engine = Arc::new(clustered_node_of(&ca, dir.path(), 2, &[1, 3]).await);
+        let gate = Arc::clone(engine.read_gate.as_ref().unwrap());
+        let handler = RaftRpcHandler::new(2, Arc::clone(&engine));
+        assert!(!gate.allows(), "open before any contact");
+
+        let first = accepted_heartbeat(&handler, &ca, None).await;
+        assert!(!gate.allows(), "a request without an echo opened the gate");
+        let other_process = WireStamp {
+            process_epoch: first.process_epoch ^ 1,
+            ..first
+        };
+        accepted_heartbeat(&handler, &ca, Some(other_process)).await;
+        assert!(!gate.allows(), "an echo of another process opened the gate");
+        let future = WireStamp {
+            monotonic_ms: gate.now_ms() + 60_000,
+            ..first
+        };
+        accepted_heartbeat(&handler, &ca, Some(future)).await;
+        assert!(!gate.allows(), "an echo from the future opened the gate");
+
+        let threshold = ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS;
+        tokio::time::sleep(std::time::Duration::from_millis(threshold + 50)).await; // AUDIT: justified-sleep: the gate runs on std::time::Instant, so only real time makes `first` older than the threshold
+        let latest = accepted_heartbeat(&handler, &ca, Some(first)).await;
+        assert!(
+            !gate.allows(),
+            "an echo older than the threshold opened the gate"
+        );
+
+        accepted_heartbeat(&handler, &ca, Some(latest)).await;
+        assert!(gate.allows(), "the echo of the previous answer is contact");
+    }
+
     /// Finding 2 on #955: a pristine node adopts a leader's cluster ID only
     /// once Raft has accepted the `AppendEntries`. An undecodable request or
     /// one Raft rejects, even from a peer the cluster CA signed, leaves it
