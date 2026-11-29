@@ -776,6 +776,9 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
 struct HeldAdoption {
     engine: Arc<ClusterEngine>,
     release: tokio::sync::watch::Receiver<bool>,
+    /// When set, the first adoption fails at once, as a failed `raft.db`
+    /// write does (#966); later ones are held.
+    fail_first: AtomicBool,
 }
 
 impl IncomingRpcDispatch for HeldAdoption {
@@ -792,6 +795,9 @@ impl IncomingRpcDispatch for HeldAdoption {
     }
 
     async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+        if self.fail_first.swap(false, Ordering::SeqCst) {
+            return Err("injected: the cluster ID write to raft.db failed".to_string());
+        }
         let mut release = self.release.clone();
         release
             .wait_for(|released| *released)
@@ -836,6 +842,7 @@ impl IncomingRpcDispatch for HeldAdoption {
 struct HeldNewFollower {
     leader: Arc<ClusterEngine>,
     follower: Arc<ClusterEngine>,
+    follower_dispatch: Arc<HeldAdoption>,
     follower_faults: Arc<hearth::cluster::PeerFaults>,
     release: tokio::sync::watch::Sender<bool>,
     _tempdir: tempfile::TempDir,
@@ -843,8 +850,9 @@ struct HeldNewFollower {
 
 /// Starts [`HeldNewFollower`] and returns once node 2 is in the window of
 /// #961: its Raft accepted the leader's entries, so it knows the leader and
-/// its address, and it holds no cluster ID.
-async fn held_new_follower() -> HeldNewFollower {
+/// its address, and it holds no cluster ID. With `fail_first`, node 2's
+/// first adoption fails ([`HeldAdoption::fail_first`]).
+async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     use hearth::cluster::{HearthNode, PeerFaults, PeerServer};
     use hearth::config::ClusterConfig;
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -858,6 +866,7 @@ async fn held_new_follower() -> HeldNewFollower {
 
     let mut nodes = Vec::new();
     let mut members = BTreeMap::new();
+    let mut follower_dispatch = None;
     for (i, (cert_path, key_path)) in leafs.into_iter().enumerate() {
         let id = i as u64 + 1;
         let data_dir = tempdir.path().join(format!("node-{id}-data"));
@@ -892,7 +901,9 @@ async fn held_new_follower() -> HeldNewFollower {
             let dispatch = Arc::new(HeldAdoption {
                 engine: Arc::clone(&engine),
                 release: held.clone(),
+                fail_first: AtomicBool::new(fail_first),
             });
+            follower_dispatch = Some(Arc::clone(&dispatch));
             tokio::spawn(server.serve_with_shutdown(dispatch, pending));
         } else {
             tokio::spawn(server.serve_with_shutdown(Arc::clone(&engine), pending));
@@ -926,6 +937,7 @@ async fn held_new_follower() -> HeldNewFollower {
     HeldNewFollower {
         leader,
         follower,
+        follower_dispatch: follower_dispatch.unwrap(),
         follower_faults,
         release,
         _tempdir: tempdir,
@@ -942,7 +954,7 @@ async fn held_new_follower() -> HeldNewFollower {
 /// nothing, wait for the ID within the write's bound, then forward.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_follower_forwards_no_write_before_it_holds_the_cluster_id() {
-    let nodes = held_new_follower().await;
+    let nodes = held_new_follower(false).await;
     let cluster_id = nodes
         .leader
         .cluster_id()
@@ -972,6 +984,52 @@ async fn a_new_follower_forwards_no_write_before_it_holds_the_cluster_id() {
     done.unwrap()
         .expect("the write failed once node 2 held the cluster ID");
     assert_eq!(nodes.follower.cluster_id(), Some(cluster_id));
+    assert_eq!(
+        nodes.follower_faults.forwards_sent(1),
+        1,
+        "the write was forwarded once, with the cluster ID"
+    );
+}
+
+/// #966: Raft appends the leader's entries before the peer server adopts
+/// the cluster ID, so a new follower whose first adoption fails (its
+/// `raft.db` write fails, or the leader's timeout drops the handler before
+/// the adoption starts) holds a membership and no ID. The next leader RPC
+/// then found a member, not a pristine node, and offered no adoption: the
+/// node never held the ID, forwarded no write, and the other nodes refused
+/// its own RPCs. It must adopt the ID from a later leader RPC that Raft
+/// accepts, and then take part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_follower_whose_first_adoption_fails_adopts_the_cluster_id_later() {
+    let nodes = held_new_follower(true).await;
+    let cluster_id = nodes
+        .leader
+        .cluster_id()
+        .expect("the initialiser holds a cluster ID");
+
+    nodes.release.send(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while nodes.follower.cluster_id().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "node 2 holds a membership but never adopted the cluster ID after its first \
+             adoption failed"
+        );
+        // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for the adoption, which has no notification hook here
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !nodes.follower_dispatch.fail_first.load(Ordering::SeqCst),
+        "node 2's first adoption never failed"
+    );
+    assert_eq!(nodes.follower.cluster_id(), Some(cluster_id));
+
+    let engine = Arc::clone(&nodes.follower);
+    let r = realm();
+    tokio::time::timeout(Duration::from_secs(20), engine.put(&r, b"k", b"v"))
+        .await
+        .expect("the write never ended once node 2 held the cluster ID")
+        .expect("the write failed once node 2 held the cluster ID");
     assert_eq!(
         nodes.follower_faults.forwards_sent(1),
         1,
