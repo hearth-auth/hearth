@@ -389,28 +389,44 @@ fn config_with_read_lag_threshold(threshold_ms: u64) -> String {
     )
 }
 
-/// cluster-read-fencing 1.5 (R2): a follower is in contact for
-/// `read_lag_threshold_ms` after each heartbeat, and the heartbeat is
-/// 250 ms. A threshold below 2 x 250 ms lets a healthy follower fall out of
-/// contact when one heartbeat is late, so validation refuses it.
+/// cluster-read-fencing 1.5 and #957 (R2): a follower dates each contact
+/// from its own clock as the leader echoes it. openraft 0.9 sends an idle
+/// follower a heartbeat once per tick, every 375 ms (1.5 x the 250 ms
+/// heartbeat setting), and a lost answer leaves the leader echoing the one
+/// before it: one contact must last three ticks (1125 ms) plus a margin, so
+/// validation refuses a threshold below 1250 ms.
 #[test]
-fn validate_returns_1_for_a_read_lag_threshold_below_twice_the_heartbeat() {
-    let output = run_validate(&config_with_read_lag_threshold(450));
+fn validate_returns_1_for_a_read_lag_threshold_below_three_ticks_and_a_margin() {
+    let output = run_validate(&config_with_read_lag_threshold(1249));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(
-        stderr.contains("cluster.read_lag_threshold_ms") && stderr.contains("500"),
+        stderr.contains("cluster.read_lag_threshold_ms") && stderr.contains("1250"),
         "the report must name the field and the floor: {stderr}"
     );
+}
+
+/// The former floors, 500 ms and 1000 ms, are refused too.
+#[test]
+fn validate_returns_1_for_the_former_floors() {
+    for former in [500, 1000] {
+        let output = run_validate(&config_with_read_lag_threshold(former));
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{former} ms; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// Control: the floor itself (the default) validates.
 #[test]
 fn validate_accepts_a_read_lag_threshold_at_the_floor() {
-    let output = run_validate(&config_with_read_lag_threshold(500));
+    let output = run_validate(&config_with_read_lag_threshold(1250));
     assert!(
         output.status.success(),
-        "a 500 ms threshold must validate; stderr: {}",
+        "a 1250 ms threshold must validate; stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 }

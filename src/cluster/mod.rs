@@ -105,7 +105,7 @@ pub use server::{
 };
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    ClusterId, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
+    ClusterId, FollowerStamp, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
     HearthRaftConfig, RaftCommand,
 };
 pub use wire::{

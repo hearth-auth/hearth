@@ -13,6 +13,14 @@ pub struct AppendEntriesRequest {
     /// serving reads.
     #[prost(uint64, optional, tag = "2")]
     pub leader_quorum_ack_age_ms: ::core::option::Option<u64>,
+    /// The latest follower_stamp this leader received from the follower, echoed
+    /// back. The leader sent this request after it received that stamp, so the
+    /// follower dates its contact (its read gate) from the stamp's time, not
+    /// from the request's arrival: a request held on the wire carries an old
+    /// stamp. Unset until the leader has an answer from this follower; a
+    /// request without it is no contact.
+    #[prost(message, optional, tag = "3")]
+    pub follower_stamp_echo: ::core::option::Option<FollowerStamp>,
 }
 /// AppendEntries RPC response.
 /// Payload is CBOR-encoded openraft::AppendEntriesResponse<u64>.
@@ -20,6 +28,21 @@ pub struct AppendEntriesRequest {
 pub struct AppendEntriesResponse {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
+    /// The follower's clock when it answered, for the leader to echo in its
+    /// next AppendEntries.
+    #[prost(message, optional, tag = "2")]
+    pub follower_stamp: ::core::option::Option<FollowerStamp>,
+}
+/// A reading of a follower's monotonic clock.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FollowerStamp {
+    /// Random per follower process. A follower ignores an echo from another
+    /// process: its monotonic clock restarted with it.
+    #[prost(uint64, tag = "1")]
+    pub process_epoch: u64,
+    /// Milliseconds on the follower's monotonic read-gate clock.
+    #[prost(uint64, tag = "2")]
+    pub monotonic_ms: u64,
 }
 /// Vote RPC request.
 /// Payload is CBOR-encoded openraft::VoteRequest<u64>.

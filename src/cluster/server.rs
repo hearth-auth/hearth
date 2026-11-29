@@ -20,9 +20,10 @@ use tracing::{debug, info, warn};
 use crate::cluster::peer_identity::{
     admit, certificate_node_id, Admission, LocalPeer, PeerClaim, PeerRefusal, PeerRpc, PeerStanding,
 };
-use crate::cluster::types::ClusterId;
+use crate::cluster::types::{ClusterId, FollowerStamp};
 
 use crate::cluster::rpc::{
+    self,
     raft_service_server::{RaftService, RaftServiceServer},
     AppendEntriesRequest, AppendEntriesResponse, ForwardWriteRequest, ForwardWriteResponse,
     InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
@@ -58,12 +59,20 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     /// `leader_quorum_ack_age_ms` is the request's field of that name: how
     /// long before sending it a quorum last acknowledged the leader (see
     /// the read gate). `None` from a leader with none on record, or from an
-    /// older build. `arrived` is when the request arrived, before its
-    /// identity check: the read gate dates the contact from it.
+    /// older build. `follower_stamp_echo` is the request's echo of this
+    /// node's latest [`FollowerStamp`] the leader received, if any: the read
+    /// gate dates the contact from it (#957). `arrived` is when the request
+    /// arrived, before its identity check: no stamp of this node that the
+    /// request echoes can be later.
+    ///
+    /// The answer carries this node's stamp
+    /// ([`LeaderRpcAnswer::follower_stamp`]), which the leader echoes in its
+    /// next request.
     fn append_entries(
         &self,
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
+        follower_stamp_echo: Option<FollowerStamp>,
         arrived: Instant,
     ) -> impl std::future::Future<Output = Result<LeaderRpcAnswer, String>> + Send;
 
@@ -105,6 +114,10 @@ pub struct LeaderRpcAnswer {
     /// this node's. Only an accepted RPC makes a pristine node adopt the
     /// cluster ID it carried.
     pub accepted: bool,
+    /// This node's read-gate clock once it made the answer to an
+    /// `AppendEntries`, sent with it for the leader to echo in its next
+    /// request (#957); `None` for a snapshot chunk.
+    pub follower_stamp: Option<FollowerStamp>,
 }
 
 // ── RaftRpcHandler ────────────────────────────────────────────────────────────
@@ -268,15 +281,25 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         peer_certs: Option<&[CertificateDer<'static>]>,
         request: AppendEntriesRequest,
     ) -> Result<AppendEntriesResponse, Status> {
-        // Dated before the identity check: the contact cannot be later than
-        // the leader's state the request carries.
+        // Taken before the identity check: the read gate dates the contact
+        // from the request's echo, which no stamp of this node can make
+        // later than this (#957).
         let arrived = Instant::now();
         let rpc = PeerRpc::AppendEntries;
         let admitted = self.admit(metadata, peer_certs, rpc)?;
         debug!("received AppendEntries from peer");
+        let echo = request.follower_stamp_echo.map(|e| FollowerStamp {
+            process_epoch: e.process_epoch,
+            monotonic_ms: e.monotonic_ms,
+        });
         let answer = self
             .dispatch
-            .append_entries(&request.payload, request.leader_quorum_ack_age_ms, arrived)
+            .append_entries(
+                &request.payload,
+                request.leader_quorum_ack_age_ms,
+                echo,
+                arrived,
+            )
             .await
             .map_err(|e| {
                 warn!(error = %e, "AppendEntries dispatch error");
@@ -286,6 +309,10 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             .await?;
         Ok(AppendEntriesResponse {
             payload: answer.payload,
+            follower_stamp: answer.follower_stamp.map(|stamp| rpc::FollowerStamp {
+                process_epoch: stamp.process_epoch,
+                monotonic_ms: stamp.monotonic_ms,
+            }),
         })
     }
 
@@ -560,6 +587,7 @@ impl IncomingRpcDispatch for NoopDispatch {
         &self,
         _payload: &[u8],
         _age: Option<u64>,
+        _echo: Option<FollowerStamp>,
         _arrived: Instant,
     ) -> Result<LeaderRpcAnswer, String> {
         Err("Raft engine not initialised".to_string())
@@ -593,6 +621,11 @@ mod tests {
     const B: ClusterId = ClusterId::new(uuid::Uuid::from_u128(0xB));
     const GARBAGE: &[u8] = b"garbage";
     const REJECTED: &[u8] = b"rejected";
+    /// The stamp [`FakeDispatch`] answers each `AppendEntries` with.
+    const STAMP: FollowerStamp = FollowerStamp {
+        process_epoch: 0xE,
+        monotonic_ms: 4_200,
+    };
 
     /// A dispatcher that records what reaches it. Node 1 and 2 are members,
     /// node 3 is retired, every other ID is not a member.
@@ -604,8 +637,10 @@ mod tests {
         persisted_when_served: Mutex<Vec<Option<ClusterId>>>,
         /// When the identity check looked up a sender's standing.
         standing_looked_up: Mutex<Vec<Instant>>,
-        /// The arrival time each `AppendEntries` was dated from.
+        /// The arrival time of each `AppendEntries`.
         arrivals: Mutex<Vec<Instant>>,
+        /// The echo each `AppendEntries` carried.
+        echoes: Mutex<Vec<Option<FollowerStamp>>>,
     }
 
     impl FakeDispatch {
@@ -617,6 +652,7 @@ mod tests {
                 persisted_when_served: Mutex::new(Vec::new()),
                 standing_looked_up: Mutex::new(Vec::new()),
                 arrivals: Mutex::new(Vec::new()),
+                echoes: Mutex::new(Vec::new()),
             })
         }
 
@@ -636,6 +672,7 @@ mod tests {
             Ok(LeaderRpcAnswer {
                 payload: self.serve()?,
                 accepted: payload != REJECTED,
+                follower_stamp: None,
             })
         }
     }
@@ -663,10 +700,16 @@ mod tests {
             &self,
             payload: &[u8],
             _: Option<u64>,
+            echo: Option<FollowerStamp>,
             arrived: Instant,
         ) -> Result<LeaderRpcAnswer, String> {
             self.arrivals.lock().unwrap().push(arrived);
-            self.serve_leader_rpc(payload)
+            self.echoes.lock().unwrap().push(echo);
+            let answer = self.serve_leader_rpc(payload)?;
+            Ok(LeaderRpcAnswer {
+                follower_stamp: Some(STAMP),
+                ..answer
+            })
         }
 
         async fn vote(&self, _: &[u8]) -> Result<Vec<u8>, String> {
@@ -701,6 +744,7 @@ mod tests {
         AppendEntriesRequest {
             payload: b"entries".to_vec(),
             leader_quorum_ack_age_ms: Some(1),
+            follower_stamp_echo: None,
         }
     }
 
@@ -850,10 +894,11 @@ mod tests {
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
     }
 
-    /// Finding 4 on #955: an `AppendEntries` is dated from its arrival,
-    /// taken before the identity check, so the check's work (a pristine
-    /// node's first contact also waits for a cluster-ID fsync) never makes
-    /// a contact look fresher than it is.
+    /// Finding 4 on #955: an `AppendEntries`'s arrival is taken before the
+    /// identity check, so the check's work (a pristine node's first contact
+    /// also waits for a cluster-ID fsync) never moves it later. Since #957
+    /// the contact is dated from the request's echo, and the arrival only
+    /// bounds it: an echo after the arrival is no stamp of this node.
     #[tokio::test]
     async fn an_append_entries_is_dated_before_its_identity_check() {
         let ca = TestCa::new();
@@ -868,6 +913,51 @@ mod tests {
         assert!(
             arrived[0] <= checked[0],
             "dated after its identity check began"
+        );
+    }
+
+    /// #957: the server hands the dispatcher the stamp the request echoes,
+    /// and answers with the dispatcher's stamp for the leader to echo next.
+    #[tokio::test]
+    async fn an_append_entries_carries_the_echo_in_and_the_stamp_out() {
+        let ca = TestCa::new();
+        let dispatch = FakeDispatch::new(ClusterIdentity::in_memory(Some(A)), false);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+        let certs = cert_of(&ca, 1);
+        let echoed = rpc::FollowerStamp {
+            process_epoch: 0xE,
+            monotonic_ms: 4_000,
+        };
+        let request = AppendEntriesRequest {
+            follower_stamp_echo: Some(echoed),
+            ..aer()
+        };
+        let answer = handler
+            .serve_append_entries(&metadata(Some(A), 1, 2), Some(&certs), request)
+            .await
+            .expect("served");
+        let no_echo = send(&handler, &ca, (Some(A), 1, 2), 1)
+            .await
+            .expect("served");
+
+        assert_eq!(
+            *dispatch.echoes.lock().unwrap(),
+            [
+                Some(FollowerStamp {
+                    process_epoch: 0xE,
+                    monotonic_ms: 4_000,
+                }),
+                None,
+            ]
+        );
+        let stamp = Some(rpc::FollowerStamp {
+            process_epoch: STAMP.process_epoch,
+            monotonic_ms: STAMP.monotonic_ms,
+        });
+        assert_eq!(answer.follower_stamp, stamp);
+        assert_eq!(
+            no_echo.follower_stamp, stamp,
+            "answered without an echo too"
         );
     }
 
@@ -886,7 +976,7 @@ mod tests {
         for payload in [GARBAGE, REJECTED] {
             let entries = AppendEntriesRequest {
                 payload: payload.to_vec(),
-                leader_quorum_ack_age_ms: Some(1),
+                ..aer()
             };
             let _ = handler
                 .serve_append_entries(&md, Some(&certs), entries)
@@ -946,7 +1036,7 @@ mod tests {
     #[tokio::test]
     async fn noop_dispatch_returns_error() {
         let d = NoopDispatch;
-        let result = d.append_entries(b"{}", None, Instant::now()).await;
+        let result = d.append_entries(b"{}", None, None, Instant::now()).await;
         assert!(result.is_err());
     }
 }

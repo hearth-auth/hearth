@@ -28,9 +28,10 @@ use crate::cluster::peer_identity::{NodeIdServerVerifier, PeerClaim, PeerRefusal
 use crate::cluster::read_gate::ReadGate;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    ForwardWriteRequest as GrpcFwr, InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    FollowerStamp as GrpcStamp, ForwardWriteRequest as GrpcFwr, InstallSnapshotRequest as GrpcIsr,
+    VoteRequest as GrpcVr,
 };
-use crate::cluster::types::{HearthNode, HearthRaftConfig};
+use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
 /// How long the leader waits for the answer to a snapshot chunk other than
@@ -350,6 +351,7 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
             read_gate: self.read_gate.clone(),
             reported_older_build: std::sync::atomic::AtomicBool::new(false),
             refusals: RefusalReporter::default(),
+            echo: None,
         }
     }
 }
@@ -382,6 +384,13 @@ pub struct HearthPeerNetwork {
     reported_older_build: std::sync::atomic::AtomicBool,
     /// The last refusal code this peer answered with that was logged.
     refusals: RefusalReporter,
+    /// The [`FollowerStamp`] of the peer's latest `AppendEntries` answer to
+    /// this client, echoed in each request it sends next. openraft builds a
+    /// request on one client only after the previous call returned, so the
+    /// echo is older than the request and the commit index it carries (#957).
+    /// A new client (a new leadership) has none: the peer counts no contact
+    /// until one round trip.
+    echo: Option<FollowerStamp>,
 }
 
 impl HearthPeerNetwork {
@@ -478,22 +487,37 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .read_gate
             .as_ref()
             .and_then(|gate| gate.quorum_ack_age_ms());
+        let follower_stamp_echo = self.echo.map(|e| GrpcStamp {
+            process_epoch: e.process_epoch,
+            monotonic_ms: e.monotonic_ms,
+        });
         let request = self.local.request(
             self.target,
             GrpcAer {
                 payload,
                 leader_quorum_ack_age_ms,
+                follower_stamp_echo,
             },
         );
-        let resp = client.append_entries(request).await.map_err(|e| {
-            self.invalidate_channel();
-            self.report_older_build(&e);
-            self.refusals.report(self.target, &self.addr, &e);
-            net_err(TransportError::Rpc(e))
-        })?;
+        let resp = client
+            .append_entries(request)
+            .await
+            .map_err(|e| {
+                self.invalidate_channel();
+                self.report_older_build(&e);
+                self.refusals.report(self.target, &self.addr, &e);
+                net_err(TransportError::Rpc(e))
+            })?
+            .into_inner();
 
-        let resp: AppendEntriesResponse<u64> = wire::decode(&resp.into_inner().payload)
-            .map_err(|e| net_err(TransportError::Deserialize(e)))?;
+        if let Some(stamp) = resp.follower_stamp {
+            self.echo = Some(FollowerStamp {
+                process_epoch: stamp.process_epoch,
+                monotonic_ms: stamp.monotonic_ms,
+            });
+        }
+        let resp: AppendEntriesResponse<u64> =
+            wire::decode(&resp.payload).map_err(|e| net_err(TransportError::Deserialize(e)))?;
         Ok(match (resp, sent_through) {
             (AppendEntriesResponse::Success, Some(last)) => {
                 AppendEntriesResponse::PartialSuccess(Some(last))
@@ -858,6 +882,151 @@ mod tests {
                 Err(self.record("forward_write", &request))
             }
         }
+    }
+
+    /// A follower stand-in for the contact-dating echo (#957).
+    #[allow(clippy::expect_used)]
+    mod stamping_peer {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Mutex;
+
+        use tonic::{Request, Response, Status};
+
+        use crate::cluster::rpc::{
+            raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
+            FollowerStamp, ForwardWriteRequest, ForwardWriteResponse, InstallSnapshotRequest,
+            InstallSnapshotResponse, VoteRequest, VoteResponse,
+        };
+        use crate::cluster::wire;
+
+        /// The epoch of every stamp a [`StampingPeer`] answers with.
+        pub(super) const EPOCH: u64 = 0x5EED;
+
+        /// Answers each `AppendEntries` with `Success` and a stamp 100 ms
+        /// later than the one before, and records the echo each carried.
+        #[derive(Default)]
+        pub(super) struct StampingPeer {
+            answers: AtomicU64,
+            pub(super) echoes: Mutex<Vec<Option<FollowerStamp>>>,
+        }
+
+        #[tonic::async_trait]
+        impl RaftService for StampingPeer {
+            async fn append_entries(
+                &self,
+                request: Request<AppendEntriesRequest>,
+            ) -> Result<Response<AppendEntriesResponse>, Status> {
+                let echo = request.into_inner().follower_stamp_echo;
+                self.echoes.lock().expect("echoes lock").push(echo);
+                let n = self.answers.fetch_add(1, Ordering::SeqCst) + 1;
+                let success = openraft::raft::AppendEntriesResponse::<u64>::Success;
+                Ok(Response::new(AppendEntriesResponse {
+                    payload: wire::encode(&success).expect("encode"),
+                    follower_stamp: Some(FollowerStamp {
+                        process_epoch: EPOCH,
+                        monotonic_ms: 100 * n,
+                    }),
+                }))
+            }
+            async fn vote(
+                &self,
+                _: Request<VoteRequest>,
+            ) -> Result<Response<VoteResponse>, Status> {
+                Err(Status::unimplemented("vote"))
+            }
+            async fn install_snapshot(
+                &self,
+                _: Request<InstallSnapshotRequest>,
+            ) -> Result<Response<InstallSnapshotResponse>, Status> {
+                Err(Status::unimplemented("install_snapshot"))
+            }
+            async fn forward_write(
+                &self,
+                _: Request<ForwardWriteRequest>,
+            ) -> Result<Response<ForwardWriteResponse>, Status> {
+                Err(Status::unimplemented("forward_write"))
+            }
+        }
+    }
+
+    /// #957 (`cluster-read-echo-dating` 2.3), over mTLS: the leader's peer
+    /// client echoes, in each `AppendEntries`, the stamp of the answer before
+    /// it. Its first request echoes none, and so does a new client (a new
+    /// leadership): the follower then counts no contact until one round trip.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
+        use crate::cluster::peer_identity::test_pki::TestCa;
+        use crate::cluster::rpc::raft_service_server::RaftServiceServer;
+        use crate::cluster::types::ClusterId;
+        use openraft::network::RaftNetworkFactory;
+        use tonic::transport::{Certificate, Server, ServerTlsConfig};
+
+        let ca = TestCa::new();
+        let server_leaf = ca.leaf_for_node(2);
+        let client_leaf = ca.leaf_for_node(1);
+        let peer = Arc::new(stamping_peer::StampingPeer::default());
+        let incoming =
+            tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = incoming.local_addr().unwrap().to_string();
+        let tls = ServerTlsConfig::new()
+            .identity(Identity::from_pem(
+                &server_leaf.cert_pem,
+                &server_leaf.key_pem,
+            ))
+            .client_ca_root(Certificate::from_pem(ca.pem()));
+        let server = Server::builder()
+            .tls_config(tls)
+            .unwrap()
+            .add_service(RaftServiceServer::from_arc(Arc::clone(&peer)))
+            .serve_with_incoming(incoming);
+        let server = tokio::spawn(server);
+
+        let cluster_id = ClusterId::new(uuid::Uuid::from_u128(0xC1));
+        let mut factory = HearthNetworkFactory::new(
+            1,
+            ClusterIdentity::in_memory(Some(cluster_id)),
+            client_leaf.cert_pem.into_bytes(),
+            client_leaf.key_pem.into_bytes(),
+            ca.pem().into_bytes(),
+        );
+        let node = HearthNode { addr };
+        let heartbeat = || AppendEntriesRequest {
+            vote: openraft::Vote::new_committed(1, 1),
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        };
+        let option = || RPCOption::new(Duration::from_secs(5));
+        let stamp = |ms| {
+            Some(GrpcStamp {
+                process_epoch: stamping_peer::EPOCH,
+                monotonic_ms: ms,
+            })
+        };
+
+        let mut client = factory.new_client(2, &node).await;
+        for _ in 0..3 {
+            let answer = client.append_entries(heartbeat(), option()).await.unwrap();
+            assert_eq!(answer, AppendEntriesResponse::Success);
+        }
+        assert_eq!(
+            *peer.echoes.lock().unwrap(),
+            [None, stamp(100), stamp(200)],
+            "each request echoes the stamp of the answer before it, the first none"
+        );
+
+        let mut next_leadership = factory.new_client(2, &node).await;
+        next_leadership
+            .append_entries(heartbeat(), option())
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(
+            peer.echoes.lock().unwrap().last().copied(),
+            Some(None),
+            "a new client has received no answer, so it echoes none"
+        );
     }
 
     /// Task 1.4: every outgoing RPC (the three Raft RPCs and `ForwardWrite`)

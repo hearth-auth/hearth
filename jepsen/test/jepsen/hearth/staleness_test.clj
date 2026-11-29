@@ -115,6 +115,63 @@
                    (read 2 "n3" 8000 2))]  ; the second attempt landed after 3
       (is (true? (:valid? r)) (pr-str r)))))
 
+;; #957, Jepsen run of 2026-11-29 12:16 AM EST: write 470 timed out on n1
+;; (cut off from the leader), then succeeded on n2, and 471-483 followed. The
+;; n1 attempt reached the leader after the heal and set the register back to
+;; 470: every node read 483, then 470.
+(defn- write-after-a-timeout
+  "Write of `v` whose first attempt timed out, invoked at `t0` ms and
+  acknowledged by a later attempt at `t1` ms."
+  [v t0 t1]
+  [{:process 0 :type :invoke :f :write :value v :time (* t0 ms)}
+   {:process 0 :type :ok :f :write :value v :unknown-attempts 1 :time (* t1 ms)}])
+
+(deftest an-acknowledged-write-with-an-unknown-attempt-may-land-again
+  (testing "its timed-out attempt lands after later writes, and nodes show it again"
+    (let [r (check (write 1 0 10 :ok)
+                   (write-after-a-timeout 2 20 3020)
+                   (read 1 "n2" 3025 2)
+                   (write 3 3030 3040 :ok)
+                   (read 1 "n2" 3600 3)
+                   (read 1 "n2" 4000 2)        ; the first attempt landed, over 3
+                   (read 2 "n3" 4100 2))]
+      (is (true? (:valid? r)) (pr-str r))))
+  (testing "planted violation: the next write overwrites the second landing"
+    (let [r (check (write 1 0 10 :ok)
+                   (write-after-a-timeout 2 20 3020)
+                   (write 3 3030 3040 :ok)
+                   (read 1 "n2" 3600 3)
+                   (read 1 "n2" 4000 2)        ; a step back: the second landing
+                   (read 2 "n3" 4100 2)
+                   (write 4 5000 5010 :ok)
+                   (read 1 "n2" 5600 4)
+                   (read 2 "n3" 6000 2))]      ; 4 overwrote 2: stale
+      (is (false? (:valid? r)) (pr-str r))
+      (is (= [{:node "n3" :read 2 :expected-at-least 4 :after-ms 990}] (:stale r))
+          (pr-str r))))
+  (testing "planted violation: a node that showed the second landing, then 4, proves 4 came after it"
+    (let [r (check (write 1 0 10 :ok)
+                   (write-after-a-timeout 2 20 3020)
+                   (write 3 3030 3040 :ok)
+                   (read 1 "n2" 3600 3)
+                   (read 1 "n2" 4600 2)        ; a step back on n2
+                   (write 4 4590 4595 :ok)     ; invoked before that read ended
+                   (read 1 "n2" 4700 4)        ; n2, later: 4 came after the landing
+                   (read 2 "n3" 5200 2))]
+      (is (false? (:valid? r)) (pr-str r))
+      (is (= [{:node "n3" :read 2 :expected-at-least 4 :after-ms 605}] (:stale r))
+          (pr-str r))))
+  (testing "a read of the acknowledged landing is no step back: nothing proves a second one"
+    (let [r (check (write 1 0 10 :ok)
+                   (write-after-a-timeout 2 20 3020)
+                   (read 1 "n2" 3025 2)
+                   (write 3 3030 3040 :ok)
+                   (read 1 "n2" 3600 3)
+                   (write 4 5000 5010 :ok)
+                   (read 1 "n2" 5600 4)
+                   (read 2 "n3" 6000 2))]      ; 2 may still be its second landing
+      (is (true? (:valid? r)) (pr-str r)))))
+
 (deftest a-write-with-one-indeterminate-attempt-is-indeterminate
   (let [timeout     {:error :timeout}
         unavailable {:status 503 :body {"error_code" "HEARTH_CLUSTER_UNAVAILABLE"}}
@@ -125,5 +182,9 @@
                           [:type :unknown-attempts]))))
     (testing "every attempt that timed out may land"
       (is (= 2 (:unknown-attempts (staleness/write-outcome [timeout timeout unavailable])))))
-    (is (= :ok (:type (staleness/write-outcome [timeout ok]))))
+    (testing "an acknowledged write keeps the count of its earlier attempts that may land"
+      (is (= {:type :ok :unknown-attempts 1}
+             (select-keys (staleness/write-outcome [timeout ok]) [:type :unknown-attempts])))
+      (is (= {:type :ok}
+             (select-keys (staleness/write-outcome [unavailable ok]) [:type :unknown-attempts]))))
     (is (= :fail (:type (staleness/write-outcome [unavailable unavailable]))))))

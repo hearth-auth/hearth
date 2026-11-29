@@ -2,10 +2,11 @@
 //! (`cluster-consistency` R2, V2).
 //!
 //! A node serves a read only while it is **in contact**: a follower accepted
-//! an `AppendEntries` from the current leader within
-//! `cluster.read_lag_threshold_ms`, or a leader had a quorum acknowledgement
-//! within it. The lag hold closes the gate whatever the contact: applied
-//! entries lag received ones beyond the threshold.
+//! an `AppendEntries` from the current leader that echoes a stamp of the
+//! follower's own clock taken within `cluster.read_lag_threshold_ms`, or a
+//! leader had a quorum acknowledgement within the threshold. The lag hold
+//! closes the gate whatever the contact: applied entries lag received ones
+//! beyond the threshold.
 //!
 //! While `serve` starts, the start-up bit skips the contact check (not the
 //! holds): start-up reads build caches and serve no client, so a node that
@@ -39,12 +40,29 @@
 //!
 //! A follower's contact waits until it has applied the leader's commit index
 //! of the request ([`ReadGate::record_contact_once_applied`]), then counts
-//! from the request's arrival. The applied index and the waiting contacts
-//! (at most two) sit under a mutex that only the writers take, never a read.
+//! from the follower's own time that the request echoes, not from its
+//! arrival. The applied index and the waiting contacts (at most two) sit
+//! under a mutex that only the writers take, never a read.
+//!
+//! The echo: each answer to an `AppendEntries` carries a
+//! [`FollowerStamp`] of this gate's clock ([`ReadGate::stamp`]), and the
+//! leader echoes the latest one it received in its next request. It built
+//! that request, and read the commit index the request carries, after it
+//! received the stamp, so every write it had acknowledged before the
+//! stamp's time is in that commit index. A request held on the wire (in a
+//! TCP buffer through a partition, #957) echoes an old stamp, so its contact
+//! has expired when it arrives. No clock is compared across nodes: the
+//! stamp is this node's own clock, tagged with a random per-process epoch so
+//! that an echo from an earlier process of this node never counts
+//! ([`ReadGate::echoed_ms_at`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
+
+use rand_core::{OsRng, RngCore};
+
+use crate::cluster::types::FollowerStamp;
 
 /// Bit set while a snapshot install runs (and after one fails).
 const INSTALL_HOLD: u64 = 1 << 63;
@@ -79,6 +97,9 @@ pub(crate) struct ReadGate {
     threshold_ms: u64,
     /// The zero of the deadline clock.
     origin: Instant,
+    /// Random per gate, so per process: tags this gate's
+    /// [`FollowerStamp`]s (see [`Self::echoed_ms_at`]).
+    epoch: u64,
     /// When a quorum last acknowledged this node as leader, in deadline-clock
     /// milliseconds, or [`NO_ACK`]. Off the hot path.
     quorum_ack_ms: AtomicU64,
@@ -117,6 +138,7 @@ impl ReadGate {
             word: AtomicU64::new(0),
             threshold_ms,
             origin: Instant::now(),
+            epoch: OsRng.next_u64(),
             quorum_ack_ms: AtomicU64::new(NO_ACK),
             applied: Mutex::new(Applied::default()),
         }
@@ -135,6 +157,30 @@ impl ReadGate {
             .min(DEADLINE)
     }
 
+    /// This gate's clock now, as a follower sends it with each answer to an
+    /// `AppendEntries`.
+    pub(crate) fn stamp(&self) -> FollowerStamp {
+        self.stamp_at(self.now_ms())
+    }
+
+    /// [`Self::stamp`] at `ms`.
+    pub(crate) fn stamp_at(&self, ms: u64) -> FollowerStamp {
+        FollowerStamp {
+            process_epoch: self.epoch,
+            monotonic_ms: ms,
+        }
+    }
+
+    /// The time a request echoing `echo` that arrives at `now_ms` counts
+    /// contact from: the echoed time. `None` (no contact) when the request
+    /// echoes nothing, a stamp of another process (this node restarted
+    /// since: its clock has another zero), or a time after `now_ms`, which
+    /// no stamp of this gate can be.
+    pub(crate) fn echoed_ms_at(&self, echo: Option<FollowerStamp>, now_ms: u64) -> Option<u64> {
+        echo.filter(|e| e.process_epoch == self.epoch && e.monotonic_ms <= now_ms)
+            .map(|e| e.monotonic_ms)
+    }
+
     /// Records a follower's contact at `at_ms` from a request whose leader
     /// had committed through `leader_commit`, once this node has applied
     /// that index.
@@ -142,7 +188,8 @@ impl ReadGate {
     /// A follower that holds the committed entries but has not applied them
     /// serves state older than the contact claims, and the lag hold does
     /// not cover a gap under the threshold. Until the apply, the contact
-    /// waits. It then counts from `at_ms`, not from the apply.
+    /// waits. It then counts from `at_ms` (the request's echoed stamp), not
+    /// from the apply.
     ///
     /// Two contacts wait at most: the oldest, kept until its commit is
     /// applied, and the latest, which a later one replaces. Under sustained
@@ -527,7 +574,7 @@ mod tests {
         );
         assert!(
             !gate.allows_at(1_000 + T),
-            "dated from its arrival, not from the apply"
+            "dated from its contact time, not from the apply"
         );
     }
 
@@ -550,7 +597,10 @@ mod tests {
         gate.record_contact_once_applied(1_200, Some(14));
         gate.note_applied(12);
         assert!(gate.allows_at(1_000 + T - 1), "the oldest contact counts");
-        assert!(!gate.allows_at(1_000 + T), "dated from its own arrival");
+        assert!(
+            !gate.allows_at(1_000 + T),
+            "dated from its own contact time"
+        );
         gate.note_applied(13);
         assert!(
             !gate.allows_at(1_000 + T),
@@ -559,7 +609,7 @@ mod tests {
         gate.note_applied(14);
         assert!(
             gate.allows_at(1_200 + T - 1),
-            "dated from the latest arrival"
+            "dated from the latest contact time"
         );
     }
 
@@ -698,5 +748,45 @@ mod tests {
             !gate.allows_at(1_100),
             "no contact from before or during the install is left waiting"
         );
+    }
+
+    /// #957: a follower dates a contact from its own clock, echoed by the
+    /// leader. A stamp of this gate counts at its own time.
+    #[test]
+    fn an_echo_of_this_gate_counts_from_its_own_time() {
+        let gate = ReadGate::new(1_000);
+        let stamp = gate.stamp_at(1_200);
+        assert_eq!(gate.echoed_ms_at(Some(stamp), 1_500), Some(1_200));
+        assert_eq!(gate.echoed_ms_at(Some(stamp), 1_200), Some(1_200));
+        assert_eq!(gate.echoed_ms_at(None, 1_500), None, "no echo, no contact");
+    }
+
+    /// An echo ahead of this gate's clock is no stamp of it: refused, not
+    /// clamped.
+    #[test]
+    fn an_echo_from_the_future_is_no_contact() {
+        let gate = ReadGate::new(1_000);
+        assert_eq!(gate.echoed_ms_at(Some(gate.stamp_at(1_501)), 1_500), None);
+    }
+
+    /// A restarted follower's clock starts again at zero, so a stamp of the
+    /// previous process could look recent. Its epoch differs: no contact.
+    #[test]
+    fn an_echo_from_an_earlier_process_is_no_contact() {
+        let before = ReadGate::new(1_000);
+        let after = ReadGate::new(1_000);
+        assert_ne!(
+            before.stamp_at(0).process_epoch,
+            after.stamp_at(0).process_epoch
+        );
+        assert_eq!(after.echoed_ms_at(Some(before.stamp_at(100)), 200), None);
+    }
+
+    /// The live stamp reads the gate's own clock.
+    #[test]
+    fn the_live_stamp_reads_the_gate_clock() {
+        let gate = ReadGate::new(1_000);
+        let stamp = gate.stamp();
+        assert!(gate.echoed_ms_at(Some(stamp), gate.now_ms()).is_some());
     }
 }

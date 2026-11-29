@@ -17,8 +17,8 @@
 
 (def read-lag-ms
   "cluster.read_lag_threshold_ms: gen-configs.sh leaves it at the server's
-  default, 500."
-  500)
+  default, 1250."
+  1250)
 
 (def ^:private ns-per-ms 1000000)
 
@@ -43,9 +43,27 @@
 
 (defn- min-or-nil [xs] (when (seq xs) (reduce min xs)))
 
+(defn- step-backs
+  "The reads of `values`, acknowledged writes' values, that a node served
+  after it had served a higher value. A node applies the log in order, and
+  a higher value was written after the acknowledged landing of a lower one,
+  so such a read shows another landing: an attempt of unknown outcome that
+  reached the leader late."
+  [values reads]
+  (let [on (group-by :node reads)]
+    (filter (fn [{:keys [node value start]}]
+              (and (values value)
+                   (some #(and (< (:end %) start)
+                               (some? (:value %))
+                               (< value (:value %)))
+                         (get on node))))
+            reads)))
+
 (defn- overwritten-by
   "value -> the lowest acknowledged value proven to have landed after it,
-  for each :info write's value, or nil when none is proven. The outcome of
+  for each value that may land late, or nil when none is proven: an :info
+  write's, and an acknowledged write's with an earlier attempt of unknown
+  outcome (its :unknown-attempts). The outcome of
   an :info write is unknown: it may land at any time after its invocation,
   also after a later acknowledged write (a write that timed out on a cut-off
   leader is forwarded to the new leader once the partition heals), so a read
@@ -60,26 +78,35 @@
   An acknowledged value `u` landed before any higher one, so a floor at or
   above `u` has overwritten the :info value too.
 
+  An acknowledged write's earlier attempt may land late too: a later attempt
+  succeeded on another node, later writes followed, and then the first
+  attempt reached the leader and set the register back. Every acknowledged
+  `u` above the value was written after its acknowledged landing, so only
+  the late landing needs a proof, and a read shows it only when its node had
+  served a higher value before (`step-backs`).
+
   A write with more than one attempt of unknown outcome (its
   :unknown-attempts) may land once per attempt, so a landing seen before
   `u` does not rule out another after it: such a value maps to nil."
   [history reads]
-  (let [oks    (for [op    history
-                     :when (and (= :write (:f op)) (= :ok (:type op)))]
-                 {:value (:value op) :start (:time (h/invocation history op))})
-        ok?    (into #{} (map :value) oks)
-        infos  (filter #(and (= :write (:f %)) (= :info (:type %))) history)
-        many?  (into #{}
-                     (comp (filter #(< 1 (:unknown-attempts % 1))) (map :value))
-                     infos)
-        infos  (into #{} (map :value) infos)
-        seen-v (->> reads
-                    (filter (comp infos :value))
-                    (group-by :value))
-        on     (group-by :node reads)]
+  (let [writes  (filter #(= :write (:f %)) history)
+        oks     (for [op    writes
+                      :when (= :ok (:type op))]
+                  {:value (:value op) :start (:time (h/invocation history op))})
+        ok?     (into #{} (map :value) oks)
+        infos   (filter #(= :info (:type %)) writes)
+        again   (filter #(and (= :ok (:type %)) (pos? (:unknown-attempts % 0))) writes)
+        ; value -> how many of its landings are unknown
+        unknown (into {} (concat (for [op infos] [(:value op) (:unknown-attempts op 1)])
+                                 (for [op again] [(:value op) (:unknown-attempts op)])))
+        info-v  (into #{} (map :value) infos)
+        seen-v  (->> (concat (filter (comp info-v :value) reads)
+                             (step-backs (into #{} (map :value) again) reads))
+                     (group-by :value))
+        on      (group-by :node reads)]
     (into {}
-          (for [v infos]
-            [v (when-not (many? v)
+          (for [[v k] unknown]
+            [v (when (= 1 k)
                  (let [seen       (get seen-v v)
                        first-seen (min-or-nil (map :end seen))
                        by-time    (when first-seen
@@ -104,9 +131,11 @@
   "Valid when no :ok read invoked more than the test map's :read-lag-ms
   (default `read-lag-ms`) after a write was acknowledged returned a lower
   value, and at least one read had such a write to check against (a run
-  with none proves nothing). A lower value from an :info write is excused
-  until a write at or below the floor is proven to have overwritten it (see
-  `overwritten-by`). Each read carries the :node it ran on."
+  with none proves nothing). A lower value that may have landed late (an
+  :info write's, or an acknowledged write's with an attempt of unknown
+  outcome) is excused until a write at or below the floor is proven to have
+  overwritten it (see `overwritten-by`). Each read carries the :node it ran
+  on."
   []
   (reify checker/Checker
     (check [_ test history _opts]
@@ -153,15 +182,15 @@
   "The completion of a write from its attempts' HTTP results, in order. A
   write any attempt of which has an unknown outcome is :info unless a later
   attempt succeeded: the earlier attempt may still land, after the refusals
-  that followed it. An :info completion carries :unknown-attempts, how many
-  attempts may still land."
+  that followed it. The completion carries :unknown-attempts, how many
+  attempts may still land, also when a later attempt succeeded: the earlier
+  one may then land after later writes."
   [results]
-  (let [last-result (peek (vec results))
-        completion  (http/outcome :write last-result)]
-    (let [unknown (count (filter #(= :info (:type (http/outcome :write %))) results))]
-      (if (and (not= :ok (:type completion)) (pos? unknown))
-        (assoc completion :type :info :unknown-attempts unknown)
-        completion))))
+  (let [completion (http/outcome :write (peek (vec results)))
+        unknown    (count (filter #(= :info (:type (http/outcome :write %))) results))]
+    (cond-> completion
+      (pos? unknown)                                     (assoc :unknown-attempts unknown)
+      (and (pos? unknown) (not= :ok (:type completion))) (assoc :type :info))))
 
 (defrecord Client [db state node]
   client/Client
