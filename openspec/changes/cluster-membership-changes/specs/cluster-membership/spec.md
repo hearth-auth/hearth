@@ -146,6 +146,20 @@ Each peer RPC SHALL carry the cluster's ID, the sender's node ID and the intende
 - **WHEN** a follower refuses an `AppendEntries` because of its identity checks
 - **THEN** the follower does not count that request as contact with a leader (`cluster-consistency` R2)
 
+### Requirement: A node adopts its leader's cluster ID
+A node that holds no cluster ID, whether or not it holds a membership, SHALL adopt the cluster ID of the first leader RPC that its Raft accepts, and SHALL have it in `raft.db` before it answers that RPC. A node SHALL adopt no cluster ID from an RPC its Raft rejects, and SHALL never change a cluster ID it holds.
+
+#### Scenario: A new node's first cluster ID adoption is cut off
+- **WHEN** a new node's Raft accepted the leader's first `AppendEntries`, so it holds a membership
+- **AND** its write of the cluster ID failed, or the leader dropped that RPC on its timeout before the node held the ID
+- **THEN** the node adopts the cluster ID from the next leader RPC its Raft accepts
+- **AND** it has the ID in `raft.db` before it answers that RPC
+
+#### Scenario: A leader RPC that Raft rejects
+- **WHEN** a node that holds no cluster ID receives a leader RPC that carries one
+- **AND** its Raft rejects that RPC
+- **THEN** the node adopts no cluster ID
+
 ### Requirement: `cluster.peers` seeds the first membership only
 After a cluster is initialised, a node SHALL take the membership and every peer address from its Raft state, never from `cluster.peers`. A node whose `cluster.peers` differs from the Raft membership SHALL log a warning naming both sets. `/admin/cluster/status` and `GET /admin/cluster/members` SHALL report `peers_drift: true` on that node. A node SHALL start whether or not its `cluster.peers` is current.
 
