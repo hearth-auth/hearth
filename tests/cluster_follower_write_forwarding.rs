@@ -769,10 +769,10 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
 /// no cluster ID: the window of #961, held open for as long as the test
 /// needs it. On a real node it lasts about one `raft.db` fsync.
 ///
-/// The held adoption runs on a task of its own: the leader gives up on an
-/// `AppendEntries` after one heartbeat interval, which drops the peer
-/// server's handler, and the test wants the adoption to finish on release,
-/// as a slow fsync would.
+/// The leader gives up on an `AppendEntries` after one heartbeat interval,
+/// which drops the peer server's handler. The peer server runs the adoption
+/// on a task of its own (#966), so a held adoption still ends on release, as
+/// a slow fsync would.
 struct HeldAdoption {
     engine: Arc<ClusterEngine>,
     release: tokio::sync::watch::Receiver<bool>,
@@ -792,17 +792,12 @@ impl IncomingRpcDispatch for HeldAdoption {
     }
 
     async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
-        let engine = Arc::clone(&self.engine);
         let mut release = self.release.clone();
-        tokio::spawn(async move {
-            release
-                .wait_for(|released| *released)
-                .await
-                .map_err(|e| e.to_string())?;
-            IncomingRpcDispatch::adopt_cluster_id(&*engine, id).await
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        release
+            .wait_for(|released| *released)
+            .await
+            .map_err(|e| e.to_string())?;
+        IncomingRpcDispatch::adopt_cluster_id(&*self.engine, id).await
     }
 
     async fn append_entries(

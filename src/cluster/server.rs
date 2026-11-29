@@ -207,6 +207,12 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
     /// the node pristine: one bad RPC from any peer the cluster CA signed
     /// cannot tie it to another cluster.
     ///
+    /// The adoption runs on a task of its own, which this awaits (#966).
+    /// The leader drops this handler when its RPC times out (one heartbeat),
+    /// and a dropped handler must not stop the adoption between the write to
+    /// `raft.db` and the ID held in memory. The answer still waits for it,
+    /// so a leader never hears back before the ID is on disk.
+    ///
     /// # Errors
     ///
     /// `UNAVAILABLE` when the cluster ID could not be persisted, and
@@ -220,19 +226,33 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         let Some(id) = admitted.offered.filter(|_| accepted) else {
             return Ok(());
         };
-        let held = self.dispatch.adopt_cluster_id(id).await.map_err(|e| {
-            warn!(error = %e, "could not persist the cluster ID a leader sent");
-            Status::unavailable(format!("could not persist the cluster ID: {e}"))
-        })?;
+        let dispatch = Arc::clone(&self.dispatch);
+        let (node_id, leader) = (self.node_id, admitted.claim.source);
+        let adoption = tokio::spawn(async move {
+            let held = dispatch.adopt_cluster_id(id).await;
+            match &held {
+                Ok(held) if *held == id => info!(
+                    node_id,
+                    cluster_id = %id,
+                    leader,
+                    "joined cluster: adopted the cluster ID of the first leader whose RPC Raft \
+                     accepted"
+                ),
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "could not persist the cluster ID a leader sent"),
+            }
+            held
+        });
+        let held = adoption
+            .await
+            .unwrap_or_else(|e| {
+                warn!(error = %e, "the cluster ID adoption task ended before it finished");
+                Err(e.to_string())
+            })
+            .map_err(|e| Status::unavailable(format!("could not persist the cluster ID: {e}")))?;
         if held != id {
             return Err(self.refuse(PeerRefusal::WrongCluster, Some(&admitted.claim), rpc));
         }
-        info!(
-            node_id = self.node_id,
-            cluster_id = %id,
-            leader = admitted.claim.source,
-            "joined cluster: adopted the cluster ID of the first leader whose RPC Raft accepted"
-        );
         Ok(())
     }
 
@@ -656,10 +676,28 @@ mod tests {
         /// How many RPCs had reached the dispatcher at each
         /// `expect_cluster_id`.
         expected_after: Mutex<Vec<usize>>,
+        /// Holds each cluster-ID adoption, as a slow `raft.db` fsync does.
+        hold: Option<AdoptionHold>,
+    }
+
+    /// A cluster-ID adoption that waits until the test releases it.
+    struct AdoptionHold {
+        /// Set to `true` once an adoption waits.
+        reached: tokio::sync::watch::Sender<bool>,
+        /// The adoption goes on once this is `true`.
+        release: tokio::sync::watch::Receiver<bool>,
     }
 
     impl FakeDispatch {
         fn new(identity: Arc<ClusterIdentity>, pristine: bool) -> Arc<Self> {
+            Self::with_hold(identity, pristine, None)
+        }
+
+        fn with_hold(
+            identity: Arc<ClusterIdentity>,
+            pristine: bool,
+            hold: Option<AdoptionHold>,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 identity,
                 pristine,
@@ -669,6 +707,7 @@ mod tests {
                 arrivals: Mutex::new(Vec::new()),
                 echoes: Mutex::new(Vec::new()),
                 expected_after: Mutex::new(Vec::new()),
+                hold,
             })
         }
 
@@ -715,6 +754,14 @@ mod tests {
         }
 
         async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+            if let Some(hold) = &self.hold {
+                hold.reached.send_replace(true);
+                let mut release = hold.release.clone();
+                release
+                    .wait_for(|released| *released)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             self.identity.adopt(id).await.map_err(|e| e.to_string())
         }
 
@@ -1095,6 +1142,49 @@ mod tests {
             .await
             .expect("an RPC without a cluster ID is served");
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 2);
+    }
+
+    /// #966: the leader drops the handler of an `AppendEntries` that
+    /// outlives its timeout (one heartbeat, 250 ms), and a first append with
+    /// a large batch and an fsync can. A handler dropped while the adoption
+    /// runs must not cut it off between the write to `raft.db` and the ID
+    /// held in memory, and the answer still waits for the adoption.
+    #[tokio::test]
+    async fn a_dropped_handler_does_not_cut_off_the_cluster_id_adoption() {
+        let ca = TestCa::new();
+        let dir = tempfile::tempdir().unwrap();
+        let store = HearthLogStore::open(&dir.path().join("raft.db")).unwrap();
+        let (reached, mut adoption_waits) = tokio::sync::watch::channel(false);
+        let (release, gate) = tokio::sync::watch::channel(false);
+        let hold = AdoptionHold {
+            reached,
+            release: gate,
+        };
+        let identity = store.cluster_identity().unwrap();
+        let dispatch = FakeDispatch::with_hold(identity, true, Some(hold));
+        let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+
+        {
+            let answer = send(&handler, &ca, (Some(A), 1, 2), 1);
+            tokio::pin!(answer);
+            tokio::select! {
+                done = &mut answer => panic!("answered before the adoption ended: {done:?}"),
+                waits = adoption_waits.wait_for(|waits| *waits) => {
+                    waits.unwrap();
+                }
+            }
+            // The handler is dropped here, as the leader's client drops an
+            // RPC that timed out.
+        }
+        release.send(true).unwrap();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(
+            dispatch.identity.await_forwardable(deadline).await,
+            "the dropped handler cut off the cluster-ID adoption"
+        );
+        assert_eq!(dispatch.cluster_id(), Some(A));
+        assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
     }
 
     /// Verifies the handler can be created and cloned (tonic requires Clone).
