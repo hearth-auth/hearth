@@ -1,0 +1,158 @@
+from http import HTTPStatus
+from typing import Any, cast
+from urllib.parse import quote
+
+import httpx
+
+from ...client import AuthenticatedClient, Client
+from ...types import Response, UNSET
+from ... import errors
+
+from ...models.admin_cluster_error import AdminClusterError
+from ...models.admin_cluster_members import AdminClusterMembers
+from typing import cast
+
+
+def _get_kwargs() -> dict[str, Any]:
+
+    _kwargs: dict[str, Any] = {
+        "method": "get",
+        "url": "/admin/cluster/members",
+    }
+
+    return _kwargs
+
+
+def _parse_response(
+    *, client: AuthenticatedClient | Client, response: httpx.Response
+) -> AdminClusterError | AdminClusterMembers | None:
+    if response.status_code == 200:
+        response_200 = AdminClusterMembers.from_dict(response.json())
+
+        return response_200
+
+    if response.status_code == 403:
+        response_403 = AdminClusterError.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 503:
+        response_503 = AdminClusterError.from_dict(response.json())
+
+        return response_503
+
+    if client.raise_on_unexpected_status:
+        raise errors.UnexpectedStatus(response.status_code, response.content)
+    else:
+        return None
+
+
+def _build_response(
+    *, client: AuthenticatedClient | Client, response: httpx.Response
+) -> Response[AdminClusterError | AdminClusterMembers]:
+    return Response(
+        status_code=HTTPStatus(response.status_code),
+        content=response.content,
+        headers=response.headers,
+        parsed=_parse_response(client=client, response=response),
+    )
+
+
+def sync_detailed(
+    *,
+    client: AuthenticatedClient | Client,
+) -> Response[AdminClusterError | AdminClusterMembers]:
+    """List the cluster members
+
+     The membership as the leader sees it: the voters and learners, each with its address, matched log
+    index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the
+    retired node IDs. `peers_drift` is the answering node's own.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminClusterError | AdminClusterMembers]
+    """
+
+    kwargs = _get_kwargs()
+
+    response = client.get_httpx_client().request(
+        **kwargs,
+    )
+
+    return _build_response(client=client, response=response)
+
+
+def sync(
+    *,
+    client: AuthenticatedClient | Client,
+) -> AdminClusterError | AdminClusterMembers | None:
+    """List the cluster members
+
+     The membership as the leader sees it: the voters and learners, each with its address, matched log
+    index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the
+    retired node IDs. `peers_drift` is the answering node's own.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminClusterError | AdminClusterMembers
+    """
+
+    return sync_detailed(
+        client=client,
+    ).parsed
+
+
+async def asyncio_detailed(
+    *,
+    client: AuthenticatedClient | Client,
+) -> Response[AdminClusterError | AdminClusterMembers]:
+    """List the cluster members
+
+     The membership as the leader sees it: the voters and learners, each with its address, matched log
+    index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the
+    retired node IDs. `peers_drift` is the answering node's own.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminClusterError | AdminClusterMembers]
+    """
+
+    kwargs = _get_kwargs()
+
+    response = await client.get_async_httpx_client().request(**kwargs)
+
+    return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    *,
+    client: AuthenticatedClient | Client,
+) -> AdminClusterError | AdminClusterMembers | None:
+    """List the cluster members
+
+     The membership as the leader sees it: the voters and learners, each with its address, matched log
+    index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the
+    retired node IDs. `peers_drift` is the answering node's own.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminClusterError | AdminClusterMembers
+    """
+
+    return (
+        await asyncio_detailed(
+            client=client,
+        )
+    ).parsed

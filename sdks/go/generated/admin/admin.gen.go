@@ -53,6 +53,51 @@ func (e AdminAssignmentScopeType) Valid() bool {
 	}
 }
 
+// Defines values for AdminClusterErrorReason.
+const (
+	BuildMismatch AdminClusterErrorReason = "build_mismatch"
+	KekMismatch   AdminClusterErrorReason = "kek_mismatch"
+	NotCaughtUp   AdminClusterErrorReason = "not_caught_up"
+	WrongCluster  AdminClusterErrorReason = "wrong_cluster"
+	WrongNodeId   AdminClusterErrorReason = "wrong_node_id"
+)
+
+// Valid indicates whether the value is a known member of the AdminClusterErrorReason enum.
+func (e AdminClusterErrorReason) Valid() bool {
+	switch e {
+	case BuildMismatch:
+		return true
+	case KekMismatch:
+		return true
+	case NotCaughtUp:
+		return true
+	case WrongCluster:
+		return true
+	case WrongNodeId:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminClusterMemberRole.
+const (
+	Learner AdminClusterMemberRole = "learner"
+	Voter   AdminClusterMemberRole = "voter"
+)
+
+// Valid indicates whether the value is a known member of the AdminClusterMemberRole enum.
+func (e AdminClusterMemberRole) Valid() bool {
+	switch e {
+	case Learner:
+		return true
+	case Voter:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminOrganizationStatus.
 const (
 	AdminOrganizationStatusActive    AdminOrganizationStatus = "active"
@@ -351,6 +396,82 @@ type AdminAuditEvent struct {
 // AdminAuditEventList defines model for AdminAuditEventList.
 type AdminAuditEventList struct {
 	Events []AdminAuditEvent `json:"events"`
+}
+
+// AdminClusterAddMemberRequest defines model for AdminClusterAddMemberRequest.
+type AdminClusterAddMemberRequest struct {
+	// Address The new node's peer address as the members dial it: `host:port`, the port from 1 to 65535, an IPv6 address in brackets.
+	Address string `json:"address"`
+
+	// NodeId The new node's `cluster.node_id`. A retired ID is refused.
+	NodeId int64 `json:"node_id"`
+}
+
+// AdminClusterError defines model for AdminClusterError.
+type AdminClusterError struct {
+	// Error What went wrong, for a person.
+	Error string `json:"error"`
+
+	// ErrorCode A stable code (docs/guides/error-codes.md): `HEARTH_INVALID_INPUT`, or a `HEARTH_CLUSTER_*` code. Absent on a single node and on a 403.
+	ErrorCode        *string `json:"error_code,omitempty"`
+	ErrorDescription *string `json:"error_description,omitempty"`
+
+	// NodeId With `HEARTH_CLUSTER_WRONG_ROLE`, the node that does not have the role.
+	NodeId *int64 `json:"node_id,omitempty"`
+
+	// Reason With `HEARTH_CLUSTER_LEARNER_NOT_READY`: why the learner may not become a voter. `not_caught_up` clears as it catches up; the others need the learner restarted with the right node ID, cluster, build or key-encryption key.
+	Reason *AdminClusterErrorReason `json:"reason,omitempty"`
+}
+
+// AdminClusterErrorReason With `HEARTH_CLUSTER_LEARNER_NOT_READY`: why the learner may not become a voter. `not_caught_up` clears as it catches up; the others need the learner restarted with the right node ID, cluster, build or key-encryption key.
+type AdminClusterErrorReason string
+
+// AdminClusterMember defines model for AdminClusterMember.
+type AdminClusterMember struct {
+	// Address The peer address the members dial, `host:port`.
+	Address string `json:"address"`
+
+	// Lag How many entries the member trails the leader's last log index; null when `matched_index` is.
+	Lag *int64 `json:"lag"`
+
+	// LastContactMs Milliseconds since the member last acknowledged the leader in its current term; 0 for the leader; null for a member that has not answered in this term.
+	LastContactMs *int64 `json:"last_contact_ms"`
+
+	// MatchedIndex The last log index the leader knows the member holds; null until it has matched one.
+	MatchedIndex *int64                 `json:"matched_index"`
+	NodeId       int64                  `json:"node_id"`
+	Role         AdminClusterMemberRole `json:"role"`
+}
+
+// AdminClusterMemberRole defines model for AdminClusterMember.Role.
+type AdminClusterMemberRole string
+
+// AdminClusterMembers defines model for AdminClusterMembers.
+type AdminClusterMembers struct {
+	// Joint A voter change is in its joint phase.
+	Joint    bool   `json:"joint"`
+	LeaderId *int64 `json:"leader_id"`
+
+	// Learners By ascending node ID.
+	Learners []AdminClusterMember `json:"learners"`
+
+	// PeersDrift The answering node's `cluster.peers` differs from the membership. `peers` seeds the first membership only; edit it to match.
+	PeersDrift bool `json:"peers_drift"`
+
+	// Retired Every retired node ID, ascending. A retired ID is never reused.
+	Retired []int64 `json:"retired"`
+
+	// VoterSets One voter set, or two while `joint` (the old set first); each by ascending node ID.
+	VoterSets [][]int64 `json:"voter_sets"`
+
+	// Voters By ascending node ID; while `joint`, the voters of both sets.
+	Voters []AdminClusterMember `json:"voters"`
+}
+
+// AdminClusterReplaceMemberRequest defines model for AdminClusterReplaceMemberRequest.
+type AdminClusterReplaceMemberRequest struct {
+	// NewNodeId The caught-up learner that takes the voter's place.
+	NewNodeId int64 `json:"new_node_id"`
 }
 
 // AdminCreateGroupRequest defines model for AdminCreateGroupRequest.
@@ -977,6 +1098,12 @@ type ApplicationAdminServiceCreateApplicationJSONRequestBody = V1RegisterClientR
 // ApplicationAdminServiceUpdateApplicationJSONRequestBody defines body for ApplicationAdminServiceUpdateApplication for application/json ContentType.
 type ApplicationAdminServiceUpdateApplicationJSONRequestBody = V1UpdateClientRequest
 
+// AdminClusterAddMemberJSONRequestBody defines body for AdminClusterAddMember for application/json ContentType.
+type AdminClusterAddMemberJSONRequestBody = AdminClusterAddMemberRequest
+
+// AdminClusterReplaceMemberJSONRequestBody defines body for AdminClusterReplaceMember for application/json ContentType.
+type AdminClusterReplaceMemberJSONRequestBody = AdminClusterReplaceMemberRequest
+
 // AdminCreateGroupJSONRequestBody defines body for AdminCreateGroup for application/json ContentType.
 type AdminCreateGroupJSONRequestBody = AdminCreateGroupRequest
 
@@ -1253,6 +1380,63 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 	AdminClusterBootstrap(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterListMembers List the cluster members
+	//
+	// The membership as the leader sees it: the voters and learners, each with its address, matched log index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the retired node IDs. `peers_drift` is the answering node's own.
+	//
+	// Corresponds with GET /admin/cluster/members (the `AdminClusterListMembers` operationId).
+	AdminClusterListMembers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterAddMemberWithBody Add a learner
+	//
+	// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+	AdminClusterAddMemberWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterAddMember Add a learner
+	//
+	// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+	AdminClusterAddMember(ctx context.Context, body AdminClusterAddMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterRemoveMember Remove a member
+	//
+	// Removes the voter or learner and retires its node ID for the life of the cluster. Answers once the change commits. A retired ID answers the same. To remove the leader, step it down first.
+	//
+	// Corresponds with DELETE /admin/cluster/members/{node_id} (the `AdminClusterRemoveMember` operationId).
+	AdminClusterRemoveMember(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterPromoteMember Promote a learner to voter
+	//
+	// Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the same.
+	//
+	// Corresponds with POST /admin/cluster/members/{node_id}/promote (the `AdminClusterPromoteMember` operationId).
+	AdminClusterPromoteMember(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterReplaceMemberWithBody Replace a voter by a learner
+	//
+	// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+	AdminClusterReplaceMemberWithBody(ctx context.Context, nodeId int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminClusterReplaceMember Replace a voter by a learner
+	//
+	// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+	AdminClusterReplaceMember(ctx context.Context, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminClusterStatus Raft cluster status
 	//
@@ -2002,6 +2186,133 @@ func (c *Client) AdminBootstrap(ctx context.Context, reqEditors ...RequestEditor
 // Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 func (c *Client) AdminClusterBootstrap(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminClusterBootstrapRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterListMembers List the cluster members
+//
+// The membership as the leader sees it: the voters and learners, each with its address, matched log index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the retired node IDs. `peers_drift` is the answering node's own.
+//
+// Corresponds with GET /admin/cluster/members (the `AdminClusterListMembers` operationId).
+func (c *Client) AdminClusterListMembers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterListMembersRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterAddMemberWithBody Add a learner
+//
+// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+func (c *Client) AdminClusterAddMemberWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterAddMemberRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterAddMember Add a learner
+//
+// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+func (c *Client) AdminClusterAddMember(ctx context.Context, body AdminClusterAddMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterAddMemberRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterRemoveMember Remove a member
+//
+// Removes the voter or learner and retires its node ID for the life of the cluster. Answers once the change commits. A retired ID answers the same. To remove the leader, step it down first.
+//
+// Corresponds with DELETE /admin/cluster/members/{node_id} (the `AdminClusterRemoveMember` operationId).
+func (c *Client) AdminClusterRemoveMember(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterRemoveMemberRequest(c.Server, nodeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterPromoteMember Promote a learner to voter
+//
+// Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the same.
+//
+// Corresponds with POST /admin/cluster/members/{node_id}/promote (the `AdminClusterPromoteMember` operationId).
+func (c *Client) AdminClusterPromoteMember(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterPromoteMemberRequest(c.Server, nodeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterReplaceMemberWithBody Replace a voter by a learner
+//
+// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+func (c *Client) AdminClusterReplaceMemberWithBody(ctx context.Context, nodeId int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterReplaceMemberRequestWithBody(c.Server, nodeId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminClusterReplaceMember Replace a voter by a learner
+//
+// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+func (c *Client) AdminClusterReplaceMember(ctx context.Context, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterReplaceMemberRequest(c.Server, nodeId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3905,6 +4216,188 @@ func NewAdminClusterBootstrapRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewAdminClusterListMembersRequest constructs an http.Request for the AdminClusterListMembers method
+func NewAdminClusterListMembersRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/cluster/members")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminClusterAddMemberRequest calls the generic AdminClusterAddMember builder with application/json body
+func NewAdminClusterAddMemberRequest(server string, body AdminClusterAddMemberJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminClusterAddMemberRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewAdminClusterAddMemberRequestWithBody constructs an http.Request for the AdminClusterAddMember method, with any body, and a specified content type
+func NewAdminClusterAddMemberRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/cluster/members")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminClusterRemoveMemberRequest constructs an http.Request for the AdminClusterRemoveMember method
+func NewAdminClusterRemoveMemberRequest(server string, nodeId int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "node_id", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/cluster/members/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminClusterPromoteMemberRequest constructs an http.Request for the AdminClusterPromoteMember method
+func NewAdminClusterPromoteMemberRequest(server string, nodeId int64) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "node_id", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/cluster/members/%s/promote", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminClusterReplaceMemberRequest calls the generic AdminClusterReplaceMember builder with application/json body
+func NewAdminClusterReplaceMemberRequest(server string, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminClusterReplaceMemberRequestWithBody(server, nodeId, "application/json", bodyReader)
+}
+
+// NewAdminClusterReplaceMemberRequestWithBody constructs an http.Request for the AdminClusterReplaceMember method, with any body, and a specified content type
+func NewAdminClusterReplaceMemberRequestWithBody(server string, nodeId int64, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "node_id", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: "int64"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/cluster/members/%s/replace", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -6956,6 +7449,69 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 	AdminClusterBootstrapWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminClusterBootstrapResponse, error)
 
+	// AdminClusterListMembersWithResponse List the cluster members
+	//
+	// The membership as the leader sees it: the voters and learners, each with its address, matched log index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the retired node IDs. `peers_drift` is the answering node's own.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/cluster/members (the `AdminClusterListMembers` operationId).
+	AdminClusterListMembersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminClusterListMembersResponse, error)
+
+	// AdminClusterAddMemberWithBodyWithResponse Add a learner
+	//
+	// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+	AdminClusterAddMemberWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminClusterAddMemberResponse, error)
+
+	// AdminClusterAddMemberWithResponse Add a learner
+	//
+	// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+	AdminClusterAddMemberWithResponse(ctx context.Context, body AdminClusterAddMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterAddMemberResponse, error)
+
+	// AdminClusterRemoveMemberWithResponse Remove a member
+	//
+	// Removes the voter or learner and retires its node ID for the life of the cluster. Answers once the change commits. A retired ID answers the same. To remove the leader, step it down first.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/cluster/members/{node_id} (the `AdminClusterRemoveMember` operationId).
+	AdminClusterRemoveMemberWithResponse(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*AdminClusterRemoveMemberResponse, error)
+
+	// AdminClusterPromoteMemberWithResponse Promote a learner to voter
+	//
+	// Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the same.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/cluster/members/{node_id}/promote (the `AdminClusterPromoteMember` operationId).
+	AdminClusterPromoteMemberWithResponse(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*AdminClusterPromoteMemberResponse, error)
+
+	// AdminClusterReplaceMemberWithBodyWithResponse Replace a voter by a learner
+	//
+	// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+	AdminClusterReplaceMemberWithBodyWithResponse(ctx context.Context, nodeId int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminClusterReplaceMemberResponse, error)
+
+	// AdminClusterReplaceMemberWithResponse Replace a voter by a learner
+	//
+	// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+	AdminClusterReplaceMemberWithResponse(ctx context.Context, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterReplaceMemberResponse, error)
+
 	// AdminClusterStatusWithResponse Raft cluster status
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -8183,6 +8739,372 @@ func (r AdminClusterBootstrapResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AdminClusterBootstrapResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AdminClusterListMembersResponse503Headers the declared response headers of an HTTP 503 response for AdminClusterListMembers
+type AdminClusterListMembersResponse503Headers struct {
+	RetryAfter *int
+}
+
+type AdminClusterListMembersResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminClusterMembers
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *AdminClusterError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *AdminClusterError
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *AdminClusterListMembersResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterListMembersResponse) GetJSON200() *AdminClusterMembers {
+	return r.JSON200
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterListMembersResponse) GetJSON403() *AdminClusterError {
+	return r.JSON403
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterListMembersResponse) GetJSON503() *AdminClusterError {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminClusterListMembersResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminClusterListMembersResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminClusterListMembersResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminClusterListMembersResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AdminClusterAddMemberResponse503Headers the declared response headers of an HTTP 503 response for AdminClusterAddMember
+type AdminClusterAddMemberResponse503Headers struct {
+	RetryAfter *int
+}
+
+type AdminClusterAddMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *AdminClusterMember
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *AdminClusterError
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *AdminClusterError
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *AdminClusterError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *AdminClusterError
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *AdminClusterAddMemberResponse503Headers
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON202() *AdminClusterMember {
+	return r.JSON202
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON400() *AdminClusterError {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON403() *AdminClusterError {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON409() *AdminClusterError {
+	return r.JSON409
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON503() *AdminClusterError {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminClusterAddMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminClusterAddMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminClusterAddMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminClusterAddMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AdminClusterRemoveMemberResponse503Headers the declared response headers of an HTTP 503 response for AdminClusterRemoveMember
+type AdminClusterRemoveMemberResponse503Headers struct {
+	RetryAfter *int
+}
+
+type AdminClusterRemoveMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminClusterMembers
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *AdminClusterError
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *AdminClusterError
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *AdminClusterError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *AdminClusterError
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *AdminClusterRemoveMemberResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON200() *AdminClusterMembers {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON400() *AdminClusterError {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON403() *AdminClusterError {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON409() *AdminClusterError {
+	return r.JSON409
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON503() *AdminClusterError {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminClusterRemoveMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminClusterRemoveMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminClusterRemoveMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminClusterRemoveMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AdminClusterPromoteMemberResponse503Headers the declared response headers of an HTTP 503 response for AdminClusterPromoteMember
+type AdminClusterPromoteMemberResponse503Headers struct {
+	RetryAfter *int
+}
+
+type AdminClusterPromoteMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminClusterMembers
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *AdminClusterError
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *AdminClusterError
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *AdminClusterError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *AdminClusterError
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *AdminClusterPromoteMemberResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON200() *AdminClusterMembers {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON400() *AdminClusterError {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON403() *AdminClusterError {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON409() *AdminClusterError {
+	return r.JSON409
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON503() *AdminClusterError {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminClusterPromoteMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminClusterPromoteMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminClusterPromoteMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminClusterPromoteMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AdminClusterReplaceMemberResponse503Headers the declared response headers of an HTTP 503 response for AdminClusterReplaceMember
+type AdminClusterReplaceMemberResponse503Headers struct {
+	RetryAfter *int
+}
+
+type AdminClusterReplaceMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminClusterMembers
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *AdminClusterError
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *AdminClusterError
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *AdminClusterError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *AdminClusterError
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *AdminClusterReplaceMemberResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON200() *AdminClusterMembers {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON400() *AdminClusterError {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON403() *AdminClusterError {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON409() *AdminClusterError {
+	return r.JSON409
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON503() *AdminClusterError {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminClusterReplaceMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminClusterReplaceMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminClusterReplaceMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminClusterReplaceMemberResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -10885,6 +11807,111 @@ func (c *ClientWithResponses) AdminClusterBootstrapWithResponse(ctx context.Cont
 	return ParseAdminClusterBootstrapResponse(rsp)
 }
 
+// AdminClusterListMembersWithResponse List the cluster members
+//
+// The membership as the leader sees it: the voters and learners, each with its address, matched log index, lag and last contact; whether a voter change is in its joint phase, and its voter sets; the retired node IDs. `peers_drift` is the answering node's own.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/cluster/members (the `AdminClusterListMembers` operationId).
+func (c *ClientWithResponses) AdminClusterListMembersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminClusterListMembersResponse, error) {
+	rsp, err := c.AdminClusterListMembers(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterListMembersResponse(rsp)
+}
+
+// AdminClusterAddMemberWithBodyWithResponse Add a learner
+//
+// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+func (c *ClientWithResponses) AdminClusterAddMemberWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminClusterAddMemberResponse, error) {
+	rsp, err := c.AdminClusterAddMemberWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterAddMemberResponse(rsp)
+}
+
+// AdminClusterAddMemberWithResponse Add a learner
+//
+// Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/cluster/members (the `AdminClusterAddMember` operationId).
+func (c *ClientWithResponses) AdminClusterAddMemberWithResponse(ctx context.Context, body AdminClusterAddMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterAddMemberResponse, error) {
+	rsp, err := c.AdminClusterAddMember(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterAddMemberResponse(rsp)
+}
+
+// AdminClusterRemoveMemberWithResponse Remove a member
+//
+// Removes the voter or learner and retires its node ID for the life of the cluster. Answers once the change commits. A retired ID answers the same. To remove the leader, step it down first.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/cluster/members/{node_id} (the `AdminClusterRemoveMember` operationId).
+func (c *ClientWithResponses) AdminClusterRemoveMemberWithResponse(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*AdminClusterRemoveMemberResponse, error) {
+	rsp, err := c.AdminClusterRemoveMember(ctx, nodeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterRemoveMemberResponse(rsp)
+}
+
+// AdminClusterPromoteMemberWithResponse Promote a learner to voter
+//
+// Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the same.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/cluster/members/{node_id}/promote (the `AdminClusterPromoteMember` operationId).
+func (c *ClientWithResponses) AdminClusterPromoteMemberWithResponse(ctx context.Context, nodeId int64, reqEditors ...RequestEditorFn) (*AdminClusterPromoteMemberResponse, error) {
+	rsp, err := c.AdminClusterPromoteMember(ctx, nodeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterPromoteMemberResponse(rsp)
+}
+
+// AdminClusterReplaceMemberWithBodyWithResponse Replace a voter by a learner
+//
+// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+func (c *ClientWithResponses) AdminClusterReplaceMemberWithBodyWithResponse(ctx context.Context, nodeId int64, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminClusterReplaceMemberResponse, error) {
+	rsp, err := c.AdminClusterReplaceMemberWithBody(ctx, nodeId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterReplaceMemberResponse(rsp)
+}
+
+// AdminClusterReplaceMemberWithResponse Replace a voter by a learner
+//
+// Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/cluster/members/{node_id}/replace (the `AdminClusterReplaceMember` operationId).
+func (c *ClientWithResponses) AdminClusterReplaceMemberWithResponse(ctx context.Context, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterReplaceMemberResponse, error) {
+	rsp, err := c.AdminClusterReplaceMember(ctx, nodeId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterReplaceMemberResponse(rsp)
+}
+
 // AdminClusterStatusWithResponse Raft cluster status
 //
 // Returns a wrapper object for the known response body format(s).
@@ -12378,6 +13405,327 @@ func ParseAdminClusterBootstrapResponse(rsp *http.Response) (*AdminClusterBootst
 	response := &AdminClusterBootstrapResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseAdminClusterListMembersResponse parses an HTTP response from a AdminClusterListMembersWithResponse call
+func ParseAdminClusterListMembersResponse(rsp *http.Response) (*AdminClusterListMembersResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminClusterListMembersResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminClusterMembers
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers AdminClusterListMembersResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseAdminClusterAddMemberResponse parses an HTTP response from a AdminClusterAddMemberWithResponse call
+func ParseAdminClusterAddMemberResponse(rsp *http.Response) (*AdminClusterAddMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminClusterAddMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest AdminClusterMember
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers AdminClusterAddMemberResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseAdminClusterRemoveMemberResponse parses an HTTP response from a AdminClusterRemoveMemberWithResponse call
+func ParseAdminClusterRemoveMemberResponse(rsp *http.Response) (*AdminClusterRemoveMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminClusterRemoveMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminClusterMembers
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers AdminClusterRemoveMemberResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseAdminClusterPromoteMemberResponse parses an HTTP response from a AdminClusterPromoteMemberWithResponse call
+func ParseAdminClusterPromoteMemberResponse(rsp *http.Response) (*AdminClusterPromoteMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminClusterPromoteMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminClusterMembers
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers AdminClusterPromoteMemberResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseAdminClusterReplaceMemberResponse parses an HTTP response from a AdminClusterReplaceMemberWithResponse call
+func ParseAdminClusterReplaceMemberResponse(rsp *http.Response) (*AdminClusterReplaceMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminClusterReplaceMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminClusterMembers
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers AdminClusterReplaceMemberResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil

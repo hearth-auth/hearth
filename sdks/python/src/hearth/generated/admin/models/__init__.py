@@ -11,6 +11,13 @@ from .admin_audit_event_list import AdminAuditEventList
 from .admin_audit_event_metadata import AdminAuditEventMetadata
 from .admin_bootstrap_response_200 import AdminBootstrapResponse200
 from .admin_bulk_users_body import AdminBulkUsersBody
+from .admin_cluster_add_member_request import AdminClusterAddMemberRequest
+from .admin_cluster_error import AdminClusterError
+from .admin_cluster_error_reason import AdminClusterErrorReason
+from .admin_cluster_member import AdminClusterMember
+from .admin_cluster_member_role import AdminClusterMemberRole
+from .admin_cluster_members import AdminClusterMembers
+from .admin_cluster_replace_member_request import AdminClusterReplaceMemberRequest
 from .admin_create_group_request import AdminCreateGroupRequest
 from .admin_create_organization_request import AdminCreateOrganizationRequest
 from .admin_create_organization_request_attributes import (
@@ -97,6 +104,13 @@ __all__ = (
     "AdminAuditEventMetadata",
     "AdminBootstrapResponse200",
     "AdminBulkUsersBody",
+    "AdminClusterAddMemberRequest",
+    "AdminClusterError",
+    "AdminClusterErrorReason",
+    "AdminClusterMember",
+    "AdminClusterMemberRole",
+    "AdminClusterMembers",
+    "AdminClusterReplaceMemberRequest",
     "AdminCreateGroupRequest",
     "AdminCreateOrganizationRequest",
     "AdminCreateOrganizationRequestAttributes",
