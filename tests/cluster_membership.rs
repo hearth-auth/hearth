@@ -641,3 +641,90 @@ async fn a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_
     }
     cluster.shutdown();
 }
+
+/// How long a removed node is watched for a campaign: more than two
+/// election timeouts (3 s at most each).
+const INERT_WATCH: Duration = Duration::from_secs(7);
+
+/// Waits until `engine` reports itself removed (`/readyz` `"cluster":
+/// "removed"`).
+async fn wait_removed(engine: &ClusterEngine, id: u64) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while engine.not_ready_reason() != Some("removed") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "node {id} did not report itself removed within {WAIT:?}: {:?}",
+            engine.not_ready_reason()
+        );
+        // AUDIT: justified-sleep: poll interval for the removed node's state; it learns it was removed from a peer's answer
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Asserts the removed node `engine` campaigns for no term during
+/// [`INERT_WATCH`]: its term never passes `term`, and is `term` at the end
+/// (a restarted node reports term 0 until it has loaded its vote). It keeps
+/// reporting itself removed.
+async fn assert_inert(engine: &ClusterEngine, id: u64, term: u64) {
+    let deadline = tokio::time::Instant::now() + INERT_WATCH;
+    loop {
+        let m = engine.raft_metrics().unwrap();
+        assert!(
+            m.current_term <= term,
+            "removed node {id} campaigned: its term went from {term} to {} ({:?})",
+            m.current_term,
+            m.state
+        );
+        assert_eq!(engine.not_ready_reason(), Some("removed"), "node {id}");
+        if tokio::time::Instant::now() >= deadline {
+            assert_eq!(m.current_term, term, "node {id} holds its term");
+            return;
+        }
+        // AUDIT: justified-sleep: the test watches for a campaign that must not come; there is no event to wait on
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// 2.9: a voter removed while it keeps running learns it was removed from a
+/// peer's `REMOVED` answer, stops campaigning, and reports `removed`
+/// (design decision 6). After a restart on its data directory it does so at
+/// once, and still campaigns for no term. The rest of the cluster serves
+/// writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_node_that_keeps_running_stays_inert_across_a_restart() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    grow_to_four_voters(&mut cluster, 4).await;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    let removed = cluster.followers()[0].id;
+    write(&leader, &realm, 0..10).await;
+
+    leader.remove(removed).await.unwrap();
+    let engine = Arc::clone(&cluster.node(removed).cluster);
+    wait_removed(&engine, removed).await;
+    let term = engine.raft_metrics().unwrap().current_term;
+    assert_inert(&engine, removed, term).await;
+    drop(engine);
+
+    let engine = Arc::clone(&cluster.restart(removed).await.cluster);
+    assert_eq!(
+        engine.not_ready_reason(),
+        Some("removed"),
+        "node {removed} reports itself removed as soon as it restarts"
+    );
+    assert_inert(&engine, removed, term).await;
+    drop(engine);
+
+    write(&leader, &realm, 10..20).await;
+    let mut remaining = ids(&[1, 2, 3, 4]);
+    remaining.remove(&removed);
+    let rest: Vec<_> = remaining
+        .iter()
+        .map(|id| Arc::clone(&cluster.node(*id).cluster))
+        .collect();
+    wait_converged(&rest, WAIT).await;
+    for id in &remaining {
+        assert_reads(&cluster, *id, &realm, 0..20).await;
+    }
+    cluster.shutdown();
+}

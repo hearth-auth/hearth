@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults};
+use hearth::cluster::{
+    serve_with_shutdown, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
+};
 use hearth::config::ClusterConfig;
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -76,6 +78,9 @@ pub struct Node {
     pub storage: Arc<dyn StorageEngine>,
     pub faults: Arc<PeerFaults>,
     pub server: tokio::task::JoinHandle<()>,
+    /// Stops the peer server gracefully: it drains its connections, which
+    /// hold handles on the engine.
+    stop_server: tokio::sync::oneshot::Sender<()>,
     /// Its peer certificate and key, kept for a restart.
     cert: PathBuf,
     key: PathBuf,
@@ -150,8 +155,12 @@ async fn start_node(
     };
     let serve_engine = Arc::clone(&cluster);
     let serve_cfg = cfg.clone();
+    let (stop_server, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        let _ = serve(&serve_cfg, serve_engine).await;
+        let stop = async {
+            let _ = stopped.await;
+        };
+        let _ = serve_with_shutdown(&serve_cfg, serve_engine, stop).await;
     });
     let storage: Arc<dyn StorageEngine> =
         Arc::new(ClusterStorageAdapter::new(Arc::clone(&cluster)));
@@ -162,6 +171,7 @@ async fn start_node(
         storage,
         faults,
         server,
+        stop_server,
         cert,
         key,
     }
@@ -275,13 +285,19 @@ impl ThreeNodes {
             cluster,
             storage,
             server,
+            stop_server,
             cert,
             key,
             ..
         } = self.nodes.remove(at);
         cluster.shutdown().await;
-        server.abort();
-        let _ = server.await;
+        let _ = stop_server.send(());
+        if tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .is_err()
+        {
+            panic!("node {id}'s peer server did not drain within 10 s");
+        }
         drop(storage);
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut cluster = cluster;
