@@ -34,8 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   `HEARTH_CLUSTER_LEARNER_NOT_READY` (with a `reason`), `HEARTH_CLUSTER_TARGET_IS_LEADER` or
   `HEARTH_CLUSTER_WRONG_ROLE`. `503` with `HEARTH_CLUSTER_UNAVAILABLE` means nothing changed;
   `503` with `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` means the change was proposed: read the
-  members before a retry. On a single node each route answers `503`. The routes are in the
-  OpenAPI spec and the generated SDK admin clients.
+  members before a retry. A request body over 1 KiB answers `413`. On a single node each route
+  answers `503`. The routes are in the OpenAPI spec and the generated SDK admin clients.
 - **Cluster mode: membership changes are audited** (#942). The leader writes one system-realm
   audit event for each change that commits: `cluster_member_added`, `cluster_member_promoted`,
   `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,

@@ -8823,6 +8823,8 @@ type AdminClusterAddMemberResponse struct {
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *AdminClusterError
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *AdminClusterError
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *AdminClusterError
 	// Headers503 the parsed response headers for an HTTP 503 response
@@ -8847,6 +8849,11 @@ func (r AdminClusterAddMemberResponse) GetJSON403() *AdminClusterError {
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
 func (r AdminClusterAddMemberResponse) GetJSON409() *AdminClusterError {
 	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON413() *AdminClusterError {
+	return r.JSON413
 }
 
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
@@ -9051,6 +9058,8 @@ type AdminClusterReplaceMemberResponse struct {
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *AdminClusterError
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *AdminClusterError
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *AdminClusterError
 	// Headers503 the parsed response headers for an HTTP 503 response
@@ -9075,6 +9084,11 @@ func (r AdminClusterReplaceMemberResponse) GetJSON403() *AdminClusterError {
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
 func (r AdminClusterReplaceMemberResponse) GetJSON409() *AdminClusterError {
 	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON413() *AdminClusterError {
+	return r.JSON413
 }
 
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
@@ -13505,6 +13519,13 @@ func ParseAdminClusterAddMemberResponse(rsp *http.Response) (*AdminClusterAddMem
 		}
 		response.JSON409 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest AdminClusterError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -13705,6 +13726,13 @@ func ParseAdminClusterReplaceMemberResponse(rsp *http.Response) (*AdminClusterRe
 			return nil, err
 		}
 		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest AdminClusterError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest AdminClusterError

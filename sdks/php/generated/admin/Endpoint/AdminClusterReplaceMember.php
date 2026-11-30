@@ -40,6 +40,7 @@ class AdminClusterReplaceMember extends \Hearth\Generated\Admin\Runtime\Client\B
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberRequestEntityTooLargeException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberServiceUnavailableException
      *
@@ -57,6 +58,9 @@ class AdminClusterReplaceMember extends \Hearth\Generated\Admin\Runtime\Client\B
         }
         if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminClusterError', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (413 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberRequestEntityTooLargeException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminClusterError', 'json'), $response);
         }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminClusterError', 'json'), $response);

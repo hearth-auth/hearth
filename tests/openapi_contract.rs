@@ -694,7 +694,7 @@ async fn the_members_routes_on_a_single_node_match_the_spec() {
 }
 
 /// On the leader of a three-node cluster, each members route answers its
-/// success, a `400` and its `409` refusals as the spec says.
+/// success, a `400`, a `413` and its `409` refusals as the spec says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn on_a_cluster_the_members_routes_match_the_spec() {
     let mut cluster = ThreeNodes::start().await;
@@ -719,6 +719,13 @@ async fn on_a_cluster_the_members_routes_match_the_spec() {
     .await;
     f.call("POST", "/admin/cluster/members/four/promote", None, 400)
         .await;
+    let huge = format!("{}:8421", "h".repeat(2048));
+    f.post(
+        "/admin/cluster/members",
+        json!({"node_id": 6, "address": huge}),
+        413,
+    )
+    .await;
     let (status, body) = f
         .send_past_catch_up("POST", "/admin/cluster/members/4/promote", None)
         .await;

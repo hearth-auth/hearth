@@ -160,6 +160,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberRequestEntityTooLargeException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberServiceUnavailableException
      *
@@ -206,6 +207,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberRequestEntityTooLargeException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberServiceUnavailableException
      *

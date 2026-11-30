@@ -2139,6 +2139,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
+            /** @description The body is larger than 1 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminClusterError"];
+                };
+            };
             /** @description Not in cluster mode; no leader took the call (`HEARTH_CLUSTER_UNAVAILABLE`, nothing changed); or the change was proposed and its outcome is unknown (`HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`: read the members before a retry). Retry after `Retry-After` seconds */
             503: {
                 headers: {
@@ -2316,6 +2325,15 @@ export interface operations {
             };
             /** @description Refused, nothing changed: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`, `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`, `HEARTH_CLUSTER_LEARNER_NOT_READY` (with `reason`), `HEARTH_CLUSTER_TARGET_IS_LEADER`, or `HEARTH_CLUSTER_WRONG_ROLE` (`node_id` is not a voter, or `new_node_id` not a learner) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminClusterError"];
+                };
+            };
+            /** @description The body is larger than 1 KiB */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

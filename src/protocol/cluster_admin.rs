@@ -505,8 +505,21 @@ fn members_cluster<'a>(
     Ok((auth.user_id.as_uuid().to_string(), cluster))
 }
 
-/// Parses a JSON request body, or answers `400`.
+/// The largest members request body, in bytes. A body holds a node ID and
+/// at most a peer address (255 bytes or fewer), so 1 KiB leaves room for
+/// whitespace and nothing more.
+const MEMBERS_BODY_LIMIT: usize = 1024;
+
+/// Parses a JSON request body of at most [`MEMBERS_BODY_LIMIT`] bytes
+/// (`413` otherwise), or answers `400`.
 fn parse_body<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Response> {
+    if raw.len() > MEMBERS_BODY_LIMIT {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": "request body too large"})),
+        )
+            .into_response());
+    }
     serde_json::from_slice(raw).map_err(|e| bad_request(&e.to_string()))
 }
 
