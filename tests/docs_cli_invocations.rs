@@ -39,6 +39,7 @@ use std::process::Command;
 const GUIDES: &[&str] = &[
     "docs/guides/upgrading.md",
     "docs/guides/disaster-recovery.md",
+    "docs/guides/clustering.md",
 ];
 
 /// Invocations that are documented but rejected by the real CLI.
@@ -50,20 +51,10 @@ const GUIDES: &[&str] = &[
 /// `session revoke-all`, `storage scan`, `backup inspect --data-dir`,
 /// `realm rotate-signing-key`, and `serve --data-dir/--listen`. All six were fixed under
 /// HEA-2196 and their entries deleted — the quarantine test is what reported each fix and
-/// refused to let the entry outlive it. No deferrals remain.
-///
-/// The sole entry below is **not** a deferral; it asserts a documented *absence*.
-const KNOWN_BROKEN: &[(&str, &str, &str)] = &[
-    // Not a defect: upgrading.md states *that this command does not exist*. The entry keeps
-    // the claim honest — if a `cluster` subcommand is ever added, the quarantine test fails
-    // and forces the prose to be corrected.
-    (
-        "hearth cluster",
-        "documented in upgrading.md as intentionally absent (\"There is no `hearth cluster` \
-         CLI subcommand\"); the prose is correct and needs no fix",
-        "intentional — no CLI planned",
-    ),
-];
+/// refused to let the entry outlive it. No deferrals remain. A seventh entry asserted the
+/// documented absence of `hearth cluster`; it went when `hearth cluster members` was added
+/// (`cluster-membership-changes` task 3.7) and upgrading.md was corrected.
+const KNOWN_BROKEN: &[(&str, &str, &str)] = &[];
 
 /// Path to the compiled `hearth` binary, alongside the integration test binary.
 fn hearth_bin() -> PathBuf {

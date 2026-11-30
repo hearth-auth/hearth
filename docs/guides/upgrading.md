@@ -700,9 +700,10 @@ cluster must share one value anyway: run the restore and the new cluster with th
 For releases that do not change the Raft log format, upgrade a Raft cluster (3 or 5 nodes) with
 minimal service interruption as follows:
 
-> There is no `hearth cluster` CLI subcommand. Cluster state is inspected over HTTP via
+> A node's cluster state (its role and health) is inspected over HTTP via
 > `GET /admin/cluster/status`, which requires cluster-admin credentials. It returns `503` when the
-> server is running in single-node mode. See the [Clustering guide](./clustering.md).
+> server is running in single-node mode. `hearth cluster members list` shows the voters and
+> learners. See the [Clustering guide](./clustering.md).
 
 1. **Take a backup** from the leader node as described in the [pre-upgrade checklist](#pre-upgrade-checklist).
 
