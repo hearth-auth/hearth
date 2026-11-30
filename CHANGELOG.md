@@ -13,7 +13,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   it stops voting and campaigning, records that in `raft.db`, and logs at `ERROR` that it must
   be decommissioned. `/readyz` answers `503` with `"cluster": "removed"`. The node stays
   removed after a restart. Do not reuse its data directory under any node ID. No HTTP route
-  removes a node yet: the membership endpoints come later in the same change.
+  removes a node yet: the membership endpoints come later in the same change. A removed
+  learner never campaigns, so a node that hears nothing from its leader for two election
+  timeouts (6 s) asks its last known leader, at most once per 6 s and never while the leader
+  replicates to it; the leader's `REMOVED` answer tells it (task 3.10).
+- **Cluster mode: `cluster.join_existing`** (OpenSpec change `cluster-membership-changes`,
+  task 3.4; #942). Set it to `true` on a new node that joins a running cluster. The node never
+  initialises a cluster, also when it has the lowest node ID, and does not read
+  `cluster.peers`. `POST /admin/cluster/bootstrap` answers `409` on it. `hearth serve` waits
+  for a member to add it with no start-up deadline (a cold cluster still gives up after
+  120 s), and logs the `hearth cluster members add` command that adds it every 30 s.
+  `hearth config validate` warns when `cluster.peers` is set too. The key has no effect once
+  the node has joined.
+- **Cluster mode: `peers_drift` on `GET /admin/cluster/status`** (task 3.6; #942).
+  `cluster.peers` seeds a new cluster's first membership only; restarts take the membership
+  from `raft.db`. A voter whose `cluster.peers` names other voters than the cluster has logs
+  one `WARN` naming both sets, at start and after each membership change it applies, and
+  reports `"peers_drift": true`. Update `cluster.peers` on every node after a membership
+  change, so a cold re-bootstrap from a backup uses the current voters.
+
+### Changed
+- **Cluster mode: `/readyz` answers `503` with `"cluster": "learner"` on a learner** (task 3.5;
+  #942). A node added as a learner, or one with `cluster.join_existing` that is not a voter
+  yet, is not ready until it is promoted, so a load balancer keeps it out. It still replicates.
 
 ### Fixed
 - **Cluster mode: a new node could fail to start** (#961). A node that joined a cluster could
