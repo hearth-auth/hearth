@@ -179,7 +179,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Bootstrap the Raft cluster */
+        /**
+         * Bootstrap the Raft cluster
+         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+         */
         post: operations["adminClusterBootstrap"];
         delete?: never;
         options?: never;
@@ -194,7 +197,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Raft cluster status */
+        /**
+         * Raft cluster status
+         * @description This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+         */
         get: operations["adminClusterStatus"];
         put?: never;
         post?: never;

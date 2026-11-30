@@ -48,6 +48,9 @@ def sync_detailed(
 ) -> Response[Any]:
     """Bootstrap the Raft cluster
 
+     Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other
+    node, an initialised node and a node with cluster.join_existing answer 409.
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
@@ -70,6 +73,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
 ) -> Response[Any]:
     """Bootstrap the Raft cluster
+
+     Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other
+    node, an initialised node and a node with cluster.join_existing answer 409.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

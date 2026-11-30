@@ -48,6 +48,10 @@ def sync_detailed(
 ) -> Response[Any]:
     """Raft cluster status
 
+     This node's role, term, last applied index and peers. peers_drift is true when this node's
+    cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap
+    uses the current voters.
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
@@ -70,6 +74,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
 ) -> Response[Any]:
     """Raft cluster status
+
+     This node's role, term, last applied index and peers. peers_drift is true when this node's
+    cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap
+    uses the current voters.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
