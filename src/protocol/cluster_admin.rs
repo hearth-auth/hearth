@@ -622,13 +622,6 @@ fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
     }
 }
 
-/// Whether this node's `cluster.peers` differs from the Raft membership
-/// (`peers_drift`, design decision 9). Always `false` for now: task 3.6 of
-/// `cluster-membership-changes` adds the drift check and fills this in.
-fn peers_drift(_cluster: &ClusterEngine) -> bool {
-    false
-}
-
 /// The JSON body of `GET /admin/cluster/members`, and of a promote, remove
 /// or replace. `peers_drift` is the answering node's own.
 fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
@@ -639,7 +632,7 @@ fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
         "joint": view.is_joint(),
         "voter_sets": view.voter_sets,
         "retired": view.retired,
-        "peers_drift": peers_drift(cluster),
+        "peers_drift": cluster.peers_drift(),
     })
 }
 
