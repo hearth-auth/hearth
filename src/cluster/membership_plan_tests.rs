@@ -185,6 +185,38 @@ fn a_call_whose_target_state_holds_changes_nothing() {
     assert_eq!(plan(&m, &ack, &[3], &replace(3, 4)), Ok(Plan::Unchanged));
 }
 
+/// Owner decision on planner gap 1 (2026-11-29): an add whose node is a
+/// member at the same address, as a learner or as a voter, is a retry of an
+/// add that committed, and changes nothing. The same ID at another address,
+/// and a retired ID, are still used.
+#[test]
+fn an_add_of_a_member_at_its_own_address_changes_nothing() {
+    let m = uniform(&[1, 2, 3], &[4]);
+    let ack = led_by_1(&[2, 3, 4], &[4]);
+    // A learner (an add retried after its commit) and a voter (an add
+    // retried after the node was also promoted).
+    for id in [4, 2] {
+        assert_eq!(
+            plan(&m, &ack, &[], &add(id)),
+            Ok(Plan::Unchanged),
+            "add {id}"
+        );
+    }
+    for id in [4, 2] {
+        let elsewhere = MembershipRequest::Add {
+            node_id: id,
+            addr: addr(9),
+        };
+        assert_eq!(
+            plan(&m, &ack, &[], &elsewhere),
+            Err(Refusal::NodeIdUsed),
+            "add {id} at another address"
+        );
+    }
+    // A learner whose removal was interrupted after its ID was retired.
+    assert_eq!(plan(&m, &ack, &[4], &add(4)), Err(Refusal::NodeIdUsed));
+}
+
 // ── Refusal rules, in the table's order ──────────────────────────────────────
 
 fn every_kind() -> [MembershipRequest; 4] {
@@ -242,23 +274,57 @@ fn an_uncommitted_or_joint_membership_is_a_change_in_progress() {
     }
 }
 
-/// The spec's "Shrinking a 3-voter cluster". A cluster formed with fewer
-/// than 3 voters changes nothing either: the rule reads the voter set after
-/// every change, learner changes included.
+/// The spec's "Shrinking a 3-voter cluster", and a 2-voter cluster that
+/// would shrink to 1: the floor refuses a change that leaves fewer voters
+/// than before and fewer than 3 (owner decision on planner gap 3,
+/// 2026-11-29).
 #[test]
 fn a_change_that_leaves_fewer_than_three_voters_is_refused() {
     let m = uniform(&[1, 2, 3], &[]);
     let ack = led_by_1(&[2, 3], &[]);
     assert_eq!(plan(&m, &ack, &[], &remove(3)), Err(Refusal::TooFewVoters));
+    let two = uniform(&[1, 2], &[]);
+    let ack = led_by_1(&[2], &[]);
+    assert_eq!(
+        plan(&two, &ack, &[], &remove(2)),
+        Err(Refusal::TooFewVoters)
+    );
+}
+
+/// Owner decision on planner gap 3 (2026-11-29): a cluster formed with 1 or
+/// 2 voters may add learners, promote them, remove learners and replace a
+/// voter, since none of these leaves fewer voters than before.
+#[test]
+fn a_cluster_with_fewer_than_three_voters_may_grow() {
+    let one = uniform(&[1], &[2]);
+    let ack = led_by_1(&[2], &[2]);
+    assert!(
+        matches!(
+            plan(&one, &ack, &[], &add(3)),
+            Ok(Plan::AddLearner { node_id: 3, .. })
+        ),
+        "a 1-voter cluster adds a learner"
+    );
+    let change = voter_change(plan(&one, &ack, &[], &promote(2)));
+    assert_eq!(change.new_voters(), &ids(&[1, 2]));
+
     let two = uniform(&[1, 2], &[3]);
     let ack = led_by_1(&[2, 3], &[3]);
-    for request in [add(4), remove(3), replace(2, 3)] {
-        assert_eq!(
-            plan(&two, &ack, &[], &request),
-            Err(Refusal::TooFewVoters),
-            "{request:?}"
-        );
-    }
+    assert!(
+        matches!(
+            plan(&two, &ack, &[], &add(4)),
+            Ok(Plan::AddLearner { node_id: 4, .. })
+        ),
+        "a 2-voter cluster adds a learner"
+    );
+    let change = voter_change(plan(&two, &ack, &[], &promote(3)));
+    assert_eq!(change.new_voters(), &ids(&[1, 2, 3]));
+    assert_eq!(
+        plan(&two, &ack, &[], &remove(3)),
+        Ok(Plan::RemoveLearner { node_id: 3 })
+    );
+    let change = voter_change(plan(&two, &ack, &[], &replace(2, 3)));
+    assert_eq!(change.new_voters(), &ids(&[1, 3]));
 }
 
 /// The spec's "Removing a live voter while another is dead": 5 voters, 4 and
@@ -305,18 +371,25 @@ fn the_leader_counts_towards_the_live_majority() {
     );
 }
 
-/// Includes the spec's "A replacement reuses the dead node's ID".
+/// Includes the spec's "A replacement reuses the dead node's ID". A member
+/// is added at an address that is not its own (at its own address the add
+/// changes nothing, see `an_add_of_a_member_at_its_own_address_changes_nothing`).
 #[test]
 fn an_id_that_is_a_member_or_retired_is_used() {
     let m = uniform(&[1, 2, 4], &[5]);
     let ack = led_by_1(&[2, 4, 5], &[5]);
     for id in [1, 2, 5, 3] {
+        let request = MembershipRequest::Add {
+            node_id: id,
+            addr: addr(9),
+        };
         assert_eq!(
-            plan(&m, &ack, &[3], &add(id)),
+            plan(&m, &ack, &[3], &request),
             Err(Refusal::NodeIdUsed),
             "add {id}"
         );
     }
+    assert_eq!(plan(&m, &ack, &[3], &add(3)), Err(Refusal::NodeIdUsed));
     // A learner whose removal was interrupted after its ID was retired is
     // promoted to nothing, and replaces nothing.
     assert_eq!(
@@ -441,9 +514,11 @@ fn a_node_id_without_the_role_the_request_acts_on_is_refused() {
 // ── Property: request sequences on a model cluster (task 2.2) ────────────────
 
 /// A model cluster of up to seven nodes, some of them dead, that applies the
-/// plans the planner accepts. Every accepted plan must keep at least
-/// [`MIN_VOTERS`] voters, reuse no node ID, and have a live majority in both
-/// the joint and the new voter set.
+/// plans the planner accepts. Every accepted plan must leave no fewer voters
+/// than before unless it leaves at least [`MIN_VOTERS`], reuse no node ID,
+/// and have a live majority in both the joint and the new voter set. A plan
+/// refused as too few voters must be one that shrinks the voters below
+/// [`MIN_VOTERS`] (owner decision on planner gap 3, 2026-11-29).
 mod model {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -514,6 +589,8 @@ mod model {
         leader: Option<u64>,
         /// Every node ID that was ever a member.
         ever: BTreeSet<u64>,
+        /// The most voters the newest configuration ever had.
+        most_voters: usize,
     }
 
     impl Cluster {
@@ -529,6 +606,7 @@ mod model {
                 alive: (1..=NODES).filter(|&id| bit(alive, id)).collect(),
                 leader: None,
                 ever: members,
+                most_voters: usize::try_from(voters).unwrap_or(usize::MAX),
             };
             cluster.keep_a_leader();
             cluster
@@ -643,8 +721,18 @@ mod model {
                 prop_assert_eq!(got, Err(Refusal::InProgress));
                 return Ok(());
             }
-            let Ok(plan) = got else {
-                return Ok(());
+            let plan = match got {
+                Ok(plan) => plan,
+                Err(Refusal::TooFewVoters) => {
+                    let voters = self.voters();
+                    let after = requested_voters(&voters, request);
+                    prop_assert!(
+                        after.len() < voters.len() && after.len() < MIN_VOTERS,
+                        "{request:?} refused as too few voters on {self:?}"
+                    );
+                    return Ok(());
+                }
+                Err(_) => return Ok(()),
             };
             self.check_plan(&plan, request, leader)?;
             self.apply(&plan, outcome);
@@ -673,18 +761,19 @@ mod model {
                         "shared address {}",
                         node.addr
                     );
-                    prop_assert!(voters.len() >= MIN_VOTERS);
                     prop_assert!(live_majority(&voters, &self.alive), "{plan:?} on {self:?}");
                 }
                 Plan::RemoveLearner { node_id } => {
                     prop_assert!(learners.contains(node_id), "{plan:?} on {self:?}");
-                    prop_assert!(voters.len() >= MIN_VOTERS);
                     prop_assert!(live_majority(&voters, &self.alive), "{plan:?} on {self:?}");
                 }
                 Plan::ChangeVoters(change) => {
                     prop_assert_eq!(change.old_voters(), &voters);
                     prop_assert_eq!(change.new_voters(), &requested_voters(&voters, request));
-                    prop_assert!(change.new_voters().len() >= MIN_VOTERS, "{change:?}");
+                    prop_assert!(
+                        change.new_voters().len() >= MIN_VOTERS.min(voters.len()),
+                        "{change:?} shrinks the voters below {MIN_VOTERS}"
+                    );
                     prop_assert!(
                         live_majority(change.old_voters(), &self.alive)
                             && live_majority(change.new_voters(), &self.alive),
@@ -707,7 +796,10 @@ mod model {
         fn target_holds(&self, request: &MembershipRequest) -> bool {
             let gone = |id: &u64| !self.members().contains(id) && self.retired.contains(id);
             match request {
-                MembershipRequest::Add { .. } => false,
+                MembershipRequest::Add { node_id, addr } => {
+                    !self.retired.contains(node_id)
+                        && self.nodes.get(node_id).is_some_and(|n| n.addr == *addr)
+                }
                 MembershipRequest::Promote { node_id } => self.voters().contains(node_id),
                 MembershipRequest::Remove { node_id } => gone(node_id),
                 MembershipRequest::Replace { dead, new } => {
@@ -740,12 +832,17 @@ mod model {
             }
             let members = self.members();
             self.ever.extend(members);
+            let newest = self.configs.last().map_or(0, BTreeSet::len);
+            self.most_voters = self.most_voters.max(newest);
         }
 
         fn check_invariants(&self) -> Result<(), TestCaseError> {
-            for config in &self.configs {
-                prop_assert!(config.len() >= MIN_VOTERS, "{self:?}");
-            }
+            // The older set of a joint configuration was the newest before.
+            let newest = self.configs.last().map_or(0, BTreeSet::len);
+            prop_assert!(
+                newest >= MIN_VOTERS.min(self.most_voters),
+                "the voters shrank below {MIN_VOTERS}: {self:?}"
+            );
             let members = self.members();
             for id in self.ever.difference(&members) {
                 prop_assert!(self.retired.contains(id), "{id} left unretired: {self:?}");
@@ -819,8 +916,8 @@ mod model {
 
     proptest! {
         #[test]
-        fn every_accepted_plan_keeps_three_voters_a_live_quorum_and_fresh_ids(
-            voters in 3..=5_u64,
+        fn every_accepted_plan_keeps_the_voter_floor_a_live_quorum_and_fresh_ids(
+            voters in 1..=5_u64,
             learners in 0..=2_u64,
             alive in mask(),
             steps in proptest::collection::vec(step(), 1..48),

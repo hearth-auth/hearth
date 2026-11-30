@@ -5,10 +5,10 @@
 //! cached thereafter). On any transport failure the channel is invalidated so
 //! the next call attempts a fresh connection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use openraft::{
     error::{InstallSnapshotError, NetworkError as OraftNetworkError, RPCError, RaftError},
@@ -17,6 +17,7 @@ use openraft::{
         AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,
         InstallSnapshotResponse, VoteRequest, VoteResponse,
     },
+    Vote,
 };
 use serde::Serialize;
 use tonic::transport::{Channel, ClientTlsConfig, Identity};
@@ -256,6 +257,60 @@ impl RefusalReporter {
     }
 }
 
+// ── Peer acknowledgements ────────────────────────────────────────────────────
+
+/// When each peer last acknowledged this node as leader: the send time of
+/// the latest `AppendEntries` it answered, and the vote that request
+/// carried.
+///
+/// openraft 0.9 reports only when a quorum last acknowledged the leader, not
+/// each follower; the membership planner needs each member's
+/// (`cluster-membership-changes` design decision 7, "acknowledged the
+/// leader"). Every peer client of this node writes it; the membership
+/// operations read it. Off the hot path: a write per `AppendEntries` answer.
+#[derive(Debug, Default)]
+pub(crate) struct PeerAcks {
+    acks: Mutex<HashMap<u64, (Vote<u64>, Instant)>>,
+}
+
+impl PeerAcks {
+    /// Records that `peer` answered an `AppendEntries` sent at `sent` under
+    /// `vote`. Keeps the newest vote, and under it the latest send time: a
+    /// late answer never moves the record back.
+    pub(crate) fn record(&self, peer: u64, vote: Vote<u64>, sent: Instant) {
+        let Ok(mut acks) = self.acks.lock() else {
+            return;
+        };
+        let newer = match acks.get(&peer) {
+            None => true,
+            Some((held, at)) if *held == vote => sent > *at,
+            Some((held, _)) => vote > *held,
+        };
+        if newer {
+            acks.insert(peer, (vote, sent));
+        }
+    }
+
+    /// The peers whose latest acknowledgement is of `vote`, for a request
+    /// sent at or after `since`.
+    pub(crate) fn acknowledged_since(&self, vote: &Vote<u64>, since: Instant) -> BTreeSet<u64> {
+        let Ok(acks) = self.acks.lock() else {
+            return BTreeSet::new();
+        };
+        acks.iter()
+            .filter(|(_, (held, at))| held == vote && *at >= since)
+            .map(|(peer, _)| *peer)
+            .collect()
+    }
+}
+
+/// Whether a follower's answer to an `AppendEntries` acknowledges the leader
+/// that sent it: any answer but a higher vote. A conflict still accepted the
+/// leader's vote; only its log did not match.
+fn acknowledges(resp: &AppendEntriesResponse<u64>) -> bool {
+    !matches!(resp, AppendEntriesResponse::HigherVote(_))
+}
+
 // ── HearthNetworkFactory ─────────────────────────────────────────────────────
 
 /// Creates per-peer gRPC connections on demand.
@@ -274,6 +329,9 @@ pub struct HearthNetworkFactory {
     /// every `AppendEntries` carries. `None` sends no age, which a follower
     /// counts as no contact.
     read_gate: Option<Arc<ReadGate>>,
+    /// Each peer's latest acknowledgement of this node as leader, written by
+    /// every peer client this factory makes.
+    acks: Arc<PeerAcks>,
 }
 
 impl HearthNetworkFactory {
@@ -304,7 +362,14 @@ impl HearthNetworkFactory {
             }),
             faults: None,
             read_gate: None,
+            acks: Arc::default(),
         }
+    }
+
+    /// Each peer's latest acknowledgement of this node as leader (see
+    /// [`PeerAcks`]).
+    pub(crate) fn peer_acks(&self) -> Arc<PeerAcks> {
+        Arc::clone(&self.acks)
     }
 
     /// Routes every outbound RPC this factory's peers send through `faults`.
@@ -349,6 +414,7 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
             channel: Mutex::new(None),
             faults: self.faults.clone(),
             read_gate: self.read_gate.clone(),
+            acks: Arc::clone(&self.acks),
             reported_older_build: std::sync::atomic::AtomicBool::new(false),
             refusals: RefusalReporter::default(),
             echo: None,
@@ -380,6 +446,8 @@ pub struct HearthPeerNetwork {
     faults: Option<Arc<PeerFaults>>,
     /// See [`HearthNetworkFactory`]'s field of the same name.
     read_gate: Option<Arc<ReadGate>>,
+    /// See [`HearthNetworkFactory`]'s field of the same name.
+    acks: Arc<PeerAcks>,
     /// Set once this peer has been reported as unable to decode our log.
     reported_older_build: std::sync::atomic::AtomicBool,
     /// The last refusal code this peer answered with that was logged.
@@ -475,6 +543,7 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         _option: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, HearthNode, RaftError<u64>>> {
         self.gate().await.map_err(net_err)?;
+        let vote = rpc.vote;
         let sent_through = fit_append_batch(&mut rpc).map_err(net_err)?;
         let payload = encode_bounded(&rpc).map_err(net_err)?;
         let ch = self.get_or_connect().await.map_err(net_err)?;
@@ -499,6 +568,7 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
                 follower_stamp_echo,
             },
         );
+        let sent = Instant::now();
         let resp = client
             .append_entries(request)
             .await
@@ -518,6 +588,9 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         }
         let resp: AppendEntriesResponse<u64> =
             wire::decode(&resp.payload).map_err(|e| net_err(TransportError::Deserialize(e)))?;
+        if acknowledges(&resp) {
+            self.acks.record(self.target, vote, sent);
+        }
         Ok(match (resp, sent_through) {
             (AppendEntriesResponse::Success, Some(last)) => {
                 AppendEntriesResponse::PartialSuccess(Some(last))
@@ -1114,6 +1187,145 @@ mod tests {
         for (rpc, claim) in seen {
             assert_eq!(claim, expected, "{rpc}");
         }
+    }
+
+    /// A peer gRPC server for `node`, serving `service` over mTLS. Returns
+    /// its address and its task.
+    #[allow(clippy::unwrap_used)]
+    fn serve_test_peer<S>(
+        ca: &crate::cluster::peer_identity::test_pki::TestCa,
+        node: u64,
+        service: Arc<S>,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+    )
+    where
+        S: crate::cluster::rpc::raft_service_server::RaftService,
+    {
+        use crate::cluster::rpc::raft_service_server::RaftServiceServer;
+        use tonic::transport::{Certificate, Server, ServerTlsConfig};
+
+        let leaf = ca.leaf_for_node(node);
+        let incoming =
+            tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = incoming.local_addr().unwrap().to_string();
+        let tls = ServerTlsConfig::new()
+            .identity(Identity::from_pem(&leaf.cert_pem, &leaf.key_pem))
+            .client_ca_root(Certificate::from_pem(ca.pem()));
+        let server = Server::builder()
+            .tls_config(tls)
+            .unwrap()
+            .add_service(RaftServiceServer::from_arc(service))
+            .serve_with_incoming(incoming);
+        (addr, tokio::spawn(server))
+    }
+
+    /// `cluster-membership-changes` 2.4 (planner gap 5): a peer that answers
+    /// an `AppendEntries` is recorded as having acknowledged the vote the
+    /// request carried, at the time the request was sent. A peer that
+    /// refuses the RPC is not.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_peer_that_answers_an_append_entries_has_acknowledged_its_vote() {
+        use crate::cluster::peer_identity::test_pki::TestCa;
+        use crate::cluster::types::ClusterId;
+        use openraft::network::RaftNetworkFactory;
+
+        let ca = TestCa::new();
+        let answering = Arc::new(stamping_peer::StampingPeer::default());
+        let refusing = Arc::new(recording_peer::RecordingPeer::default());
+        let (answering_addr, answering_server) = serve_test_peer(&ca, 2, answering);
+        let (refusing_addr, refusing_server) = serve_test_peer(&ca, 3, refusing);
+        let client_leaf = ca.leaf_for_node(1);
+        let mut factory = HearthNetworkFactory::new(
+            1,
+            ClusterIdentity::in_memory(Some(ClusterId::new(uuid::Uuid::from_u128(0xC1)))),
+            client_leaf.cert_pem.into_bytes(),
+            client_leaf.key_pem.into_bytes(),
+            ca.pem().into_bytes(),
+        );
+        let vote = openraft::Vote::new_committed(1, 1);
+        let heartbeat = || AppendEntriesRequest {
+            vote,
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        };
+        let option = || RPCOption::new(Duration::from_secs(5));
+
+        let before = std::time::Instant::now();
+        let mut to_2 = factory
+            .new_client(
+                2,
+                &HearthNode {
+                    addr: answering_addr,
+                },
+            )
+            .await;
+        to_2.append_entries(heartbeat(), option()).await.unwrap();
+        let mut to_3 = factory
+            .new_client(
+                3,
+                &HearthNode {
+                    addr: refusing_addr,
+                },
+            )
+            .await;
+        assert!(to_3.append_entries(heartbeat(), option()).await.is_err());
+        let after = std::time::Instant::now();
+        answering_server.abort();
+        refusing_server.abort();
+
+        let acks = factory.peer_acks();
+        assert_eq!(
+            acks.acknowledged_since(&vote, before),
+            BTreeSet::from([2]),
+            "only the peer that answered acknowledged the vote"
+        );
+        assert_eq!(
+            acks.acknowledged_since(&openraft::Vote::new_committed(2, 1), before),
+            BTreeSet::new(),
+            "an acknowledgement counts for the vote its request carried only"
+        );
+        assert_eq!(
+            acks.acknowledged_since(&vote, after),
+            BTreeSet::new(),
+            "an acknowledgement is dated when its request was sent"
+        );
+    }
+
+    /// Any answer but a higher vote acknowledges the leader: the follower
+    /// accepted its vote, whether or not its log matched.
+    #[test]
+    fn every_append_entries_answer_but_a_higher_vote_acknowledges_the_leader() {
+        assert!(acknowledges(&AppendEntriesResponse::Success));
+        assert!(acknowledges(&AppendEntriesResponse::PartialSuccess(None)));
+        assert!(acknowledges(&AppendEntriesResponse::Conflict));
+        assert!(!acknowledges(&AppendEntriesResponse::HigherVote(
+            openraft::Vote::new(5, 2)
+        )));
+    }
+
+    /// A peer's record keeps its newest vote, and the latest send time under
+    /// it: an answer that arrives late, from an earlier request or an earlier
+    /// leadership, never moves it back.
+    #[test]
+    fn a_peer_ack_record_keeps_the_latest_ack_of_the_newest_vote() {
+        let acks = PeerAcks::default();
+        let older = openraft::Vote::new_committed(1, 1);
+        let newer = openraft::Vote::new_committed(2, 1);
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+        let t2 = t0 + Duration::from_millis(20);
+
+        acks.record(2, older, t1);
+        acks.record(2, older, t0);
+        assert_eq!(acks.acknowledged_since(&older, t1), BTreeSet::from([2]));
+        acks.record(2, newer, t0);
+        acks.record(2, older, t2);
+        assert_eq!(acks.acknowledged_since(&newer, t0), BTreeSet::from([2]));
+        assert_eq!(acks.acknowledged_since(&older, t0), BTreeSet::new());
     }
 
     /// A peer on an older build refuses an entry it cannot decode with serde's

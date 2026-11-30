@@ -1,13 +1,17 @@
 //! Shared three-node loopback cluster fixture for the cluster test binaries
-//! (`cluster_follower_write_forwarding`, `cluster_peer_message_size`).
+//! (`cluster_follower_write_forwarding`, `cluster_peer_message_size`,
+//! `cluster_membership`).
 //!
 //! Three real nodes — three `EmbeddedStorageEngine`s under three
 //! `ClusterEngine`s, talking openraft over real mTLS gRPC sockets on
 //! loopback, each with a `PeerFaults` injector on its outbound peer RPCs.
+//! Spare nodes `4` and `5` start later, pristine, to be added to the
+//! cluster ([`ThreeNodes::start_spare`]).
 
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +70,8 @@ pub fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
 /// the peer gRPC server task.
 pub struct Node {
     pub id: u64,
+    /// Its peer address.
+    pub addr: String,
     pub cluster: Arc<ClusterEngine>,
     pub storage: Arc<dyn StorageEngine>,
     pub faults: Arc<PeerFaults>,
@@ -75,68 +81,93 @@ pub struct Node {
 pub struct ThreeNodes {
     pub nodes: Vec<Node>,
     pub leader_id: u64,
-    _tempdir: TempDir,
+    /// The cluster CA, and the certificate and key of each spare node.
+    ca_path: PathBuf,
+    spare_certs: BTreeMap<u64, (PathBuf, PathBuf)>,
+    tempdir: TempDir,
+}
+
+/// The node IDs of the first three voters, and of the spare nodes.
+const VOTERS: RangeInclusive<u64> = 1..=3;
+const SPARES: RangeInclusive<u64> = 4..=5;
+
+/// Starts node `id` on an empty data directory under `dir`, serving peer
+/// RPCs on `port`. It holds no cluster until one initialises it or a leader
+/// adds it.
+async fn start_node(
+    dir: &Path,
+    id: u64,
+    port: u16,
+    ca: &Path,
+    cert: PathBuf,
+    key: PathBuf,
+) -> Node {
+    let data_dir = dir.join(format!("node-{id}-data"));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let storage_cfg = StorageConfig::dev(data_dir);
+    let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
+    let cfg = ClusterConfig {
+        node_id: id,
+        peer_address: format!("127.0.0.1:{port}"),
+        peers: vec![],
+        tls_cert_path: cert,
+        tls_key_path: key,
+        tls_ca_cert_path: ca.to_path_buf(),
+        // Generous: follower reads must not be fenced by the lag
+        // monitor during the brief window between commit and apply.
+        read_lag_threshold_ms: Some(30_000),
+        write_timeout_ms: None,
+        experimental_opt_in: true,
+    };
+    let faults = PeerFaults::new();
+    let cluster = Arc::new(
+        ClusterEngine::build_clustered_with_peer_faults(
+            inner,
+            &cfg,
+            &storage_cfg,
+            Arc::clone(&faults),
+        )
+        .await
+        .unwrap(),
+    );
+    let serve_engine = Arc::clone(&cluster);
+    let serve_cfg = cfg.clone();
+    let server = tokio::spawn(async move {
+        let _ = serve(&serve_cfg, serve_engine).await;
+    });
+    let storage: Arc<dyn StorageEngine> =
+        Arc::new(ClusterStorageAdapter::new(Arc::clone(&cluster)));
+    Node {
+        id,
+        addr: cfg.peer_address,
+        cluster,
+        storage,
+        faults,
+        server,
+    }
 }
 
 impl ThreeNodes {
     pub async fn start() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let tempdir = tempfile::tempdir().unwrap();
-        let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), 3);
-        let ports = pick_free_loopback_ports(3);
+        let all = usize::try_from(*SPARES.end()).unwrap();
+        let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
+        let mut leaf_certs: BTreeMap<u64, (PathBuf, PathBuf)> = (1..).zip(leaf_certs).collect();
+        let ports = pick_free_loopback_ports(VOTERS.count());
 
-        let mut nodes = Vec::with_capacity(3);
+        let mut nodes = Vec::with_capacity(VOTERS.count());
         let mut members = BTreeMap::new();
-        for (i, (cert_path, key_path)) in leaf_certs.into_iter().enumerate() {
-            let id = (i + 1) as u64;
-            let data_dir = tempdir.path().join(format!("node-{id}-data"));
-            std::fs::create_dir_all(&data_dir).unwrap();
-            let storage_cfg = StorageConfig::dev(data_dir);
-            let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
-            let cfg = ClusterConfig {
-                node_id: id,
-                peer_address: format!("127.0.0.1:{}", ports[i]),
-                peers: vec![],
-                tls_cert_path: cert_path,
-                tls_key_path: key_path,
-                tls_ca_cert_path: ca_path.clone(),
-                // Generous: follower reads must not be fenced by the lag
-                // monitor during the brief window between commit and apply.
-                read_lag_threshold_ms: Some(30_000),
-                write_timeout_ms: None,
-                experimental_opt_in: true,
-            };
-            let faults = PeerFaults::new();
-            let cluster = Arc::new(
-                ClusterEngine::build_clustered_with_peer_faults(
-                    inner,
-                    &cfg,
-                    &storage_cfg,
-                    Arc::clone(&faults),
-                )
-                .await
-                .unwrap(),
-            );
-            let serve_engine = Arc::clone(&cluster);
-            let serve_cfg = cfg.clone();
-            let server = tokio::spawn(async move {
-                let _ = serve(&serve_cfg, serve_engine).await;
-            });
+        for (id, port) in VOTERS.zip(ports) {
+            let (cert, key) = leaf_certs.remove(&id).unwrap();
+            let node = start_node(tempdir.path(), id, port, &ca_path, cert, key).await;
             members.insert(
                 id,
                 HearthNode {
-                    addr: cfg.peer_address.clone(),
+                    addr: node.addr.clone(),
                 },
             );
-            let storage: Arc<dyn StorageEngine> =
-                Arc::new(ClusterStorageAdapter::new(Arc::clone(&cluster)));
-            nodes.push(Node {
-                id,
-                cluster,
-                storage,
-                faults,
-                server,
-            });
+            nodes.push(node);
         }
 
         // AUDIT: justified-sleep: gRPC listeners need OS scheduling time to bind before the bootstrap RPC attempts connections
@@ -150,8 +181,26 @@ impl ThreeNodes {
         Self {
             nodes,
             leader_id,
-            _tempdir: tempdir,
+            ca_path,
+            spare_certs: leaf_certs,
+            tempdir,
         }
+    }
+
+    /// Starts spare node `id` (4 or 5), pristine: it serves peer RPCs and
+    /// waits for a leader to add it. Returns it.
+    pub async fn start_spare(&mut self, id: u64) -> &Node {
+        assert!(SPARES.contains(&id), "spare nodes are {SPARES:?}");
+        let (cert, key) = self
+            .spare_certs
+            .remove(&id)
+            .expect("each spare starts once");
+        let port = pick_free_loopback_ports(1)[0];
+        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key).await;
+        // AUDIT: justified-sleep: the spare's gRPC listener needs OS scheduling time to bind before a leader dials it
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        self.nodes.push(node);
+        self.node(id)
     }
 
     pub fn node(&self, id: u64) -> &Node {
