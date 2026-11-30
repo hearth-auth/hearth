@@ -370,17 +370,21 @@ async fn a_removed_voter_leaves_the_voters_and_its_id_is_retired() {
     cluster.shutdown();
 }
 
-/// 3.5 (design decision 4): a node added as a learner answers `/readyz`
-/// `"cluster": "learner"`, also once it has caught up, and is ready once it
-/// is promoted.
+/// 3.5 (design decision 4): a node has joined once it is added (a joining
+/// node's start-up window waits for that). Added as a learner it answers
+/// `/readyz` `"cluster": "learner"`, also once it has caught up, and is
+/// ready once it is promoted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_learner_reports_learner_until_it_is_promoted() {
     let mut cluster = ThreeNodes::start().await;
     let leader = Arc::clone(&cluster.leader().cluster);
     let addr = cluster.start_spare(4).await.addr.clone();
-    leader.add_learner(4, addr).await.unwrap();
     let learner = Arc::clone(&cluster.node(4).cluster);
+    assert!(!learner.joined(), "a node not yet added has not joined");
+    assert!(leader.joined());
+    leader.add_learner(4, addr).await.unwrap();
     wait_caught_up(&leader, &learner).await;
+    assert!(learner.joined(), "an added learner has joined");
     assert_eq!(roles(&learner), (ids(&[1, 2, 3]), ids(&[4])));
     assert_eq!(learner.not_ready_reason(), Some("learner"));
 

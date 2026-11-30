@@ -472,11 +472,22 @@ Such a node:
 * never initialises a cluster, also when it has the lowest node ID, and does
   not read `cluster.peers` (`hearth config validate` warns when both are set);
 * answers `409` to `POST /admin/cluster/bootstrap`;
-* waits for a member to add it with no start-up deadline, and logs at `INFO`
-  every 30 s the `hearth cluster members add` command that adds it. It serves
-  HTTP once the system realm has replicated to it;
+* waits for a member to add it with no start-up deadline, and until then logs
+  at `INFO` every 30 s the `hearth cluster members add` command that adds it.
+  It serves HTTP once it is added and the system realm has replicated to it. A
+  node started on a copy of the seeded store holds the system realm already,
+  and still waits to be added;
 * answers `/readyz` `503` with `"cluster": "learner"` until it is promoted, so a
   load balancer keeps it out.
+
+**Its data directory.** On a cluster formed from a seeded or restored store
+(see [System-realm tokens](#system-realm-tokens)), start the new node on a copy
+of that same store, which holds no `raft.db`. Never copy a member's data
+directory: its `raft.db` holds that member's Raft state. A new node catches up
+from the leader's Raft log, or from a snapshot once the log has been purged.
+Rows written before the log began are in neither the log nor, until the leader
+first purges it, a snapshot, so a node started on an empty directory would miss
+them (#942).
 
 Without the key, a new node whose ID is the lowest in its `peers` would start a
 cluster of its own. Once the node has joined, the key has no effect: remove it,

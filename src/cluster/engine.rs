@@ -848,11 +848,11 @@ impl ClusterEngine {
     }
 
     /// Whether this node and its `cluster.peers` name other voters than its
-    /// Raft membership (`cluster-membership-changes` design decision 9). The node checks at start and after each
-    /// membership change it applies, and logs a `WARN` naming both sets on a
-    /// difference; a joint configuration is not checked, and a node that is
-    /// not a voter (a learner) reports `false`. Always `false` in single-node
-    /// mode.
+    /// Raft membership (`cluster-membership-changes` design decision 9). The
+    /// node checks at start and after each membership change it applies, and
+    /// logs a `WARN` naming both sets on a difference; a joint configuration
+    /// is not checked, and a node that is not a voter (a learner) reports
+    /// `false`. Always `false` in single-node mode.
     ///
     /// `/admin/cluster/status` and `GET /admin/cluster/members` report it as
     /// `peers_drift`. Reads one atomic.
@@ -860,6 +860,26 @@ impl ClusterEngine {
         self.peers_drift
             .as_ref()
             .is_some_and(|drift| drift.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Whether this node has joined its cluster: its Raft membership names
+    /// it, as a voter or a learner, or it was removed from the cluster.
+    /// Always `true` in single-node mode.
+    ///
+    /// A node with `cluster.join_existing` waits for this before its start-up
+    /// writes (`cluster-membership-changes` design decision 4): until an
+    /// operator adds it, no leader takes them. A copy of the seeded store the
+    /// members started from holds the system realm already, so that alone
+    /// does not end the wait.
+    pub fn joined(&self) -> bool {
+        if self.removal.as_ref().is_some_and(|r| r.is_removed()) {
+            return true;
+        }
+        self.raft.as_ref().is_none_or(|raft| {
+            let metrics = raft.metrics();
+            let m = metrics.borrow();
+            m.membership_config.membership().get_node(&m.id).is_some()
+        })
     }
 
     /// Tells the removal's silence watch that this node accepted an RPC from

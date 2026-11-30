@@ -2552,19 +2552,29 @@ impl EmbeddedIdentityEngine {
 
     /// [`Self::await_cold_start_window`] for a node that joins a running
     /// cluster (`cluster.join_existing`, `cluster-membership-changes` design
-    /// decision 4). The same two outcomes end the wait, but there is no
-    /// deadline: the node waits until an operator adds it and the system
-    /// realm has replicated to it. It logs `add_command`, the command that
-    /// adds it, at once and then every 30 s.
+    /// decision 4). There is no deadline: the node waits until `joined`
+    /// says an operator has added it, and the system realm has replicated
+    /// to it. Until it is added it logs `add_command`, the command that adds
+    /// it, at once and then every 30 s.
     ///
-    /// A learner never leads, so in practice the replicated system-realm row
-    /// ends the wait.
-    pub async fn await_join_window(storage: &Arc<dyn StorageEngine>, add_command: &str) {
+    /// The system realm alone does not end the wait: a node started on a
+    /// copy of the seeded store the members started from holds it before it
+    /// is added, and no leader takes its start-up writes until then. A learner never leads, so the
+    /// replicated system-realm row, not leadership, opens the window.
+    pub async fn await_join_window(
+        storage: &Arc<dyn StorageEngine>,
+        add_command: &str,
+        joined: &dyn Fn() -> bool,
+    ) {
         const LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
         let mut next_log = tokio::time::Instant::now();
-        while !Self::start_up_window_open(storage) {
+        loop {
+            let added = joined();
+            if added && Self::start_up_window_open(storage) {
+                return;
+            }
             let now = tokio::time::Instant::now();
-            if now >= next_log {
+            if !added && now >= next_log {
                 tracing::info!(
                     add_command,
                     "this node joins a running cluster (cluster.join_existing) and waits to be \

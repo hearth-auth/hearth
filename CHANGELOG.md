@@ -48,7 +48,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   initialises a cluster, also when it has the lowest node ID, and does not read
   `cluster.peers`. `POST /admin/cluster/bootstrap` answers `409` on it. `hearth serve` waits
   for a member to add it with no start-up deadline (a cold cluster still gives up after
-  120 s), and logs the `hearth cluster members add` command that adds it every 30 s.
+  120 s), also on a copy of the seeded store the members started from, and until then logs the
+  `hearth cluster members add` command that adds it every 30 s.
   `hearth config validate` warns when `cluster.peers` is set too. The key has no effect once
   the node has joined.
 - **Cluster mode: `peers_drift` on `GET /admin/cluster/status` and `GET /admin/cluster/members`**

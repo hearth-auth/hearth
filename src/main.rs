@@ -1959,7 +1959,13 @@ async fn run_serve(
     // A node that joins a running cluster waits with no deadline instead: only
     // an operator's add ends its wait (cluster-membership-changes 3.5).
     if let Some(cluster_cfg) = config.cluster.as_ref().filter(|c| c.join_existing) {
-        EmbeddedIdentityEngine::await_join_window(&storage, &join_add_command(cluster_cfg)).await;
+        let joined = || cluster_engine.joined();
+        EmbeddedIdentityEngine::await_join_window(
+            &storage,
+            &join_add_command(cluster_cfg),
+            &joined,
+        )
+        .await;
     } else if config.cluster.is_some() {
         if let Err(e) = EmbeddedIdentityEngine::await_cold_start_window(
             &storage,
