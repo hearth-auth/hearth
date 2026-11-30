@@ -326,6 +326,86 @@ async fn a_learner_added_after_compaction_catches_up_by_snapshot() {
     cluster.shutdown();
 }
 
+/// How many rows the seeded store holds.
+const SEEDED_ROWS: usize = 20;
+
+/// Asserts node `id` serves every row of the seeded store.
+async fn assert_seeded_rows(cluster: &ThreeNodes, id: u64, realm: &RealmId) {
+    wait_ready(&[Arc::clone(&cluster.node(id).cluster)], WAIT).await;
+    for i in 0..SEEDED_ROWS {
+        let storage = Arc::clone(&cluster.node(id).storage);
+        let r = realm.clone();
+        let got = blocking(move || storage.get(&r, &key(i))).await;
+        assert_eq!(
+            got.unwrap_or_else(|e| panic!("node {id} refused the read of seeded row {i}: {e}")),
+            Some(value(i)),
+            "node {id} does not hold seeded row {i}, written before the Raft log began"
+        );
+    }
+}
+
+/// 3.11 (design decision 10, owner decision 2026-11-30): on a cluster formed
+/// from copies of a seeded store, rows written before the Raft log began
+/// reach a learner added with an empty data directory. The leader, whose
+/// log was never purged, takes a snapshot and purges its log up to it before
+/// it adds the learner, so the learner installs a snapshot that holds them.
+/// The next add finds the log purged and takes no new snapshot; its learner
+/// gets the rows from the same snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_added_to_a_cluster_formed_on_a_seeded_store_holds_the_seeded_rows() {
+    let seeded = realm();
+    let seed_realm = seeded.clone();
+    let mut cluster = ThreeNodes::start_on_seeded_store(move |store| {
+        for i in 0..SEEDED_ROWS {
+            store.put(&seed_realm, &key(i), &value(i)).unwrap();
+        }
+    })
+    .await;
+    let realm = realm();
+    let leader = Arc::clone(&cluster.leader().cluster);
+    assert_eq!(
+        leader.raft_metrics().unwrap().purged,
+        None,
+        "the leader's log was never purged"
+    );
+    write(&leader, &realm, 0..10).await;
+
+    let addr = cluster.start_spare(4).await.addr.clone();
+    leader.add_learner(4, addr).await.unwrap();
+    let learner = Arc::clone(&cluster.node(4).cluster);
+    wait_caught_up(&leader, &learner).await;
+    promote_when_ready(&leader, 4).await;
+    wait_converged(&cluster.engines(), WAIT).await;
+    assert_reads(&cluster, 4, &realm, 0..10).await;
+    assert_seeded_rows(&cluster, 4, &seeded).await;
+    let taken = leader.raft_metrics().unwrap();
+    assert!(
+        taken.purged.is_some(),
+        "the leader purged its log before the add"
+    );
+
+    write(&leader, &realm, 10..20).await;
+    let addr = cluster.start_spare(5).await.addr.clone();
+    leader.add_learner(5, addr).await.unwrap();
+    let learner = Arc::clone(&cluster.node(5).cluster);
+    wait_caught_up(&leader, &learner).await;
+    assert_eq!(
+        leader.raft_metrics().unwrap().snapshot,
+        taken.snapshot,
+        "an add to a leader whose log was purged takes no new snapshot"
+    );
+    assert_eq!(
+        learner.raft_metrics().unwrap().snapshot,
+        taken.snapshot,
+        "the second learner installed the snapshot taken for the first add"
+    );
+    promote_when_ready(&leader, 5).await;
+    wait_converged(&cluster.engines(), WAIT).await;
+    assert_reads(&cluster, 5, &realm, 0..20).await;
+    assert_seeded_rows(&cluster, 5, &seeded).await;
+    cluster.shutdown();
+}
+
 /// 2.6: removing a voter from a 4-voter cluster leaves the other three as
 /// voters and retires the removed ID; the cluster keeps writing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

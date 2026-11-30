@@ -6,7 +6,8 @@
 //! `ClusterEngine`s, talking openraft over real mTLS gRPC sockets on
 //! loopback, each with a `PeerFaults` injector on its outbound peer RPCs.
 //! Spare nodes `4` and `5` start later, pristine, to be added to the
-//! cluster ([`ThreeNodes::start_spare`]).
+//! cluster ([`ThreeNodes::start_spare`]). The voters can also start on
+//! copies of one seeded store ([`ThreeNodes::start_on_seeded_store`]).
 //!
 //! Every node answers the promotion preflight's KEK question with the
 //! identity layer's probe, under [`CLUSTER_KEK`] unless a test starts a
@@ -203,10 +204,52 @@ async fn start_node(
     }
 }
 
+/// Copies a stopped node's data directory, file by file.
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
 impl ThreeNodes {
     pub async fn start() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        Self::form(tempfile::tempdir().unwrap()).await
+    }
+
+    /// Starts three voters as [`Self::start`] does, each on its own copy of
+    /// one store that `seed` wrote before the cluster formed, as the
+    /// clustering guide forms a cluster from a seeded or restored store. The
+    /// seeded rows are in every voter's store and in no Raft log.
+    pub async fn start_on_seeded_store(
+        seed: impl FnOnce(&dyn StorageEngine) + Send + 'static,
+    ) -> Self {
         let tempdir = tempfile::tempdir().unwrap();
+        let root = tempdir.path().to_path_buf();
+        blocking(move || {
+            let store = root.join("seeded-store");
+            std::fs::create_dir(&store).unwrap();
+            let engine = EmbeddedStorageEngine::open(StorageConfig::dev(store.clone())).unwrap();
+            seed(&engine);
+            drop(engine);
+            for id in VOTERS {
+                copy_dir(&store, &root.join(format!("node-{id}-data")));
+            }
+        })
+        .await;
+        Self::form(tempdir).await
+    }
+
+    /// Starts the three voters on their data directories under `tempdir`
+    /// and forms the cluster.
+    async fn form(tempdir: TempDir) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let all = usize::try_from(*SPARES.end()).unwrap();
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
         let mut leaf_certs: BTreeMap<u64, (PathBuf, PathBuf)> = (1..).zip(leaf_certs).collect();
