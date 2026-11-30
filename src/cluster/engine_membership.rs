@@ -14,7 +14,7 @@
 //! Not on the hot path: an operator call, or once per won term.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use openraft::error::{ChangeMembershipError, ClientWriteError, RaftError};
@@ -24,12 +24,14 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 use super::{ClusterEngine, ClusterError, ELECTION_TIMEOUT_MAX_MS};
+use crate::cluster::members::MembershipAudit;
 use crate::cluster::membership_plan::{
     plan_membership_change, CurrentMembership, LeaderView, Leadership, MembershipRequest, NotReady,
     Plan, Readiness, Refusal,
 };
 use crate::cluster::network::{HearthNetworkFactory, MembersForwarder, PeerAcks};
 use crate::cluster::types::{HearthNode, HearthRaftConfig, RaftCommand};
+use crate::cluster::MembershipAuditor;
 
 /// What a membership call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -71,6 +73,10 @@ pub(super) struct MembershipOps {
     /// Sends an `/admin/cluster/members` call that reached this node as a
     /// follower to the leader.
     forwarder: Arc<MembersForwarder>,
+    /// Records each committed change an operator's call made. Installed by
+    /// the protocol layer ([`ClusterEngine::set_membership_auditor`]);
+    /// until then nothing is recorded.
+    auditor: Arc<OnceLock<Arc<dyn MembershipAuditor>>>,
 }
 
 impl MembershipOps {
@@ -82,6 +88,14 @@ impl MembershipOps {
             acks: network.peer_acks(),
             permit: Arc::new(Semaphore::new(1)),
             forwarder: Arc::new(network.members_forwarder()),
+            auditor: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Installs `auditor`; a second one is ignored with a warning.
+    pub(super) fn set_auditor(&self, auditor: Arc<dyn MembershipAuditor>) {
+        if self.auditor.set(auditor).is_err() {
+            warn!("membership auditor already set; ignoring second registration");
         }
     }
 
@@ -136,7 +150,7 @@ impl ClusterEngine {
         node_id: u64,
         addr: String,
     ) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Add { node_id, addr })
+        self.change_membership(MembershipRequest::Add { node_id, addr }, None)
             .await
     }
 
@@ -148,7 +162,7 @@ impl ClusterEngine {
     ///
     /// As [`Self::add_learner`].
     pub async fn promote(&self, node_id: u64) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Promote { node_id })
+        self.change_membership(MembershipRequest::Promote { node_id }, None)
             .await
     }
 
@@ -161,7 +175,7 @@ impl ClusterEngine {
     ///
     /// As [`Self::add_learner`].
     pub async fn remove(&self, node_id: u64) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Remove { node_id })
+        self.change_membership(MembershipRequest::Remove { node_id }, None)
             .await
     }
 
@@ -174,7 +188,7 @@ impl ClusterEngine {
     ///
     /// As [`Self::add_learner`].
     pub async fn replace(&self, dead: u64, new: u64) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Replace { dead, new })
+        self.change_membership(MembershipRequest::Replace { dead, new }, None)
             .await
     }
 
@@ -182,9 +196,15 @@ impl ClusterEngine {
     /// openraft drives a voter change's second step (the uniform
     /// configuration) from the caller's future, so a caller that stops
     /// waiting must not leave the cluster joint.
+    ///
+    /// With a `caller`, the task then records the committed change with the
+    /// installed [`MembershipAuditor`] (task 3.3), so a change whose caller
+    /// stopped waiting is recorded too. A change that proposed nothing
+    /// records nothing.
     pub(super) async fn change_membership(
         &self,
         request: MembershipRequest,
+        caller: Option<String>,
     ) -> Result<MembershipChange, ClusterError> {
         let (Some(raft), Some(ops)) = (self.raft.as_ref(), self.membership.as_ref()) else {
             return Err(ClusterError::Raft(
@@ -221,7 +241,11 @@ impl ClusterEngine {
         }
         info!(?request, ?plan, "membership change: proposing");
 
-        let task = tokio::spawn(run_plan(raft.clone(), plan, permit));
+        let audit = caller.and_then(|caller| {
+            let auditor = Arc::clone(ops.auditor.get()?);
+            Some((auditor, caller, request.clone()))
+        });
+        let task = tokio::spawn(run_plan_and_audit(raft.clone(), plan, permit, audit));
         let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
         match tokio::time::timeout(self.write_timeout, task).await {
             Ok(Ok(outcome)) => outcome,
@@ -320,6 +344,31 @@ fn is_caught_up(report: &RaftMetrics<u64, HearthNode>, id: u64) -> bool {
 
 /// Runs an accepted plan on the leader: retires the ID it removes, then
 /// proposes the membership change. Holds `_permit` until it ends.
+/// Runs `plan` ([`run_plan`]) and, once it has committed, records it with
+/// `audit`'s auditor under its caller, on the blocking pool (an audit append
+/// syncs to disk).
+async fn run_plan_and_audit(
+    raft: openraft::Raft<HearthRaftConfig>,
+    plan: Plan,
+    permit: OwnedSemaphorePermit,
+    audit: Option<(Arc<dyn MembershipAuditor>, String, MembershipRequest)>,
+) -> Result<MembershipChange, ClusterError> {
+    let outcome = run_plan(raft, plan, permit).await;
+    if let (Ok(MembershipChange::Committed { log_index }), Some((auditor, caller, request))) =
+        (&outcome, audit)
+    {
+        let change = MembershipAudit {
+            caller,
+            request,
+            log_index: *log_index,
+        };
+        if let Err(e) = tokio::task::spawn_blocking(move || auditor.record(&change)).await {
+            warn!(error = %e, "membership change: the audit task failed");
+        }
+    }
+    outcome
+}
+
 async fn run_plan(
     raft: openraft::Raft<HearthRaftConfig>,
     plan: Plan,

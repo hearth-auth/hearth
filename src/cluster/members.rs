@@ -89,7 +89,27 @@ pub enum MembersCall {
     /// `GET /admin/cluster/members`.
     List,
     /// A membership change.
-    Change(MembershipRequest),
+    Change {
+        /// The change.
+        request: MembershipRequest,
+        /// Who asked for it: the user ID the leader audits it under (task
+        /// 3.3). The leader trusts the forwarding peer for it, as it
+        /// trusts a forwarded write.
+        caller: String,
+    },
+}
+
+/// A membership change that committed, for the audit log (task 3.3). The
+/// leader writes one for each change an operator's call made, once it
+/// commits; a call whose target state already held writes none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipAudit {
+    /// Who asked for it: a user ID.
+    pub caller: String,
+    /// The change.
+    pub request: MembershipRequest,
+    /// The log index of the membership entry that committed last.
+    pub log_index: u64,
 }
 
 /// The leader's answer to a forwarded [`MembersCall`]. Every refusal the
@@ -179,13 +199,25 @@ mod tests {
         };
         let calls = [
             MembersCall::List,
-            MembersCall::Change(MembershipRequest::Add {
-                node_id: 4,
-                addr: "10.0.0.4:8421".to_string(),
-            }),
-            MembersCall::Change(MembershipRequest::Promote { node_id: 4 }),
-            MembersCall::Change(MembershipRequest::Remove { node_id: 4 }),
-            MembersCall::Change(MembershipRequest::Replace { dead: 2, new: 4 }),
+            MembersCall::Change {
+                request: MembershipRequest::Add {
+                    node_id: 4,
+                    addr: "10.0.0.4:8421".to_string(),
+                },
+                caller: "operator".to_string(),
+            },
+            MembersCall::Change {
+                request: MembershipRequest::Promote { node_id: 4 },
+                caller: "operator".to_string(),
+            },
+            MembersCall::Change {
+                request: MembershipRequest::Remove { node_id: 4 },
+                caller: "operator".to_string(),
+            },
+            MembersCall::Change {
+                request: MembershipRequest::Replace { dead: 2, new: 4 },
+                caller: "operator".to_string(),
+            },
         ];
         for call in calls {
             let back: MembersCall = wire::decode(&wire::encode(&call).unwrap()).unwrap();

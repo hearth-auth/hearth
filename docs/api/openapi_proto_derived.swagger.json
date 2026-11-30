@@ -313,7 +313,7 @@
           },
           {
             "name": "action",
-            "description": " - AUDIT_ACTION_GROUP_CREATED: RBAC group management\n - AUDIT_ACTION_ORPHANED_REFERENCE_SKIPPED: Permission management\n - AUDIT_ACTION_LOGIN_FAILED: Login events\n - AUDIT_ACTION_BACKUP_CREATED: Backup and export\n - AUDIT_ACTION_REQUIRED_ACTION_ASSIGNED: Required actions\n - AUDIT_ACTION_PASSWORD_COMPROMISED_REJECTED: Password security\n - AUDIT_ACTION_SESSION_LIMIT_ENFORCED: Session management\n - AUDIT_ACTION_ABUSE_DETECTED: Abuse detection\n - AUDIT_ACTION_EMAIL_CHANGE_INITIATED: Email change\n - AUDIT_ACTION_OIDC_SILENT_AUTH_PROBED: OIDC silent auth\n - AUDIT_ACTION_AGENT_CREATED: Agent lifecycle\n - AUDIT_ACTION_AGENT_DELEGATION: Agent delegation and MCP (M2)\n - AUDIT_ACTION_AAT_ISSUED: Phase D — advanced agent surface\n - AUDIT_ACTION_MFA_ENABLED: MFA lifecycle\n - AUDIT_ACTION_INVITATION_CREATED: Organization invitation lifecycle",
+            "description": " - AUDIT_ACTION_GROUP_CREATED: RBAC group management\n - AUDIT_ACTION_ORPHANED_REFERENCE_SKIPPED: Permission management\n - AUDIT_ACTION_LOGIN_FAILED: Login events\n - AUDIT_ACTION_BACKUP_CREATED: Backup and export\n - AUDIT_ACTION_REQUIRED_ACTION_ASSIGNED: Required actions\n - AUDIT_ACTION_PASSWORD_COMPROMISED_REJECTED: Password security\n - AUDIT_ACTION_SESSION_LIMIT_ENFORCED: Session management\n - AUDIT_ACTION_ABUSE_DETECTED: Abuse detection\n - AUDIT_ACTION_EMAIL_CHANGE_INITIATED: Email change\n - AUDIT_ACTION_OIDC_SILENT_AUTH_PROBED: OIDC silent auth\n - AUDIT_ACTION_AGENT_CREATED: Agent lifecycle\n - AUDIT_ACTION_AGENT_DELEGATION: Agent delegation and MCP (M2)\n - AUDIT_ACTION_AAT_ISSUED: Phase D — advanced agent surface\n - AUDIT_ACTION_MFA_ENABLED: MFA lifecycle\n - AUDIT_ACTION_INVITATION_CREATED: Organization invitation lifecycle\n - AUDIT_ACTION_CLUSTER_MEMBER_ADDED: Cluster membership changes (written to the system realm by the leader)",
             "in": "query",
             "required": false,
             "type": "string",
@@ -431,7 +431,11 @@
               "AUDIT_ACTION_INVITATION_CREATED",
               "AUDIT_ACTION_INVITATION_ACCEPTED",
               "AUDIT_ACTION_INVITATION_REVOKED",
-              "AUDIT_ACTION_MFA_REQUIREMENT_CHANGED"
+              "AUDIT_ACTION_MFA_REQUIREMENT_CHANGED",
+              "AUDIT_ACTION_CLUSTER_MEMBER_ADDED",
+              "AUDIT_ACTION_CLUSTER_MEMBER_PROMOTED",
+              "AUDIT_ACTION_CLUSTER_MEMBER_REMOVED",
+              "AUDIT_ACTION_CLUSTER_MEMBER_REPLACED"
             ],
             "default": "AUDIT_ACTION_UNSPECIFIED"
           },
@@ -2512,10 +2516,14 @@
         "AUDIT_ACTION_INVITATION_CREATED",
         "AUDIT_ACTION_INVITATION_ACCEPTED",
         "AUDIT_ACTION_INVITATION_REVOKED",
-        "AUDIT_ACTION_MFA_REQUIREMENT_CHANGED"
+        "AUDIT_ACTION_MFA_REQUIREMENT_CHANGED",
+        "AUDIT_ACTION_CLUSTER_MEMBER_ADDED",
+        "AUDIT_ACTION_CLUSTER_MEMBER_PROMOTED",
+        "AUDIT_ACTION_CLUSTER_MEMBER_REMOVED",
+        "AUDIT_ACTION_CLUSTER_MEMBER_REPLACED"
       ],
       "default": "AUDIT_ACTION_UNSPECIFIED",
-      "description": "Categories of security-critical actions recorded in the audit log.\n\n - AUDIT_ACTION_GROUP_CREATED: RBAC group management\n - AUDIT_ACTION_ORPHANED_REFERENCE_SKIPPED: Permission management\n - AUDIT_ACTION_LOGIN_FAILED: Login events\n - AUDIT_ACTION_BACKUP_CREATED: Backup and export\n - AUDIT_ACTION_REQUIRED_ACTION_ASSIGNED: Required actions\n - AUDIT_ACTION_PASSWORD_COMPROMISED_REJECTED: Password security\n - AUDIT_ACTION_SESSION_LIMIT_ENFORCED: Session management\n - AUDIT_ACTION_ABUSE_DETECTED: Abuse detection\n - AUDIT_ACTION_EMAIL_CHANGE_INITIATED: Email change\n - AUDIT_ACTION_OIDC_SILENT_AUTH_PROBED: OIDC silent auth\n - AUDIT_ACTION_AGENT_CREATED: Agent lifecycle\n - AUDIT_ACTION_AGENT_DELEGATION: Agent delegation and MCP (M2)\n - AUDIT_ACTION_AAT_ISSUED: Phase D — advanced agent surface\n - AUDIT_ACTION_MFA_ENABLED: MFA lifecycle\n - AUDIT_ACTION_INVITATION_CREATED: Organization invitation lifecycle"
+      "description": "Categories of security-critical actions recorded in the audit log.\n\n - AUDIT_ACTION_GROUP_CREATED: RBAC group management\n - AUDIT_ACTION_ORPHANED_REFERENCE_SKIPPED: Permission management\n - AUDIT_ACTION_LOGIN_FAILED: Login events\n - AUDIT_ACTION_BACKUP_CREATED: Backup and export\n - AUDIT_ACTION_REQUIRED_ACTION_ASSIGNED: Required actions\n - AUDIT_ACTION_PASSWORD_COMPROMISED_REJECTED: Password security\n - AUDIT_ACTION_SESSION_LIMIT_ENFORCED: Session management\n - AUDIT_ACTION_ABUSE_DETECTED: Abuse detection\n - AUDIT_ACTION_EMAIL_CHANGE_INITIATED: Email change\n - AUDIT_ACTION_OIDC_SILENT_AUTH_PROBED: OIDC silent auth\n - AUDIT_ACTION_AGENT_CREATED: Agent lifecycle\n - AUDIT_ACTION_AGENT_DELEGATION: Agent delegation and MCP (M2)\n - AUDIT_ACTION_AAT_ISSUED: Phase D — advanced agent surface\n - AUDIT_ACTION_MFA_ENABLED: MFA lifecycle\n - AUDIT_ACTION_INVITATION_CREATED: Organization invitation lifecycle\n - AUDIT_ACTION_CLUSTER_MEMBER_ADDED: Cluster membership changes (written to the system realm by the leader)"
     },
     "v1AuditEvent": {
       "type": "object",

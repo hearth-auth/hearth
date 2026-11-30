@@ -13,6 +13,7 @@
 //! operator call.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
@@ -26,12 +27,24 @@ use crate::cluster::members::{
 use crate::cluster::membership_plan::{MembershipRequest, Refusal};
 use crate::cluster::network::ForwardFailure;
 use crate::cluster::wire;
+use crate::cluster::MembershipAuditor;
 
 /// What a members call answers: what a change did (`None` for a read), and
 /// the membership after it.
 type MembersAnswer = (Option<MembershipChange>, MembersView);
 
 impl ClusterEngine {
+    /// Installs the auditor this node records each committed change an
+    /// operator's call made with, as the leader (see [`MembershipAuditor`]).
+    /// The protocol layer calls it when it attaches the engine to its
+    /// application state. A no-op in single-node mode; a second call is
+    /// ignored with a warning.
+    pub fn set_membership_auditor(&self, auditor: Arc<dyn MembershipAuditor>) {
+        if let Some(ops) = &self.membership {
+            ops.set_auditor(auditor);
+        }
+    }
+
     /// The membership as the leader sees it: each voter and learner with
     /// its address, matched index, lag and last contact, the voter sets
     /// (two while joint), and the retired IDs (`GET /admin/cluster/members`).
@@ -54,9 +67,11 @@ impl ClusterEngine {
     }
 
     /// Makes the membership change `request` (see [`Self::add_learner`],
-    /// [`Self::promote`], [`Self::remove`] and [`Self::replace`]) and
-    /// answers what it did and the membership after it. A follower forwards
-    /// the change to the leader.
+    /// [`Self::promote`], [`Self::remove`] and [`Self::replace`]) for
+    /// `caller`, a user ID, and answers what it did and the membership after
+    /// it. A follower forwards the change to the leader. The leader records
+    /// a change that commits with the installed [`MembershipAuditor`] under
+    /// `caller` (task 3.3).
     ///
     /// # Errors
     ///
@@ -66,11 +81,18 @@ impl ClusterEngine {
     pub async fn change_members(
         &self,
         request: MembershipRequest,
+        caller: &str,
     ) -> Result<(MembershipChange, MembersView), ClusterError> {
-        let answer = match self.change_members_here(request.clone()).await {
+        let answer = match self
+            .change_members_here(request.clone(), caller.to_string())
+            .await
+        {
             Err(ClusterError::MembershipRefused(Refusal::NotLeader { leader_id })) => {
-                self.forward_members_call(leader_id, MembersCall::Change(request))
-                    .await?
+                let call = MembersCall::Change {
+                    request,
+                    caller: caller.to_string(),
+                };
+                self.forward_members_call(leader_id, call).await?
             }
             other => other?,
         };
@@ -104,7 +126,9 @@ impl ClusterEngine {
         debug!(?call, "serving a forwarded members call");
         let answer = match call {
             MembersCall::List => self.members_here().await.map(|view| (None, view)),
-            MembersCall::Change(request) => self.change_members_here(request).await,
+            MembersCall::Change { request, caller } => {
+                self.change_members_here(request, caller).await
+            }
         };
         Ok(match answer {
             Ok((change, view)) => ForwardedMembersOutcome::Done { change, view },
@@ -140,13 +164,14 @@ impl ClusterEngine {
         self.members_view().await
     }
 
-    /// Makes the change `request` if this node leads, and reads the
-    /// membership after it.
+    /// Makes the change `request` for `caller` if this node leads, and
+    /// reads the membership after it.
     async fn change_members_here(
         &self,
         request: MembershipRequest,
+        caller: String,
     ) -> Result<MembersAnswer, ClusterError> {
-        let change = self.change_membership(request).await?;
+        let change = self.change_membership(request, Some(caller)).await?;
         Ok((Some(change), self.members_view().await?))
     }
 
@@ -309,7 +334,7 @@ impl ClusterEngine {
 /// been made, so its outcome is unknown; a read changed nothing.
 fn outcome_lost(call: &MembersCall, why: &str) -> ClusterError {
     match call {
-        MembersCall::Change(_) => ClusterError::MembershipOutcomeUnknown {
+        MembersCall::Change { .. } => ClusterError::MembershipOutcomeUnknown {
             reason: format!("the leader's answer was lost: {why}"),
         },
         MembersCall::List => ClusterError::Raft(format!("the leader's answer was lost: {why}")),

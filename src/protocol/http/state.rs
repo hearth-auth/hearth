@@ -297,7 +297,15 @@ impl AppState {
     }
 
     /// Attaches a cluster engine, enabling the `/admin/cluster/*` endpoints.
+    ///
+    /// Also installs on the engine the auditor it records each committed
+    /// membership change with, as the leader, in this state's audit log
+    /// (`cluster-membership-changes` task 3.3). An engine keeps the first
+    /// auditor installed on it.
     pub fn with_cluster(mut self, engine: Arc<ClusterEngine>) -> Self {
+        engine.set_membership_auditor(Arc::new(
+            crate::protocol::cluster_admin::ClusterMemberAudit::new(Arc::clone(&self.audit)),
+        ));
         self.cluster = Some(engine);
         self
     }

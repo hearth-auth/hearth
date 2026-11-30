@@ -23,6 +23,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use cluster_fixture::ThreeNodes;
+use hearth::audit::{AuditEvent, AuditQuery};
 use hearth::cluster::ClusterEngine;
 use hearth::core::RealmId;
 use hearth::identity::{CreateUserRequest, SessionContext};
@@ -629,15 +630,17 @@ const CATCH_UP: Duration = Duration::from_secs(30);
 /// harness: identity, RBAC and audit engines) on the node's Raft engine, as
 /// `hearth serve` builds it, and a system-realm admin to call it as.
 struct NodeApi {
-    _harness: common::TestHarness,
+    harness: common::TestHarness,
     app: axum::Router,
     token: String,
+    /// The admin's user ID: the actor of each audit event its calls write.
+    caller: String,
 }
 
 impl NodeApi {
     async fn on(cluster: &Arc<ClusterEngine>) -> Self {
         let harness = common::TestHarness::in_process().await.expect("harness");
-        let (token, _) = issue_system_admin(&harness, "operator@example.com").await;
+        let (token, caller) = issue_system_admin(&harness, "operator@example.com").await;
         let state = AppState::new(
             harness.identity_arc(),
             harness.rbac_arc(),
@@ -645,10 +648,23 @@ impl NodeApi {
         )
         .with_cluster(Arc::clone(cluster));
         Self {
-            _harness: harness,
+            harness,
             app: router(Arc::new(state)),
             token,
+            caller,
         }
+    }
+
+    /// The membership-change events in this node's system-realm audit log,
+    /// in log order (oldest first) (3.3).
+    fn cluster_events(&self) -> Vec<AuditEvent> {
+        self.harness
+            .audit_arc()
+            .query(&AuditQuery::for_realm(RealmId::new(Uuid::nil())))
+            .expect("audit query")
+            .into_iter()
+            .filter(|e| e.action.as_str().starts_with("cluster_member"))
+            .collect()
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -751,6 +767,51 @@ fn assert_members(body: &Value, leader: u64, voters: &[u64], learners: &[u64], r
     }
 }
 
+/// Asserts `events` are one system-realm audit event per `expected`
+/// `(action, node ID)`, in order, each by `actor` and naming the node as its
+/// resource and in its metadata (3.3).
+fn assert_audited(events: &[AuditEvent], actor: &str, expected: &[(&str, u64)]) {
+    let got: Vec<(&str, String)> = events
+        .iter()
+        .map(|e| (e.action.as_str(), e.resource_id.clone()))
+        .collect();
+    let want: Vec<(&str, String)> = expected
+        .iter()
+        .map(|(action, node_id)| (*action, node_id.to_string()))
+        .collect();
+    assert_eq!(got, want);
+    for (event, (_, node_id)) in events.iter().zip(expected) {
+        assert_eq!(event.actor, actor, "{event:?}");
+        assert_eq!(event.resource_type, "cluster_member", "{event:?}");
+        assert_eq!(
+            event.metadata.as_ref().expect("metadata")["node_id"],
+            *node_id,
+            "{event:?}"
+        );
+    }
+}
+
+/// Asserts `node` answers `400` to an add body with a missing, mistyped or
+/// unknown field or an address without a port, and to a node ID that is not
+/// a number.
+async fn assert_bad_input_refused(node: &NodeApi, addr: &str) {
+    for bad in [
+        json!({"node_id": 4}),
+        json!({"node_id": "4", "address": addr}),
+        json!({"node_id": 4, "address": addr, "voter": true}),
+        json!({"node_id": 4, "address": "no-port"}),
+    ] {
+        let (status, json) = node
+            .call("POST", "/admin/cluster/members", Some(bad.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {json}");
+    }
+    let (status, json) = node
+        .call("POST", "/admin/cluster/members/four/promote", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+}
+
 /// Asserts `answer` is a `409` refusal with `code`.
 fn assert_refused(answer: &(StatusCode, Value), code: &str) {
     assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
@@ -791,21 +852,7 @@ async fn on_a_cluster_each_members_route_answers_its_documented_body() {
     assert_eq!(again.0, StatusCode::ACCEPTED, "{}", again.1);
     assert_eq!(stable(&again.1), stable(&added));
 
-    for bad in [
-        json!({"node_id": 4}),
-        json!({"node_id": "4", "address": addr4}),
-        json!({"node_id": 4, "address": addr4, "voter": true}),
-        json!({"node_id": 4, "address": "no-port"}),
-    ] {
-        let (status, json) = leader
-            .call("POST", "/admin/cluster/members", Some(bad.clone()))
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {json}");
-    }
-    let (status, json) = leader
-        .call("POST", "/admin/cluster/members/four/promote", None)
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_bad_input_refused(&leader, &addr4).await;
 
     let (status, promoted) = leader
         .call_past_catch_up("POST", "/admin/cluster/members/4/promote", None)
@@ -866,6 +913,18 @@ async fn on_a_cluster_each_members_route_answers_its_documented_body() {
             )
             .await,
         "HEARTH_CLUSTER_ADDRESS_IN_USE",
+    );
+
+    // 3.3: the three committed changes, each once, naming node 4 and the
+    // caller; the repeated calls and the refusals wrote nothing.
+    assert_audited(
+        &leader.cluster_events(),
+        &leader.caller,
+        &[
+            ("cluster_member_added", 4),
+            ("cluster_member_promoted", 4),
+            ("cluster_member_removed", 4),
+        ],
     );
 
     cluster.shutdown();
@@ -952,6 +1011,28 @@ async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
     for voter in last["voters"].as_array().expect("a voter array") {
         assert!(voter["matched_index"].is_u64(), "{voter}");
     }
+
+    // 3.3: the leader wrote one event per committed change; the follower
+    // that took the calls wrote none.
+    let events = leader.cluster_events();
+    assert_audited(
+        &events,
+        &follower.caller,
+        &[
+            ("cluster_member_added", 4),
+            ("cluster_member_promoted", 4),
+            ("cluster_member_added", 5),
+            ("cluster_member_replaced", replaced),
+            ("cluster_member_removed", 4),
+        ],
+    );
+    let replace_event = &events[3];
+    assert_eq!(
+        replace_event.metadata.as_ref().expect("metadata")["new_node_id"],
+        5,
+        "{replace_event:?}"
+    );
+    assert_eq!(follower.cluster_events(), Vec::<AuditEvent>::new());
 
     cluster.shutdown();
 }

@@ -452,6 +452,10 @@ fn action_label(action: &crate::audit::AuditAction) -> &'static str {
         A::InvitationAccepted => "Invitation Accepted",
         A::InvitationRevoked => "Invitation Revoked",
         A::MfaRequirementChanged => "MFA Requirement Changed",
+        A::ClusterMemberAdded => "Cluster Member Added",
+        A::ClusterMemberPromoted => "Cluster Member Promoted",
+        A::ClusterMemberRemoved => "Cluster Member Removed",
+        A::ClusterMemberReplaced => "Cluster Member Replaced",
         A::GroupCreated => "Group Created",
         A::GroupUpdated => "Group Updated",
         A::GroupDeleted => "Group Deleted",
@@ -616,10 +620,14 @@ fn action_category(action: &crate::audit::AuditAction) -> &'static str {
         | A::MfaDisabled
         | A::MfaRequirementChanged => "Security",
         // System — realm config, federation/SAML/SCIM integrations,
-        // backup/restore, and internal cleanup jobs.
+        // backup/restore, cluster membership, and internal cleanup jobs.
         A::RealmCreated
         | A::RealmUpdated
         | A::RealmDeleted
+        | A::ClusterMemberAdded
+        | A::ClusterMemberPromoted
+        | A::ClusterMemberRemoved
+        | A::ClusterMemberReplaced
         | A::FederationLoginStarted
         | A::FederationLoginCompleted
         | A::FederationAccountLinked

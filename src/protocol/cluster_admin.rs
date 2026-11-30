@@ -37,11 +37,13 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::cluster::members::{MemberRole, MemberView, MembersView};
+use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
+use crate::cluster::members::{MemberRole, MemberView, MembersView, MembershipAudit};
 use crate::cluster::membership_plan::{MembershipRequest, NotReady, Refusal};
-use crate::cluster::{ClusterEngine, ClusterError};
-use crate::protocol::error_codes;
+use crate::cluster::{ClusterEngine, ClusterError, MembershipAuditor};
+use crate::core::RealmId;
 use crate::protocol::http::{extract_cluster_admin_auth, AppState};
+use crate::protocol::{audit_log, error_codes};
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
 
@@ -351,8 +353,8 @@ pub(crate) async fn admin_cluster_members(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let cluster = match members_cluster(&state, &headers) {
-        Ok(cluster) => cluster,
+    let (_, cluster) = match members_cluster(&state, &headers) {
+        Ok(checked) => checked,
         Err(resp) => return resp,
     };
     match cluster.members().await {
@@ -372,8 +374,8 @@ pub(crate) async fn admin_cluster_add_member(
     // Bytes, so the auth and cluster checks answer before the body parse.
     raw: axum::body::Bytes,
 ) -> Response {
-    let cluster = match members_cluster(&state, &headers) {
-        Ok(cluster) => cluster,
+    let (caller, cluster) = match members_cluster(&state, &headers) {
+        Ok(checked) => checked,
         Err(resp) => return resp,
     };
     let body: AddMemberRequest = match parse_body(&raw) {
@@ -391,7 +393,7 @@ pub(crate) async fn admin_cluster_add_member(
         node_id,
         addr: body.address.clone(),
     };
-    match cluster.change_members(request).await {
+    match cluster.change_members(request, &caller).await {
         Ok((_, view)) => {
             let record = view.member(node_id).cloned().unwrap_or(MemberView {
                 node_id,
@@ -467,8 +469,8 @@ async fn member_change(
     node_id: &str,
     request: impl FnOnce(u64) -> Result<MembershipRequest, Response>,
 ) -> Response {
-    let cluster = match members_cluster(state, headers) {
-        Ok(cluster) => cluster,
+    let (caller, cluster) = match members_cluster(state, headers) {
+        Ok(checked) => checked,
         Err(resp) => return resp,
     };
     let Ok(node_id) = node_id.parse::<u64>() else {
@@ -478,7 +480,7 @@ async fn member_change(
         Ok(request) => request,
         Err(resp) => return resp,
     };
-    match cluster.change_members(request).await {
+    match cluster.change_members(request, &caller).await {
         Ok((_, view)) => (StatusCode::OK, Json(members_body(&view, cluster))).into_response(),
         Err(e) => membership_error(&e),
     }
@@ -486,18 +488,21 @@ async fn member_change(
 
 /// The checks every members route makes first: a system-realm admin
 /// (`403` otherwise, even on a single node), then cluster mode (`503`).
+/// Answers the admin's user ID, the caller a change is audited under, and
+/// the cluster engine.
 fn members_cluster<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
-) -> Result<&'a Arc<ClusterEngine>, Response> {
-    extract_cluster_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
-    state.cluster.as_ref().ok_or_else(|| {
+) -> Result<(String, &'a Arc<ClusterEngine>), Response> {
+    let auth = extract_cluster_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
+    let cluster = state.cluster.as_ref().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error": "not in cluster mode"})),
         )
             .into_response()
-    })
+    })?;
+    Ok((auth.user_id.as_uuid().to_string(), cluster))
 }
 
 /// Parses a JSON request body, or answers `400`.
@@ -534,6 +539,68 @@ fn is_peer_address(addr: &str) -> bool {
         None => !host.is_empty() && !host.contains(':'),
     };
     host_ok && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// Records each committed membership change in the system realm's audit
+/// log (`cluster-membership-changes` task 3.3). [`AppState::with_cluster`]
+/// installs one on the engine it attaches, so the node records the changes
+/// it makes as the leader, whichever node took the operator's call.
+pub(crate) struct ClusterMemberAudit {
+    audit: Arc<dyn AuditEngine>,
+}
+
+impl ClusterMemberAudit {
+    /// An auditor that appends to `audit`.
+    pub(crate) fn new(audit: Arc<dyn AuditEngine>) -> Self {
+        Self { audit }
+    }
+}
+
+impl MembershipAuditor for ClusterMemberAudit {
+    /// Appends the event best-effort ([`audit_log::record`]): the change has
+    /// committed, so a lost event is logged at the severity its action's
+    /// failure policy gives, and the call still answers success.
+    fn record(&self, change: &MembershipAudit) {
+        audit_log::record(&*self.audit, &member_audit_event(change));
+    }
+}
+
+/// The system-realm audit event of a committed membership change: actor
+/// the caller's user ID, resource the node it changed (for a replace, the
+/// replaced voter), metadata the node IDs, the address of an added node,
+/// and the log index of the entry that committed last.
+fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
+    let log_index = change.log_index;
+    let (action, node_id, metadata) = match &change.request {
+        MembershipRequest::Add { node_id, addr } => (
+            AuditAction::ClusterMemberAdded,
+            *node_id,
+            json!({"node_id": node_id, "address": addr, "log_index": log_index}),
+        ),
+        MembershipRequest::Promote { node_id } => (
+            AuditAction::ClusterMemberPromoted,
+            *node_id,
+            json!({"node_id": node_id, "log_index": log_index}),
+        ),
+        MembershipRequest::Remove { node_id } => (
+            AuditAction::ClusterMemberRemoved,
+            *node_id,
+            json!({"node_id": node_id, "log_index": log_index}),
+        ),
+        MembershipRequest::Replace { dead, new } => (
+            AuditAction::ClusterMemberReplaced,
+            *dead,
+            json!({"node_id": dead, "new_node_id": new, "log_index": log_index}),
+        ),
+    };
+    CreateAuditEvent {
+        realm_id: RealmId::new(uuid::Uuid::nil()),
+        actor: change.caller.clone(),
+        action,
+        resource_type: "cluster_member".to_string(),
+        resource_id: node_id.to_string(),
+        metadata: Some(metadata),
+    }
 }
 
 /// Whether this node's `cluster.peers` differs from the Raft membership
@@ -767,6 +834,59 @@ mod tests {
         ] {
             let (_, body) = refusal_answer(Refusal::LearnerNotReady(reason));
             assert_eq!(body["reason"], text, "{reason:?}");
+        }
+    }
+
+    /// 3.3: each committed change becomes one system-realm event naming the
+    /// caller and the node it changed; a replace names the dead node and
+    /// its replacement.
+    #[test]
+    fn each_committed_change_becomes_one_system_realm_audit_event() {
+        let caller = "0190d6b6-5e2c-7c3e-8a51-4f2f3d9a1b2c";
+        let event = |request| {
+            member_audit_event(&MembershipAudit {
+                caller: caller.to_string(),
+                request,
+                log_index: 17,
+            })
+        };
+        let cases = [
+            (
+                MembershipRequest::Add {
+                    node_id: 4,
+                    addr: "10.0.0.4:8421".to_string(),
+                },
+                AuditAction::ClusterMemberAdded,
+                "4",
+                json!({"node_id": 4, "address": "10.0.0.4:8421", "log_index": 17}),
+            ),
+            (
+                MembershipRequest::Promote { node_id: 4 },
+                AuditAction::ClusterMemberPromoted,
+                "4",
+                json!({"node_id": 4, "log_index": 17}),
+            ),
+            (
+                MembershipRequest::Remove { node_id: 4 },
+                AuditAction::ClusterMemberRemoved,
+                "4",
+                json!({"node_id": 4, "log_index": 17}),
+            ),
+            (
+                MembershipRequest::Replace { dead: 2, new: 5 },
+                AuditAction::ClusterMemberReplaced,
+                "2",
+                json!({"node_id": 2, "new_node_id": 5, "log_index": 17}),
+            ),
+        ];
+        for (request, action, resource_id, metadata) in cases {
+            let got = event(request);
+            assert_eq!(got.realm_id, RealmId::new(uuid::Uuid::nil()));
+            assert_eq!(got.actor, caller);
+            assert_eq!(got.action, action);
+            assert_eq!(got.resource_type, "cluster_member");
+            assert_eq!(got.resource_id, resource_id);
+            assert_eq!(got.metadata, Some(metadata));
         }
     }
 

@@ -149,6 +149,11 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         domain::AuditAction::InvitationAccepted => pb::AuditAction::InvitationAccepted,
         domain::AuditAction::InvitationRevoked => pb::AuditAction::InvitationRevoked,
         domain::AuditAction::MfaRequirementChanged => pb::AuditAction::MfaRequirementChanged,
+        // Cluster membership changes (cluster-membership-changes 3.3).
+        domain::AuditAction::ClusterMemberAdded => pb::AuditAction::ClusterMemberAdded,
+        domain::AuditAction::ClusterMemberPromoted => pb::AuditAction::ClusterMemberPromoted,
+        domain::AuditAction::ClusterMemberRemoved => pb::AuditAction::ClusterMemberRemoved,
+        domain::AuditAction::ClusterMemberReplaced => pb::AuditAction::ClusterMemberReplaced,
     }
 }
 

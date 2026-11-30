@@ -113,6 +113,21 @@ pub trait SigningKeyProbe: Send + Sync {
     fn check(&self, store: &dyn crate::storage::StorageEngine) -> SigningKeyCheck;
 }
 
+/// Records a committed membership change in the audit log
+/// (`cluster-membership-changes` task 3.3).
+///
+/// The cluster layer holds no audit engine. Like [`SigningKeyProbe`], an
+/// upper layer implements this: the protocol layer installs one with
+/// [`ClusterEngine::set_membership_auditor`] when it attaches the engine to
+/// its application state. The leader calls it once for each change an
+/// operator's call made, after the change commits, on the blocking pool.
+/// Implementors record best-effort and log a failure; they MUST NOT log the
+/// caller's credentials (they receive none).
+pub trait MembershipAuditor: Send + Sync {
+    /// Records `change`.
+    fn record(&self, change: &members::MembershipAudit);
+}
+
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
