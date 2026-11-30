@@ -11,12 +11,15 @@
 //!   their documented bodies, and a follower forwards each call to the
 //!   leader. nextest runs the cluster tests (`on_a_cluster_*`) in the
 //!   `three-node-cluster` group.
+//! - Design decision 8 (owner decision 2026-11-30): the next leader that
+//!   finishes a joint change a cut-off leader left writes its audit event.
 //!
 //! AC-1/2/3 (multi-node Raft behaviour) are deferred to HEA-738.
 
 mod cluster_fixture;
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1036,6 +1039,168 @@ async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
         "{replace_event:?}"
     );
     assert_eq!(follower.cluster_events(), Vec::<AuditEvent>::new());
+
+    cluster.shutdown();
+}
+
+/// How long the leader holds each RPC it sends while a test cuts a change
+/// off in its joint phase (as in `tests/cluster_membership.rs`): below
+/// openraft's 250 ms `AppendEntries` timeout, so replication still works,
+/// and long enough to cut the leader off before an entry it has just
+/// appended leaves it.
+const JOINT_WINDOW: Duration = Duration::from_millis(150);
+
+/// The voter sets of `engine`'s newest membership: one, or two while it is
+/// joint.
+fn voter_sets(engine: &ClusterEngine) -> Vec<BTreeSet<u64>> {
+    engine
+        .raft_metrics()
+        .expect("cluster metrics")
+        .membership_config
+        .membership()
+        .get_joint_config()
+        .clone()
+}
+
+/// Whether `engine` has applied the uniform configuration with `voters`:
+/// only a committed entry is applied.
+fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
+    let m = engine.raft_metrics().expect("cluster metrics");
+    let at = m.membership_config.log_id().map_or(0, |l| l.index);
+    voter_sets(engine) == [voters.clone()] && cluster_fixture::applied(engine) >= at
+}
+
+/// Waits until the leader `engine` has appended the uniform configuration
+/// with `voters`: openraft proposes it once the joint entry has committed,
+/// so the change is then between its two entries. Polls every millisecond:
+/// [`JOINT_WINDOW`] is the time left before the entry leaves the leader.
+async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
+    let deadline = tokio::time::Instant::now() + CATCH_UP;
+    while voter_sets(engine) != [voters.clone()] {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the leader did not append the uniform configuration {voters:?} within {CATCH_UP:?}"
+        );
+        // AUDIT: justified-sleep: tight poll of the leader's metrics; the test must act within JOINT_WINDOW of the append
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Owner decision 2026-11-30 (design decision 8): the leader is cut off once
+/// the joint entry of a replace has committed and before its uniform entry
+/// leaves it, so the operator's call answers outcome unknown and writes no
+/// event. The next leader's finisher commits the replace's voter set and
+/// writes the change's one audit event: `cluster_member_replaced`, with the
+/// system as the actor (no operator called that leader) and the voter set
+/// it committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
+    let mut cluster = ThreeNodes::start().await;
+    let old = cluster.leader_id;
+    let addr4 = cluster.start_spare(4).await.addr.clone();
+    let mut apis = BTreeMap::new();
+    for id in 1..=4 {
+        apis.insert(id, Arc::new(NodeApi::on(&cluster.node(id).cluster).await));
+    }
+    let leader = Arc::clone(&apis[&old]);
+    let (status, added) = leader
+        .call(
+            "POST",
+            "/admin/cluster/members",
+            Some(json!({"node_id": 4, "address": addr4})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{added}");
+    // A live follower is replaced, so the others keep a majority of both
+    // voter sets once the leader is cut off.
+    let replaced = cluster.followers()[0].id;
+    let kept = cluster.followers()[1].id;
+    let voters = BTreeSet::from([old, kept, 4]);
+
+    for peer in [replaced, kept, 4] {
+        cluster.leader().faults.delay(peer, JOINT_WINDOW);
+    }
+    let replace = format!("/admin/cluster/members/{replaced}/replace");
+    let caller = Arc::clone(&leader);
+    let call = tokio::spawn(async move {
+        caller
+            .call_past_catch_up("POST", &replace, Some(json!({"new_node_id": 4})))
+            .await
+    });
+    wait_uniform_appended(&cluster.leader().cluster, &voters).await;
+    cluster.partition(&[old], &[replaced, kept, 4]);
+    for id in [replaced, kept, 4] {
+        assert_eq!(
+            voter_sets(&cluster.node(id).cluster).len(),
+            2,
+            "node {id} must hold only the joint entry when the leader is cut off \
+             (raise JOINT_WINDOW if the host is slow)"
+        );
+    }
+
+    // The next leader finishes the change.
+    let deadline = tokio::time::Instant::now() + CATCH_UP;
+    while ![kept, 4]
+        .iter()
+        .all(|id| has_applied_uniform(&cluster.node(*id).cluster, &voters))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "nodes {kept} and 4 did not commit the voter set {voters:?} within {CATCH_UP:?}"
+        );
+        // AUDIT: justified-sleep: poll interval for the nodes' applied membership; openraft has no apply notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    cluster.heal();
+    let (status, answer) = call.await.expect("the replace call");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(
+        answer["error_code"], "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN",
+        "the cut-off leader cannot know the outcome: {answer}"
+    );
+
+    // One event for the add (the operator's call) and one for the replace
+    // (the finisher's), each once. The finisher's audit write follows its
+    // commit, so wait for it.
+    let events = || -> Vec<(u64, AuditEvent)> {
+        apis.iter()
+            .flat_map(|(id, api)| api.cluster_events().into_iter().map(|e| (*id, e)))
+            .collect()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while events().len() < 2 && tokio::time::Instant::now() < deadline {
+        // AUDIT: justified-sleep: poll interval for the finisher's audit write on the blocking pool
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let events = events();
+    let summary: Vec<(u64, &str, &str)> = events
+        .iter()
+        .map(|(id, e)| (*id, e.action.as_str(), e.actor.as_str()))
+        .collect();
+    assert_eq!(events.len(), 2, "one event per change: {summary:?}");
+    let (on, add) = &events[0];
+    assert_eq!(
+        (*on, add.action.as_str(), add.actor.as_str()),
+        (old, "cluster_member_added", leader.caller.as_str()),
+        "{summary:?}"
+    );
+    let (on, finished) = events
+        .iter()
+        .find(|(_, e)| e.action.as_str() == "cluster_member_replaced")
+        .unwrap_or_else(|| panic!("no replace event: {summary:?}"));
+    assert!(
+        [replaced, kept, 4].contains(on),
+        "the next leader wrote it, not the cut-off one: {summary:?}"
+    );
+    assert_eq!(finished.actor, "system", "{finished:?}");
+    assert_eq!(finished.realm_id, RealmId::new(Uuid::nil()), "{finished:?}");
+    assert_eq!(finished.resource_type, "cluster_member", "{finished:?}");
+    assert_eq!(finished.resource_id, replaced.to_string(), "{finished:?}");
+    let metadata = finished.metadata.as_ref().expect("metadata");
+    assert_eq!(metadata["node_id"], replaced, "{finished:?}");
+    assert_eq!(metadata["new_node_id"], 4, "{finished:?}");
+    assert_eq!(metadata["voters"], json!(voters), "{finished:?}");
+    assert!(metadata["log_index"].is_u64(), "{finished:?}");
 
     cluster.shutdown();
 }

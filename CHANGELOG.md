@@ -42,7 +42,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   audit event for each change that commits: `cluster_member_added`, `cluster_member_promoted`,
   `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,
   also when a follower took the call. The resource is the node, and the metadata holds the
-  node IDs, an added node's address and the log index.
+  node IDs, an added node's address and the log index. When a leader stops during a change and
+  the next leader finishes it (the call answered `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`),
+  the next leader writes the event, with `system` as the actor and the voter set it committed
+  in `voters`.
 - **Cluster mode: `cluster.join_existing`** (OpenSpec change `cluster-membership-changes`,
   task 3.4; #942). Set it to `true` on a new node that joins a running cluster. The node never
   initialises a cluster, also when it has the lowest node ID, and does not read

@@ -8,7 +8,8 @@
 //! the engine, so it reads the engine's Raft handle and retired-ID set.
 //!
 //! A leader that wins a term while the configuration is joint finishes the
-//! change a previous leader left (design decision 8): see
+//! change a previous leader left (design decision 8), and records it in the
+//! audit log with the system as its actor: see
 //! [`MembershipOps::finish_joint`].
 //!
 //! Not on the hot path: an operator call, or once per won term.
@@ -24,7 +25,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 use super::{ClusterEngine, ClusterError, ELECTION_TIMEOUT_MAX_MS};
-use crate::cluster::members::MembershipAudit;
+use crate::cluster::members::{ChangeOrigin, MembershipAudit};
 use crate::cluster::membership_plan::{
     plan_membership_change, CurrentMembership, LeaderView, Leadership, MembershipRequest, NotReady,
     Plan, Readiness, Refusal,
@@ -73,9 +74,10 @@ pub(super) struct MembershipOps {
     /// Sends an `/admin/cluster/members` call that reached this node as a
     /// follower to the leader.
     forwarder: Arc<MembersForwarder>,
-    /// Records each committed change an operator's call made. Installed by
-    /// the protocol layer ([`ClusterEngine::set_membership_auditor`]);
-    /// until then nothing is recorded.
+    /// Records each committed change an operator's call made, and each
+    /// joint configuration this node finished. Installed by the protocol
+    /// layer ([`ClusterEngine::set_membership_auditor`]); until then nothing
+    /// is recorded.
     auditor: Arc<OnceLock<Arc<dyn MembershipAuditor>>>,
 }
 
@@ -116,6 +118,11 @@ impl MembershipOps {
     /// commit. The task holds this node's change permit, so an operator
     /// change meanwhile answers [`Refusal::InProgress`]. It ends when the
     /// configuration is uniform or this node no longer leads in `term`.
+    ///
+    /// Once its entry commits, it records the change with the installed
+    /// [`MembershipAuditor`] as [`ChangeOrigin::Finisher`] (owner decision
+    /// 2026-11-30): the call that started the change answered that its
+    /// outcome is unknown and recorded nothing.
     pub(super) fn finish_joint(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
@@ -127,6 +134,7 @@ impl MembershipOps {
             term,
             Arc::clone(&self.permit),
             bound,
+            Arc::clone(&self.auditor),
         ));
     }
 }
@@ -358,7 +366,7 @@ async fn run_plan_and_audit(
         (&outcome, audit)
     {
         let change = MembershipAudit {
-            caller,
+            origin: ChangeOrigin::Call { caller },
             request,
             log_index: *log_index,
         };
@@ -413,6 +421,8 @@ enum JointState {
     /// The newest configuration is joint and committed: `newest` is its
     /// newest voter set, the one the change was heading for.
     Committed {
+        /// The voter set the change started from.
+        previous: BTreeSet<u64>,
         /// The voter set to propose.
         newest: BTreeSet<u64>,
     },
@@ -421,13 +431,31 @@ enum JointState {
 /// Reads [`JointState`] from the leader's newest membership `effective`, and
 /// whether that membership is the committed one.
 fn joint_state(effective: &Membership<u64, HearthNode>, committed: bool) -> JointState {
-    let configs = effective.get_joint_config();
-    match configs.last() {
-        Some(newest) if configs.len() > 1 && committed => JointState::Committed {
+    match effective.get_joint_config().as_slice() {
+        [.., previous, newest] if committed => JointState::Committed {
+            previous: previous.clone(),
             newest: newest.clone(),
         },
-        Some(_) if configs.len() > 1 => JointState::Uncommitted,
+        [_, _, ..] => JointState::Uncommitted,
         _ => JointState::Uniform,
+    }
+}
+
+/// The change a joint configuration from `previous` to `newest` makes, for
+/// its audit event: one voter added is a promote, one removed a remove, one
+/// of each a replace. `None` for any other shape, which no Hearth call
+/// makes: each changes one voter (design decision 6).
+fn finished_change(previous: &BTreeSet<u64>, newest: &BTreeSet<u64>) -> Option<MembershipRequest> {
+    let added: Vec<u64> = newest.difference(previous).copied().collect();
+    let removed: Vec<u64> = previous.difference(newest).copied().collect();
+    match (added.as_slice(), removed.as_slice()) {
+        ([node_id], []) => Some(MembershipRequest::Promote { node_id: *node_id }),
+        ([], [node_id]) => Some(MembershipRequest::Remove { node_id: *node_id }),
+        ([new], [dead]) => Some(MembershipRequest::Replace {
+            dead: *dead,
+            new: *new,
+        }),
+        _ => None,
     }
 }
 
@@ -438,6 +466,7 @@ async fn finish_joint_configuration(
     term: u64,
     permit: Arc<Semaphore>,
     bound: Duration,
+    auditor: Arc<OnceLock<Arc<dyn MembershipAuditor>>>,
 ) {
     let leads = |m: &RaftMetrics<u64, HearthNode>| m.state.is_leader() && m.current_term == term;
     let mut reports = raft.metrics();
@@ -477,19 +506,20 @@ async fn finish_joint_configuration(
         match state {
             JointState::Uniform => return,
             JointState::Uncommitted => {}
-            JointState::Committed { newest } => {
+            JointState::Committed { previous, newest } => {
                 info!(
                     term,
                     voters = ?newest,
                     "membership change: finishing the joint configuration a previous leader left"
                 );
-                let change = ChangeMembers::ReplaceAllVoters(newest);
+                let change = ChangeMembers::ReplaceAllVoters(newest.clone());
                 match tokio::time::timeout(bound, raft.change_membership(change, false)).await {
                     Ok(Ok(resp)) => {
                         info!(
                             log_index = resp.log_id.index,
                             "membership change: joint configuration finished"
                         );
+                        audit_finished(&auditor, &previous, newest, resp.log_id.index).await;
                         return;
                     }
                     Ok(Err(e)) => match change_failed(e) {
@@ -519,6 +549,40 @@ async fn finish_joint_configuration(
         if reports.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// Records, with the installed auditor, the change whose joint configuration
+/// from `previous` to `voters` this leader finished, its entry committed at
+/// `log_index` (owner decision 2026-11-30). The system made it: the call
+/// that started it answered that its outcome is unknown. On the blocking
+/// pool, as an operator's change is recorded.
+async fn audit_finished(
+    auditor: &OnceLock<Arc<dyn MembershipAuditor>>,
+    previous: &BTreeSet<u64>,
+    voters: BTreeSet<u64>,
+    log_index: u64,
+) {
+    let Some(auditor) = auditor.get().map(Arc::clone) else {
+        return;
+    };
+    let Some(request) = finished_change(previous, &voters) else {
+        warn!(
+            ?previous,
+            ?voters,
+            log_index,
+            "membership change: the finished joint configuration changes more than one voter; \
+             no audit event names it"
+        );
+        return;
+    };
+    let change = MembershipAudit {
+        origin: ChangeOrigin::Finisher { voters },
+        request,
+        log_index,
+    };
+    if let Err(e) = tokio::task::spawn_blocking(move || auditor.record(&change)).await {
+        warn!(error = %e, "membership change: the audit task failed");
     }
 }
 
@@ -605,12 +669,48 @@ mod tests {
         let uniform = Membership::new(vec![new.clone()], nodes());
         assert_eq!(
             joint_state(&joint, true),
-            JointState::Committed { newest: new },
-            "the newest voter set, not {old:?}"
+            JointState::Committed {
+                previous: old.clone(),
+                newest: new,
+            },
+            "the newest voter set is proposed, not {old:?}"
         );
         assert_eq!(joint_state(&joint, false), JointState::Uncommitted);
         assert_eq!(joint_state(&uniform, true), JointState::Uniform);
         assert_eq!(joint_state(&uniform, false), JointState::Uniform);
+    }
+
+    /// Owner decision 2026-11-30: the finisher audits the change a joint
+    /// configuration was heading for, read from its two voter sets. One
+    /// voter added is a promote, one removed is a remove, one of each is a
+    /// replace. No Hearth call makes any other joint configuration.
+    #[test]
+    fn a_joint_configuration_names_the_change_it_finishes() {
+        let set = |ids: &[u64]| ids.iter().copied().collect::<BTreeSet<u64>>();
+        assert_eq!(
+            finished_change(&set(&[1, 2, 3]), &set(&[1, 2, 3, 4])),
+            Some(MembershipRequest::Promote { node_id: 4 })
+        );
+        assert_eq!(
+            finished_change(&set(&[1, 2, 3, 4]), &set(&[1, 3, 4])),
+            Some(MembershipRequest::Remove { node_id: 2 })
+        );
+        assert_eq!(
+            finished_change(&set(&[1, 2, 3]), &set(&[1, 3, 4])),
+            Some(MembershipRequest::Replace { dead: 2, new: 4 })
+        );
+        for (previous, newest) in [
+            (set(&[1, 2, 3]), set(&[1, 4, 5])),
+            (set(&[1, 2, 3]), set(&[1, 2, 3, 4, 5])),
+            (set(&[1, 2, 3, 4, 5]), set(&[1, 2, 3])),
+            (set(&[1, 2, 3]), set(&[1, 2, 3])),
+        ] {
+            assert_eq!(
+                finished_change(&previous, &newest),
+                None,
+                "{previous:?} to {newest:?}"
+            );
+        }
     }
 
     /// Design decision 6: a learner is ready when its matched index is
