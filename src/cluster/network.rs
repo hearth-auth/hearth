@@ -172,13 +172,14 @@ impl PeerFaults {
     }
 
     /// Applies any injected delay to `peer`, then fails with
-    /// [`TransportError::InjectedPartition`] if it is isolated. The lock is
-    /// released before the delay is awaited.
+    /// [`TransportError::InjectedPartition`] if it is isolated once the delay
+    /// is over: a peer isolated while an RPC waits gets nothing more. The
+    /// lock is released before the delay is awaited.
     async fn gate(&self, peer: u64) -> Result<(), TransportError> {
-        let (isolated, delay) = self.plan(peer);
-        if let Some(d) = delay {
+        if let (_, Some(d)) = self.plan(peer) {
             tokio::time::sleep(d).await;
         }
+        let (isolated, _) = self.plan(peer);
         if isolated {
             debug!(node_id = peer, "outbound RPC dropped by injected partition");
             return Err(TransportError::InjectedPartition(peer));
@@ -1305,6 +1306,32 @@ mod tests {
         assert!(!acknowledges(&AppendEntriesResponse::HigherVote(
             openraft::Vote::new(5, 2)
         )));
+    }
+
+    /// A delay is applied before the drop check: an RPC that waits out its
+    /// delay while its peer is isolated is dropped, so a test that cuts a
+    /// slowed link off knows nothing more leaves on it.
+    #[tokio::test]
+    async fn a_peer_isolated_during_an_rpc_delay_gets_nothing() {
+        let faults = PeerFaults::new();
+        faults.delay(2, Duration::from_millis(100));
+        let gated = tokio::spawn({
+            let faults = Arc::clone(&faults);
+            async move { faults.gate(2).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        faults.isolate(2);
+        let outcome = gated.await.expect("the gate task ran");
+        assert!(
+            matches!(outcome, Err(TransportError::InjectedPartition(2))),
+            "an RPC still delayed when its peer is isolated is dropped: {outcome:?}"
+        );
+        faults.heal(2);
+        let healed = faults.gate(2).await;
+        assert!(
+            matches!(healed, Ok(())),
+            "a healed, slow peer is reached: {healed:?}"
+        );
     }
 
     /// A peer's record keeps its newest vote, and the latest send time under
