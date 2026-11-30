@@ -159,7 +159,7 @@ fn write_certs(dir: &Path) -> String {
     };
     // The HTTPS listener's certificate, shared by every node.
     leaf("node", None);
-    for id in 1..=3 {
+    for id in 1..=4 {
         leaf(&format!("peer{id}"), Some(id));
     }
     std::fs::write(dir.join("ca.crt"), ca.pem()).expect("write ca");
@@ -257,6 +257,11 @@ fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
             )
         })
         .collect();
+    let peers = if peers.is_empty() {
+        " []\n".to_string()
+    } else {
+        format!("\n{peers}")
+    };
     let path = dir.join(format!("node{id}.yaml"));
     std::fs::write(
         &path,
@@ -270,7 +275,7 @@ fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
              email:\n  transport: log\n  allow_log_transport_in_production: true\n\
              cluster:\n  node_id: {id}\n  experimental_opt_in: true\n\
              \x20 peer_address: \"127.0.0.1:{peer_port}\"\n\
-             \x20 peers:\n{peers}\
+             \x20 peers:{peers}\
              \x20 tls_cert_path: \"{d}/peer{id}.crt\"\n  tls_key_path: \"{d}/peer{id}.key\"\n\
              \x20 tls_ca_cert_path: \"{d}/ca.crt\"\n",
             port = node.port,
@@ -278,6 +283,17 @@ fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
         ),
     )
     .expect("write config");
+    path
+}
+
+/// As [`write_config`], for a node that joins a running cluster
+/// (`cluster.join_existing`).
+fn write_joining_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
+    let path = write_config(dir, node, cluster);
+    let mut yaml = std::fs::read_to_string(&path).expect("read config");
+    // The cluster section is the file's last.
+    yaml.push_str("  join_existing: true\n");
+    std::fs::write(&path, yaml).expect("write config");
     path
 }
 
@@ -318,6 +334,99 @@ async fn cluster_admin(
         .expect("request");
     let status = resp.status().as_u16();
     (status, resp.text().await.unwrap_or_default())
+}
+
+/// Sends an `/admin/cluster/*` request with the system-realm token and an
+/// optional JSON body. Returns the status and the body (`Null` when it is
+/// not JSON, or the request failed: status 0).
+async fn admin_json(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let mut req = client
+        .request(method, url)
+        .bearer_auth(token)
+        .header("X-Realm-ID", SYSTEM_REALM);
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let Ok(resp) = req.send().await else {
+        return (0, serde_json::Value::Null);
+    };
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// Sends a membership change until it is no longer refused as a learner that
+/// is not caught up (`409 HEARTH_CLUSTER_LEARNER_NOT_READY`, also while its
+/// key check has not run) or as a cluster without a leader (`503`), for up
+/// to 60 s. Returns the last answer.
+async fn change_until_ready(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let answer = admin_json(client, reqwest::Method::POST, url, token, body.clone()).await;
+        let retry = (answer.0 == 409
+            && answer.1["error_code"] == "HEARTH_CLUSTER_LEARNER_NOT_READY")
+            || answer.0 == 503
+            || answer.0 == 0;
+        if !retry || Instant::now() >= deadline {
+            return answer;
+        }
+        // AUDIT: justified-sleep: retry interval while a learner catches up on a child process, bounded by the 60 s deadline
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// `GET /readyz` on the node serving HTTPS on `port`: its status and body,
+/// or `None` while it does not serve HTTP.
+async fn readyz_of(client: &reqwest::Client, port: u16) -> Option<(u16, String)> {
+    let resp = client
+        .get(format!("https://localhost:{port}/readyz"))
+        .send()
+        .await
+        .ok()?;
+    let status = resp.status().as_u16();
+    Some((status, resp.text().await.unwrap_or_default()))
+}
+
+/// Waits up to `secs` for `/readyz` on `port` to answer `status` with a body
+/// that contains `needle`. Panics with `logs()` otherwise.
+async fn await_readyz(
+    client: &reqwest::Client,
+    port: u16,
+    (status, needle): (u16, &str),
+    secs: u64,
+    logs: impl Fn() -> String,
+) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut last = None;
+    loop {
+        let answer = readyz_of(client, port).await;
+        if answer
+            .as_ref()
+            .is_some_and(|(s, body)| *s == status && body.contains(needle))
+        {
+            return;
+        }
+        last = answer.or(last);
+        assert!(
+            Instant::now() < deadline,
+            "/readyz on port {port} did not answer {status} {needle} in {secs} s (last: \
+             {last:?}):\n{}",
+            logs()
+        );
+        // AUDIT: justified-sleep: poll interval for /readyz on a child process, bounded by the caller's deadline
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// Mints a 10-minute system-realm token into the stopped store `seed` with
@@ -468,6 +577,14 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
         assert!(
             status["last_applied_index"].is_u64(),
             "node {}: an applied index: {status}",
+            node.id
+        );
+        // cluster-membership-changes 3.6: every node's cluster.peers names
+        // the voters (the address of node 1, the initialiser, is written
+        // differently, which is not drift).
+        assert_eq!(
+            status["peers_drift"], false,
+            "node {}: no drift: {status}",
             node.id
         );
         if status["role"] == "leader" {
@@ -704,5 +821,264 @@ async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
         follower.id,
         answers.join("\n"),
         server_logs()
+    );
+}
+
+/// Four nodes' ports and certificates, a seeded store holding the operator,
+/// and an HTTPS client that trusts the nodes.
+struct FourNodes {
+    dir: tempfile::TempDir,
+    nodes: Vec<NodeSpec>,
+    seed: PathBuf,
+    client: reqwest::Client,
+}
+
+impl FourNodes {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca_pem = write_certs(dir.path());
+        let nodes = (1..=4)
+            .map(|id| NodeSpec {
+                id,
+                port: free_port_pair(),
+                peer_port: free_port(),
+            })
+            .collect();
+        let seed = dir.path().join("seed");
+        seed_operator(&seed);
+        let client = reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("client");
+        Self {
+            dir,
+            nodes,
+            seed,
+            client,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Every node's log so far.
+    fn logs(&self) -> String {
+        self.nodes
+            .iter()
+            .map(|n| format!("node {}:\n{}", n.id, self.log_of(n.id)))
+            .collect::<Vec<_>>()
+            .join("\n----\n")
+    }
+
+    fn log_of(&self, id: u64) -> String {
+        std::fs::read_to_string(self.path().join(format!("node{id}.log"))).unwrap_or_default()
+    }
+
+    fn url(&self, node: &NodeSpec, path: &str) -> String {
+        format!("https://localhost:{}{path}", node.port)
+    }
+
+    /// Adds `node` as a learner by `POST /admin/cluster/members` on `on`.
+    async fn add(&self, on: &NodeSpec, node: &NodeSpec, token: &str) {
+        let (status, body) = change_until_ready(
+            &self.client,
+            &self.url(on, "/admin/cluster/members"),
+            token,
+            Some(serde_json::json!({
+                "node_id": node.id,
+                "address": format!("127.0.0.1:{}", node.peer_port),
+            })),
+        )
+        .await;
+        assert_eq!(status, 202, "add node {}: {body}\n{}", node.id, self.logs());
+    }
+
+    /// `peers_drift` in the answer of `GET path` on `node`.
+    async fn drift_of(&self, node: &NodeSpec, path: &str, token: &str) -> bool {
+        let url = self.url(node, path);
+        let (status, body) =
+            admin_json(&self.client, reqwest::Method::GET, &url, token, None).await;
+        assert_eq!(status, 200, "GET {url}: {body}");
+        body["peers_drift"]
+            .as_bool()
+            .expect("peers_drift is a bool")
+    }
+}
+
+/// Watches the joining node on `port` for `wait_past` since `started`: it
+/// keeps running, and while it serves HTTP it reports `learner`.
+async fn watch_unadded(
+    fixture: &FourNodes,
+    joining: &mut Server,
+    port: u16,
+    started: Instant,
+    wait_past: Duration,
+) {
+    while started.elapsed() < wait_past {
+        assert!(
+            joining.0.try_wait().expect("try_wait").is_none(),
+            "the joining node exited while it waited to be added:\n{}",
+            fixture.logs()
+        );
+        if let Some((status, body)) = readyz_of(&fixture.client, port).await {
+            assert!(
+                status == 503 && body.contains("learner"),
+                "an unadded joining node is a learner: {status} {body}"
+            );
+        }
+        // AUDIT: justified-sleep: watch the joining node stay unadded for a span of real time (past the 120 s deadline)
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// cluster-membership-changes 3.5 (design decision 4): node 1 has the lowest
+/// node ID and `cluster.peers` naming nodes 2-4, which form the cluster, so
+/// without `cluster.join_existing` it would initialise a cluster of its own.
+/// With the key it does not: it waits, unadded and still running, past the
+/// 120 s start-up deadline of a cold cluster, logging the command that adds
+/// it every 30 s. Added over HTTP it reports `learner` on `/readyz` and
+/// refuses bootstrap, and answers `200` once promoted.
+///
+/// Every node starts on a copy of one seeded store, as the clustering guide
+/// describes: the joining node holds the system realm before it is added,
+/// and still waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promoted() {
+    let wait_past = Duration::from_secs(125);
+    let f = FourNodes::new();
+    let (joiner, voters) = (&f.nodes[0], &f.nodes[1..]);
+    let voter_configs: Vec<PathBuf> = voters
+        .iter()
+        .map(|n| write_config(f.path(), n, voters))
+        .collect();
+    let joiner_config = write_joining_config(f.path(), joiner, &f.nodes);
+    let token = mint_token(&f.seed, &voter_configs[0]);
+    let logs = || f.logs();
+
+    copy_dir(&f.seed, &f.path().join("data1"));
+    let (mut joining, _) = spawn_node(f.path(), joiner, &joiner_config);
+    let started = Instant::now();
+    let (_voters, _) = start_nodes(f.path(), &f.seed, voters, &voter_configs);
+    for voter in voters {
+        await_readyz(&f.client, voter.port, (200, "\"ready\""), 40, logs).await;
+    }
+
+    watch_unadded(&f, &mut joining, joiner.port, started, wait_past).await;
+    let log = f.log_of(1);
+    assert!(
+        !log.contains("Raft membership initialised"),
+        "the joining node initialised a cluster:\n{log}"
+    );
+    // Logged at once, then every 30 s.
+    let logged = log
+        .matches("hearth cluster members add --node-id 1")
+        .count();
+    let expected = 1 + wait_past.as_secs() / 30;
+    assert!(
+        u64::try_from(logged).is_ok_and(|n| n >= expected),
+        "the add command logged {logged} times in {wait_past:?}:\n{log}"
+    );
+
+    // Added over HTTP, on a member: a learner, which refuses bootstrap.
+    f.add(&voters[0], joiner, &token).await;
+    await_readyz(&f.client, joiner.port, (503, "\"learner\""), 60, logs).await;
+    let bootstrap = f.url(joiner, "/admin/cluster/bootstrap");
+    let (status, body) =
+        admin_json(&f.client, reqwest::Method::POST, &bootstrap, &token, None).await;
+    assert_eq!(status, 409, "bootstrap on the joining node: {body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("join_existing")),
+        "refused for cluster.join_existing: {body}"
+    );
+
+    // Promoted: ready.
+    let promote = f.url(&voters[0], "/admin/cluster/members/1/promote");
+    let (status, body) = change_until_ready(&f.client, &promote, &token, None).await;
+    assert_eq!(status, 200, "promote node 1: {body}\n{}", logs());
+    await_readyz(&f.client, joiner.port, (200, "\"ready\""), 30, logs).await;
+}
+
+/// cluster-membership-changes 3.6 (design decision 9): node 3 dies and is
+/// replaced by node 4. Node 2, restarted with `cluster.peers` still naming
+/// node 3, rejoins and reports `peers_drift: true` on
+/// `/admin/cluster/status` and `GET /admin/cluster/members`, and logs a
+/// `WARN`. Node 1, never restarted, reports it too once it applies the
+/// change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
+    let f = FourNodes::new();
+    let (first, newcomer) = (&f.nodes[..3], &f.nodes[3]);
+    let configs: Vec<PathBuf> = first
+        .iter()
+        .map(|n| write_config(f.path(), n, first))
+        .collect();
+    let newcomer_config = write_joining_config(f.path(), newcomer, std::slice::from_ref(newcomer));
+    let token = mint_token(&f.seed, &configs[0]);
+    let logs = || f.logs();
+
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, first, &configs);
+    for node in first {
+        await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
+    }
+    assert!(
+        !f.drift_of(&first[0], "/admin/cluster/members", &token)
+            .await,
+        "every file names the voters"
+    );
+
+    // Node 3 dies; node 4, from a copy of the same store, replaces it.
+    drop(servers.remove(2));
+    copy_dir(&f.seed, &f.path().join("data4"));
+    let (_newcomer, _) = spawn_node(f.path(), newcomer, &newcomer_config);
+    f.add(&first[0], newcomer, &token).await;
+    let replace = f.url(&first[0], "/admin/cluster/members/3/replace");
+    let (status, body) = change_until_ready(
+        &f.client,
+        &replace,
+        &token,
+        Some(serde_json::json!({"new_node_id": 4})),
+    )
+    .await;
+    assert_eq!(status, 200, "replace node 3 by node 4: {body}\n{}", logs());
+    let mut voters: Vec<u64> = body["voters"]
+        .as_array()
+        .expect("voters")
+        .iter()
+        .map(|v| v["node_id"].as_u64().expect("node_id"))
+        .collect();
+    voters.sort_unstable();
+    assert_eq!(voters, [1, 2, 4], "{body}");
+
+    // Node 2 restarts on its unchanged file, which still names node 3.
+    drop(servers.remove(1));
+    let _restarted = spawn_node(f.path(), &first[1], &configs[1]);
+    await_readyz(&f.client, first[1].port, (200, "\"ready\""), 40, logs).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !f.drift_of(&first[1], "/admin/cluster/status", &token).await {
+        assert!(
+            Instant::now() < deadline,
+            "node 2 reported no drift in 20 s:\n{}",
+            logs()
+        );
+        // AUDIT: justified-sleep: poll interval for the drift check on a child process, bounded by the 20 s deadline
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        f.drift_of(&first[1], "/admin/cluster/members", &token)
+            .await,
+        "GET /admin/cluster/members reports the answering node's drift"
+    );
+    let log = f.log_of(2);
+    assert!(
+        log.contains("cluster.peers differs from the cluster's voters"),
+        "node 2 logs the drift:\n{log}"
+    );
+    assert!(
+        f.drift_of(&first[0], "/admin/cluster/status", &token).await,
+        "node 1 applied the change, and its file names node 3"
     );
 }

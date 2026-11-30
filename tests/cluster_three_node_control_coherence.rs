@@ -267,6 +267,7 @@ impl LeaderOnly {
                 read_lag_threshold_ms: Some(30_000),
                 write_timeout_ms: None,
                 experimental_opt_in: true,
+                join_existing: false,
             };
             let engine = Arc::new(
                 ClusterEngine::build_clustered(storage, &cluster_cfg, &storage_cfg)
@@ -1013,6 +1014,7 @@ async fn cold_cluster_nodes(
             read_lag_threshold_ms: Some(read_lag_threshold_ms),
             write_timeout_ms: None,
             experimental_opt_in: true,
+            join_existing: false,
         };
         let node_faults = PeerFaults::new();
         let engine = Arc::new(

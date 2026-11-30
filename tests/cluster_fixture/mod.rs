@@ -24,7 +24,7 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{
     serve_with_shutdown, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
 };
-use hearth::config::ClusterConfig;
+use hearth::config::{ClusterConfig, PeerConfig};
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::signing_key_probe::GlobalSigningKeyProbe;
@@ -117,9 +117,10 @@ const SPARES: RangeInclusive<u64> = 4..=5;
 pub const CLUSTER_KEK: [u8; 32] = [0x4B; 32];
 
 /// Starts node `id` on its data directory under `dir` (created empty on the
-/// first start), serving peer RPCs on `port`, with `kek` as its
-/// key-encryption key. A new node holds no cluster until one initialises it
-/// or a leader adds it.
+/// first start), serving peer RPCs on `port`, with `leaf` as its peer
+/// certificate and key, `kek` as its key-encryption key and `peers` as its
+/// `cluster.peers`. A new node holds
+/// no cluster until one initialises it or a leader adds it.
 ///
 /// A restarted node's previous process may still hold its storage and
 /// `raft.db` for a moment while its tasks wind down, so opening either is
@@ -129,9 +130,9 @@ async fn start_node(
     id: u64,
     port: u16,
     ca: &Path,
-    cert: PathBuf,
-    key: PathBuf,
+    (cert, key): (PathBuf, PathBuf),
     kek: Option<[u8; 32]>,
+    peers: Vec<PeerConfig>,
 ) -> Node {
     let data_dir = dir.join(format!("node-{id}-data"));
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -139,7 +140,7 @@ async fn start_node(
     let cfg = ClusterConfig {
         node_id: id,
         peer_address: format!("127.0.0.1:{port}"),
-        peers: vec![],
+        peers,
         tls_cert_path: cert.clone(),
         tls_key_path: key.clone(),
         tls_ca_cert_path: ca.to_path_buf(),
@@ -148,6 +149,7 @@ async fn start_node(
         read_lag_threshold_ms: Some(30_000),
         write_timeout_ms: None,
         experimental_opt_in: true,
+        join_existing: false,
     };
     let faults = PeerFaults::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -219,9 +221,9 @@ impl ThreeNodes {
                 id,
                 port,
                 &ca_path,
-                cert,
-                key,
+                (cert, key),
                 Some(CLUSTER_KEK),
+                vec![],
             )
             .await;
             members.insert(
@@ -275,7 +277,16 @@ impl ThreeNodes {
             .remove(&id)
             .expect("each spare starts once");
         let port = pick_free_loopback_ports(1)[0];
-        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key, kek).await;
+        let node = start_node(
+            self.tempdir.path(),
+            id,
+            port,
+            &self.ca_path,
+            (cert, key),
+            kek,
+            vec![],
+        )
+        .await;
         // AUDIT: justified-sleep: the spare's gRPC listener needs OS scheduling time to bind before a leader dials it
         tokio::time::sleep(Duration::from_millis(400)).await;
         self.nodes.push(node);
@@ -328,6 +339,11 @@ impl ThreeNodes {
     /// starts it again. The caller must hold no handle on the node's engine
     /// or storage. Returns the restarted node.
     pub async fn restart(&mut self, id: u64) -> &Node {
+        self.restart_with_peers(id, vec![]).await
+    }
+
+    /// [`Self::restart`], with `peers` as the node's `cluster.peers`.
+    pub async fn restart_with_peers(&mut self, id: u64, peers: Vec<PeerConfig>) -> &Node {
         let at = self.nodes.iter().position(|n| n.id == id).unwrap();
         let Node {
             addr,
@@ -370,7 +386,16 @@ impl ThreeNodes {
             }
         }
         let port = addr.rsplit(':').next().unwrap().parse().unwrap();
-        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key, kek).await;
+        let node = start_node(
+            self.tempdir.path(),
+            id,
+            port,
+            &self.ca_path,
+            (cert, key),
+            kek,
+            peers,
+        )
+        .await;
         self.nodes.push(node);
         self.node(id)
     }

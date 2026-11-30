@@ -12,8 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   cluster (a peer refuses it with `REMOVED`, or it applies a membership without its retired ID),
   it stops voting and campaigning, records that in `raft.db`, and logs at `ERROR` that it must
   be decommissioned. `/readyz` answers `503` with `"cluster": "removed"`. The node stays
-  removed after a restart. Do not reuse its data directory under any node ID. No HTTP route
-  removes a node yet: the membership endpoints come later in the same change.
+  removed after a restart. Do not reuse its data directory under any node ID.
+  A removed learner never campaigns, so a node that hears nothing from its leader for two
+  election timeouts (6 s) asks its last known leader, at most once per 6 s and never while the
+  leader replicates to it; the leader's `REMOVED` answer tells it (task 3.10).
 - **Cluster mode: online membership changes over the admin API** (OpenSpec change
   `cluster-membership-changes`, tasks 3.1-3.3 and 3.8; #942). Five routes change the members of
   a running cluster without a restart. Each needs a `hearth.admin` token of the system realm.
@@ -41,6 +43,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,
   also when a follower took the call. The resource is the node, and the metadata holds the
   node IDs, an added node's address and the log index.
+- **Cluster mode: `cluster.join_existing`** (OpenSpec change `cluster-membership-changes`,
+  task 3.4; #942). Set it to `true` on a new node that joins a running cluster. The node never
+  initialises a cluster, also when it has the lowest node ID, and does not read
+  `cluster.peers`. `POST /admin/cluster/bootstrap` answers `409` on it. `hearth serve` waits
+  for a member to add it with no start-up deadline (a cold cluster still gives up after
+  120 s), also on a copy of the seeded store the members started from, and until then logs the
+  `hearth cluster members add` command that adds it every 30 s.
+  `hearth config validate` warns when `cluster.peers` is set too. The key has no effect once
+  the node has joined.
+- **Cluster mode: `peers_drift` on `GET /admin/cluster/status` and `GET /admin/cluster/members`**
+  (task 3.6; #942). `cluster.peers` seeds a new cluster's first membership only; restarts take
+  the membership from `raft.db`. A voter whose `cluster.peers` names other voters than the
+  cluster has logs one `WARN` naming both sets, at start and after each membership change it
+  applies, and reports `"peers_drift": true`. Update `cluster.peers` on every node after a
+  membership change, so a cold re-bootstrap from a backup uses the current voters.
+
+### Changed
+- **Cluster mode: `/readyz` answers `503` with `"cluster": "learner"` on a learner** (task 3.5;
+  #942). A node added as a learner, or one with `cluster.join_existing` that is not a voter
+  yet, is not ready until it is promoted, so a load balancer keeps it out. It still replicates.
 
 ### Fixed
 - **Cluster mode: a new node could fail to start** (#961). A node that joined a cluster could

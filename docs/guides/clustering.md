@@ -80,15 +80,21 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its
   own election timeout (1.5–3 s) passes. It reports `"replication_lag"` while the
   node's applied entries lag beyond the threshold, and `"installing_snapshot"`
-  while it installs a snapshot. A node removed from its cluster reports
+  while it installs a snapshot. A learner reports `"learner"` until it is
+  promoted, also once it has caught up: it replicates, but counts towards no
+  quorum (see [Joining a running cluster](#joining-a-running-cluster-clusterjoin_existing)).
+  A node removed from its cluster reports
   `"removed"`, also after a restart: it no longer votes or campaigns, and logs at
   `ERROR` that it must be decommissioned. Do not reuse its data directory under
-  any node ID.
+  any node ID. A removed learner learns it within about 10 s: after two
+  election timeouts (6 s) with no `AppendEntries` from its leader, it asks that
+  leader, which answers `REMOVED`.
 * A `cluster:` section with an empty `peers` list does **not** self-initialise,
   so it never gets a leader. When start-up has anything to write, the process
   exits before it serves HTTP (seen 2026-10-06 while writing
   `tests/cluster_serve_admin_status.rs`). Omit the `cluster:` section for a
-  single node.
+  single node. A node with `cluster.join_existing` waits instead, with no
+  deadline, until a member adds it.
 
 ### C-5 — Follower cache invalidation is partial (was: "followers never invalidate")
 
@@ -445,6 +451,64 @@ cluster:
 
 > All config fields are documented in the [Configuration reference](configuration-reference.md#cluster).
 
+#### Joining a running cluster (`cluster.join_existing`)
+
+A new node that joins a running cluster sets `cluster.join_existing: true` and
+leaves `cluster.peers` empty:
+
+```yaml
+cluster:
+  node_id: 4
+  experimental_opt_in: true
+  join_existing: true
+  peer_address: "10.0.0.4:8421"
+  tls_cert_path: "/etc/hearth/certs/node4.crt"
+  tls_key_path:  "/etc/hearth/certs/node4.key"
+  tls_ca_cert_path: "/etc/hearth/certs/ca.crt"
+```
+
+Such a node:
+
+* never initialises a cluster, also when it has the lowest node ID, and does
+  not read `cluster.peers` (`hearth config validate` warns when both are set);
+* answers `409` to `POST /admin/cluster/bootstrap`;
+* waits for a member to add it with no start-up deadline, and until then logs
+  at `INFO` every 30 s the `hearth cluster members add` command that adds it.
+  It serves HTTP once it is added and the system realm has replicated to it. A
+  node started on a copy of the seeded store holds the system realm already,
+  and still waits to be added;
+* answers `/readyz` `503` with `"cluster": "learner"` until it is promoted, so a
+  load balancer keeps it out.
+
+**Its data directory.** On a cluster formed from a seeded or restored store
+(see [System-realm tokens](#system-realm-tokens)), start the new node on a copy
+of that same store, which holds no `raft.db`. Never copy a member's data
+directory: its `raft.db` holds that member's Raft state. A new node catches up
+from the leader's Raft log, or from a snapshot once the log has been purged.
+Rows written before the log began are in neither the log nor, until the leader
+first purges it, a snapshot, so a node started on an empty directory would miss
+them (#942).
+
+Without the key, a new node whose ID is the lowest in its `peers` would start a
+cluster of its own. Once the node has joined, the key has no effect: remove it,
+and set `cluster.peers` to the cluster's other voters (see below).
+
+#### `cluster.peers` after a membership change
+
+`cluster.peers` seeds a new cluster's first membership only. A restart takes the
+membership and every peer address from `raft.db`, so a node starts whether or
+not its file is current. A cold re-bootstrap from a backup reads the file,
+though. So at start, and after each membership change it applies, a voter
+compares the voter IDs that it and its `cluster.peers` name with its Raft
+membership. On a difference it logs one `WARN` naming both sets, and
+`GET /admin/cluster/status` reports `"peers_drift": true`. Addresses are listed
+in the warning but not compared: a node keeps its address for life, and
+another node's file may name it by host name.
+
+After every membership change, update `cluster.peers` on every node to name the
+other voters. A learner, and a node in the joint phase of a change, are not
+checked.
+
 ---
 
 ### System-realm tokens
@@ -577,7 +641,7 @@ curl -s http://10.0.0.1:8420/admin/cluster/status \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 ```
 
-`role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map.
+`role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map. `peers_drift` is `true` when this node's `cluster.peers` names other voters than its Raft membership (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)).
 
 **Alert on `hearth_control_epoch_bumps_owed` staying above 0.** A control — a token or session
 revocation, a DPoP key block, a realm status change, a user deletion — is applied on the node that

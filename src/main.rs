@@ -1481,6 +1481,13 @@ async fn run_serve(
     for warning in hearth::config::deferred_server_warnings(&config.server) {
         warn!("{warning}");
     }
+    if let Some(warning) = config
+        .cluster
+        .as_ref()
+        .and_then(hearth::config::cluster_join_existing_warning)
+    {
+        warn!("{warning}");
+    }
 
     info!(
         dev_mode = config.dev_mode,
@@ -1948,7 +1955,18 @@ async fn run_serve(
     // can accept one — otherwise every node of a cold cluster exits with
     // `raft: not the leader` before `POST /admin/cluster/bootstrap` can be
     // reached (task 26.46). A no-op in single-node mode.
-    if config.cluster.is_some() {
+    //
+    // A node that joins a running cluster waits with no deadline instead: only
+    // an operator's add ends its wait (cluster-membership-changes 3.5).
+    if let Some(cluster_cfg) = config.cluster.as_ref().filter(|c| c.join_existing) {
+        let joined = || cluster_engine.joined();
+        EmbeddedIdentityEngine::await_join_window(
+            &storage,
+            &join_add_command(cluster_cfg),
+            &joined,
+        )
+        .await;
+    } else if config.cluster.is_some() {
         if let Err(e) = EmbeddedIdentityEngine::await_cold_start_window(
             &storage,
             std::time::Duration::from_secs(120),
@@ -3921,6 +3939,25 @@ async fn shutdown_requested(
     mut signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
 ) {
     let _ = signal.wait_for(Option::is_some).await;
+}
+
+/// The command an operator runs on a member of the cluster to add the node
+/// that `cluster` configures, which waits with `cluster.join_existing`
+/// (`cluster-membership-changes` design decision 4). `cluster.peer_address`
+/// is the address this node binds: when it binds every interface, the
+/// command asks for the node's routable address instead.
+fn join_add_command(cluster: &hearth::config::ClusterConfig) -> String {
+    let address = match cluster.peer_address.parse::<std::net::SocketAddr>() {
+        Ok(bound) if bound.ip().is_unspecified() => {
+            format!("<this node's routable IP>:{}", bound.port())
+        }
+        _ => cluster.peer_address.clone(),
+    };
+    format!(
+        "hearth cluster members add --node-id {} --address {address} --url <a member's base URL> \
+         --token-env <VAR>",
+        cluster.node_id
+    )
 }
 
 /// Binds the Raft peer server, then spawns it. A node whose peer server
@@ -6338,6 +6375,16 @@ fn config_validate_print_summary(config: &Config) {
         println!();
         println!("  ! cluster master key: {warning}");
     }
+
+    // cluster-membership-changes 3.4: a joining node does not use its peers.
+    if let Some(warning) = config
+        .cluster
+        .as_ref()
+        .and_then(hearth::config::cluster_join_existing_warning)
+    {
+        println!();
+        println!("  ! cluster.join_existing: {warning}");
+    }
 }
 
 /// Returns an actionable hint for well-known validation issues.
@@ -7909,7 +7956,27 @@ mod tests {
             read_lag_threshold_ms: None,
             write_timeout_ms: None,
             experimental_opt_in: true,
+            join_existing: false,
         }
+    }
+
+    /// cluster-membership-changes 3.5: the add command a joining node logs
+    /// names its node ID and peer address, or asks for a routable address
+    /// when the node binds every interface.
+    #[test]
+    fn the_join_add_command_names_the_node_and_its_address() {
+        let mut cluster = cluster_config_with_peers(0);
+        cluster.node_id = 4;
+        cluster.peer_address = "10.0.0.4:8421".to_string();
+        assert_eq!(
+            super::join_add_command(&cluster),
+            "hearth cluster members add --node-id 4 --address 10.0.0.4:8421 \
+             --url <a member's base URL> --token-env <VAR>"
+        );
+        cluster.peer_address = "0.0.0.0:8421".to_string();
+        assert!(
+            super::join_add_command(&cluster).contains("--address <this node's routable IP>:8421 ")
+        );
     }
 
     /// A multi-node config with no master key must be reported with the

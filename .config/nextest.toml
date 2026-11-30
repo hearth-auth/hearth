@@ -53,6 +53,14 @@ three-node-cluster = { max-threads = 1 }
 filter = 'binary(cluster_three_node_control_coherence) | binary(cluster_grpc_loopback) | binary(cluster_follower_write_forwarding) | binary(cluster_peer_message_size) | binary(cluster_membership) | binary(cluster_membership_preflight) | ((binary(cluster_admin_endpoints) | binary(openapi_contract)) & test(/^on_a_cluster_/))'
 test-group = 'three-node-cluster'
 
+# cluster-membership-changes 3.5 and 3.6 on real `hearth serve` processes: the
+# 3.5 test watches a joining node wait past the 120 s start-up deadline of a
+# cold cluster, and the 3.6 test replaces a node and restarts another. They
+# get 240 s (60 s x 4).
+[[profile.default.overrides]]
+filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift/)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # The peer message-size tests write several MiB and, for the snapshot case,
 # 5,200 Raft entries (openraft snapshots every 5,000) before a lagging
 # follower catches up by snapshot. That takes 40-90 s in a debug build, over

@@ -277,7 +277,8 @@ When present, Hearth starts a Raft engine and participates in peer-to-peer log r
 | `node_id` | integer | — | **Required.** This node's numeric ID. Must be unique across the cluster. Typically `1`, `2`, `3`, … |
 | `experimental_opt_in` | bool | `false` | **Required as `true`.** Cluster mode is experimental, and startup refuses a `cluster:` section without `experimental_opt_in: true`. A node cut off from the leader can serve revoked sessions, lockout counts are per node, and the audit chain can fork ([CONSISTENCY.md](../dev/CONSISTENCY.md) G1–G9). The supported deployment is one node. |
 | `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. Use a routable address in production (not loopback). |
-| `peers` | list | `[]` | Known cluster peers. Each entry has `id` (integer) and `address` (string `host:port`). List all nodes except this one. **This list is fixed at bootstrap and cannot be changed without a full-cluster restart.** |
+| `peers` | list | `[]` | Known cluster peers. Each entry has `id` (integer) and `address` (string `host:port`). List all voters except this one. It seeds the cluster's first membership only: after that a node takes the membership from `raft.db`, and warns when this list names other voters (see the drift note below). |
+| `join_existing` | bool | `false` | Set `true` on a new node that joins a running cluster. It never initialises a cluster, also with the lowest node ID, does not read `peers`, answers `409` to `POST /admin/cluster/bootstrap`, and waits for a member to add it with no start-up deadline, logging the `hearth cluster members add` command every 30 s. `config validate` warns when `peers` is set too. No effect once the node has joined. See [Joining a running cluster](../guides/clustering.md#joining-a-running-cluster-clusterjoin_existing). |
 | `tls_cert_path` | path | — | **Required.** Path to this node's PEM certificate (presented to peers during mTLS). |
 | `tls_key_path` | path | — | **Required.** Path to this node's PEM private key. |
 | `tls_ca_cert_path` | path | — | **Required.** Path to the CA certificate used to verify peer certificates. All nodes must share the same CA. |
@@ -307,11 +308,13 @@ cluster:
 
 **Follower caches (C-5, partial):** Followers update their RBAC, revoked-token and control caches from the Raft log, and a session revocation makes every node drop its session cache. The bound and its open items are in [CONSISTENCY.md](../dev/CONSISTENCY.md) §4.
 
-**Membership (C-6):** The `peers` list is used once, when the cluster is first initialised (automatically by the lowest node ID, or by `POST /admin/cluster/bootstrap`). After that, membership lives in the Raft log: editing `peers` and restarting does **not** add or remove a node. Online membership changes are not yet implemented — see [CONSISTENCY.md](../dev/CONSISTENCY.md) §6 and G5.
+**Membership (C-6):** The `peers` list is used once, when the cluster is first initialised (automatically by the lowest node ID, or by `POST /admin/cluster/bootstrap`). After that, membership lives in the Raft log: editing `peers` and restarting does **not** add or remove a node. The HTTP routes for online membership changes are not yet released — see [CONSISTENCY.md](../dev/CONSISTENCY.md) §6 and G5.
+
+**Drift:** At start, and after each membership change it applies, a voter compares the voter IDs that it and its `peers` name with its Raft membership. On a difference it logs one `WARN` naming both sets, and `GET /admin/cluster/status` reports `"peers_drift": true`. The node still starts and rejoins; only a cold re-bootstrap from a backup reads `peers`. Update `peers` on every node after each membership change.
 
 **Exclusive `data_dir` lock:** Hearth holds an OS advisory flock on `data_dir/LOCK` for the lifetime of the process. Each cluster node must use a separate `data_dir` on separate storage. Sharing a directory or network mount between nodes will cause startup failure.
 
-**Bootstrap:** On first cluster startup, the lowest node ID in `cluster.peers` initialises the cluster itself; the bootstrap API is accepted on that node only. See the [Clustering guide](../guides/clustering.md) for the step-by-step sequence.
+**Bootstrap:** On first cluster startup, the lowest node ID in `cluster.peers` initialises the cluster itself; the bootstrap API is accepted on that node only. A node with `join_existing: true` never initialises one. See the [Clustering guide](../guides/clustering.md) for the step-by-step sequence.
 
 **NTP requirement:** **NTP-synchronized clocks are a hard operational requirement for cluster mode.** Each Raft log entry carries a `leader_timestamp`, but records are not yet stamped from it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G8): timestamps inside records come from the node that handled the request, and expiry checks use each node's clock with 60 s tolerance. Clock skew above 1 second causes a warning. Replication safety does not depend on clocks.
 

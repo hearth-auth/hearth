@@ -2522,15 +2522,10 @@ impl EmbeddedIdentityEngine {
         storage: &Arc<dyn StorageEngine>,
         timeout: std::time::Duration,
     ) -> Result<(), IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(&sys_realm);
         let deadline = std::time::Instant::now() + timeout;
         let mut announced = false;
         loop {
-            if storage.accepts_writes() {
-                return Ok(());
-            }
-            if matches!(storage.get(&sys_realm, &realm_key), Ok(Some(_))) {
+            if Self::start_up_window_open(storage) {
                 return Ok(());
             }
             if std::time::Instant::now() >= deadline {
@@ -2553,6 +2548,55 @@ impl EmbeddedIdentityEngine {
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
+    }
+
+    /// [`Self::await_cold_start_window`] for a node that joins a running
+    /// cluster (`cluster.join_existing`, `cluster-membership-changes` design
+    /// decision 4). There is no deadline: the node waits until `joined`
+    /// says an operator has added it, and the system realm has replicated
+    /// to it. Until it is added it logs `add_command`, the command that adds
+    /// it, at once and then every 30 s.
+    ///
+    /// The system realm alone does not end the wait: a node started on a
+    /// copy of the seeded store the members started from holds it before it
+    /// is added, and no leader takes its start-up writes until then. A learner never leads, so the
+    /// replicated system-realm row, not leadership, opens the window.
+    pub async fn await_join_window(
+        storage: &Arc<dyn StorageEngine>,
+        add_command: &str,
+        joined: &dyn Fn() -> bool,
+    ) {
+        const LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+        let mut next_log = tokio::time::Instant::now();
+        loop {
+            let added = joined();
+            if added && Self::start_up_window_open(storage) {
+                return;
+            }
+            let now = tokio::time::Instant::now();
+            if !added && now >= next_log {
+                tracing::info!(
+                    add_command,
+                    "this node joins a running cluster (cluster.join_existing) and waits to be \
+                     added; on a member of the cluster, run the add command"
+                );
+                next_log = now + LOG_EVERY;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Whether this node may run the start-up write set now: it proposes
+    /// writes itself, or the system-realm row, the last of the set, has
+    /// replicated here. A read error counts as "not yet": a follower's reads
+    /// are fenced while it lags, which is what the caller waits out.
+    fn start_up_window_open(storage: &Arc<dyn StorageEngine>) -> bool {
+        let sys_realm = keys::system_realm_id();
+        storage.accepts_writes()
+            || matches!(
+                storage.get(&sys_realm, &keys::encode_realm_id(&sys_realm)),
+                Ok(Some(_))
+            )
     }
 
     /// Returns a reference to the signing key.
@@ -19548,6 +19592,9 @@ mod tests {
 
     /// Hot-path epoch reconciliation: debounced storage reads, bounded staleness.
     mod epoch_sync_debounce;
+    /// A node that joins a running cluster waits for its start-up window
+    /// with no deadline (cluster-membership-changes 3.5).
+    mod join_window;
     /// A node whose storage serves no reads accepts no credential, also
     /// from a warm cache (cluster-read-fencing V2).
     mod read_fence;

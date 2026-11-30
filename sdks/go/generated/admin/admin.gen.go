@@ -1378,6 +1378,8 @@ type ClientInterface interface {
 
 	// AdminClusterBootstrap Bootstrap the Raft cluster
 	//
+	// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+	//
 	// Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 	AdminClusterBootstrap(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -1439,6 +1441,8 @@ type ClientInterface interface {
 	AdminClusterReplaceMember(ctx context.Context, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminClusterStatus Raft cluster status
+	//
+	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
 	//
 	// Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 	AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2183,6 +2187,8 @@ func (c *Client) AdminBootstrap(ctx context.Context, reqEditors ...RequestEditor
 
 // AdminClusterBootstrap Bootstrap the Raft cluster
 //
+// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+//
 // Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 func (c *Client) AdminClusterBootstrap(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminClusterBootstrapRequest(c.Server)
@@ -2324,6 +2330,8 @@ func (c *Client) AdminClusterReplaceMember(ctx context.Context, nodeId int64, bo
 }
 
 // AdminClusterStatus Raft cluster status
+//
+// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
 //
 // Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 func (c *Client) AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -7444,6 +7452,8 @@ type ClientWithResponsesInterface interface {
 
 	// AdminClusterBootstrapWithResponse Bootstrap the Raft cluster
 	//
+	// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
@@ -7513,6 +7523,8 @@ type ClientWithResponsesInterface interface {
 	AdminClusterReplaceMemberWithResponse(ctx context.Context, nodeId int64, body AdminClusterReplaceMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterReplaceMemberResponse, error)
 
 	// AdminClusterStatusWithResponse Raft cluster status
+	//
+	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -11810,6 +11822,8 @@ func (c *ClientWithResponses) AdminBootstrapWithResponse(ctx context.Context, re
 
 // AdminClusterBootstrapWithResponse Bootstrap the Raft cluster
 //
+// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
@@ -11927,6 +11941,8 @@ func (c *ClientWithResponses) AdminClusterReplaceMemberWithResponse(ctx context.
 }
 
 // AdminClusterStatusWithResponse Raft cluster status
+//
+// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
 //
 // Returns a wrapper object for the known response body format(s).
 //

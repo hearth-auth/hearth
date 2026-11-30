@@ -431,6 +431,57 @@ fn validate_accepts_a_read_lag_threshold_at_the_floor() {
     );
 }
 
+/// `VALID_CONFIG` with the cluster section of node 4, which joins an
+/// existing cluster (`cluster.join_existing: true`), and `peers` as given
+/// (YAML list entries, or empty for none).
+fn config_joining_with_peers(peers: &str) -> String {
+    format!(
+        "{VALID_CONFIG}cluster:\n  node_id: 4\n  experimental_opt_in: true\n  \
+         join_existing: true\n  peer_address: \"10.0.0.4:8421\"\n{peers}  \
+         tls_cert_path: \"/etc/hearth/peer.crt\"\n  \
+         tls_key_path: \"/etc/hearth/peer.key\"\n  \
+         tls_ca_cert_path: \"/etc/hearth/ca.crt\"\n"
+    )
+}
+
+/// cluster-membership-changes 3.4 (design decision 4): a node that joins an
+/// existing cluster takes its membership from the leader, so
+/// `cluster.join_existing: true` with no `peers` validates, with no warning
+/// about the two keys.
+#[test]
+fn validate_accepts_join_existing_with_empty_peers() {
+    let output = run_validate(&config_joining_with_peers(""));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "join_existing with no peers must validate; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !stdout.contains("join_existing"),
+        "no warning without peers: {stdout}"
+    );
+}
+
+/// 3.4: a joining node does not read `cluster.peers`, so `config validate`
+/// still passes with both keys set but warns, naming both.
+#[test]
+fn validate_warns_when_join_existing_and_peers_are_both_set() {
+    let output = run_validate(&config_joining_with_peers(
+        "  peers:\n    - id: 1\n      address: \"10.0.0.1:8421\"\n",
+    ));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "a warning, not an error; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("! cluster.join_existing:") && stdout.contains("cluster.peers"),
+        "the warning names both keys: {stdout}"
+    );
+}
+
 // === hearth config example ===
 
 #[test]

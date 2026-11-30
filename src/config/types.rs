@@ -3950,9 +3950,19 @@ pub struct ClusterConfig {
     /// it, so a host name is refused by validation.
     #[serde(default = "ClusterConfig::default_peer_address")]
     pub peer_address: String,
-    /// Known cluster peers.
+    /// Known cluster peers. They seed a new cluster's first membership only;
+    /// after that a node takes its membership from Raft, and warns when this
+    /// list names other voters (`cluster-membership-changes` design
+    /// decision 9).
     #[serde(default)]
     pub peers: Vec<PeerConfig>,
+    /// This node joins a running cluster: it never initialises one, refuses
+    /// `POST /admin/cluster/bootstrap`, takes no membership from
+    /// [`Self::peers`], and waits with no start-up deadline until a member
+    /// adds it (`cluster-membership-changes` design decision 4). It has no
+    /// effect once the node has joined.
+    #[serde(default)]
+    pub join_existing: bool,
     /// Path to this node's TLS certificate PEM file (presented to peers).
     pub tls_cert_path: PathBuf,
     /// Path to this node's TLS private key PEM file.

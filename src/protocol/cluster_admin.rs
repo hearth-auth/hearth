@@ -53,7 +53,8 @@ use crate::protocol::{audit_log, error_codes};
 /// Only the designated initialiser, the lowest node ID in that membership,
 /// may call it (it also initialises itself at start-up); any other node
 /// answers 409 and writes nothing. On an initialised node it writes nothing
-/// either, no cluster ID included, and answers 409.
+/// either, no cluster ID included, and answers 409. A node with
+/// `cluster.join_existing` answers 409 too: it never initialises a cluster.
 ///
 /// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_bootstrap(
@@ -77,7 +78,9 @@ pub(crate) async fn admin_cluster_bootstrap(
     if let Err(e) = cluster.initialize_cluster(members).await {
         let status = if matches!(
             e,
-            ClusterError::AlreadyInitialized(_) | ClusterError::NotTheInitialiser { .. }
+            ClusterError::AlreadyInitialized(_)
+                | ClusterError::NotTheInitialiser { .. }
+                | ClusterError::JoinsExisting
         ) {
             StatusCode::CONFLICT
         } else {
@@ -124,6 +127,8 @@ pub(crate) async fn admin_cluster_bootstrap(
 /// last-applied log index, and per-peer health. Peer health is derived from
 /// the leader's replication map; on a follower all peers show
 /// `is_healthy: false` (the follower has no replication state).
+/// `peers_drift` is `true` when this node's `cluster.peers` names other
+/// voters than its Raft membership (see `ClusterEngine::peers_drift`).
 ///
 /// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_status(
@@ -186,6 +191,7 @@ pub(crate) async fn admin_cluster_status(
             "term": metrics.current_term,
             "last_applied_index": last_applied_index,
             "peers": peers,
+            "peers_drift": cluster.peers_drift(),
         })),
     )
         .into_response()
@@ -616,13 +622,6 @@ fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
     }
 }
 
-/// Whether this node's `cluster.peers` differs from the Raft membership
-/// (`peers_drift`, design decision 9). Always `false` for now: task 3.6 of
-/// `cluster-membership-changes` adds the drift check and fills this in.
-fn peers_drift(_cluster: &ClusterEngine) -> bool {
-    false
-}
-
 /// The JSON body of `GET /admin/cluster/members`, and of a promote, remove
 /// or replace. `peers_drift` is the answering node's own.
 fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
@@ -633,7 +632,7 @@ fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
         "joint": view.is_joint(),
         "voter_sets": view.voter_sets,
         "retired": view.retired,
-        "peers_drift": peers_drift(cluster),
+        "peers_drift": cluster.peers_drift(),
     })
 }
 

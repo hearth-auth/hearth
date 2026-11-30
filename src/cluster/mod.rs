@@ -39,6 +39,7 @@ pub mod membership_plan;
 pub mod network;
 pub mod node_info;
 pub mod peer_identity;
+pub(crate) mod peers_drift;
 pub(crate) mod read_gate;
 pub(crate) mod removal;
 pub(crate) mod rpc;
