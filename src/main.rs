@@ -8029,12 +8029,18 @@ mod tests {
         let crate::cluster_cli::MembersAction::Add {
             node_id,
             address,
+            add_wait,
             endpoint,
         } = action
         else {
             panic!("{command} is not an add");
         };
         assert_eq!((node_id, address.as_str()), (4, "10.0.0.4:8421"));
+        assert_eq!(
+            add_wait,
+            Duration::from_secs(300),
+            "--add-wait defaults to 5 min"
+        );
         assert_eq!(endpoint.url, "https://10.0.0.1:8443");
         assert_eq!(endpoint.token_env, "SYSTEM_TOKEN");
         assert_eq!(endpoint.ca_cert, None);

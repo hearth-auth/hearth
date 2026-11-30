@@ -43,6 +43,11 @@ const RETRY_EVERY: Duration = Duration::from_secs(1);
 /// How often a wait prints the learner's progress.
 const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
+/// How often an add is sent again while no leader takes it: before an add,
+/// a leader whose log was never purged builds a snapshot, which on a large
+/// store takes longer than the add's bound (about 44 s for 1M users).
+const ADD_RETRY_EVERY: Duration = Duration::from_secs(5);
+
 /// `hearth cluster members` subcommands.
 #[derive(Subcommand, Debug)]
 pub(crate) enum MembersAction {
@@ -66,6 +71,11 @@ pub(crate) enum MembersAction {
         /// it.
         #[arg(long)]
         address: String,
+        /// How long to send the add again while no leader takes it
+        /// (`HEARTH_CLUSTER_UNAVAILABLE`; the leader may be building a
+        /// snapshot for the new learner): `<n>s`, `<n>m` or `<n>h`.
+        #[arg(long, default_value = "5m", value_parser = parse_wait)]
+        add_wait: Duration,
         #[command(flatten)]
         endpoint: Endpoint,
     },
@@ -106,6 +116,11 @@ pub(crate) enum MembersAction {
         /// it.
         #[arg(long)]
         address: String,
+        /// How long to send the add again while no leader takes it
+        /// (`HEARTH_CLUSTER_UNAVAILABLE`; the leader may be building a
+        /// snapshot for the new learner): `<n>s`, `<n>m` or `<n>h`.
+        #[arg(long, default_value = "5m", value_parser = parse_wait)]
+        add_wait: Duration,
         /// How long to wait for the new node to catch up: `<n>s`, `<n>m` or
         /// `<n>h`.
         #[arg(long, default_value = "10m", value_parser = parse_wait)]
@@ -177,17 +192,21 @@ pub(crate) fn run(action: MembersAction) -> i32 {
     let exit = match action {
         MembersAction::List { .. } => session.list(),
         MembersAction::Add {
-            node_id, address, ..
-        } => session.add(node_id, &address),
+            node_id,
+            address,
+            add_wait,
+            ..
+        } => session.add(node_id, &address, add_wait),
         MembersAction::Promote { node_id, wait, .. } => session.promote(node_id, wait),
         MembersAction::Remove { node_id, .. } => session.remove(node_id),
         MembersAction::Replace {
             dead,
             new,
             address,
+            add_wait,
             wait,
             ..
-        } => session.replace(dead, new, &address, wait),
+        } => session.replace(dead, new, &address, add_wait, wait),
     };
     exit.code()
 }
@@ -457,6 +476,8 @@ pub(crate) struct Session<'a> {
     retry_every: Duration,
     /// How often a wait prints progress.
     progress_every: Duration,
+    /// How often an add is sent again while no leader takes it.
+    add_retry_every: Duration,
 }
 
 impl<'a> Session<'a> {
@@ -474,13 +495,15 @@ impl<'a> Session<'a> {
             err,
             retry_every: RETRY_EVERY,
             progress_every: PROGRESS_EVERY,
+            add_retry_every: ADD_RETRY_EVERY,
         }
     }
 
-    /// Sets how often a wait retries and prints progress.
+    /// Sets how often a wait retries (an add too) and prints progress.
     #[cfg(test)]
     pub(crate) fn with_pacing(mut self, retry_every: Duration, progress_every: Duration) -> Self {
         self.retry_every = retry_every;
+        self.add_retry_every = retry_every;
         self.progress_every = progress_every;
         self
     }
@@ -496,10 +519,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// `add`: adds `node_id` at `address` as a learner.
-    pub(crate) fn add(&mut self, node_id: u64, address: &str) -> Exit {
-        let body = json!({"node_id": node_id, "address": address});
-        match self.call(Method::Post, MEMBERS, Some(&body), true) {
+    /// `add`: adds `node_id` at `address` as a learner, sending the add
+    /// again for up to `add_wait` while no leader takes it.
+    pub(crate) fn add(&mut self, node_id: u64, address: &str, add_wait: Duration) -> Exit {
+        match self.add_learner(node_id, address, add_wait) {
             Ok(record) => {
                 let role = record["role"].as_str().unwrap_or("learner");
                 let _ = write!(self.out, "Node {node_id} is a {role} at {address}.");
@@ -555,9 +578,17 @@ impl<'a> Session<'a> {
     }
 
     /// `replace`: adds `new` at `address` as a learner unless it is already
-    /// a member there, waits up to `wait` while the leader refuses it as not
-    /// caught up, then replaces the voter `dead` by it (design decision 6).
-    pub(crate) fn replace(&mut self, dead: u64, new: u64, address: &str, wait: Duration) -> Exit {
+    /// a member there (for up to `add_wait`, as `add`), waits up to `wait`
+    /// while the leader refuses it as not caught up, then replaces the voter
+    /// `dead` by it (design decision 6).
+    pub(crate) fn replace(
+        &mut self,
+        dead: u64,
+        new: u64,
+        address: &str,
+        add_wait: Duration,
+        wait: Duration,
+    ) -> Exit {
         let members = match self.call(Method::Get, MEMBERS, None, false) {
             Ok(members) => members,
             Err(exit) => return exit,
@@ -573,8 +604,7 @@ impl<'a> Session<'a> {
             String::new()
         } else {
             let _ = writeln!(self.out, "Adding node {new} as a learner at {address}.");
-            let body = json!({"node_id": new, "address": address});
-            if let Err(exit) = self.call(Method::Post, MEMBERS, Some(&body), true) {
+            if let Err(exit) = self.add_learner(new, address, add_wait) {
                 return exit;
             }
             format!("Node {new} is a learner. ")
@@ -618,6 +648,39 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// POSTs the add of `node_id` at `address`, again every few seconds
+    /// for up to `add_wait` while no leader takes it, with one line per
+    /// retry. Before an add, a leader whose log was never purged builds a
+    /// snapshot, and until it has, the add answers `503`
+    /// `HEARTH_CLUSTER_UNAVAILABLE` with nothing changed. Every other answer
+    /// ends the add at once.
+    fn add_learner(
+        &mut self,
+        node_id: u64,
+        address: &str,
+        add_wait: Duration,
+    ) -> Result<Value, Exit> {
+        let body = json!({"node_id": node_id, "address": address});
+        let retry = Retry {
+            wait: add_wait,
+            every: self.add_retry_every,
+            retries: add_retries,
+            gave_up: format!("No leader took the add of node {node_id} within"),
+            then: "Run the command again to keep waiting.".to_string(),
+        };
+        self.post_until(MEMBERS, Some(&body), &retry, |session, waited, pause| {
+            let _ = writeln!(
+                session.out,
+                "No leader took the add of node {node_id} yet (HEARTH_CLUSTER_UNAVAILABLE): the \
+                 leader may still be building a snapshot for the new learner. Retrying in {} s \
+                 ({} s of {} s).",
+                pause.as_secs(),
+                waited.as_secs(),
+                add_wait.as_secs()
+            );
+        })
+    }
+
     /// POSTs `body` to `path` until the leader no longer refuses `node` as
     /// not caught up, for up to `wait`, printing its progress. Every other
     /// refusal ends the wait at once: no time fixes another cluster, node
@@ -629,8 +692,35 @@ impl<'a> Session<'a> {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, Exit> {
-        let start = Instant::now();
+        let retry = Retry {
+            wait,
+            every: self.retry_every,
+            retries: is_not_caught_up,
+            gave_up: format!("Node {node} did not catch up within"),
+            then: format!("Node {node} stays a learner; run the command again to wait longer."),
+        };
         let mut reported: Option<Instant> = None;
+        self.post_until(path, body, &retry, |session, waited, _| {
+            if reported.map_or(true, |at| at.elapsed() >= session.progress_every) {
+                session.write_progress(node, waited, wait);
+                reported = Some(Instant::now());
+            }
+        })
+    }
+
+    /// POSTs `body` to `path`, again after each answer that
+    /// `retry.retries`, for up to `retry.wait`; `before_retry` gets the
+    /// time waited and the pause before the next try. A success answers its
+    /// body. Any other answer, or a retried one after `retry.wait`, is
+    /// reported as a refused change.
+    fn post_until(
+        &mut self,
+        path: &str,
+        body: Option<&Value>,
+        retry: &Retry,
+        mut before_retry: impl FnMut(&mut Self, Duration, Duration),
+    ) -> Result<Value, Exit> {
+        let start = Instant::now();
         loop {
             let answer = match self.api.send(Method::Post, path, body) {
                 Ok(answer) => answer,
@@ -639,28 +729,19 @@ impl<'a> Session<'a> {
             if is_success(answer.status) {
                 return Ok(answer.body);
             }
-            if !is_not_caught_up(&answer) {
+            if !(retry.retries)(&answer) {
                 return Err(self.refused(&answer, true));
             }
             let waited = start.elapsed();
-            if waited >= wait {
-                let _ = writeln!(
-                    self.err,
-                    "Node {node} did not catch up within {} s.",
-                    wait.as_secs()
-                );
+            if waited >= retry.wait {
+                let _ = writeln!(self.err, "{} {} s.", retry.gave_up, retry.wait.as_secs());
                 let exit = self.refused(&answer, true);
-                let _ = writeln!(
-                    self.err,
-                    "Node {node} stays a learner; run the command again to wait longer."
-                );
+                let _ = writeln!(self.err, "{}", retry.then);
                 return Err(exit);
             }
-            if reported.map_or(true, |at| at.elapsed() >= self.progress_every) {
-                self.write_progress(node, waited, wait);
-                reported = Some(Instant::now());
-            }
-            std::thread::sleep(self.retry_every.min(wait.saturating_sub(waited)));
+            let pause = retry.every.min(retry.wait.saturating_sub(waited));
+            before_retry(self, waited, pause);
+            std::thread::sleep(pause);
         }
     }
 
@@ -842,9 +923,36 @@ fn is_success(status: u16) -> bool {
 /// Whether `answer` refuses a learner only because it has not caught up,
 /// which passes with time.
 fn is_not_caught_up(answer: &Answer) -> bool {
-    answer.body.get("error_code").and_then(Value::as_str)
-        == Some(error_codes::CLUSTER_LEARNER_NOT_READY)
+    is_refusal(answer, 409, error_codes::CLUSTER_LEARNER_NOT_READY)
         && answer.body.get("reason").and_then(Value::as_str) == Some("not_caught_up")
+}
+
+/// Whether an add answered by `answer` is sent again: `503`
+/// `HEARTH_CLUSTER_UNAVAILABLE` says no leader took it and nothing was
+/// changed, and the leader may still be building a snapshot for the new
+/// learner. An unknown outcome, or any refusal, is not.
+fn add_retries(answer: &Answer) -> bool {
+    is_refusal(answer, 503, error_codes::CLUSTER_UNAVAILABLE)
+}
+
+/// Whether `answer` has `status` and the error code `code`.
+fn is_refusal(answer: &Answer, status: u16, code: &str) -> bool {
+    answer.status == status && answer.body.get("error_code").and_then(Value::as_str) == Some(code)
+}
+
+/// What [`Session::post_until`] retries, how long and how often, and what
+/// it says when it gives up.
+struct Retry {
+    /// How long to retry.
+    wait: Duration,
+    /// The pause between tries.
+    every: Duration,
+    /// Whether an answer is retried.
+    retries: fn(&Answer) -> bool,
+    /// The start of the give-up line, before ` <wait> s.`.
+    gave_up: String,
+    /// The line after the refusal when it gives up.
+    then: String,
 }
 
 /// The voter or learner record of `node_id` in a membership body.
@@ -921,6 +1029,9 @@ mod tests {
     }
 
     const LIST: &str = "hearth cluster members list --url https://10.0.0.1:8443 --token-env TOKEN";
+
+    /// The add's default bound.
+    const ADD_WAIT: Duration = Duration::from_secs(300);
 
     /// Runs `f` on a session over `api` that does not pause between
     /// retries and reports progress on each one. Returns its exit, stdout
@@ -1026,7 +1137,7 @@ mod tests {
     #[test]
     fn add_sends_the_node_id_and_address() {
         let api = Scripted::new(vec![answer(202, member(4, "learner", None))]);
-        let (exit, out, err) = run(&api, |s| s.add(4, "10.0.0.4:8421"));
+        let (exit, out, err) = run(&api, |s| s.add(4, "10.0.0.4:8421", ADD_WAIT));
         assert_eq!(exit, Exit::Done, "{err}");
         assert_eq!(
             api.calls(),
@@ -1164,7 +1275,7 @@ mod tests {
             answer(200, done),
         ]);
         let (exit, out, err) = run(&api, |s| {
-            s.replace(3, 4, "10.0.0.4:8421", Duration::from_secs(600))
+            s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
         });
         assert_eq!(exit, Exit::Done, "{err}");
         let replace = (
@@ -1213,7 +1324,7 @@ mod tests {
             answer(200, members(vec![], &[3])),
         ]);
         let (exit, out, err) = run(&api, |s| {
-            s.replace(3, 4, "10.0.0.4:8421", Duration::from_secs(600))
+            s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
         });
         assert_eq!(exit, Exit::Done, "{err}");
         assert_eq!(api.calls().len(), 2);
@@ -1239,7 +1350,7 @@ mod tests {
             ),
         ]);
         let (exit, _, err) = run(&api, |s| {
-            s.replace(3, 4, "10.0.0.4:8421", Duration::from_secs(600))
+            s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
         });
         assert_eq!(exit, Exit::Refused);
         assert_eq!(api.calls().len(), 2);
@@ -1252,7 +1363,9 @@ mod tests {
             answer(200, members(vec![member(4, "learner", Some(900))], &[])),
             not_caught_up(),
         ]);
-        let (exit, _, err) = run(&api, |s| s.replace(3, 4, "10.0.0.4:8421", Duration::ZERO));
+        let (exit, _, err) = run(&api, |s| {
+            s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::ZERO)
+        });
         assert_eq!(exit, Exit::Refused);
         assert!(
             err.starts_with("Node 4 did not catch up within 0 s.\n"),
@@ -1275,6 +1388,125 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("Node 4 is a voter.\n"), "{out}");
+    }
+
+    fn unavailable() -> Result<Answer, Failure> {
+        answer(
+            503,
+            json!({
+                "error": "no leader took the call; nothing was changed",
+                "error_code": "HEARTH_CLUSTER_UNAVAILABLE",
+            }),
+        )
+    }
+
+    /// Only `503 HEARTH_CLUSTER_UNAVAILABLE` retries an add: the leader may
+    /// still be building the snapshot the learner will receive, and nothing
+    /// was changed. An unknown outcome, a refusal or a node in single-node
+    /// mode does not.
+    #[test]
+    fn an_add_retries_only_while_no_leader_took_it() {
+        let retries = |status: u16, body: Value| add_retries(&Answer { status, body });
+        assert!(retries(
+            503,
+            json!({"error": "x", "error_code": "HEARTH_CLUSTER_UNAVAILABLE"})
+        ));
+        for (status, body) in [
+            (
+                503,
+                json!({"error": "x", "error_code": "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN"}),
+            ),
+            (503, json!({"error": "not in cluster mode"})),
+            (
+                409,
+                json!({"error": "x", "error_code": "HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS"}),
+            ),
+            (
+                409,
+                json!({"error": "x", "error_code": "HEARTH_CLUSTER_NODE_ID_USED"}),
+            ),
+            (
+                409,
+                json!({"error": "x", "error_code": "HEARTH_CLUSTER_UNAVAILABLE"}),
+            ),
+            (401, Value::Null),
+        ] {
+            assert!(!retries(status, body.clone()), "{status} {body}");
+        }
+    }
+
+    #[test]
+    fn add_retries_while_the_leader_may_be_building_a_snapshot() {
+        let api = Scripted::new(vec![
+            unavailable(),
+            unavailable(),
+            answer(202, member(4, "learner", None)),
+        ]);
+        let (exit, out, err) = run(&api, |s| s.add(4, "10.0.0.4:8421", ADD_WAIT));
+        assert_eq!(exit, Exit::Done, "{err}");
+        assert_eq!(api.calls().len(), 3);
+        let retry =
+            "No leader took the add of node 4 yet (HEARTH_CLUSTER_UNAVAILABLE): the leader \
+                     may still be building a snapshot for the new learner. Retrying in 0 s (0 s \
+                     of 300 s).";
+        let lines: Vec<&str> = out.lines().take(3).collect();
+        assert_eq!(lines[..2], [retry, retry]);
+        assert!(
+            lines[2].starts_with("Node 4 is a learner at 10.0.0.4:8421."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn add_gives_up_after_its_wait_and_other_refusals_do_not_retry() {
+        let api = Scripted::new(vec![unavailable()]);
+        let (exit, _, err) = run(&api, |s| s.add(4, "10.0.0.4:8421", Duration::ZERO));
+        assert_eq!(exit, Exit::Refused);
+        assert_eq!(
+            err,
+            "No leader took the add of node 4 within 0 s.\n\
+             refused (HTTP 503): HEARTH_CLUSTER_UNAVAILABLE: no leader took the call; nothing was \
+             changed\n\
+             Run the command again to keep waiting.\n"
+        );
+
+        let api = Scripted::new(vec![answer(
+            409,
+            json!({"error": "in progress", "error_code": "HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS"}),
+        )]);
+        let (exit, out, _) = run(&api, |s| s.add(4, "10.0.0.4:8421", ADD_WAIT));
+        assert_eq!(exit, Exit::Refused);
+        assert_eq!((api.calls().len(), out.as_str()), (1, ""));
+    }
+
+    /// The add step of a replace retries the same way.
+    #[test]
+    fn replace_retries_its_add_while_no_leader_took_it() {
+        let api = Scripted::new(vec![
+            answer(200, members(vec![], &[])),
+            unavailable(),
+            answer(202, member(4, "learner", None)),
+            answer(200, members(vec![], &[3])),
+        ]);
+        let (exit, out, err) = run(&api, |s| {
+            s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
+        });
+        assert_eq!(exit, Exit::Done, "{err}");
+        assert_eq!(api.calls().len(), 4);
+        let lines: Vec<&str> = out.lines().take(4).collect();
+        assert_eq!(lines[0], "Adding node 4 as a learner at 10.0.0.4:8421.");
+        assert!(
+            lines[1].starts_with("No leader took the add of node 4 yet"),
+            "{out}"
+        );
+        assert!(
+            lines[2].starts_with("Node 4 is a learner. Replacing node 3"),
+            "{out}"
+        );
+        assert!(
+            lines[3].starts_with("Node 3 is replaced by node 4."),
+            "{out}"
+        );
     }
 
     #[test]

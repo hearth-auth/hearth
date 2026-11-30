@@ -54,7 +54,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   or `http://` on the same host. `replace --dead <id> --new <id> --address <host:port>` adds the
   new node as a learner unless it is one, waits up to `--wait` (default `10m`) while the leader
   answers that it has not caught up, printing its lag every 5 s, and then replaces the dead
-  voter. `promote` waits the same way. A refusal prints its code and message and exits `1`; an
+  voter. `promote` waits the same way. `add`, and the add step of `replace`, send the add again
+  every 5 s for up to `--add-wait` (default `5m`) while it answers `503`
+  `HEARTH_CLUSTER_UNAVAILABLE`: before an add, a leader whose Raft log was never purged builds a
+  snapshot, which on a large store takes longer than the add's 10 s bound. A refusal prints its code and message and exits `1`; an
   unknown outcome says so, names the `list` command to run, and exits `3`; a local error (no
   token, a bad `--url` or `--ca-cert`) exits `2`.
 - **Cluster mode: `cluster.join_existing`** (OpenSpec change `cluster-membership-changes`,

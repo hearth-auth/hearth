@@ -692,16 +692,24 @@ Every subcommand takes the same three options:
 | Subcommand | What it does |
 |---|---|
 | `list` | Shows the leader, each voter and learner with its address, matched log index, lag and last contact, whether a voter change is joint, the retired node IDs, and `peers_drift` of the member that answered. |
-| `add --node-id <id> --address <host:port>` | Adds a node as a learner. It then catches up from the leader. |
+| `add --node-id <id> --address <host:port> [--add-wait 5m]` | Adds a node as a learner. It then catches up from the leader. |
 | `promote --node-id <id> [--wait 10m]` | Makes a learner a voter once it has caught up. |
 | `remove --node-id <id>` | Removes a voter or a learner and retires its node ID. |
-| `replace --dead <id> --new <id> --address <host:port> [--wait 10m]` | Adds the new node as a learner unless it is one already, waits until it has caught up, and replaces the dead voter by it in one joint change. The dead node's ID is retired. |
+| `replace --dead <id> --new <id> --address <host:port> [--add-wait 5m] [--wait 10m]` | Adds the new node as a learner unless it is one already, waits until it has caught up, and replaces the dead voter by it in one joint change. The dead node's ID is retired. |
 
 `promote` and `replace` wait while the leader answers that the learner has not
 caught up (`HEARTH_CLUSTER_LEARNER_NOT_READY` with reason `not_caught_up`). They
 print the learner's lag every 5 s and give up after `--wait` (`<n>s`, `<n>m` or
 `<n>h`). Any other reason (`wrong_node_id`, `wrong_cluster`, `build_mismatch`,
 `kek_mismatch`) ends the wait at once: time does not fix it.
+
+`add`, and the add step of `replace`, send the add again every 5 s for up to
+`--add-wait` (default `5m`) while it answers `503` `HEARTH_CLUSTER_UNAVAILABLE`,
+with one line per retry. Before an add, a leader whose Raft log was never
+purged builds a snapshot for the new learner. On a large store that takes
+longer than the add's 10 s bound (about 44 s for 1M users), and until it is
+built the add answers `HEARTH_CLUSTER_UNAVAILABLE` with nothing changed. Other
+refusals are not retried.
 
 The leader refuses a change that would break a rule, and the command prints
 the code and message and exits `1`:
