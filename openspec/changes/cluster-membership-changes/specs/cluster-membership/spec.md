@@ -43,6 +43,17 @@ A node with `cluster.join_existing: true` SHALL NOT initialise a cluster. It SHA
 - **WHEN** a node has been added as a learner and has caught up
 - **THEN** its `/readyz` answers `503` with `"cluster": "learner"` until it is promoted
 
+### Requirement: A new learner receives every row of the store
+Before it adds a learner, a leader whose Raft log was never purged SHALL take a snapshot and purge its log up to it, so the learner receives every row of the store, including rows written before the log began. A leader whose log was purged already SHALL NOT take a snapshot for an add. When the snapshot and the purge are not done within `cluster.write_timeout_ms`, the leader SHALL NOT add the learner and SHALL answer `503` with `HEARTH_CLUSTER_UNAVAILABLE`.
+
+#### Scenario: A learner joins a cluster formed from copies of a seeded store
+- **WHEN** a cluster formed from copies of a seeded or restored store holds rows written before its Raft log began
+- **AND** the leader's Raft log was never purged
+- **AND** the operator adds a node with an empty data directory
+- **THEN** the leader takes a snapshot and purges its log up to it before it adds the learner
+- **AND** the learner installs that snapshot and holds every seeded row
+- **AND** a later add takes no new snapshot, and its learner holds every seeded row too
+
 ### Requirement: A learner is promoted only when it is ready
 Hearth SHALL promote a learner to voter only when the learner is caught up with the leader's log. Hearth SHALL also require that the learner reports the cluster's ID, the node ID it was added under, the leader's build version, and that it can unwrap the cluster's stored signing key with its own keys. Otherwise the promote SHALL answer `409` with `HEARTH_CLUSTER_LEARNER_NOT_READY` and the failed check.
 

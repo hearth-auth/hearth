@@ -699,7 +699,8 @@ fn refusal_answer(refusal: Refusal) -> (StatusCode, Value) {
         Refusal::Unavailable | Refusal::NotLeader { .. } => (
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
-                "error": "no leader took the call; nothing was changed",
+                "error": "no leader took the call, or the leader is still building the \
+                          snapshot a new learner needs; nothing was changed; retry",
                 "error_code": c::CLUSTER_UNAVAILABLE,
             }),
         ),
