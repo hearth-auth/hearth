@@ -39,6 +39,16 @@ service RaftService {
   // key material: only whether the node could unwrap the system realm's
   // global signing key with its own key-encryption key.
   rpc GetNodeInfo(GetNodeInfoRequest) returns (GetNodeInfoResponse);
+
+  // A follower forwards one /admin/cluster/members call to the leader: a
+  // membership change, or a read of the membership (only the leader knows
+  // each member's matched index, lag and last contact). The leader runs it
+  // and answers its outcome and the membership after it, or refuses it.
+  // Node-to-node only: it has no google.api.http binding and no REST route.
+  // It passes the same peer identity checks as every other RPC here, and the
+  // leader trusts the caller the forwarding peer names, as it trusts a
+  // forwarded write.
+  rpc ForwardMembershipChange(ForwardMembershipChangeRequest) returns (ForwardMembershipChangeResponse);
 }
 
 // AppendEntries RPC request.
@@ -112,6 +122,18 @@ message ForwardWriteRequest {
 // ForwardWrite RPC response.
 // Payload is CBOR-encoded hearth::cluster::ForwardedWriteOutcome.
 message ForwardWriteResponse {
+  bytes payload = 1;
+}
+
+// ForwardMembershipChange RPC request.
+// Payload is CBOR-encoded hearth::cluster::members::MembersCall.
+message ForwardMembershipChangeRequest {
+  bytes payload = 1;
+}
+
+// ForwardMembershipChange RPC response.
+// Payload is CBOR-encoded hearth::cluster::members::ForwardedMembersOutcome.
+message ForwardMembershipChangeResponse {
   bytes payload = 1;
 }
 

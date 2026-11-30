@@ -838,6 +838,10 @@ impl IncomingRpcDispatch for HeldAdoption {
     async fn node_info(&self) -> Result<NodeInfo, String> {
         IncomingRpcDispatch::node_info(&*self.engine).await
     }
+
+    async fn forward_membership_change(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_membership_change(&*self.engine, payload).await
+    }
 }
 
 /// Nodes 1 and 2 of one cluster; node 1 initialised it and leads, and node

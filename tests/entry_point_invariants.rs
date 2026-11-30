@@ -347,6 +347,11 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /cluster/bootstrap admin_cluster_bootstrap",
             "GET /cluster/status admin_cluster_status",
             "POST /cluster/transfer-leadership admin_cluster_transfer_leadership",
+            "GET /cluster/members admin_cluster_members",
+            "POST /cluster/members admin_cluster_add_member",
+            "DELETE /cluster/members/{node_id} admin_cluster_remove_member",
+            "POST /cluster/members/{node_id}/promote admin_cluster_promote_member",
+            "POST /cluster/members/{node_id}/replace admin_cluster_replace_member",
         ],
     ),
     (

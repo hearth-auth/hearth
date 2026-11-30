@@ -12,11 +12,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   cluster (a peer refuses it with `REMOVED`, or it applies a membership without its retired ID),
   it stops voting and campaigning, records that in `raft.db`, and logs at `ERROR` that it must
   be decommissioned. `/readyz` answers `503` with `"cluster": "removed"`. The node stays
-  removed after a restart. Do not reuse its data directory under any node ID. No HTTP route
-  removes a node yet: the membership endpoints come later in the same change. A removed
-  learner never campaigns, so a node that hears nothing from its leader for two election
-  timeouts (6 s) asks its last known leader, at most once per 6 s and never while the leader
-  replicates to it; the leader's `REMOVED` answer tells it (task 3.10).
+  removed after a restart. Do not reuse its data directory under any node ID.
+  A removed learner never campaigns, so a node that hears nothing from its leader for two
+  election timeouts (6 s) asks its last known leader, at most once per 6 s and never while the
+  leader replicates to it; the leader's `REMOVED` answer tells it (task 3.10).
+- **Cluster mode: online membership changes over the admin API** (OpenSpec change
+  `cluster-membership-changes`, tasks 3.1-3.3 and 3.8; #942). Five routes change the members of
+  a running cluster without a restart. Each needs a `hearth.admin` token of the system realm.
+  - `GET /admin/cluster/members` lists the voters and learners, with each member's address,
+    matched log index, lag and last contact, the retired node IDs, and `peers_drift`.
+  - `POST /admin/cluster/members` with `{"node_id", "address"}` adds a learner and answers
+    `202` with its member record.
+  - `POST /admin/cluster/members/{node_id}/promote` makes a caught-up learner a voter.
+  - `DELETE /admin/cluster/members/{node_id}` removes a member and retires its node ID for good.
+  - `POST /admin/cluster/members/{node_id}/replace` with `{"new_node_id"}` replaces a voter by a
+    caught-up learner in one change.
+
+  Promote, remove and replace answer `200` with the membership after the change. A repeated
+  call answers as the first did. A follower forwards each call to the leader. A refused change
+  answers `409` with a stable code: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`,
+  `HEARTH_CLUSTER_TOO_FEW_VOTERS`, `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`,
+  `HEARTH_CLUSTER_NODE_ID_USED`, `HEARTH_CLUSTER_ADDRESS_IN_USE`,
+  `HEARTH_CLUSTER_LEARNER_NOT_READY` (with a `reason`), `HEARTH_CLUSTER_TARGET_IS_LEADER` or
+  `HEARTH_CLUSTER_WRONG_ROLE`. `503` with `HEARTH_CLUSTER_UNAVAILABLE` means nothing changed;
+  `503` with `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` means the change was proposed: read the
+  members before a retry. A request body over 1 KiB answers `413`. On a single node each route
+  answers `503`. The routes are in the OpenAPI spec and the generated SDK admin clients.
+- **Cluster mode: membership changes are audited** (#942). The leader writes one system-realm
+  audit event for each change that commits: `cluster_member_added`, `cluster_member_promoted`,
+  `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,
+  also when a follower took the call. The resource is the node, and the metadata holds the
+  node IDs, an added node's address and the log index.
 - **Cluster mode: `cluster.join_existing`** (OpenSpec change `cluster-membership-changes`,
   task 3.4; #942). Set it to `true` on a new node that joins a running cluster. The node never
   initialises a cluster, also when it has the lowest node ID, and does not read
@@ -25,12 +51,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   120 s), and logs the `hearth cluster members add` command that adds it every 30 s.
   `hearth config validate` warns when `cluster.peers` is set too. The key has no effect once
   the node has joined.
-- **Cluster mode: `peers_drift` on `GET /admin/cluster/status`** (task 3.6; #942).
-  `cluster.peers` seeds a new cluster's first membership only; restarts take the membership
-  from `raft.db`. A voter whose `cluster.peers` names other voters than the cluster has logs
-  one `WARN` naming both sets, at start and after each membership change it applies, and
-  reports `"peers_drift": true`. Update `cluster.peers` on every node after a membership
-  change, so a cold re-bootstrap from a backup uses the current voters.
+- **Cluster mode: `peers_drift` on `GET /admin/cluster/status` and `GET /admin/cluster/members`**
+  (task 3.6; #942). `cluster.peers` seeds a new cluster's first membership only; restarts take
+  the membership from `raft.db`. A voter whose `cluster.peers` names other voters than the
+  cluster has logs one `WARN` naming both sets, at start and after each membership change it
+  applies, and reports `"peers_drift": true`. Update `cluster.peers` on every node after a
+  membership change, so a cold re-bootstrap from a backup uses the current voters.
 
 ### Changed
 - **Cluster mode: `/readyz` answers `503` with `"cluster": "learner"` on a learner** (task 3.5;

@@ -1237,6 +1237,195 @@ paths:
         "503":
           description: Not in cluster mode
 
+  # Online membership changes (cluster-membership-changes, design #942).
+  # Every route needs a hearth.admin token of the system realm (403
+  # otherwise, also on a single node) and answers 503 on a single node. A
+  # follower forwards the call to the leader and answers the leader's answer.
+  # A repeated call answers as the first did.
+  /admin/cluster/members:
+    get:
+      summary: List the cluster members
+      description: >-
+        The membership as the leader sees it: the voters and learners, each
+        with its address, matched log index, lag and last contact; whether a
+        voter change is in its joint phase, and its voter sets; the retired
+        node IDs. `peers_drift` is the answering node's own.
+      operationId: adminClusterListMembers
+      tags: [Cluster]
+      responses:
+        "200":
+          description: The membership
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterMembers'}}}
+        "403":
+          description: Not a `hearth.admin` of the system realm
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "503":
+          description: >-
+            Not in cluster mode, or no leader answered
+            (`HEARTH_CLUSTER_UNAVAILABLE`); retry after `Retry-After` seconds
+          headers:
+            Retry-After: {description: Seconds to wait before a retry., schema: {type: integer}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+    post:
+      summary: Add a learner
+      description: >-
+        Adds the node as a learner. Answers once the entry that adds it
+        commits; the learner then catches up. Start the node with
+        `cluster.join_existing: true` first. An add of a member at the same
+        address answers the same.
+      operationId: adminClusterAddMember
+      tags: [Cluster]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterAddMemberRequest'}}}
+      responses:
+        "202":
+          description: The learner's member record
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterMember'}}}
+        "400":
+          description: >-
+            The body is not valid JSON, has an unknown field, or `address` is
+            not `host:port` (`HEARTH_INVALID_INPUT`)
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "403":
+          description: Not a `hearth.admin` of the system realm
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "413":
+          description: The body is larger than 1 KiB
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "409":
+          description: >-
+            Refused, nothing changed: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`,
+            `HEARTH_CLUSTER_NODE_ID_USED` or `HEARTH_CLUSTER_ADDRESS_IN_USE`
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "503":
+          description: >-
+            Not in cluster mode; no leader took the call
+            (`HEARTH_CLUSTER_UNAVAILABLE`, nothing changed); or the change was
+            proposed and its outcome is unknown
+            (`HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`: read the members
+            before a retry). Retry after `Retry-After` seconds
+          headers:
+            Retry-After: {description: Seconds to wait before a retry., schema: {type: integer}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+
+  /admin/cluster/members/{node_id}:
+    parameters:
+      - {name: node_id, in: path, required: true, schema: {type: integer, format: int64, minimum: 0}}
+    delete:
+      summary: Remove a member
+      description: >-
+        Removes the voter or learner and retires its node ID for the life of
+        the cluster. Answers once the change commits. A retired ID answers the
+        same. To remove the leader, step it down first.
+      operationId: adminClusterRemoveMember
+      tags: [Cluster]
+      responses:
+        "200":
+          description: The membership after the change
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterMembers'}}}
+        "400":
+          description: "`node_id` is not a non-negative integer (`HEARTH_INVALID_INPUT`)"
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "403":
+          description: Not a `hearth.admin` of the system realm
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "409":
+          description: >-
+            Refused, nothing changed: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`,
+            `HEARTH_CLUSTER_TOO_FEW_VOTERS`, `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`,
+            `HEARTH_CLUSTER_TARGET_IS_LEADER`, or `HEARTH_CLUSTER_WRONG_ROLE`
+            (no member has this ID)
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "503":
+          description: >-
+            Not in cluster mode, no leader took the call, or the outcome is
+            unknown (as for an add). Retry after `Retry-After` seconds
+          headers:
+            Retry-After: {description: Seconds to wait before a retry., schema: {type: integer}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+
+  /admin/cluster/members/{node_id}/promote:
+    parameters:
+      - {name: node_id, in: path, required: true, schema: {type: integer, format: int64, minimum: 0}}
+    post:
+      summary: Promote a learner to voter
+      description: >-
+        Makes the caught-up learner a voter. Answers once the new voter set
+        commits. A voter answers the same.
+      operationId: adminClusterPromoteMember
+      tags: [Cluster]
+      responses:
+        "200":
+          description: The membership after the change
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterMembers'}}}
+        "400":
+          description: "`node_id` is not a non-negative integer (`HEARTH_INVALID_INPUT`)"
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "403":
+          description: Not a `hearth.admin` of the system realm
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "409":
+          description: >-
+            Refused, nothing changed: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`,
+            `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`,
+            `HEARTH_CLUSTER_LEARNER_NOT_READY` (with `reason`), or
+            `HEARTH_CLUSTER_WRONG_ROLE` (the node is not a learner)
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "503":
+          description: >-
+            Not in cluster mode, no leader took the call, or the outcome is
+            unknown (as for an add). Retry after `Retry-After` seconds
+          headers:
+            Retry-After: {description: Seconds to wait before a retry., schema: {type: integer}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+
+  /admin/cluster/members/{node_id}/replace:
+    parameters:
+      - {name: node_id, in: path, required: true, schema: {type: integer, format: int64, minimum: 0}}
+    post:
+      summary: Replace a voter by a learner
+      description: >-
+        Replaces the voter `node_id` by the caught-up learner `new_node_id`
+        in one joint change and retires `node_id`. Answers once the new voter
+        set commits. Once `node_id` is retired and gone and `new_node_id` is
+        a voter, answers the same.
+      operationId: adminClusterReplaceMember
+      tags: [Cluster]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterReplaceMemberRequest'}}}
+      responses:
+        "200":
+          description: The membership after the change
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterMembers'}}}
+        "400":
+          description: >-
+            `node_id` is not a non-negative integer, or the body is not valid
+            JSON or has an unknown field (`HEARTH_INVALID_INPUT`)
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "403":
+          description: Not a `hearth.admin` of the system realm
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "413":
+          description: The body is larger than 1 KiB
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "409":
+          description: >-
+            Refused, nothing changed: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`,
+            `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`,
+            `HEARTH_CLUSTER_LEARNER_NOT_READY` (with `reason`),
+            `HEARTH_CLUSTER_TARGET_IS_LEADER`, or `HEARTH_CLUSTER_WRONG_ROLE`
+            (`node_id` is not a voter, or `new_node_id` not a learner)
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+        "503":
+          description: >-
+            Not in cluster mode, no leader took the call, or the outcome is
+            unknown (as for an add). Retry after `Retry-After` seconds
+          headers:
+            Retry-After: {description: Seconds to wait before a retry., schema: {type: integer}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminClusterError'}}}
+
   # ── Admin — organizations (3.0.0; formerly gRPC-only) ──────────────────
   /admin/organizations:
     get:
@@ -2029,6 +2218,116 @@ components:
             A hash that is malformed, in another format, or with a work factor
             above the server's ceilings fails the entry. Without it, the user
             gets no password.
+    # Cluster membership: the JSON of src/protocol/cluster_admin.rs (members_body, member_body).
+    AdminClusterMember:
+      type: object
+      additionalProperties: false
+      required: [node_id, address, role, matched_index, lag, last_contact_ms]
+      properties:
+        node_id: {type: integer, format: int64}
+        address:
+          type: string
+          description: The peer address the members dial, `host:port`.
+        role: {type: string, enum: [voter, learner]}
+        matched_index:
+          type: integer
+          format: int64
+          nullable: true
+          description: The last log index the leader knows the member holds; null until it has matched one.
+        lag:
+          type: integer
+          format: int64
+          nullable: true
+          description: How many entries the member trails the leader's last log index; null when `matched_index` is.
+        last_contact_ms:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            Milliseconds since the member last acknowledged the leader in its
+            current term; 0 for the leader; null for a member that has not
+            answered in this term.
+    AdminClusterMembers:
+      type: object
+      additionalProperties: false
+      required: [leader_id, voters, learners, joint, voter_sets, retired, peers_drift]
+      properties:
+        leader_id: {type: integer, format: int64, nullable: true}
+        voters:
+          type: array
+          description: By ascending node ID; while `joint`, the voters of both sets.
+          items: {$ref: '#/components/schemas/AdminClusterMember'}
+        learners:
+          type: array
+          description: By ascending node ID.
+          items: {$ref: '#/components/schemas/AdminClusterMember'}
+        joint:
+          type: boolean
+          description: A voter change is in its joint phase.
+        voter_sets:
+          type: array
+          description: One voter set, or two while `joint` (the old set first); each by ascending node ID.
+          items: {type: array, items: {type: integer, format: int64}}
+        retired:
+          type: array
+          description: Every retired node ID, ascending. A retired ID is never reused.
+          items: {type: integer, format: int64}
+        peers_drift:
+          type: boolean
+          description: >-
+            The answering node's `cluster.peers` differs from the membership.
+            `peers` seeds the first membership only; edit it to match.
+    AdminClusterAddMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [node_id, address]
+      properties:
+        node_id:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The new node's `cluster.node_id`. A retired ID is refused.
+        address:
+          type: string
+          description: >-
+            The new node's peer address as the members dial it: `host:port`,
+            the port from 1 to 65535, an IPv6 address in brackets.
+    AdminClusterReplaceMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [new_node_id]
+      properties:
+        new_node_id:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The caught-up learner that takes the voter's place.
+    AdminClusterError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: What went wrong, for a person.
+        error_code:
+          type: string
+          description: >-
+            A stable code (docs/guides/error-codes.md): `HEARTH_INVALID_INPUT`,
+            or a `HEARTH_CLUSTER_*` code. Absent on a single node and on a 403.
+        error_description: {type: string}
+        reason:
+          type: string
+          enum: [not_caught_up, wrong_node_id, wrong_cluster, build_mismatch, kek_mismatch]
+          description: >-
+            With `HEARTH_CLUSTER_LEARNER_NOT_READY`: why the learner may not
+            become a voter. `not_caught_up` clears as it catches up; the others
+            need the learner restarted with the right node ID, cluster, build
+            or key-encryption key.
+        node_id:
+          type: integer
+          format: int64
+          description: With `HEARTH_CLUSTER_WRONG_ROLE`, the node that does not have the role.
     # RBAC admin shapes: the serde form of src/rbac/types.rs (snake_case).
     AdminRole:
       type: object

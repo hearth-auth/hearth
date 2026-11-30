@@ -5,7 +5,7 @@
 //! cached thereafter). On any transport failure the channel is invalidated so
 //! the next call attempts a fresh connection.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,7 +31,8 @@ use crate::cluster::read_gate::ReadGate;
 use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    FollowerStamp as GrpcStamp, ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
+    FollowerStamp as GrpcStamp, ForwardMembershipChangeRequest as GrpcFmc,
+    ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
     InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
@@ -318,6 +319,18 @@ impl PeerAcks {
             .map(|(peer, _)| *peer)
             .collect()
     }
+
+    /// Each peer's latest acknowledgement of `vote`: the send time of the
+    /// latest `AppendEntries` under it that the peer answered.
+    pub(crate) fn latest(&self, vote: &Vote<u64>) -> BTreeMap<u64, Instant> {
+        let Ok(acks) = self.acks.lock() else {
+            return BTreeMap::new();
+        };
+        acks.iter()
+            .filter(|(_, (held, _))| held == vote)
+            .map(|(peer, (_, at))| (*peer, *at))
+            .collect()
+    }
 }
 
 /// Whether a follower's answer to an `AppendEntries` acknowledges the leader
@@ -422,6 +435,18 @@ impl HearthNetworkFactory {
             local: Arc::clone(&self.local),
             faults: self.faults.clone(),
             channel: Mutex::new(None),
+            refusals: RefusalReporter::new(self.removal.clone()),
+        }
+    }
+
+    /// A client for forwarding this node's `/admin/cluster/members` calls
+    /// to the leader (`ForwardMembershipChange`), over the same mTLS
+    /// identity and fault injector as the Raft peer RPCs.
+    pub(crate) fn members_forwarder(&self) -> MembersForwarder {
+        MembersForwarder {
+            creds: Arc::clone(&self.creds),
+            local: Arc::clone(&self.local),
+            faults: self.faults.clone(),
             refusals: RefusalReporter::new(self.removal.clone()),
         }
     }
@@ -860,6 +885,65 @@ impl LeaderForwarder {
     }
 }
 
+// ── MembersForwarder ─────────────────────────────────────────────────────────
+
+/// Follower-side client of the `ForwardMembershipChange` peer RPC: an
+/// operator's `/admin/cluster/members` call, sent to the leader. A fresh
+/// mTLS connection for each call: an operator makes them one at a time, so
+/// there is no channel to keep. Its failures split as a forwarded write's
+/// do ([`ForwardFailure`]): only a call that provably never left this node
+/// may be sent to another leader.
+pub(crate) struct MembersForwarder {
+    creds: Arc<TlsCredentials>,
+    /// See [`HearthNetworkFactory`]'s field of the same name.
+    local: Arc<LocalIdentity>,
+    faults: Option<Arc<PeerFaults>>,
+    /// The last refusal code a leader answered with that was logged.
+    refusals: RefusalReporter,
+}
+
+impl MembersForwarder {
+    /// Sends one serialized [`MembersCall`](crate::cluster::members::MembersCall)
+    /// to `leader_id` at `addr` and returns the serialized
+    /// [`ForwardedMembersOutcome`](crate::cluster::members::ForwardedMembersOutcome).
+    ///
+    /// `timeout` bounds the call once it is sent; a call that exceeds it may
+    /// still be served by the leader, so it is [`ForwardFailure::Unknown`].
+    pub(crate) async fn forward(
+        &self,
+        leader_id: u64,
+        addr: &str,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ForwardFailure> {
+        if let Some(faults) = self.faults.as_ref() {
+            faults
+                .gate(leader_id)
+                .await
+                .map_err(ForwardFailure::NotSent)?;
+        }
+        let channel = tokio::time::timeout(timeout, connect_mtls(&self.creds, leader_id, addr))
+            .await
+            .unwrap_or(Err(TransportError::Timeout(timeout)))
+            .map_err(ForwardFailure::NotSent)?;
+        let mut client = RaftServiceClient::new(channel)
+            .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
+        let request = self.local.request(leader_id, GrpcFmc { payload });
+        match tokio::time::timeout(timeout, client.forward_membership_change(request)).await {
+            Ok(Ok(resp)) => Ok(resp.into_inner().payload),
+            Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {
+                Err(ForwardFailure::Unsupported(TransportError::Rpc(status)))
+            }
+            Ok(Err(status)) => {
+                self.refusals.report(leader_id, addr, &status);
+                Err(ForwardFailure::Unknown(TransportError::Rpc(status)))
+            }
+            Err(_) => Err(ForwardFailure::Unknown(TransportError::Timeout(timeout))),
+        }
+    }
+}
+
 // ── NodeInfoClient ───────────────────────────────────────────────────────────
 
 /// Why a node gave no usable answer to `GetNodeInfo`.
@@ -1044,8 +1128,9 @@ mod tests {
         use crate::cluster::peer_identity::PeerClaim;
         use crate::cluster::rpc::{
             raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
-            ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse,
-            InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
+            ForwardMembershipChangeRequest, ForwardMembershipChangeResponse, ForwardWriteRequest,
+            ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest,
+            InstallSnapshotResponse, VoteRequest, VoteResponse,
         };
 
         /// A peer that records each RPC's claim and refuses it.
@@ -1094,6 +1179,12 @@ mod tests {
             ) -> Result<Response<GetNodeInfoResponse>, Status> {
                 Err(self.record("get_node_info", &request))
             }
+            async fn forward_membership_change(
+                &self,
+                request: Request<ForwardMembershipChangeRequest>,
+            ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
+                Err(self.record("forward_membership_change", &request))
+            }
         }
     }
 
@@ -1107,9 +1198,9 @@ mod tests {
 
         use crate::cluster::rpc::{
             raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
-            FollowerStamp, ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest,
-            GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest,
-            VoteResponse,
+            FollowerStamp, ForwardMembershipChangeRequest, ForwardMembershipChangeResponse,
+            ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse,
+            InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
         };
         use crate::cluster::wire;
 
@@ -1165,6 +1256,12 @@ mod tests {
                 _: Request<GetNodeInfoRequest>,
             ) -> Result<Response<GetNodeInfoResponse>, Status> {
                 Err(Status::unimplemented("get_node_info"))
+            }
+            async fn forward_membership_change(
+                &self,
+                _: Request<ForwardMembershipChangeRequest>,
+            ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
+                Err(Status::unimplemented("forward_membership_change"))
             }
         }
     }
@@ -1320,6 +1417,14 @@ mod tests {
             matches!(node_info, Err(NodeInfoFailure::NoAnswer(_))),
             "a peer that fails the call gives no answer: {node_info:?}"
         );
+        let members = factory
+            .members_forwarder()
+            .forward(2, &addr, vec![], Duration::from_secs(5))
+            .await;
+        assert!(
+            matches!(members, Err(ForwardFailure::Unknown(_))),
+            "a peer that fails a delivered call leaves its outcome unknown: {members:?}"
+        );
         server.abort();
 
         let expected = Ok(PeerClaim {
@@ -1336,7 +1441,8 @@ mod tests {
                 "vote",
                 "install_snapshot",
                 "forward_write",
-                "get_node_info"
+                "get_node_info",
+                "forward_membership_change"
             ],
             "every RPC reached the peer"
         );
@@ -1508,6 +1614,24 @@ mod tests {
         acks.record(2, older, t2);
         assert_eq!(acks.acknowledged_since(&newer, t0), BTreeSet::from([2]));
         assert_eq!(acks.acknowledged_since(&older, t0), BTreeSet::new());
+    }
+
+    /// `latest` reports, for one vote, each peer's latest acknowledgement of
+    /// it, and no peer whose record is of another vote: the last contact
+    /// `GET /admin/cluster/members` shows.
+    #[test]
+    fn latest_reports_each_peers_latest_ack_of_one_vote() {
+        let acks = PeerAcks::default();
+        let older = openraft::Vote::new_committed(1, 1);
+        let newer = openraft::Vote::new_committed(2, 1);
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+
+        acks.record(2, newer, t0);
+        acks.record(2, newer, t1);
+        acks.record(3, older, t1);
+        assert_eq!(acks.latest(&newer), BTreeMap::from([(2, t1)]));
+        assert_eq!(acks.latest(&older), BTreeMap::from([(3, t1)]));
     }
 
     /// A peer on an older build refuses an entry it cannot decode with serde's

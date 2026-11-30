@@ -86,6 +86,20 @@ pub struct ForwardWriteResponse {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
 }
+/// ForwardMembershipChange RPC request.
+/// Payload is CBOR-encoded hearth::cluster::members::MembersCall.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ForwardMembershipChangeRequest {
+    #[prost(bytes = "vec", tag = "1")]
+    pub payload: ::prost::alloc::vec::Vec<u8>,
+}
+/// ForwardMembershipChange RPC response.
+/// Payload is CBOR-encoded hearth::cluster::members::ForwardedMembersOutcome.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ForwardMembershipChangeResponse {
+    #[prost(bytes = "vec", tag = "1")]
+    pub payload: ::prost::alloc::vec::Vec<u8>,
+}
 /// GetNodeInfo RPC request. Empty: the node it asks is named by the target
 /// node ID in the peer identity metadata.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -387,6 +401,43 @@ pub mod raft_service_client {
                 .insert(GrpcMethod::new("hearth.cluster.v1.RaftService", "GetNodeInfo"));
             self.inner.unary(req, path, codec).await
         }
+        /// A follower forwards one /admin/cluster/members call to the leader: a
+        /// membership change, or a read of the membership (only the leader knows
+        /// each member's matched index, lag and last contact). The leader runs it
+        /// and answers its outcome and the membership after it, or refuses it.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        /// It passes the same peer identity checks as every other RPC here, and the
+        /// leader trusts the caller the forwarding peer names, as it trusts a
+        /// forwarded write.
+        pub async fn forward_membership_change(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ForwardMembershipChangeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ForwardMembershipChangeResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/hearth.cluster.v1.RaftService/ForwardMembershipChange",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "hearth.cluster.v1.RaftService",
+                        "ForwardMembershipChange",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -447,6 +498,21 @@ pub mod raft_service_server {
             request: tonic::Request<super::GetNodeInfoRequest>,
         ) -> std::result::Result<
             tonic::Response<super::GetNodeInfoResponse>,
+            tonic::Status,
+        >;
+        /// A follower forwards one /admin/cluster/members call to the leader: a
+        /// membership change, or a read of the membership (only the leader knows
+        /// each member's matched index, lag and last contact). The leader runs it
+        /// and answers its outcome and the membership after it, or refuses it.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        /// It passes the same peer identity checks as every other RPC here, and the
+        /// leader trusts the caller the forwarding peer names, as it trusts a
+        /// forwarded write.
+        async fn forward_membership_change(
+            &self,
+            request: tonic::Request<super::ForwardMembershipChangeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ForwardMembershipChangeResponse>,
             tonic::Status,
         >;
     }
@@ -744,6 +810,57 @@ pub mod raft_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetNodeInfoSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/hearth.cluster.v1.RaftService/ForwardMembershipChange" => {
+                    #[allow(non_camel_case_types)]
+                    struct ForwardMembershipChangeSvc<T: RaftService>(pub Arc<T>);
+                    impl<
+                        T: RaftService,
+                    > tonic::server::UnaryService<super::ForwardMembershipChangeRequest>
+                    for ForwardMembershipChangeSvc<T> {
+                        type Response = super::ForwardMembershipChangeResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ForwardMembershipChangeRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as RaftService>::forward_membership_change(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ForwardMembershipChangeSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

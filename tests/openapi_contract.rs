@@ -17,12 +17,16 @@
 //! `properties`, `additionalProperties`, `required`, `type`, `nullable` and
 //! string `enum`, which is all the admin schemas use.
 
+mod cluster_fixture;
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
+use cluster_fixture::ThreeNodes;
+use hearth::cluster::ClusterEngine;
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest, OrganizationRole, SessionContext};
@@ -257,6 +261,16 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::build(None).await
+    }
+
+    /// A fixture whose router serves the `/admin/cluster/*` routes of
+    /// `cluster`, as a node of it.
+    async fn with_cluster(cluster: Arc<ClusterEngine>) -> Self {
+        Self::build(Some(cluster)).await
+    }
+
+    async fn build(cluster: Option<Arc<ClusterEngine>>) -> Self {
         let h = common::TestHarness::in_process().await.expect("harness");
         h.rbac().seed_realm(&system_realm()).expect("seed system");
         // A log-only transport, so the password-email route can answer 200.
@@ -269,10 +283,12 @@ impl Fixture {
             None,
         )
         .expect("email service");
-        let app = router(Arc::new(
-            AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
-                .with_email(Some(Arc::new(email))),
-        ));
+        let mut state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+            .with_email(Some(Arc::new(email)));
+        if let Some(cluster) = cluster {
+            state = state.with_cluster(cluster);
+        }
+        let app = router(Arc::new(state));
         Self {
             h,
             app,
@@ -358,6 +374,18 @@ impl Fixture {
     /// Sends one request as `caller` and checks it against the spec.
     /// Returns the response body (`null` when empty).
     async fn call(&mut self, method: &str, path: &str, body: Option<Value>, expect: u16) -> Value {
+        let (status, value) = self.send(method, path, body).await;
+        let route = self
+            .spec
+            .template(path.split('?').next().unwrap())
+            .unwrap_or_else(|| "<a path not in the spec>".to_string());
+        assert_eq!(status, expect, "{method} {route}: {value}");
+        value
+    }
+
+    /// Sends one request as `caller`, checks it against the spec, and
+    /// returns the status and the response body (`null` when empty).
+    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         let (realm, token) = self.caller.clone().expect("set a caller first");
         let req = Request::builder()
             .method(method)
@@ -374,14 +402,30 @@ impl Fixture {
         let status = resp.status().as_u16();
         let bytes = to_bytes(resp.into_body(), 1 << 22).await.expect("body");
         let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        let route = self
-            .spec
-            .template(path.split('?').next().unwrap())
-            .unwrap_or_else(|| "<a path not in the spec>".to_string());
-        assert_eq!(status, expect, "{method} {route}: {value}");
         self.spec
             .exchange(method, path, body.as_ref(), status, &value, &mut self.errs);
-        value
+        (status, value)
+    }
+
+    /// Sends `method path` until the leader no longer refuses it because the
+    /// learner is not caught up (each refusal is checked too), and returns
+    /// the first other answer.
+    async fn send_past_catch_up(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let (status, value) = self.send(method, path, body.clone()).await;
+            let not_caught_up = status == 409 && value["reason"] == "not_caught_up";
+            if !not_caught_up || tokio::time::Instant::now() >= deadline {
+                return (status, value);
+            }
+            // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     async fn get(&mut self, path: &str) -> Value {
@@ -609,4 +653,107 @@ async fn audit_and_realms_match_the_spec() {
     f.call("POST", &format!("/admin/realms/{tid}/unsuspend"), None, 200)
         .await;
     f.assert_no_mismatch();
+}
+
+// ── cluster membership (cluster-membership-changes 3.8) ──────────────────────
+
+/// Each `/admin/cluster/members` route, with a body the spec accepts.
+fn members_calls() -> [(&'static str, &'static str, Option<Value>); 5] {
+    [
+        ("GET", "/admin/cluster/members", None),
+        (
+            "POST",
+            "/admin/cluster/members",
+            Some(json!({"node_id": 4, "address": "10.0.0.4:8421"})),
+        ),
+        ("POST", "/admin/cluster/members/4/promote", None),
+        ("DELETE", "/admin/cluster/members/4", None),
+        (
+            "POST",
+            "/admin/cluster/members/4/replace",
+            Some(json!({"new_node_id": 5})),
+        ),
+    ]
+}
+
+/// On a single node, each members route answers a tenant-realm admin `403`
+/// and a system-realm admin `503`, as the spec says.
+#[tokio::test]
+async fn the_members_routes_on_a_single_node_match_the_spec() {
+    let mut f = Fixture::new().await;
+    let realm = f.realm();
+    f.act_as_admin_of(&realm);
+    for (method, path, body) in members_calls() {
+        f.call(method, path, body, 403).await;
+    }
+    f.act_as_admin_of(&system_realm());
+    for (method, path, body) in members_calls() {
+        f.call(method, path, body, 503).await;
+    }
+    f.assert_no_mismatch();
+}
+
+/// On the leader of a three-node cluster, each members route answers its
+/// success, a `400`, a `413` and its `409` refusals as the spec says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn on_a_cluster_the_members_routes_match_the_spec() {
+    let mut cluster = ThreeNodes::start().await;
+    let leader = cluster.leader_id;
+    let follower = cluster.followers()[0].id;
+    let mut f = Fixture::with_cluster(Arc::clone(&cluster.leader().cluster)).await;
+    f.act_as_admin_of(&system_realm());
+
+    f.get("/admin/cluster/members").await;
+    let addr4 = cluster.start_spare(4).await.addr.clone();
+    f.post(
+        "/admin/cluster/members",
+        json!({"node_id": 4, "address": addr4}),
+        202,
+    )
+    .await;
+    f.post(
+        "/admin/cluster/members",
+        json!({"node_id": 6, "address": "no-port"}),
+        400,
+    )
+    .await;
+    f.call("POST", "/admin/cluster/members/four/promote", None, 400)
+        .await;
+    let huge = format!("{}:8421", "h".repeat(2048));
+    f.post(
+        "/admin/cluster/members",
+        json!({"node_id": 6, "address": huge}),
+        413,
+    )
+    .await;
+    let (status, body) = f
+        .send_past_catch_up("POST", "/admin/cluster/members/4/promote", None)
+        .await;
+    assert_eq!(status, 200, "promote: {body}");
+
+    f.call(
+        "DELETE",
+        &format!("/admin/cluster/members/{leader}"),
+        None,
+        409,
+    )
+    .await;
+    let replace = format!("/admin/cluster/members/{follower}/replace");
+    f.post(&replace, json!({"new_node_id": 9}), 409).await;
+    let addr5 = cluster.start_spare(5).await.addr.clone();
+    f.post(
+        "/admin/cluster/members",
+        json!({"node_id": 5, "address": addr5}),
+        202,
+    )
+    .await;
+    let (status, body) = f
+        .send_past_catch_up("POST", &replace, Some(json!({"new_node_id": 5})))
+        .await;
+    assert_eq!(status, 200, "replace: {body}");
+    f.call("DELETE", "/admin/cluster/members/4", None, 200)
+        .await;
+
+    f.assert_no_mismatch();
+    cluster.shutdown();
 }
