@@ -14,6 +14,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   be decommissioned. `/readyz` answers `503` with `"cluster": "removed"`. The node stays
   removed after a restart. Do not reuse its data directory under any node ID. No HTTP route
   removes a node yet: the membership endpoints come later in the same change.
+- **Cluster mode: online membership changes over the admin API** (OpenSpec change
+  `cluster-membership-changes`, tasks 3.1-3.3 and 3.8; #942). Five routes change the members of
+  a running cluster without a restart. Each needs a `hearth.admin` token of the system realm.
+  - `GET /admin/cluster/members` lists the voters and learners, with each member's address,
+    matched log index, lag and last contact, the retired node IDs, and `peers_drift`.
+  - `POST /admin/cluster/members` with `{"node_id", "address"}` adds a learner and answers
+    `202` with its member record.
+  - `POST /admin/cluster/members/{node_id}/promote` makes a caught-up learner a voter.
+  - `DELETE /admin/cluster/members/{node_id}` removes a member and retires its node ID for good.
+  - `POST /admin/cluster/members/{node_id}/replace` with `{"new_node_id"}` replaces a voter by a
+    caught-up learner in one change.
+
+  Promote, remove and replace answer `200` with the membership after the change. A repeated
+  call answers as the first did. A follower forwards each call to the leader. A refused change
+  answers `409` with a stable code: `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`,
+  `HEARTH_CLUSTER_TOO_FEW_VOTERS`, `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`,
+  `HEARTH_CLUSTER_NODE_ID_USED`, `HEARTH_CLUSTER_ADDRESS_IN_USE`,
+  `HEARTH_CLUSTER_LEARNER_NOT_READY` (with a `reason`), `HEARTH_CLUSTER_TARGET_IS_LEADER` or
+  `HEARTH_CLUSTER_WRONG_ROLE`. `503` with `HEARTH_CLUSTER_UNAVAILABLE` means nothing changed;
+  `503` with `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` means the change was proposed: read the
+  members before a retry. On a single node each route answers `503`. The routes are in the
+  OpenAPI spec and the generated SDK admin clients.
+- **Cluster mode: membership changes are audited** (#942). The leader writes one system-realm
+  audit event for each change that commits: `cluster_member_added`, `cluster_member_promoted`,
+  `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,
+  also when a follower took the call. The resource is the node, and the metadata holds the
+  node IDs, an added node's address and the log index.
 
 ### Fixed
 - **Cluster mode: a new node could fail to start** (#961). A node that joined a cluster could
