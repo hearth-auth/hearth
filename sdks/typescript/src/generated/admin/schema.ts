@@ -2154,7 +2154,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
-            /** @description Not in cluster mode; no leader took the call (`HEARTH_CLUSTER_UNAVAILABLE`, nothing changed); or the change was proposed and its outcome is unknown (`HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`: read the members before a retry). Retry after `Retry-After` seconds */
+            /** @description Not in cluster mode; no leader took the call, or the leader is still building the snapshot a new learner needs (`HEARTH_CLUSTER_UNAVAILABLE`, nothing changed: retry); or the change was proposed and its outcome is unknown (`HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`: read the members before a retry). Retry after `Retry-After` seconds */
             503: {
                 headers: {
                     /** @description Seconds to wait before a retry. */
@@ -2214,7 +2214,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
-            /** @description Not in cluster mode, no leader took the call, or the outcome is unknown (as for an add). Retry after `Retry-After` seconds */
+            /** @description Not in cluster mode, no leader took the call (`HEARTH_CLUSTER_UNAVAILABLE` with the add's message, nothing changed), or the outcome is unknown (as for an add). Retry after `Retry-After` seconds */
             503: {
                 headers: {
                     /** @description Seconds to wait before a retry. */
@@ -2274,7 +2274,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
-            /** @description Not in cluster mode, no leader took the call, or the outcome is unknown (as for an add). Retry after `Retry-After` seconds */
+            /** @description Not in cluster mode, no leader took the call (`HEARTH_CLUSTER_UNAVAILABLE` with the add's message, nothing changed), or the outcome is unknown (as for an add). Retry after `Retry-After` seconds */
             503: {
                 headers: {
                     /** @description Seconds to wait before a retry. */
@@ -2347,7 +2347,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
-            /** @description Not in cluster mode, no leader took the call, or the outcome is unknown (as for an add). Retry after `Retry-After` seconds */
+            /** @description Not in cluster mode, no leader took the call (`HEARTH_CLUSTER_UNAVAILABLE` with the add's message, nothing changed), or the outcome is unknown (as for an add). Retry after `Retry-After` seconds */
             503: {
                 headers: {
                     /** @description Seconds to wait before a retry. */

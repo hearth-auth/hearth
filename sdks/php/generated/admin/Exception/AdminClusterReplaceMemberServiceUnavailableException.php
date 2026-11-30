@@ -14,7 +14,7 @@ class AdminClusterReplaceMemberServiceUnavailableException extends ServiceUnavai
     private $response;
     public function __construct(\Hearth\Generated\Admin\Model\AdminClusterError $adminClusterError, \Psr\Http\Message\ResponseInterface $response)
     {
-        parent::__construct('Not in cluster mode, no leader took the call, or the outcome is unknown (as for an add). Retry after `Retry-After` seconds');
+        parent::__construct('Not in cluster mode, no leader took the call (`HEARTH_CLUSTER_UNAVAILABLE` with the add\'s message, nothing changed), or the outcome is unknown (as for an add). Retry after `Retry-After` seconds');
         $this->adminClusterError = $adminClusterError;
         $this->response = $response;
     }

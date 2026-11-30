@@ -1394,7 +1394,8 @@ mod tests {
         answer(
             503,
             json!({
-                "error": "no leader took the call; nothing was changed",
+                "error": "no leader took the call, or the leader is still building the \
+                          snapshot a new learner needs; nothing was changed; retry",
                 "error_code": "HEARTH_CLUSTER_UNAVAILABLE",
             }),
         )
@@ -1465,8 +1466,9 @@ mod tests {
         assert_eq!(
             err,
             "No leader took the add of node 4 within 0 s.\n\
-             refused (HTTP 503): HEARTH_CLUSTER_UNAVAILABLE: no leader took the call; nothing was \
-             changed\n\
+             refused (HTTP 503): HEARTH_CLUSTER_UNAVAILABLE: no leader took the call, or the \
+             leader is still building the snapshot a new learner needs; nothing was changed; \
+             retry\n\
              Run the command again to keep waiting.\n"
         );
 

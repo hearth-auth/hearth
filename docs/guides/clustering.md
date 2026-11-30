@@ -711,9 +711,9 @@ print the learner's lag every 5 s and give up after `--wait` (`<n>s`, `<n>m` or
 `--add-wait` (default `5m`) while it answers `503` `HEARTH_CLUSTER_UNAVAILABLE`,
 with one line per retry. Before an add, a leader whose Raft log was never
 purged builds a snapshot for the new learner. On a large store that takes
-longer than the add's 10 s bound (about 44 s for 1M users), and until it is
-built the add answers `HEARTH_CLUSTER_UNAVAILABLE` with nothing changed. Other
-refusals are not retried.
+longer than the add's bound, `cluster.write_timeout_ms` (about 44 s for 1M
+users), and until it is built the add answers `HEARTH_CLUSTER_UNAVAILABLE` with
+nothing changed. Other refusals are not retried.
 
 The leader refuses a change that would break a rule, and the command prints
 the code and message and exits `1`:
@@ -739,8 +739,8 @@ change, update `cluster.peers` on every node to name the other voters (see
    `urn:hearth:node:<id>` in the SAN (see
    [Generating Certificates](#generating-certificates)). Use a node ID that
    was never a member: a retired ID is refused (`HEARTH_CLUSTER_NODE_ID_USED`).
-2. Give it a copy of the store the cluster started from, without `raft.db`, and
-   a configuration with `cluster.join_existing: true` (see
+2. Give it an empty data directory, or a copy of the store the cluster started
+   from without `raft.db`, and a configuration with `cluster.join_existing: true` (see
    [Joining a running cluster](#joining-a-running-cluster-clusterjoin_existing)).
    Start it. It logs the `add` command that adds it.
 3. Add it, and promote it once it has caught up:
