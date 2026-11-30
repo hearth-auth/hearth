@@ -5,7 +5,7 @@
 //! cached thereafter). On any transport failure the channel is invalidated so
 //! the next call attempts a fresh connection.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -316,6 +316,18 @@ impl PeerAcks {
         acks.iter()
             .filter(|(_, (held, at))| held == vote && *at >= since)
             .map(|(peer, _)| *peer)
+            .collect()
+    }
+
+    /// Each peer's latest acknowledgement of `vote`: the send time of the
+    /// latest `AppendEntries` under it that the peer answered.
+    pub(crate) fn latest(&self, vote: &Vote<u64>) -> BTreeMap<u64, Instant> {
+        let Ok(acks) = self.acks.lock() else {
+            return BTreeMap::new();
+        };
+        acks.iter()
+            .filter(|(_, (held, _))| held == vote)
+            .map(|(peer, (_, at))| (*peer, *at))
             .collect()
     }
 }
@@ -1508,6 +1520,24 @@ mod tests {
         acks.record(2, older, t2);
         assert_eq!(acks.acknowledged_since(&newer, t0), BTreeSet::from([2]));
         assert_eq!(acks.acknowledged_since(&older, t0), BTreeSet::new());
+    }
+
+    /// `latest` reports, for one vote, each peer's latest acknowledgement of
+    /// it, and no peer whose record is of another vote: the last contact
+    /// `GET /admin/cluster/members` shows.
+    #[test]
+    fn latest_reports_each_peers_latest_ack_of_one_vote() {
+        let acks = PeerAcks::default();
+        let older = openraft::Vote::new_committed(1, 1);
+        let newer = openraft::Vote::new_committed(2, 1);
+        let t0 = std::time::Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+
+        acks.record(2, newer, t0);
+        acks.record(2, newer, t1);
+        acks.record(3, older, t1);
+        assert_eq!(acks.latest(&newer), BTreeMap::from([(2, t1)]));
+        assert_eq!(acks.latest(&older), BTreeMap::from([(3, t1)]));
     }
 
     /// A peer on an older build refuses an entry it cannot decode with serde's

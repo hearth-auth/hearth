@@ -84,6 +84,30 @@ pub const CLUSTER_UNAVAILABLE: &str = "HEARTH_CLUSTER_UNAVAILABLE";
 /// Cluster mode: a write whose outcome is unknown — it may or may not have
 /// been applied. Re-read before retrying.
 pub const CLUSTER_WRITE_OUTCOME_UNKNOWN: &str = "HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN";
+/// Cluster mode: a membership change was proposed and its commit was not
+/// confirmed in time. Re-read `GET /admin/cluster/members` before retrying.
+pub const CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN: &str = "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN";
+
+// ── Cluster membership refusals (409) ─────────────────────────────────────────
+
+/// A membership entry is uncommitted, the configuration is joint, or
+/// another membership call is running on the node.
+pub const CLUSTER_MEMBERSHIP_IN_PROGRESS: &str = "HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS";
+/// The change would leave fewer voters than before, and fewer than 3.
+pub const CLUSTER_TOO_FEW_VOTERS: &str = "HEARTH_CLUSTER_TOO_FEW_VOTERS";
+/// The new voter set, or the joint configuration, has no majority among the
+/// voters that recently acknowledged the leader.
+pub const CLUSTER_NO_QUORUM_AFTER_CHANGE: &str = "HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE";
+/// The node ID is a member at another address, or it was removed.
+pub const CLUSTER_NODE_ID_USED: &str = "HEARTH_CLUSTER_NODE_ID_USED";
+/// Another member has the address.
+pub const CLUSTER_ADDRESS_IN_USE: &str = "HEARTH_CLUSTER_ADDRESS_IN_USE";
+/// The learner is not ready to become a voter; `reason` says why.
+pub const CLUSTER_LEARNER_NOT_READY: &str = "HEARTH_CLUSTER_LEARNER_NOT_READY";
+/// The node to remove or replace is the leader.
+pub const CLUSTER_TARGET_IS_LEADER: &str = "HEARTH_CLUSTER_TARGET_IS_LEADER";
+/// The node ID does not have the role the call acts on.
+pub const CLUSTER_WRONG_ROLE: &str = "HEARTH_CLUSTER_WRONG_ROLE";
 
 // ── Rate limiting / account lockout ───────────────────────────────────────────
 
@@ -505,6 +529,17 @@ mod tests {
             DUPLICATE_SCIM_EXTERNAL_ID,
             FORBIDDEN,
             SYSTEM_REALM_PROTECTED,
+            CLUSTER_UNAVAILABLE,
+            CLUSTER_WRITE_OUTCOME_UNKNOWN,
+            CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN,
+            CLUSTER_MEMBERSHIP_IN_PROGRESS,
+            CLUSTER_TOO_FEW_VOTERS,
+            CLUSTER_NO_QUORUM_AFTER_CHANGE,
+            CLUSTER_NODE_ID_USED,
+            CLUSTER_ADDRESS_IN_USE,
+            CLUSTER_LEARNER_NOT_READY,
+            CLUSTER_TARGET_IS_LEADER,
+            CLUSTER_WRONG_ROLE,
         ];
         for code in codes {
             assert!(

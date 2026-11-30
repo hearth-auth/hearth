@@ -65,6 +65,8 @@ use crate::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine,
 };
 
+#[path = "engine_member_calls.rs"]
+mod member_calls;
 #[path = "engine_membership.rs"]
 mod membership;
 #[path = "engine_preflight.rs"]

@@ -79,6 +79,11 @@ impl MembershipOps {
         }
     }
 
+    /// Each peer's latest acknowledgement of this node as leader.
+    pub(super) fn acks(&self) -> &PeerAcks {
+        &self.acks
+    }
+
     /// Finishes, in its own task, a joint configuration this node finds as
     /// the leader of `term` (design decision 8): once the joint entry has
     /// committed, it proposes the joint configuration's newest voter set,
@@ -166,7 +171,7 @@ impl ClusterEngine {
     /// openraft drives a voter change's second step (the uniform
     /// configuration) from the caller's future, so a caller that stops
     /// waiting must not leave the cluster joint.
-    async fn change_membership(
+    pub(super) async fn change_membership(
         &self,
         request: MembershipRequest,
     ) -> Result<MembershipChange, ClusterError> {

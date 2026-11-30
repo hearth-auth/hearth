@@ -1,6 +1,6 @@
 //! Cluster admin HTTP handlers.
 //!
-//! Implements three operator-facing endpoints that expose the Raft consensus
+//! Implements the operator-facing endpoints that expose the Raft consensus
 //! layer to cluster administrators:
 //!
 //! | Method | Route | Purpose |
@@ -8,6 +8,18 @@
 //! | `POST` | `/admin/cluster/bootstrap` | Initialize cluster membership |
 //! | `GET`  | `/admin/cluster/status`    | Node role, term, peer health |
 //! | `POST` | `/admin/cluster/transfer-leadership` | Graceful leader handoff |
+//! | `GET`  | `/admin/cluster/members` | Voters, learners, voter sets, retired IDs |
+//! | `POST` | `/admin/cluster/members` | Add a learner (`202`) |
+//! | `POST` | `/admin/cluster/members/{node_id}/promote` | Learner to voter |
+//! | `DELETE` | `/admin/cluster/members/{node_id}` | Remove a voter or learner; retires its ID |
+//! | `POST` | `/admin/cluster/members/{node_id}/replace` | Replace a voter by a learner in one joint change |
+//!
+//! The `/admin/cluster/members` routes are `cluster-membership-changes`
+//! design decision 1. Each call is idempotent on its target state: a call
+//! whose target state already holds answers success and changes nothing. A
+//! refused call answers `409` (or `503`) with an `error_code`: design
+//! decision 7's table, and `HEARTH_CLUSTER_WRONG_ROLE` for a node ID without
+//! the role the call acts on.
 //!
 //! All endpoints require a valid admin token (`hearth.admin` permission) via
 //! `Authorization: Bearer <token>` and `X-Realm-ID: <nil-uuid>` headers.
@@ -16,14 +28,19 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use openraft::ServerState;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::cluster::ClusterError;
+use crate::cluster::members::{MemberRole, MemberView, MembersView};
+use crate::cluster::membership_plan::{MembershipRequest, NotReady, Refusal};
+use crate::cluster::{ClusterEngine, ClusterError};
+use crate::protocol::error_codes;
 use crate::protocol::http::{extract_cluster_admin_auth, AppState};
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
@@ -304,6 +321,356 @@ fn step_down_body(new_leader_id: u64) -> serde_json::Value {
     serde_json::json!({ "new_leader_id": new_leader_id, "exact_target": false })
 }
 
+// ── Members ───────────────────────────────────────────────────────────────────
+
+/// Request body for `POST /admin/cluster/members`.
+// A-47: admin request bodies use deny_unknown_fields.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddMemberRequest {
+    /// The new node's `cluster.node_id`.
+    pub node_id: u64,
+    /// The new node's peer address, `host:port`, as the members dial it.
+    pub address: String,
+}
+
+/// Request body for `POST /admin/cluster/members/{node_id}/replace`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReplaceMemberRequest {
+    /// The learner that takes the replaced voter's place.
+    pub new_node_id: u64,
+}
+
+/// `GET /admin/cluster/members`
+///
+/// The membership as the leader sees it: voters and learners, each with its
+/// address, matched index, lag and last contact; whether a voter change is
+/// joint, and its voter sets; the retired IDs; and `peers_drift`.
+pub(crate) async fn admin_cluster_members(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let cluster = match members_cluster(&state, &headers) {
+        Ok(cluster) => cluster,
+        Err(resp) => return resp,
+    };
+    match cluster.members().await {
+        Ok(view) => (StatusCode::OK, Json(members_body(&view, cluster))).into_response(),
+        Err(e) => membership_error(&e),
+    }
+}
+
+/// `POST /admin/cluster/members`
+///
+/// Adds a learner (`add_learner(.., blocking: false)`): answers `202` with
+/// its member record once the entry that adds it commits; it then catches
+/// up. An add of a member at the same address answers the same.
+pub(crate) async fn admin_cluster_add_member(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    // Bytes, so the auth and cluster checks answer before the body parse.
+    raw: axum::body::Bytes,
+) -> Response {
+    let cluster = match members_cluster(&state, &headers) {
+        Ok(cluster) => cluster,
+        Err(resp) => return resp,
+    };
+    let body: AddMemberRequest = match parse_body(&raw) {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    if !is_peer_address(&body.address) {
+        return bad_request(
+            "address must be host:port with a port from 1 to 65535 (an IPv6 address in \
+             brackets), as the members dial it",
+        );
+    }
+    let node_id = body.node_id;
+    let request = MembershipRequest::Add {
+        node_id,
+        addr: body.address.clone(),
+    };
+    match cluster.change_members(request).await {
+        Ok((_, view)) => {
+            let record = view.member(node_id).cloned().unwrap_or(MemberView {
+                node_id,
+                address: body.address,
+                role: MemberRole::Learner,
+                matched_index: None,
+                lag: None,
+                last_contact_ms: None,
+            });
+            (StatusCode::ACCEPTED, Json(member_body(&record))).into_response()
+        }
+        Err(e) => membership_error(&e),
+    }
+}
+
+/// `POST /admin/cluster/members/{node_id}/promote`
+///
+/// Makes a caught-up learner a voter; answers `200` with the membership
+/// once the uniform configuration commits. A voter answers the same.
+pub(crate) async fn admin_cluster_promote_member(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+) -> Response {
+    member_change(&state, &headers, &node_id, |node_id| {
+        Ok(MembershipRequest::Promote { node_id })
+    })
+    .await
+}
+
+/// `DELETE /admin/cluster/members/{node_id}`
+///
+/// Removes a voter or a learner and retires its ID for the life of the
+/// cluster; answers `200` with the membership once the change commits. A
+/// retired ID answers the same.
+pub(crate) async fn admin_cluster_remove_member(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+) -> Response {
+    member_change(&state, &headers, &node_id, |node_id| {
+        Ok(MembershipRequest::Remove { node_id })
+    })
+    .await
+}
+
+/// `POST /admin/cluster/members/{node_id}/replace`
+///
+/// Replaces the voter `node_id` by the caught-up learner `new_node_id` in
+/// one joint change and retires `node_id`; answers `200` with the
+/// membership once the uniform configuration commits.
+pub(crate) async fn admin_cluster_replace_member(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+    raw: axum::body::Bytes,
+) -> Response {
+    member_change(&state, &headers, &node_id, |dead| {
+        let body: ReplaceMemberRequest = parse_body(&raw)?;
+        Ok(MembershipRequest::Replace {
+            dead,
+            new: body.new_node_id,
+        })
+    })
+    .await
+}
+
+/// Runs the change `request` builds from the path's node ID, after the
+/// auth and cluster checks, and answers the membership after it.
+async fn member_change(
+    state: &AppState,
+    headers: &HeaderMap,
+    node_id: &str,
+    request: impl FnOnce(u64) -> Result<MembershipRequest, Response>,
+) -> Response {
+    let cluster = match members_cluster(state, headers) {
+        Ok(cluster) => cluster,
+        Err(resp) => return resp,
+    };
+    let Ok(node_id) = node_id.parse::<u64>() else {
+        return bad_request("node_id must be a non-negative integer");
+    };
+    let request = match request(node_id) {
+        Ok(request) => request,
+        Err(resp) => return resp,
+    };
+    match cluster.change_members(request).await {
+        Ok((_, view)) => (StatusCode::OK, Json(members_body(&view, cluster))).into_response(),
+        Err(e) => membership_error(&e),
+    }
+}
+
+/// The checks every members route makes first: a system-realm admin
+/// (`403` otherwise, even on a single node), then cluster mode (`503`).
+fn members_cluster<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+) -> Result<&'a Arc<ClusterEngine>, Response> {
+    extract_cluster_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
+    state.cluster.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "not in cluster mode"})),
+        )
+            .into_response()
+    })
+}
+
+/// Parses a JSON request body, or answers `400`.
+fn parse_body<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(raw).map_err(|e| bad_request(&e.to_string()))
+}
+
+/// A `400` with `HEARTH_INVALID_INPUT`.
+fn bad_request(error: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": error, "error_code": error_codes::INVALID_INPUT})),
+    )
+        .into_response()
+}
+
+/// Whether `addr` is a peer address the members can dial: `host:port`, the
+/// port from 1 to 65535, an IPv6 host in brackets.
+fn is_peer_address(addr: &str) -> bool {
+    if addr.len() > 255
+        || addr
+            .chars()
+            .any(|c| c.is_whitespace() || c == '/' || c == '@')
+    {
+        return false;
+    }
+    let Some((host, port)) = addr.rsplit_once(':') else {
+        return false;
+    };
+    let host_ok = match host.strip_prefix('[') {
+        Some(inner) => inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()),
+        None => !host.is_empty() && !host.contains(':'),
+    };
+    host_ok && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// Whether this node's `cluster.peers` differs from the Raft membership
+/// (`peers_drift`, design decision 9). Always `false` for now: task 3.6 of
+/// `cluster-membership-changes` adds the drift check and fills this in.
+fn peers_drift(_cluster: &ClusterEngine) -> bool {
+    false
+}
+
+/// The JSON body of `GET /admin/cluster/members`, and of a promote, remove
+/// or replace. `peers_drift` is the answering node's own.
+fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
+    json!({
+        "leader_id": view.leader_id,
+        "voters": view.voters.iter().map(member_body).collect::<Vec<_>>(),
+        "learners": view.learners.iter().map(member_body).collect::<Vec<_>>(),
+        "joint": view.is_joint(),
+        "voter_sets": view.voter_sets,
+        "retired": view.retired,
+        "peers_drift": peers_drift(cluster),
+    })
+}
+
+/// The JSON member record: in the membership body, and the `202` of an add.
+fn member_body(member: &MemberView) -> Value {
+    json!({
+        "node_id": member.node_id,
+        "address": member.address,
+        "role": match member.role {
+            MemberRole::Voter => "voter",
+            MemberRole::Learner => "learner",
+        },
+        "matched_index": member.matched_index,
+        "lag": member.lag,
+        "last_contact_ms": member.last_contact_ms,
+    })
+}
+
+/// The answer to a membership call that failed.
+fn membership_error(e: &ClusterError) -> Response {
+    let (status, body) = match e {
+        ClusterError::MembershipRefused(refusal) => refusal_answer(*refusal),
+        ClusterError::MembershipOutcomeUnknown { reason } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": format!(
+                    "the membership change was proposed and its outcome is unknown ({reason}); \
+                     read GET /admin/cluster/members before retrying"
+                ),
+                "error_code": error_codes::CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN,
+            }),
+        ),
+        other => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": other.to_string(), "error_code": error_codes::CLUSTER_UNAVAILABLE}),
+        ),
+    };
+    (status, Json(body)).into_response()
+}
+
+/// The status and JSON body of a refused membership call (design decision
+/// 7's table; `HEARTH_CLUSTER_WRONG_ROLE` for [`Refusal::WrongRole`]).
+fn refusal_answer(refusal: Refusal) -> (StatusCode, Value) {
+    use error_codes as c;
+    let conflict = |code: &str, error: &str| {
+        (
+            StatusCode::CONFLICT,
+            json!({"error": error, "error_code": code}),
+        )
+    };
+    match refusal {
+        Refusal::Unavailable | Refusal::NotLeader { .. } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": "no leader took the call; nothing was changed",
+                "error_code": c::CLUSTER_UNAVAILABLE,
+            }),
+        ),
+        Refusal::InProgress => conflict(
+            c::CLUSTER_MEMBERSHIP_IN_PROGRESS,
+            "another membership change is in progress: an uncommitted membership entry, a \
+             joint configuration, or another call on the node",
+        ),
+        Refusal::TooFewVoters => conflict(
+            c::CLUSTER_TOO_FEW_VOTERS,
+            "the change would leave fewer voters than now, and fewer than 3",
+        ),
+        Refusal::NoQuorumAfterChange => conflict(
+            c::CLUSTER_NO_QUORUM_AFTER_CHANGE,
+            "the new voter set, or the joint configuration, has no majority among the voters \
+             that recently acknowledged the leader",
+        ),
+        Refusal::NodeIdUsed => conflict(
+            c::CLUSTER_NODE_ID_USED,
+            "the node ID is a member at another address, or it was removed; a removed ID is \
+             never reused",
+        ),
+        Refusal::AddressInUse => {
+            conflict(c::CLUSTER_ADDRESS_IN_USE, "another member has this address")
+        }
+        Refusal::LearnerNotReady(reason) => (
+            StatusCode::CONFLICT,
+            json!({
+                "error": "the learner is not ready to become a voter",
+                "error_code": c::CLUSTER_LEARNER_NOT_READY,
+                "reason": not_ready_reason(reason),
+            }),
+        ),
+        Refusal::TargetIsLeader => conflict(
+            c::CLUSTER_TARGET_IS_LEADER,
+            "the node is the leader; step it down first (POST /admin/cluster/transfer-leadership)",
+        ),
+        Refusal::WrongRole { node_id } => (
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!(
+                    "node {node_id} does not have the role this call acts on: promote needs a \
+                     learner, remove a member, and replace a voter and a learner to take its place"
+                ),
+                "error_code": c::CLUSTER_WRONG_ROLE,
+                "node_id": node_id,
+            }),
+        ),
+    }
+}
+
+/// The `reason` of a `HEARTH_CLUSTER_LEARNER_NOT_READY` answer.
+fn not_ready_reason(reason: NotReady) -> &'static str {
+    match reason {
+        NotReady::NotCaughtUp => "not_caught_up",
+        NotReady::WrongNodeId => "wrong_node_id",
+        NotReady::WrongCluster => "wrong_cluster",
+        NotReady::BuildMismatch => "build_mismatch",
+        NotReady::KekMismatch => "kek_mismatch",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +706,117 @@ mod tests {
         let ok: TransferLeadershipRequest =
             serde_json::from_str(r#"{"target_node_id": null}"#).expect("known field");
         assert_eq!(ok.target_node_id, None);
+    }
+    /// Each refusal answers decision 7's status and code; a node ID without
+    /// the role answers `409` `HEARTH_CLUSTER_WRONG_ROLE` naming it; a
+    /// learner that is not ready names the failed check.
+    #[test]
+    fn each_refusal_answers_its_status_and_code() {
+        let cases = [
+            (Refusal::Unavailable, 503, "HEARTH_CLUSTER_UNAVAILABLE"),
+            (
+                Refusal::NotLeader { leader_id: 2 },
+                503,
+                "HEARTH_CLUSTER_UNAVAILABLE",
+            ),
+            (
+                Refusal::InProgress,
+                409,
+                "HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS",
+            ),
+            (Refusal::TooFewVoters, 409, "HEARTH_CLUSTER_TOO_FEW_VOTERS"),
+            (
+                Refusal::NoQuorumAfterChange,
+                409,
+                "HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE",
+            ),
+            (Refusal::NodeIdUsed, 409, "HEARTH_CLUSTER_NODE_ID_USED"),
+            (Refusal::AddressInUse, 409, "HEARTH_CLUSTER_ADDRESS_IN_USE"),
+            (
+                Refusal::LearnerNotReady(NotReady::KekMismatch),
+                409,
+                "HEARTH_CLUSTER_LEARNER_NOT_READY",
+            ),
+            (
+                Refusal::TargetIsLeader,
+                409,
+                "HEARTH_CLUSTER_TARGET_IS_LEADER",
+            ),
+            (
+                Refusal::WrongRole { node_id: 7 },
+                409,
+                "HEARTH_CLUSTER_WRONG_ROLE",
+            ),
+        ];
+        for (refusal, status, code) in cases {
+            let (got, body) = refusal_answer(refusal);
+            assert_eq!(got.as_u16(), status, "{refusal:?}");
+            assert_eq!(body["error_code"], code, "{refusal:?}");
+            assert!(body["error"].is_string(), "{refusal:?}");
+        }
+        assert_eq!(
+            refusal_answer(Refusal::WrongRole { node_id: 7 }).1["node_id"],
+            7
+        );
+        for (reason, text) in [
+            (NotReady::NotCaughtUp, "not_caught_up"),
+            (NotReady::WrongNodeId, "wrong_node_id"),
+            (NotReady::WrongCluster, "wrong_cluster"),
+            (NotReady::BuildMismatch, "build_mismatch"),
+            (NotReady::KekMismatch, "kek_mismatch"),
+        ] {
+            let (_, body) = refusal_answer(Refusal::LearnerNotReady(reason));
+            assert_eq!(body["reason"], text, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_peer_address_is_host_and_port() {
+        for good in [
+            "10.0.0.4:8421",
+            "node-4.internal:8421",
+            "[fd00::4]:8421",
+            "localhost:1",
+        ] {
+            assert!(is_peer_address(good), "{good} was refused");
+        }
+        for bad in [
+            "",
+            "10.0.0.4",
+            "10.0.0.4:",
+            "10.0.0.4:0",
+            "10.0.0.4:65536",
+            ":8421",
+            "fd00::4:8421",
+            "[not-ipv6]:8421",
+            "https://10.0.0.4:8421",
+            "10.0.0.4 :8421",
+            "user@10.0.0.4:8421",
+        ] {
+            assert!(!is_peer_address(bad), "{bad} was accepted");
+        }
+    }
+
+    #[test]
+    fn a_member_record_names_its_role_and_keeps_unknown_progress_null() {
+        let record = member_body(&MemberView {
+            node_id: 4,
+            address: "10.0.0.4:8421".to_string(),
+            role: MemberRole::Learner,
+            matched_index: None,
+            lag: None,
+            last_contact_ms: None,
+        });
+        assert_eq!(
+            record,
+            json!({
+                "node_id": 4,
+                "address": "10.0.0.4:8421",
+                "role": "learner",
+                "matched_index": null,
+                "lag": null,
+                "last_contact_ms": null,
+            })
+        );
     }
 }

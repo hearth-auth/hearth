@@ -34,6 +34,7 @@
 pub mod engine;
 pub(crate) mod error;
 pub mod log_store;
+pub mod members;
 pub mod membership_plan;
 pub mod network;
 pub mod node_info;
