@@ -38,6 +38,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   `503` with `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` means the change was proposed: read the
   members before a retry. A request body over 1 KiB answers `413`. On a single node each route
   answers `503`. The routes are in the OpenAPI spec and the generated SDK admin clients.
+  Before an add, a leader whose Raft log was never purged takes a snapshot and purges its log up
+  to it, so a node added with an empty data directory also gets the rows a seeded or restored
+  store held before the log began (task 3.11); if the snapshot is not ready within
+  `cluster.write_timeout_ms`, the add answers `503` `HEARTH_CLUSTER_UNAVAILABLE`: retry it.
 - **Cluster mode: membership changes are audited** (#942). The leader writes one system-realm
   audit event for each change that commits: `cluster_member_added`, `cluster_member_promoted`,
   `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,

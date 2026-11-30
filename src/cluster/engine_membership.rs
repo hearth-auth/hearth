@@ -6,6 +6,8 @@
 //! [`plan_membership_change`] what to do, and runs the plan: retire the ID
 //! the plan removes, then propose the membership change. A child module of
 //! the engine, so it reads the engine's Raft handle and retired-ID set.
+//! Before an add, a leader whose log was never purged purges it up to a
+//! snapshot ([`purge_before_add`], task 3.11).
 //!
 //! A leader that wins a term while the configuration is joint finishes the
 //! change a previous leader left (design decision 8): see
@@ -18,6 +20,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use openraft::error::{ChangeMembershipError, ClientWriteError, RaftError};
+use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
 use openraft::{ChangeMembers, Membership, RaftMetrics};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -135,16 +138,21 @@ impl ClusterEngine {
     /// Adds `node_id`, at peer address `addr`, as a learner
     /// (`add_learner(.., blocking: false)`, design decision 6). Returns once
     /// the membership entry that adds it commits; the learner then catches
-    /// up by log or by snapshot. An add of a member at the same address
-    /// answers [`MembershipChange::Unchanged`].
+    /// up by snapshot, then by log. A leader whose Raft log was never purged
+    /// first takes a snapshot and purges its log up to it, so the learner
+    /// also gets the rows written before the log began (design decision 10).
+    /// An add of a member at the same address answers
+    /// [`MembershipChange::Unchanged`].
     ///
     /// # Errors
     ///
     /// [`ClusterError::MembershipRefused`] when a refusal rule fails (design
-    /// decision 7) or another change is running on this node;
-    /// [`ClusterError::MembershipOutcomeUnknown`] when the change was
-    /// proposed and its commit was not seen within `cluster.write_timeout_ms`
-    /// or leadership changed during it.
+    /// decision 7), another change is running on this node, or the snapshot
+    /// and purge an add needs first were not done within
+    /// `cluster.write_timeout_ms` ([`Refusal::Unavailable`]; nothing was
+    /// proposed); [`ClusterError::MembershipOutcomeUnknown`] when the change
+    /// was proposed and its commit was not seen within
+    /// `cluster.write_timeout_ms` or leadership changed during it.
     pub async fn add_learner(
         &self,
         node_id: u64,
@@ -239,6 +247,13 @@ impl ClusterEngine {
         if plan == Plan::Unchanged {
             return Ok(MembershipChange::Unchanged);
         }
+        // The snapshot an add may need first and the commit wait share one
+        // bound, so a follower that forwarded the call still hears this
+        // node's answer before it gives up (`members_forward_timeout`).
+        let deadline = Instant::now() + self.write_timeout;
+        if matches!(plan, Plan::AddLearner { .. }) {
+            purge_before_add(raft, deadline).await?;
+        }
         info!(?request, ?plan, "membership change: proposing");
 
         let audit = caller.and_then(|caller| {
@@ -247,7 +262,8 @@ impl ClusterEngine {
         });
         let task = tokio::spawn(run_plan_and_audit(raft.clone(), plan, permit, audit));
         let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
-        match tokio::time::timeout(self.write_timeout, task).await {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, task).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(join)) => Err(ClusterError::Raft(format!(
                 "the membership change task failed: {join}"
@@ -342,8 +358,100 @@ fn is_caught_up(report: &RaftMetrics<u64, HearthNode>, id: u64) -> bool {
     matched.is_some_and(|m| last.saturating_sub(m) <= CAUGHT_UP_ENTRIES)
 }
 
-/// Runs an accepted plan on the leader: retires the ID it removes, then
-/// proposes the membership change. Holds `_permit` until it ends.
+/// Whether this node's Raft log was never purged. openraft 0.9.25 reports in
+/// `RaftMetrics::purged` the last log ID removed from the log; `raft.db`
+/// persists it (`HearthLogStore::purge`) and openraft reads it back at
+/// start-up. `None` means the log still starts at the cluster's first entry:
+/// a learner with an empty data directory is sent that log, never a
+/// snapshot, and gets no row written before the log began (a cluster formed
+/// from copies of a seeded or restored store). `Some` means openraft sends a
+/// learner that lacks the purged entries a snapshot, and every snapshot holds
+/// the whole store.
+fn log_never_purged(report: &RaftMetrics<u64, HearthNode>) -> bool {
+    report.purged.is_none()
+}
+
+/// Before an add (design decision 10, owner decision 2026-11-30): when this
+/// node's log was never purged ([`log_never_purged`]), takes a snapshot,
+/// waits until it is built, and purges the log up to it, so the learner
+/// installs a snapshot that holds every row of the store, including rows
+/// written before the log began. A log purged already needs nothing.
+///
+/// A snapshot this node already holds is used as it is: every snapshot
+/// holds the whole store, and a retry then finishes once a build that
+/// outlasted an earlier call's bound is done, without starting another.
+///
+/// # Errors
+///
+/// [`Refusal::Unavailable`] when the snapshot or the purge is not seen by
+/// `deadline` (the learner is not added; the build and the purge go on, so a
+/// retry finds them done); [`ClusterError::Raft`] when the Raft core stopped.
+async fn purge_before_add(
+    raft: &openraft::Raft<HearthRaftConfig>,
+    deadline: Instant,
+) -> Result<(), ClusterError> {
+    let report = raft.metrics().borrow().clone();
+    if !log_never_purged(&report) {
+        return Ok(());
+    }
+    info!(
+        snapshot = ?report.snapshot,
+        "membership change: the Raft log was never purged; purging it up to a snapshot before \
+         the add"
+    );
+    if report.snapshot.is_none() {
+        raft.trigger()
+            .snapshot()
+            .await
+            .map_err(|e| ClusterError::Raft(e.to_string()))?;
+    }
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let upto = raft
+        .wait(Some(left()))
+        .metrics(
+            |m| m.snapshot.is_some(),
+            "a snapshot to purge the log up to",
+        )
+        .await
+        .map_err(not_prepared)?
+        .snapshot
+        .map(|s| s.index)
+        .ok_or_else(|| ClusterError::Raft("the snapshot to purge up to is gone".to_string()))?;
+    raft.trigger()
+        .purge_log(upto)
+        .await
+        .map_err(|e| ClusterError::Raft(e.to_string()))?;
+    raft.wait(Some(left()))
+        .metrics(
+            |m| m.purged.is_some_and(|p| p.index >= upto),
+            "the log purged up to the snapshot",
+        )
+        .await
+        .map_err(not_prepared)?;
+    info!(
+        upto,
+        "membership change: log purged up to the snapshot; the learner will install it"
+    );
+    Ok(())
+}
+
+/// The answer for an add whose snapshot or purge was not seen in time
+/// ([`purge_before_add`]). Nothing was proposed, so the add is refused as
+/// unavailable and the learner is not added.
+fn not_prepared(e: WaitError) -> ClusterError {
+    match &e {
+        WaitError::Timeout(..) => {
+            warn!(
+                error = %e,
+                "membership change: the snapshot and log purge an add needs were not done \
+                 within the write bound; nothing was added. They go on: retry the add"
+            );
+            ClusterError::MembershipRefused(Refusal::Unavailable)
+        }
+        WaitError::ShuttingDown => ClusterError::Raft(e.to_string()),
+    }
+}
+
 /// Runs `plan` ([`run_plan`]) and, once it has committed, records it with
 /// `audit`'s auditor under its caller, on the blocking pool (an audit append
 /// syncs to disk).
@@ -369,6 +477,8 @@ async fn run_plan_and_audit(
     outcome
 }
 
+/// Runs an accepted plan on the leader: retires the ID it removes, then
+/// proposes the membership change. Holds `_permit` until it ends.
 async fn run_plan(
     raft: openraft::Raft<HearthRaftConfig>,
     plan: Plan,
@@ -611,6 +721,32 @@ mod tests {
         assert_eq!(joint_state(&joint, false), JointState::Uncommitted);
         assert_eq!(joint_state(&uniform, true), JointState::Uniform);
         assert_eq!(joint_state(&uniform, false), JointState::Uniform);
+    }
+
+    /// Design decision 10 (owner decision 2026-11-30): a leader whose report
+    /// names no purged log ID purges its log up to a snapshot before an add;
+    /// a leader that purged any entry, even only the first, does not.
+    #[test]
+    fn only_a_log_never_purged_is_purged_before_an_add() {
+        let mut m = report(50, None);
+        assert!(log_never_purged(&m));
+        m.purged = Some(log_id(0));
+        assert!(!log_never_purged(&m));
+    }
+
+    /// An add whose snapshot or purge was not seen in time proposed nothing:
+    /// it is refused as unavailable, not answered as an unknown outcome.
+    #[test]
+    fn an_add_whose_snapshot_was_not_ready_in_time_is_refused_as_unavailable() {
+        let timeout = WaitError::Timeout(Duration::from_secs(10), "a snapshot".to_string());
+        assert!(matches!(
+            not_prepared(timeout),
+            ClusterError::MembershipRefused(Refusal::Unavailable)
+        ));
+        assert!(matches!(
+            not_prepared(WaitError::ShuttingDown),
+            ClusterError::Raft(_)
+        ));
     }
 
     /// Design decision 6: a learner is ready when its matched index is

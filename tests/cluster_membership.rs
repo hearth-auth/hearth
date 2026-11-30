@@ -246,7 +246,9 @@ async fn grow_to_four_voters(cluster: &mut ThreeNodes, id: u64) {
 
 /// 2.4: node 4 joins a 3-voter cluster as a learner, catches up by log,
 /// becomes a voter, and serves every acknowledged write. A repeated add or
-/// promote changes nothing.
+/// promote changes nothing. The leader's log was never purged, so it first
+/// purged its log up to a snapshot (3.11): the learner installs that
+/// snapshot, then catches up by log from the add's entry on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_learner_catches_up_by_log_is_promoted_and_serves_every_acknowledged_write() {
     let mut cluster = ThreeNodes::start().await;
@@ -256,10 +258,12 @@ async fn a_learner_catches_up_by_log_is_promoted_and_serves_every_acknowledged_w
 
     let addr = cluster.start_spare(4).await.addr.clone();
     let added = leader.add_learner(4, addr.clone()).await.unwrap();
-    assert!(
-        matches!(added, MembershipChange::Committed { .. }),
-        "the add proposed a membership entry: {added:?}"
-    );
+    let MembershipChange::Committed {
+        log_index: added_at,
+    } = added
+    else {
+        panic!("the add proposed no membership entry: {added:?}");
+    };
     assert_eq!(roles(&leader), (ids(&[1, 2, 3]), ids(&[4])));
     assert_eq!(
         leader.add_learner(4, addr.clone()).await.unwrap(),
@@ -269,9 +273,11 @@ async fn a_learner_catches_up_by_log_is_promoted_and_serves_every_acknowledged_w
     write(&leader, &realm, 20..40).await;
     let learner = Arc::clone(&cluster.node(4).cluster);
     wait_caught_up(&leader, &learner).await;
+    let installed = learner.raft_metrics().unwrap().snapshot;
     assert!(
-        learner.raft_metrics().unwrap().snapshot.is_none(),
-        "the learner caught up by log, without a snapshot"
+        installed.is_some_and(|s| s.index < added_at),
+        "the learner installed the snapshot taken before the add (entry {added_at}) and caught \
+         up from there by log: {installed:?}"
     );
 
     let promoted = promote_when_ready(&leader, 4).await;
