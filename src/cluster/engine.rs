@@ -41,7 +41,7 @@ use openraft::error::{ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
 use openraft::raft::{AppendEntriesRequest, InstallSnapshotRequest, VoteRequest};
-use openraft::{Config as RaftConfig, EntryPayload, RaftMetrics, ServerState};
+use openraft::{Config as RaftConfig, EntryPayload, Membership, RaftMetrics, ServerState};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
@@ -169,6 +169,15 @@ pub enum ClusterError {
         /// The lowest node ID of the membership.
         designated: u64,
     },
+
+    /// This node joins an existing cluster (`cluster.join_existing`), so it
+    /// never initialises one (`cluster-membership-changes` design
+    /// decision 4). A member of the running cluster adds it.
+    #[error(
+        "this node has cluster.join_existing set: it joins a running cluster and never \
+         initialises one. Add it from a member with `hearth cluster members add`"
+    )]
+    JoinsExisting,
 
     /// The membership planner refused the change (`cluster-membership-changes`
     /// design decision 7), or another change is running on this node.
@@ -362,6 +371,10 @@ pub struct ClusterEngine {
     /// Whether this node was removed from its cluster (see [`removal`]).
     /// `None` in single-node mode.
     removal: Option<Arc<Removal>>,
+    /// `cluster.join_existing`: this node joins a running cluster and never
+    /// initialises one (`cluster-membership-changes` design decision 4).
+    /// `false` in single-node mode.
+    join_existing: bool,
 }
 
 impl ClusterEngine {
@@ -395,6 +408,7 @@ impl ClusterEngine {
             membership: None,
             preflight: None,
             removal: None,
+            join_existing: false,
         }
     }
 
@@ -599,6 +613,7 @@ impl ClusterEngine {
             membership: Some(membership),
             preflight: Some(preflight),
             removal: Some(removal),
+            join_existing: config.join_existing,
         })
     }
 
@@ -654,9 +669,14 @@ impl ClusterEngine {
         //
         // Skipped when `peers` is empty: that is a degenerate cluster-mode
         // configuration with nothing to replicate to, and
-        // `initialize_cluster` remains the way to form it explicitly.
+        // `initialize_cluster` remains the way to form it explicitly. Skipped
+        // too on a node that joins a running cluster (`cluster.join_existing`,
+        // `cluster-membership-changes` design decision 4): a member adds it.
         let designated_initialiser = initial_members.keys().copied().min();
-        if !config.peers.is_empty() && designated_initialiser == Some(config.node_id) {
+        if !config.join_existing
+            && !config.peers.is_empty()
+            && designated_initialiser == Some(config.node_id)
+        {
             match raft.is_initialized().await {
                 Ok(false) => match initialize_with_cluster_id(
                     raft,
@@ -698,6 +718,7 @@ impl ClusterEngine {
     ///
     /// # Errors
     ///
+    /// [`ClusterError::JoinsExisting`] on a node with `cluster.join_existing`,
     /// [`ClusterError::AlreadyInitialized`] on an initialised node,
     /// [`ClusterError::NotTheInitialiser`] on any node but the lowest ID.
     pub async fn initialize_cluster(
@@ -713,6 +734,9 @@ impl ClusterEngine {
                 "cannot initialise cluster on a single-node engine".to_string(),
             ));
         };
+        if self.join_existing {
+            return Err(ClusterError::JoinsExisting);
+        }
         initialize_with_cluster_id(raft, identity, node_id, members)
             .await
             .map(|_| ())
@@ -779,6 +803,10 @@ impl ClusterEngine {
     /// - `"removed"`: this node was removed from its cluster
     ///   (`cluster-membership-changes` design decision 6). It no longer votes
     ///   or campaigns, and stays removed across restarts: decommission it.
+    /// - `"learner"`: this node is a learner of its newest membership, or
+    ///   joins a running cluster (`cluster.join_existing`) and is not a voter
+    ///   yet (design decision 4). It replicates, but counts towards no quorum
+    ///   until it is promoted.
     /// - `"no_leader"`: no known leader (an election, or no quorum reachable).
     /// - `"no_quorum"`: this node leads, but no quorum has acknowledged it
     ///   within [`ELECTION_TIMEOUT_MAX_MS`]. openraft 0.9 never steps such a
@@ -800,6 +828,9 @@ impl ClusterEngine {
         let leader = self.raft.as_ref().and_then(|raft| {
             let metrics = raft.metrics();
             let m = metrics.borrow();
+            if waits_as_learner(m.id, m.membership_config.membership(), self.join_existing) {
+                return Some("learner");
+            }
             leader_gap(
                 m.id,
                 m.current_leader,
@@ -2166,10 +2197,17 @@ pub(crate) fn compute_lag_ms(metrics: &RaftMetrics<u64, HearthNode>) -> u64 {
 }
 
 /// The membership `config` names: this node plus every `cluster.peers` entry.
-/// Used for self-initialisation and by the bootstrap HTTP handler.
+/// Used for self-initialisation and by the bootstrap HTTP handler. A node
+/// that joins a running cluster (`cluster.join_existing`) does not read
+/// `cluster.peers`, and names itself only: it initialises nothing.
 fn initial_members_of(config: &ClusterConfig) -> BTreeMap<u64, HearthNode> {
+    let peers = if config.join_existing {
+        &[][..]
+    } else {
+        &config.peers[..]
+    };
     std::iter::once((config.node_id, config.peer_address.clone()))
-        .chain(config.peers.iter().map(|p| (p.id, p.address.clone())))
+        .chain(peers.iter().map(|p| (p.id, p.address.clone())))
         .map(|(id, addr)| (id, HearthNode { addr }))
         .collect()
 }
@@ -2232,6 +2270,24 @@ fn min_in_flight_age(req: &AppendEntriesRequest<HearthRaftConfig>, now_micros: i
         .filter(|&leader_ts| leader_ts != 0)
         .map(|leader_ts| now_micros - leader_ts)
         .min()
+}
+
+/// Whether node `id` reports `learner` on `/readyz`
+/// (`cluster-membership-changes` design decision 4): it is not a voter of its
+/// newest `membership`, and either that membership holds it as a learner or
+/// the node joins a running cluster (`join_existing`). A joining node holds
+/// no membership until a member adds it, and while it catches up by log it
+/// applies memberships without it first.
+///
+/// A node without `join_existing` that holds no membership yet is a voter
+/// still to be reached by the initialiser's leader: not a learner.
+fn waits_as_learner(
+    id: u64,
+    membership: &Membership<u64, HearthNode>,
+    join_existing: bool,
+) -> bool {
+    !membership.voter_ids().any(|voter| voter == id)
+        && (join_existing || membership.get_node(&id).is_some())
 }
 
 /// The decision of [`ClusterEngine::not_ready_reason`], from the Raft
@@ -2616,6 +2672,7 @@ pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::Storage
         | ClusterError::ForwardRejected { .. }
         | ClusterError::AlreadyInitialized(_)
         | ClusterError::NotTheInitialiser { .. }
+        | ClusterError::JoinsExisting
         | ClusterError::MembershipRefused(_)) => {
             StorageError::Io(std::io::Error::other(format!("raft: {e}")))
         }
@@ -3050,6 +3107,41 @@ mod tests {
         assert_eq!(leader_gap(1, Some(1), None, 3), Some("no_quorum"));
         // A sole voter is its own quorum.
         assert_eq!(leader_gap(1, Some(1), None, 1), None);
+    }
+
+    /// `/readyz` `learner` (design decision 4): a node that is not a voter of
+    /// its newest membership waits as a learner when the membership holds it,
+    /// or when it joins a running cluster; a pristine node without
+    /// `join_existing` is a voter still to be reached, and a voter is not a
+    /// learner, `join_existing` or not.
+    #[test]
+    fn a_node_waits_as_a_learner_until_it_is_a_voter() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let membership = |voters: &[u64], learners: &[u64]| {
+            let nodes = voters
+                .iter()
+                .chain(learners)
+                .map(|id| (*id, HearthNode::default()))
+                .collect::<BTreeMap<_, _>>();
+            Membership::new(vec![voters.iter().copied().collect::<BTreeSet<_>>()], nodes)
+        };
+        assert!(waits_as_learner(4, &membership(&[1, 2, 3], &[4]), false));
+        assert!(waits_as_learner(4, &membership(&[1, 2, 3], &[4]), true));
+        assert!(
+            waits_as_learner(4, &membership(&[], &[]), true),
+            "a joining node before a member adds it"
+        );
+        assert!(
+            waits_as_learner(4, &membership(&[1, 2, 3], &[]), true),
+            "a joining node catching up through memberships without it"
+        );
+        assert!(
+            !waits_as_learner(2, &membership(&[], &[]), false),
+            "a pristine voter of a cold cluster"
+        );
+        assert!(!waits_as_learner(4, &membership(&[1, 2, 3, 4], &[]), true));
+        assert!(!waits_as_learner(1, &membership(&[1, 2, 3], &[]), false));
     }
 
     /// A data directory written by an earlier release (no persisted applied
@@ -4459,12 +4551,24 @@ mod tests {
     }
 
     /// [`clustered_node`] with a certificate `ca` signed.
-    #[allow(clippy::unwrap_used)]
     async fn clustered_node_of(
         ca: &TestCa,
         dir: &std::path::Path,
         node_id: u64,
         peers: &[u64],
+    ) -> ClusterEngine {
+        clustered_node_with(ca, dir, node_id, peers, false).await
+    }
+
+    /// [`clustered_node_of`], with `cluster.join_existing` set to
+    /// `join_existing`.
+    #[allow(clippy::unwrap_used)]
+    async fn clustered_node_with(
+        ca: &TestCa,
+        dir: &std::path::Path,
+        node_id: u64,
+        peers: &[u64],
+        join_existing: bool,
     ) -> ClusterEngine {
         use crate::config::PeerConfig;
 
@@ -4495,7 +4599,7 @@ mod tests {
             read_lag_threshold_ms: None,
             write_timeout_ms: None,
             experimental_opt_in: true,
-            join_existing: false,
+            join_existing,
         };
         ClusterEngine::build_clustered(inner, &config, &storage_cfg)
             .await
@@ -4643,6 +4747,49 @@ mod tests {
             .is_initialized()
             .await
             .unwrap());
+    }
+
+    /// cluster-membership-changes 3.5 (design decision 4): a node with
+    /// `cluster.join_existing` never initialises a cluster, even as the lowest
+    /// node ID in its `cluster.peers`, refuses the bootstrap, and reports
+    /// `learner` while it waits to be added. The same node without the key
+    /// initialises itself.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_joining_node_never_initialises_a_cluster() {
+        let ca = TestCa::new();
+        let dir = tempdir().unwrap();
+        let joining = clustered_node_with(&ca, dir.path(), 1, &[2, 3], true).await;
+        let members = joining.initial_members().cloned().unwrap();
+        assert_eq!(
+            members.keys().copied().collect::<Vec<_>>(),
+            [1],
+            "a joining node does not read cluster.peers"
+        );
+
+        let refused = joining.initialize_cluster(members).await;
+
+        assert!(
+            matches!(refused, Err(ClusterError::JoinsExisting)),
+            "{refused:?}"
+        );
+        assert_eq!(joining.cluster_id(), None);
+        assert_eq!(persisted_cluster_id(&joining), None);
+        let raft = joining.raft.as_ref().unwrap();
+        assert!(!raft.is_initialized().await.unwrap());
+        assert_eq!(joining.not_ready_reason(), Some("learner"));
+
+        let control_dir = tempdir().unwrap();
+        let designated = clustered_node_with(&ca, control_dir.path(), 1, &[2, 3], false).await;
+        assert!(
+            designated.cluster_id().is_some(),
+            "the lowest node ID initialises itself without the key"
+        );
+        assert_eq!(
+            designated.not_ready_reason(),
+            Some("no_leader"),
+            "a voter that cannot reach a quorum is not a learner"
+        );
     }
 
     /// Sends node 2 a heartbeat from node 1 that echoes `echo`, through the

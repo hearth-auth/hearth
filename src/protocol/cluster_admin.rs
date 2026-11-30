@@ -34,7 +34,8 @@ use crate::protocol::http::{extract_cluster_admin_auth, AppState};
 /// Only the designated initialiser, the lowest node ID in that membership,
 /// may call it (it also initialises itself at start-up); any other node
 /// answers 409 and writes nothing. On an initialised node it writes nothing
-/// either, no cluster ID included, and answers 409.
+/// either, no cluster ID included, and answers 409. A node with
+/// `cluster.join_existing` answers 409 too: it never initialises a cluster.
 ///
 /// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_bootstrap(
@@ -58,7 +59,9 @@ pub(crate) async fn admin_cluster_bootstrap(
     if let Err(e) = cluster.initialize_cluster(members).await {
         let status = if matches!(
             e,
-            ClusterError::AlreadyInitialized(_) | ClusterError::NotTheInitialiser { .. }
+            ClusterError::AlreadyInitialized(_)
+                | ClusterError::NotTheInitialiser { .. }
+                | ClusterError::JoinsExisting
         ) {
             StatusCode::CONFLICT
         } else {
