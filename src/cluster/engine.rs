@@ -274,7 +274,7 @@ const MAX_ROUTING_ROUNDS: usize = 4;
 /// Upper bound of the Raft election timeout, in milliseconds. A leader that
 /// no quorum has acknowledged for longer than this may already be replaced:
 /// a majority elsewhere can elect a new leader after one election timeout.
-const ELECTION_TIMEOUT_MAX_MS: u64 = 3000;
+pub(crate) const ELECTION_TIMEOUT_MAX_MS: u64 = 3000;
 
 /// How long the leader waits for a follower to answer a snapshot chunk, in
 /// milliseconds. openraft applies it to every chunk, and the answer to the
@@ -550,27 +550,21 @@ impl ClusterEngine {
             .with_removal(Arc::clone(&removal));
         let membership = membership::MembershipOps::new(network_factory.peer_acks());
         let preflight = preflight::Preflight::new(network_factory.node_info_client());
+        let asks_when_silent = network_factory.node_info_client();
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
         };
 
-        let raft_config = Arc::new(
-            raft_config()
-                .validate()
-                .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?,
-        );
-
-        let raft = openraft::Raft::<HearthRaftConfig>::new(
+        let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;
+        removal::start(
+            &raft,
             config.node_id,
-            raft_config,
-            network_factory,
-            log_store,
-            state_machine,
-        )
-        .await
-        .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
-        removal::start(&raft, config.node_id, &removal, removed_mark, &retired);
+            &removal,
+            removed_mark,
+            &retired,
+            asks_when_silent,
+        );
         let peers_drift = peers_drift::start(&raft, config);
 
         let write_timeout = write_timeout_of(config);
@@ -866,9 +860,18 @@ impl ClusterEngine {
             .is_some_and(|drift| drift.load(std::sync::atomic::Ordering::Acquire))
     }
 
+    /// Tells the removal's silence watch that this node accepted an RPC from
+    /// its leader (`cluster-membership-changes` task 3.10).
+    fn heard_from_leader(&self) {
+        if let Some(removal) = &self.removal {
+            removal.heard_from_leader();
+        }
+    }
+
     /// Initial cluster membership map built from config at startup.
     ///
-    /// Contains self + all configured peers. Used by the bootstrap HTTP
+    /// Contains self + all configured peers (self only on a node with
+    /// `cluster.join_existing`). Used by the bootstrap HTTP
     /// handler to call [`Self::initialize_cluster`] without needing to
     /// re-parse `hearth.yaml`. `None` in single-node mode.
     pub fn initial_members(&self) -> Option<&BTreeMap<u64, HearthNode>> {
@@ -1863,6 +1866,11 @@ impl IncomingRpcDispatch for ClusterEngine {
             openraft::raft::AppendEntriesResponse::Success
                 | openraft::raft::AppendEntriesResponse::PartialSuccess(_)
         );
+        // A conflict comes from a leader this node follows too: only a
+        // higher vote is a stale one.
+        if !matches!(resp, openraft::raft::AppendEntriesResponse::HigherVote(_)) {
+            self.heard_from_leader();
+        }
         Ok(LeaderRpcAnswer {
             payload: wire::encode(&resp)?,
             accepted,
@@ -1897,6 +1905,9 @@ impl IncomingRpcDispatch for ClusterEngine {
         // openraft answers a chunk with its own vote, and refuses one whose
         // sender's vote is below it.
         let accepted = sender_vote >= resp.vote;
+        if accepted {
+            self.heard_from_leader();
+        }
         Ok(LeaderRpcAnswer {
             payload: wire::encode(&resp)?,
             accepted,
@@ -2568,6 +2579,29 @@ impl Drop for WriteInFlight<'_> {
         self.0.fetch_sub(1, Ordering::SeqCst);
         crate::metrics::metrics().storage_writes_in_flight.dec();
     }
+}
+
+/// The Raft instance of node `node_id`, on the validated [`raft_config`].
+async fn new_raft(
+    node_id: u64,
+    network_factory: HearthNetworkFactory,
+    log_store: HearthLogStore,
+    state_machine: HearthStateMachine,
+) -> Result<openraft::Raft<HearthRaftConfig>, ClusterBuildError> {
+    let raft_config = Arc::new(
+        raft_config()
+            .validate()
+            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?,
+    );
+    openraft::Raft::<HearthRaftConfig>::new(
+        node_id,
+        raft_config,
+        network_factory,
+        log_store,
+        state_machine,
+    )
+    .await
+    .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))
 }
 
 /// This node's removed state, read from `raft.db` (see [`removal`]), and

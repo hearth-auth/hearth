@@ -777,6 +777,27 @@ async fn assert_inert(engine: &ClusterEngine, id: u64, term: u64) {
     }
 }
 
+/// 3.10: a learner removed while it keeps running learns it was removed. The
+/// leader stops replicating to it once it appends the membership without
+/// it, and a learner never campaigns, so no peer answers it `REMOVED` on its
+/// own. After two election timeouts with no `AppendEntries` it asks its
+/// last leader for its node info, and the leader's `REMOVED` answer makes it
+/// removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_learner_that_keeps_running_learns_it_was_removed() {
+    let mut cluster = ThreeNodes::start().await;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    let addr = cluster.start_spare(4).await.addr.clone();
+    leader.add_learner(4, addr).await.unwrap();
+    let learner = Arc::clone(&cluster.node(4).cluster);
+    wait_caught_up(&leader, &learner).await;
+
+    leader.remove(4).await.unwrap();
+    wait_removed(&learner, 4).await;
+    drop(learner);
+    cluster.shutdown();
+}
+
 /// 2.9: a voter removed while it keeps running learns it was removed from a
 /// peer's `REMOVED` answer, stops campaigning, and reports `removed`
 /// (design decision 6). After a restart on its data directory it does so at
