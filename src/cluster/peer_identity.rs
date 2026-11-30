@@ -213,6 +213,9 @@ pub enum PeerRpc {
     /// `GetNodeInfo`, from a leader before a promotion (the preflight). Not
     /// a Raft RPC: a node without a cluster ID adopts none from it.
     GetNodeInfo,
+    /// `ForwardMembershipChange`, from a follower: an operator's
+    /// `/admin/cluster/members` call. Not a Raft RPC.
+    ForwardMembershipChange,
 }
 
 impl PeerRpc {
@@ -620,7 +623,12 @@ mod tests {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, pristine);
             assert_eq!(got, Ok(Admission::AdoptClusterId(A)), "{rpc:?}");
         }
-        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite, PeerRpc::GetNodeInfo] {
+        for rpc in [
+            PeerRpc::Vote,
+            PeerRpc::ForwardWrite,
+            PeerRpc::GetNodeInfo,
+            PeerRpc::ForwardMembershipChange,
+        ] {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, pristine);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
         }
@@ -647,7 +655,12 @@ mod tests {
             let got = admit(local(None), &claim(None, 1, 2), Some(1), rpc, member);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?} without an ID");
         }
-        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite, PeerRpc::GetNodeInfo] {
+        for rpc in [
+            PeerRpc::Vote,
+            PeerRpc::ForwardWrite,
+            PeerRpc::GetNodeInfo,
+            PeerRpc::ForwardMembershipChange,
+        ] {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, member);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
         }
@@ -664,6 +677,7 @@ mod tests {
             PeerRpc::Vote,
             PeerRpc::ForwardWrite,
             PeerRpc::GetNodeInfo,
+            PeerRpc::ForwardMembershipChange,
         ];
         let cases = [
             (Some(A), Ok(Admission::Serve)),

@@ -5509,6 +5509,16 @@
         },
         "description": "A reading of a follower's monotonic clock."
       },
+      "v1ForwardMembershipChangeResponse": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "string",
+            "format": "byte"
+          }
+        },
+        "description": "ForwardMembershipChange RPC response.\nPayload is CBOR-encoded hearth::cluster::members::ForwardedMembersOutcome."
+      },
       "v1ForwardWriteResponse": {
         "type": "object",
         "properties": {

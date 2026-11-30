@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file hearth/cluster/v1/raft.proto.
  */
 export const file_hearth_cluster_v1_raft: GenFile = /*@__PURE__*/
-  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSKqAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcEIbChlfbGVhZGVyX3F1b3J1bV9hY2tfYWdlX21zImIKFUFwcGVuZEVudHJpZXNSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMEjgKDmZvbGxvd2VyX3N0YW1wGAIgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcCI8Cg1Gb2xsb3dlclN0YW1wEhUKDXByb2Nlc3NfZXBvY2gYASABKAQSFAoMbW9ub3RvbmljX21zGAIgASgEIh4KC1ZvdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiHwoMVm90ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiKQoWSW5zdGFsbFNuYXBzaG90UmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIioKF0luc3RhbGxTbmFwc2hvdFJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiJgoTRm9yd2FyZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIicKFEZvcndhcmRXcml0ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiFAoSR2V0Tm9kZUluZm9SZXF1ZXN0IqQBChNHZXROb2RlSW5mb1Jlc3BvbnNlEg8KB25vZGVfaWQYASABKAQSFwoKY2x1c3Rlcl9pZBgCIAEoCUgAiAEBEhUKDWJ1aWxkX3ZlcnNpb24YAyABKAkSPQoRc2lnbmluZ19rZXlfY2hlY2sYBCABKA4yIi5oZWFydGguY2x1c3Rlci52MS5TaWduaW5nS2V5Q2hlY2tCDQoLX2NsdXN0ZXJfaWQqkwEKD1NpZ25pbmdLZXlDaGVjaxIhCh1TSUdOSU5HX0tFWV9DSEVDS19VTlNQRUNJRklFRBAAEh4KGlNJR05JTkdfS0VZX0NIRUNLX05PVF9IRUxEEAESHwobU0lHTklOR19LRVlfQ0hFQ0tfVU5XUkFQUEVEEAISHAoYU0lHTklOR19LRVlfQ0hFQ0tfRkFJTEVEEAMy4wMKC1JhZnRTZXJ2aWNlEmIKDUFwcGVuZEVudHJpZXMSJy5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVxdWVzdBooLmhlYXJ0aC5jbHVzdGVyLnYxLkFwcGVuZEVudHJpZXNSZXNwb25zZRJHCgRWb3RlEh4uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlcXVlc3QaHy5oZWFydGguY2x1c3Rlci52MS5Wb3RlUmVzcG9uc2USaAoPSW5zdGFsbFNuYXBzaG90EikuaGVhcnRoLmNsdXN0ZXIudjEuSW5zdGFsbFNuYXBzaG90UmVxdWVzdBoqLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlc3BvbnNlEl8KDEZvcndhcmRXcml0ZRImLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRXcml0ZVJlcXVlc3QaJy5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXNwb25zZRJcCgtHZXROb2RlSW5mbxIlLmhlYXJ0aC5jbHVzdGVyLnYxLkdldE5vZGVJbmZvUmVxdWVzdBomLmhlYXJ0aC5jbHVzdGVyLnYxLkdldE5vZGVJbmZvUmVzcG9uc2VCQ1pBZ2l0aHViLmNvbS9oZWFydGhkYi9oZWFydGgvc2Rrcy9nby9nZW5lcmF0ZWQvY2x1c3Rlci92MTtjbHVzdGVydjFiBnByb3RvMw");
+  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSKqAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcEIbChlfbGVhZGVyX3F1b3J1bV9hY2tfYWdlX21zImIKFUFwcGVuZEVudHJpZXNSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMEjgKDmZvbGxvd2VyX3N0YW1wGAIgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcCI8Cg1Gb2xsb3dlclN0YW1wEhUKDXByb2Nlc3NfZXBvY2gYASABKAQSFAoMbW9ub3RvbmljX21zGAIgASgEIh4KC1ZvdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiHwoMVm90ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiKQoWSW5zdGFsbFNuYXBzaG90UmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIioKF0luc3RhbGxTbmFwc2hvdFJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiJgoTRm9yd2FyZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIicKFEZvcndhcmRXcml0ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiMQoeRm9yd2FyZE1lbWJlcnNoaXBDaGFuZ2VSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiMgofRm9yd2FyZE1lbWJlcnNoaXBDaGFuZ2VSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMIhQKEkdldE5vZGVJbmZvUmVxdWVzdCKkAQoTR2V0Tm9kZUluZm9SZXNwb25zZRIPCgdub2RlX2lkGAEgASgEEhcKCmNsdXN0ZXJfaWQYAiABKAlIAIgBARIVCg1idWlsZF92ZXJzaW9uGAMgASgJEj0KEXNpZ25pbmdfa2V5X2NoZWNrGAQgASgOMiIuaGVhcnRoLmNsdXN0ZXIudjEuU2lnbmluZ0tleUNoZWNrQg0KC19jbHVzdGVyX2lkKpMBCg9TaWduaW5nS2V5Q2hlY2sSIQodU0lHTklOR19LRVlfQ0hFQ0tfVU5TUEVDSUZJRUQQABIeChpTSUdOSU5HX0tFWV9DSEVDS19OT1RfSEVMRBABEh8KG1NJR05JTkdfS0VZX0NIRUNLX1VOV1JBUFBFRBACEhwKGFNJR05JTkdfS0VZX0NIRUNLX0ZBSUxFRBADMuYECgtSYWZ0U2VydmljZRJiCg1BcHBlbmRFbnRyaWVzEicuaGVhcnRoLmNsdXN0ZXIudjEuQXBwZW5kRW50cmllc1JlcXVlc3QaKC5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVzcG9uc2USRwoEVm90ZRIeLmhlYXJ0aC5jbHVzdGVyLnYxLlZvdGVSZXF1ZXN0Gh8uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlc3BvbnNlEmgKD0luc3RhbGxTbmFwc2hvdBIpLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlcXVlc3QaKi5oZWFydGguY2x1c3Rlci52MS5JbnN0YWxsU25hcHNob3RSZXNwb25zZRJfCgxGb3J3YXJkV3JpdGUSJi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXF1ZXN0GicuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZFdyaXRlUmVzcG9uc2USXAoLR2V0Tm9kZUluZm8SJS5oZWFydGguY2x1c3Rlci52MS5HZXROb2RlSW5mb1JlcXVlc3QaJi5oZWFydGguY2x1c3Rlci52MS5HZXROb2RlSW5mb1Jlc3BvbnNlEoABChdGb3J3YXJkTWVtYmVyc2hpcENoYW5nZRIxLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVxdWVzdBoyLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVzcG9uc2VCQ1pBZ2l0aHViLmNvbS9oZWFydGhkYi9oZWFydGgvc2Rrcy9nby9nZW5lcmF0ZWQvY2x1c3Rlci92MTtjbHVzdGVydjFiBnByb3RvMw");
 
 /**
  * AppendEntries RPC request.
@@ -234,6 +234,46 @@ export const ForwardWriteResponseSchema: GenMessage<ForwardWriteResponse> = /*@_
   messageDesc(file_hearth_cluster_v1_raft, 8);
 
 /**
+ * ForwardMembershipChange RPC request.
+ * Payload is CBOR-encoded hearth::cluster::members::MembersCall.
+ *
+ * @generated from message hearth.cluster.v1.ForwardMembershipChangeRequest
+ */
+export type ForwardMembershipChangeRequest = Message<"hearth.cluster.v1.ForwardMembershipChangeRequest"> & {
+  /**
+   * @generated from field: bytes payload = 1;
+   */
+  payload: Uint8Array;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.ForwardMembershipChangeRequest.
+ * Use `create(ForwardMembershipChangeRequestSchema)` to create a new message.
+ */
+export const ForwardMembershipChangeRequestSchema: GenMessage<ForwardMembershipChangeRequest> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 9);
+
+/**
+ * ForwardMembershipChange RPC response.
+ * Payload is CBOR-encoded hearth::cluster::members::ForwardedMembersOutcome.
+ *
+ * @generated from message hearth.cluster.v1.ForwardMembershipChangeResponse
+ */
+export type ForwardMembershipChangeResponse = Message<"hearth.cluster.v1.ForwardMembershipChangeResponse"> & {
+  /**
+   * @generated from field: bytes payload = 1;
+   */
+  payload: Uint8Array;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.ForwardMembershipChangeResponse.
+ * Use `create(ForwardMembershipChangeResponseSchema)` to create a new message.
+ */
+export const ForwardMembershipChangeResponseSchema: GenMessage<ForwardMembershipChangeResponse> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 10);
+
+/**
  * GetNodeInfo RPC request. Empty: the node it asks is named by the target
  * node ID in the peer identity metadata.
  *
@@ -247,7 +287,7 @@ export type GetNodeInfoRequest = Message<"hearth.cluster.v1.GetNodeInfoRequest">
  * Use `create(GetNodeInfoRequestSchema)` to create a new message.
  */
 export const GetNodeInfoRequestSchema: GenMessage<GetNodeInfoRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 9);
+  messageDesc(file_hearth_cluster_v1_raft, 11);
 
 /**
  * GetNodeInfo RPC response: what the node says about itself.
@@ -291,7 +331,7 @@ export type GetNodeInfoResponse = Message<"hearth.cluster.v1.GetNodeInfoResponse
  * Use `create(GetNodeInfoResponseSchema)` to create a new message.
  */
 export const GetNodeInfoResponseSchema: GenMessage<GetNodeInfoResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 10);
+  messageDesc(file_hearth_cluster_v1_raft, 12);
 
 /**
  * The outcome of a node's attempt to unwrap the system realm's global
@@ -411,6 +451,23 @@ export const RaftService: GenService<{
     methodKind: "unary";
     input: typeof GetNodeInfoRequestSchema;
     output: typeof GetNodeInfoResponseSchema;
+  },
+  /**
+   * A follower forwards one /admin/cluster/members call to the leader: a
+   * membership change, or a read of the membership (only the leader knows
+   * each member's matched index, lag and last contact). The leader runs it
+   * and answers its outcome and the membership after it, or refuses it.
+   * Node-to-node only: it has no google.api.http binding and no REST route.
+   * It passes the same peer identity checks as every other RPC here, and the
+   * leader trusts the caller the forwarding peer names, as it trusts a
+   * forwarded write.
+   *
+   * @generated from rpc hearth.cluster.v1.RaftService.ForwardMembershipChange
+   */
+  forwardMembershipChange: {
+    methodKind: "unary";
+    input: typeof ForwardMembershipChangeRequestSchema;
+    output: typeof ForwardMembershipChangeResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_hearth_cluster_v1_raft, 0);

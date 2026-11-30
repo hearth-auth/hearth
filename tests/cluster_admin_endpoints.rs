@@ -870,3 +870,88 @@ async fn on_a_cluster_each_members_route_answers_its_documented_body() {
 
     cluster.shutdown();
 }
+
+/// 3.2: each route called on a follower gets the leader's answer (the leader
+/// answers the same call the same way).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
+    let mut cluster = ThreeNodes::start().await;
+    let leader_id = cluster.leader_id;
+    let followers: Vec<u64> = cluster.followers().iter().map(|n| n.id).collect();
+    let (via, replaced) = (followers[0], followers[1]);
+    let leader = NodeApi::on(&cluster.leader().cluster).await;
+    let follower = NodeApi::on(&cluster.node(via).cluster).await;
+    let addr4 = cluster.start_spare(4).await.addr.clone();
+    let addr5 = cluster.start_spare(5).await.addr.clone();
+
+    // Each call on the follower, then the same call on the leader: a
+    // repeated call changes nothing, so the leader answers what the follower
+    // got from it.
+    let calls: Vec<(&str, String, Option<Value>, StatusCode)> = vec![
+        (
+            "POST",
+            "/admin/cluster/members".to_string(),
+            Some(json!({"node_id": 4, "address": addr4})),
+            StatusCode::ACCEPTED,
+        ),
+        (
+            "POST",
+            "/admin/cluster/members/4/promote".to_string(),
+            None,
+            StatusCode::OK,
+        ),
+        (
+            "POST",
+            "/admin/cluster/members".to_string(),
+            Some(json!({"node_id": 5, "address": addr5})),
+            StatusCode::ACCEPTED,
+        ),
+        (
+            "POST",
+            format!("/admin/cluster/members/{replaced}/replace"),
+            Some(json!({"new_node_id": 5})),
+            StatusCode::OK,
+        ),
+        (
+            "DELETE",
+            "/admin/cluster/members/4".to_string(),
+            None,
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            "/admin/cluster/members".to_string(),
+            None,
+            StatusCode::OK,
+        ),
+    ];
+    let mut last = Value::Null;
+    for (method, path, body, expected) in calls {
+        let (status, got) = follower
+            .call_past_catch_up(method, &path, body.clone())
+            .await;
+        assert_eq!(status, expected, "{method} {path} on the follower: {got}");
+        let (status, on_leader) = leader.call(method, &path, body).await;
+        assert_eq!(
+            status, expected,
+            "{method} {path} on the leader: {on_leader}"
+        );
+        assert_eq!(
+            stable(&got),
+            stable(&on_leader),
+            "{method} {path}: the follower's answer is not the leader's"
+        );
+        last = got;
+    }
+    let mut voters = vec![leader_id, via, 5];
+    voters.sort_unstable();
+    let mut retired = vec![replaced, 4];
+    retired.sort_unstable();
+    assert_members(&last, leader_id, &voters, &[], &retired);
+    // Only the leader knows how far each member has matched its log.
+    for voter in last["voters"].as_array().expect("a voter array") {
+        assert!(voter["matched_index"].is_u64(), "{voter}");
+    }
+
+    cluster.shutdown();
+}

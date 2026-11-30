@@ -5,9 +5,16 @@
 //! the leader knows how far each member has matched its log and when each
 //! last acknowledged it. A membership change answers the view after it.
 //!
+//! A follower forwards each call to the leader over the
+//! `ForwardMembershipChange` peer RPC: a [`MembersCall`] there, a
+//! [`ForwardedMembersOutcome`] back, each CBOR-encoded.
+//!
 //! Not on the hot path: an operator call.
 
 use serde::{Deserialize, Serialize};
+
+use crate::cluster::membership_plan::{MembershipRequest, Refusal};
+use crate::cluster::MembershipChange;
 
 /// A member's role in the configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,9 +82,56 @@ impl MembersView {
     }
 }
 
+/// One `/admin/cluster/members` call, as a follower forwards it to the
+/// leader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MembersCall {
+    /// `GET /admin/cluster/members`.
+    List,
+    /// A membership change.
+    Change(MembershipRequest),
+}
+
+/// The leader's answer to a forwarded [`MembersCall`]. Every refusal the
+/// leader decides on travels in it; only a transport failure does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ForwardedMembersOutcome {
+    /// The call ran: what a change did (`None` for a [`MembersCall::List`]),
+    /// and the membership after it.
+    Done {
+        /// What the change did.
+        change: Option<MembershipChange>,
+        /// The leader's view of the membership after it.
+        view: MembersView,
+    },
+    /// The leader's planner refused the change; nothing was proposed.
+    Refused(Refusal),
+    /// The receiver does not lead; nothing was proposed. Carries the leader
+    /// it knows of, for one retry there. A receiver that knows of no leader
+    /// answers [`Refusal::Unavailable`].
+    NotLeader {
+        /// The leader the receiver knows of.
+        leader_id: u64,
+    },
+    /// The change was proposed and its commit was not confirmed in time.
+    Unknown {
+        /// Why its outcome is unknown.
+        reason: String,
+    },
+    /// The call failed before it proposed anything, or the leader could
+    /// not read the membership after it.
+    Failed {
+        /// Why.
+        reason: String,
+    },
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::cluster::membership_plan::NotReady;
+    use crate::cluster::wire;
 
     fn member(node_id: u64, role: MemberRole) -> MemberView {
         MemberView {
@@ -105,5 +159,63 @@ mod tests {
         assert!(!view.is_joint());
         view.voter_sets.push(vec![1, 2, 4]);
         assert!(view.is_joint());
+    }
+
+    /// 3.2: each call and each outcome a follower and the leader exchange
+    /// over `ForwardMembershipChange` comes back from the wire as it went.
+    #[test]
+    fn each_forwarded_call_and_outcome_survives_the_wire() {
+        let view = MembersView {
+            leader_id: Some(1),
+            voters: vec![MemberView {
+                matched_index: Some(42),
+                lag: Some(0),
+                last_contact_ms: Some(0),
+                ..member(1, MemberRole::Voter)
+            }],
+            learners: vec![member(4, MemberRole::Learner)],
+            voter_sets: vec![vec![1]],
+            retired: vec![3],
+        };
+        let calls = [
+            MembersCall::List,
+            MembersCall::Change(MembershipRequest::Add {
+                node_id: 4,
+                addr: "10.0.0.4:8421".to_string(),
+            }),
+            MembersCall::Change(MembershipRequest::Promote { node_id: 4 }),
+            MembersCall::Change(MembershipRequest::Remove { node_id: 4 }),
+            MembersCall::Change(MembershipRequest::Replace { dead: 2, new: 4 }),
+        ];
+        for call in calls {
+            let back: MembersCall = wire::decode(&wire::encode(&call).unwrap()).unwrap();
+            assert_eq!(back, call);
+        }
+        let outcomes = [
+            ForwardedMembersOutcome::Done {
+                change: Some(MembershipChange::Committed { log_index: 9 }),
+                view: view.clone(),
+            },
+            ForwardedMembersOutcome::Done {
+                change: Some(MembershipChange::Unchanged),
+                view: view.clone(),
+            },
+            ForwardedMembersOutcome::Done { change: None, view },
+            ForwardedMembersOutcome::Refused(Refusal::LearnerNotReady(NotReady::KekMismatch)),
+            ForwardedMembersOutcome::Refused(Refusal::WrongRole { node_id: 9 }),
+            ForwardedMembersOutcome::NotLeader { leader_id: 2 },
+            ForwardedMembersOutcome::Refused(Refusal::Unavailable),
+            ForwardedMembersOutcome::Unknown {
+                reason: "not committed in time".to_string(),
+            },
+            ForwardedMembersOutcome::Failed {
+                reason: "raft stopped".to_string(),
+            },
+        ];
+        for outcome in outcomes {
+            let back: ForwardedMembersOutcome =
+                wire::decode(&wire::encode(&outcome).unwrap()).unwrap();
+            assert_eq!(back, outcome);
+        }
     }
 }

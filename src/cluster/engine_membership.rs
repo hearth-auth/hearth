@@ -28,11 +28,11 @@ use crate::cluster::membership_plan::{
     plan_membership_change, CurrentMembership, LeaderView, Leadership, MembershipRequest, NotReady,
     Plan, Readiness, Refusal,
 };
-use crate::cluster::network::PeerAcks;
+use crate::cluster::network::{HearthNetworkFactory, MembersForwarder, PeerAcks};
 use crate::cluster::types::{HearthNode, HearthRaftConfig, RaftCommand};
 
 /// What a membership call did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MembershipChange {
     /// The request's target state already held: nothing was proposed.
     Unchanged,
@@ -68,20 +68,31 @@ pub(super) struct MembershipOps {
     /// that runs the change, so it is held until the change ends, even when
     /// the caller stopped waiting.
     permit: Arc<Semaphore>,
+    /// Sends an `/admin/cluster/members` call that reached this node as a
+    /// follower to the leader.
+    forwarder: Arc<MembersForwarder>,
 }
 
 impl MembershipOps {
-    /// The membership state of a node whose peer clients record `acks`.
-    pub(super) fn new(acks: Arc<PeerAcks>) -> Self {
+    /// The membership state of a node whose peer clients `network` makes:
+    /// they record each peer's acknowledgements, and forward this node's
+    /// members calls to the leader.
+    pub(super) fn new(network: &HearthNetworkFactory) -> Self {
         Self {
-            acks,
+            acks: network.peer_acks(),
             permit: Arc::new(Semaphore::new(1)),
+            forwarder: Arc::new(network.members_forwarder()),
         }
     }
 
     /// Each peer's latest acknowledgement of this node as leader.
     pub(super) fn acks(&self) -> &PeerAcks {
         &self.acks
+    }
+
+    /// The client that forwards a members call to the leader.
+    pub(super) fn forwarder(&self) -> &MembersForwarder {
+        &self.forwarder
     }
 
     /// Finishes, in its own task, a joint configuration this node finds as

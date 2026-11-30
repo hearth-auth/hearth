@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openraft::{ChangeMembers, Membership};
+use serde::{Deserialize, Serialize};
 
 use crate::cluster::types::HearthNode;
 
@@ -42,8 +43,9 @@ pub const MIN_VOTERS: usize = 3;
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
-/// A membership change an operator asks for (design decision 1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A membership change an operator asks for (design decision 1). A
+/// follower forwards it to the leader over `ForwardMembershipChange`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MembershipRequest {
     /// `POST /admin/cluster/members`: add `node_id`, at `addr`, as a learner.
     Add {
@@ -123,7 +125,7 @@ pub enum Readiness {
 
 /// Why a learner may not become a voter yet (design decisions 3 and 6).
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NotReady {
     /// Its matched index is not close enough to the leader's last log index.
     NotCaughtUp,
@@ -248,7 +250,7 @@ impl VoterChange {
 /// Why the planner refused a request. Each variant names the answer design
 /// decision 7 gives it.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     /// This node does not lead and knows no leader: `503`
     /// `HEARTH_CLUSTER_UNAVAILABLE`.
