@@ -46,7 +46,7 @@ async fn healthz() -> impl IntoResponse {
 /// leader, or a leader no quorum has acknowledged, cannot commit a write; and
 /// a node started on a store that needs no start-up writes serves HTTP before
 /// any quorum exists. It reported ready then. The body names the reason:
-/// `"cluster": "no_leader"`, `"no_quorum"`, `"not_in_contact"`,
+/// `"cluster": "removed"`, `"no_leader"`, `"no_quorum"`, `"not_in_contact"`,
 /// `"replication_lag"` or `"installing_snapshot"` (see
 /// [`ClusterEngine::not_ready_reason`](crate::cluster::ClusterEngine::not_ready_reason)).
 async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {

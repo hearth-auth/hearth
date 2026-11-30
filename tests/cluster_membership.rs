@@ -1,6 +1,9 @@
 //! Online membership changes on a real cluster (`cluster-membership-changes`
-//! tasks 2.4 to 2.6): add a learner, promote it, remove a voter or a learner,
-//! and replace a dead voter, through `ClusterEngine` on the leader.
+//! tasks 2.4 to 2.9): add a learner, promote it, remove a voter or a learner,
+//! and replace a dead voter, through `ClusterEngine` on the leader; a joint
+//! configuration a leader left is finished by the next one; a learner cut off
+//! is not promoted; a partition in the joint phase converges after the heal;
+//! a removed node goes inert.
 //!
 //! Three real nodes on loopback, plus spare nodes started pristine to be
 //! added (`tests/cluster_fixture/`); nextest runs this binary in the
@@ -11,11 +14,12 @@
 mod cluster_fixture;
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use cluster_fixture::{blocking, realm, wait_converged, wait_ready, ThreeNodes};
-use hearth::cluster::membership_plan::Refusal;
+use hearth::cluster::membership_plan::{NotReady, Refusal};
 use hearth::cluster::{ClusterEngine, ClusterError, MembershipChange};
 use hearth::core::RealmId;
 
@@ -93,22 +97,140 @@ async fn wait_converged_to(engine: &ClusterEngine, target: u64) {
     }
 }
 
-/// Promotes `id`, retrying while the leader does not yet see it caught up
-/// on two metrics reports in a row (design decision 6).
-async fn promote_when_ready(leader: &ClusterEngine, id: u64) -> MembershipChange {
+/// Runs a promote or replace `call`, again while the leader does not yet
+/// see the learner caught up on two metrics reports in a row (design
+/// decision 6). Returns the first other answer.
+async fn when_ready<F, Fut>(mut call: F) -> Result<MembershipChange, ClusterError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<MembershipChange, ClusterError>>,
+{
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
-        match leader.promote(id).await {
+        match call().await {
             Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(reason))) => {
                 assert!(
                     tokio::time::Instant::now() < deadline,
-                    "learner {id} was not ready within {WAIT:?}: {reason:?}"
+                    "the learner was not ready within {WAIT:?}: {reason:?}"
                 );
                 // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            other => return other.unwrap_or_else(|e| panic!("promote {id} failed: {e}")),
+            other => return other,
         }
+    }
+}
+
+/// Promotes `id` once the leader sees it caught up.
+async fn promote_when_ready(leader: &ClusterEngine, id: u64) -> MembershipChange {
+    when_ready(|| leader.promote(id))
+        .await
+        .unwrap_or_else(|e| panic!("promote {id} failed: {e}"))
+}
+
+/// How long the leader holds each RPC it sends in the tests that cut a
+/// change off in its joint phase: below openraft's 250 ms `AppendEntries`
+/// timeout (one heartbeat interval), so replication still works, and long
+/// enough for the test to cut the leader off before an entry it has just
+/// appended leaves it.
+const JOINT_WINDOW: Duration = Duration::from_millis(150);
+
+/// Holds every RPC the leader sends for [`JOINT_WINDOW`] before it leaves.
+fn slow_leader(cluster: &ThreeNodes) {
+    let leader = cluster.leader();
+    for peer in cluster.followers() {
+        leader.faults.delay(peer.id, JOINT_WINDOW);
+    }
+}
+
+/// Whether `engine`'s newest membership is the uniform configuration with
+/// `voters` and no learner.
+fn is_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
+    let m = engine.raft_metrics().unwrap();
+    m.membership_config.membership().get_joint_config().len() == 1
+        && roles(engine) == (voters.clone(), BTreeSet::new())
+}
+
+/// Whether `engine`'s newest membership is a joint configuration.
+fn is_joint(engine: &ClusterEngine) -> bool {
+    let m = engine.raft_metrics().unwrap();
+    m.membership_config.membership().get_joint_config().len() > 1
+}
+
+/// Whether `engine` has applied the uniform configuration with `voters`:
+/// only a committed entry is applied.
+fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
+    let m = engine.raft_metrics().unwrap();
+    let at = m.membership_config.log_id().map_or(0, |l| l.index);
+    is_uniform(engine, voters) && cluster_fixture::applied(engine) >= at
+}
+
+/// Waits until the leader's newest membership is `what`, as `holds` reads
+/// it. Polls every millisecond: [`JOINT_WINDOW`] is the time left before
+/// the entry just appended leaves the leader.
+async fn wait_appended(leader: &ClusterEngine, what: &str, holds: impl Fn(&ClusterEngine) -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !holds(leader) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the leader did not append {what} within {WAIT:?}"
+        );
+        // AUDIT: justified-sleep: tight poll of the leader's metrics; the test must act within JOINT_WINDOW of the append
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Waits until the leader has appended the uniform configuration with
+/// `voters`. openraft proposes it only once the joint entry has committed
+/// and applied, so the change is then between its two entries.
+async fn wait_uniform_appended(leader: &ClusterEngine, voters: &BTreeSet<u64>) {
+    let what = format!("the uniform configuration {voters:?}");
+    wait_appended(leader, &what, |e| is_uniform(e, voters)).await;
+}
+
+/// Waits until every node of `nodes` has applied the uniform configuration
+/// with `voters`.
+async fn wait_applied_uniform(cluster: &ThreeNodes, nodes: &[u64], voters: &BTreeSet<u64>) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !nodes
+        .iter()
+        .all(|id| has_applied_uniform(&cluster.node(*id).cluster, voters))
+    {
+        let seen: Vec<_> = nodes
+            .iter()
+            .map(|id| {
+                let m = cluster.node(*id).cluster.raft_metrics().unwrap();
+                (
+                    *id,
+                    m.membership_config.membership().get_joint_config().clone(),
+                )
+            })
+            .collect();
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "nodes {nodes:?} did not commit the voter set {voters:?} within {WAIT:?}: {seen:?}"
+        );
+        // AUDIT: justified-sleep: poll interval for the nodes' applied membership; openraft has no apply notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The engine of the node of `among` that leads, once one does.
+async fn leader_among(cluster: &ThreeNodes, among: &BTreeSet<u64>) -> Arc<ClusterEngine> {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        if let Some(id) = among.iter().find(|id| {
+            let m = cluster.node(**id).cluster.raft_metrics().unwrap();
+            m.state.is_leader()
+        }) {
+            return Arc::clone(&cluster.node(*id).cluster);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "none of {among:?} led within {WAIT:?}"
+        );
+        // AUDIT: justified-sleep: poll interval for an election; openraft has no leadership notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -299,20 +421,9 @@ async fn a_dead_voter_is_replaced_by_a_learner_in_one_joint_change() {
     let new = Arc::clone(&cluster.node(4).cluster);
     wait_caught_up(&leader, &new).await;
 
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let change = loop {
-        match leader.replace(dead, 4).await {
-            Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(reason))) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "learner 4 was not ready within {WAIT:?}: {reason:?}"
-                );
-                // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            other => break other.unwrap_or_else(|e| panic!("replace {dead} by 4 failed: {e}")),
-        }
-    };
+    let change = when_ready(|| leader.replace(dead, 4))
+        .await
+        .unwrap_or_else(|e| panic!("replace {dead} by 4 failed: {e}"));
     assert!(
         matches!(change, MembershipChange::Committed { .. }),
         "the replace proposed a membership change: {change:?}"
@@ -333,5 +444,287 @@ async fn a_dead_voter_is_replaced_by_a_learner_in_one_joint_change() {
         .collect();
     wait_converged(&live, WAIT).await;
     assert_reads(&cluster, 4, &realm, 0..30).await;
+    cluster.shutdown();
+}
+
+/// 2.7: the leader is cut off right after the joint entry of a replace
+/// commits, before the uniform entry leaves it. The next leader finishes the
+/// change (design decision 8): it commits the replace's new voter set, never
+/// the old one. After the heal the old leader takes the new set, and every
+/// acknowledged write is on every voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_next_leader_finishes_a_joint_change_the_old_leader_left() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let old = cluster.leader_id;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    write(&leader, &realm, 0..10).await;
+    let addr = cluster.start_spare(4).await.addr.clone();
+    leader.add_learner(4, addr).await.unwrap();
+    wait_caught_up(&leader, &cluster.node(4).cluster).await;
+    // A live follower is replaced, so the others keep a majority of both
+    // voter sets once the leader is cut off.
+    let replaced = cluster.followers()[0].id;
+    let kept = cluster.followers()[1].id;
+    let voters = ids(&[old, kept, 4]);
+
+    slow_leader(&cluster);
+    let caller = Arc::clone(&leader);
+    let call = tokio::spawn(async move { when_ready(|| caller.replace(replaced, 4)).await });
+    wait_uniform_appended(&leader, &voters).await;
+    cluster.partition(&[old], &[replaced, kept, 4]);
+    for id in [replaced, kept, 4] {
+        assert!(
+            is_joint(&cluster.node(id).cluster),
+            "node {id} must hold only the joint entry when the leader is cut off \
+             (raise JOINT_WINDOW if the host is slow)"
+        );
+    }
+
+    wait_applied_uniform(&cluster, &[kept, 4], &voters).await;
+    let kept_engine = Arc::clone(&cluster.node(kept).cluster);
+    write(&kept_engine, &realm, 10..20).await;
+
+    cluster.heal();
+    wait_applied_uniform(&cluster, &[old, kept, 4], &voters).await;
+    let answer = call.await.unwrap();
+    assert!(
+        matches!(answer, Err(ClusterError::MembershipOutcomeUnknown { .. })),
+        "the cut-off leader cannot know the outcome: {answer:?}"
+    );
+    let now_leading = leader_among(&cluster, &voters).await;
+    assert_eq!(
+        now_leading.replace(replaced, 4).await.unwrap(),
+        MembershipChange::Unchanged,
+        "the replace is done"
+    );
+    let live: Vec<_> = voters
+        .iter()
+        .map(|id| Arc::clone(&cluster.node(*id).cluster))
+        .collect();
+    wait_converged(&live, WAIT).await;
+    for id in &voters {
+        assert_reads(&cluster, *id, &realm, 0..20).await;
+    }
+    cluster.shutdown();
+}
+
+/// 2.8: a learner the leader cannot reach falls more than 100 entries
+/// behind, and promote refuses it as not caught up (design decision 6). It
+/// stays a learner. Once the link heals it catches up and is promoted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_cut_off_from_the_leader_is_refused_as_not_caught_up() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let leader = Arc::clone(&cluster.leader().cluster);
+    write(&leader, &realm, 0..10).await;
+    let addr = cluster.start_spare(4).await.addr.clone();
+    leader.add_learner(4, addr).await.unwrap();
+    wait_caught_up(&leader, &cluster.node(4).cluster).await;
+
+    cluster.partition(&[4], &[1, 2, 3]);
+    // 120 entries: more than the 100 a caught-up learner may trail by.
+    write(&leader, &realm, 10..130).await;
+    let answer = leader.promote(4).await;
+    assert!(
+        matches!(
+            answer,
+            Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(
+                NotReady::NotCaughtUp
+            )))
+        ),
+        "a learner 120 entries behind is not ready: {answer:?}"
+    );
+    assert_eq!(
+        roles(&leader),
+        (ids(&[1, 2, 3]), ids(&[4])),
+        "node 4 stays a learner"
+    );
+
+    cluster.heal();
+    assert!(
+        matches!(
+            promote_when_ready(&leader, 4).await,
+            MembershipChange::Committed { .. }
+        ),
+        "the caught-up learner is promoted"
+    );
+    assert_eq!(roles(&leader), (ids(&[1, 2, 3, 4]), BTreeSet::new()));
+    assert_reads(&cluster, 4, &realm, 0..130).await;
+    cluster.shutdown();
+}
+
+/// 2.8: the cluster splits 2-2 as the joint entry of a promote leaves the
+/// leader: the leader and one follower on one side, the other follower and
+/// the learner being promoted on the other. Neither side holds a majority
+/// of both voter sets, so neither elects a second leader or commits a write
+/// (design, failure cases). After the heal the cluster converges on the new
+/// voter set, and every acknowledged write is on every voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_heal() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let lead = cluster.leader_id;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    let followers: Vec<u64> = cluster.followers().iter().map(|n| n.id).collect();
+    let (near, far) = (followers[0], followers[1]);
+    write(&leader, &realm, 0..10).await;
+    let addr = cluster.start_spare(4).await.addr.clone();
+    leader.add_learner(4, addr).await.unwrap();
+    wait_caught_up(&leader, &cluster.node(4).cluster).await;
+
+    slow_leader(&cluster);
+    let caller = Arc::clone(&leader);
+    let call = tokio::spawn(async move { when_ready(|| caller.promote(4)).await });
+    wait_appended(&leader, "the joint configuration", is_joint).await;
+    cluster.partition(&[lead, near], &[far, 4]);
+    for id in [far, 4] {
+        assert!(
+            !is_joint(&cluster.node(id).cluster),
+            "node {id} must not hold the joint entry when the cluster splits \
+             (raise JOINT_WINDOW if the host is slow)"
+        );
+    }
+
+    // One write on each side, each bounded by `cluster.write_timeout_ms`:
+    // the leader cannot commit it, and the other side has no leader.
+    let on_leader = {
+        let engine = Arc::clone(&leader);
+        let realm = realm.clone();
+        tokio::spawn(async move { engine.put(&realm, &key(10), &value(10)).await })
+    };
+    let on_far_side = {
+        let engine = Arc::clone(&cluster.node(far).cluster);
+        let realm = realm.clone();
+        tokio::spawn(async move { engine.put(&realm, &key(11), &value(11)).await })
+    };
+    let on_leader = on_leader.await.unwrap();
+    assert!(
+        matches!(on_leader, Err(ClusterError::WriteTimeout { .. })),
+        "the leader acknowledged a write without a majority of both voter sets: {on_leader:?}"
+    );
+    let on_far_side = on_far_side.await.unwrap();
+    assert!(
+        matches!(on_far_side, Err(ClusterError::NotLeader { .. })),
+        "node {far} acknowledged a write with no leader on its side: {on_far_side:?}"
+    );
+    for id in [far, 4] {
+        let m = cluster.node(id).cluster.raft_metrics().unwrap();
+        assert!(
+            !m.state.is_leader(),
+            "node {id} was elected on the side without the leader"
+        );
+    }
+
+    cluster.heal();
+    let voters = ids(&[1, 2, 3, 4]);
+    wait_applied_uniform(&cluster, &[1, 2, 3, 4], &voters).await;
+    let answer = call.await.unwrap();
+    assert!(
+        matches!(
+            answer,
+            Ok(MembershipChange::Committed { .. })
+                | Err(ClusterError::MembershipOutcomeUnknown { .. })
+        ),
+        "the promote committed, or its caller could not know: {answer:?}"
+    );
+    let now_leading = leader_among(&cluster, &voters).await;
+    write(&now_leading, &realm, 20..30).await;
+    let live: Vec<_> = voters
+        .iter()
+        .map(|id| Arc::clone(&cluster.node(*id).cluster))
+        .collect();
+    wait_converged(&live, WAIT).await;
+    for id in &voters {
+        assert_reads(&cluster, *id, &realm, 0..10).await;
+        assert_reads(&cluster, *id, &realm, 20..30).await;
+    }
+    cluster.shutdown();
+}
+
+/// How long a removed node is watched for a campaign: more than two
+/// election timeouts (3 s at most each).
+const INERT_WATCH: Duration = Duration::from_secs(7);
+
+/// Waits until `engine` reports itself removed (`/readyz` `"cluster":
+/// "removed"`).
+async fn wait_removed(engine: &ClusterEngine, id: u64) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while engine.not_ready_reason() != Some("removed") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "node {id} did not report itself removed within {WAIT:?}: {:?}",
+            engine.not_ready_reason()
+        );
+        // AUDIT: justified-sleep: poll interval for the removed node's state; it learns it was removed from a peer's answer
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Asserts the removed node `engine` campaigns for no term during
+/// [`INERT_WATCH`]: its term never passes `term`, and is `term` at the end
+/// (a restarted node reports term 0 until it has loaded its vote). It keeps
+/// reporting itself removed.
+async fn assert_inert(engine: &ClusterEngine, id: u64, term: u64) {
+    let deadline = tokio::time::Instant::now() + INERT_WATCH;
+    loop {
+        let m = engine.raft_metrics().unwrap();
+        assert!(
+            m.current_term <= term,
+            "removed node {id} campaigned: its term went from {term} to {} ({:?})",
+            m.current_term,
+            m.state
+        );
+        assert_eq!(engine.not_ready_reason(), Some("removed"), "node {id}");
+        if tokio::time::Instant::now() >= deadline {
+            assert_eq!(m.current_term, term, "node {id} holds its term");
+            return;
+        }
+        // AUDIT: justified-sleep: the test watches for a campaign that must not come; there is no event to wait on
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// 2.9: a voter removed while it keeps running learns it was removed from a
+/// peer's `REMOVED` answer, stops campaigning, and reports `removed`
+/// (design decision 6). After a restart on its data directory it does so at
+/// once, and still campaigns for no term. The rest of the cluster serves
+/// writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_node_that_keeps_running_stays_inert_across_a_restart() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    grow_to_four_voters(&mut cluster, 4).await;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    let removed = cluster.followers()[0].id;
+    write(&leader, &realm, 0..10).await;
+
+    leader.remove(removed).await.unwrap();
+    let engine = Arc::clone(&cluster.node(removed).cluster);
+    wait_removed(&engine, removed).await;
+    let term = engine.raft_metrics().unwrap().current_term;
+    assert_inert(&engine, removed, term).await;
+    drop(engine);
+
+    let engine = Arc::clone(&cluster.restart(removed).await.cluster);
+    assert_eq!(
+        engine.not_ready_reason(),
+        Some("removed"),
+        "node {removed} reports itself removed as soon as it restarts"
+    );
+    assert_inert(&engine, removed, term).await;
+    drop(engine);
+
+    write(&leader, &realm, 10..20).await;
+    let mut remaining = ids(&[1, 2, 3, 4]);
+    remaining.remove(&removed);
+    let rest: Vec<_> = remaining
+        .iter()
+        .map(|id| Arc::clone(&cluster.node(*id).cluster))
+        .collect();
+    wait_converged(&rest, WAIT).await;
+    for id in &remaining {
+        assert_reads(&cluster, *id, &realm, 0..20).await;
+    }
     cluster.shutdown();
 }

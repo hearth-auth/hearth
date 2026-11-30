@@ -80,7 +80,10 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its
   own election timeout (1.5–3 s) passes. It reports `"replication_lag"` while the
   node's applied entries lag beyond the threshold, and `"installing_snapshot"`
-  while it installs a snapshot.
+  while it installs a snapshot. A node removed from its cluster reports
+  `"removed"`, also after a restart: it no longer votes or campaigns, and logs at
+  `ERROR` that it must be decommissioned. Do not reuse its data directory under
+  any node ID.
 * A `cluster:` section with an empty `peers` list does **not** self-initialise,
   so it never gets a leader. When start-up has anything to write, the process
   exits before it serves HTTP (seen 2026-10-06 while writing
