@@ -1007,6 +1007,19 @@ async fn a_new_follower_whose_first_adoption_fails_adopts_the_cluster_id_later()
         .cluster_id()
         .expect("the initialiser holds a cluster ID");
 
+    // Node 2's first adoption has failed, and it holds the leader's log but
+    // no cluster ID; later adoptions are held until the release.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while nodes.follower_dispatch.fail_first.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "node 2 never tried to adopt the cluster ID"
+        );
+        // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for the first adoption, which has no notification hook here
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(nodes.follower.cluster_id(), None);
+
     nodes.release.send(true).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while nodes.follower.cluster_id().is_none() {
@@ -1018,10 +1031,6 @@ async fn a_new_follower_whose_first_adoption_fails_adopts_the_cluster_id_later()
         // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for the adoption, which has no notification hook here
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(
-        !nodes.follower_dispatch.fail_first.load(Ordering::SeqCst),
-        "node 2's first adoption never failed"
-    );
     assert_eq!(nodes.follower.cluster_id(), Some(cluster_id));
 
     let engine = Arc::clone(&nodes.follower);
