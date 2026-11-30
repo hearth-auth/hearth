@@ -31,6 +31,7 @@ const KEY_VOTE: &str = "vote";
 const KEY_LAST_PURGED: &str = "last_purged";
 const KEY_COMMITTED: &str = "committed";
 const KEY_CLUSTER_ID: &str = "cluster_id";
+const KEY_REMOVED: &str = "removed";
 
 // ── Error helpers ─────────────────────────────────────────────────────────────
 
@@ -432,6 +433,56 @@ impl RaftLogReader<HearthRaftConfig> for HearthLogStore {
     }
 }
 
+// ── RemovedMark ───────────────────────────────────────────────────────────────
+
+/// Whether this node was removed from its cluster
+/// (`cluster-membership-changes` design decision 6), in `raft.db` (meta key
+/// `removed`), so a restart keeps it. Taken from the store before
+/// `Raft::new` consumes it; shares its database. Never cleared: a removed
+/// node's data directory must not be reused.
+#[derive(Clone)]
+pub(crate) struct RemovedMark {
+    store: Arc<Mutex<Inner>>,
+}
+
+impl RemovedMark {
+    /// Whether `raft.db` holds the mark. Blocking I/O.
+    ///
+    /// # Errors
+    ///
+    /// `raft.db` cannot be read.
+    pub(crate) fn is_set(&self) -> Result<bool, StorageError<u64>> {
+        let inner = self
+            .store
+            .lock()
+            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        Ok(inner.read_meta(KEY_REMOVED)?.is_some())
+    }
+
+    /// Writes the mark to `raft.db`. Durable on return: redb commits with an
+    /// fsync. Blocking I/O.
+    ///
+    /// # Errors
+    ///
+    /// `raft.db` cannot be written.
+    pub(crate) fn set(&self) -> Result<(), StorageError<u64>> {
+        let inner = self
+            .store
+            .lock()
+            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        inner.write_meta(KEY_REMOVED, &[1])
+    }
+}
+
+impl HearthLogStore {
+    /// This node's [`RemovedMark`].
+    pub(crate) fn removed_mark(&self) -> RemovedMark {
+        RemovedMark {
+            store: Arc::clone(&self.inner),
+        }
+    }
+}
+
 // ── RaftLogStorage impl ───────────────────────────────────────────────────────
 
 impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
@@ -688,6 +739,28 @@ mod tests {
         assert_eq!(got[0].log_id.index, 1);
         assert_eq!(got[1].log_id.index, 2);
         assert_eq!(got[2].log_id.index, 3);
+    }
+
+    /// A removed node stays removed after a restart
+    /// (`cluster-membership-changes` design decision 6): the mark is in
+    /// `raft.db`, and a store that never had it reads none.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_removed_mark_survives_a_reopen() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("raft.db");
+        {
+            let store = open_store(&db_path);
+            let mark = store.removed_mark();
+            assert!(!mark.is_set().unwrap(), "a new store holds no mark");
+            mark.set().unwrap();
+            assert!(mark.is_set().unwrap());
+        }
+        let store = open_store(&db_path);
+        assert!(
+            store.removed_mark().is_set().unwrap(),
+            "the mark is read back after a reopen"
+        );
     }
 
     #[tokio::test]

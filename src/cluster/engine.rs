@@ -45,10 +45,11 @@ use openraft::{Config as RaftConfig, EntryPayload, RaftMetrics, ServerState};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
-use crate::cluster::log_store::{ClusterIdentity, HearthLogStore};
+use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{ForwardFailure, HearthNetworkFactory, LeaderForwarder, PeerFaults};
 use crate::cluster::peer_identity::PeerStanding;
 use crate::cluster::read_gate::{leader_contact, LeaderContact, ReadGate, Refusal};
+use crate::cluster::removal::{self, Removal};
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
 use crate::cluster::types::{
@@ -358,6 +359,9 @@ pub struct ClusterEngine {
     /// The promotion preflight, both sides (see [`preflight`]). `None` in
     /// single-node mode.
     preflight: Option<preflight::Preflight>,
+    /// Whether this node was removed from its cluster (see [`removal`]).
+    /// `None` in single-node mode.
+    removal: Option<Arc<Removal>>,
 }
 
 impl ClusterEngine {
@@ -390,6 +394,7 @@ impl ClusterEngine {
             retired: None,
             membership: None,
             preflight: None,
+            removal: None,
         }
     }
 
@@ -515,12 +520,15 @@ impl ClusterEngine {
             refuse_restart_without_applied_state(log_state.last_purged_log_id)?;
         }
 
-        // Taken before `Raft::new` consumes the store; shares its database.
+        // Taken before `Raft::new` consumes the store; share its database.
         let cluster_identity = log_store
             .cluster_identity()
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+        let (removal, removed_mark) = open_removal(&log_store).await?;
 
-        let network_factory = peer_network(config, &cluster_identity, &read_gate, faults).await?;
+        let network_factory = build_network_factory(config, &cluster_identity, &read_gate, faults)
+            .await?
+            .with_removal(Arc::clone(&removal));
         let membership = membership::MembershipOps::new(network_factory.peer_acks());
         let preflight = preflight::Preflight::new(network_factory.node_info_client());
         let forwarding = Forwarding {
@@ -543,6 +551,7 @@ impl ClusterEngine {
         )
         .await
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
+        removal::start(&raft, config.node_id, &removal, removed_mark, &retired);
 
         let write_timeout = Duration::from_millis(
             config
@@ -555,7 +564,12 @@ impl ClusterEngine {
             Arc::clone(&read_gate),
             threshold,
         ));
-        tokio::spawn(watch_leadership(raft.clone(), Arc::clone(&observer_slot)));
+        tokio::spawn(watch_leadership(
+            raft.clone(),
+            Arc::clone(&observer_slot),
+            membership.clone(),
+            write_timeout,
+        ));
 
         let initial_members = initial_members_of(config);
         Self::self_initialise_if_designated(&raft, &cluster_identity, config, &initial_members)
@@ -584,6 +598,7 @@ impl ClusterEngine {
             retired: Some(retired),
             membership: Some(membership),
             preflight: Some(preflight),
+            removal: Some(removal),
         })
     }
 
@@ -761,6 +776,9 @@ impl ClusterEngine {
     /// `/readyz` reports the reason as not-ready. Always `None` in
     /// single-node mode.
     ///
+    /// - `"removed"`: this node was removed from its cluster
+    ///   (`cluster-membership-changes` design decision 6). It no longer votes
+    ///   or campaigns, and stays removed across restarts: decommission it.
     /// - `"no_leader"`: no known leader (an election, or no quorum reachable).
     /// - `"no_quorum"`: this node leads, but no quorum has acknowledged it
     ///   within [`ELECTION_TIMEOUT_MAX_MS`]. openraft 0.9 never steps such a
@@ -776,6 +794,9 @@ impl ClusterEngine {
     /// leader until its own election timeout (1.5–3 s) passes, but its read
     /// gate closes within the threshold.
     pub fn not_ready_reason(&self) -> Option<&'static str> {
+        if self.removal.as_ref().is_some_and(|r| r.is_removed()) {
+            return Some("removed");
+        }
         let leader = self.raft.as_ref().and_then(|raft| {
             let metrics = raft.metrics();
             let m = metrics.borrow();
@@ -1804,6 +1825,12 @@ impl IncomingRpcDispatch for ClusterEngine {
 
     async fn vote(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let raft = self.raft.as_ref().ok_or("Raft not initialised")?;
+        // A removed node does not vote (design decision 6). It answers no
+        // vote response either: one would carry its term, which can be
+        // higher than the candidate's.
+        if self.removal.as_ref().is_some_and(|r| r.is_removed()) {
+            return Err("this node was removed from the cluster and does not vote".to_string());
+        }
         let req: VoteRequest<u64> = wire::decode(payload)?;
         let resp = raft.vote(req).await.map_err(|e| e.to_string())?;
         wire::encode(&resp)
@@ -1836,32 +1863,6 @@ impl IncomingRpcDispatch for ClusterEngine {
     async fn node_info(&self) -> Result<crate::cluster::NodeInfo, String> {
         self.local_node_info().await
     }
-}
-
-/// The peer network of node `config.node_id`: the mTLS material `config`
-/// names, `read_gate`'s quorum-acknowledgement age on every `AppendEntries`,
-/// and in tests the fault injector `faults`.
-async fn peer_network(
-    config: &ClusterConfig,
-    cluster_identity: &Arc<ClusterIdentity>,
-    read_gate: &Arc<ReadGate>,
-    faults: Option<Arc<PeerFaults>>,
-) -> Result<HearthNetworkFactory, ClusterBuildError> {
-    let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
-    let key_pem = tokio::fs::read(&config.tls_key_path).await?;
-    let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
-    let network_factory = HearthNetworkFactory::new(
-        config.node_id,
-        Arc::clone(cluster_identity),
-        cert_pem,
-        key_pem,
-        ca_pem,
-    )
-    .with_read_gate(Arc::clone(read_gate));
-    Ok(match faults {
-        Some(f) => network_factory.with_peer_faults(f),
-        None => network_factory,
-    })
 }
 
 /// Initialises a cluster with `members` under this node's cluster ID. A node
@@ -2486,6 +2487,46 @@ impl Drop for WriteInFlight<'_> {
     }
 }
 
+/// This node's removed state, read from `raft.db` (see [`removal`]), and
+/// the mark that records it there.
+async fn open_removal(
+    log_store: &HearthLogStore,
+) -> Result<(Arc<Removal>, RemovedMark), ClusterBuildError> {
+    let mark = log_store.removed_mark();
+    let reader = mark.clone();
+    let removed = spawn_blocking(move || reader.is_set())
+        .await
+        .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?
+        .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+    Ok((Arc::new(Removal::new(removed)), mark))
+}
+
+/// The peer clients of a clustered node: mTLS from the configured
+/// certificate, key and CA, stamped with `cluster_identity`, reporting
+/// leader contact to `read_gate`, and cut by `faults` in tests.
+async fn build_network_factory(
+    config: &ClusterConfig,
+    cluster_identity: &Arc<ClusterIdentity>,
+    read_gate: &Arc<ReadGate>,
+    faults: Option<Arc<PeerFaults>>,
+) -> Result<HearthNetworkFactory, ClusterBuildError> {
+    let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
+    let key_pem = tokio::fs::read(&config.tls_key_path).await?;
+    let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
+    let network_factory = HearthNetworkFactory::new(
+        config.node_id,
+        Arc::clone(cluster_identity),
+        cert_pem,
+        key_pem,
+        ca_pem,
+    )
+    .with_read_gate(Arc::clone(read_gate));
+    Ok(match faults {
+        Some(f) => network_factory.with_peer_faults(f),
+        None => network_factory,
+    })
+}
+
 /// Tells the replicated-write observer each time this node wins leadership —
 /// once per term it leads, however quickly the metrics change around it.
 ///
@@ -2493,10 +2534,15 @@ impl Drop for WriteInFlight<'_> {
 /// When leadership moves between them the bump can be lost — including while
 /// no leader is elected, when there is nowhere to forward it — so the
 /// observer bumps the epoch on the new leader too (see the identity engine's
-/// control plane). Exits when the Raft instance shuts down.
+/// control plane). On the same win it starts finishing a joint
+/// configuration a previous leader left (`cluster-membership-changes` design
+/// decision 8), each proposal bounded by `write_timeout`. Exits when the
+/// Raft instance shuts down.
 async fn watch_leadership(
     raft: openraft::Raft<HearthRaftConfig>,
     observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+    membership: membership::MembershipOps,
+    write_timeout: Duration,
 ) {
     let mut metrics = raft.metrics();
     let mut led_term: Option<u64> = None;
@@ -2507,12 +2553,13 @@ async fn watch_leadership(
             if won {
                 led_term = Some(m.current_term);
             }
-            won
+            won.then_some(m.current_term)
         };
-        if won {
+        if let Some(term) = won {
             if let Some(observer) = observer.get() {
                 observer.on_leadership_acquired();
             }
+            membership.finish_joint(&raft, term, write_timeout);
         }
         if metrics.changed().await.is_err() {
             return;
@@ -4523,6 +4570,46 @@ mod tests {
         assert_eq!(engine.peer_standing(7), PeerStanding::Retired);
         assert_eq!(engine.peer_standing(1), PeerStanding::Member);
         assert_eq!(engine.peer_standing(8), PeerStanding::NotAMember);
+    }
+
+    /// Design decision 6: a removed node does not vote. A candidate of a
+    /// higher term with a longer log gets a vote from a live node, and its
+    /// term moves there; a removed node refuses it and keeps its term.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_removed_node_refuses_to_vote() {
+        use crate::cluster::server::IncomingRpcDispatch;
+
+        let request = VoteRequest::new(
+            Vote::new(9, 1),
+            Some(LogId::new(CommittedLeaderId::new(9, 1), 100)),
+        );
+        let payload = wire::encode(&request).unwrap();
+
+        let live_dir = tempdir().unwrap();
+        let live = clustered_node(live_dir.path(), 2, &[1, 3]).await;
+        let granted: openraft::raft::VoteResponse<u64> =
+            wire::decode(&IncomingRpcDispatch::vote(&live, &payload).await.unwrap()).unwrap();
+        assert!(granted.vote_granted, "a live node grants the vote");
+
+        let removed_dir = tempdir().unwrap();
+        let removed = clustered_node(removed_dir.path(), 2, &[1, 3]).await;
+        removed.removal.as_ref().unwrap().told();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while removed.not_ready_reason() != Some("removed") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the node became removed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let term = removed.raft_metrics().unwrap().current_term;
+        let refused = IncomingRpcDispatch::vote(&removed, &payload).await;
+        assert!(
+            matches!(&refused, Err(e) if e.contains("removed")),
+            "a removed node refuses the vote: {refused:?}"
+        );
+        assert_eq!(removed.raft_metrics().unwrap().current_term, term);
     }
 
     /// Finding 1, scenario B: only the designated initialiser (the lowest

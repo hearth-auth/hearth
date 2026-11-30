@@ -28,6 +28,7 @@ use crate::cluster::log_store::ClusterIdentity;
 use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{NodeIdServerVerifier, PeerClaim, PeerRefusal};
 use crate::cluster::read_gate::ReadGate;
+use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
     FollowerStamp as GrpcStamp, ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
@@ -173,13 +174,14 @@ impl PeerFaults {
     }
 
     /// Applies any injected delay to `peer`, then fails with
-    /// [`TransportError::InjectedPartition`] if it is isolated. The lock is
-    /// released before the delay is awaited.
+    /// [`TransportError::InjectedPartition`] if it is isolated once the delay
+    /// is over: a peer isolated while an RPC waits gets nothing more. The
+    /// lock is released before the delay is awaited.
     async fn gate(&self, peer: u64) -> Result<(), TransportError> {
-        let (isolated, delay) = self.plan(peer);
-        if let Some(d) = delay {
+        if let (_, Some(d)) = self.plan(peer) {
             tokio::time::sleep(d).await;
         }
+        let (isolated, _) = self.plan(peer);
         if isolated {
             debug!(node_id = peer, "outbound RPC dropped by injected partition");
             return Err(TransportError::InjectedPartition(peer));
@@ -231,17 +233,30 @@ impl LocalIdentity {
 
 /// Logs a peer's refusal of this node's RPCs at `WARN` when its code differs
 /// from the last one logged for that peer, so a peer that refuses every
-/// heartbeat logs once, not every 250 ms.
-#[derive(Default)]
+/// heartbeat logs once, not every 250 ms. A `REMOVED` refusal also tells
+/// this node's [`Removal`] (`cluster-membership-changes` design decision 6).
 struct RefusalReporter {
     last: Mutex<Option<PeerRefusal>>,
+    removal: Option<Arc<Removal>>,
 }
 
 impl RefusalReporter {
+    fn new(removal: Option<Arc<Removal>>) -> Self {
+        Self {
+            last: Mutex::new(None),
+            removal,
+        }
+    }
+
     fn report(&self, target: u64, addr: &str, status: &tonic::Status) {
         let Some(refusal) = PeerRefusal::from_status(status) else {
             return;
         };
+        if refusal == PeerRefusal::Removed {
+            if let Some(removal) = &self.removal {
+                removal.told();
+            }
+        }
         let Ok(mut last) = self.last.lock() else {
             return;
         };
@@ -333,6 +348,8 @@ pub struct HearthNetworkFactory {
     /// Each peer's latest acknowledgement of this node as leader, written by
     /// every peer client this factory makes.
     acks: Arc<PeerAcks>,
+    /// Told when a peer answers this node `REMOVED`. `None` tells nothing.
+    removal: Option<Arc<Removal>>,
 }
 
 impl HearthNetworkFactory {
@@ -364,6 +381,7 @@ impl HearthNetworkFactory {
             faults: None,
             read_gate: None,
             acks: Arc::default(),
+            removal: None,
         }
     }
 
@@ -388,6 +406,13 @@ impl HearthNetworkFactory {
         self
     }
 
+    /// Tells `removal` when a peer answers any RPC of this node `REMOVED`.
+    #[must_use]
+    pub(crate) fn with_removal(mut self, removal: Arc<Removal>) -> Self {
+        self.removal = Some(removal);
+        self
+    }
+
     /// A client for forwarding this node's writes to the leader, over the
     /// same mTLS identity (and, in tests, the same fault injector) as the
     /// Raft peer RPCs.
@@ -397,7 +422,7 @@ impl HearthNetworkFactory {
             local: Arc::clone(&self.local),
             faults: self.faults.clone(),
             channel: Mutex::new(None),
-            refusals: RefusalReporter::default(),
+            refusals: RefusalReporter::new(self.removal.clone()),
         }
     }
 
@@ -428,7 +453,7 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
             read_gate: self.read_gate.clone(),
             acks: Arc::clone(&self.acks),
             reported_older_build: std::sync::atomic::AtomicBool::new(false),
-            refusals: RefusalReporter::default(),
+            refusals: RefusalReporter::new(self.removal.clone()),
             echo: None,
         }
     }
@@ -1422,6 +1447,32 @@ mod tests {
         assert!(!acknowledges(&AppendEntriesResponse::HigherVote(
             openraft::Vote::new(5, 2)
         )));
+    }
+
+    /// A delay is applied before the drop check: an RPC that waits out its
+    /// delay while its peer is isolated is dropped, so a test that cuts a
+    /// slowed link off knows nothing more leaves on it.
+    #[tokio::test]
+    async fn a_peer_isolated_during_an_rpc_delay_gets_nothing() {
+        let faults = PeerFaults::new();
+        faults.delay(2, Duration::from_millis(100));
+        let gated = tokio::spawn({
+            let faults = Arc::clone(&faults);
+            async move { faults.gate(2).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        faults.isolate(2);
+        let outcome = gated.await.expect("the gate task ran");
+        assert!(
+            matches!(outcome, Err(TransportError::InjectedPartition(2))),
+            "an RPC still delayed when its peer is isolated is dropped: {outcome:?}"
+        );
+        faults.heal(2);
+        let healed = faults.gate(2).await;
+        assert!(
+            matches!(healed, Ok(())),
+            "a healed, slow peer is reached: {healed:?}"
+        );
     }
 
     /// A peer's record keeps its newest vote, and the latest send time under

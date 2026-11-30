@@ -21,7 +21,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults};
+use hearth::cluster::{
+    serve_with_shutdown, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
+};
 use hearth::config::ClusterConfig;
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
@@ -84,6 +86,14 @@ pub struct Node {
     pub storage: Arc<dyn StorageEngine>,
     pub faults: Arc<PeerFaults>,
     pub server: tokio::task::JoinHandle<()>,
+    /// Stops the peer server gracefully: it drains its connections, which
+    /// hold handles on the engine.
+    stop_server: tokio::sync::oneshot::Sender<()>,
+    /// Its peer certificate and key, and its key-encryption key, kept for a
+    /// restart.
+    cert: PathBuf,
+    key: PathBuf,
+    kek: Option<[u8; 32]>,
 }
 
 pub struct ThreeNodes {
@@ -106,27 +116,32 @@ const SPARES: RangeInclusive<u64> = 4..=5;
 /// `HEARTH_KEK` on a real node.
 pub const CLUSTER_KEK: [u8; 32] = [0x4B; 32];
 
-/// Starts node `id` on an empty data directory under `dir`, serving peer
-/// RPCs on `port`, with `kek` as its key-encryption key. It holds no cluster
-/// until one initialises it or a leader adds it.
+/// Starts node `id` on its data directory under `dir` (created empty on the
+/// first start), serving peer RPCs on `port`, with `kek` as its
+/// key-encryption key. A new node holds no cluster until one initialises it
+/// or a leader adds it.
+///
+/// A restarted node's previous process may still hold its storage and
+/// `raft.db` for a moment while its tasks wind down, so opening either is
+/// retried for a few seconds.
 async fn start_node(
     dir: &Path,
     id: u64,
     port: u16,
     ca: &Path,
-    (cert, key): (PathBuf, PathBuf),
+    cert: PathBuf,
+    key: PathBuf,
     kek: Option<[u8; 32]>,
 ) -> Node {
     let data_dir = dir.join(format!("node-{id}-data"));
     std::fs::create_dir_all(&data_dir).unwrap();
     let storage_cfg = StorageConfig::dev(data_dir);
-    let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
     let cfg = ClusterConfig {
         node_id: id,
         peer_address: format!("127.0.0.1:{port}"),
         peers: vec![],
-        tls_cert_path: cert,
-        tls_key_path: key,
+        tls_cert_path: cert.clone(),
+        tls_key_path: key.clone(),
         tls_ca_cert_path: ca.to_path_buf(),
         // Generous: follower reads must not be fenced by the lag
         // monitor during the brief window between commit and apply.
@@ -135,24 +150,40 @@ async fn start_node(
         experimental_opt_in: true,
     };
     let faults = PeerFaults::new();
-    let cluster = Arc::new(
-        ClusterEngine::build_clustered_with_peer_faults(
-            inner,
-            &cfg,
-            &storage_cfg,
-            Arc::clone(&faults),
-        )
-        .await
-        .unwrap(),
-    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let cluster = loop {
+        let opened = match EmbeddedStorageEngine::open(storage_cfg.clone()) {
+            Ok(inner) => ClusterEngine::build_clustered_with_peer_faults(
+                Arc::new(inner),
+                &cfg,
+                &storage_cfg,
+                Arc::clone(&faults),
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match opened {
+            Ok(engine) => break Arc::new(engine),
+            Err(e) => {
+                assert!(Instant::now() < deadline, "node {id} did not open: {e}");
+                // AUDIT: justified-sleep: retry while the previous process of a restarted node releases its storage lock
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
     // As `hearth serve` does once it knows its KEK.
     cluster.set_signing_key_probe(Arc::new(GlobalSigningKeyProbe::new(
         kek.map(StorageKek::new),
     )));
     let serve_engine = Arc::clone(&cluster);
     let serve_cfg = cfg.clone();
+    let (stop_server, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        let _ = serve(&serve_cfg, serve_engine).await;
+        let stop = async {
+            let _ = stopped.await;
+        };
+        let _ = serve_with_shutdown(&serve_cfg, serve_engine, stop).await;
     });
     let storage: Arc<dyn StorageEngine> =
         Arc::new(ClusterStorageAdapter::new(Arc::clone(&cluster)));
@@ -163,6 +194,10 @@ async fn start_node(
         storage,
         faults,
         server,
+        stop_server,
+        cert,
+        key,
+        kek,
     }
 }
 
@@ -178,8 +213,17 @@ impl ThreeNodes {
         let mut nodes = Vec::with_capacity(VOTERS.count());
         let mut members = BTreeMap::new();
         for (id, port) in VOTERS.zip(ports) {
-            let pem = leaf_certs.remove(&id).unwrap();
-            let node = start_node(tempdir.path(), id, port, &ca_path, pem, Some(CLUSTER_KEK)).await;
+            let (cert, key) = leaf_certs.remove(&id).unwrap();
+            let node = start_node(
+                tempdir.path(),
+                id,
+                port,
+                &ca_path,
+                cert,
+                key,
+                Some(CLUSTER_KEK),
+            )
+            .await;
             members.insert(
                 id,
                 HearthNode {
@@ -226,12 +270,12 @@ impl ThreeNodes {
             write_identity_rows(Arc::clone(&self.leader().storage)).await;
             self.identity_rows = true;
         }
-        let pem = self
+        let (cert, key) = self
             .spare_certs
             .remove(&id)
             .expect("each spare starts once");
         let port = pick_free_loopback_ports(1)[0];
-        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, pem, kek).await;
+        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key, kek).await;
         // AUDIT: justified-sleep: the spare's gRPC listener needs OS scheduling time to bind before a leader dials it
         tokio::time::sleep(Duration::from_millis(400)).await;
         self.nodes.push(node);
@@ -259,6 +303,76 @@ impl ThreeNodes {
 
     pub async fn converge(&self) {
         wait_converged(&self.engines(), Duration::from_secs(20)).await;
+    }
+
+    /// Cuts every link between a node of `side_a` and a node of `side_b`,
+    /// both ways.
+    pub fn partition(&self, side_a: &[u64], side_b: &[u64]) {
+        for a in side_a {
+            for b in side_b {
+                self.node(*a).faults.isolate(*b);
+                self.node(*b).faults.isolate(*a);
+            }
+        }
+    }
+
+    /// Clears every fault on every node: drops, delays and lost replies.
+    pub fn heal(&self) {
+        for n in &self.nodes {
+            n.faults.heal_all();
+        }
+    }
+
+    /// Restarts node `id` on its data directory, at its address: stops its
+    /// Raft core and peer server, waits until nothing holds its engine, and
+    /// starts it again. The caller must hold no handle on the node's engine
+    /// or storage. Returns the restarted node.
+    pub async fn restart(&mut self, id: u64) -> &Node {
+        let at = self.nodes.iter().position(|n| n.id == id).unwrap();
+        let Node {
+            addr,
+            cluster,
+            storage,
+            server,
+            stop_server,
+            cert,
+            key,
+            kek,
+            ..
+        } = self.nodes.remove(at);
+        cluster.shutdown().await;
+        let _ = stop_server.send(());
+        if tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .is_err()
+        {
+            panic!("node {id}'s peer server did not drain within 10 s");
+        }
+        drop(storage);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cluster = cluster;
+        loop {
+            match Arc::try_unwrap(cluster) {
+                Ok(engine) => {
+                    drop(engine);
+                    break;
+                }
+                Err(held) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "node {id}'s engine is still held ({} handles)",
+                        Arc::strong_count(&held)
+                    );
+                    cluster = held;
+                    // AUDIT: justified-sleep: poll interval while the stopped node's tasks drop their engine handles
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+        let port = addr.rsplit(':').next().unwrap().parse().unwrap();
+        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key, kek).await;
+        self.nodes.push(node);
+        self.node(id)
     }
 
     pub fn shutdown(self) {

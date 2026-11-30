@@ -1,5 +1,5 @@
 //! Online membership changes on the leader (`cluster-membership-changes`
-//! design decisions 6 and 7, tasks 2.4 to 2.6).
+//! design decisions 6 to 8, tasks 2.4 to 2.7).
 //!
 //! Each call reads what the leader knows (its membership, the retired IDs,
 //! which members acknowledged it, which learners are caught up), asks
@@ -7,7 +7,11 @@
 //! the plan removes, then propose the membership change. A child module of
 //! the engine, so it reads the engine's Raft handle and retired-ID set.
 //!
-//! Not on the hot path: an operator call.
+//! A leader that wins a term while the configuration is joint finishes the
+//! change a previous leader left (design decision 8): see
+//! [`MembershipOps::finish_joint`].
+//!
+//! Not on the hot path: an operator call, or once per won term.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -15,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use openraft::error::{ChangeMembershipError, ClientWriteError, RaftError};
 use openraft::raft::ClientWriteResponse;
-use openraft::{ChangeMembers, RaftMetrics};
+use openraft::{ChangeMembers, Membership, RaftMetrics};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
@@ -55,6 +59,7 @@ const ACK_WINDOW: Duration = Duration::from_millis(2 * ELECTION_TIMEOUT_MAX_MS);
 const NEXT_REPORT_WAIT: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX_MS);
 
 /// The leader-side state of membership changes. Absent in single-node mode.
+#[derive(Clone)]
 pub(super) struct MembershipOps {
     /// Each peer's latest acknowledgement of this node as leader, recorded
     /// by the peer clients.
@@ -72,6 +77,27 @@ impl MembershipOps {
             acks,
             permit: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    /// Finishes, in its own task, a joint configuration this node finds as
+    /// the leader of `term` (design decision 8): once the joint entry has
+    /// committed, it proposes the joint configuration's newest voter set,
+    /// never the older one. Each proposal waits at most `bound` for its
+    /// commit. The task holds this node's change permit, so an operator
+    /// change meanwhile answers [`Refusal::InProgress`]. It ends when the
+    /// configuration is uniform or this node no longer leads in `term`.
+    pub(super) fn finish_joint(
+        &self,
+        raft: &openraft::Raft<HearthRaftConfig>,
+        term: u64,
+        bound: Duration,
+    ) {
+        tokio::spawn(finish_joint_configuration(
+            raft.clone(),
+            term,
+            Arc::clone(&self.permit),
+            bound,
+        ));
     }
 }
 
@@ -310,6 +336,127 @@ async fn run_plan(
     })
 }
 
+/// What the leader finds of its newest membership when it comes to finish a
+/// joint configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JointState {
+    /// The newest configuration is uniform: nothing to finish.
+    Uniform,
+    /// The newest configuration is joint and not committed yet. The first
+    /// entry of the leader's term commits it.
+    Uncommitted,
+    /// The newest configuration is joint and committed: `newest` is its
+    /// newest voter set, the one the change was heading for.
+    Committed {
+        /// The voter set to propose.
+        newest: BTreeSet<u64>,
+    },
+}
+
+/// Reads [`JointState`] from the leader's newest membership `effective`, and
+/// whether that membership is the committed one.
+fn joint_state(effective: &Membership<u64, HearthNode>, committed: bool) -> JointState {
+    let configs = effective.get_joint_config();
+    match configs.last() {
+        Some(newest) if configs.len() > 1 && committed => JointState::Committed {
+            newest: newest.clone(),
+        },
+        Some(_) if configs.len() > 1 => JointState::Uncommitted,
+        _ => JointState::Uniform,
+    }
+}
+
+/// The body of [`MembershipOps::finish_joint`]. Reads the membership on
+/// every metrics report of this node until there is nothing left to do.
+async fn finish_joint_configuration(
+    raft: openraft::Raft<HearthRaftConfig>,
+    term: u64,
+    permit: Arc<Semaphore>,
+    bound: Duration,
+) {
+    let leads = |m: &RaftMetrics<u64, HearthNode>| m.state.is_leader() && m.current_term == term;
+    let mut reports = raft.metrics();
+    if !leads(&reports.borrow_and_update()) {
+        return;
+    }
+    // An operator change of an earlier term may still hold the permit.
+    let _permit = loop {
+        tokio::select! {
+            held = Arc::clone(&permit).acquire_owned() => match held {
+                Ok(held) => break held,
+                Err(_) => return,
+            },
+            changed = reports.changed() => {
+                if changed.is_err() || !leads(&reports.borrow_and_update()) {
+                    return;
+                }
+            }
+        }
+    };
+    loop {
+        if !leads(&reports.borrow_and_update()) {
+            return;
+        }
+        let Ok(state) = raft
+            .with_raft_state(|st| {
+                let effective = st.membership_state.effective();
+                joint_state(
+                    effective.membership(),
+                    effective.log_id() == st.membership_state.committed().log_id(),
+                )
+            })
+            .await
+        else {
+            return;
+        };
+        match state {
+            JointState::Uniform => return,
+            JointState::Uncommitted => {}
+            JointState::Committed { newest } => {
+                info!(
+                    term,
+                    voters = ?newest,
+                    "membership change: finishing the joint configuration a previous leader left"
+                );
+                let change = ChangeMembers::ReplaceAllVoters(newest);
+                match tokio::time::timeout(bound, raft.change_membership(change, false)).await {
+                    Ok(Ok(resp)) => {
+                        info!(
+                            log_index = resp.log_id.index,
+                            "membership change: joint configuration finished"
+                        );
+                        return;
+                    }
+                    Ok(Err(e)) => match change_failed(e) {
+                        // A proposal of this term is still uncommitted: read
+                        // again on the next report.
+                        ClusterError::MembershipRefused(Refusal::InProgress) => {}
+                        // No longer leading: the next leader finishes it.
+                        ClusterError::MembershipOutcomeUnknown { .. } => return,
+                        other => {
+                            warn!(
+                                error = %other,
+                                "membership change: finishing the joint configuration failed"
+                            );
+                            return;
+                        }
+                    },
+                    // The uniform entry, once proposed, is read on the next
+                    // report: it commits, or a later leader finishes it.
+                    Err(_) => warn!(
+                        timeout_ms = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX),
+                        "membership change: the finishing entry was not committed within the \
+                         write bound"
+                    ),
+                }
+            }
+        }
+        if reports.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 /// The answer for a retire write that failed. openraft refused it before it
 /// entered the log when this node no longer leads; anything else is a Raft
 /// failure. A retire whose outcome is unknown is harmless: it only blocks
@@ -375,6 +522,30 @@ mod tests {
             .collect(),
         );
         m
+    }
+
+    /// Design decision 8: a new leader proposes the newest voter set of a
+    /// committed joint configuration, never the older one, and waits while
+    /// the joint entry is uncommitted.
+    #[test]
+    fn a_committed_joint_configuration_is_finished_with_its_newest_voter_set() {
+        let nodes = || {
+            (1..=4)
+                .map(|n| (n, HearthNode::default()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let old = BTreeSet::from([1, 2, 3]);
+        let new = BTreeSet::from([1, 3, 4]);
+        let joint = Membership::new(vec![old.clone(), new.clone()], nodes());
+        let uniform = Membership::new(vec![new.clone()], nodes());
+        assert_eq!(
+            joint_state(&joint, true),
+            JointState::Committed { newest: new },
+            "the newest voter set, not {old:?}"
+        );
+        assert_eq!(joint_state(&joint, false), JointState::Uncommitted);
+        assert_eq!(joint_state(&uniform, true), JointState::Uniform);
+        assert_eq!(joint_state(&uniform, false), JointState::Uniform);
     }
 
     /// Design decision 6: a learner is ready when its matched index is

@@ -39,6 +39,7 @@ pub mod network;
 pub mod node_info;
 pub mod peer_identity;
 pub(crate) mod read_gate;
+pub(crate) mod removal;
 pub(crate) mod rpc;
 pub mod server;
 pub mod snapshot_file;

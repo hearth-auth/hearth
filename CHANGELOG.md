@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Added
+- **Cluster mode: a removed node goes inert and says so** (OpenSpec change
+  `cluster-membership-changes`, task 2.9; #942). When a node learns it was removed from its
+  cluster (a peer refuses it with `REMOVED`, or it applies a membership without its retired ID),
+  it stops voting and campaigning, records that in `raft.db`, and logs at `ERROR` that it must
+  be decommissioned. `/readyz` answers `503` with `"cluster": "removed"`. The node stays
+  removed after a restart. Do not reuse its data directory under any node ID. No HTTP route
+  removes a node yet: the membership endpoints come later in the same change.
+
 ### Fixed
 - **Cluster mode: a new node could fail to start** (#961). A node that joined a cluster could
   forward its first start-up write to the leader before it held the cluster ID. The leader
