@@ -45,11 +45,11 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     /// learner, not a member, retired, or unknown on a pristine node.
     fn peer_standing(&self, node: u64) -> PeerStanding;
 
-    /// Records that a leader RPC which passed the identity checks offers
-    /// this pristine node a cluster ID. Called before Raft sees the RPC:
-    /// Raft may name that leader before the node holds the ID, and from now
-    /// on the node forwards no write until it does, since the leader refuses
-    /// a forwarded write that carries no cluster ID (#961).
+    /// Records that a leader RPC which passed the identity checks offers a
+    /// cluster ID to this node, which holds none. Called before Raft sees
+    /// the RPC: Raft may name that leader before the node holds the ID, and
+    /// from now on the node forwards no write until it does, since the
+    /// leader refuses a forwarded write that carries no cluster ID (#961).
     fn expect_cluster_id(&self);
 
     /// Makes `id` this node's cluster ID unless it has one, durably, and
@@ -118,8 +118,8 @@ pub struct LeaderRpcAnswer {
     pub payload: Vec<u8>,
     /// Whether Raft accepted the RPC: an `AppendEntries` it answered with
     /// success, or a snapshot chunk from a leader whose vote is not below
-    /// this node's. Only an accepted RPC makes a pristine node adopt the
-    /// cluster ID it carried.
+    /// this node's. Only an accepted RPC makes a node without a cluster ID
+    /// adopt the one it carried.
     pub accepted: bool,
     /// This node's read-gate clock once it made the answer to an
     /// `AppendEntries`, sent with it for the leader to echo in its next
@@ -162,8 +162,8 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
     /// (`cluster-membership-changes` design decision 5): the sender's
     /// certificate, its claimed node ID, the target node ID, the cluster ID
     /// and the sender's standing in this node's membership. Returns the
-    /// cluster ID a pristine node adopts if Raft accepts the RPC
-    /// ([`Self::adopt_if_accepted`]).
+    /// cluster ID a node without one adopts if Raft accepts the RPC
+    /// ([`Self::adopt_if_accepted`]), pristine or a member (#966).
     ///
     /// Runs before the dispatcher sees the RPC, so a refused RPC never
     /// reaches Raft and never counts as contact for the read gate (design
@@ -200,12 +200,18 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         Ok(Admitted { claim, offered })
     }
 
-    /// Adopts, and persists, the cluster ID a pristine node was offered
+    /// Adopts, and persists, the cluster ID a node without one was offered
     /// ([`Self::admit`]) once Raft has accepted the leader RPC that carried
     /// it, before the RPC is answered (design decision 5: the ID comes from
-    /// a leader). An RPC that does not decode, or that Raft rejects, leaves
-    /// the node pristine: one bad RPC from any peer the cluster CA signed
-    /// cannot tie it to another cluster.
+    /// a leader). An RPC that does not decode, or that Raft rejects, adopts
+    /// nothing: one bad RPC from any peer the cluster CA signed cannot tie
+    /// the node to another cluster.
+    ///
+    /// The adoption runs on a task of its own, which this awaits (#966).
+    /// The leader drops this handler when its RPC times out (one heartbeat),
+    /// and a dropped handler must not stop the adoption between the write to
+    /// `raft.db` and the ID held in memory. The answer still waits for it,
+    /// so a leader never hears back before the ID is on disk.
     ///
     /// # Errors
     ///
@@ -220,19 +226,33 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         let Some(id) = admitted.offered.filter(|_| accepted) else {
             return Ok(());
         };
-        let held = self.dispatch.adopt_cluster_id(id).await.map_err(|e| {
-            warn!(error = %e, "could not persist the cluster ID a leader sent");
-            Status::unavailable(format!("could not persist the cluster ID: {e}"))
-        })?;
+        let dispatch = Arc::clone(&self.dispatch);
+        let (node_id, leader) = (self.node_id, admitted.claim.source);
+        let adoption = tokio::spawn(async move {
+            let held = dispatch.adopt_cluster_id(id).await;
+            match &held {
+                Ok(held) if *held == id => info!(
+                    node_id,
+                    cluster_id = %id,
+                    leader,
+                    "joined cluster: adopted the cluster ID of the first leader whose RPC Raft \
+                     accepted"
+                ),
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "could not persist the cluster ID a leader sent"),
+            }
+            held
+        });
+        let held = adoption
+            .await
+            .unwrap_or_else(|e| {
+                warn!(error = %e, "the cluster ID adoption task ended before it finished");
+                Err(e.to_string())
+            })
+            .map_err(|e| Status::unavailable(format!("could not persist the cluster ID: {e}")))?;
         if held != id {
             return Err(self.refuse(PeerRefusal::WrongCluster, Some(&admitted.claim), rpc));
         }
-        info!(
-            node_id = self.node_id,
-            cluster_id = %id,
-            leader = admitted.claim.source,
-            "joined cluster: adopted the cluster ID of the first leader whose RPC Raft accepted"
-        );
         Ok(())
     }
 
@@ -277,7 +297,7 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
 pub(crate) struct Admitted {
     /// Who sent it, to whom, in which cluster.
     claim: PeerClaim,
-    /// The cluster ID a pristine node adopts if Raft accepts the RPC.
+    /// The cluster ID a node without one adopts if Raft accepts the RPC.
     offered: Option<ClusterId>,
 }
 
@@ -656,10 +676,28 @@ mod tests {
         /// How many RPCs had reached the dispatcher at each
         /// `expect_cluster_id`.
         expected_after: Mutex<Vec<usize>>,
+        /// Holds each cluster-ID adoption, as a slow `raft.db` fsync does.
+        hold: Option<AdoptionHold>,
+    }
+
+    /// A cluster-ID adoption that waits until the test releases it.
+    struct AdoptionHold {
+        /// Set to `true` once an adoption waits.
+        reached: tokio::sync::watch::Sender<bool>,
+        /// The adoption goes on once this is `true`.
+        release: tokio::sync::watch::Receiver<bool>,
     }
 
     impl FakeDispatch {
         fn new(identity: Arc<ClusterIdentity>, pristine: bool) -> Arc<Self> {
+            Self::with_hold(identity, pristine, None)
+        }
+
+        fn with_hold(
+            identity: Arc<ClusterIdentity>,
+            pristine: bool,
+            hold: Option<AdoptionHold>,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 identity,
                 pristine,
@@ -669,6 +707,7 @@ mod tests {
                 arrivals: Mutex::new(Vec::new()),
                 echoes: Mutex::new(Vec::new()),
                 expected_after: Mutex::new(Vec::new()),
+                hold,
             })
         }
 
@@ -715,6 +754,14 @@ mod tests {
         }
 
         async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+            if let Some(hold) = &self.hold {
+                hold.reached.send_replace(true);
+                let mut release = hold.release.clone();
+                release
+                    .wait_for(|released| *released)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             self.identity.adopt(id).await.map_err(|e| e.to_string())
         }
 
@@ -916,14 +963,14 @@ mod tests {
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
     }
 
-    /// #961: a pristine node is told to expect a cluster ID by each leader
-    /// RPC that offers one, before the RPC reaches the dispatcher (Raft can
-    /// name the leader before the ID is adopted), and also when Raft then
-    /// rejects it. A vote, a leader that sends no ID (a cluster an older
-    /// release formed) and an RPC to a node that holds a membership offer
-    /// none.
+    /// #961: a node without a cluster ID is told to expect one by each
+    /// leader RPC that offers one, before the RPC reaches the dispatcher
+    /// (Raft can name the leader before the ID is adopted), and also when
+    /// Raft then rejects it. A vote and a leader that sends no ID (a cluster
+    /// an older release formed) offer none. Since #966 a node that holds a
+    /// membership is offered the ID too.
     #[tokio::test]
-    async fn a_pristine_node_expects_a_cluster_id_before_raft_sees_the_offer() {
+    async fn a_node_without_a_cluster_id_expects_one_before_raft_sees_the_offer() {
         let ca = TestCa::new();
         let certs = cert_of(&ca, 1);
         let member = FakeDispatch::new(ClusterIdentity::in_memory(None), false);
@@ -931,7 +978,11 @@ mod tests {
         send(&handler, &ca, (Some(A), 1, 2), 1)
             .await
             .expect("served");
-        assert_eq!(*member.expected_after.lock().unwrap(), Vec::<usize>::new());
+        assert_eq!(
+            *member.expected_after.lock().unwrap(),
+            vec![0],
+            "a member without a cluster ID was not told to expect one"
+        );
 
         let pristine = FakeDispatch::new(ClusterIdentity::in_memory(None), true);
         let handler = RaftRpcHandler::new(2, Arc::clone(&pristine));
@@ -1073,28 +1124,122 @@ mod tests {
         assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
     }
 
-    /// Finding 3 on #955: a node of a cluster an older release formed holds
-    /// a membership but no cluster ID. A member's `AppendEntries` that
-    /// carries an ID writes none to `raft.db`, and the node keeps serving
-    /// its leader's RPCs, which carry none.
+    /// #966: a node holds a membership but no cluster ID when its first
+    /// adoption was cut off or its write failed: Raft appended the leader's
+    /// entries first. It adopts the ID from a later leader RPC that Raft
+    /// accepts, has it in `raft.db` before it answers, and wakes a write
+    /// that waits to be forwarded. An RPC Raft rejects adopts nothing, and a
+    /// leader that sends no ID (a cluster an older release formed) keeps
+    /// being served. Once held, the ID never changes.
     #[tokio::test]
-    async fn a_member_node_without_a_cluster_id_adopts_none_and_keeps_serving() {
+    async fn a_member_without_a_cluster_id_adopts_one_from_a_leader_rpc_raft_accepts() {
         let ca = TestCa::new();
         let dir = tempfile::tempdir().unwrap();
         let store = HearthLogStore::open(&dir.path().join("raft.db")).unwrap();
         let dispatch = FakeDispatch::new(store.cluster_identity().unwrap(), false);
         let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
-
-        send(&handler, &ca, (Some(A), 1, 2), 1)
-            .await
-            .expect("served");
-        assert_eq!(dispatch.cluster_id(), None);
-        assert_eq!(dispatch.identity.persisted().unwrap(), None);
+        let md = metadata(Some(A), 1, 2);
+        let certs = cert_of(&ca, 1);
 
         send(&handler, &ca, (None, 1, 2), 1)
             .await
             .expect("an RPC without a cluster ID is served");
-        assert_eq!(dispatch.served.load(Ordering::SeqCst), 2);
+        assert_eq!(dispatch.cluster_id(), None);
+        assert_eq!(dispatch.identity.persisted().unwrap(), None);
+
+        let entries = AppendEntriesRequest {
+            payload: REJECTED.to_vec(),
+            ..aer()
+        };
+        handler
+            .serve_append_entries(&md, Some(&certs), entries)
+            .await
+            .expect("answered");
+        let chunk = InstallSnapshotRequest {
+            payload: REJECTED.to_vec(),
+        };
+        handler
+            .serve_install_snapshot(&md, Some(&certs), chunk)
+            .await
+            .expect("answered");
+        assert_eq!(dispatch.cluster_id(), None, "adopted from a rejected RPC");
+        assert_eq!(dispatch.identity.persisted().unwrap(), None);
+
+        let identity = Arc::clone(&dispatch.identity);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let write = tokio::spawn(async move { identity.await_forwardable(deadline).await });
+        tokio::task::yield_now().await;
+        assert!(
+            !write.is_finished(),
+            "a write was forwardable before the member held the ID its leader offered"
+        );
+        send(&handler, &ca, (Some(A), 1, 2), 1)
+            .await
+            .expect("served");
+        assert_eq!(
+            dispatch.identity.persisted().unwrap(),
+            Some(A),
+            "a member without a cluster ID did not adopt its leader's"
+        );
+        assert_eq!(dispatch.cluster_id(), Some(A));
+        assert!(
+            write.await.unwrap(),
+            "the adoption did not wake a write that waits to be forwarded"
+        );
+        assert_eq!(
+            *dispatch.persisted_when_served.lock().unwrap(),
+            vec![None, None, None, None],
+            "the cluster ID was adopted before Raft accepted the RPC"
+        );
+
+        for other in [Some(B), None] {
+            let refused = send(&handler, &ca, (other, 1, 2), 1).await;
+            assert_eq!(refusal(refused), PeerRefusal::WrongCluster, "{other:?}");
+        }
+        assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
+    }
+
+    /// #966: the leader drops the handler of an `AppendEntries` that
+    /// outlives its timeout (one heartbeat, 250 ms), and a first append with
+    /// a large batch and an fsync can. A handler dropped while the adoption
+    /// runs must not cut it off between the write to `raft.db` and the ID
+    /// held in memory, and the answer still waits for the adoption.
+    #[tokio::test]
+    async fn a_dropped_handler_does_not_cut_off_the_cluster_id_adoption() {
+        let ca = TestCa::new();
+        let dir = tempfile::tempdir().unwrap();
+        let store = HearthLogStore::open(&dir.path().join("raft.db")).unwrap();
+        let (reached, mut adoption_waits) = tokio::sync::watch::channel(false);
+        let (release, gate) = tokio::sync::watch::channel(false);
+        let hold = AdoptionHold {
+            reached,
+            release: gate,
+        };
+        let identity = store.cluster_identity().unwrap();
+        let dispatch = FakeDispatch::with_hold(identity, true, Some(hold));
+        let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+
+        {
+            let answer = send(&handler, &ca, (Some(A), 1, 2), 1);
+            tokio::pin!(answer);
+            tokio::select! {
+                done = &mut answer => panic!("answered before the adoption ended: {done:?}"),
+                waits = adoption_waits.wait_for(|waits| *waits) => {
+                    waits.unwrap();
+                }
+            }
+            // The handler is dropped here, as the leader's client drops an
+            // RPC that timed out.
+        }
+        release.send(true).unwrap();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(
+            dispatch.identity.await_forwardable(deadline).await,
+            "the dropped handler cut off the cluster-ID adoption"
+        );
+        assert_eq!(dispatch.cluster_id(), Some(A));
+        assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
     }
 
     /// Verifies the handler can be created and cloned (tonic requires Clone).
