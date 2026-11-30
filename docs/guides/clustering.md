@@ -481,13 +481,17 @@ Such a node:
   load balancer keeps it out.
 
 **Its data directory.** On a cluster formed from a seeded or restored store
-(see [System-realm tokens](#system-realm-tokens)), start the new node on a copy
-of that same store, which holds no `raft.db`. Never copy a member's data
+(see [System-realm tokens](#system-realm-tokens)), start the new node on an
+empty data directory or on a copy of that same store, which holds no
+`raft.db`. Never copy a member's data
 directory: its `raft.db` holds that member's Raft state. A new node catches up
-from the leader's Raft log, or from a snapshot once the log has been purged.
-Rows written before the log began are in neither the log nor, until the leader
-first purges it, a snapshot, so a node started on an empty directory would miss
-them (#942).
+from a snapshot of the leader's store, then from its Raft log. Rows written
+before the log began are in no log entry, so before an add, a leader whose log
+was never purged takes a snapshot and purges its log up to it: a node started
+on an empty directory then gets those rows too (#942). On a large store the
+first add can answer `503` `HEARTH_CLUSTER_UNAVAILABLE` until the leader's
+snapshot is built (about 44 s for 1M users) and adds nothing: retry the add
+(the `hearth cluster members add` CLI retries it).
 
 Without the key, a new node whose ID is the lowest in its `peers` would start a
 cluster of its own. Once the node has joined, the key has no effect: remove it,
