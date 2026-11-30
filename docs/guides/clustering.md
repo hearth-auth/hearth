@@ -489,9 +489,9 @@ from a snapshot of the leader's store, then from its Raft log. Rows written
 before the log began are in no log entry, so before an add, a leader whose log
 was never purged takes a snapshot and purges its log up to it: a node started
 on an empty directory then gets those rows too (#942). On a large store the
-first snapshot can take longer than `cluster.write_timeout_ms`; the add then
-answers `503` `HEARTH_CLUSTER_UNAVAILABLE` and adds nothing, and a retry once
-the snapshot is built goes through.
+first add can answer `503` `HEARTH_CLUSTER_UNAVAILABLE` until the leader's
+snapshot is built (about 44 s for 1M users) and adds nothing: retry the add
+(the `hearth cluster members add` CLI retries it).
 
 Without the key, a new node whose ID is the lowest in its `peers` would start a
 cluster of its own. Once the node has joined, the key has no effect: remove it,
