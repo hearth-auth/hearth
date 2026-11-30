@@ -434,6 +434,7 @@ impl HearthNetworkFactory {
             creds: Arc::clone(&self.creds),
             local: Arc::clone(&self.local),
             faults: self.faults.clone(),
+            removal: self.removal.clone(),
         }
     }
 }
@@ -894,6 +895,8 @@ pub(crate) struct NodeInfoClient {
     /// See [`HearthNetworkFactory`]'s field of the same name.
     local: Arc<LocalIdentity>,
     faults: Option<Arc<PeerFaults>>,
+    /// See [`HearthNetworkFactory`]'s field of the same name.
+    removal: Option<Arc<Removal>>,
 }
 
 impl NodeInfoClient {
@@ -923,13 +926,7 @@ impl NodeInfoClient {
                 Ok(resp) => {
                     NodeInfo::from_response(resp.into_inner()).map_err(NodeInfoFailure::NoAnswer)
                 }
-                Err(status) if status.code() == tonic::Code::Unimplemented => {
-                    Err(NodeInfoFailure::Unsupported)
-                }
-                Err(status) => Err(PeerRefusal::from_status(&status).map_or_else(
-                    || NodeInfoFailure::NoAnswer(status.to_string()),
-                    NodeInfoFailure::Refused,
-                )),
+                Err(status) => Err(self.failure(&status)),
             }
         };
         tokio::time::timeout(timeout, call)
@@ -939,6 +936,23 @@ impl NodeInfoClient {
                     TransportError::Timeout(timeout).to_string(),
                 ))
             })
+    }
+
+    /// What a failed `GetNodeInfo` call answered. A `REMOVED` refusal also
+    /// tells this node's [`Removal`], as it does for every other peer RPC.
+    fn failure(&self, status: &tonic::Status) -> NodeInfoFailure {
+        if status.code() == tonic::Code::Unimplemented {
+            return NodeInfoFailure::Unsupported;
+        }
+        let Some(refusal) = PeerRefusal::from_status(status) else {
+            return NodeInfoFailure::NoAnswer(status.to_string());
+        };
+        if refusal == PeerRefusal::Removed {
+            if let Some(removal) = &self.removal {
+                removal.told();
+            }
+        }
+        NodeInfoFailure::Refused(refusal)
     }
 }
 
@@ -1570,6 +1584,39 @@ mod tests {
         assert_eq!(huge.entries.len(), 1);
         assert_eq!(last.map(|l| l.index), Some(1));
         assert!(encode_bounded(&huge).unwrap().len() <= MAX_PEER_MESSAGE_BYTES);
+    }
+
+    /// A `REMOVED` answer to `GetNodeInfo` tells this node's [`Removal`], as
+    /// an answer to any other peer RPC does; another refusal does not.
+    #[tokio::test]
+    async fn a_removed_answer_to_get_node_info_tells_the_removal() {
+        let removal = Arc::new(Removal::new(false));
+        let client = HearthNetworkFactory::new(
+            1,
+            ClusterIdentity::in_memory(None),
+            b"cert".to_vec(),
+            b"key".to_vec(),
+            b"ca".to_vec(),
+        )
+        .with_removal(Arc::clone(&removal))
+        .node_info_client();
+
+        let other = client.failure(&PeerRefusal::NotAMember.to_status());
+        assert!(
+            matches!(other, NodeInfoFailure::Refused(PeerRefusal::NotAMember)),
+            "{other:?}"
+        );
+        let told = tokio::time::timeout(Duration::from_millis(50), removal.wait_told()).await;
+        assert!(told.is_err(), "a NOT_A_MEMBER answer tells nothing");
+
+        let removed = client.failure(&PeerRefusal::Removed.to_status());
+        assert!(
+            matches!(removed, NodeInfoFailure::Refused(PeerRefusal::Removed)),
+            "{removed:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(1), removal.wait_told())
+            .await
+            .expect("a REMOVED answer to GetNodeInfo tells the removal");
     }
 
     /// Verifies factory produces a peer network with the expected address.

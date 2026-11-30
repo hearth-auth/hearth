@@ -62,7 +62,7 @@ impl Removal {
     }
 
     /// Returns once a peer has answered this node `REMOVED`.
-    async fn wait_told(&self) {
+    pub(crate) async fn wait_told(&self) {
         while !self.told.load(Ordering::Acquire) {
             self.wake.notified().await;
         }
