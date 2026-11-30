@@ -514,21 +514,8 @@ impl ClusterEngine {
             .cluster_identity()
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
 
-        let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
-        let key_pem = tokio::fs::read(&config.tls_key_path).await?;
-        let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
-        let network_factory = HearthNetworkFactory::new(
-            config.node_id,
-            Arc::clone(&cluster_identity),
-            cert_pem,
-            key_pem,
-            ca_pem,
-        )
-        .with_read_gate(Arc::clone(&read_gate));
-        let network_factory = match faults {
-            Some(f) => network_factory.with_peer_faults(f),
-            None => network_factory,
-        };
+        let network_factory =
+            build_network_factory(config, &cluster_identity, &read_gate, faults).await?;
         let membership = membership::MembershipOps::new(network_factory.peer_acks());
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
@@ -562,7 +549,12 @@ impl ClusterEngine {
             Arc::clone(&read_gate),
             threshold,
         ));
-        tokio::spawn(watch_leadership(raft.clone(), Arc::clone(&observer_slot)));
+        tokio::spawn(watch_leadership(
+            raft.clone(),
+            Arc::clone(&observer_slot),
+            membership.clone(),
+            write_timeout,
+        ));
 
         let initial_members = initial_members_of(config);
         Self::self_initialise_if_designated(&raft, &cluster_identity, config, &initial_members)
@@ -2462,6 +2454,32 @@ impl Drop for WriteInFlight<'_> {
     }
 }
 
+/// The peer clients of a clustered node: mTLS from the configured
+/// certificate, key and CA, stamped with `cluster_identity`, reporting
+/// leader contact to `read_gate`, and cut by `faults` in tests.
+async fn build_network_factory(
+    config: &ClusterConfig,
+    cluster_identity: &Arc<ClusterIdentity>,
+    read_gate: &Arc<ReadGate>,
+    faults: Option<Arc<PeerFaults>>,
+) -> Result<HearthNetworkFactory, ClusterBuildError> {
+    let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
+    let key_pem = tokio::fs::read(&config.tls_key_path).await?;
+    let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
+    let network_factory = HearthNetworkFactory::new(
+        config.node_id,
+        Arc::clone(cluster_identity),
+        cert_pem,
+        key_pem,
+        ca_pem,
+    )
+    .with_read_gate(Arc::clone(read_gate));
+    Ok(match faults {
+        Some(f) => network_factory.with_peer_faults(f),
+        None => network_factory,
+    })
+}
+
 /// Tells the replicated-write observer each time this node wins leadership —
 /// once per term it leads, however quickly the metrics change around it.
 ///
@@ -2469,10 +2487,15 @@ impl Drop for WriteInFlight<'_> {
 /// When leadership moves between them the bump can be lost — including while
 /// no leader is elected, when there is nowhere to forward it — so the
 /// observer bumps the epoch on the new leader too (see the identity engine's
-/// control plane). Exits when the Raft instance shuts down.
+/// control plane). On the same win it starts finishing a joint
+/// configuration a previous leader left (`cluster-membership-changes` design
+/// decision 8), each proposal bounded by `write_timeout`. Exits when the
+/// Raft instance shuts down.
 async fn watch_leadership(
     raft: openraft::Raft<HearthRaftConfig>,
     observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+    membership: membership::MembershipOps,
+    write_timeout: Duration,
 ) {
     let mut metrics = raft.metrics();
     let mut led_term: Option<u64> = None;
@@ -2483,12 +2506,13 @@ async fn watch_leadership(
             if won {
                 led_term = Some(m.current_term);
             }
-            won
+            won.then_some(m.current_term)
         };
-        if won {
+        if let Some(term) = won {
             if let Some(observer) = observer.get() {
                 observer.on_leadership_acquired();
             }
+            membership.finish_joint(&raft, term, write_timeout);
         }
         if metrics.changed().await.is_err() {
             return;
