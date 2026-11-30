@@ -12,6 +12,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   refused the write (`WRONG_CLUSTER`) and the node's start-up stopped with an error. The node
   now waits until it holds the cluster ID before it forwards a write. The leader still refuses
   a forwarded write without the cluster ID.
+- **Cluster mode: a new node could hold the leader's log but never get the cluster ID** (#966).
+  A new node adopts the cluster ID from its first leader. If that write to `raft.db` failed, or
+  the leader gave up on the request first (it waits one heartbeat, 250 ms), the node never
+  adopted the ID: writes sent to it failed, and the other nodes refused its votes. Such a node
+  now adopts the ID from the leader's next request that its Raft accepts, and a leader that gives
+  up on a request no longer stops the adoption. The node still writes the ID to `raft.db` before
+  it answers the leader. A cluster that an older release formed has no cluster ID and is not
+  affected.
 
 ## [4.16.0] — 2026-11-29
 

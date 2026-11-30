@@ -213,9 +213,9 @@ pub enum PeerRpc {
 }
 
 impl PeerRpc {
-    /// Whether only a leader sends it. A pristine node adopts the cluster ID
-    /// of such an RPC only: a leader holds the cluster's committed
-    /// membership, so its cluster ID is the one to join.
+    /// Whether only a leader sends it. A node without a cluster ID adopts
+    /// the cluster ID of such an RPC only: a leader holds the cluster's
+    /// committed membership, so its cluster ID is the one to join.
     const fn is_from_leader(self) -> bool {
         matches!(self, Self::AppendEntries | Self::InstallSnapshot)
     }
@@ -226,8 +226,9 @@ impl PeerRpc {
 pub enum Admission {
     /// Serve it.
     Serve,
-    /// This node is pristine (no cluster ID, no membership): adopt this
-    /// leader's cluster ID and persist it, then serve the RPC.
+    /// This node holds no cluster ID, pristine or a member: serve the RPC,
+    /// and once Raft accepts it adopt this leader's cluster ID and persist
+    /// it before answering.
     AdoptClusterId(ClusterId),
 }
 
@@ -272,11 +273,14 @@ pub fn admit(
     match standing(claim.source) {
         PeerStanding::Retired => Err(PeerRefusal::Removed),
         PeerStanding::NotAMember => Err(PeerRefusal::NotAMember),
-        // Only a pristine node adopts. A node that holds a membership but no
-        // cluster ID was formed by an older release: its leader sends none,
-        // so an ID adopted from any member would make it refuse its leader.
-        PeerStanding::Member => Ok(Admission::Serve),
-        PeerStanding::Pristine => Ok(offered.map_or(Admission::Serve, Admission::AdoptClusterId)),
+        // A member without a cluster ID adopts one too (#966): Raft appended
+        // its leader's entries before an adoption that was cut off or
+        // failed. Only the uninitialised lowest node ID writes a cluster ID
+        // (#955 finding 1), so a cluster an older release formed sends none,
+        // and its nodes keep serving without one.
+        PeerStanding::Member | PeerStanding::Pristine => {
+            Ok(offered.map_or(Admission::Serve, Admission::AdoptClusterId))
+        }
     }
 }
 
@@ -627,16 +631,48 @@ mod tests {
         assert_eq!(got, Ok(Admission::Serve));
     }
 
-    /// Finding 3 on #955: a node that holds a membership but no cluster ID
-    /// (a cluster an older release formed) adopts none, so no member can
-    /// hand it an ID its leader does not send; it serves its members'
-    /// RPCs with or without one.
+    /// #966: a node that holds a membership but no cluster ID (its first
+    /// adoption was cut off, or its write failed) is offered the ID of a
+    /// leader RPC, as a pristine node is. A cluster an older release formed
+    /// sends none, so its nodes adopt none and serve without one; a vote or
+    /// a forwarded write offers nothing.
     #[test]
-    fn a_node_with_a_membership_but_no_cluster_id_adopts_none() {
+    fn a_member_without_a_cluster_id_adopts_a_leaders_cluster_id() {
         for rpc in [PeerRpc::AppendEntries, PeerRpc::InstallSnapshot] {
-            for sent in [Some(A), None] {
-                let got = admit(local(None), &claim(sent, 1, 2), Some(1), rpc, member);
-                assert_eq!(got, Ok(Admission::Serve), "{rpc:?} {sent:?}");
+            let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, member);
+            assert_eq!(got, Ok(Admission::AdoptClusterId(A)), "{rpc:?}");
+            let got = admit(local(None), &claim(None, 1, 2), Some(1), rpc, member);
+            assert_eq!(got, Ok(Admission::Serve), "{rpc:?} without an ID");
+        }
+        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite] {
+            let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, member);
+            assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
+        }
+    }
+
+    /// A node that holds a cluster ID never adopts another, pristine or
+    /// member: the same ID is served, another one or none is refused.
+    #[test]
+    fn a_node_with_a_cluster_id_never_adopts_another() {
+        let standings = [PeerStanding::Pristine, PeerStanding::Member];
+        let rpcs = [
+            PeerRpc::AppendEntries,
+            PeerRpc::InstallSnapshot,
+            PeerRpc::Vote,
+            PeerRpc::ForwardWrite,
+        ];
+        let cases = [
+            (Some(A), Ok(Admission::Serve)),
+            (Some(B), Err(PeerRefusal::WrongCluster)),
+            (None, Err(PeerRefusal::WrongCluster)),
+        ];
+        for standing in standings {
+            for rpc in rpcs {
+                for (sent, want) in cases {
+                    let sender = claim(sent, 1, 2);
+                    let got = admit(local(Some(A)), &sender, Some(1), rpc, |_| standing);
+                    assert_eq!(got, want, "{standing:?} {rpc:?} {sent:?}");
+                }
             }
         }
     }
