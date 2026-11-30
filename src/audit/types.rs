@@ -439,6 +439,29 @@ pub enum AuditAction {
     /// Failure policy: `FailOperation` — a security control must not change
     /// without a record of it.
     MfaRequirementChanged,
+    /// A node was added to the cluster as a learner
+    /// (`POST /admin/cluster/members`, `cluster-membership-changes`).
+    /// Written to the system realm by the Raft leader once the change
+    /// commits. `resource_type` is `cluster_member`, `resource_id` the node
+    /// ID; metadata carries `node_id`, `address` and `log_index`. Failure
+    /// policy: `LogOnly` — like every other grant here.
+    ClusterMemberAdded,
+    /// A learner became a voter (`POST /admin/cluster/members/{id}/promote`).
+    /// As [`Self::ClusterMemberAdded`]; metadata carries `node_id` and
+    /// `log_index`. Failure policy: `LogOnly`.
+    ClusterMemberPromoted,
+    /// A voter or learner was removed and its ID retired
+    /// (`DELETE /admin/cluster/members/{id}`). As
+    /// [`Self::ClusterMemberAdded`]; metadata carries `node_id` and
+    /// `log_index`. Failure policy: `FailOperation` — a node leaving the
+    /// cluster is destructive and must not happen without a record of it.
+    ClusterMemberRemoved,
+    /// A voter was replaced by a learner in one joint change, and its ID
+    /// retired (`POST /admin/cluster/members/{id}/replace`). `resource_id`
+    /// is the replaced node's ID; metadata carries `node_id`, `new_node_id`
+    /// and `log_index`. Failure policy: `FailOperation`, as
+    /// [`Self::ClusterMemberRemoved`].
+    ClusterMemberReplaced,
 }
 
 impl AuditAction {
@@ -508,6 +531,10 @@ impl AuditAction {
             Self::InvitationAccepted,
             Self::InvitationRevoked,
             Self::MfaRequirementChanged,
+            Self::ClusterMemberAdded,
+            Self::ClusterMemberPromoted,
+            Self::ClusterMemberRemoved,
+            Self::ClusterMemberReplaced,
             Self::RoleAssigned,
             Self::RoleRevoked,
             Self::OrphanedReferenceSkipped,
@@ -607,6 +634,10 @@ impl AuditAction {
             Self::InvitationAccepted => "invitation_accepted",
             Self::InvitationRevoked => "invitation_revoked",
             Self::MfaRequirementChanged => "mfa_requirement_changed",
+            Self::ClusterMemberAdded => "cluster_member_added",
+            Self::ClusterMemberPromoted => "cluster_member_promoted",
+            Self::ClusterMemberRemoved => "cluster_member_removed",
+            Self::ClusterMemberReplaced => "cluster_member_replaced",
             Self::GroupCreated => "group_created",
             Self::GroupUpdated => "group_updated",
             Self::GroupDeleted => "group_deleted",
@@ -732,6 +763,10 @@ impl std::str::FromStr for AuditAction {
             "invitation_accepted" => Ok(Self::InvitationAccepted),
             "invitation_revoked" => Ok(Self::InvitationRevoked),
             "mfa_requirement_changed" => Ok(Self::MfaRequirementChanged),
+            "cluster_member_added" => Ok(Self::ClusterMemberAdded),
+            "cluster_member_promoted" => Ok(Self::ClusterMemberPromoted),
+            "cluster_member_removed" => Ok(Self::ClusterMemberRemoved),
+            "cluster_member_replaced" => Ok(Self::ClusterMemberReplaced),
             "group_created" => Ok(Self::GroupCreated),
             "group_updated" => Ok(Self::GroupUpdated),
             "group_deleted" => Ok(Self::GroupDeleted),
@@ -940,7 +975,11 @@ impl AuditAction {
             // Meta-event about the audit log itself; loss is not critical.
             | Self::AuditLogPruned
             // Enabling MFA strengthens auth posture; non-destructive.
-            | Self::MfaEnabled => LogOnly,
+            | Self::MfaEnabled
+            // A node joining the cluster, or a learner becoming a voter,
+            // is a grant.
+            | Self::ClusterMemberAdded
+            | Self::ClusterMemberPromoted => LogOnly,
             // ---- FailOperation (destructive / security-sensitive) ----
             Self::UserDeleted
             | Self::CredentialChanged
@@ -985,7 +1024,10 @@ impl AuditAction {
             // every delegated token (#621). This was LogOnly (M2).
             | Self::AgentDelegation
             // Disabling MFA weakens authentication posture — must not be lost.
-            | Self::MfaDisabled => FailOperation,
+            | Self::MfaDisabled
+            // A node leaving the cluster is destructive.
+            | Self::ClusterMemberRemoved
+            | Self::ClusterMemberReplaced => FailOperation,
         }
     }
 }
@@ -1135,6 +1177,41 @@ mod tests {
         for action in &actions {
             let s = action.as_str();
             assert!(!s.is_empty(), "action {action:?} has empty string");
+        }
+    }
+
+    /// `cluster-membership-changes` 3.3: each membership action keeps its
+    /// name through `as_str` and `FromStr`, is listed by `all()`, and a lost
+    /// event of a change that removes a node is graded as destructive.
+    #[test]
+    fn cluster_member_actions_round_trip_and_grade_their_loss() {
+        let actions = [
+            (
+                AuditAction::ClusterMemberAdded,
+                "cluster_member_added",
+                AuditFailurePolicy::LogOnly,
+            ),
+            (
+                AuditAction::ClusterMemberPromoted,
+                "cluster_member_promoted",
+                AuditFailurePolicy::LogOnly,
+            ),
+            (
+                AuditAction::ClusterMemberRemoved,
+                "cluster_member_removed",
+                AuditFailurePolicy::FailOperation,
+            ),
+            (
+                AuditAction::ClusterMemberReplaced,
+                "cluster_member_replaced",
+                AuditFailurePolicy::FailOperation,
+            ),
+        ];
+        for (action, name, policy) in actions {
+            assert_eq!(action.as_str(), name);
+            assert_eq!(name.parse::<AuditAction>(), Ok(action.clone()));
+            assert!(AuditAction::all().contains(&action), "{name}");
+            assert_eq!(action.failure_policy(), policy, "{name}");
         }
     }
 

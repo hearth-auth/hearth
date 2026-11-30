@@ -65,6 +65,8 @@ use crate::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine,
 };
 
+#[path = "engine_member_calls.rs"]
+mod member_calls;
 #[path = "engine_membership.rs"]
 mod membership;
 #[path = "engine_preflight.rs"]
@@ -529,7 +531,7 @@ impl ClusterEngine {
         let network_factory = build_network_factory(config, &cluster_identity, &read_gate, faults)
             .await?
             .with_removal(Arc::clone(&removal));
-        let membership = membership::MembershipOps::new(network_factory.peer_acks());
+        let membership = membership::MembershipOps::new(&network_factory);
         let preflight = preflight::Preflight::new(network_factory.node_info_client());
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
@@ -1862,6 +1864,11 @@ impl IncomingRpcDispatch for ClusterEngine {
 
     async fn node_info(&self) -> Result<crate::cluster::NodeInfo, String> {
         self.local_node_info().await
+    }
+
+    async fn forward_membership_change(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let outcome = self.serve_forwarded_members_call(payload).await?;
+        wire::encode(&outcome)
     }
 }
 

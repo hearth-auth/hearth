@@ -1,0 +1,190 @@
+from http import HTTPStatus
+from typing import Any, cast
+from urllib.parse import quote
+
+import httpx
+
+from ...client import AuthenticatedClient, Client
+from ...types import Response, UNSET
+from ... import errors
+
+from ...models.admin_cluster_error import AdminClusterError
+from ...models.admin_cluster_members import AdminClusterMembers
+from typing import cast
+
+
+def _get_kwargs(
+    node_id: int,
+) -> dict[str, Any]:
+
+    _kwargs: dict[str, Any] = {
+        "method": "post",
+        "url": "/admin/cluster/members/{node_id}/promote".format(
+            node_id=quote(str(node_id), safe=""),
+        ),
+    }
+
+    return _kwargs
+
+
+def _parse_response(
+    *, client: AuthenticatedClient | Client, response: httpx.Response
+) -> AdminClusterError | AdminClusterMembers | None:
+    if response.status_code == 200:
+        response_200 = AdminClusterMembers.from_dict(response.json())
+
+        return response_200
+
+    if response.status_code == 400:
+        response_400 = AdminClusterError.from_dict(response.json())
+
+        return response_400
+
+    if response.status_code == 403:
+        response_403 = AdminClusterError.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 409:
+        response_409 = AdminClusterError.from_dict(response.json())
+
+        return response_409
+
+    if response.status_code == 503:
+        response_503 = AdminClusterError.from_dict(response.json())
+
+        return response_503
+
+    if client.raise_on_unexpected_status:
+        raise errors.UnexpectedStatus(response.status_code, response.content)
+    else:
+        return None
+
+
+def _build_response(
+    *, client: AuthenticatedClient | Client, response: httpx.Response
+) -> Response[AdminClusterError | AdminClusterMembers]:
+    return Response(
+        status_code=HTTPStatus(response.status_code),
+        content=response.content,
+        headers=response.headers,
+        parsed=_parse_response(client=client, response=response),
+    )
+
+
+def sync_detailed(
+    node_id: int,
+    *,
+    client: AuthenticatedClient | Client,
+) -> Response[AdminClusterError | AdminClusterMembers]:
+    """Promote a learner to voter
+
+     Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
+    same.
+
+    Args:
+        node_id (int):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminClusterError | AdminClusterMembers]
+    """
+
+    kwargs = _get_kwargs(
+        node_id=node_id,
+    )
+
+    response = client.get_httpx_client().request(
+        **kwargs,
+    )
+
+    return _build_response(client=client, response=response)
+
+
+def sync(
+    node_id: int,
+    *,
+    client: AuthenticatedClient | Client,
+) -> AdminClusterError | AdminClusterMembers | None:
+    """Promote a learner to voter
+
+     Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
+    same.
+
+    Args:
+        node_id (int):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminClusterError | AdminClusterMembers
+    """
+
+    return sync_detailed(
+        node_id=node_id,
+        client=client,
+    ).parsed
+
+
+async def asyncio_detailed(
+    node_id: int,
+    *,
+    client: AuthenticatedClient | Client,
+) -> Response[AdminClusterError | AdminClusterMembers]:
+    """Promote a learner to voter
+
+     Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
+    same.
+
+    Args:
+        node_id (int):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminClusterError | AdminClusterMembers]
+    """
+
+    kwargs = _get_kwargs(
+        node_id=node_id,
+    )
+
+    response = await client.get_async_httpx_client().request(**kwargs)
+
+    return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    node_id: int,
+    *,
+    client: AuthenticatedClient | Client,
+) -> AdminClusterError | AdminClusterMembers | None:
+    """Promote a learner to voter
+
+     Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
+    same.
+
+    Args:
+        node_id (int):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminClusterError | AdminClusterMembers
+    """
+
+    return (
+        await asyncio_detailed(
+            node_id=node_id,
+            client=client,
+        )
+    ).parsed

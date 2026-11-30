@@ -30,6 +30,16 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminAuditEventList::class => \Hearth\Generated\Admin\Normalizer\AdminAuditEventListNormalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminClusterAddMemberRequest::class => \Hearth\Generated\Admin\Normalizer\AdminClusterAddMemberRequestNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminClusterError::class => \Hearth\Generated\Admin\Normalizer\AdminClusterErrorNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminClusterMember::class => \Hearth\Generated\Admin\Normalizer\AdminClusterMemberNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminClusterMembers::class => \Hearth\Generated\Admin\Normalizer\AdminClusterMembersNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminClusterReplaceMemberRequest::class => \Hearth\Generated\Admin\Normalizer\AdminClusterReplaceMemberRequestNormalizer::class,
+        
         \Hearth\Generated\Admin\Model\AdminCreateGroupRequest::class => \Hearth\Generated\Admin\Normalizer\AdminCreateGroupRequestNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminCreateOrganizationRequest::class => \Hearth\Generated\Admin\Normalizer\AdminCreateOrganizationRequestNormalizer::class,

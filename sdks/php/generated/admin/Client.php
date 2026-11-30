@@ -145,6 +145,80 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersServiceUnavailableException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminClusterListMembers(string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminClusterListMembers(), $fetch);
+    }
+    /**
+     * Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches up. Start the node with `cluster.join_existing: true` first. An add of a member at the same address answers the same.
+     * @param null|\Hearth\Generated\Admin\Model\AdminClusterAddMemberRequest $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberServiceUnavailableException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMember : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminClusterAddMember(?\Hearth\Generated\Admin\Model\AdminClusterAddMemberRequest $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminClusterAddMember($requestBody), $fetch);
+    }
+    /**
+     * Removes the voter or learner and retires its node ID for the life of the cluster. Answers once the change commits. A retired ID answers the same. To remove the leader, step it down first.
+     * @param int $nodeId
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberServiceUnavailableException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminClusterRemoveMember(int $nodeId, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminClusterRemoveMember($nodeId), $fetch);
+    }
+    /**
+     * Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the same.
+     * @param int $nodeId
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberServiceUnavailableException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminClusterPromoteMember(int $nodeId, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminClusterPromoteMember($nodeId), $fetch);
+    }
+    /**
+     * Replaces the voter `node_id` by the caught-up learner `new_node_id` in one joint change and retires `node_id`. Answers once the new voter set commits. Once `node_id` is retired and gone and `new_node_id` is a voter, answers the same.
+     * @param int $nodeId
+     * @param null|\Hearth\Generated\Admin\Model\AdminClusterReplaceMemberRequest $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberServiceUnavailableException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminClusterReplaceMember(int $nodeId, ?\Hearth\Generated\Admin\Model\AdminClusterReplaceMemberRequest $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminClusterReplaceMember($nodeId, $requestBody), $fetch);
+    }
+    /**
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */

@@ -227,6 +227,23 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
             "/cluster/transfer-leadership",
             post(crate::protocol::cluster_admin::admin_cluster_transfer_leadership),
         )
+        .route(
+            "/cluster/members",
+            get(crate::protocol::cluster_admin::admin_cluster_members)
+                .post(crate::protocol::cluster_admin::admin_cluster_add_member),
+        )
+        .route(
+            "/cluster/members/{node_id}",
+            delete(crate::protocol::cluster_admin::admin_cluster_remove_member),
+        )
+        .route(
+            "/cluster/members/{node_id}/promote",
+            post(crate::protocol::cluster_admin::admin_cluster_promote_member),
+        )
+        .route(
+            "/cluster/members/{node_id}/replace",
+            post(crate::protocol::cluster_admin::admin_cluster_replace_member),
+        )
 }
 
 /// Pagination query parameters (also carries optional search query and field filters).

@@ -65,7 +65,7 @@ For server-side (5xx) errors, `error_code` is `null` — internal detail is neve
 
 ### Cluster Availability
 
-Cluster mode only (experimental). Both answer `503 Service Unavailable` with a `Retry-After`
+Cluster mode only (experimental). Each answers `503 Service Unavailable` with a `Retry-After`
 header. See the
 [clustering guide](./clustering.md#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed).
 
@@ -73,6 +73,24 @@ header. See the
 |------|---------|
 | `HEARTH_CLUSTER_UNAVAILABLE` | The cluster could not serve the request right now (no Raft leader reachable, the leader at its forwarding limit, or this node's reads fenced by replication lag), or a single node could not take another write (`storage.max_writes_in_flight` writes already in progress). Nothing was written — retry after `Retry-After`. |
 | `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, or it committed but this node has not applied it yet). Re-read before retrying. |
+| `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | A membership change was proposed and its commit was not confirmed in time (the leader changed, or the call timed out). Read `GET /admin/cluster/members` before retrying. |
+
+### Cluster Membership
+
+The `/admin/cluster/members` routes (cluster mode only, experimental) answer `409 Conflict` with
+one of these codes when the leader refuses a change. A refused change changes nothing. A call
+whose target state already holds is not refused: it answers success.
+
+| Code | Meaning |
+|------|---------|
+| `HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS` | Another membership change is in progress: an uncommitted membership entry, a joint configuration, or another membership call on the leader. Retry when it has finished. |
+| `HEARTH_CLUSTER_TOO_FEW_VOTERS` | The change would leave fewer voters than now, and fewer than 3. |
+| `HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE` | The new voter set, or the joint configuration, has no majority among the voters that recently acknowledged the leader. |
+| `HEARTH_CLUSTER_NODE_ID_USED` | The node ID is a member at another address, or it was removed. A removed ID is never reused. |
+| `HEARTH_CLUSTER_ADDRESS_IN_USE` | Another member has the address. |
+| `HEARTH_CLUSTER_LEARNER_NOT_READY` | The learner cannot become a voter yet. The body's `reason` is `not_caught_up` (retry later), `wrong_node_id`, `wrong_cluster`, `build_mismatch` or `kek_mismatch` (fix the node first). |
+| `HEARTH_CLUSTER_TARGET_IS_LEADER` | The node to remove or replace is the leader. Move leadership first (`POST /admin/cluster/transfer-leadership`). |
+| `HEARTH_CLUSTER_WRONG_ROLE` | The node ID in the body's `node_id` does not have the role the call acts on: promote needs a learner, remove needs a member, replace needs a voter and a learner to take its place. |
 
 ### Rate Limiting / Account Lockout
 

@@ -34,6 +34,7 @@
 pub mod engine;
 pub(crate) mod error;
 pub mod log_store;
+pub mod members;
 pub mod membership_plan;
 pub mod network;
 pub mod node_info;
@@ -110,6 +111,21 @@ pub trait SigningKeyProbe: Send + Sync {
     /// Reads the key from `store`, this node's own storage (not gated by
     /// the read gate), and tries to unwrap it.
     fn check(&self, store: &dyn crate::storage::StorageEngine) -> SigningKeyCheck;
+}
+
+/// Records a committed membership change in the audit log
+/// (`cluster-membership-changes` task 3.3).
+///
+/// The cluster layer holds no audit engine. Like [`SigningKeyProbe`], an
+/// upper layer implements this: the protocol layer installs one with
+/// [`ClusterEngine::set_membership_auditor`] when it attaches the engine to
+/// its application state. The leader calls it once for each change an
+/// operator's call made, after the change commits, on the blocking pool.
+/// Implementors record best-effort and log a failure; they MUST NOT log the
+/// caller's credentials (they receive none).
+pub trait MembershipAuditor: Send + Sync {
+    /// Records `change`.
+    fn record(&self, change: &members::MembershipAudit);
 }
 
 pub use engine::{

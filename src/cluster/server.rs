@@ -26,9 +26,10 @@ use crate::cluster::types::{ClusterId, FollowerStamp};
 use crate::cluster::rpc::{
     self,
     raft_service_server::{RaftService, RaftServiceServer},
-    AppendEntriesRequest, AppendEntriesResponse, ForwardWriteRequest, ForwardWriteResponse,
-    GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
-    VoteRequest, VoteResponse,
+    AppendEntriesRequest, AppendEntriesResponse, ForwardMembershipChangeRequest,
+    ForwardMembershipChangeResponse, ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest,
+    GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest,
+    VoteResponse,
 };
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 use crate::config::ClusterConfig;
@@ -117,6 +118,21 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     /// version and whether it can unwrap the system realm's global signing
     /// key. An `Err` is a node that cannot answer yet.
     fn node_info(&self) -> impl std::future::Future<Output = Result<NodeInfo, String>> + Send;
+
+    /// Handle an `/admin/cluster/members` call a follower forwarded to this
+    /// node (`cluster-membership-changes` task 3.2).
+    ///
+    /// Payload is a CBOR-encoded
+    /// [`MembersCall`](crate::cluster::members::MembersCall); the answer is
+    /// a CBOR-encoded
+    /// [`ForwardedMembersOutcome`](crate::cluster::members::ForwardedMembersOutcome).
+    /// Every refusal the receiver decides on travels in-band in that
+    /// outcome, so an `Err` here means only that the call did not decode or
+    /// the answer could not be encoded.
+    fn forward_membership_change(
+        &self,
+        payload: &[u8],
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 }
 
 /// Raft's answer to an RPC only a leader sends (`AppendEntries`,
@@ -418,6 +434,25 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             })
     }
 
+    /// Serves a `ForwardMembershipChange` (see [`Self::serve_append_entries`]).
+    pub(crate) async fn serve_forward_membership_change(
+        &self,
+        metadata: &MetadataMap,
+        peer_certs: Option<&[CertificateDer<'static>]>,
+        request: ForwardMembershipChangeRequest,
+    ) -> Result<ForwardMembershipChangeResponse, Status> {
+        self.admit(metadata, peer_certs, PeerRpc::ForwardMembershipChange)?;
+        debug!("received ForwardMembershipChange from peer");
+        self.dispatch
+            .forward_membership_change(&request.payload)
+            .await
+            .map(|payload| ForwardMembershipChangeResponse { payload })
+            .map_err(|e| {
+                warn!(error = %e, "ForwardMembershipChange dispatch error");
+                Status::internal(e)
+            })
+    }
+
     /// Serves a `GetNodeInfo` (see [`Self::serve_append_entries`]).
     pub(crate) async fn serve_get_node_info(
         &self,
@@ -488,6 +523,17 @@ impl<D: IncomingRpcDispatch> RaftService for RaftRpcHandler<D> {
         let certs = request.peer_certs();
         let (metadata, _, body) = request.into_parts();
         self.serve_get_node_info(&metadata, certs.as_deref().map(Vec::as_slice), body)
+            .await
+            .map(Response::new)
+    }
+
+    async fn forward_membership_change(
+        &self,
+        request: Request<ForwardMembershipChangeRequest>,
+    ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
+        let certs = request.peer_certs();
+        let (metadata, _, body) = request.into_parts();
+        self.serve_forward_membership_change(&metadata, certs.as_deref().map(Vec::as_slice), body)
             .await
             .map(Response::new)
     }
@@ -679,6 +725,10 @@ impl IncomingRpcDispatch for NoopDispatch {
     async fn node_info(&self) -> Result<NodeInfo, String> {
         Err("Raft engine not initialised".to_string())
     }
+
+    async fn forward_membership_change(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+        Err("Raft engine not initialised".to_string())
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -845,6 +895,10 @@ mod tests {
                 signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
             })
         }
+
+        async fn forward_membership_change(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+            self.serve()
+        }
     }
 
     fn metadata(cluster_id: Option<ClusterId>, source: u64, target: u64) -> MetadataMap {
@@ -952,7 +1006,20 @@ mod tests {
         let node_info = handler
             .serve_get_node_info(&md, Some(&certs), GetNodeInfoRequest {})
             .await;
-        for status in [vote.err(), snapshot.err(), forward.err(), node_info.err()] {
+        let members = handler
+            .serve_forward_membership_change(
+                &md,
+                Some(&certs),
+                ForwardMembershipChangeRequest { payload: vec![] },
+            )
+            .await;
+        for status in [
+            vote.err(),
+            snapshot.err(),
+            forward.err(),
+            node_info.err(),
+            members.err(),
+        ] {
             let status = status.expect("refused");
             assert_eq!(
                 PeerRefusal::from_status(&status),
@@ -1024,6 +1091,64 @@ mod tests {
             "GetNodeInfo made the node adopt"
         );
         assert!(pristine.expected_after.lock().unwrap().is_empty());
+    }
+
+    /// `cluster-membership-changes` 3.2: a `ForwardMembershipChange` that
+    /// passes the identity checks gets the dispatcher's answer, and one that
+    /// fails them never reaches it. A follower sends it, so a node without a
+    /// cluster ID adopts none from it.
+    #[tokio::test]
+    async fn a_forwarded_membership_call_is_served_only_after_the_identity_checks() {
+        let ca = TestCa::new();
+        let dispatch = FakeDispatch::new(ClusterIdentity::in_memory(Some(A)), false);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+        let call = |claim: (Option<ClusterId>, u64, u64), cert_node: u64| {
+            let certs = cert_of(&ca, cert_node);
+            let md = metadata(claim.0, claim.1, claim.2);
+            let handler = &handler;
+            async move {
+                handler
+                    .serve_forward_membership_change(
+                        &md,
+                        Some(&certs),
+                        ForwardMembershipChangeRequest {
+                            payload: b"call".to_vec(),
+                        },
+                    )
+                    .await
+            }
+        };
+        let refused = |r: Result<ForwardMembershipChangeResponse, Status>| {
+            PeerRefusal::from_status(&r.expect_err("the RPC was served")).expect("a refusal")
+        };
+        assert_eq!(
+            refused(call((Some(B), 1, 2), 1).await),
+            PeerRefusal::WrongCluster
+        );
+        assert_eq!(
+            refused(call((Some(A), 3, 2), 3).await),
+            PeerRefusal::Removed
+        );
+        assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
+        let answer = call((Some(A), 1, 2), 1).await.expect("served");
+        assert_eq!(answer.payload, b"ok");
+        assert_eq!(dispatch.served.load(Ordering::SeqCst), 1);
+
+        let pristine = FakeDispatch::new(ClusterIdentity::in_memory(None), true);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&pristine));
+        handler
+            .serve_forward_membership_change(
+                &metadata(Some(A), 1, 2),
+                Some(&cert_of(&ca, 1)),
+                ForwardMembershipChangeRequest { payload: vec![] },
+            )
+            .await
+            .expect("served");
+        assert_eq!(
+            pristine.cluster_id(),
+            None,
+            "ForwardMembershipChange made the node adopt"
+        );
     }
 
     /// Task 1.2: a pristine node adopts the first cluster ID a leader sends
