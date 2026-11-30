@@ -66,6 +66,8 @@ use crate::storage::{
 
 #[path = "engine_membership.rs"]
 mod membership;
+#[path = "engine_preflight.rs"]
+mod preflight;
 
 pub use membership::MembershipChange;
 
@@ -353,6 +355,9 @@ pub struct ClusterEngine {
     /// Online membership changes (see [`membership`]). `None` in single-node
     /// mode.
     membership: Option<membership::MembershipOps>,
+    /// The promotion preflight, both sides (see [`preflight`]). `None` in
+    /// single-node mode.
+    preflight: Option<preflight::Preflight>,
 }
 
 impl ClusterEngine {
@@ -384,6 +389,7 @@ impl ClusterEngine {
             cluster_identity: None,
             retired: None,
             membership: None,
+            preflight: None,
         }
     }
 
@@ -514,22 +520,9 @@ impl ClusterEngine {
             .cluster_identity()
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
 
-        let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
-        let key_pem = tokio::fs::read(&config.tls_key_path).await?;
-        let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
-        let network_factory = HearthNetworkFactory::new(
-            config.node_id,
-            Arc::clone(&cluster_identity),
-            cert_pem,
-            key_pem,
-            ca_pem,
-        )
-        .with_read_gate(Arc::clone(&read_gate));
-        let network_factory = match faults {
-            Some(f) => network_factory.with_peer_faults(f),
-            None => network_factory,
-        };
+        let network_factory = peer_network(config, &cluster_identity, &read_gate, faults).await?;
         let membership = membership::MembershipOps::new(network_factory.peer_acks());
+        let preflight = preflight::Preflight::new(network_factory.node_info_client());
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
@@ -590,6 +583,7 @@ impl ClusterEngine {
             cluster_identity: Some(cluster_identity),
             retired: Some(retired),
             membership: Some(membership),
+            preflight: Some(preflight),
         })
     }
 
@@ -1838,6 +1832,36 @@ impl IncomingRpcDispatch for ClusterEngine {
         let outcome = self.serve_forwarded_write(payload).await;
         wire::encode(&outcome)
     }
+
+    async fn node_info(&self) -> Result<crate::cluster::NodeInfo, String> {
+        self.local_node_info().await
+    }
+}
+
+/// The peer network of node `config.node_id`: the mTLS material `config`
+/// names, `read_gate`'s quorum-acknowledgement age on every `AppendEntries`,
+/// and in tests the fault injector `faults`.
+async fn peer_network(
+    config: &ClusterConfig,
+    cluster_identity: &Arc<ClusterIdentity>,
+    read_gate: &Arc<ReadGate>,
+    faults: Option<Arc<PeerFaults>>,
+) -> Result<HearthNetworkFactory, ClusterBuildError> {
+    let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
+    let key_pem = tokio::fs::read(&config.tls_key_path).await?;
+    let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
+    let network_factory = HearthNetworkFactory::new(
+        config.node_id,
+        Arc::clone(cluster_identity),
+        cert_pem,
+        key_pem,
+        ca_pem,
+    )
+    .with_read_gate(Arc::clone(read_gate));
+    Ok(match faults {
+        Some(f) => network_factory.with_peer_faults(f),
+        None => network_factory,
+    })
 }
 
 /// Initialises a cluster with `members` under this node's cluster ID. A node

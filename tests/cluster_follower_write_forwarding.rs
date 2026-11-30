@@ -29,7 +29,7 @@ use cluster_fixture::{
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::peer_identity::PeerStanding;
 use hearth::cluster::{
-    ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer,
+    ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::{
@@ -833,6 +833,10 @@ impl IncomingRpcDispatch for HeldAdoption {
 
     async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         IncomingRpcDispatch::forward_write(&*self.engine, payload).await
+    }
+
+    async fn node_info(&self) -> Result<NodeInfo, String> {
+        IncomingRpcDispatch::node_info(&*self.engine).await
     }
 }
 

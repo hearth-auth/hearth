@@ -25,12 +25,13 @@ use tracing::{debug, warn};
 
 use crate::cluster::error::TransportError;
 use crate::cluster::log_store::ClusterIdentity;
+use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{NodeIdServerVerifier, PeerClaim, PeerRefusal};
 use crate::cluster::read_gate::ReadGate;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    FollowerStamp as GrpcStamp, ForwardWriteRequest as GrpcFwr, InstallSnapshotRequest as GrpcIsr,
-    VoteRequest as GrpcVr,
+    FollowerStamp as GrpcStamp, ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
+    InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
@@ -397,6 +398,17 @@ impl HearthNetworkFactory {
             faults: self.faults.clone(),
             channel: Mutex::new(None),
             refusals: RefusalReporter::default(),
+        }
+    }
+
+    /// A client for asking a learner about itself before a promotion
+    /// (`GetNodeInfo`), over the same mTLS identity and fault injector as
+    /// the Raft peer RPCs.
+    pub(crate) fn node_info_client(&self) -> NodeInfoClient {
+        NodeInfoClient {
+            creds: Arc::clone(&self.creds),
+            local: Arc::clone(&self.local),
+            faults: self.faults.clone(),
         }
     }
 }
@@ -822,6 +834,89 @@ impl LeaderForwarder {
     }
 }
 
+// ── NodeInfoClient ───────────────────────────────────────────────────────────
+
+/// Why a node gave no usable answer to `GetNodeInfo`.
+#[derive(Debug)]
+pub(crate) enum NodeInfoFailure {
+    /// The node refused the call in its peer identity checks.
+    Refused(PeerRefusal),
+    /// The node does not serve `GetNodeInfo` (gRPC `UNIMPLEMENTED`): it runs
+    /// an older build.
+    Unsupported,
+    /// No answer: the node could not be reached, did not answer in time,
+    /// failed the call, or sent an answer that does not decode.
+    NoAnswer(String),
+}
+
+impl std::fmt::Display for NodeInfoFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "the node refused the call: {refusal}"),
+            Self::Unsupported => {
+                f.write_str("the node does not serve GetNodeInfo (an older build)")
+            }
+            Self::NoAnswer(why) => write!(f, "no answer: {why}"),
+        }
+    }
+}
+
+/// Leader-side client of the `GetNodeInfo` peer RPC (the promotion
+/// preflight). A fresh mTLS connection for each call: an operator's promote
+/// or replace calls it once, so there is no channel to keep.
+pub(crate) struct NodeInfoClient {
+    creds: Arc<TlsCredentials>,
+    /// See [`HearthNetworkFactory`]'s field of the same name.
+    local: Arc<LocalIdentity>,
+    faults: Option<Arc<PeerFaults>>,
+}
+
+impl NodeInfoClient {
+    /// Asks node `target` at `addr` about itself. `timeout` bounds the
+    /// connection and the call together.
+    pub(crate) async fn get(
+        &self,
+        target: u64,
+        addr: &str,
+        timeout: Duration,
+    ) -> Result<NodeInfo, NodeInfoFailure> {
+        let call = async {
+            if let Some(faults) = self.faults.as_ref() {
+                faults
+                    .gate(target)
+                    .await
+                    .map_err(|e| NodeInfoFailure::NoAnswer(e.to_string()))?;
+            }
+            let channel = connect_mtls(&self.creds, target, addr)
+                .await
+                .map_err(|e| NodeInfoFailure::NoAnswer(e.to_string()))?;
+            let mut client = RaftServiceClient::new(channel)
+                .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
+            let request = self.local.request(target, GrpcGni {});
+            match client.get_node_info(request).await {
+                Ok(resp) => {
+                    NodeInfo::from_response(resp.into_inner()).map_err(NodeInfoFailure::NoAnswer)
+                }
+                Err(status) if status.code() == tonic::Code::Unimplemented => {
+                    Err(NodeInfoFailure::Unsupported)
+                }
+                Err(status) => Err(PeerRefusal::from_status(&status).map_or_else(
+                    || NodeInfoFailure::NoAnswer(status.to_string()),
+                    NodeInfoFailure::Refused,
+                )),
+            }
+        };
+        tokio::time::timeout(timeout, call)
+            .await
+            .unwrap_or_else(|_| {
+                Err(NodeInfoFailure::NoAnswer(
+                    TransportError::Timeout(timeout).to_string(),
+                ))
+            })
+    }
+}
+
 /// Opens a new mTLS-secured tonic channel to peer `target` at `addr`.
 async fn connect_mtls(
     creds: &TlsCredentials,
@@ -910,8 +1005,8 @@ mod tests {
         use crate::cluster::peer_identity::PeerClaim;
         use crate::cluster::rpc::{
             raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
-            ForwardWriteRequest, ForwardWriteResponse, InstallSnapshotRequest,
-            InstallSnapshotResponse, VoteRequest, VoteResponse,
+            ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse,
+            InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
         };
 
         /// A peer that records each RPC's claim and refuses it.
@@ -954,6 +1049,12 @@ mod tests {
             ) -> Result<Response<ForwardWriteResponse>, Status> {
                 Err(self.record("forward_write", &request))
             }
+            async fn get_node_info(
+                &self,
+                request: Request<GetNodeInfoRequest>,
+            ) -> Result<Response<GetNodeInfoResponse>, Status> {
+                Err(self.record("get_node_info", &request))
+            }
         }
     }
 
@@ -967,8 +1068,9 @@ mod tests {
 
         use crate::cluster::rpc::{
             raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
-            FollowerStamp, ForwardWriteRequest, ForwardWriteResponse, InstallSnapshotRequest,
-            InstallSnapshotResponse, VoteRequest, VoteResponse,
+            FollowerStamp, ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest,
+            GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest,
+            VoteResponse,
         };
         use crate::cluster::wire;
 
@@ -1018,6 +1120,12 @@ mod tests {
                 _: Request<ForwardWriteRequest>,
             ) -> Result<Response<ForwardWriteResponse>, Status> {
                 Err(Status::unimplemented("forward_write"))
+            }
+            async fn get_node_info(
+                &self,
+                _: Request<GetNodeInfoRequest>,
+            ) -> Result<Response<GetNodeInfoResponse>, Status> {
+                Err(Status::unimplemented("get_node_info"))
             }
         }
     }
@@ -1165,6 +1273,14 @@ mod tests {
             .leader_forwarder()
             .forward(2, &addr, vec![], Duration::from_secs(5))
             .await;
+        let node_info = factory
+            .node_info_client()
+            .get(2, &addr, Duration::from_secs(5))
+            .await;
+        assert!(
+            matches!(node_info, Err(NodeInfoFailure::NoAnswer(_))),
+            "a peer that fails the call gives no answer: {node_info:?}"
+        );
         server.abort();
 
         let expected = Ok(PeerClaim {
@@ -1180,7 +1296,8 @@ mod tests {
                 "append_entries",
                 "vote",
                 "install_snapshot",
-                "forward_write"
+                "forward_write",
+                "get_node_info"
             ],
             "every RPC reached the peer"
         );

@@ -2,15 +2,15 @@
 // @generated from file hearth/cluster/v1/raft.proto (package hearth.cluster.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file hearth/cluster/v1/raft.proto.
  */
 export const file_hearth_cluster_v1_raft: GenFile = /*@__PURE__*/
-  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSKqAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcEIbChlfbGVhZGVyX3F1b3J1bV9hY2tfYWdlX21zImIKFUFwcGVuZEVudHJpZXNSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMEjgKDmZvbGxvd2VyX3N0YW1wGAIgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcCI8Cg1Gb2xsb3dlclN0YW1wEhUKDXByb2Nlc3NfZXBvY2gYASABKAQSFAoMbW9ub3RvbmljX21zGAIgASgEIh4KC1ZvdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiHwoMVm90ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiKQoWSW5zdGFsbFNuYXBzaG90UmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIioKF0luc3RhbGxTbmFwc2hvdFJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiJgoTRm9yd2FyZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIicKFEZvcndhcmRXcml0ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwyhQMKC1JhZnRTZXJ2aWNlEmIKDUFwcGVuZEVudHJpZXMSJy5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVxdWVzdBooLmhlYXJ0aC5jbHVzdGVyLnYxLkFwcGVuZEVudHJpZXNSZXNwb25zZRJHCgRWb3RlEh4uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlcXVlc3QaHy5oZWFydGguY2x1c3Rlci52MS5Wb3RlUmVzcG9uc2USaAoPSW5zdGFsbFNuYXBzaG90EikuaGVhcnRoLmNsdXN0ZXIudjEuSW5zdGFsbFNuYXBzaG90UmVxdWVzdBoqLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlc3BvbnNlEl8KDEZvcndhcmRXcml0ZRImLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRXcml0ZVJlcXVlc3QaJy5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXNwb25zZUJDWkFnaXRodWIuY29tL2hlYXJ0aGRiL2hlYXJ0aC9zZGtzL2dvL2dlbmVyYXRlZC9jbHVzdGVyL3YxO2NsdXN0ZXJ2MWIGcHJvdG8z");
+  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSKqAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcEIbChlfbGVhZGVyX3F1b3J1bV9hY2tfYWdlX21zImIKFUFwcGVuZEVudHJpZXNSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMEjgKDmZvbGxvd2VyX3N0YW1wGAIgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcCI8Cg1Gb2xsb3dlclN0YW1wEhUKDXByb2Nlc3NfZXBvY2gYASABKAQSFAoMbW9ub3RvbmljX21zGAIgASgEIh4KC1ZvdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiHwoMVm90ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiKQoWSW5zdGFsbFNuYXBzaG90UmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIioKF0luc3RhbGxTbmFwc2hvdFJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiJgoTRm9yd2FyZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMIicKFEZvcndhcmRXcml0ZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiFAoSR2V0Tm9kZUluZm9SZXF1ZXN0IqQBChNHZXROb2RlSW5mb1Jlc3BvbnNlEg8KB25vZGVfaWQYASABKAQSFwoKY2x1c3Rlcl9pZBgCIAEoCUgAiAEBEhUKDWJ1aWxkX3ZlcnNpb24YAyABKAkSPQoRc2lnbmluZ19rZXlfY2hlY2sYBCABKA4yIi5oZWFydGguY2x1c3Rlci52MS5TaWduaW5nS2V5Q2hlY2tCDQoLX2NsdXN0ZXJfaWQqkwEKD1NpZ25pbmdLZXlDaGVjaxIhCh1TSUdOSU5HX0tFWV9DSEVDS19VTlNQRUNJRklFRBAAEh4KGlNJR05JTkdfS0VZX0NIRUNLX05PVF9IRUxEEAESHwobU0lHTklOR19LRVlfQ0hFQ0tfVU5XUkFQUEVEEAISHAoYU0lHTklOR19LRVlfQ0hFQ0tfRkFJTEVEEAMy4wMKC1JhZnRTZXJ2aWNlEmIKDUFwcGVuZEVudHJpZXMSJy5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVxdWVzdBooLmhlYXJ0aC5jbHVzdGVyLnYxLkFwcGVuZEVudHJpZXNSZXNwb25zZRJHCgRWb3RlEh4uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlcXVlc3QaHy5oZWFydGguY2x1c3Rlci52MS5Wb3RlUmVzcG9uc2USaAoPSW5zdGFsbFNuYXBzaG90EikuaGVhcnRoLmNsdXN0ZXIudjEuSW5zdGFsbFNuYXBzaG90UmVxdWVzdBoqLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlc3BvbnNlEl8KDEZvcndhcmRXcml0ZRImLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRXcml0ZVJlcXVlc3QaJy5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXNwb25zZRJcCgtHZXROb2RlSW5mbxIlLmhlYXJ0aC5jbHVzdGVyLnYxLkdldE5vZGVJbmZvUmVxdWVzdBomLmhlYXJ0aC5jbHVzdGVyLnYxLkdldE5vZGVJbmZvUmVzcG9uc2VCQ1pBZ2l0aHViLmNvbS9oZWFydGhkYi9oZWFydGgvc2Rrcy9nby9nZW5lcmF0ZWQvY2x1c3Rlci92MTtjbHVzdGVydjFiBnByb3RvMw");
 
 /**
  * AppendEntries RPC request.
@@ -234,6 +234,110 @@ export const ForwardWriteResponseSchema: GenMessage<ForwardWriteResponse> = /*@_
   messageDesc(file_hearth_cluster_v1_raft, 8);
 
 /**
+ * GetNodeInfo RPC request. Empty: the node it asks is named by the target
+ * node ID in the peer identity metadata.
+ *
+ * @generated from message hearth.cluster.v1.GetNodeInfoRequest
+ */
+export type GetNodeInfoRequest = Message<"hearth.cluster.v1.GetNodeInfoRequest"> & {
+};
+
+/**
+ * Describes the message hearth.cluster.v1.GetNodeInfoRequest.
+ * Use `create(GetNodeInfoRequestSchema)` to create a new message.
+ */
+export const GetNodeInfoRequestSchema: GenMessage<GetNodeInfoRequest> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 9);
+
+/**
+ * GetNodeInfo RPC response: what the node says about itself.
+ *
+ * @generated from message hearth.cluster.v1.GetNodeInfoResponse
+ */
+export type GetNodeInfoResponse = Message<"hearth.cluster.v1.GetNodeInfoResponse"> & {
+  /**
+   * The node ID in the node's own configuration (cluster.node_id). A Raft
+   * node ID, as in the peer identity metadata.
+   *
+   * @generated from field: uint64 node_id = 1;
+   */
+  nodeId: bigint;
+
+  /**
+   * The node's cluster ID, a hyphenated UUID. Unset while it holds none.
+   *
+   * @generated from field: optional string cluster_id = 2;
+   */
+  clusterId?: string | undefined;
+
+  /**
+   * The node's build version, as `hearth --version` prints it.
+   *
+   * @generated from field: string build_version = 3;
+   */
+  buildVersion: string;
+
+  /**
+   * Whether the node could unwrap the system realm's global signing key
+   * with its own key-encryption key.
+   *
+   * @generated from field: hearth.cluster.v1.SigningKeyCheck signing_key_check = 4;
+   */
+  signingKeyCheck: SigningKeyCheck;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.GetNodeInfoResponse.
+ * Use `create(GetNodeInfoResponseSchema)` to create a new message.
+ */
+export const GetNodeInfoResponseSchema: GenMessage<GetNodeInfoResponse> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 10);
+
+/**
+ * The outcome of a node's attempt to unwrap the system realm's global
+ * signing key with its own key-encryption key.
+ *
+ * @generated from enum hearth.cluster.v1.SigningKeyCheck
+ */
+export enum SigningKeyCheck {
+  /**
+   * The node did not check: it is still starting, or it could not read its
+   * storage.
+   *
+   * @generated from enum value: SIGNING_KEY_CHECK_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The node does not hold the key yet.
+   *
+   * @generated from enum value: SIGNING_KEY_CHECK_NOT_HELD = 1;
+   */
+  NOT_HELD = 1,
+
+  /**
+   * The node unwrapped the key.
+   *
+   * @generated from enum value: SIGNING_KEY_CHECK_UNWRAPPED = 2;
+   */
+  UNWRAPPED = 2,
+
+  /**
+   * The node holds the key and could not unwrap it: its key-encryption key
+   * is not the one that wrapped the key, or only one of the two is set.
+   *
+   * @generated from enum value: SIGNING_KEY_CHECK_FAILED = 3;
+   */
+  FAILED = 3,
+}
+
+/**
+ * Describes the enum hearth.cluster.v1.SigningKeyCheck.
+ */
+export const SigningKeyCheckSchema: GenEnum<SigningKeyCheck> = /*@__PURE__*/
+  enumDesc(file_hearth_cluster_v1_raft, 0);
+
+/**
  * Raft consensus peer-to-peer RPC service.
  *
  * All messages carry opaque CBOR-encoded payloads (byte strings written as
@@ -292,6 +396,21 @@ export const RaftService: GenService<{
     methodKind: "unary";
     input: typeof ForwardWriteRequestSchema;
     output: typeof ForwardWriteResponseSchema;
+  },
+  /**
+   * The leader asks a learner about itself before it promotes the learner to
+   * voter or lets it replace a voter (the promotion preflight). Node-to-node
+   * only: it has no google.api.http binding and no REST route. It passes the
+   * same peer identity checks as every other RPC here. The answer carries no
+   * key material: only whether the node could unwrap the system realm's
+   * global signing key with its own key-encryption key.
+   *
+   * @generated from rpc hearth.cluster.v1.RaftService.GetNodeInfo
+   */
+  getNodeInfo: {
+    methodKind: "unary";
+    input: typeof GetNodeInfoRequestSchema;
+    output: typeof GetNodeInfoResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_hearth_cluster_v1_raft, 0);

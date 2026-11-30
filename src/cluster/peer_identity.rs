@@ -210,6 +210,9 @@ pub enum PeerRpc {
     InstallSnapshot,
     /// `ForwardWrite`, from a follower.
     ForwardWrite,
+    /// `GetNodeInfo`, from a leader before a promotion (the preflight). Not
+    /// a Raft RPC: a node without a cluster ID adopts none from it.
+    GetNodeInfo,
 }
 
 impl PeerRpc {
@@ -617,7 +620,7 @@ mod tests {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, pristine);
             assert_eq!(got, Ok(Admission::AdoptClusterId(A)), "{rpc:?}");
         }
-        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite] {
+        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite, PeerRpc::GetNodeInfo] {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, pristine);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
         }
@@ -644,7 +647,7 @@ mod tests {
             let got = admit(local(None), &claim(None, 1, 2), Some(1), rpc, member);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?} without an ID");
         }
-        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite] {
+        for rpc in [PeerRpc::Vote, PeerRpc::ForwardWrite, PeerRpc::GetNodeInfo] {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, member);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
         }
@@ -660,6 +663,7 @@ mod tests {
             PeerRpc::InstallSnapshot,
             PeerRpc::Vote,
             PeerRpc::ForwardWrite,
+            PeerRpc::GetNodeInfo,
         ];
         let cases = [
             (Some(A), Ok(Admission::Serve)),

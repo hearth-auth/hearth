@@ -21,6 +21,66 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// The outcome of a node's attempt to unwrap the system realm's global
+// signing key with its own key-encryption key.
+type SigningKeyCheck int32
+
+const (
+	// The node did not check: it is still starting, or it could not read its
+	// storage.
+	SigningKeyCheck_SIGNING_KEY_CHECK_UNSPECIFIED SigningKeyCheck = 0
+	// The node does not hold the key yet.
+	SigningKeyCheck_SIGNING_KEY_CHECK_NOT_HELD SigningKeyCheck = 1
+	// The node unwrapped the key.
+	SigningKeyCheck_SIGNING_KEY_CHECK_UNWRAPPED SigningKeyCheck = 2
+	// The node holds the key and could not unwrap it: its key-encryption key
+	// is not the one that wrapped the key, or only one of the two is set.
+	SigningKeyCheck_SIGNING_KEY_CHECK_FAILED SigningKeyCheck = 3
+)
+
+// Enum value maps for SigningKeyCheck.
+var (
+	SigningKeyCheck_name = map[int32]string{
+		0: "SIGNING_KEY_CHECK_UNSPECIFIED",
+		1: "SIGNING_KEY_CHECK_NOT_HELD",
+		2: "SIGNING_KEY_CHECK_UNWRAPPED",
+		3: "SIGNING_KEY_CHECK_FAILED",
+	}
+	SigningKeyCheck_value = map[string]int32{
+		"SIGNING_KEY_CHECK_UNSPECIFIED": 0,
+		"SIGNING_KEY_CHECK_NOT_HELD":    1,
+		"SIGNING_KEY_CHECK_UNWRAPPED":   2,
+		"SIGNING_KEY_CHECK_FAILED":      3,
+	}
+)
+
+func (x SigningKeyCheck) Enum() *SigningKeyCheck {
+	p := new(SigningKeyCheck)
+	*p = x
+	return p
+}
+
+func (x SigningKeyCheck) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SigningKeyCheck) Descriptor() protoreflect.EnumDescriptor {
+	return file_hearth_cluster_v1_raft_proto_enumTypes[0].Descriptor()
+}
+
+func (SigningKeyCheck) Type() protoreflect.EnumType {
+	return &file_hearth_cluster_v1_raft_proto_enumTypes[0]
+}
+
+func (x SigningKeyCheck) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SigningKeyCheck.Descriptor instead.
+func (SigningKeyCheck) EnumDescriptor() ([]byte, []int) {
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{0}
+}
+
 // AppendEntries RPC request.
 // Payload is CBOR-encoded openraft::AppendEntriesRequest<HearthRaftConfig>.
 type AppendEntriesRequest struct {
@@ -483,6 +543,119 @@ func (x *ForwardWriteResponse) GetPayload() []byte {
 	return nil
 }
 
+// GetNodeInfo RPC request. Empty: the node it asks is named by the target
+// node ID in the peer identity metadata.
+type GetNodeInfoRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetNodeInfoRequest) Reset() {
+	*x = GetNodeInfoRequest{}
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNodeInfoRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNodeInfoRequest) ProtoMessage() {}
+
+func (x *GetNodeInfoRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNodeInfoRequest.ProtoReflect.Descriptor instead.
+func (*GetNodeInfoRequest) Descriptor() ([]byte, []int) {
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{9}
+}
+
+// GetNodeInfo RPC response: what the node says about itself.
+type GetNodeInfoResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The node ID in the node's own configuration (cluster.node_id). A Raft
+	// node ID, as in the peer identity metadata.
+	NodeId uint64 `protobuf:"varint,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	// The node's cluster ID, a hyphenated UUID. Unset while it holds none.
+	ClusterId *string `protobuf:"bytes,2,opt,name=cluster_id,json=clusterId,proto3,oneof" json:"cluster_id,omitempty"`
+	// The node's build version, as `hearth --version` prints it.
+	BuildVersion string `protobuf:"bytes,3,opt,name=build_version,json=buildVersion,proto3" json:"build_version,omitempty"`
+	// Whether the node could unwrap the system realm's global signing key
+	// with its own key-encryption key.
+	SigningKeyCheck SigningKeyCheck `protobuf:"varint,4,opt,name=signing_key_check,json=signingKeyCheck,proto3,enum=hearth.cluster.v1.SigningKeyCheck" json:"signing_key_check,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GetNodeInfoResponse) Reset() {
+	*x = GetNodeInfoResponse{}
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNodeInfoResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNodeInfoResponse) ProtoMessage() {}
+
+func (x *GetNodeInfoResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNodeInfoResponse.ProtoReflect.Descriptor instead.
+func (*GetNodeInfoResponse) Descriptor() ([]byte, []int) {
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetNodeInfoResponse) GetNodeId() uint64 {
+	if x != nil {
+		return x.NodeId
+	}
+	return 0
+}
+
+func (x *GetNodeInfoResponse) GetClusterId() string {
+	if x != nil && x.ClusterId != nil {
+		return *x.ClusterId
+	}
+	return ""
+}
+
+func (x *GetNodeInfoResponse) GetBuildVersion() string {
+	if x != nil {
+		return x.BuildVersion
+	}
+	return ""
+}
+
+func (x *GetNodeInfoResponse) GetSigningKeyCheck() SigningKeyCheck {
+	if x != nil {
+		return x.SigningKeyCheck
+	}
+	return SigningKeyCheck_SIGNING_KEY_CHECK_UNSPECIFIED
+}
+
 var File_hearth_cluster_v1_raft_proto protoreflect.FileDescriptor
 
 const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
@@ -510,12 +683,26 @@ const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
 	"\x13ForwardWriteRequest\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"0\n" +
 	"\x14ForwardWriteResponse\x12\x18\n" +
-	"\apayload\x18\x01 \x01(\fR\apayload2\x85\x03\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\"\x14\n" +
+	"\x12GetNodeInfoRequest\"\xd6\x01\n" +
+	"\x13GetNodeInfoResponse\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\x04R\x06nodeId\x12\"\n" +
+	"\n" +
+	"cluster_id\x18\x02 \x01(\tH\x00R\tclusterId\x88\x01\x01\x12#\n" +
+	"\rbuild_version\x18\x03 \x01(\tR\fbuildVersion\x12N\n" +
+	"\x11signing_key_check\x18\x04 \x01(\x0e2\".hearth.cluster.v1.SigningKeyCheckR\x0fsigningKeyCheckB\r\n" +
+	"\v_cluster_id*\x93\x01\n" +
+	"\x0fSigningKeyCheck\x12!\n" +
+	"\x1dSIGNING_KEY_CHECK_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aSIGNING_KEY_CHECK_NOT_HELD\x10\x01\x12\x1f\n" +
+	"\x1bSIGNING_KEY_CHECK_UNWRAPPED\x10\x02\x12\x1c\n" +
+	"\x18SIGNING_KEY_CHECK_FAILED\x10\x032\xe3\x03\n" +
 	"\vRaftService\x12b\n" +
 	"\rAppendEntries\x12'.hearth.cluster.v1.AppendEntriesRequest\x1a(.hearth.cluster.v1.AppendEntriesResponse\x12G\n" +
 	"\x04Vote\x12\x1e.hearth.cluster.v1.VoteRequest\x1a\x1f.hearth.cluster.v1.VoteResponse\x12h\n" +
 	"\x0fInstallSnapshot\x12).hearth.cluster.v1.InstallSnapshotRequest\x1a*.hearth.cluster.v1.InstallSnapshotResponse\x12_\n" +
-	"\fForwardWrite\x12&.hearth.cluster.v1.ForwardWriteRequest\x1a'.hearth.cluster.v1.ForwardWriteResponseBCZAgithub.com/hearthdb/hearth/sdks/go/generated/cluster/v1;clusterv1b\x06proto3"
+	"\fForwardWrite\x12&.hearth.cluster.v1.ForwardWriteRequest\x1a'.hearth.cluster.v1.ForwardWriteResponse\x12\\\n" +
+	"\vGetNodeInfo\x12%.hearth.cluster.v1.GetNodeInfoRequest\x1a&.hearth.cluster.v1.GetNodeInfoResponseBCZAgithub.com/hearthdb/hearth/sdks/go/generated/cluster/v1;clusterv1b\x06proto3"
 
 var (
 	file_hearth_cluster_v1_raft_proto_rawDescOnce sync.Once
@@ -529,34 +716,41 @@ func file_hearth_cluster_v1_raft_proto_rawDescGZIP() []byte {
 	return file_hearth_cluster_v1_raft_proto_rawDescData
 }
 
-var file_hearth_cluster_v1_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_hearth_cluster_v1_raft_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_hearth_cluster_v1_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_hearth_cluster_v1_raft_proto_goTypes = []any{
-	(*AppendEntriesRequest)(nil),    // 0: hearth.cluster.v1.AppendEntriesRequest
-	(*AppendEntriesResponse)(nil),   // 1: hearth.cluster.v1.AppendEntriesResponse
-	(*FollowerStamp)(nil),           // 2: hearth.cluster.v1.FollowerStamp
-	(*VoteRequest)(nil),             // 3: hearth.cluster.v1.VoteRequest
-	(*VoteResponse)(nil),            // 4: hearth.cluster.v1.VoteResponse
-	(*InstallSnapshotRequest)(nil),  // 5: hearth.cluster.v1.InstallSnapshotRequest
-	(*InstallSnapshotResponse)(nil), // 6: hearth.cluster.v1.InstallSnapshotResponse
-	(*ForwardWriteRequest)(nil),     // 7: hearth.cluster.v1.ForwardWriteRequest
-	(*ForwardWriteResponse)(nil),    // 8: hearth.cluster.v1.ForwardWriteResponse
+	(SigningKeyCheck)(0),            // 0: hearth.cluster.v1.SigningKeyCheck
+	(*AppendEntriesRequest)(nil),    // 1: hearth.cluster.v1.AppendEntriesRequest
+	(*AppendEntriesResponse)(nil),   // 2: hearth.cluster.v1.AppendEntriesResponse
+	(*FollowerStamp)(nil),           // 3: hearth.cluster.v1.FollowerStamp
+	(*VoteRequest)(nil),             // 4: hearth.cluster.v1.VoteRequest
+	(*VoteResponse)(nil),            // 5: hearth.cluster.v1.VoteResponse
+	(*InstallSnapshotRequest)(nil),  // 6: hearth.cluster.v1.InstallSnapshotRequest
+	(*InstallSnapshotResponse)(nil), // 7: hearth.cluster.v1.InstallSnapshotResponse
+	(*ForwardWriteRequest)(nil),     // 8: hearth.cluster.v1.ForwardWriteRequest
+	(*ForwardWriteResponse)(nil),    // 9: hearth.cluster.v1.ForwardWriteResponse
+	(*GetNodeInfoRequest)(nil),      // 10: hearth.cluster.v1.GetNodeInfoRequest
+	(*GetNodeInfoResponse)(nil),     // 11: hearth.cluster.v1.GetNodeInfoResponse
 }
 var file_hearth_cluster_v1_raft_proto_depIdxs = []int32{
-	2, // 0: hearth.cluster.v1.AppendEntriesRequest.follower_stamp_echo:type_name -> hearth.cluster.v1.FollowerStamp
-	2, // 1: hearth.cluster.v1.AppendEntriesResponse.follower_stamp:type_name -> hearth.cluster.v1.FollowerStamp
-	0, // 2: hearth.cluster.v1.RaftService.AppendEntries:input_type -> hearth.cluster.v1.AppendEntriesRequest
-	3, // 3: hearth.cluster.v1.RaftService.Vote:input_type -> hearth.cluster.v1.VoteRequest
-	5, // 4: hearth.cluster.v1.RaftService.InstallSnapshot:input_type -> hearth.cluster.v1.InstallSnapshotRequest
-	7, // 5: hearth.cluster.v1.RaftService.ForwardWrite:input_type -> hearth.cluster.v1.ForwardWriteRequest
-	1, // 6: hearth.cluster.v1.RaftService.AppendEntries:output_type -> hearth.cluster.v1.AppendEntriesResponse
-	4, // 7: hearth.cluster.v1.RaftService.Vote:output_type -> hearth.cluster.v1.VoteResponse
-	6, // 8: hearth.cluster.v1.RaftService.InstallSnapshot:output_type -> hearth.cluster.v1.InstallSnapshotResponse
-	8, // 9: hearth.cluster.v1.RaftService.ForwardWrite:output_type -> hearth.cluster.v1.ForwardWriteResponse
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3,  // 0: hearth.cluster.v1.AppendEntriesRequest.follower_stamp_echo:type_name -> hearth.cluster.v1.FollowerStamp
+	3,  // 1: hearth.cluster.v1.AppendEntriesResponse.follower_stamp:type_name -> hearth.cluster.v1.FollowerStamp
+	0,  // 2: hearth.cluster.v1.GetNodeInfoResponse.signing_key_check:type_name -> hearth.cluster.v1.SigningKeyCheck
+	1,  // 3: hearth.cluster.v1.RaftService.AppendEntries:input_type -> hearth.cluster.v1.AppendEntriesRequest
+	4,  // 4: hearth.cluster.v1.RaftService.Vote:input_type -> hearth.cluster.v1.VoteRequest
+	6,  // 5: hearth.cluster.v1.RaftService.InstallSnapshot:input_type -> hearth.cluster.v1.InstallSnapshotRequest
+	8,  // 6: hearth.cluster.v1.RaftService.ForwardWrite:input_type -> hearth.cluster.v1.ForwardWriteRequest
+	10, // 7: hearth.cluster.v1.RaftService.GetNodeInfo:input_type -> hearth.cluster.v1.GetNodeInfoRequest
+	2,  // 8: hearth.cluster.v1.RaftService.AppendEntries:output_type -> hearth.cluster.v1.AppendEntriesResponse
+	5,  // 9: hearth.cluster.v1.RaftService.Vote:output_type -> hearth.cluster.v1.VoteResponse
+	7,  // 10: hearth.cluster.v1.RaftService.InstallSnapshot:output_type -> hearth.cluster.v1.InstallSnapshotResponse
+	9,  // 11: hearth.cluster.v1.RaftService.ForwardWrite:output_type -> hearth.cluster.v1.ForwardWriteResponse
+	11, // 12: hearth.cluster.v1.RaftService.GetNodeInfo:output_type -> hearth.cluster.v1.GetNodeInfoResponse
+	8,  // [8:13] is the sub-list for method output_type
+	3,  // [3:8] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_hearth_cluster_v1_raft_proto_init() }
@@ -565,18 +759,20 @@ func file_hearth_cluster_v1_raft_proto_init() {
 		return
 	}
 	file_hearth_cluster_v1_raft_proto_msgTypes[0].OneofWrappers = []any{}
+	file_hearth_cluster_v1_raft_proto_msgTypes[10].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hearth_cluster_v1_raft_proto_rawDesc), len(file_hearth_cluster_v1_raft_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   9,
+			NumEnums:      1,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_hearth_cluster_v1_raft_proto_goTypes,
 		DependencyIndexes: file_hearth_cluster_v1_raft_proto_depIdxs,
+		EnumInfos:         file_hearth_cluster_v1_raft_proto_enumTypes,
 		MessageInfos:      file_hearth_cluster_v1_raft_proto_msgTypes,
 	}.Build()
 	File_hearth_cluster_v1_raft_proto = out.File
