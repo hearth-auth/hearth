@@ -21,6 +21,7 @@ use std::time::Duration;
 use cluster_fixture::{blocking, realm, wait_converged, wait_ready, ThreeNodes};
 use hearth::cluster::membership_plan::{NotReady, Refusal};
 use hearth::cluster::{ClusterEngine, ClusterError, MembershipChange};
+use hearth::config::PeerConfig;
 use hearth::core::RealmId;
 
 /// How long a test waits for replication or an election.
@@ -418,6 +419,76 @@ async fn a_removed_learner_leaves_the_membership_and_its_id_is_retired() {
         ),
         "a removed ID is retired and cannot be added again"
     );
+    cluster.shutdown();
+}
+
+/// Waits until `engine` reports that its `cluster.peers` drifted from its
+/// Raft membership.
+async fn wait_drift(engine: &ClusterEngine, id: u64) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !engine.peers_drift() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "node {id} did not report peers_drift within {WAIT:?}"
+        );
+        // AUDIT: justified-sleep: poll interval for the drift check, which runs in a task on the node's Raft metrics
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `cluster.peers` naming each of `ids` at its address in `cluster`.
+fn peers_of(cluster: &ThreeNodes, ids: &[u64]) -> Vec<PeerConfig> {
+    ids.iter()
+        .map(|id| PeerConfig {
+            id: *id,
+            address: cluster.node(*id).addr.clone(),
+        })
+        .collect()
+}
+
+/// 3.6 (design decision 9): after a dead voter was replaced by node 4, a
+/// voter restarted with a `cluster.peers` that still names the dead voter
+/// starts, rejoins with the new voters, and reports `peers_drift`. Restarted
+/// with a `cluster.peers` that names the voters at their addresses, it
+/// reports none, until the next change it applies adds a voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_voter_restarted_with_stale_peers_rejoins_and_reports_drift() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let leader_id = cluster.leader_id;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    let followers: Vec<u64> = cluster.followers().iter().map(|n| n.id).collect();
+    let (dead, restarted) = (followers[0], followers[1]);
+    write(&leader, &realm, 0..10).await;
+    wait_converged(&cluster.engines(), WAIT).await;
+    cluster.node(dead).cluster.shutdown().await;
+    cluster.node(dead).server.abort();
+    let addr = cluster.start_spare(4).await.addr.clone();
+    leader.add_learner(4, addr).await.unwrap();
+    wait_caught_up(&leader, &cluster.node(4).cluster).await;
+    when_ready(|| leader.replace(dead, 4))
+        .await
+        .unwrap_or_else(|e| panic!("replace {dead} by 4 failed: {e}"));
+    let voters = ids(&[leader_id, restarted, 4]);
+    wait_applied_uniform(&cluster, &[restarted], &voters).await;
+
+    let stale = peers_of(&cluster, &[leader_id, dead]);
+    let engine = Arc::clone(&cluster.restart_with_peers(restarted, stale).await.cluster);
+    wait_ready(&[Arc::clone(&engine)], WAIT).await;
+    assert_eq!(roles(&engine), (voters.clone(), ids(&[])), "rejoined");
+    wait_drift(&engine, restarted).await;
+    drop(engine);
+
+    let current = peers_of(&cluster, &[leader_id, 4]);
+    let engine = Arc::clone(&cluster.restart_with_peers(restarted, current).await.cluster);
+    wait_ready(&[Arc::clone(&engine)], WAIT).await;
+    assert_eq!(roles(&engine), (voters, ids(&[])));
+    assert!(!engine.peers_drift(), "cluster.peers names the voters");
+
+    grow_to_four_voters(&mut cluster, 5).await;
+    wait_drift(&engine, restarted).await;
+    drop(engine);
+    write(&leader, &realm, 10..20).await;
     cluster.shutdown();
 }
 

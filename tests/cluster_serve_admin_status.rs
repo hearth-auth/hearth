@@ -470,6 +470,14 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
             "node {}: an applied index: {status}",
             node.id
         );
+        // cluster-membership-changes 3.6: every node's cluster.peers names
+        // the voters (the address of node 1, the initialiser, is written
+        // differently, which is not drift).
+        assert_eq!(
+            status["peers_drift"], false,
+            "node {}: no drift: {status}",
+            node.id
+        );
         if status["role"] == "leader" {
             leaders += 1;
         }

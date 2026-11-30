@@ -108,6 +108,8 @@ pub(crate) async fn admin_cluster_bootstrap(
 /// last-applied log index, and per-peer health. Peer health is derived from
 /// the leader's replication map; on a follower all peers show
 /// `is_healthy: false` (the follower has no replication state).
+/// `peers_drift` is `true` when this node's `cluster.peers` names other
+/// voters than its Raft membership (see `ClusterEngine::peers_drift`).
 ///
 /// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_status(
@@ -170,6 +172,7 @@ pub(crate) async fn admin_cluster_status(
             "term": metrics.current_term,
             "last_applied_index": last_applied_index,
             "peers": peers,
+            "peers_drift": cluster.peers_drift(),
         })),
     )
         .into_response()

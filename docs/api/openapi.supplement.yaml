@@ -1188,6 +1188,10 @@ paths:
   /admin/cluster/bootstrap:
     post:
       summary: Bootstrap the Raft cluster
+      description: >-
+        Accepted only on the lowest node ID of cluster.peers, while the node is
+        not initialised. Any other node, an initialised node and a node with
+        cluster.join_existing answer 409.
       operationId: adminClusterBootstrap
       tags: [Cluster]
       responses:
@@ -1197,6 +1201,11 @@ paths:
   /admin/cluster/status:
     get:
       summary: Raft cluster status
+      description: >-
+        This node's role, term, last applied index and peers. peers_drift is
+        true when this node's cluster.peers names other voters than its Raft
+        membership; update the file so a cold re-bootstrap uses the current
+        voters.
       operationId: adminClusterStatus
       tags: [Cluster]
       responses:

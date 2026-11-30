@@ -48,6 +48,7 @@ use tracing::{info, warn};
 use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{ForwardFailure, HearthNetworkFactory, LeaderForwarder, PeerFaults};
 use crate::cluster::peer_identity::PeerStanding;
+use crate::cluster::peers_drift;
 use crate::cluster::read_gate::{leader_contact, LeaderContact, ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
@@ -375,6 +376,9 @@ pub struct ClusterEngine {
     /// initialises one (`cluster-membership-changes` design decision 4).
     /// `false` in single-node mode.
     join_existing: bool,
+    /// Whether `cluster.peers` drifted from the Raft membership (see
+    /// [`Self::peers_drift`]). `None` in single-node mode.
+    peers_drift: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ClusterEngine {
@@ -409,6 +413,7 @@ impl ClusterEngine {
             preflight: None,
             removal: None,
             join_existing: false,
+            peers_drift: None,
         }
     }
 
@@ -566,12 +571,9 @@ impl ClusterEngine {
         .await
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
         removal::start(&raft, config.node_id, &removal, removed_mark, &retired);
+        let peers_drift = peers_drift::start(&raft, config);
 
-        let write_timeout = Duration::from_millis(
-            config
-                .write_timeout_ms
-                .unwrap_or(ClusterConfig::DEFAULT_WRITE_TIMEOUT_MS),
-        );
+        let write_timeout = write_timeout_of(config);
 
         tokio::spawn(run_lag_monitor(
             raft.clone(),
@@ -614,6 +616,7 @@ impl ClusterEngine {
             preflight: Some(preflight),
             removal: Some(removal),
             join_existing: config.join_existing,
+            peers_drift: Some(peers_drift),
         })
     }
 
@@ -846,6 +849,21 @@ impl ClusterEngine {
                 Refusal::InstallingSnapshot => "installing_snapshot",
             })
         })
+    }
+
+    /// Whether this node and its `cluster.peers` name other voters than its
+    /// Raft membership (`cluster-membership-changes` design decision 9). The node checks at start and after each
+    /// membership change it applies, and logs a `WARN` naming both sets on a
+    /// difference; a joint configuration is not checked, and a node that is
+    /// not a voter (a learner) reports `false`. Always `false` in single-node
+    /// mode.
+    ///
+    /// `/admin/cluster/status` and `GET /admin/cluster/members` report it as
+    /// `peers_drift`. Reads one atomic.
+    pub fn peers_drift(&self) -> bool {
+        self.peers_drift
+            .as_ref()
+            .is_some_and(|drift| drift.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// Initial cluster membership map built from config at startup.
@@ -2194,6 +2212,15 @@ pub(crate) fn compute_lag_ms(metrics: &RaftMetrics<u64, HearthNode>) -> u64 {
     } else {
         0
     }
+}
+
+/// `cluster.write_timeout_ms`, or its default.
+fn write_timeout_of(config: &ClusterConfig) -> Duration {
+    Duration::from_millis(
+        config
+            .write_timeout_ms
+            .unwrap_or(ClusterConfig::DEFAULT_WRITE_TIMEOUT_MS),
+    )
 }
 
 /// The membership `config` names: this node plus every `cluster.peers` entry.
