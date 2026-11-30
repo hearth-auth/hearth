@@ -102,6 +102,7 @@ async fn one_node_cluster(dir: &std::path::Path) -> (Arc<ClusterEngine>, Arc<dyn
         read_lag_threshold_ms: None,
         write_timeout_ms: None,
         experimental_opt_in: true,
+        join_existing: false,
     };
     let cluster = Arc::new(
         ClusterEngine::build_clustered(inner, &cfg, &storage_cfg)

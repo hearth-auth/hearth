@@ -148,6 +148,7 @@ async fn start_node(
         read_lag_threshold_ms: Some(30_000),
         write_timeout_ms: None,
         experimental_opt_in: true,
+        join_existing: false,
     };
     let faults = PeerFaults::new();
     let deadline = Instant::now() + Duration::from_secs(10);

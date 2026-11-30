@@ -1092,6 +1092,25 @@ pub fn deferred_server_warnings(server: &ServerConfig) -> Vec<String> {
     warnings
 }
 
+/// The warning for a `cluster:` section that sets both `join_existing` and
+/// `peers`, or `None` (`cluster-membership-changes` design decision 4).
+///
+/// A joining node takes its membership from the leader and never reads
+/// `peers` to form one, so a list there is unused until the node has
+/// joined. A warning, not an error: once the node has joined, `peers` is the
+/// list a cold re-bootstrap would use, and the drift check compares it
+/// (design decision 9).
+#[must_use]
+pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> {
+    (cluster.join_existing && !cluster.peers.is_empty()).then(|| {
+        "cluster.join_existing is true and cluster.peers is set: a joining node takes its \
+         membership from the leader and does not use cluster.peers to form a cluster. Once \
+         this node has joined, cluster.join_existing has no effect; remove it, and keep \
+         cluster.peers naming the cluster's voters"
+            .to_string()
+    })
+}
+
 /// Reports every Argon2id cost pair that falls below the OWASP floor.
 ///
 /// `password_memory_cost` / `password_time_cost` are settable globally under

@@ -140,6 +140,7 @@ impl TestCluster {
                 read_lag_threshold_ms: Some(10_000),
                 write_timeout_ms,
                 experimental_opt_in: true,
+                join_existing: false,
             };
 
             let node_faults = PeerFaults::new();

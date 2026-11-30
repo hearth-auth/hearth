@@ -4495,6 +4495,7 @@ mod tests {
             read_lag_threshold_ms: None,
             write_timeout_ms: None,
             experimental_opt_in: true,
+            join_existing: false,
         };
         ClusterEngine::build_clustered(inner, &config, &storage_cfg)
             .await

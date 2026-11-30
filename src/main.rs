@@ -1481,6 +1481,13 @@ async fn run_serve(
     for warning in hearth::config::deferred_server_warnings(&config.server) {
         warn!("{warning}");
     }
+    if let Some(warning) = config
+        .cluster
+        .as_ref()
+        .and_then(hearth::config::cluster_join_existing_warning)
+    {
+        warn!("{warning}");
+    }
 
     info!(
         dev_mode = config.dev_mode,
@@ -6338,6 +6345,16 @@ fn config_validate_print_summary(config: &Config) {
         println!();
         println!("  ! cluster master key: {warning}");
     }
+
+    // cluster-membership-changes 3.4: a joining node does not use its peers.
+    if let Some(warning) = config
+        .cluster
+        .as_ref()
+        .and_then(hearth::config::cluster_join_existing_warning)
+    {
+        println!();
+        println!("  ! cluster.join_existing: {warning}");
+    }
 }
 
 /// Returns an actionable hint for well-known validation issues.
@@ -7909,6 +7926,7 @@ mod tests {
             read_lag_threshold_ms: None,
             write_timeout_ms: None,
             experimental_opt_in: true,
+            join_existing: false,
         }
     }
 
