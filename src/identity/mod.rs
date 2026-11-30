@@ -35,6 +35,7 @@ pub mod search;
 pub(crate) mod search_index;
 pub mod session_version;
 pub mod sessions;
+pub mod signing_key_probe;
 pub mod step_up;
 pub mod tokens;
 pub mod tool_permissions;

@@ -86,6 +86,68 @@ pub struct ForwardWriteResponse {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
 }
+/// GetNodeInfo RPC request. Empty: the node it asks is named by the target
+/// node ID in the peer identity metadata.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetNodeInfoRequest {}
+/// GetNodeInfo RPC response: what the node says about itself.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetNodeInfoResponse {
+    /// The node ID in the node's own configuration (cluster.node_id). A Raft
+    /// node ID, as in the peer identity metadata.
+    #[prost(uint64, tag = "1")]
+    pub node_id: u64,
+    /// The node's cluster ID, a hyphenated UUID. Unset while it holds none.
+    #[prost(string, optional, tag = "2")]
+    pub cluster_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// The node's build version, as `hearth --version` prints it.
+    #[prost(string, tag = "3")]
+    pub build_version: ::prost::alloc::string::String,
+    /// Whether the node could unwrap the system realm's global signing key
+    /// with its own key-encryption key.
+    #[prost(enumeration = "SigningKeyCheck", tag = "4")]
+    pub signing_key_check: i32,
+}
+/// The outcome of a node's attempt to unwrap the system realm's global
+/// signing key with its own key-encryption key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SigningKeyCheck {
+    /// The node did not check: it is still starting, or it could not read its
+    /// storage.
+    Unspecified = 0,
+    /// The node does not hold the key yet.
+    NotHeld = 1,
+    /// The node unwrapped the key.
+    Unwrapped = 2,
+    /// The node holds the key and could not unwrap it: its key-encryption key
+    /// is not the one that wrapped the key, or only one of the two is set.
+    Failed = 3,
+}
+impl SigningKeyCheck {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SIGNING_KEY_CHECK_UNSPECIFIED",
+            Self::NotHeld => "SIGNING_KEY_CHECK_NOT_HELD",
+            Self::Unwrapped => "SIGNING_KEY_CHECK_UNWRAPPED",
+            Self::Failed => "SIGNING_KEY_CHECK_FAILED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SIGNING_KEY_CHECK_UNSPECIFIED" => Some(Self::Unspecified),
+            "SIGNING_KEY_CHECK_NOT_HELD" => Some(Self::NotHeld),
+            "SIGNING_KEY_CHECK_UNWRAPPED" => Some(Self::Unwrapped),
+            "SIGNING_KEY_CHECK_FAILED" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
 /// Generated client implementations.
 pub mod raft_service_client {
     #![allow(
@@ -295,6 +357,36 @@ pub mod raft_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// The leader asks a learner about itself before it promotes the learner to
+        /// voter or lets it replace a voter (the promotion preflight). Node-to-node
+        /// only: it has no google.api.http binding and no REST route. It passes the
+        /// same peer identity checks as every other RPC here. The answer carries no
+        /// key material: only whether the node could unwrap the system realm's
+        /// global signing key with its own key-encryption key.
+        pub async fn get_node_info(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetNodeInfoRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetNodeInfoResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/hearth.cluster.v1.RaftService/GetNodeInfo",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("hearth.cluster.v1.RaftService", "GetNodeInfo"));
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -342,6 +434,19 @@ pub mod raft_service_server {
             request: tonic::Request<super::ForwardWriteRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ForwardWriteResponse>,
+            tonic::Status,
+        >;
+        /// The leader asks a learner about itself before it promotes the learner to
+        /// voter or lets it replace a voter (the promotion preflight). Node-to-node
+        /// only: it has no google.api.http binding and no REST route. It passes the
+        /// same peer identity checks as every other RPC here. The answer carries no
+        /// key material: only whether the node could unwrap the system realm's
+        /// global signing key with its own key-encryption key.
+        async fn get_node_info(
+            &self,
+            request: tonic::Request<super::GetNodeInfoRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetNodeInfoResponse>,
             tonic::Status,
         >;
     }
@@ -594,6 +699,51 @@ pub mod raft_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ForwardWriteSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/hearth.cluster.v1.RaftService/GetNodeInfo" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetNodeInfoSvc<T: RaftService>(pub Arc<T>);
+                    impl<
+                        T: RaftService,
+                    > tonic::server::UnaryService<super::GetNodeInfoRequest>
+                    for GetNodeInfoSvc<T> {
+                        type Response = super::GetNodeInfoResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetNodeInfoRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as RaftService>::get_node_info(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetNodeInfoSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

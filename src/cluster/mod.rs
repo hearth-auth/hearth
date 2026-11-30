@@ -36,6 +36,7 @@ pub(crate) mod error;
 pub mod log_store;
 pub mod membership_plan;
 pub mod network;
+pub mod node_info;
 pub mod peer_identity;
 pub(crate) mod read_gate;
 pub(crate) mod removal;
@@ -95,12 +96,29 @@ pub trait ReplicatedWriteObserver: Send + Sync {
     fn on_leadership_acquired(&self);
 }
 
+/// Checks whether this node can unwrap the system realm's global signing
+/// key with its own key-encryption key (KEK): the learner's side of the
+/// promotion preflight (`cluster-membership-changes` design decision 3).
+///
+/// The cluster layer replicates the key's row but holds no KEK. Like
+/// [`ReplicatedWriteObserver`], the identity layer implements this, and the
+/// server composition root installs it with
+/// [`ClusterEngine::set_signing_key_probe`]. Off the hot path: one storage
+/// read and one decryption for each `GetNodeInfo` the leader sends.
+/// Implementors MUST NOT log or return key material.
+pub trait SigningKeyProbe: Send + Sync {
+    /// Reads the key from `store`, this node's own storage (not gated by
+    /// the read gate), and tries to unwrap it.
+    fn check(&self, store: &dyn crate::storage::StorageEngine) -> SigningKeyCheck;
+}
+
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
 };
 pub use log_store::{ClusterIdentity, HearthLogReader, HearthLogStore};
 pub use network::{HearthNetworkFactory, PeerFaults};
+pub use node_info::{NodeInfo, SigningKeyCheck, BUILD_VERSION};
 pub use server::{
     serve, serve_with_shutdown, IncomingRpcDispatch, LeaderRpcAnswer, NoopDispatch, PeerServer,
     RaftRpcHandler,

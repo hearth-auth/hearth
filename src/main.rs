@@ -1776,6 +1776,12 @@ async fn run_serve(
     // Accepted format: 64 lowercase hex characters (32 bytes / AES-256).
     let storage_kek: Option<hearth::identity::key_encryption::StorageKek> =
         resolve_storage_kek(config.security.key_encryption_key.as_deref())?;
+    // The learner's side of the promotion preflight: a leader asks this node
+    // whether its KEK opens the cluster's global signing key before it makes
+    // the node a voter. No-op in single-node mode.
+    cluster_engine.set_signing_key_probe(Arc::new(
+        hearth::identity::signing_key_probe::GlobalSigningKeyProbe::new(storage_kek.clone()),
+    ));
 
     // Capture KEK bytes for the audit engine before storage_kek is consumed
     // by identity_config (it is moved on the non-dev_mode path).

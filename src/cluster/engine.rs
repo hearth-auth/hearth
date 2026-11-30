@@ -67,6 +67,8 @@ use crate::storage::{
 
 #[path = "engine_membership.rs"]
 mod membership;
+#[path = "engine_preflight.rs"]
+mod preflight;
 
 pub use membership::MembershipChange;
 
@@ -354,6 +356,9 @@ pub struct ClusterEngine {
     /// Online membership changes (see [`membership`]). `None` in single-node
     /// mode.
     membership: Option<membership::MembershipOps>,
+    /// The promotion preflight, both sides (see [`preflight`]). `None` in
+    /// single-node mode.
+    preflight: Option<preflight::Preflight>,
     /// Whether this node was removed from its cluster (see [`removal`]).
     /// `None` in single-node mode.
     removal: Option<Arc<Removal>>,
@@ -388,6 +393,7 @@ impl ClusterEngine {
             cluster_identity: None,
             retired: None,
             membership: None,
+            preflight: None,
             removal: None,
         }
     }
@@ -524,6 +530,7 @@ impl ClusterEngine {
             .await?
             .with_removal(Arc::clone(&removal));
         let membership = membership::MembershipOps::new(network_factory.peer_acks());
+        let preflight = preflight::Preflight::new(network_factory.node_info_client());
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
@@ -590,6 +597,7 @@ impl ClusterEngine {
             cluster_identity: Some(cluster_identity),
             retired: Some(retired),
             membership: Some(membership),
+            preflight: Some(preflight),
             removal: Some(removal),
         })
     }
@@ -1850,6 +1858,10 @@ impl IncomingRpcDispatch for ClusterEngine {
     async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let outcome = self.serve_forwarded_write(payload).await;
         wire::encode(&outcome)
+    }
+
+    async fn node_info(&self) -> Result<crate::cluster::NodeInfo, String> {
+        self.local_node_info().await
     }
 }
 

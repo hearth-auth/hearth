@@ -17,6 +17,7 @@ use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status};
 use tracing::{debug, info, warn};
 
+use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{
     admit, certificate_node_id, Admission, LocalPeer, PeerClaim, PeerRefusal, PeerRpc, PeerStanding,
 };
@@ -26,7 +27,8 @@ use crate::cluster::rpc::{
     self,
     raft_service_server::{RaftService, RaftServiceServer},
     AppendEntriesRequest, AppendEntriesResponse, ForwardWriteRequest, ForwardWriteResponse,
-    InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
+    GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
+    VoteRequest, VoteResponse,
 };
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 use crate::config::ClusterConfig;
@@ -108,6 +110,13 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
         &self,
         payload: &[u8],
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
+
+    /// What this node says about itself when the leader asks before a
+    /// promotion (`GetNodeInfo`, `cluster-membership-changes` design
+    /// decision 3): its configured node ID, its cluster ID, its build
+    /// version and whether it can unwrap the system realm's global signing
+    /// key. An `Err` is a node that cannot answer yet.
+    fn node_info(&self) -> impl std::future::Future<Output = Result<NodeInfo, String>> + Send;
 }
 
 /// Raft's answer to an RPC only a leader sends (`AppendEntries`,
@@ -408,6 +417,25 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
                 Status::internal(e)
             })
     }
+
+    /// Serves a `GetNodeInfo` (see [`Self::serve_append_entries`]).
+    pub(crate) async fn serve_get_node_info(
+        &self,
+        metadata: &MetadataMap,
+        peer_certs: Option<&[CertificateDer<'static>]>,
+        _request: GetNodeInfoRequest,
+    ) -> Result<GetNodeInfoResponse, Status> {
+        self.admit(metadata, peer_certs, PeerRpc::GetNodeInfo)?;
+        debug!("received GetNodeInfo from peer");
+        self.dispatch
+            .node_info()
+            .await
+            .map(|info| info.to_response())
+            .map_err(|e| {
+                warn!(error = %e, "GetNodeInfo dispatch error");
+                Status::unavailable(e)
+            })
+    }
 }
 
 #[tonic::async_trait]
@@ -449,6 +477,17 @@ impl<D: IncomingRpcDispatch> RaftService for RaftRpcHandler<D> {
         let certs = request.peer_certs();
         let (metadata, _, body) = request.into_parts();
         self.serve_forward_write(&metadata, certs.as_deref().map(Vec::as_slice), body)
+            .await
+            .map(Response::new)
+    }
+
+    async fn get_node_info(
+        &self,
+        request: Request<GetNodeInfoRequest>,
+    ) -> Result<Response<GetNodeInfoResponse>, Status> {
+        let certs = request.peer_certs();
+        let (metadata, _, body) = request.into_parts();
+        self.serve_get_node_info(&metadata, certs.as_deref().map(Vec::as_slice), body)
             .await
             .map(Response::new)
     }
@@ -636,6 +675,10 @@ impl IncomingRpcDispatch for NoopDispatch {
     async fn forward_write(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
         Err("Raft engine not initialised".to_string())
     }
+
+    async fn node_info(&self) -> Result<NodeInfo, String> {
+        Err("Raft engine not initialised".to_string())
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -792,6 +835,16 @@ mod tests {
         async fn forward_write(&self, _: &[u8]) -> Result<Vec<u8>, String> {
             self.serve()
         }
+
+        async fn node_info(&self) -> Result<NodeInfo, String> {
+            self.serve()?;
+            Ok(NodeInfo {
+                node_id: 2,
+                cluster_id: self.identity.get(),
+                build_version: crate::cluster::BUILD_VERSION.to_string(),
+                signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
+            })
+        }
     }
 
     fn metadata(cluster_id: Option<ClusterId>, source: u64, target: u64) -> MetadataMap {
@@ -896,7 +949,10 @@ mod tests {
         let forward = handler
             .serve_forward_write(&md, Some(&certs), ForwardWriteRequest { payload: vec![] })
             .await;
-        for status in [vote.err(), snapshot.err(), forward.err()] {
+        let node_info = handler
+            .serve_get_node_info(&md, Some(&certs), GetNodeInfoRequest {})
+            .await;
+        for status in [vote.err(), snapshot.err(), forward.err(), node_info.err()] {
             let status = status.expect("refused");
             assert_eq!(
                 PeerRefusal::from_status(&status),
@@ -904,6 +960,70 @@ mod tests {
             );
         }
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
+    }
+
+    /// Task 2.10: a `GetNodeInfo` that passes the identity checks gets the
+    /// node's answer, and one that fails them never reaches the dispatcher.
+    /// It is no leader RPC: a node without a cluster ID adopts none from it.
+    #[tokio::test]
+    async fn get_node_info_answers_only_a_peer_that_passes_the_identity_checks() {
+        let ca = TestCa::new();
+        let dispatch = FakeDispatch::new(ClusterIdentity::in_memory(Some(A)), false);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+        let ask = |claim: (Option<ClusterId>, u64, u64), cert_node: u64| {
+            let certs = cert_of(&ca, cert_node);
+            let md = metadata(claim.0, claim.1, claim.2);
+            let handler = &handler;
+            async move {
+                handler
+                    .serve_get_node_info(&md, Some(&certs), GetNodeInfoRequest {})
+                    .await
+            }
+        };
+        let refused = |r: Result<GetNodeInfoResponse, Status>| {
+            PeerRefusal::from_status(&r.expect_err("the RPC was served")).expect("a refusal")
+        };
+        assert_eq!(
+            refused(ask((Some(B), 1, 2), 1).await),
+            PeerRefusal::WrongCluster
+        );
+        assert_eq!(
+            refused(ask((Some(A), 7, 2), 7).await),
+            PeerRefusal::NotAMember
+        );
+        assert_eq!(
+            refused(ask((Some(A), 1, 2), 5).await),
+            PeerRefusal::CertificateMismatch
+        );
+        assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
+
+        let answer = ask((Some(A), 1, 2), 1).await.expect("served");
+        assert_eq!(
+            NodeInfo::from_response(answer),
+            Ok(NodeInfo {
+                node_id: 2,
+                cluster_id: Some(A),
+                build_version: crate::cluster::BUILD_VERSION.to_string(),
+                signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
+            })
+        );
+
+        let pristine = FakeDispatch::new(ClusterIdentity::in_memory(None), true);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&pristine));
+        handler
+            .serve_get_node_info(
+                &metadata(Some(A), 1, 2),
+                Some(&cert_of(&ca, 1)),
+                GetNodeInfoRequest {},
+            )
+            .await
+            .expect("served");
+        assert_eq!(
+            pristine.cluster_id(),
+            None,
+            "GetNodeInfo made the node adopt"
+        );
+        assert!(pristine.expected_after.lock().unwrap().is_empty());
     }
 
     /// Task 1.2: a pristine node adopts the first cluster ID a leader sends

@@ -2878,6 +2878,29 @@
       },
       "description": "ForwardWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedWriteOutcome."
     },
+    "v1GetNodeInfoResponse": {
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "format": "uint64",
+          "description": "The node ID in the node's own configuration (cluster.node_id). A Raft\nnode ID, as in the peer identity metadata."
+        },
+        "cluster_id": {
+          "type": "string",
+          "description": "The node's cluster ID, a hyphenated UUID. Unset while it holds none."
+        },
+        "build_version": {
+          "type": "string",
+          "description": "The node's build version, as `hearth --version` prints it."
+        },
+        "signing_key_check": {
+          "$ref": "#/definitions/v1SigningKeyCheck",
+          "description": "Whether the node could unwrap the system realm's global signing key\nwith its own key-encryption key."
+        }
+      },
+      "description": "GetNodeInfo RPC response: what the node says about itself."
+    },
     "v1GrantUserPermissionResponse": {
       "type": "object"
     },
@@ -3615,6 +3638,17 @@
         }
       },
       "description": "The password email Hearth sent."
+    },
+    "v1SigningKeyCheck": {
+      "type": "string",
+      "enum": [
+        "SIGNING_KEY_CHECK_UNSPECIFIED",
+        "SIGNING_KEY_CHECK_NOT_HELD",
+        "SIGNING_KEY_CHECK_UNWRAPPED",
+        "SIGNING_KEY_CHECK_FAILED"
+      ],
+      "default": "SIGNING_KEY_CHECK_UNSPECIFIED",
+      "description": "The outcome of a node's attempt to unwrap the system realm's global\nsigning key with its own key-encryption key.\n\n - SIGNING_KEY_CHECK_UNSPECIFIED: The node did not check: it is still starting, or it could not read its\nstorage.\n - SIGNING_KEY_CHECK_NOT_HELD: The node does not hold the key yet.\n - SIGNING_KEY_CHECK_UNWRAPPED: The node unwrapped the key.\n - SIGNING_KEY_CHECK_FAILED: The node holds the key and could not unwrap it: its key-encryption key\nis not the one that wrapped the key, or only one of the two is set."
     },
     "v1TokenDecisionRequest": {
       "type": "object",

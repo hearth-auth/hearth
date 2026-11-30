@@ -31,6 +31,14 @@ service RaftService {
   // apply the returned log index, so the caller reads its own write.
   // Authenticated by the peer mTLS handshake like every other RPC here.
   rpc ForwardWrite(ForwardWriteRequest) returns (ForwardWriteResponse);
+
+  // The leader asks a learner about itself before it promotes the learner to
+  // voter or lets it replace a voter (the promotion preflight). Node-to-node
+  // only: it has no google.api.http binding and no REST route. It passes the
+  // same peer identity checks as every other RPC here. The answer carries no
+  // key material: only whether the node could unwrap the system realm's
+  // global signing key with its own key-encryption key.
+  rpc GetNodeInfo(GetNodeInfoRequest) returns (GetNodeInfoResponse);
 }
 
 // AppendEntries RPC request.
@@ -105,4 +113,37 @@ message ForwardWriteRequest {
 // Payload is CBOR-encoded hearth::cluster::ForwardedWriteOutcome.
 message ForwardWriteResponse {
   bytes payload = 1;
+}
+
+// GetNodeInfo RPC request. Empty: the node it asks is named by the target
+// node ID in the peer identity metadata.
+message GetNodeInfoRequest {}
+
+// GetNodeInfo RPC response: what the node says about itself.
+message GetNodeInfoResponse {
+  // The node ID in the node's own configuration (cluster.node_id). A Raft
+  // node ID, as in the peer identity metadata.
+  uint64 node_id = 1;
+  // The node's cluster ID, a hyphenated UUID. Unset while it holds none.
+  optional string cluster_id = 2;
+  // The node's build version, as `hearth --version` prints it.
+  string build_version = 3;
+  // Whether the node could unwrap the system realm's global signing key
+  // with its own key-encryption key.
+  SigningKeyCheck signing_key_check = 4;
+}
+
+// The outcome of a node's attempt to unwrap the system realm's global
+// signing key with its own key-encryption key.
+enum SigningKeyCheck {
+  // The node did not check: it is still starting, or it could not read its
+  // storage.
+  SIGNING_KEY_CHECK_UNSPECIFIED = 0;
+  // The node does not hold the key yet.
+  SIGNING_KEY_CHECK_NOT_HELD = 1;
+  // The node unwrapped the key.
+  SIGNING_KEY_CHECK_UNWRAPPED = 2;
+  // The node holds the key and could not unwrap it: its key-encryption key
+  // is not the one that wrapped the key, or only one of the two is set.
+  SIGNING_KEY_CHECK_FAILED = 3;
 }

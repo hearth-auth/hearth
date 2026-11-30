@@ -179,6 +179,7 @@ impl ClusterEngine {
             return Err(ClusterError::MembershipRefused(Refusal::InProgress));
         };
         let leadership = leadership(raft, &ops.acks, &request).await;
+        let leadership = self.preflight(&request, leadership).await;
         let retired = self
             .retired
             .as_ref()
@@ -265,8 +266,9 @@ async fn leadership(
 /// Each learner's readiness: caught up on `first` and on the report after it
 /// (design decision 6). Without a second report, none is ready.
 ///
-/// The preflight (decision 3) comes with the `GetNodeInfo` RPC (task 2.10);
-/// until then a caught-up learner is ready.
+/// A caught-up learner is ready here; the preflight (decision 3,
+/// `engine_preflight.rs`) then asks the learner a promote or a replace
+/// would make a voter.
 fn readiness(
     first: &RaftMetrics<u64, HearthNode>,
     next: Option<&RaftMetrics<u64, HearthNode>>,

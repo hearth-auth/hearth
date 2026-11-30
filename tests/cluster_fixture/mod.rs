@@ -7,6 +7,10 @@
 //! loopback, each with a `PeerFaults` injector on its outbound peer RPCs.
 //! Spare nodes `4` and `5` start later, pristine, to be added to the
 //! cluster ([`ThreeNodes::start_spare`]).
+//!
+//! Every node answers the promotion preflight's KEK question with the
+//! identity layer's probe, under [`CLUSTER_KEK`] unless a test starts a
+//! spare with another one ([`ThreeNodes::start_spare_with_kek`]).
 
 #![allow(dead_code, clippy::unwrap_used)]
 
@@ -16,11 +20,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{
     serve_with_shutdown, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
 };
 use hearth::config::ClusterConfig;
-use hearth::core::RealmId;
+use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::identity::key_encryption::StorageKek;
+use hearth::identity::signing_key_probe::GlobalSigningKeyProbe;
+use hearth::identity::{CredentialConfig, EmbeddedIdentityEngine, IdentityConfig};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -81,9 +89,11 @@ pub struct Node {
     /// Stops the peer server gracefully: it drains its connections, which
     /// hold handles on the engine.
     stop_server: tokio::sync::oneshot::Sender<()>,
-    /// Its peer certificate and key, kept for a restart.
+    /// Its peer certificate and key, and its key-encryption key, kept for a
+    /// restart.
     cert: PathBuf,
     key: PathBuf,
+    kek: Option<[u8; 32]>,
 }
 
 pub struct ThreeNodes {
@@ -92,6 +102,9 @@ pub struct ThreeNodes {
     /// The cluster CA, and the certificate and key of each spare node.
     ca_path: PathBuf,
     spare_certs: BTreeMap<u64, (PathBuf, PathBuf)>,
+    /// Whether the identity engine's start-up rows (the global signing key
+    /// among them) are written yet.
+    identity_rows: bool,
     tempdir: TempDir,
 }
 
@@ -99,9 +112,14 @@ pub struct ThreeNodes {
 const VOTERS: RangeInclusive<u64> = 1..=3;
 const SPARES: RangeInclusive<u64> = 4..=5;
 
+/// The key-encryption key every node holds unless a test says otherwise:
+/// `HEARTH_KEK` on a real node.
+pub const CLUSTER_KEK: [u8; 32] = [0x4B; 32];
+
 /// Starts node `id` on its data directory under `dir` (created empty on the
-/// first start), serving peer RPCs on `port`. A new node holds no cluster
-/// until one initialises it or a leader adds it.
+/// first start), serving peer RPCs on `port`, with `kek` as its
+/// key-encryption key. A new node holds no cluster until one initialises it
+/// or a leader adds it.
 ///
 /// A restarted node's previous process may still hold its storage and
 /// `raft.db` for a moment while its tasks wind down, so opening either is
@@ -113,6 +131,7 @@ async fn start_node(
     ca: &Path,
     cert: PathBuf,
     key: PathBuf,
+    kek: Option<[u8; 32]>,
 ) -> Node {
     let data_dir = dir.join(format!("node-{id}-data"));
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -153,6 +172,10 @@ async fn start_node(
             }
         }
     };
+    // As `hearth serve` does once it knows its KEK.
+    cluster.set_signing_key_probe(Arc::new(GlobalSigningKeyProbe::new(
+        kek.map(StorageKek::new),
+    )));
     let serve_engine = Arc::clone(&cluster);
     let serve_cfg = cfg.clone();
     let (stop_server, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -174,6 +197,7 @@ async fn start_node(
         stop_server,
         cert,
         key,
+        kek,
     }
 }
 
@@ -190,7 +214,16 @@ impl ThreeNodes {
         let mut members = BTreeMap::new();
         for (id, port) in VOTERS.zip(ports) {
             let (cert, key) = leaf_certs.remove(&id).unwrap();
-            let node = start_node(tempdir.path(), id, port, &ca_path, cert, key).await;
+            let node = start_node(
+                tempdir.path(),
+                id,
+                port,
+                &ca_path,
+                cert,
+                key,
+                Some(CLUSTER_KEK),
+            )
+            .await;
             members.insert(
                 id,
                 HearthNode {
@@ -213,20 +246,36 @@ impl ThreeNodes {
             leader_id,
             ca_path,
             spare_certs: leaf_certs,
+            identity_rows: false,
             tempdir,
         }
     }
 
-    /// Starts spare node `id` (4 or 5), pristine: it serves peer RPCs and
-    /// waits for a leader to add it. Returns it.
+    /// Starts spare node `id` (4 or 5), pristine, with [`CLUSTER_KEK`]: it
+    /// serves peer RPCs and waits for a leader to add it. Returns it.
     pub async fn start_spare(&mut self, id: u64) -> &Node {
+        self.start_spare_with_kek(id, Some(CLUSTER_KEK)).await
+    }
+
+    /// Starts spare node `id` (4 or 5) as [`Self::start_spare`] does, with
+    /// `kek` as its key-encryption key (`None`: it has none).
+    ///
+    /// A learner passes the promotion preflight only once it holds the
+    /// global signing key, so the first spare to start has the identity
+    /// engine write its start-up rows through the leader first, under
+    /// [`CLUSTER_KEK`], as the voters' `hearth serve` would have.
+    pub async fn start_spare_with_kek(&mut self, id: u64, kek: Option<[u8; 32]>) -> &Node {
         assert!(SPARES.contains(&id), "spare nodes are {SPARES:?}");
+        if !self.identity_rows {
+            write_identity_rows(Arc::clone(&self.leader().storage)).await;
+            self.identity_rows = true;
+        }
         let (cert, key) = self
             .spare_certs
             .remove(&id)
             .expect("each spare starts once");
         let port = pick_free_loopback_ports(1)[0];
-        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key).await;
+        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key, kek).await;
         // AUDIT: justified-sleep: the spare's gRPC listener needs OS scheduling time to bind before a leader dials it
         tokio::time::sleep(Duration::from_millis(400)).await;
         self.nodes.push(node);
@@ -288,6 +337,7 @@ impl ThreeNodes {
             stop_server,
             cert,
             key,
+            kek,
             ..
         } = self.nodes.remove(at);
         cluster.shutdown().await;
@@ -320,7 +370,7 @@ impl ThreeNodes {
             }
         }
         let port = addr.rsplit(':').next().unwrap().parse().unwrap();
-        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key).await;
+        let node = start_node(self.tempdir.path(), id, port, &self.ca_path, cert, key, kek).await;
         self.nodes.push(node);
         self.node(id)
     }
@@ -330,6 +380,26 @@ impl ThreeNodes {
             n.server.abort();
         }
     }
+}
+
+/// Builds an identity engine on `storage` with [`CLUSTER_KEK`], which
+/// writes its start-up rows (the KEK marker, the global signing key and the
+/// system realm), then drops it.
+async fn write_identity_rows(storage: Arc<dyn StorageEngine>) {
+    blocking(move || {
+        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let audit = Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&storage),
+            Arc::clone(&clock),
+        )) as Arc<dyn AuditEngine>;
+        let config = IdentityConfig {
+            credential: CredentialConfig::fast_for_testing(),
+            key_encryption_key: Some(StorageKek::new(CLUSTER_KEK)),
+            ..IdentityConfig::default()
+        };
+        drop(EmbeddedIdentityEngine::new(storage, clock, config, audit).unwrap());
+    })
+    .await;
 }
 
 /// The node every live node agrees leads, ignoring nodes in `dead`.
