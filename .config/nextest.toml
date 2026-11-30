@@ -50,7 +50,7 @@ slow-timeout = { period = "30s", terminate-after = 3 }
 three-node-cluster = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(cluster_three_node_control_coherence) | binary(cluster_grpc_loopback) | binary(cluster_follower_write_forwarding) | binary(cluster_peer_message_size) | binary(cluster_membership)'
+filter = 'binary(cluster_three_node_control_coherence) | binary(cluster_grpc_loopback) | binary(cluster_follower_write_forwarding) | binary(cluster_peer_message_size) | binary(cluster_membership) | binary(cluster_membership_preflight)'
 test-group = 'three-node-cluster'
 
 # The peer message-size tests write several MiB and, for the snapshot case,
