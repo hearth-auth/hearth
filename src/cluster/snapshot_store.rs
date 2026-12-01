@@ -30,8 +30,14 @@ use crate::storage::{SealedFiles, SEALED_CHUNK_LEN};
 pub const DIR_NAME: &str = "raft-snapshots";
 
 const PART_SUFFIX: &str = ".part";
+const RECV_PREFIX: &str = "recv-";
 const SNAP_PREFIX: &str = "snap-";
 const SNAP_SUFFIX: &str = ".snap";
+
+/// Whether `name` is a finished snapshot's (`snap-*.snap`).
+fn is_kept_name(name: &str) -> bool {
+    name.starts_with(SNAP_PREFIX) && name.ends_with(SNAP_SUFFIX)
+}
 
 /// What a `.part` file is for (its name prefix).
 #[derive(Clone, Copy, Debug)]
@@ -106,7 +112,7 @@ impl SnapshotStore {
     pub(crate) fn new_part(&self, part: Part) -> PathBuf {
         let prefix = match part {
             Part::Build => "build-",
-            Part::Receive => "recv-",
+            Part::Receive => RECV_PREFIX,
         };
         self.dir
             .join(format!("{prefix}{}{PART_SUFFIX}", uuid::Uuid::new_v4()))
@@ -114,11 +120,20 @@ impl SnapshotStore {
 
     /// Renames the synced `.part` file at `part` to a new `snap-*` name and
     /// syncs the directory, so the file survives a crash under its new name.
+    /// A `snap-*` file is kept already (a start finishing an install that a
+    /// crash stopped after the rename, #982): it stays as it is.
     ///
     /// # Errors
     ///
     /// Any error renaming the file or syncing the directory.
     pub(crate) fn keep(&self, part: &Path, meta: Meta) -> io::Result<Arc<StoredSnapshot>> {
+        if part
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_kept_name)
+        {
+            return Ok(Arc::new(self.stored(meta, part.to_path_buf())));
+        }
         let path = self.dir.join(format!(
             "{SNAP_PREFIX}{}{SNAP_SUFFIX}",
             uuid::Uuid::new_v4()
@@ -169,7 +184,7 @@ impl SnapshotStore {
             if name.ends_with(PART_SUFFIX) {
                 info!(file = name, "removing an unfinished snapshot file");
                 self.discard(&path);
-            } else if name.starts_with(SNAP_PREFIX) && name.ends_with(SNAP_SUFFIX) {
+            } else if is_kept_name(name) {
                 match self.read_meta(&path) {
                     Ok(meta) if meta.last_log_id <= applied => candidates.push((meta, path)),
                     Ok(_) => {
@@ -207,6 +222,47 @@ impl SnapshotStore {
             }
         }
         Ok(kept)
+    }
+
+    /// A received (`recv-*.part`) or kept (`snap-*`) snapshot file whose
+    /// META `wanted` accepts and that checks whole, with its META.
+    ///
+    /// A start finishes an install a stopped process left unfinished from
+    /// it (#982), before [`Self::recover`] removes `.part` files. A file that
+    /// does not check is skipped with a warning; nothing is removed.
+    ///
+    /// # Errors
+    ///
+    /// Any error listing the directory.
+    pub(crate) fn find(
+        &self,
+        wanted: impl Fn(&Meta) -> bool,
+    ) -> io::Result<Option<(PathBuf, Meta)>> {
+        for path in self.files.fs().read_dir(&self.dir)? {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let received = name.starts_with(RECV_PREFIX) && name.ends_with(PART_SUFFIX);
+            if !received && !is_kept_name(name) {
+                continue;
+            }
+            let meta = match self.read_meta(&path) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    warn!(file = name, error = %e, "a snapshot file does not check");
+                    continue;
+                }
+            };
+            if !wanted(&meta) {
+                continue;
+            }
+            match self.verify(&path) {
+                Ok(summary) if summary.meta == meta => return Ok(Some((path, meta))),
+                Ok(_) => warn!(file = name, "a snapshot file's META changed"),
+                Err(e) => warn!(file = name, error = %e, "a snapshot file does not check"),
+            }
+        }
+        Ok(None)
     }
 
     /// Reads the META of the snapshot file at `path`.
@@ -370,6 +426,48 @@ mod tests {
             removers.iter().all(|t| *t != me),
             "removed on the runtime thread"
         );
+    }
+
+    /// Writes a finished snapshot for `index` as a received `.part` file,
+    /// not kept: an install was restoring from it.
+    fn write_received(store: &SnapshotStore, index: u64) -> PathBuf {
+        let part = store.new_part(Part::Receive);
+        let writer = store.files().create(&part).unwrap();
+        let stream = StreamWriter::new(writer, &meta(index)).unwrap();
+        stream.finish().unwrap().finish().unwrap();
+        part
+    }
+
+    /// A start finishes an interrupted install from the snapshot's file
+    /// (#982): it is found by its META, kept or still received, and only
+    /// when it checks whole. Finding removes nothing.
+    #[test]
+    fn find_returns_a_whole_file_by_its_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let kept = write_snap(&s, 10);
+        let kept_path = kept.path().to_path_buf();
+        drop(kept);
+        let received = write_received(&s, 20);
+        let damaged = write_received(&s, 30);
+        let mut raw = std::fs::read(&damaged).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 1;
+        std::fs::write(&damaged, raw).unwrap();
+
+        let (path, found) = s.find(|m| m.snapshot_id == "snap-20").unwrap().unwrap();
+        assert_eq!((path, found), (received, meta(20)));
+        let (path, found) = s
+            .find(|m| m.last_log_id == Some(log_id(10)))
+            .unwrap()
+            .unwrap();
+        assert_eq!((path, found), (kept_path, meta(10)));
+        assert!(
+            s.find(|m| m.snapshot_id == "snap-30").unwrap().is_none(),
+            "a file that does not check is not used"
+        );
+        assert!(s.find(|m| m.snapshot_id == "snap-40").unwrap().is_none());
+        assert_eq!(names(dir.path()).len(), 3, "finding removes nothing");
     }
 
     #[test]
