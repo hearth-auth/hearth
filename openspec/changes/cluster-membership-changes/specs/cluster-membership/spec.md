@@ -146,7 +146,7 @@ A node that learns it is no longer a member SHALL stop voting and stop campaigni
 - **AND** it starts no election, also after a restart
 
 ### Requirement: Peers check each other's identity
-Each peer RPC SHALL carry the cluster's ID, the sender's node ID and the intended receiver's node ID. A node SHALL refuse an RPC meant for another node ID. A node SHALL refuse an RPC from another cluster. A node SHALL refuse an RPC from a node that is neither a member nor being added, and SHALL tell a retired node that it was removed. Each peer certificate SHALL name its node ID. A node SHALL refuse a peer whose certificate names a node ID other than the one it claims.
+Each peer RPC SHALL carry the cluster's ID, the sender's node ID and the intended receiver's node ID. A node SHALL refuse an RPC meant for another node ID. A node SHALL refuse an RPC from another cluster. A node SHALL refuse every RPC from a retired node, and SHALL tell it that it was removed. Each peer certificate SHALL name its node ID. A node SHALL refuse a peer whose certificate names a node ID other than the one it claims.
 
 #### Scenario: A new node at a dead node's address
 - **WHEN** voter `3` is dead and node `4` now listens at `3`'s address
@@ -168,6 +168,20 @@ Each peer RPC SHALL carry the cluster's ID, the sender's node ID and the intende
 #### Scenario: A refused RPC is no contact
 - **WHEN** a follower refuses an `AppendEntries` because of its identity checks
 - **THEN** the follower does not count that request as contact with a leader (`cluster-consistency` R2)
+
+### Requirement: A node checks a sender's membership only for non-Raft RPCs
+A node SHALL NOT refuse a Raft RPC (`AppendEntries`, `InstallSnapshot` or `Vote`) only because the membership it holds lacks the sender: a node that is behind holds an older membership, which may lack the current leader. A node SHALL refuse any other peer RPC (a forwarded write, a forwarded membership call, the promotion preflight) from a node that is neither a voter nor a learner in the membership it holds.
+
+#### Scenario: A learner's snapshot is older than its leader
+- **WHEN** node `4` replaced voter `3` and caught up from a snapshot whose membership is voters `1`, `2` and `3`
+- **AND** node `4` leads and adds learner `5`, and sends it that snapshot
+- **THEN** node `5` accepts node `4`'s `AppendEntries` although its membership lacks node `4`
+- **AND** node `5` catches up, and the promote of node `5` commits
+
+#### Scenario: A forwarded write from a node that is not a member
+- **WHEN** a node that is neither a voter nor a learner in the leader's membership forwards a write to the leader
+- **THEN** the leader refuses it with `NOT_A_MEMBER`
+- **AND** proposes nothing
 
 ### Requirement: A node adopts its leader's cluster ID
 A node that holds no cluster ID, whether or not it holds a membership, SHALL adopt the cluster ID of the first leader RPC that its Raft accepts, and SHALL have it in `raft.db` before it answers that RPC. A node SHALL adopt no cluster ID from an RPC its Raft rejects, and SHALL never change a cluster ID it holds.

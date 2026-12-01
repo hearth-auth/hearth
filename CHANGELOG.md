@@ -32,6 +32,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   token, a bad `--url` or `--ca-cert`) exits `2`.
 
 ### Fixed
+- **Cluster mode: a node that is behind accepts a leader its old membership lacks** (#988).
+  Once a node that replaced a voter became the leader, every node it added installed a snapshot
+  older than that leader, then refused all its replication with `NOT_A_MEMBER`. The add never
+  caught up, and each promote or replace answered `409` `HEARTH_CLUSTER_LEARNER_NOT_READY`
+  (`not_caught_up`) until leadership moved. A follower that missed the entry that added its
+  leader refused it the same way. A node now serves `AppendEntries`, snapshot chunks and vote
+  requests whatever membership it holds; the certificate, node ID, cluster ID and `REMOVED`
+  checks still apply. `NOT_A_MEMBER` now refuses only a forwarded write, a forwarded membership
+  call or a promotion preflight from a node outside the membership.
 - **Cluster mode: a node elected leader during its start-up no longer exits** (#983). A node
   started with `cluster.join_existing` that a replace or promote made a voter could win an
   election while it still applied its log backlog. Its reads were fenced, and it exited with
