@@ -113,7 +113,7 @@ pub enum PeerRefusal {
     /// has one.
     WrongCluster,
     /// The sender is not a member (voter or learner) of this node's
-    /// membership.
+    /// membership. Never the answer to a Raft RPC (#988).
     NotAMember,
     /// The sender's node ID was removed from the cluster and retired.
     Removed,
@@ -225,6 +225,19 @@ impl PeerRpc {
     const fn is_from_leader(self) -> bool {
         matches!(self, Self::AppendEntries | Self::InstallSnapshot)
     }
+
+    /// Whether it is a Raft RPC, which a node serves whether or not its own
+    /// membership holds the sender (#988), as standard Raft does. A node
+    /// that is behind holds an older membership: it may lack the leader that
+    /// sends it entries or a snapshot, or a voter that asks for its vote.
+    /// The other RPCs (a forwarded write or membership call, the preflight)
+    /// are refused from a node that is not a member.
+    const fn is_raft(self) -> bool {
+        matches!(
+            self,
+            Self::AppendEntries | Self::InstallSnapshot | Self::Vote
+        )
+    }
 }
 
 /// What the receiving node does with an RPC that passed its checks.
@@ -252,7 +265,8 @@ pub struct LocalPeer {
 /// `cert_node` is the node ID the sender's certificate names, `None` when it
 /// names none or several. `standing` says where a node ID stands in this
 /// node's membership. The checks run in this order: certificate, target,
-/// cluster, sender's standing.
+/// cluster, sender's standing. A retired sender is refused every RPC; a
+/// sender that is not a member is refused every RPC but a Raft RPC (#988).
 ///
 /// # Errors
 ///
@@ -278,13 +292,14 @@ pub fn admit(
     };
     match standing(claim.source) {
         PeerStanding::Retired => Err(PeerRefusal::Removed),
-        PeerStanding::NotAMember => Err(PeerRefusal::NotAMember),
+        PeerStanding::NotAMember if !rpc.is_raft() => Err(PeerRefusal::NotAMember),
         // A member without a cluster ID adopts one too (#966): Raft appended
         // its leader's entries before an adoption that was cut off or
         // failed. Only the uninitialised lowest node ID writes a cluster ID
         // (#955 finding 1), so a cluster an older release formed sends none,
-        // and its nodes keep serving without one.
-        PeerStanding::Member | PeerStanding::Pristine => {
+        // and its nodes keep serving without one. So does a node whose
+        // membership lacks its leader (#988).
+        PeerStanding::Member | PeerStanding::Pristine | PeerStanding::NotAMember => {
             Ok(offered.map_or(Admission::Serve, Admission::AdoptClusterId))
         }
     }
@@ -580,17 +595,88 @@ mod tests {
         assert_eq!(got, Err(PeerRefusal::WrongCluster));
     }
 
+    const RAFT_RPCS: [PeerRpc; 3] = [
+        PeerRpc::AppendEntries,
+        PeerRpc::InstallSnapshot,
+        PeerRpc::Vote,
+    ];
+    const FORWARDED_RPCS: [PeerRpc; 3] = [
+        PeerRpc::ForwardWrite,
+        PeerRpc::ForwardMembershipChange,
+        PeerRpc::GetNodeInfo,
+    ];
+
     #[test]
     fn a_non_member_and_a_retired_node_get_their_own_codes() {
-        let rpc = PeerRpc::Vote;
-        let got = admit(local(Some(A)), &claim(Some(A), 7, 2), Some(7), rpc, |_| {
-            PeerStanding::NotAMember
-        });
-        assert_eq!(got, Err(PeerRefusal::NotAMember));
-        let got = admit(local(Some(A)), &claim(Some(A), 3, 2), Some(3), rpc, |_| {
-            PeerStanding::Retired
-        });
-        assert_eq!(got, Err(PeerRefusal::Removed));
+        for rpc in FORWARDED_RPCS {
+            let got = admit(local(Some(A)), &claim(Some(A), 7, 2), Some(7), rpc, |_| {
+                PeerStanding::NotAMember
+            });
+            assert_eq!(got, Err(PeerRefusal::NotAMember), "{rpc:?}");
+        }
+        for rpc in RAFT_RPCS.into_iter().chain(FORWARDED_RPCS) {
+            let got = admit(local(Some(A)), &claim(Some(A), 3, 2), Some(3), rpc, |_| {
+                PeerStanding::Retired
+            });
+            assert_eq!(got, Err(PeerRefusal::Removed), "{rpc:?}");
+        }
+    }
+
+    /// #988: a node that is behind holds a membership older than its
+    /// leader's admission. It serves that leader's Raft RPCs, and a vote
+    /// request from a voter it does not know yet, as standard Raft does;
+    /// the other checks still apply.
+    #[test]
+    fn a_raft_rpc_from_a_non_member_is_served() {
+        let non_member = |_| PeerStanding::NotAMember;
+        for rpc in RAFT_RPCS {
+            let got = admit(
+                local(Some(A)),
+                &claim(Some(A), 7, 2),
+                Some(7),
+                rpc,
+                non_member,
+            );
+            assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
+            let got = admit(
+                local(Some(A)),
+                &claim(Some(B), 7, 2),
+                Some(7),
+                rpc,
+                non_member,
+            );
+            assert_eq!(got, Err(PeerRefusal::WrongCluster), "{rpc:?}");
+            let got = admit(
+                local(Some(A)),
+                &claim(Some(A), 7, 3),
+                Some(7),
+                rpc,
+                non_member,
+            );
+            assert_eq!(got, Err(PeerRefusal::WrongNode), "{rpc:?}");
+            let got = admit(
+                local(Some(A)),
+                &claim(Some(A), 7, 2),
+                Some(1),
+                rpc,
+                non_member,
+            );
+            assert_eq!(got, Err(PeerRefusal::CertificateMismatch), "{rpc:?}");
+        }
+        // A node without a cluster ID adopts it from a leader RPC only, as
+        // from a member's (#955, #966).
+        for rpc in [PeerRpc::AppendEntries, PeerRpc::InstallSnapshot] {
+            let got = admit(local(None), &claim(Some(A), 7, 2), Some(7), rpc, non_member);
+            assert_eq!(got, Ok(Admission::AdoptClusterId(A)), "{rpc:?}");
+        }
+        let got = admit(
+            local(None),
+            &claim(Some(A), 7, 2),
+            Some(7),
+            PeerRpc::Vote,
+            non_member,
+        );
+        assert_eq!(got, Ok(Admission::Serve));
     }
 
     #[test]
