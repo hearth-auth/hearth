@@ -32,6 +32,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   token, a bad `--url` or `--ca-cert`) exits `2`.
 
 ### Fixed
+- **Cluster mode: a node elected leader during its start-up no longer exits** (#983). A node
+  started with `cluster.join_existing` that a replace or promote made a voter could win an
+  election while it still applied its log backlog. Its reads were fenced, and it exited with
+  code 1 and `cluster unavailable (replication lag)`. It now waits until it has applied the
+  system realm and its reads are served, then starts. A restarted voter elected while it
+  still applies entries waits the same way, within the 120 s start-up window. While a node
+  waits, it logs why at most once every 30 s. Other read errors still stop start-up.
 - **Cluster mode: a node stopped during a Raft snapshot install starts again on its own**
   (#982). Before, every start of such a node exited with `torn Raft snapshot restore detected:
   marker file '…/SNAPSHOT_RESTORE_IN_PROGRESS'`, and the documented recovery (delete the marker)
