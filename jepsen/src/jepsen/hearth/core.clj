@@ -86,9 +86,10 @@
    ; only the install fence makes it pass.
    "snapshot"   {:workload "snapshot" :nemesis [:partition]
                  :read-lag-threshold-ms 3600000}
-   ; Section 6 (xfail G9): the set workload while the lowest Raft ID is
-   ; replaced with an empty data directory under its old ID.
-   "replace"    {:workload "replace" :nemesis [:partition]}
+   ; Section 6: the set workload while voters are replaced: a new node with
+   ; a new Raft ID joins and takes a killed voter's place through the admin
+   ; API. 3 voters, 2 spare nodes.
+   "replace"    {:workload "replace" :nemesis [:partition] :initial-voters 3}
    ; Membership changes (add, promote, remove, replace) under partitions and
    ; kill -9, including the leader's during a change, with the set and
    ; register workloads. 3 voters, 2 spare nodes; 5 client threads each.

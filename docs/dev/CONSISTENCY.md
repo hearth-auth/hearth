@@ -304,7 +304,8 @@ G-item and flips to **pass** when the G-item lands (`jepsen/expectations.edn`).
 | R3, R4 | `snapshot` | Cut one node off, write past the snapshot point, heal; read the node while it installs the snapshot | Timed partition; `read_lag_threshold_ms` raised for this test only | No read goes backwards or misses data; at least one install logged | pass |
 | V1 | `revocation` | Revoke a session, then validate it on every node | Delays on the peer links | Rejected on every node within the V1 bound | pass |
 | V2 | `revocation-isolated` | Cut one node off, revoke a session elsewhere, validate it on the cut-off node | Timed partition | The cut-off node never accepts the session after the bound | pass |
-| Section 6 | `replace` | The `set` workload while the lowest Raft ID is replaced: killed, data directory emptied, restarted with the same ID | Partitions, the replacement | The `set` checkers | xfail (G9) |
+| Section 6 | `replace` | The `set` workload on 3 voters and 2 spare nodes while voters are replaced: the voter is killed, a free node starts with a Raft ID never used and `cluster.join_existing`, and the admin API adds it and puts it in the voter's place | Partitions, the replacement | The `set` checkers on every member after the heal; the membership checker | pass |
+| Section 6 | `membership` | The `set` and `register` workloads on 3 voters and 2 spare nodes while the admin API adds learners (new IDs, `cluster.join_existing`), promotes them, removes members and replaces voters | Partitions, `kill -9` and restart, `kill -9` of the leader a few ms into a membership call | The `set` and `register` checkers on every member after the heal; the membership checker: every live member reports the same membership, one the history's acknowledged and unknown calls can produce, with no voter whose removal was acknowledged and at least 3 voters | pass |
 | — | `noop` | No client operations | none | Setup, faults, log collection and convergence work | pass |
 
 The `snapshot` test raises `cluster.read_lag_threshold_ms`, so the lag hold cannot hide a
@@ -332,8 +333,6 @@ its value; `/metrics` exports only `hearth_control_epoch_bump_failures_total` an
 separate test bumps from election bumps. The unit tests in `src/cluster/state_machine.rs`
 (`increment_command_returns_successive_values`, `a_replayed_increment_is_not_counted_twice`)
 cover W5, including a replayed entry. A Jepsen test needs a counter an API can read back.
-
-Membership-change tests (`kill -9` during a membership change) wait for G5.
 
 Node-local state (section 7) is out of scope for these checkers: a test MUST NOT expect lockout
 counts or rate limits to agree between nodes.
