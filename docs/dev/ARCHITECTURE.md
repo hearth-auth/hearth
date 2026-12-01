@@ -29,7 +29,7 @@ Hearth is organized into five architectural layers plus a shared core module:
 | **Protocol** | `src/protocol/` | Wire format translation: HTTP REST, OIDC, OAuth 2.0, SAML, SCIM, WebAuthn. Thin adapters that translate wire requests into Identity Engine calls and serialize responses. Stateless. |
 | **Identity Engine** | `src/identity/` | Domain logic: users, credentials, sessions, realms, tokens, audit. Orchestrates authentication flows. Enforces the opinionated decisions about supported flows. |
 | **Authorization Engine** | `src/rbac/` | Claims-based RBAC: roles, groups, permissions, role assignments. Resolves a user's effective permissions at token-issue time for embedding in JWT claims. See [openspec/specs/rbac-model/spec.md](../../openspec/specs/rbac-model/spec.md) for the normative model. |
-| **Cluster** | `src/cluster/` | Raft consensus via `openraft`, log replication, leader election, snapshots. Membership is static after bootstrap (online changes are not yet implemented — [CONSISTENCY.md](./CONSISTENCY.md) G5). Wraps the storage engine — in clustered mode, writes go through Raft before reaching storage. Skipped entirely in single-node mode. |
+| **Cluster** | `src/cluster/` | Raft consensus via `openraft`, log replication, leader election, snapshots, membership changes through joint consensus ([§16.5](#165-membership-changes)). Wraps the storage engine — in clustered mode, writes go through Raft before reaching storage. Skipped entirely in single-node mode. |
 | **Storage Engine** | `src/storage/` | WAL, memtable, SSTs, hot/cold tiered storage, indexes, encryption at rest. The leaf layer. Pure data persistence with no knowledge of identity, auth, or authorization concepts. |
 
 ### 1.2 Dependency Direction
@@ -596,7 +596,7 @@ These crates are pre-approved and need no additional justification:
 
 The cluster layer MUST use `openraft` for Raft consensus. A custom Raft implementation MUST NOT be written — Raft is a well-specified but notoriously subtle protocol, and `openraft` is battle-tested with existing production users.
 
-Hearth provides the `RaftLogStorage` and `RaftStateMachine` trait implementations, giving full control over the storage and application layer while relying on `openraft` for leader election and log replication. Membership is static after bootstrap ([CONSISTENCY.md](./CONSISTENCY.md) §6).
+Hearth provides the `RaftLogStorage` and `RaftStateMachine` trait implementations, giving full control over the storage and application layer while relying on `openraft` for leader election and log replication. Membership is not static: an operator changes it on a running cluster, through joint consensus ([§16.5](#165-membership-changes)).
 
 The state machine MUST persist its applied state. openraft 0.9 recovers a restarting node by re-applying the log from the state machine's reported applied index; a state machine that reports none is re-fed the log from index 0, which the log no longer holds once a snapshot let it be purged (with the default policy, after about 5,000 entries), and the node cannot restart. So every applied entry writes an applied-state row (`\0raft:sm:applied`, its `LogId`) in the SAME atomic storage batch as its effect — in the command's realm for a data entry, in the nil-UUID meta realm for blank and membership entries (with the stored membership, `\0raft:sm:membership`) — and a snapshot install writes the snapshot's applied state inside its restore window. On open, the greatest applied-state row across realms is the applied index: entries apply in order, each durable before the next, so every entry at or below it is durable and none above it. These rows are node-local and are excluded from snapshots. A data directory written by a release that did not persist them, over a purged log, is refused at startup with re-seed instructions.
 
@@ -620,6 +620,18 @@ The full read, write and revocation model is [CONSISTENCY.md](./CONSISTENCY.md).
 - NTP is a deployment prerequisite for cluster mode. Deployment documentation MUST state this requirement.
 - On startup in cluster mode, a node SHOULD compare its clock with the Raft leader's clock and log a warning if skew exceeds 1 second.
 - All mutation timestamps MUST use the leader's clock, not the local node's clock. (Not yet implemented — [CONSISTENCY.md](./CONSISTENCY.md) G8. Safety does not depend on clocks: C1.)
+
+### 16.5 Membership Changes
+
+`cluster.peers` seeds a cluster's first membership only. After that, the membership changes only through the `/admin/cluster/members` routes, one operator call per change, and a node takes the membership and every peer address from its Raft state. The normative rules are the OpenSpec capability `cluster-membership`. In short:
+
+- A new node MUST join as a **learner**, a member that replicates the log but does not vote. The leader MUST NOT promote it to voter until it has caught up and reports the cluster's ID, the node ID it was added under, the leader's build, and that its own keys unwrap the stored signing key (the `GetNodeInfo` peer RPC).
+- Every change to the voter set MUST pass through **joint consensus**: a joint configuration in which a decision needs a majority of the old voters and a majority of the new voters (openraft `change_membership` with `retain = false`). One change at a time: the leader MUST refuse a call while a membership entry is uncommitted or the configuration is joint.
+- The leader MUST refuse a change that leaves fewer voters than before and fewer than 3, a change whose new or joint configuration has no majority among the voters that recently acknowledged it, and a change that removes or replaces the leader itself.
+- `add_learner` MUST NOT be called with `blocking: true`: its wait has no timeout, and a request handler must not wait for a snapshot transfer.
+- A removed node ID MUST be retired for the life of the cluster, in a replicated set written before the change that removes it. A node that learns it was removed MUST stop voting and campaigning, also after a restart.
+- A node that becomes leader while the configuration is joint MUST finish the change toward its newest voter set, never the older one.
+- Each peer RPC MUST carry the cluster ID and the sender's and receiver's node IDs, and each peer certificate MUST name its node ID (URI SAN `urn:hearth:node:<id>`). A node MUST refuse a mismatch.
 
 ---
 
