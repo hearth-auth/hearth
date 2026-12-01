@@ -28,6 +28,12 @@
 (deftest an-unknown-outcome-on-a-read-is-fail
   (is (= :fail (:type (http/outcome :read unknown)))))
 
+(deftest an-unknown-membership-outcome-is-info
+  (testing "a membership call counts as a write (spec: \"Client answers map to Jepsen outcomes\")"
+    (let [o (http/outcome :write (answer 503 "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN"))]
+      (is (= :info (:type o)))
+      (is (= {:status 503 :code "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN"} (:error o))))))
+
 (deftest unavailable-is-fail-for-writes-and-reads
   (doseq [kind [:write :read]]
     (let [o (http/outcome kind unavailable)]
