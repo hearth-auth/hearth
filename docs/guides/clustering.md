@@ -4,7 +4,7 @@
 > supported deployment. **Do not** use a multi-node cluster:
 >
 > - for **load-balanced traffic** — writes and logins on a follower now succeed (they are forwarded to the leader, [H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), but a follower's caches are only partly invalidated ([C-5](#c-5--follower-cache-invalidation-is-partial-was-followers-never-invalidate)) and per-node state (below) differs between nodes;
-> - as **HA failover** — membership is fixed at bootstrap ([C-6](#c-6--cluster-membership-is-immutable-after-bootstrap)), and per-node state (below) does not survive a node switch.
+> - as **HA failover** — per-node state (below) does not survive a node switch.
 >
 > A cold cluster *does* start as of task 26.46 ([G-1](#g-1--a-cold-cluster-could-not-be-bootstrapped-fixed), fixed). Starting is not the same as being fit for production: the defects below still apply to a running cluster. (An earlier revision of this banner said a cluster could not start at all; that described the pre-fix state.)
 
@@ -123,11 +123,45 @@ behind the leader, plus the cache delays of [CONSISTENCY.md](../dev/CONSISTENCY.
 that loses contact with the leader refuses reads and credentials with `503` (R2, V2; see
 [Reads on a node out of contact](#reads-on-a-node-out-of-contact)).
 
-### C-6 — Cluster membership is immutable after bootstrap
+### C-6 — Cluster membership could not change after bootstrap (fixed)
 
-`add_learner` and `change_membership` are not implemented. The only path to set cluster membership is `raft.initialize()` from static YAML at first bootstrap.
+Earlier releases set the membership once, from `cluster.peers`, when the
+cluster first started. No node could be added or removed, so a dead voter
+stayed a voter for good, and a 3-node cluster with one dead node tolerated no
+further failure.
 
-**Consequence:** Nodes cannot be added or removed from a running cluster. Editing `peers` and restarting does not change membership, because membership lives in the Raft log. A failed node stays a voter, so a 3-node cluster with one dead node tolerates no further failure. Do not replace a failed node by restarting it with an empty data directory under its old ID: it forgets its vote, and the lowest ID starts a cluster of its own. In the Jepsen `replace` test (2026-10-06) node 1, restarted this way, never rejoined and exited after its start-up window; in a second run (2026-10-07) another node, replicating to it, aborted. See [CONSISTENCY.md](../dev/CONSISTENCY.md#6-membership) §6 (G5, G9).
+A running cluster's membership now changes online, through the
+`/admin/cluster/members` routes and the `hearth cluster members` CLI (OpenSpec
+change `cluster-membership-changes`, #942; see
+[Changing the membership](#changing-the-membership-hearth-cluster-members)):
+
+* A new node starts with `cluster.join_existing: true` and joins as a
+  **learner**: a member that replicates the log but does not vote. It becomes
+  a voter once it has caught up, and once its node ID, cluster ID, build and
+  key-encryption key match the cluster's.
+* Every change to the voters goes through **joint consensus**: for the length
+  of one change, a decision needs a majority of the old voters and a majority
+  of the new voters. One change runs at a time.
+* The leader refuses a change that would leave fewer voters than before and
+  fewer than 3, or no majority among the voters in contact with it.
+* A removed node's ID is **retired** for the life of the cluster: no node can
+  join under it again. A removed node stops voting and campaigning.
+* If the leader stops during a change, the next leader finishes it.
+* `cluster.peers` seeds the first membership only. After that, each node takes
+  the membership from its `raft.db`.
+
+Covered by `tests/cluster_membership.rs` (add, promote, remove, replace, and a
+joint change that the next leader finishes) and
+`tests/cluster_serve_admin_status.rs::the_cli_replaces_a_dead_voter_end_to_end`.
+
+**What did not change.** Editing `cluster.peers` and restarting still changes
+nothing. Never restart a member's node ID on an empty data directory: the node
+has forgotten its Raft vote, which Raft's safety proof does not allow for, and
+the peer checks do not catch it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+Replace the node by a new node ID instead
+([Replace a dead voter](#replace-a-dead-voter)). A node keeps its address for
+life: to move a node, replace it. Every change is an operator action; Hearth
+adds or removes no node on its own.
 
 ### H-3 — Writes to a follower: forwarded to the leader (fixed)
 
@@ -289,7 +323,7 @@ because the format changed.
 
 The Wave 5 roadmap items covering clustering are:
 - **HEA-2177 (W5-1)** — RBAC/claims cache invalidation on followers (C-5; partially addressed — RBAC, audit, revoked-token and control-epoch rows are now forwarded, see C-5)
-- **HEA-2178 (W5-2)** — Online membership changes via `add_learner` / `change_membership` (C-6)
+- ~~**HEA-2178 (W5-2)** — Online membership changes via `add_learner` / `change_membership` (C-6)~~ — done (`cluster-membership-changes`)
 - ~~**HEA-2173 (W3-3)** — Follower-write 307 redirect to leader instead of HTTP 500 (H-3)~~ — superseded: followers forward writes to the leader inside the cluster (H-3, fixed)
 - **P-1** — Batch the disk sync per applied batch of Raft entries (group commit on apply)
 - ~~**P-2** — Persist Raft snapshots to disk~~ — done (`cluster-file-snapshots`)
@@ -354,7 +388,8 @@ openssl req -new -x509 -days 3650 -nodes \
   -subj "/CN=hearth-cluster-ca" \
   -keyout ca.key -out ca.crt
 
-# 2 — Leaf key + CSR for node 1 (repeat with a node-specific CN for each node)
+# 2 — Leaf key + CSR for node 1 (repeat steps 2 and 3 for each node, with its
+#     own CN, address and node ID; also for a node you add later)
 openssl req -new -nodes \
   -subj "/CN=hearth-node-1" \
   -keyout node1.key -out node1.csr
@@ -398,7 +433,7 @@ it, and every other node that holds none adopts it from the first leader whose
 
 ### Configuration
 
-Each node gets its own `hearth.yaml`. The `cluster.node_id` and `cluster.peer_address` are unique per node; the CA cert and `peers` list are the same across all nodes. `peer_address` must be an IP address and port, because the node binds it: `hearth config validate` refuses a host name, and `hearth serve` exits if it cannot bind the address. A `peers[].address` may be a host name.
+Each node gets its own `hearth.yaml`. The `cluster.node_id` and `cluster.peer_address` are unique per node; the CA cert is the same on all nodes. `cluster.peers` lists the other voters. It seeds the cluster's first membership only: after that, the membership lives in `raft.db` (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)). `peer_address` must be an IP address and port, because the node binds it: `hearth config validate` refuses a host name, and `hearth serve` exits if it cannot bind the address. A `peers[].address` may be a host name.
 
 **Node 1 (`hearth-1.yaml`):**
 
@@ -571,7 +606,7 @@ first-boot setup at `/ui/setup`, verify the operator's email, stop the node, min
 
 Bootstrapping initializes the cluster's initial membership and generates its cluster ID. Only the **designated initialiser**, the lowest node ID in `cluster.peers`, may do it: on any other node the endpoint answers `409` and writes nothing, because two initialisers would each generate their own cluster ID and refuse each other's RPCs for ever. On an initialised node it answers `409` and writes nothing either. If the lowest-ID node cannot start on a cold cluster, remove it from `cluster.peers` on every node before any node is initialised; the next-lowest node then initialises.
 
-> **Membership is fixed at bootstrap.** The peers list set here cannot be changed: membership lives in the Raft log, so editing `peers` and restarting, even every node at once, does not change it. There is no online membership change API (see C-6 above).
+> **`cluster.peers` seeds the first membership only.** Bootstrapping sets the membership from it once. After that the membership lives in `raft.db`, so editing `peers` and restarting, even every node at once, does not change it. Change it with [`hearth cluster members`](#changing-the-membership-hearth-cluster-members).
 
 1. Start all nodes: `hearth serve -c hearth-N.yaml`
 2. Wait until all nodes are listening (check logs for `"Raft peer gRPC server starting (mTLS)"`).
@@ -631,7 +666,9 @@ rather than being retried — re-read before retrying it.
 
 A majority (quorum) of nodes must be reachable for writes to succeed.
 
-**If a node fails permanently:** removing it from `peers` does not remove it from the cluster, and there is no safe way to replace it. A node that reuses the failed node's ID and starts with an empty data directory has forgotten its Raft vote, which Raft's safety proof does not allow for, and if it has the lowest ID it starts a cluster of its own ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). Online membership changes are not yet implemented (G5). Recover from a backup: run one node from it, or rebuild the whole cluster from it with the [upgrading guide's rebuild procedure](./upgrading.md#cluster-purged-log-upgrade).
+**If a node fails permanently:** replace it by a new node ID ([Replace a dead voter](#replace-a-dead-voter)). Removing it from `peers` does not remove it from the cluster. Never start a node under the failed node's ID on an empty data directory: it has forgotten its Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+
+A membership change needs a leader and a quorum. A cluster that has lost its quorum cannot change its membership: recover from a backup. Run one node from it, or rebuild the whole cluster from it with the [upgrading guide's rebuild procedure](./upgrading.md#cluster-purged-log-upgrade).
 
 ---
 
@@ -682,8 +719,8 @@ is repaired by the state machine on the next bump (every node the same way).
 `hearth cluster members` changes the members of a running cluster through the
 `/admin/cluster/members` routes. Call any member: a follower forwards a change
 to the leader. Membership changes are new and, like the rest of cluster mode,
-experimental: the [C-6](#c-6--cluster-membership-is-immutable-after-bootstrap)
-entry above stays open until the Jepsen membership tests pass.
+experimental. [C-6](#c-6--cluster-membership-could-not-change-after-bootstrap-fixed)
+above sums up the rules the leader enforces.
 
 Every subcommand takes the same three options:
 
@@ -742,8 +779,13 @@ change, update `cluster.peers` on every node to name the other voters (see
 2. Give it an empty data directory, or a copy of the store the cluster started
    from without `raft.db`, and a configuration with `cluster.join_existing: true` (see
    [Joining a running cluster](#joining-a-running-cluster-clusterjoin_existing)).
-   Start it. It logs the `add` command that adds it.
-3. Add it, and promote it once it has caught up:
+   Give it the cluster's `HEARTH_MASTER_KEY` and key-encryption key (see
+   [Prerequisites](#prerequisites)). With another key-encryption key,
+   `promote` is refused with `kek_mismatch`. Start it. It logs the `add` command that adds it.
+3. Add it, and promote it once it has caught up. Do this at a low write rate:
+   a learner applies about 27 log entries per second
+   ([P-1](#p-1--replicated-write-throughput-is-low)), so under more writes it
+   falls behind, and `promote` waits.
 
    ```bash
    export SYSTEM_TOKEN=...   # a system-realm hearth.admin token
@@ -795,6 +837,11 @@ data directory: it has forgotten its vote (G9).
 4. If node 3's machine comes back, its peers tell it that it was removed: it
    stops voting, and its `/readyz` answers `503` with `"cluster": "removed"`.
    Decommission it, and never reuse its data directory.
+
+To move a live voter to another address, follow the same steps: a node keeps
+its address for life. The replaced node learns that it was removed. Then stop
+it. The leader cannot be replaced (`HEARTH_CLUSTER_TARGET_IS_LEADER`): step it
+down first (see [Graceful Shutdown](#graceful-shutdown)).
 
 #### Remove a node
 
