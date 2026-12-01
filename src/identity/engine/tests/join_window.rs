@@ -152,9 +152,12 @@ impl Capture {
         String::from_utf8_lossy(&self.0.lock().expect("capture mutex")).into_owned()
     }
 
-    /// The number of lines logged so far.
+    /// The number of lines the start-up windows logged so far.
     fn lines(&self) -> usize {
-        self.text().lines().count()
+        self.text()
+            .lines()
+            .filter(|line| line.contains("start_up_window"))
+            .count()
     }
 }
 

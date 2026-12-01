@@ -1985,8 +1985,11 @@ async fn run_serve(
     // `raft: not the leader` before `POST /admin/cluster/bootstrap` can be
     // reached (task 26.46). A no-op in single-node mode.
     //
-    // A node that joins a running cluster waits with no deadline instead: only
-    // an operator's add ends its wait (cluster-membership-changes 3.5).
+    // A node that joins a running cluster waits with no deadline instead, until
+    // an operator has added it and it has applied the system realm
+    // (cluster-membership-changes 3.5). Either window holds a node that leads
+    // while its reads are fenced (replication lag) until they are served:
+    // the constructor's first read would fail and stop the process (#983).
     if let Some(cluster_cfg) = config.cluster.as_ref().filter(|c| c.join_existing) {
         let joined = || cluster_engine.joined();
         EmbeddedIdentityEngine::await_join_window(

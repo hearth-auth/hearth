@@ -19480,7 +19480,8 @@ mod tests {
     /// Hot-path epoch reconciliation: debounced storage reads, bounded staleness.
     mod epoch_sync_debounce;
     /// A node that joins a running cluster waits for its start-up window
-    /// with no deadline (cluster-membership-changes 3.5).
+    /// with no deadline (cluster-membership-changes 3.5); a node that leads
+    /// while its reads are fenced waits in either window (#983).
     mod join_window;
     /// A node whose storage serves no reads accepts no credential, also
     /// from a warm cache (cluster-read-fencing V2).
