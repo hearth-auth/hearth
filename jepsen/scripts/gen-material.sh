@@ -15,14 +15,70 @@
 # peers refuse a certificate that names another node.
 #
 # Usage: gen-material.sh <out-dir> <node>...
+#        gen-material.sh --peer-leaf <out-dir> <node> <id>
+#
+# The second form issues, from the CA in an existing <out-dir>, a peer leaf
+# for node <node> under another Raft node ID: <out>/<node>-peer-<id>.{crt,key}.
+# The membership tests start a node with a new ID on the same address.
 set -euo pipefail
 
-if [ "$#" -lt 2 ]; then
-  echo "usage: $0 <out-dir> <node>..." >&2
+usage() {
+  echo "usage: $0 <out-dir> <node>... | $0 --peer-leaf <out-dir> <node> <id>" >&2
   exit 2
+}
+
+peer_leaf_id=
+if [ "${1:-}" = --peer-leaf ]; then
+  [ "$#" -eq 4 ] || usage
+  peer_leaf_id=$4
+  case "$peer_leaf_id" in
+    '' | *[!0-9]*) usage ;;
+  esac
+  set -- "$2" "$3"
 fi
+[ "$#" -ge 2 ] || usage
 out=$1
 shift
+
+# The SAN of node $1's leaves: its name, and its address with NODE_IP_PREFIX.
+node_san() {
+  local node=$1 san
+  case "${node#n}" in
+    '' | *[!0-9]*)
+      echo "$0: node name '$node' is not n<id>" >&2
+      exit 2
+      ;;
+  esac
+  san="DNS:$node"
+  if [ -n "${NODE_IP_PREFIX:-}" ]; then
+    san+=",IP:$NODE_IP_PREFIX.$((10 + ${node#n}))"
+  fi
+  echo "$san${EXTRA_SAN:+,$EXTRA_SAN}"
+}
+
+leaf() {
+  local name=$1 cn=$2 san=$3
+  openssl req -new -nodes -subj "/CN=$cn" \
+    -keyout "$out/$name.key" -out "$out/$name.csr" 2> /dev/null
+  openssl x509 -req -days 30 \
+    -extfile <(printf '%s\n' "subjectAltName=$san" "basicConstraints=critical,CA:FALSE" \
+      "keyUsage=critical,digitalSignature,keyEncipherment" \
+      "extendedKeyUsage=serverAuth,clientAuth" \
+      "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid") \
+    -CA "$out/ca.crt" -CAkey "$out/ca.key" -CAcreateserial \
+    -in "$out/$name.csr" -out "$out/$name.crt" 2> /dev/null
+  rm "$out/$name.csr"
+}
+
+if [ -n "$peer_leaf_id" ]; then
+  umask 077
+  node=$1
+  san=$(node_san "$node")
+  leaf "$node-peer-$peer_leaf_id" "hearth-peer-$node-$peer_leaf_id" \
+    "$san,URI:urn:hearth:node:$peer_leaf_id"
+  chmod 0644 "$out/$node-peer-$peer_leaf_id.crt"
+  exit 0
+fi
 
 # A fresh directory per run: material from an earlier run must never mix in.
 mkdir "$out"
@@ -39,32 +95,8 @@ openssl req -new -x509 -days 30 -nodes -subj "/CN=hearth-jepsen-ca" \
   -addext "subjectKeyIdentifier=hash" \
   -keyout "$out/ca.key" -out "$out/ca.crt" 2> /dev/null
 
-leaf() {
-  local name=$1 cn=$2 san=$3
-  openssl req -new -nodes -subj "/CN=$cn" \
-    -keyout "$out/$name.key" -out "$out/$name.csr" 2> /dev/null
-  openssl x509 -req -days 30 \
-    -extfile <(printf '%s\n' "subjectAltName=$san" "basicConstraints=critical,CA:FALSE" \
-      "keyUsage=critical,digitalSignature,keyEncipherment" \
-      "extendedKeyUsage=serverAuth,clientAuth" \
-      "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid") \
-    -CA "$out/ca.crt" -CAkey "$out/ca.key" -CAcreateserial \
-    -in "$out/$name.csr" -out "$out/$name.crt" 2> /dev/null
-  rm "$out/$name.csr"
-}
-
 for node in "$@"; do
-  san="DNS:$node"
-  if [ -n "${NODE_IP_PREFIX:-}" ]; then
-    san+=",IP:$NODE_IP_PREFIX.$((10 + ${node#n}))"
-  fi
-  san+="${EXTRA_SAN:+,$EXTRA_SAN}"
-  case "${node#n}" in
-    '' | *[!0-9]*)
-      echo "$0: node name '$node' is not n<id>" >&2
-      exit 2
-      ;;
-  esac
+  san=$(node_san "$node")
   leaf "$node-peer" "hearth-peer-$node" "$san,URI:urn:hearth:node:${node#n}"
   leaf "$node-https" "hearth-https-$node" "$san"
 done

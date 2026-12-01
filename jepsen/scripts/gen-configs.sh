@@ -4,6 +4,9 @@
 # $HEARTH_ROOT on that node:
 #
 #   hearth.yaml          production-mode cluster config for the node
+#   join.yaml            the same node as a new member: cluster.join_existing,
+#                        no peers (cluster-membership-changes decision 4). The
+#                        membership tests start a node from it, with a new ID
 #   seed.yaml            single-node config that seeds the shared store
 #                        (decision 5); only in the first node's bundle
 #   master_key           HEARTH_MASTER_KEY for `hearth serve` (0600)
@@ -18,7 +21,11 @@
 # be an IP address, and gen-material.sh puts the IP in each leaf.
 #
 # Usage: gen-configs.sh <material-dir> <node>...
-# Env:   HEARTH_ROOT     install directory on the nodes (default /opt/hearth)
+# Env:   VOTERS          the nodes that form the cluster, space-separated
+#                        (default: every node). Each names the other voters in
+#                        cluster.peers. Every other node is a spare: its
+#                        hearth.yaml is its join.yaml
+#        HEARTH_ROOT     install directory on the nodes (default /opt/hearth)
 #        ISSUER          oidc.issuer (default https://hearth.jepsen.test)
 #        NODE_IP_PREFIX  first three octets of the node addresses (default 10.77.0)
 #        READ_LAG_THRESHOLD_MS  cluster.read_lag_threshold_ms (default: omitted,
@@ -32,6 +39,7 @@ fi
 material=$1
 shift
 nodes=("$@")
+read -r -a voters <<< "${VOTERS:-${nodes[*]}}"
 root=${HEARTH_ROOT:-/opt/hearth}
 issuer=${ISSUER:-https://hearth.jepsen.test}
 https_port=8443
@@ -95,6 +103,40 @@ realms:
 EOF
 }
 
+# The cluster block of node $1's config. With $2 = voter it names the other
+# voters in peers; with $2 = join it joins a running cluster instead: it never
+# initialises one and learns the members from the leader.
+cluster_block() {
+  echo "cluster:"
+  echo "  node_id: ${1#n}"
+  echo "  experimental_opt_in: true"
+  echo "  peer_address: \"$(peer_addr "$1")\""
+  if [ "$2" = voter ]; then
+    echo "  peers:"
+    for peer in "${voters[@]}"; do
+      [ "$peer" = "$1" ] && continue
+      echo "    - id: ${peer#n}"
+      echo "      address: \"$(peer_addr "$peer")\""
+    done
+  else
+    echo "  join_existing: true"
+  fi
+  echo "  tls_cert_path: \"$root/tls/peer.crt\""
+  echo "  tls_key_path: \"$root/tls/peer.key\""
+  echo "  tls_ca_cert_path: \"$root/tls/ca.crt\""
+  if [ -n "${READ_LAG_THRESHOLD_MS:-}" ]; then
+    echo "  read_lag_threshold_ms: $READ_LAG_THRESHOLD_MS"
+  fi
+}
+
+is_voter() {
+  local voter
+  for voter in "${voters[@]}"; do
+    [ "$voter" = "$1" ] && return 0
+  done
+  return 1
+}
+
 umask 077
 for node in "${nodes[@]}"; do
   if ! [[ $node =~ ^n[0-9]+$ ]]; then
@@ -113,23 +155,16 @@ for node in "${nodes[@]}"; do
 
   {
     common "$node" "$root/data"
-    echo "cluster:"
-    echo "  node_id: ${node#n}"
-    echo "  experimental_opt_in: true"
-    echo "  peer_address: \"$(peer_addr "$node")\""
-    echo "  peers:"
-    for peer in "${nodes[@]}"; do
-      [ "$peer" = "$node" ] && continue
-      echo "    - id: ${peer#n}"
-      echo "      address: \"$(peer_addr "$peer")\""
-    done
-    echo "  tls_cert_path: \"$root/tls/peer.crt\""
-    echo "  tls_key_path: \"$root/tls/peer.key\""
-    echo "  tls_ca_cert_path: \"$root/tls/ca.crt\""
-    if [ -n "${READ_LAG_THRESHOLD_MS:-}" ]; then
-      echo "  read_lag_threshold_ms: $READ_LAG_THRESHOLD_MS"
-    fi
-  } > "$bundle/hearth.yaml"
+    cluster_block "$node" join
+  } > "$bundle/join.yaml"
+  if is_voter "$node"; then
+    {
+      common "$node" "$root/data"
+      cluster_block "$node" voter
+    } > "$bundle/hearth.yaml"
+  else
+    cp "$bundle/join.yaml" "$bundle/hearth.yaml"
+  fi
 done
 
 common "${nodes[0]}" "$root/seed" > "$material/nodes/${nodes[0]}/seed.yaml"
