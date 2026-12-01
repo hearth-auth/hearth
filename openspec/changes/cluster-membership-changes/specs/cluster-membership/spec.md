@@ -129,12 +129,13 @@ Hearth SHALL refuse to remove or replace the current leader. It SHALL answer `40
 - **AND** node ID `3` is retired
 
 ### Requirement: An interrupted change is finished
-A node that becomes leader while the configuration is joint SHALL propose the newest voter set of that joint configuration. It SHALL NOT propose the older one.
+A node that becomes leader while the configuration is joint SHALL propose the newest voter set of that joint configuration. It SHALL NOT propose the older one. Once that entry commits, it SHALL record the change's audit event in the system realm, with the system as the actor.
 
 #### Scenario: The leader dies between the two entries
 - **WHEN** the joint entry of a replace has committed
 - **AND** the leader dies before the final entry commits
 - **THEN** the next leader commits the replace's new voter set
+- **AND** the system realm's audit trail holds one `ClusterMemberReplaced` event for it, with the system as the actor and the new voter set
 
 ### Requirement: A removed node stops serving
 A node that learns it is no longer a member SHALL stop voting and stop campaigning. Its `/readyz` SHALL answer `503` with `"cluster": "removed"`. It SHALL stay removed after a restart.

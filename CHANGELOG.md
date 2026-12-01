@@ -46,7 +46,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   audit event for each change that commits: `cluster_member_added`, `cluster_member_promoted`,
   `cluster_member_removed` or `cluster_member_replaced`. The actor is the operator's user ID,
   also when a follower took the call. The resource is the node, and the metadata holds the
-  node IDs, an added node's address and the log index.
+  node IDs, an added node's address and the log index. When a leader stops during a change and
+  the next leader finishes it (the call answered `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`),
+  the next leader writes the event, with `system` as the actor and the voter set it committed
+  in `voters`.
+- **Cluster mode: `hearth cluster members` CLI** (OpenSpec change `cluster-membership-changes`,
+  task 3.7; #942). `list`, `add`, `promote`, `remove` and `replace` call the
+  `/admin/cluster/members` routes of the member at `--url`. Each reads a system-realm
+  `hearth.admin` token from the environment variable that `--token-env` names and never prints
+  it; `--ca-cert` trusts the CA of the members' HTTPS certificates. `--url` must be `https://`,
+  or `http://` on the same host. `replace --dead <id> --new <id> --address <host:port>` adds the
+  new node as a learner unless it is one, waits up to `--wait` (default `10m`) while the leader
+  answers that it has not caught up, printing its lag every 5 s, and then replaces the dead
+  voter. `promote` waits the same way. `add`, and the add step of `replace`, send the add again
+  every 5 s for up to `--add-wait` (default `5m`) while it answers `503`
+  `HEARTH_CLUSTER_UNAVAILABLE`: before an add, a leader whose Raft log was never purged builds a
+  snapshot, which on a large store takes longer than the add's bound
+  (`cluster.write_timeout_ms`). A refusal prints its code and message and exits `1`; an
+  unknown outcome says so, names the `list` command to run, and exits `3`; a local error (no
+  token, a bad `--url` or `--ca-cert`) exits `2`.
 - **Cluster mode: `cluster.join_existing`** (OpenSpec change `cluster-membership-changes`,
   task 3.4; #942). Set it to `true` on a new node that joins a running cluster. The node never
   initialises a cluster, also when it has the lowest node ID, and does not read

@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
+
+mod cluster_cli;
 use tokio::sync::Notify;
 use tracing::{debug, error, info, warn};
 
@@ -103,6 +105,11 @@ enum Commands {
         #[command(subcommand)]
         action: AdminAction,
     },
+    /// Operate a running cluster through a member's admin API.
+    Cluster {
+        #[command(subcommand)]
+        action: ClusterAction,
+    },
     /// Print a shell completion script to stdout.
     ///
     /// Pipe the output to your shell's completions directory.
@@ -110,6 +117,17 @@ enum Commands {
     Completions {
         /// Shell to generate completions for.
         shell: clap_complete::Shell,
+    },
+}
+
+/// `hearth cluster` subcommands.
+#[derive(Subcommand)]
+enum ClusterAction {
+    /// Show and change the cluster's members (`/admin/cluster/members`):
+    /// add a learner, promote it, remove a member, or replace a dead voter.
+    Members {
+        #[command(subcommand)]
+        action: cluster_cli::MembersAction,
     },
 }
 
@@ -1049,6 +1067,17 @@ async fn async_main() {
                     }
                 },
             };
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Cluster {
+            action: ClusterAction::Members { action },
+        } => {
+            // Blocking HTTP calls, and sleeps while a learner catches up.
+            let code = tokio::task::spawn_blocking(move || cluster_cli::run(action))
+                .await
+                .unwrap_or(2);
             if code != 0 {
                 std::process::exit(code);
             }
@@ -7977,6 +8006,44 @@ mod tests {
         assert!(
             super::join_add_command(&cluster).contains("--address <this node's routable IP>:8421 ")
         );
+    }
+
+    /// The add command a joining node logs is a `hearth cluster members add`
+    /// call once the operator fills in its placeholders (task 3.7).
+    #[test]
+    fn the_join_add_command_is_a_cluster_members_add_call() {
+        let mut cluster = cluster_config_with_peers(0);
+        cluster.node_id = 4;
+        cluster.peer_address = "10.0.0.4:8421".to_string();
+        let command = super::join_add_command(&cluster)
+            .replace("<a member's base URL>", "https://10.0.0.1:8443")
+            .replace("<VAR>", "SYSTEM_TOKEN");
+        let cli = super::Cli::try_parse_from(command.split_whitespace())
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+        let super::Commands::Cluster {
+            action: super::ClusterAction::Members { action },
+        } = cli.command
+        else {
+            panic!("{command} is not `hearth cluster members`");
+        };
+        let crate::cluster_cli::MembersAction::Add {
+            node_id,
+            address,
+            add_wait,
+            endpoint,
+        } = action
+        else {
+            panic!("{command} is not an add");
+        };
+        assert_eq!((node_id, address.as_str()), (4, "10.0.0.4:8421"));
+        assert_eq!(
+            add_wait,
+            Duration::from_secs(300),
+            "--add-wait defaults to 5 min"
+        );
+        assert_eq!(endpoint.url, "https://10.0.0.1:8443");
+        assert_eq!(endpoint.token_env, "SYSTEM_TOKEN");
+        assert_eq!(endpoint.ca_cert, None);
     }
 
     /// A multi-node config with no master key must be reported with the

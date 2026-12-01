@@ -121,7 +121,9 @@ pub trait SigningKeyProbe: Send + Sync {
 /// upper layer implements this: the protocol layer installs one with
 /// [`ClusterEngine::set_membership_auditor`] when it attaches the engine to
 /// its application state. The leader calls it once for each change an
-/// operator's call made, after the change commits, on the blocking pool.
+/// operator's call made, and once for each joint configuration it finishes
+/// for a previous leader (design decision 8), after the change commits, on
+/// the blocking pool.
 /// Implementors record best-effort and log a failure; they MUST NOT log the
 /// caller's credentials (they receive none).
 pub trait MembershipAuditor: Send + Sync {

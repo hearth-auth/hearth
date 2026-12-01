@@ -1082,3 +1082,131 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
         "node 1 applied the change, and its file names node 3"
     );
 }
+
+impl FourNodes {
+    /// Runs `hearth cluster members <args>` against `node`'s base URL, with
+    /// the token in `HEARTH_TEST_TOKEN` and the test CA trusted. Returns the
+    /// exit code, stdout and stderr.
+    async fn members_cli(
+        &self,
+        node: &NodeSpec,
+        token: &str,
+        args: &[&str],
+    ) -> (i32, String, String) {
+        let mut cmd = hearth();
+        cmd.args(["cluster", "members"])
+            .args(args)
+            .arg("--url")
+            .arg(self.url(node, ""))
+            .args(["--token-env", "HEARTH_TEST_TOKEN", "--ca-cert"])
+            .arg(self.path().join("ca.crt"))
+            .env("HEARTH_TEST_TOKEN", token);
+        let out = tokio::task::spawn_blocking(move || cmd.output())
+            .await
+            .expect("the CLI task")
+            .expect("run hearth cluster members");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+/// The node IDs of a `voters` or `learners` array of a members body.
+fn member_ids(members: &serde_json::Value) -> Vec<u64> {
+    let mut ids: Vec<u64> = members
+        .as_array()
+        .expect("a member array")
+        .iter()
+        .map(|m| m["node_id"].as_u64().expect("node_id"))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// cluster-membership-changes 3.7 (design decisions 1 and 6): node 3 dies.
+/// The operator starts node 4 with `cluster.join_existing` and runs
+/// `hearth cluster members replace --dead 3 --new 4 --address <addr>`
+/// against node 1. The CLI adds node 4 as a learner, waits until the leader
+/// no longer refuses it as not caught up, and replaces node 3: the voters
+/// are 1, 2 and 4, node ID 3 is retired, and node 4 is ready. `list` shows
+/// the membership. A refused change prints its code and message and exits
+/// 1. No output holds the token.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cli_replaces_a_dead_voter_end_to_end() {
+    let f = FourNodes::new();
+    let (first, newcomer) = (&f.nodes[..3], &f.nodes[3]);
+    let configs: Vec<PathBuf> = first
+        .iter()
+        .map(|n| write_config(f.path(), n, first))
+        .collect();
+    let newcomer_config = write_joining_config(f.path(), newcomer, std::slice::from_ref(newcomer));
+    let token = mint_token(&f.seed, &configs[0]);
+    let logs = || f.logs();
+
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, first, &configs);
+    for node in first {
+        await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
+    }
+
+    // Node 3 dies; node 4, from a copy of the same store, joins.
+    drop(servers.remove(2));
+    copy_dir(&f.seed, &f.path().join("data4"));
+    let (_newcomer, _) = spawn_node(f.path(), newcomer, &newcomer_config);
+    let address = format!("127.0.0.1:{}", newcomer.peer_port);
+    let mut outputs = Vec::new();
+    let replace = [
+        "replace",
+        "--dead",
+        "3",
+        "--new",
+        "4",
+        "--address",
+        &address,
+    ];
+    let (code, out, err) = f.members_cli(&first[0], &token, &replace).await;
+    assert_eq!(code, 0, "replace:\n{out}\n{err}\n{}", logs());
+    assert!(
+        out.contains("Node 4 is a learner") && out.contains("Node 3 is replaced by node 4"),
+        "the replace reports each step:\n{out}"
+    );
+    outputs.extend([out, err]);
+
+    let members = f.url(&first[1], "/admin/cluster/members");
+    let (status, body) = admin_json(&f.client, reqwest::Method::GET, &members, &token, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(member_ids(&body["voters"]), [1, 2, 4], "{body}");
+    assert_eq!(member_ids(&body["learners"]), Vec::<u64>::new(), "{body}");
+    assert_eq!(body["retired"], serde_json::json!([3]), "{body}");
+    await_readyz(&f.client, newcomer.port, (200, "\"ready\""), 30, logs).await;
+
+    // A repeated replace changes nothing and succeeds.
+    let (code, out, err) = f.members_cli(&first[1], &token, &replace).await;
+    assert_eq!(code, 0, "repeated replace:\n{out}\n{err}");
+    assert!(out.contains("already a voter"), "{out}");
+    outputs.extend([out, err]);
+
+    // `list`, on another member.
+    let (code, out, err) = f.members_cli(&first[1], &token, &["list"]).await;
+    assert_eq!(code, 0, "list:\n{out}\n{err}");
+    for needle in ["Leader: node ", "Retired node IDs: 3", &address] {
+        assert!(out.contains(needle), "list shows {needle:?}:\n{out}");
+    }
+    outputs.extend([out, err]);
+
+    // A refused change: 3 voters cannot drop to 2.
+    let (code, out, err) = f
+        .members_cli(&first[0], &token, &["remove", "--node-id", "2"])
+        .await;
+    assert_eq!(code, 1, "a refused remove exits 1:\n{out}\n{err}");
+    assert!(
+        err.contains("HEARTH_CLUSTER_TOO_FEW_VOTERS") && err.contains("fewer than 3"),
+        "the refusal's code and message:\n{err}"
+    );
+    outputs.extend([out, err]);
+
+    for output in &outputs {
+        assert!(!output.contains(&token), "the token was printed:\n{output}");
+    }
+}

@@ -37,8 +37,8 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
-use crate::cluster::members::{MemberRole, MemberView, MembersView, MembershipAudit};
+use crate::audit::{Actor, AuditAction, AuditEngine, CreateAuditEvent};
+use crate::cluster::members::{ChangeOrigin, MemberRole, MemberView, MembersView, MembershipAudit};
 use crate::cluster::membership_plan::{MembershipRequest, NotReady, Refusal};
 use crate::cluster::{ClusterEngine, ClusterError, MembershipAuditor};
 use crate::core::RealmId;
@@ -588,9 +588,14 @@ impl MembershipAuditor for ClusterMemberAudit {
 /// the caller's user ID, resource the node it changed (for a replace, the
 /// replaced voter), metadata the node IDs, the address of an added node,
 /// and the log index of the entry that committed last.
+///
+/// A change the leader finished for a previous leader (design decision 8)
+/// has no caller: its actor is the system ([`Actor::System`], as for other
+/// system-initiated events), and its metadata adds `voters`, the voter set
+/// the finishing entry committed.
 fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
     let log_index = change.log_index;
-    let (action, node_id, metadata) = match &change.request {
+    let (action, node_id, mut metadata) = match &change.request {
         MembershipRequest::Add { node_id, addr } => (
             AuditAction::ClusterMemberAdded,
             *node_id,
@@ -612,9 +617,16 @@ fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
             json!({"node_id": dead, "new_node_id": new, "log_index": log_index}),
         ),
     };
+    let actor = match &change.origin {
+        ChangeOrigin::Call { caller } => caller.clone(),
+        ChangeOrigin::Finisher { voters } => {
+            metadata["voters"] = json!(voters);
+            Actor::System.label()
+        }
+    };
     CreateAuditEvent {
         realm_id: RealmId::new(uuid::Uuid::nil()),
-        actor: change.caller.clone(),
+        actor,
         action,
         resource_type: "cluster_member".to_string(),
         resource_id: node_id.to_string(),
@@ -858,7 +870,9 @@ mod tests {
         let caller = "0190d6b6-5e2c-7c3e-8a51-4f2f3d9a1b2c";
         let event = |request| {
             member_audit_event(&MembershipAudit {
-                caller: caller.to_string(),
+                origin: ChangeOrigin::Call {
+                    caller: caller.to_string(),
+                },
                 request,
                 log_index: 17,
             })
@@ -901,6 +915,36 @@ mod tests {
             assert_eq!(got.resource_id, resource_id);
             assert_eq!(got.metadata, Some(metadata));
         }
+    }
+
+    /// Owner decision 2026-11-30 (design decision 8): a change the next
+    /// leader finished has no caller. Its event names the system as the
+    /// actor, as other system-initiated events do, and the voter set the
+    /// finishing entry committed.
+    #[test]
+    fn a_finished_change_is_audited_with_the_system_as_actor_and_its_voters() {
+        let event = member_audit_event(&MembershipAudit {
+            origin: ChangeOrigin::Finisher {
+                voters: std::collections::BTreeSet::from([1, 3, 4]),
+            },
+            request: MembershipRequest::Replace { dead: 2, new: 4 },
+            log_index: 21,
+        });
+        assert_eq!(event.realm_id, RealmId::new(uuid::Uuid::nil()));
+        assert_eq!(event.actor, crate::audit::Actor::System.label());
+        assert_eq!(event.actor, "system");
+        assert_eq!(event.action, AuditAction::ClusterMemberReplaced);
+        assert_eq!(event.resource_type, "cluster_member");
+        assert_eq!(event.resource_id, "2");
+        assert_eq!(
+            event.metadata,
+            Some(json!({
+                "node_id": 2,
+                "new_node_id": 4,
+                "log_index": 21,
+                "voters": [1, 3, 4],
+            }))
+        );
     }
 
     #[test]

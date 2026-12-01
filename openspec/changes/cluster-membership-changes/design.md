@@ -178,6 +178,8 @@ Owner choices inside this table (each recommendation approved 2026-11-26):
 
 **Recommendation: A.** The operator's call already committed the joint entry, so finishing it is what the operator asked for. A change whose joint entry never committed is lost with the old leader; `GET` shows the old membership, and the operator re-issues it.
 
+**Owner decision (2026-11-30): the finisher writes the audit event.** The operator's call answered `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` and wrote nothing, so the leader that finishes the change writes its one event once its uniform entry commits. The actor is the system (`"system"`, as for other system-initiated events); the action is the change's own, read from the joint configuration's two voter sets (promote, remove or replace); the metadata adds `voters`, the set it committed.
+
 ### 9. `cluster.peers` after a change
 
 | Option | Pros | Cons |

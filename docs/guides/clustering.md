@@ -677,6 +677,146 @@ is repaired by the state machine on the next bump (every node the same way).
 
 ---
 
+### Changing the membership (`hearth cluster members`)
+
+`hearth cluster members` changes the members of a running cluster through the
+`/admin/cluster/members` routes. Call any member: a follower forwards a change
+to the leader. Membership changes are new and, like the rest of cluster mode,
+experimental: the [C-6](#c-6--cluster-membership-is-immutable-after-bootstrap)
+entry above stays open until the Jepsen membership tests pass.
+
+Every subcommand takes the same three options:
+
+| Option | Meaning |
+|---|---|
+| `--url` | Base URL of any member's HTTP API, such as `https://10.0.0.1:8420`. It must be `https://`, or `http://` on the same host (`http://127.0.0.1:8420` on a member behind a TLS-terminating proxy): the token must not cross a network in clear. |
+| `--token-env` | Name of the environment variable that holds a system-realm token with `hearth.admin` (see [System-realm tokens](#system-realm-tokens)). The command reads the token from it and never prints it. |
+| `--ca-cert` | Optional. PEM file of the CA that signed the members' HTTPS certificates (`server.tls_cert_path`). Without it, the Mozilla root CAs are trusted. |
+
+| Subcommand | What it does |
+|---|---|
+| `list` | Shows the leader, each voter and learner with its address, matched log index, lag and last contact, whether a voter change is joint, the retired node IDs, and `peers_drift` of the member that answered. |
+| `add --node-id <id> --address <host:port> [--add-wait 5m]` | Adds a node as a learner. It then catches up from the leader. |
+| `promote --node-id <id> [--wait 10m]` | Makes a learner a voter once it has caught up. |
+| `remove --node-id <id>` | Removes a voter or a learner and retires its node ID. |
+| `replace --dead <id> --new <id> --address <host:port> [--add-wait 5m] [--wait 10m]` | Adds the new node as a learner unless it is one already, waits until it has caught up, and replaces the dead voter by it in one joint change. The dead node's ID is retired. |
+
+`promote` and `replace` wait while the leader answers that the learner has not
+caught up (`HEARTH_CLUSTER_LEARNER_NOT_READY` with reason `not_caught_up`). They
+print the learner's lag every 5 s and give up after `--wait` (`<n>s`, `<n>m` or
+`<n>h`). Any other reason (`wrong_node_id`, `wrong_cluster`, `build_mismatch`,
+`kek_mismatch`) ends the wait at once: time does not fix it.
+
+`add`, and the add step of `replace`, send the add again every 5 s for up to
+`--add-wait` (default `5m`) while it answers `503` `HEARTH_CLUSTER_UNAVAILABLE`,
+with one line per retry. Before an add, a leader whose Raft log was never
+purged builds a snapshot for the new learner. On a large store that takes
+longer than the add's bound, `cluster.write_timeout_ms` (about 44 s for 1M
+users), and until it is built the add answers `HEARTH_CLUSTER_UNAVAILABLE` with
+nothing changed. Other refusals are not retried.
+
+The leader refuses a change that would break a rule, and the command prints
+the code and message and exits `1`:
+
+```text
+refused (HTTP 409): HEARTH_CLUSTER_TOO_FEW_VOTERS: the change would leave fewer voters than now, and fewer than 3
+```
+
+| Exit code | Meaning |
+|:---:|---|
+| `0` | Done. A change that already held is done too: every call is idempotent on its target state. |
+| `1` | Refused, or the member could not be reached: the refused change was not made. A `replace` that stops waiting leaves the new node a learner. |
+| `2` | A local error before any call: no token in the variable, a bad `--url` or `--ca-cert`. |
+| `3` | The outcome is unknown: the leader proposed the change but did not see it commit (`HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`), or no answer came back. Run the `list` command the message names. If the change is not there, run the same command again. |
+
+One change runs at a time (`HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`). After every
+change, update `cluster.peers` on every node to name the other voters (see
+[`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)).
+
+#### Add a node
+
+1. Issue the node's peer certificate with its peer address and
+   `urn:hearth:node:<id>` in the SAN (see
+   [Generating Certificates](#generating-certificates)). Use a node ID that
+   was never a member: a retired ID is refused (`HEARTH_CLUSTER_NODE_ID_USED`).
+2. Give it an empty data directory, or a copy of the store the cluster started
+   from without `raft.db`, and a configuration with `cluster.join_existing: true` (see
+   [Joining a running cluster](#joining-a-running-cluster-clusterjoin_existing)).
+   Start it. It logs the `add` command that adds it.
+3. Add it, and promote it once it has caught up:
+
+   ```bash
+   export SYSTEM_TOKEN=...   # a system-realm hearth.admin token
+   hearth cluster members add --node-id 4 --address 10.0.0.4:8421 \
+     --url https://10.0.0.1:8420 --token-env SYSTEM_TOKEN --ca-cert /etc/hearth/certs/https-ca.crt
+   hearth cluster members promote --node-id 4 \
+     --url https://10.0.0.1:8420 --token-env SYSTEM_TOKEN --ca-cert /etc/hearth/certs/https-ca.crt
+   ```
+
+   Until it is promoted, the node's `/readyz` answers `503` with
+   `"cluster": "learner"`, so a load balancer keeps it out.
+4. Update `cluster.peers` on every node.
+
+#### Replace a dead voter
+
+A dead voter still counts towards the quorum: in a 3-voter cluster with one
+dead voter, one more failure stops all writes. Replace it with a **new** node
+ID on a fresh data directory. Never restart the dead node's ID on an empty
+data directory: it has forgotten its vote (G9).
+
+1. Prepare and start the new node as in steps 1 and 2 of
+   [Add a node](#add-a-node).
+2. Replace the dead voter:
+
+   ```bash
+   hearth cluster members replace --dead 3 --new 4 --address 10.0.0.4:8421 \
+     --url https://10.0.0.1:8420 --token-env SYSTEM_TOKEN --ca-cert /etc/hearth/certs/https-ca.crt
+   ```
+
+   ```text
+   Adding node 4 as a learner at 10.0.0.4:8421.
+   Node 4 is a learner. Replacing node 3 by node 4 once node 4 has caught up (waiting up to 600 s).
+   Waiting for node 4 to catch up: not matched yet (0 s of 600 s).
+   Node 3 is replaced by node 4. Node ID 3 is retired: never reuse it or the data directory of node 3.
+   Leader: node 1
+   NODE  ROLE   ADDRESS        MATCHED  LAG  LAST CONTACT
+   1     voter  10.0.0.1:8421  130      0    0 ms
+   2     voter  10.0.0.2:8421  130      0    174 ms
+   4     voter  10.0.0.4:8421  130      0    161 ms
+   Joint: no
+   Retired node IDs: 3
+   Peers drift on the answering node: yes
+   ```
+
+   If the command stops waiting (exit `1`, `did not catch up`), node 4 stays a
+   learner: run the same command again. It does not add node 4 twice.
+3. Update `cluster.peers` on every node. A node reads the file at start, so
+   it reports `peers_drift: true` until its next restart.
+4. If node 3's machine comes back, its peers tell it that it was removed: it
+   stops voting, and its `/readyz` answers `503` with `"cluster": "removed"`.
+   Decommission it, and never reuse its data directory.
+
+#### Remove a node
+
+```bash
+hearth cluster members remove --node-id 5 \
+  --url https://10.0.0.1:8420 --token-env SYSTEM_TOKEN --ca-cert /etc/hearth/certs/https-ca.crt
+```
+
+* The leader cannot be removed (`HEARTH_CLUSTER_TARGET_IS_LEADER`). Step it
+  down first (see [Graceful Shutdown](#graceful-shutdown)).
+* A cluster does not shrink below 3 voters (`HEARTH_CLUSTER_TOO_FEW_VOTERS`):
+  replace a dead voter of a 3-voter cluster instead.
+* A removal that would leave no majority among the voters in contact with the
+  leader is refused (`HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`).
+
+The removed node stops voting and campaigning, and its `/readyz` answers `503`
+with `"cluster": "removed"`, also after a restart. Stop it, and update
+`cluster.peers` on the other nodes. Its node ID is retired for the life of the
+cluster.
+
+---
+
 ### Graceful Shutdown
 
 Before shutting down the leader node, step it down so the cluster elects a

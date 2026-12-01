@@ -11,6 +11,8 @@
 //!
 //! Not on the hot path: an operator call.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::cluster::membership_plan::{MembershipRequest, Refusal};
@@ -101,15 +103,34 @@ pub enum MembersCall {
 
 /// A membership change that committed, for the audit log (task 3.3). The
 /// leader writes one for each change an operator's call made, once it
-/// commits; a call whose target state already held writes none.
+/// commits; a call whose target state already held writes none. A leader
+/// that finishes a joint configuration a previous leader left writes one
+/// too (design decision 8, owner decision 2026-11-30).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MembershipAudit {
-    /// Who asked for it: a user ID.
-    pub caller: String,
+    /// Who made the change.
+    pub origin: ChangeOrigin,
     /// The change.
     pub request: MembershipRequest,
     /// The log index of the membership entry that committed last.
     pub log_index: u64,
+}
+
+/// Who made a committed membership change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeOrigin {
+    /// An operator's call, on this leader or forwarded to it.
+    Call {
+        /// The caller's user ID.
+        caller: String,
+    },
+    /// This leader, on its own: it finished the joint configuration a
+    /// previous leader left, whose call answered that its outcome is
+    /// unknown (design decision 8). No caller.
+    Finisher {
+        /// The voter set the finishing entry committed.
+        voters: BTreeSet<u64>,
+    },
 }
 
 /// The leader's answer to a forwarded [`MembersCall`]. Every refusal the

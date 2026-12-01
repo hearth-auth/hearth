@@ -12,8 +12,9 @@
 //!   subcommands.
 //!
 //! The guard tests walk the route tree in the source (`.route(...)` calls under
-//! `src/`) and the `Subcommand` enums in `src/main.rs`. axum cannot list the
-//! routes of a built `Router`, so the walk reads the source. A route or
+//! `src/`) and the `Subcommand` enums in `src/main.rs` and `src/cluster_cli.rs`.
+//! axum cannot list the routes of a built `Router`, so the walk reads the
+//! source. A route or
 //! subcommand that is not classified fails the guard and names the route. A row
 //! that no longer matches a route also fails, so the tables cannot rot.
 //!
@@ -218,6 +219,7 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     ("Commands::Rbac", "group"),
     ("Commands::Backup", "group"),
     ("Commands::Admin", "group"),
+    ("Commands::Cluster", "group"),
     ("Commands::Completions", "prints a shell completion script"),
     ("BackupAction::Create", "writes an archive of existing data"),
     (
@@ -253,6 +255,27 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     (
         "AppAction::Create",
         "registers a client; tokens for it come only from /token",
+    ),
+    ("ClusterAction::Members", "group"),
+    (
+        "MembersAction::List",
+        "reads the cluster membership with a token it is given",
+    ),
+    (
+        "MembersAction::Add",
+        "adds a learner with a token it is given",
+    ),
+    (
+        "MembersAction::Promote",
+        "promotes a learner with a token it is given",
+    ),
+    (
+        "MembersAction::Remove",
+        "removes a member with a token it is given",
+    ),
+    (
+        "MembersAction::Replace",
+        "replaces a voter with a token it is given",
     ),
 ];
 
@@ -1003,7 +1026,13 @@ fn walk_routes() -> Vec<FoundRoute> {
 
 /// Every `Enum::Variant` of the `#[derive(Subcommand)]` enums in `src/main.rs`.
 fn walk_cli_variants() -> Vec<String> {
-    let src = std::fs::read_to_string(repo_root().join("src/main.rs")).expect("read main.rs");
+    // `hearth cluster members` keeps its subcommands in its own module.
+    let src = ["src/main.rs", "src/cluster_cli.rs"]
+        .map(|file| {
+            std::fs::read_to_string(repo_root().join(file))
+                .unwrap_or_else(|e| panic!("read {file}: {e}"))
+        })
+        .join("\n");
     let mut out = Vec::new();
     let mut lines = src.lines();
     while let Some(line) = lines.next() {
