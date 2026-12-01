@@ -882,10 +882,9 @@ onboarding:
 # │  • C-5: follower cache invalidation is partial. A read served by a      │
 # │    follower may be stale, and a node cut off from the leader keeps      │
 # │    serving reads (G1).                                                  │
-# │  • C-6: membership is fixed at bootstrap. Editing peers and             │
-# │    restarting does not change it. Restarting a node with an empty       │
-# │    data directory under its old ID is unsafe: it forgets its vote,      │
-# │    and the lowest ID starts a cluster of its own (G9).                  │
+# │  • C-6 (fixed): membership changes online with `hearth cluster          │
+# │    members`. Never restart a member's node ID on an empty data          │
+# │    directory: it forgets its vote (G9). Replace it by a new node ID.    │
 # │  • H-3 (fixed): writes to a follower are forwarded to the leader, so    │
 # │    any node accepts writes and logins.                                  │
 # │                                                                         │

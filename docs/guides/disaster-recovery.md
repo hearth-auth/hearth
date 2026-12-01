@@ -424,9 +424,11 @@ directory and start it empty.** The data directory holds `raft.db`, and a
 node that starts empty under its old node ID has forgotten its Raft vote.
 Raft's safety proof does not allow for that, and the node with the lowest
 ID also starts a cluster of its own
-([CONSISTENCY.md](../dev/CONSISTENCY.md) G9; Clustering Guide
-[C-6](./clustering.md#c-6--cluster-membership-is-immutable-after-bootstrap)).
-Recover from a backup instead:
+([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+
+If the other nodes still have a leader, replace this node by a new node ID
+(Clustering Guide, [Replace a dead voter](./clustering.md#replace-a-dead-voter)).
+If the cluster has no leader, recover from a backup instead:
 
 1. Stop every node.
 2. Rebuild the cluster from your most recent signed backup with the
@@ -478,13 +480,14 @@ Known causes:
 
 ### Recovery steps
 
-Membership lives in each node's `raft.db` and is fixed at bootstrap.
-Editing `cluster.peers` in `hearth.yaml` does not change it, and a node
-initialises Raft only when its data directory is empty
-([C-6](./clustering.md#c-6--cluster-membership-is-immutable-after-bootstrap)).
-So you cannot shrink the cluster to the surviving side, and you cannot
-re-add a wiped node. The only recovery is to stop the cluster and start
-again from one node's data.
+Membership lives in each node's `raft.db`. Editing `cluster.peers` in
+`hearth.yaml` does not change it, and a node initialises Raft only when its
+data directory is empty. A membership change needs a leader with a quorum
+([Changing the membership](./clustering.md#changing-the-membership-hearth-cluster-members)),
+which a diverged cluster does not have. So you cannot shrink the cluster to
+the surviving side, and you cannot re-add a wiped node under its old ID.
+The only recovery is to stop the cluster and start again from one node's
+data.
 
 1. **Stop every node.**
 
@@ -544,9 +547,9 @@ again from one node's data.
 
 ### Prevention
 
-- Never start a node of a running cluster with an empty data directory.
-  There is no supported way to replace a failed node
-  ([CONSISTENCY.md](../dev/CONSISTENCY.md) G5 and G9).
+- Never start a member's node ID on an empty data directory
+  ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). Replace a failed node by a
+  new node ID ([Replace a dead voter](./clustering.md#replace-a-dead-voter)).
 - Never restore a backup into one node of a cluster.
 - Take backups from the leader, and keep a history of them. See
   [Cluster deployments](./backup.md#cluster-deployments).
@@ -882,10 +885,11 @@ one hour. The RTO is about 11 minutes, plus the time to get a host and to
 copy the archive to it.
 
 Cluster mode is experimental and gives you no shorter RTO today. Hearth has
-no operation that promotes a follower, membership is fixed at bootstrap,
-and per-node state does not survive a node switch
-([Clustering Guide](./clustering.md)). A failed cluster node cannot be
-replaced; the recovery is a restore from backup, as for one node.
+no operation that promotes a follower, and per-node state does not survive
+a node switch ([Clustering Guide](./clustering.md)). A failed node can be
+replaced by a new node ID while the other nodes keep a quorum
+([Replace a dead voter](./clustering.md#replace-a-dead-voter)). A cluster
+that has lost its quorum is restored from backup, as for one node.
 
 ---
 
