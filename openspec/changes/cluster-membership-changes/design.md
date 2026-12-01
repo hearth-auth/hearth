@@ -269,6 +269,7 @@ About 5.5k lines in 9 PRs. Phase 0 runs in parallel with phases 1–3. Phase 4's
 - [P-1's per-entry sync means a learner replays log entries at about 27 per second] → a learner that falls behind catches up by snapshot instead; `GET` shows lag, and the docs say to add nodes at low write load. P-1 stays its own item.
 - [Re-issuing every peer certificate (decision 5C)] → breaking, but cluster mode has no production users; Jepsen's `gen-material.sh` and the guide's recipe change in the same PRs.
 - [Scope: P-2 plus membership is about 9 PRs] → phases end in checks, so the work can stop after any phase with the cluster no worse than today.
+- [Since #988, a node serves Raft RPCs from a sender outside its membership] → any holder of a cluster-CA cert for a node ID that is not retired, who also knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`; before, only a member's cert could. One example is a node whose cert was issued before its add. openraft 0.9.25 has no PreVote and the leader does not refresh its own lease, so a forged high-term `Vote` can force a step-down; a forged `AppendEntries` from the same holder does more harm, and that risk was already accepted. A member without a cluster ID can also adopt one from such a sender's `AppendEntries` or snapshot. Accepted (owner, 2026-12-01): a stolen node cert is already a compromised node. To consider later: issue a node's cert just before its add; PreVote with openraft 0.10.
 
 ## Migration Plan
 
