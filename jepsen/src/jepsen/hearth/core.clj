@@ -14,6 +14,7 @@
             [jepsen.hearth [audit :as audit]
                            [converge :as converge]
                            [db :as hdb]
+                           [membership :as membership]
                            [nemesis :as hn]
                            [register :as register]
                            [replace :as replace]
@@ -33,7 +34,10 @@
   :combined-generator (client and nemesis ops) instead of :generator; the
   random fault schedule then does not run, the heal phase still does. A
   workload with a fault of its own returns :nemesis (composed with the
-  package's) and :nemesis-generator (mixed into the fault schedule)."
+  package's) and :nemesis-generator (mixed into the fault schedule). A
+  workload may also return :heal-generator (nemesis ops after the heal,
+  before the nodes converge) and :final-nemesis-generator (nemesis ops
+  after they converged, before the final reads)."
   {"noop" (fn [_opts _db]
             ; No client operations: proves setup, teardown, log collection,
             ; the faults and the convergence check (tasks 2.2, 2.4, 2.5).
@@ -47,7 +51,8 @@
    "staleness"  staleness/workload
    "audit"      audit/workload
    "snapshot"   snapshot/workload
-   "replace"    replace/workload})
+   "replace"    replace/workload
+   "membership" membership/workload})
 
 (def catalog
   "The suite: test name -> the options that define it. Each name has an
@@ -83,7 +88,12 @@
                  :read-lag-threshold-ms 3600000}
    ; Section 6 (xfail G9): the set workload while the lowest Raft ID is
    ; replaced with an empty data directory under its old ID.
-   "replace"    {:workload "replace" :nemesis [:partition]}})
+   "replace"    {:workload "replace" :nemesis [:partition]}
+   ; Membership changes (add, promote, remove, replace) under partitions and
+   ; kill -9, including the leader's during a change, with the set and
+   ; register workloads. 3 voters, 2 spare nodes; 5 client threads each.
+   "membership" {:workload "membership" :nemesis [:partition :kill] :initial-voters 3
+                 :concurrency 10}})
 
 (def ssh-key
   "The key pair the control container generates; the nodes trust it."
@@ -100,11 +110,12 @@
   "Builds a Jepsen test map from the parsed CLI options."
   [opts]
   (let [db       (hdb/hearth-db opts)
+        workload ((workloads (:workload opts)) opts db)
         pkg      (hn/package {:db                  db
                               :fault-names         (:nemesis opts)
                               :interval            (:nemesis-interval opts)
-                              :recovery-timeout-ms (* 1000 (:recovery-timeout opts))})
-        workload ((workloads (:workload opts)) opts db)]
+                              :recovery-timeout-ms (* 1000 (:recovery-timeout opts))
+                              :after-heal          (:heal-generator workload)})]
     (merge tests/noop-test
            opts
            (when-let [c (:client workload)] {:client c})
@@ -118,17 +129,21 @@
             ; The CLI sets :private-key-path to nil when the flag is absent.
             :ssh       (update (:ssh opts) :private-key-path #(or % ssh-key))
             :plot      {:nemeses (:perf pkg)}
-            :generator (gen/phases
-                         (gen/time-limit (:time-limit opts)
+            :generator (apply gen/phases
+                              (remove nil?
+                                      [(gen/time-limit
+                                         (:time-limit opts)
                                          (or (:combined-generator workload)
                                              (gen/nemesis (if-let [own (:nemesis-generator workload)]
                                                             (gen/any (:generator pkg) own)
                                                             (:generator pkg))
                                                           (:generator workload))))
-                         (gen/nemesis (:final-generator pkg))
-                         ; Clients only: each-thread would otherwise give the
-                         ; nemesis thread its own copy of the final reads.
-                         (gen/clients (:final-generator workload)))
+                                       (gen/nemesis (:final-generator pkg))
+                                       (some-> (:final-nemesis-generator workload) gen/nemesis)
+                                       ; Clients only: each-thread would otherwise
+                                       ; give the nemesis thread its own copy of
+                                       ; the final reads.
+                                       (gen/clients (:final-generator workload))]))
             :checker   (checker/compose
                          (cond-> {:converge (converge/checker)}
                            (:checker workload)
@@ -151,6 +166,10 @@
     :validate [#(every? hn/faults %) "unknown fault"]]
    [nil "--nemesis-interval SECONDS" "Seconds between fault operations."
     :default 10
+    :parse-fn parse-long
+    :validate [pos? "must be positive"]]
+   [nil "--initial-voters N"
+    "Nodes that form the cluster at setup (the lowest-numbered); the others are spares."
     :parse-fn parse-long
     :validate [pos? "must be positive"]]
    [nil "--recovery-timeout SECONDS"
