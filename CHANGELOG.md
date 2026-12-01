@@ -31,6 +31,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   unknown outcome says so, names the `list` command to run, and exits `3`; a local error (no
   token, a bad `--url` or `--ca-cert`) exits `2`.
 
+### Fixed
+- **Cluster mode: a node elected leader during its start-up no longer exits** (#983). A node
+  started with `cluster.join_existing` that a replace or promote made a voter could win an
+  election while it still applied its log backlog. Its reads were fenced, and it exited with
+  code 1 and `cluster unavailable (replication lag)`. It now waits until it has applied the
+  system realm and its reads are served, then starts. A restarted voter elected while it
+  still applies entries waits the same way, within the 120 s start-up window. While a node
+  waits, it logs why at most once every 30 s. Other read errors still stop start-up.
+
 ## [4.17.0] — 2026-11-30
 
 ### Added
