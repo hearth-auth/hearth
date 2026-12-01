@@ -484,10 +484,10 @@ Membership lives in each node's `raft.db`. Editing `cluster.peers` in
 `hearth.yaml` does not change it, and a node initialises Raft only when its
 data directory is empty. A membership change needs a leader with a quorum
 ([Changing the membership](./clustering.md#changing-the-membership-hearth-cluster-members)),
-which a diverged cluster does not have. So you cannot shrink the cluster to
-the surviving side, and you cannot re-add a wiped node under its old ID.
-The only recovery is to stop the cluster and start again from one node's
-data.
+and it does not repair logs that have diverged. So you cannot shrink the
+cluster to the surviving side, and you cannot re-add a wiped node under its
+old ID. The only recovery is to stop the cluster and start again from one
+node's data.
 
 1. **Stop every node.**
 
