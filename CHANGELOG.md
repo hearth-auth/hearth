@@ -31,6 +31,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   unknown outcome says so, names the `list` command to run, and exits `3`; a local error (no
   token, a bad `--url` or `--ca-cert`) exits `2`.
 
+### Fixed
+- **Cluster mode: a node stopped during a Raft snapshot install starts again on its own**
+  (#982). Before, every start of such a node exited with `torn Raft snapshot restore detected:
+  marker file '…/SNAPSHOT_RESTORE_IN_PROGRESS'`, and the documented recovery (delete the marker)
+  was refused too once the log was purged, so the node needed a new data directory. Since every
+  learner add installs a snapshot, a `kill -9` or crash during an add hit this. Now the node
+  finishes the install at start-up from the snapshot file it received, then catches up from the
+  leader; its Raft vote and log are not touched. It still refuses to start, with the reason, if
+  that file is gone or damaged, or if it is started without its `cluster:` configuration. Do
+  not delete the marker file; see "Torn Raft snapshot restore" in the disaster-recovery guide.
+
 ## [4.17.0] — 2026-11-30
 
 ### Added
