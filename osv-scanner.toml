@@ -85,10 +85,10 @@ reason = "Same bundled undici 6.29.0 inside the npm CLI 11.21.1 (release tooling
 id = "GHSA-2m5v-pch6-74hx"
 reason = "Same bundled undici 6.29.0 inside the npm CLI 11.21.1 (release tooling, dev scope); the lockfile's own copies are 6.29.1 and 7.30.1 (fixed). Checked 2026-10-27 (#677): 11.21.1 is still the newest npm 11.x, and inside npm's bundle only node-gyp depends on undici. node-gyp uses it only to download Node headers, and every release job installs with --ignore-scripts, so node-gyp does not run. An Agent drops some tls options, so a certificate check can be skipped. Revisit when npm bundles undici >= 6.29.1."
 
-# guard: package=deepmerge lockfile=docs-site/package-lock.json
+# guard: package=glob lockfile=package-lock.json
 [[IgnoredVulns]]
-id = "GHSA-gcqx-w48m-w2h4"
-reason = "deepmerge 4.3.1 in the docs-site lockfile (low severity; no fixed release exists, checked 2026-10-27, #677). Its only dependent is @svgr/plugin-svgo 8.1.0, a build-time plugin that turns the docs site's own SVG files into components. That version declares deepmerge but never loads it: its dist/index.js requires only svgo and cosmiconfig (read on 2026-10-27). So the flawed mergeObject() never runs, and deepmerge does not ship in the site's pages, the server or an SDK. The flaw lets a crafted input object poison the prototype of the merged result. Revisit when deepmerge publishes a fixed release or the docs site drops @svgr/plugin-svgo."
+id = "GHSA-qxr8-q827-836c"
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.1 (release tooling, dev scope); no other copy in a scanned lockfile is in the affected range 13.0.5 to 14.0.5. The fix is glob 14.0.6, a major release (advisory published 2026-11-30), and no npm release bundles it yet; a lockfile cannot change a bundled copy. The flaw: `ignore` patterns lack the braceExpandMax limit that `pattern` has, so a crafted ignore pattern can make brace expansion use much memory. The attacker must supply the ignore pattern; inside npm's bundle glob matches npm's own patterns and the repository's files. Revisit when npm bundles glob >= 14.0.6."
 
 # zod has no fixed 3.x release, and the root lockfile's only zod 3 dependent is
 # a local developer tool. Revisit when context-mode accepts zod 4.
@@ -166,11 +166,3 @@ reason = "chrono-tz is unmaintained (RustSec notice, 2026-11-18): all versions, 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0559"
 reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all versions, no fixed release, no vulnerability reported. It is a build dependency of chrono-tz, which comes in only through tera 1. Revisit when tera drops chrono-tz."
-
-# picomatch has no fixed release: GHSA-fc5q-39xc-vjpf covers every version through 4.0.7,
-# the newest (checked 2026-11-18).
-
-# guard: package=picomatch lockfile=sdks/typescript/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-reason = "picomatch through 4.0.7 (every release, no fix; checked 2026-11-18): a glob pattern such as +(*) makes the regular expression backtrack exponentially (ReDoS). The attacker must supply the glob pattern. Every copy here is build or test tooling that matches the repository's own patterns: sdks/typescript 4.0.7 via vite, vitest, tinyglobby and fdir (dev scope; the SDK's runtime dependencies are jose and openapi-fetch); docs-site 2.3.2 via micromatch, anymatch, readdirp and jest-util under Docusaurus (the site ships as static HTML); root 2.3.2 and 4.0.7 via micromatch, tinyglobby and fdir, plus 4.0.4 bundled inside the npm CLI (release tooling, dev scope). None ships in the server, an SDK runtime or the site's pages. Revisit when picomatch publishes a fixed release."
