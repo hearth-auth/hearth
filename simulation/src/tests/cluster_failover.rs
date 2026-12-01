@@ -1101,3 +1101,242 @@ async fn simulation_restart_after_log_purge() {
         "every increment counted exactly once across the restart"
     );
 }
+
+// ── #982: a learner killed during its snapshot install ───────────────────────
+
+/// Where the kill lands in a learner's snapshot install.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum InstallKill {
+    /// Before the restore changes the store. openraft purges the log for
+    /// the snapshot while the state machine starts to install it, so the
+    /// learner's log is purged and its store is still empty.
+    BeforeRestore,
+    /// Inside the restore: the marker is in place and the store holds part
+    /// of the snapshot's rows.
+    InsideRestore,
+}
+
+/// Rows the cluster holds, more than two restore batches (4,096 rows each).
+const LEARNER_ROWS: u32 = 9_000;
+
+fn learner_row(i: u32) -> (Vec<u8>, Vec<u8>) {
+    (
+        format!("row-{i:05}").into_bytes(),
+        format!("value-{i}").into_bytes(),
+    )
+}
+
+/// A learner added to a cluster whose leader purged its log catches up by
+/// snapshot (#977). It is killed during that install, then restarted the way
+/// `hearth serve` starts a cluster node. It must start from its own disk
+/// with every row of the snapshot, with its Raft state (vote and log)
+/// untouched by the start, and follow the leader again (#982).
+async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill) {
+    use openraft::storage::RaftLogStorage;
+
+    let cluster = TestCluster::new(3, SnapshotPolicy::Never).await;
+    let mut last = 0;
+    for chunk in 0..3 {
+        let rows = (chunk * 3_000..(chunk + 1) * 3_000)
+            .map(learner_row)
+            .collect();
+        let cmd = RaftCommand::Batch {
+            leader_timestamp: 0,
+            realm: cluster.realm.clone(),
+            entries: rows,
+        };
+        let leader = cluster.leader_idx().expect("leader");
+        last = cluster.nodes[leader]
+            .raft()
+            .client_write(cmd)
+            .await
+            .expect("batch write")
+            .log_id
+            .index;
+    }
+    cluster.wait_applied(last, Duration::from_secs(10)).await;
+    let leader = cluster.nodes[cluster.leader_idx().expect("leader")]
+        .raft()
+        .clone();
+    leader.trigger().snapshot().await.expect("trigger snapshot");
+    let snapshot = leader
+        .wait(Some(Duration::from_secs(10)))
+        .metrics(
+            |m| m.snapshot.is_some_and(|s| s.index >= last),
+            "a snapshot of every row",
+        )
+        .await
+        .expect("snapshot")
+        .snapshot
+        .expect("snapshot");
+    leader
+        .trigger()
+        .purge_log(snapshot.index)
+        .await
+        .expect("trigger purge");
+    leader
+        .wait(Some(Duration::from_secs(10)))
+        .metrics(
+            |m| m.purged.is_some_and(|p| p.index >= snapshot.index),
+            "the leader's log purged",
+        )
+        .await
+        .expect("purge");
+
+    // Learner 4 runs on a file system that kills it during the install.
+    let id = 4;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    let log_db_path = dir.path().join("raft.db");
+    let fs = Arc::new(crate::FaultFs::new());
+    match kill {
+        InstallKill::BeforeRestore => fs.config.kill_at_marker(),
+        InstallKill::InsideRestore => fs.config.kill_after_marker_ops(3),
+    }
+    let storage = Arc::new(
+        EmbeddedStorageEngine::open_with_fs(
+            StorageConfig::dev(data_dir.clone()),
+            Arc::clone(&fs) as Arc<dyn hearth::storage::Fs>,
+        )
+        .expect("learner storage"),
+    );
+    let learner = openraft::Raft::<HearthRaftConfig>::new(
+        id,
+        Arc::clone(&cluster.raft_config),
+        InMemoryNetworkFactory::new(
+            id,
+            Arc::clone(&cluster.registry),
+            Arc::clone(&cluster.partitioned),
+        ),
+        HearthLogStore::open(&log_db_path).expect("learner log"),
+        HearthStateMachine::new(Arc::clone(&storage)).expect("learner state machine"),
+    )
+    .await
+    .expect("learner raft");
+    cluster.register(id, learner.clone());
+    leader
+        .add_learner(
+            id,
+            HearthNode {
+                addr: format!("mem-node-{id}"),
+            },
+            false,
+        )
+        .await
+        .expect("add learner");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !fs.config.killed() {
+        assert!(
+            Instant::now() < deadline,
+            "{kill:?}: the kill never landed in the install"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await; // AUDIT: justified-sleep: polling for the injected kill, no event-driven alternative
+    }
+    // The process is gone.
+    cluster.unregister(id);
+    let _ = learner.shutdown().await;
+    drop(learner);
+    drop(storage);
+
+    let marker = data_dir.join(crate::RESTORE_MARKER);
+    let mut log_store = HearthLogStore::open(&log_db_path).expect("reopen learner log");
+    let vote = log_store.read_vote().await.expect("vote");
+    let log_state = log_store.get_log_state().await.expect("log state");
+    match kill {
+        InstallKill::BeforeRestore => {
+            assert!(!marker.exists(), "the restore never began");
+            assert_eq!(
+                log_state.last_purged_log_id,
+                Some(snapshot),
+                "openraft purged the learner's log for the snapshot"
+            );
+        }
+        InstallKill::InsideRestore => assert!(marker.exists(), "the store is torn"),
+    }
+
+    // The start, as `hearth serve` runs it for a cluster node.
+    let storage = Arc::new(
+        hearth::cluster::state_machine::open_storage(
+            StorageConfig::dev(data_dir.clone()),
+            Arc::new(hearth::storage::RealFs),
+        )
+        .unwrap_or_else(|e| panic!("{kill:?}: the learner does not start: {e}")),
+    );
+    let sm = HearthStateMachine::open(
+        Arc::clone(&storage),
+        Arc::new(std::sync::OnceLock::new()),
+        log_state.last_purged_log_id,
+    )
+    .unwrap_or_else(|e| panic!("{kill:?}: the learner's state machine does not open: {e}"));
+    assert_eq!(
+        log_store.read_vote().await.expect("vote"),
+        vote,
+        "{kill:?}: the start keeps the vote"
+    );
+    let after_start = log_store.get_log_state().await.expect("log state");
+    assert_eq!(
+        (after_start.last_purged_log_id, after_start.last_log_id),
+        (log_state.last_purged_log_id, log_state.last_log_id),
+        "{kill:?}: the start changes no log entry"
+    );
+    // Every row, from its own disk, before it hears from the leader again.
+    let missing = (0..LEARNER_ROWS)
+        .map(learner_row)
+        .filter(|(k, v)| storage.get(&cluster.realm, k).expect("read").as_ref() != Some(v))
+        .count();
+    assert_eq!(missing, 0, "{kill:?}: rows missing after the restart");
+
+    let restarted = openraft::Raft::<HearthRaftConfig>::new(
+        id,
+        Arc::clone(&cluster.raft_config),
+        InMemoryNetworkFactory::new(
+            id,
+            Arc::clone(&cluster.registry),
+            Arc::clone(&cluster.partitioned),
+        ),
+        log_store,
+        sm,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{kill:?}: the learner's Raft does not start: {e}"));
+    // Still unreachable for the leader (not registered): the applied state
+    // comes from its own disk. The core reports metrics once it runs.
+    restarted
+        .wait(Some(Duration::from_secs(5)))
+        .metrics(
+            |m| m.last_applied.is_some_and(|l| l.index >= snapshot.index),
+            "the learner resumes from the snapshot",
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{kill:?}: the learner does not resume from the snapshot: {e}"));
+    cluster.register(id, restarted.clone());
+    let after = cluster.write_kv(b"after-restart", b"v").await;
+    restarted
+        .wait(Some(Duration::from_secs(10)))
+        .metrics(
+            |m| m.last_applied.is_some_and(|l| l.index >= after),
+            "the restarted learner applies a new write",
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{kill:?}: the learner does not follow the leader: {e}"));
+    assert_eq!(
+        storage.get(&cluster.realm, b"after-restart").expect("read"),
+        Some(b"v".to_vec())
+    );
+    cluster.unregister(id);
+    let _ = restarted.shutdown().await;
+}
+
+/// The Jepsen `membership` failure of 2026-11-30: killed inside the restore,
+/// the learner refused every start (#982).
+#[tokio::test(flavor = "multi_thread")]
+async fn simulation_a_learner_killed_inside_its_snapshot_restore_restarts() {
+    a_learner_killed_during_its_snapshot_install_restarts(InstallKill::InsideRestore).await;
+}
+
+/// Killed after openraft purged its log for the snapshot, but before the
+/// restore began: the learner's store is behind its log.
+#[tokio::test(flavor = "multi_thread")]
+async fn simulation_a_learner_killed_before_its_snapshot_restore_restarts() {
+    a_learner_killed_during_its_snapshot_install_restarts(InstallKill::BeforeRestore).await;
+}

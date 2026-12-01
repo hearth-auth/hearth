@@ -1343,6 +1343,28 @@ const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect
 /// refuses any directory that holds it (GA audit 2026-09-28 OPS-13).
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
 
+/// Opens the node's storage engine. A cluster node first finishes a Raft
+/// snapshot install that a stopped process left torn (#982); a single node
+/// never installs one, so its open refuses such a directory.
+///
+/// # Errors
+///
+/// Any error opening the store, and a torn snapshot install that cannot be
+/// finished.
+fn open_node_storage(
+    storage_config: &StorageConfig,
+    clustered: bool,
+) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
+    if clustered {
+        hearth::cluster::state_machine::open_storage(
+            storage_config.clone(),
+            Arc::new(hearth::storage::RealFs),
+        )
+    } else {
+        EmbeddedStorageEngine::open(storage_config.clone())
+    }
+}
+
 /// Marks `data_dir` as a production store. Idempotent.
 ///
 /// # Errors
@@ -1635,7 +1657,10 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        let engine = Arc::new(EmbeddedStorageEngine::open(storage_config.clone())?);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
         (engine, storage_config)
     } else {
         let hot_tier_capacity = config.storage.hot_tier_capacity.unwrap_or_else(|| {
@@ -1673,7 +1698,10 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        let engine = Arc::new(EmbeddedStorageEngine::open(storage_config.clone())?);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
         // OPS-13: from now on `serve --dev` refuses this directory.
         mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
         (engine, storage_config)
@@ -1985,8 +2013,11 @@ async fn run_serve(
     // `raft: not the leader` before `POST /admin/cluster/bootstrap` can be
     // reached (task 26.46). A no-op in single-node mode.
     //
-    // A node that joins a running cluster waits with no deadline instead: only
-    // an operator's add ends its wait (cluster-membership-changes 3.5).
+    // A node that joins a running cluster waits with no deadline instead, until
+    // an operator has added it and it has applied the system realm
+    // (cluster-membership-changes 3.5). Either window holds a node that leads
+    // while its reads are fenced (replication lag) until they are served:
+    // the constructor's first read would fail and stop the process (#983).
     if let Some(cluster_cfg) = config.cluster.as_ref().filter(|c| c.join_existing) {
         let joined = || cluster_engine.joined();
         EmbeddedIdentityEngine::await_join_window(

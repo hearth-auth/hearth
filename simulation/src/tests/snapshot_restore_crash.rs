@@ -10,10 +10,13 @@
 //!
 //! 1. The `SNAPSHOT_RESTORE_IN_PROGRESS` marker is written durably before
 //!    Phase 1 and removed after Phase 2.
-//! 2. A torn restore (marker present at startup) causes the engine to refuse to
-//!    open with `StorageError::TornSnapshotRestore` rather than silently serving
+//! 2. A torn restore (marker present at startup) causes a plain open to refuse
+//!    with `StorageError::TornSnapshotRestore` rather than silently serving
 //!    mixed data.
-//! 3. A clean restore (both phases complete) leaves no marker — the engine
+//! 3. An open given a finisher (`open_finishing_restore`, which cluster mode
+//!    uses, #982) runs it before the store opens, and still refuses the store
+//!    when the finisher fails or leaves the marker.
+//! 4. A clean restore (both phases complete) leaves no marker — the engine
 //!    opens normally and serves the post-restore data.
 
 #![allow(clippy::unwrap_used)]
@@ -34,8 +37,8 @@ fn make_realm() -> RealmId {
 /// `complete_snapshot_restore` must cause the engine to refuse to open on the
 /// next startup, returning `StorageError::TornSnapshotRestore`.
 ///
-/// This exercises the detection path: the operator must delete the marker and
-/// restart so the node can re-request the snapshot from the Raft leader.
+/// This exercises the detection path of a plain open. A cluster node opens
+/// with a finisher instead, which restores the snapshot again (#982).
 #[test]
 fn torn_restore_detected_at_startup() {
     let dir = tempdir().unwrap();
@@ -127,7 +130,9 @@ fn torn_restore_error_names_marker_and_snapshot_id() {
         StorageError::TornSnapshotRestore {
             ref marker_path,
             ref snapshot_id,
+            ref finish_error,
         } => {
+            assert_eq!(*finish_error, None, "a plain open tries no finish");
             assert!(
                 marker_path
                     .file_name()
@@ -300,4 +305,174 @@ fn trait_object_dispatch_reaches_engine_impl() {
     // Engine opens normally — no marker left by the trait-object path.
     EmbeddedStorageEngine::open(StorageConfig::dev(data_dir))
         .expect("engine must open normally after complete via trait object");
+}
+
+/// The marker names the snapshot whose restore it guards, so a start-up can
+/// finish that restore from the snapshot's file (#982). A marker cut short
+/// (a crash between its create and its write) would name none: the marker
+/// must appear whole or not at all.
+#[test]
+fn a_marker_write_cut_short_leaves_no_marker() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let realm = make_realm();
+    {
+        let fs = Arc::new(crate::FaultFs::new());
+        let engine = EmbeddedStorageEngine::open_with_fs(
+            StorageConfig::dev(data_dir.clone()),
+            Arc::clone(&fs) as Arc<dyn hearth::storage::Fs>,
+        )
+        .unwrap();
+        engine.put(&realm, b"key", b"value").unwrap();
+        fs.config.arm_write_failure();
+        let begun = engine.begin_snapshot_restore("snap-cut-short");
+        assert!(
+            matches!(begun, Err(StorageError::Io(_))),
+            "the marker's write fails: {begun:?}"
+        );
+    }
+    let engine = EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone()))
+        .expect("no restore began: the store opens");
+    assert_eq!(engine.get(&realm, b"key").unwrap(), Some(b"value".to_vec()));
+    let left: Vec<_> = std::fs::read_dir(&data_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("SNAPSHOT_RESTORE_IN_PROGRESS"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "no marker file is left over");
+}
+
+/// Leaves a torn restore of `snapshot_id` in `data_dir`: the marker is in
+/// place and Phase 1 removed `key`.
+fn torn_store(data_dir: &std::path::Path, realm: &RealmId, snapshot_id: &str) {
+    let engine = EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.to_path_buf())).unwrap();
+    engine.put(realm, b"key", b"old").unwrap();
+    engine.begin_snapshot_restore(snapshot_id).unwrap();
+    engine.delete(realm, b"key").unwrap();
+}
+
+/// A start-up that can finish the torn restore opens the store once the
+/// restore is finished: the finisher gets the engine and the marker's
+/// snapshot id, and its writes are what the opened store serves.
+#[test]
+fn an_open_finishes_a_torn_restore_with_its_finisher() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let realm = make_realm();
+    torn_store(&data_dir, &realm, "snap-7");
+
+    let calls = std::sync::Mutex::new(Vec::new());
+    let finish = |engine: &EmbeddedStorageEngine, snapshot_id: &str| -> Result<(), String> {
+        calls.lock().unwrap().push(snapshot_id.to_string());
+        engine
+            .put(&realm, b"key", b"from-snapshot")
+            .map_err(|e| e.to_string())?;
+        engine
+            .complete_snapshot_restore()
+            .map_err(|e| e.to_string())
+    };
+    let engine = EmbeddedStorageEngine::open_finishing_restore(
+        StorageConfig::dev(data_dir.clone()),
+        Arc::new(hearth::storage::RealFs),
+        &finish,
+    )
+    .expect("a finished restore opens");
+    assert_eq!(*calls.lock().unwrap(), vec!["snap-7".to_string()]);
+    assert_eq!(
+        engine.get(&realm, b"key").unwrap(),
+        Some(b"from-snapshot".to_vec())
+    );
+    drop(engine);
+    EmbeddedStorageEngine::open(StorageConfig::dev(data_dir))
+        .expect("no marker is left: a plain open works too");
+}
+
+/// When the restore cannot be finished, the open refuses the torn store as
+/// before, says why, and leaves the marker in place.
+#[test]
+fn an_open_whose_finisher_fails_refuses_the_torn_store() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let realm = make_realm();
+    torn_store(&data_dir, &realm, "snap-8");
+
+    let finish = |_: &EmbeddedStorageEngine, _: &str| -> Result<(), String> {
+        Err("no whole file of it".to_string())
+    };
+    let err = EmbeddedStorageEngine::open_finishing_restore(
+        StorageConfig::dev(data_dir.clone()),
+        Arc::new(hearth::storage::RealFs),
+        &finish,
+    )
+    .expect_err("a restore that cannot be finished is refused");
+    match &err {
+        StorageError::TornSnapshotRestore {
+            snapshot_id,
+            finish_error,
+            ..
+        } => {
+            assert_eq!(snapshot_id, "snap-8");
+            assert_eq!(finish_error.as_deref(), Some("no whole file of it"));
+        }
+        other => panic!("expected TornSnapshotRestore, got: {other}"),
+    }
+    let msg = err.to_string();
+    assert!(
+        msg.starts_with("torn Raft snapshot restore detected: marker file")
+            && msg.contains("no whole file of it"),
+        "the message keeps its prefix and gives the reason: {msg}"
+    );
+    assert!(data_dir.join("SNAPSHOT_RESTORE_IN_PROGRESS").exists());
+    assert!(matches!(
+        EmbeddedStorageEngine::open(StorageConfig::dev(data_dir)),
+        Err(StorageError::TornSnapshotRestore { .. })
+    ));
+}
+
+/// A finisher that returns without removing the marker has not finished the
+/// restore: the open refuses rather than hand out a torn store.
+#[test]
+fn an_open_refuses_a_finisher_that_leaves_the_marker() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let realm = make_realm();
+    torn_store(&data_dir, &realm, "snap-9");
+
+    let finish = |_: &EmbeddedStorageEngine, _: &str| -> Result<(), String> { Ok(()) };
+    let result = EmbeddedStorageEngine::open_finishing_restore(
+        StorageConfig::dev(data_dir.clone()),
+        Arc::new(hearth::storage::RealFs),
+        &finish,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(StorageError::TornSnapshotRestore {
+                finish_error: Some(_),
+                ..
+            })
+        ),
+        "got: {:?}",
+        result.map(|_| ())
+    );
+    assert!(data_dir.join("SNAPSHOT_RESTORE_IN_PROGRESS").exists());
+}
+
+/// Without a marker there is nothing to finish: the finisher is not called.
+#[test]
+fn an_open_without_a_marker_calls_no_finisher() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let called = std::sync::atomic::AtomicBool::new(false);
+    let finish = |_: &EmbeddedStorageEngine, _: &str| -> Result<(), String> {
+        called.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    };
+    EmbeddedStorageEngine::open_finishing_restore(
+        StorageConfig::dev(data_dir),
+        Arc::new(hearth::storage::RealFs),
+        &finish,
+    )
+    .unwrap();
+    assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
 }

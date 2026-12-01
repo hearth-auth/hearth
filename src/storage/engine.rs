@@ -102,14 +102,31 @@ pub(crate) struct PendingBatchHandle {
 }
 
 /// Name of the marker file written before a two-phase snapshot restore and
-/// removed after it completes successfully (HEA-2132).
+/// removed after it completes successfully (HEA-2132). It holds the id of the
+/// snapshot being restored.
 ///
-/// If this file is present when the engine opens, the previous process was
-/// killed between Phase 1 (delete all keys) and Phase 2 (replay snapshot data).
-/// The engine refuses to start and returns [`StorageError::TornSnapshotRestore`]
-/// so the operator can take action (delete the file and let the node re-request
-/// the snapshot from the leader) rather than silently serving mixed data.
+/// If this file is present when the engine opens, the previous process
+/// stopped during a restore: the store may hold a mix of its old rows and the
+/// snapshot's. [`EmbeddedStorageEngine::open`] refuses it with
+/// [`StorageError::TornSnapshotRestore`] rather than serve mixed data.
+/// [`EmbeddedStorageEngine::open_finishing_restore`] lets the caller finish
+/// the restore first (#982).
 const SNAPSHOT_RESTORE_MARKER: &str = "SNAPSHOT_RESTORE_IN_PROGRESS";
+
+/// The marker is written under this name, synced, then renamed into place,
+/// so it appears whole or not at all. The open's orphan sweep removes one a
+/// crash left behind (its extension is `tmp`).
+const SNAPSHOT_RESTORE_MARKER_TMP: &str = "SNAPSHOT_RESTORE_IN_PROGRESS.tmp";
+
+/// Finishes a torn snapshot restore at start-up, for
+/// [`EmbeddedStorageEngine::open_finishing_restore`].
+///
+/// It gets the opened engine and the snapshot id the marker names. It must
+/// bring the store to that snapshot's state and remove the marker with
+/// [`StorageEngine::complete_snapshot_restore`], or return why it cannot.
+/// The storage layer cannot do it itself: the snapshot's rows are in a file
+/// only the layer that received it can read.
+pub type RestoreFinisher<'a> = &'a dyn Fn(&EmbeddedStorageEngine, &str) -> Result<(), String>;
 
 /// Process-wide set of canonical data-directory paths currently held open.
 ///
@@ -492,11 +509,49 @@ impl EmbeddedStorageEngine {
         Self::open_with_fs(config, Arc::new(RealFs))
     }
 
+    /// Opens the storage engine, and first finishes a snapshot restore that
+    /// a stopped process left torn (#982).
+    ///
+    /// Without a restore marker this is [`Self::open_with_fs`]. With one, the
+    /// engine is opened as usual and handed to `finish` with the marker's
+    /// snapshot id. The engine is returned only once `finish` succeeded and
+    /// the marker is gone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_with_fs`], and [`StorageError::TornSnapshotRestore`]
+    /// (with `finish_error` set) when `finish` fails or leaves the marker in
+    /// place. The marker then stays, so every later open refuses the store
+    /// too.
+    pub fn open_finishing_restore(
+        config: StorageConfig,
+        fs: Arc<dyn Fs>,
+        finish: RestoreFinisher<'_>,
+    ) -> Result<Self, StorageError> {
+        Self::open_inner(config, fs, Some(finish))
+    }
+
     /// Opens the storage engine with a custom filesystem implementation.
     ///
     /// Used by the simulation crate to inject faults via a `FaultFs`.
-    #[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+    ///
+    /// # Errors
+    ///
+    /// Any I/O, format or key error opening the store, and
+    /// [`StorageError::TornSnapshotRestore`] when a snapshot restore marker
+    /// is in place.
     pub fn open_with_fs(config: StorageConfig, fs: Arc<dyn Fs>) -> Result<Self, StorageError> {
+        Self::open_inner(config, fs, None)
+    }
+
+    /// Opens the engine; with `finish`, finishes a torn snapshot restore
+    /// before returning it.
+    #[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+    fn open_inner(
+        config: StorageConfig,
+        fs: Arc<dyn Fs>,
+        finish: Option<RestoreFinisher<'_>>,
+    ) -> Result<Self, StorageError> {
         fs.create_dir_all(&config.data_dir)?;
 
         // Acquire process-local + OS-level exclusive lock before touching any files.
@@ -533,20 +588,26 @@ impl EmbeddedStorageEngine {
             })?;
 
         // Refuse to open a directory that contains a torn snapshot restore marker
-        // (HEA-2132). We hold the exclusive lock at this point, so no other process
-        // can be writing to the directory concurrently.
+        // (HEA-2132), unless the caller can finish the restore: then it is
+        // finished once the engine is open (#982), below. We hold the exclusive
+        // lock at this point, so no other process can be writing to the
+        // directory concurrently.
         let marker_path = config.data_dir.join(SNAPSHOT_RESTORE_MARKER);
-        match fs.read(&marker_path) {
+        let torn = match fs.read(&marker_path) {
             Ok(content) => {
                 let snapshot_id = String::from_utf8(content).unwrap_or_default();
-                return Err(StorageError::TornSnapshotRestore {
-                    marker_path,
-                    snapshot_id,
-                });
+                let Some(finish) = finish else {
+                    return Err(StorageError::TornSnapshotRestore {
+                        marker_path,
+                        snapshot_id,
+                        finish_error: None,
+                    });
+                };
+                Some((snapshot_id, finish))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(StorageError::Io(e)),
-        }
+        };
 
         // #646: refuse a store that another on-disk layout wrote, before any
         // record, WAL frame or key is read.
@@ -809,7 +870,7 @@ impl EmbeddedStorageEngine {
             });
         }
 
-        Ok(Self {
+        let engine = Self {
             wal,
             active_memtable,
             sst_readers,
@@ -838,6 +899,37 @@ impl EmbeddedStorageEngine {
             post_enqueue_hook: Mutex::new(None),
             _process_lock: dir_lock_guard,
             _dir_lock: lock_file,
+        };
+        if let Some((snapshot_id, finish)) = torn {
+            engine.finish_torn_restore(marker_path, snapshot_id, finish)?;
+        }
+        Ok(engine)
+    }
+
+    /// Runs `finish` on a torn restore of `snapshot_id`, then checks that it
+    /// removed the marker at `marker_path` (#982).
+    fn finish_torn_restore(
+        &self,
+        marker_path: PathBuf,
+        snapshot_id: String,
+        finish: RestoreFinisher<'_>,
+    ) -> Result<(), StorageError> {
+        tracing::warn!(
+            snapshot_id = %snapshot_id,
+            "a stopped process left a Raft snapshot restore torn; finishing it before the store opens"
+        );
+        let reason = match finish(self, &snapshot_id) {
+            Err(reason) => reason,
+            Ok(()) => match self.fs.read(&marker_path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(StorageError::Io(e)),
+                Ok(_) => "the restore returned with its marker still in place".to_string(),
+            },
+        };
+        Err(StorageError::TornSnapshotRestore {
+            marker_path,
+            snapshot_id,
+            finish_error: Some(reason),
         })
     }
 
@@ -2617,10 +2709,16 @@ impl StorageEngine for EmbeddedStorageEngine {
     }
 
     fn begin_snapshot_restore(&self, snapshot_id: &str) -> Result<(), StorageError> {
-        let marker_path = self.data_dir.join(SNAPSHOT_RESTORE_MARKER);
-        let mut file = self.fs.create(&marker_path)?;
+        // Written aside and renamed into place, so a crash leaves the whole
+        // marker or none: a start-up finishes the restore of the snapshot it
+        // names (#982).
+        let tmp_path = self.data_dir.join(SNAPSHOT_RESTORE_MARKER_TMP);
+        let mut file = self.fs.create(&tmp_path)?;
         file.write_all(snapshot_id.as_bytes())?;
         file.sync_all()?;
+        drop(file);
+        self.fs
+            .rename(&tmp_path, &self.data_dir.join(SNAPSHOT_RESTORE_MARKER))?;
         self.fs.sync_dir(&self.data_dir)?;
         Ok(())
     }
