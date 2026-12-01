@@ -237,7 +237,11 @@ async fn simulation_a_torn_install_without_its_snapshot_file_refuses_to_start() 
         let meta = received.meta.clone();
         // Killed inside Phase 1: the store is torn.
         fs.config.kill_after_marker_ops(2);
-        assert!(sm.install_snapshot(&meta, received.snapshot).await.is_err());
+        let installed = sm.install_snapshot(&meta, received.snapshot).await;
+        assert!(
+            matches!(installed, Err(openraft::StorageError::IO { .. })),
+            "{damage}: the kill fails the install's writes: {installed:?}"
+        );
         assert!(fs.config.killed());
         drop(sm);
         drop(engine);

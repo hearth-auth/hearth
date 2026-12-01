@@ -325,7 +325,11 @@ fn a_marker_write_cut_short_leaves_no_marker() {
         .unwrap();
         engine.put(&realm, b"key", b"value").unwrap();
         fs.config.arm_write_failure();
-        assert!(engine.begin_snapshot_restore("snap-cut-short").is_err());
+        let begun = engine.begin_snapshot_restore("snap-cut-short");
+        assert!(
+            matches!(begun, Err(StorageError::Io(_))),
+            "the marker's write fails: {begun:?}"
+        );
     }
     let engine = EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone()))
         .expect("no restore began: the store opens");
