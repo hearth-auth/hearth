@@ -23,7 +23,7 @@ use hearth::identity::email::{
 use hearth::identity::onboarding::{self, OnboardingService};
 use hearth::identity::{
     CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OidcConfig,
-    RateLimitConfig, TokenConfig,
+    RateLimitConfig, StartUpWindow, TokenConfig,
 };
 use hearth::protocol::admin_auth::JwksRateLimiter;
 use hearth::protocol::http::{self, AppState};
@@ -2018,34 +2018,41 @@ async fn run_serve(
     // (cluster-membership-changes 3.5). Either window holds a node that leads
     // while its reads are fenced (replication lag) until they are served:
     // the constructor's first read would fail and stop the process (#983).
-    if let Some(cluster_cfg) = config.cluster.as_ref().filter(|c| c.join_existing) {
-        let joined = || cluster_engine.joined();
-        EmbeddedIdentityEngine::await_join_window(
-            &storage,
-            &join_add_command(cluster_cfg),
-            &joined,
-        )
-        .await;
-    } else if config.cluster.is_some() {
-        if let Err(e) = EmbeddedIdentityEngine::await_cold_start_window(
-            &storage,
-            std::time::Duration::from_secs(120),
-        )
-        .await
-        {
-            report_startup_fatal(&format!("cluster start-up window never opened: {e}"));
-            return Err(e.into());
-        }
-    }
+    //
+    // The window opens on one served read, and a node that still applies a
+    // backlog can have its next read fenced again (replication lag). Every
+    // start-up step whose read error ends start-up runs in the window: on the
+    // fence it waits in the window again and runs again (#991).
+    let joined = || cluster_engine.joined();
+    let add_command = config
+        .cluster
+        .as_ref()
+        .filter(|c| c.join_existing)
+        .map(join_add_command);
+    let mut window = match (config.cluster.as_ref(), add_command.as_deref()) {
+        (Some(_), Some(add_command)) => StartUpWindow::join(add_command, &joined),
+        (Some(_), None) => StartUpWindow::cold_start(std::time::Duration::from_secs(120)),
+        (None, _) => StartUpWindow::local(),
+    };
 
-    let identity_started = std::time::Instant::now();
-    let raw_identity_engine = Arc::new(EmbeddedIdentityEngine::with_rbac(
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
-        Arc::clone(&clock),
-        identity_config,
-        Arc::clone(&rbac_engine),
-        Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
-    )?);
+    let mut identity_started = std::time::Instant::now();
+    let raw_identity_engine = Arc::new(
+        window
+            .run(&storage, || {
+                identity_started = std::time::Instant::now();
+                EmbeddedIdentityEngine::with_rbac(
+                    Arc::clone(&storage) as Arc<dyn StorageEngine>,
+                    Arc::clone(&clock),
+                    identity_config.clone(),
+                    Arc::clone(&rbac_engine),
+                    Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
+                )
+            })
+            .await?,
+    );
+    // It holds the KEK, and the engine has its own copy: do not keep this one
+    // for the life of the process.
+    drop(identity_config);
     info!(
         elapsed_ms = identity_started.elapsed().as_millis(),
         "identity engine loaded"
@@ -2248,8 +2255,11 @@ async fn run_serve(
     // MFA policy (spec `mfa-policy`). The system realm — the admin console —
     // always requires a second factor, in `--dev` as in production. Every
     // other realm whose MFA is off is named once, loudly.
-    identity_engine
-        .apply_system_realm_mfa_required(true)
+    window
+        .run(&storage, || {
+            identity_engine.apply_system_realm_mfa_required(true)
+        })
+        .await
         .map_err(|e| format!("could not apply the system realm MFA policy: {e}"))?;
     match hearth::identity::realms_with_mfa_off(identity_engine.as_ref()) {
         Ok(off) if !off.is_empty() => warn!(
@@ -2458,7 +2468,10 @@ async fn run_serve(
     // Validate server.default_realm after reconciliation so auto-created
     // or YAML-declared realms are visible to the lookup.
     if let Some(name) = config.server.default_realm.as_deref() {
-        match identity_engine.get_realm_by_name(name) {
+        match window
+            .run(&storage, || identity_engine.get_realm_by_name(name))
+            .await
+        {
             Ok(Some(_)) => {}
             Ok(None) => {
                 error!(

@@ -4,13 +4,18 @@
 //! its start-up window with no deadline, and logs the command that adds it
 //! every 30 s (`cluster-membership-changes` design decision 4). A node that
 //! leads while it still applies its log backlog has its reads fenced, so it
-//! waits in either window until they are served (#983).
+//! waits in either window until they are served (#983). A start-up read
+//! fenced after the window opened does not end start-up either: the node
+//! waits in the window again and reads again (#991).
 
 use super::*;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use crate::identity::StartUpWindow;
 
 use crate::storage::{ClusterUnavailableCause, ScanEntry, StorageDurabilityHandle, StorageError};
 
@@ -22,12 +27,16 @@ const LAG_FENCED: u8 = 1;
 const FAILING: u8 = 2;
 
 /// A cluster node's storage. `leads` says whether it proposes writes
-/// itself (the Raft leader); `reads` says how it answers a read. Writes
-/// always pass through.
+/// itself (the Raft leader); `reads` says how it answers a read, and
+/// `row_reads` how the next reads of the system-realm row answer, one entry
+/// per read, before `reads` applies to them again. Writes always pass
+/// through; `written` records the system-realm keys written through it.
 struct NodeStorage {
     inner: Arc<dyn StorageEngine>,
     leads: AtomicBool,
     reads: AtomicU8,
+    row_reads: Mutex<VecDeque<u8>>,
+    written: Mutex<Vec<Vec<u8>>>,
 }
 
 impl NodeStorage {
@@ -39,9 +48,42 @@ impl NodeStorage {
         self.reads.store(reads, Ordering::SeqCst);
     }
 
+    /// Queues how the next reads of the system-realm row answer.
+    fn script_row_reads(&self, reads: &[u8]) {
+        self.row_reads
+            .lock()
+            .expect("row reads mutex")
+            .extend(reads);
+    }
+
+    /// How many writes through this node wrote `key` in the system realm.
+    fn writes_of(&self, key: &[u8]) -> usize {
+        self.written
+            .lock()
+            .expect("written mutex")
+            .iter()
+            .filter(|written| written.as_slice() == key)
+            .count()
+    }
+
+    /// Records the keys of a write, when it writes the system realm.
+    fn record<'k>(&self, realm_id: &RealmId, keys: impl IntoIterator<Item = &'k [u8]>) {
+        if keys::is_system_realm(realm_id) {
+            self.written
+                .lock()
+                .expect("written mutex")
+                .extend(keys.into_iter().map(<[u8]>::to_vec));
+        }
+    }
+
     /// The error a read returns now, if any.
     fn read_error(&self) -> Option<StorageError> {
-        match self.reads.load(Ordering::SeqCst) {
+        Self::error_of(self.reads.load(Ordering::SeqCst))
+    }
+
+    /// The error a read answered as `reads` returns, if any.
+    fn error_of(reads: u8) -> Option<StorageError> {
+        match reads {
             LAG_FENCED => Some(StorageError::ClusterUnavailable {
                 cause: ClusterUnavailableCause::ReplicationLag,
                 reason: "raft: reads fenced (replication lag)".to_string(),
@@ -65,11 +107,17 @@ impl StorageEngine for NodeStorage {
     }
 
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read_error()
+        let system = keys::system_realm_id();
+        let scripted = (realm_id == &system && key == keys::encode_realm_id(&system).as_slice())
+            .then(|| self.row_reads.lock().expect("row reads mutex").pop_front())
+            .flatten();
+        scripted
+            .map_or_else(|| self.read_error(), Self::error_of)
             .map_or_else(|| self.inner.get(realm_id, key), Err)
     }
 
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.record(realm_id, [key]);
         self.inner.put(realm_id, key, value)
     }
 
@@ -92,6 +140,7 @@ impl StorageEngine for NodeStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
+        self.record(realm_id, entries.iter().map(|(key, _)| key.as_slice()));
         self.inner.put_batch(realm_id, entries)
     }
 
@@ -101,6 +150,7 @@ impl StorageEngine for NodeStorage {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
+        self.record(realm_id, puts.iter().map(|(key, _)| key.as_slice()));
         self.inner.write_batch(realm_id, puts, deletes)
     }
 
@@ -217,6 +267,8 @@ fn node() -> Node {
         inner: Arc::clone(&inner),
         leads: AtomicBool::new(false),
         reads: AtomicU8::new(SERVED),
+        row_reads: Mutex::new(VecDeque::new()),
+        written: Mutex::new(Vec::new()),
     });
     Node {
         capture,
@@ -519,5 +571,280 @@ async fn a_cold_start_leader_whose_reads_fail_goes_on_and_start_up_reports_it() 
     assert!(
         matches!(start_identity(&storage), Err(IdentityError::Storage(_))),
         "start-up stops on the error"
+    );
+}
+
+/// Whether `err` is the replication-lag fence refusing a read.
+fn is_lag_fence(err: &IdentityError) -> bool {
+    matches!(
+        err,
+        IdentityError::Storage(source) if matches!(
+            source.downcast_ref::<StorageError>(),
+            Some(StorageError::ClusterUnavailable {
+                cause: ClusterUnavailableCause::ReplicationLag,
+                ..
+            })
+        )
+    )
+}
+
+/// #991, as Jepsen found it: a learner that catches up holds the installed
+/// start-up set. Its window opens on one served read of the system-realm
+/// row, and the identity engine's next read is fenced (replication lag):
+/// the backlog grows and shrinks as entries arrive. Start-up exited with
+/// code 1. It now waits in the window again and loads once its reads are
+/// served. A start-up read after the load waits the same way.
+#[tokio::test(start_paused = true)]
+async fn a_learner_whose_read_is_fenced_after_its_window_opened_waits_and_loads() {
+    let n = node();
+    let storage = n.storage();
+    run_the_start_up_set(&n.inner);
+    n.stub
+        .script_row_reads(&[SERVED, LAG_FENCED, LAG_FENCED, LAG_FENCED]);
+
+    let joined = || true;
+    let mut window = StartUpWindow::join(ADD_COMMAND, &joined);
+    let engine = tokio::time::timeout(
+        Duration::from_secs(10),
+        window.run(&storage, || start_identity(&storage)),
+    )
+    .await
+    .expect("start-up loads once the learner's reads are served")
+    .expect("a fenced read does not end start-up");
+    assert!(
+        n.stub.row_reads.lock().expect("row reads mutex").is_empty(),
+        "the window and the load read the row through every fenced read"
+    );
+    assert!(
+        n.capture.text().contains("replication lag"),
+        "the node says why it waits: {}",
+        n.capture.text()
+    );
+
+    // The start-up reads after the load (`serve` checks the system realm's
+    // MFA policy and `server.default_realm`) wait the same way.
+    n.stub.script_row_reads(&[SERVED, LAG_FENCED, LAG_FENCED]);
+    let system = keys::system_realm_id();
+    let realm = tokio::time::timeout(
+        Duration::from_secs(10),
+        window.run(&storage, || engine.get_realm(&system)),
+    )
+    .await
+    .expect("the read is served once the fence lifts")
+    .expect("a fenced read does not end start-up");
+    assert!(realm.is_some(), "the system realm reads back");
+    assert!(n.capture.lines() <= 1, "{}", n.capture.text());
+}
+
+/// #991, the cold-start window: a restarted follower that is far behind
+/// holds the system realm, so its window opens on the first served read,
+/// and the identity engine's next read can be fenced. It waits and loads
+/// within the start-up window.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_follower_whose_read_is_fenced_after_its_window_opened_waits_and_loads() {
+    let n = node();
+    let storage = n.storage();
+    run_the_start_up_set(&n.inner);
+    n.stub
+        .script_row_reads(&[SERVED, LAG_FENCED, LAG_FENCED, LAG_FENCED]);
+
+    let mut window = StartUpWindow::cold_start(Duration::from_secs(120));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        window.run(&storage, || start_identity(&storage)),
+    )
+    .await
+    .expect("start-up loads once the follower's reads are served")
+    .expect("a fenced read does not end start-up");
+}
+
+/// A learner whose reads stay fenced after its window opened waits with no
+/// deadline, and logs at most one line per 30 s in all, however often it
+/// waits in the window again.
+#[tokio::test(start_paused = true)]
+async fn a_learner_fenced_for_long_after_its_window_opened_logs_at_most_every_30_s() {
+    let n = node();
+    let storage = n.storage();
+    run_the_start_up_set(&n.inner);
+    n.stub.script_row_reads(&[SERVED]);
+    n.stub.set_reads(LAG_FENCED);
+
+    let joined = || true;
+    let mut window = StartUpWindow::join(ADD_COMMAND, &joined);
+    let start_up = window.run(&storage, || start_identity(&storage));
+    tokio::pin!(start_up);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(95), &mut start_up)
+            .await
+            .is_err(),
+        "a learner whose reads are fenced waits, with no deadline"
+    );
+    let lines = n.capture.lines();
+    assert!(
+        (1..=4).contains(&lines),
+        "one line at once, then at most one per 30 s (0, 30, 60, 90 s): {}",
+        n.capture.text()
+    );
+    assert!(
+        n.capture.text().contains("replication lag"),
+        "{}",
+        n.capture.text()
+    );
+
+    n.stub.set_reads(SERVED);
+    tokio::time::timeout(Duration::from_secs(1), &mut start_up)
+        .await
+        .expect("start-up loads once the reads are served")
+        .expect("the engine loads");
+}
+
+/// The cold start keeps its deadline: a follower whose reads stay fenced
+/// after its window opened waits until 120 s after start-up began, then
+/// fails with an error that names its backlog, not a missing leader.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_follower_fenced_until_the_deadline_names_its_backlog() {
+    let n = node();
+    let storage = n.storage();
+    run_the_start_up_set(&n.inner);
+    n.stub.script_row_reads(&[SERVED]);
+    n.stub.set_reads(LAG_FENCED);
+
+    let mut window = StartUpWindow::cold_start(Duration::from_secs(120));
+    let start_up = window.run(&storage, || start_identity(&storage));
+    tokio::pin!(start_up);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(110), &mut start_up)
+            .await
+            .is_err(),
+        "the follower waits within the deadline"
+    );
+    let Err(err) = tokio::time::timeout(Duration::from_secs(20), &mut start_up)
+        .await
+        .expect("the wait ends at the deadline")
+    else {
+        panic!("a follower fenced throughout does not start");
+    };
+    let text = err.to_string();
+    assert!(
+        text.contains("within the start-up window")
+            && text.contains("replication lag")
+            && !text.contains("no Raft leader was elected"),
+        "{text}"
+    );
+}
+
+/// Only the replication-lag fence is waited out: another read error after
+/// the window opened ends start-up at once.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_fails_for_another_reason_after_the_window_opened_ends_start_up() {
+    let n = node();
+    let storage = n.storage();
+    run_the_start_up_set(&n.inner);
+    n.stub.script_row_reads(&[SERVED, FAILING]);
+
+    let joined = || true;
+    let mut window = StartUpWindow::join(ADD_COMMAND, &joined);
+    let Err(err) = tokio::time::timeout(
+        Duration::from_secs(1),
+        window.run(&storage, || start_identity(&storage)),
+    )
+    .await
+    .expect("a read failure is not waited out") else {
+        panic!("start-up stops on the error");
+    };
+    assert!(
+        matches!(err, IdentityError::Storage(_)) && !is_lag_fence(&err),
+        "{err}"
+    );
+}
+
+/// A cold-start leader runs the start-up write set. When the fence cuts the
+/// set after the global signing key was written, the leader waits in the
+/// window and runs the set again: it reads the key back and writes no
+/// second one, then writes the system realm once.
+#[tokio::test(start_paused = true)]
+async fn a_leader_whose_start_up_set_is_cut_by_the_fence_writes_each_row_once() {
+    let n = node();
+    let storage = n.storage();
+    n.stub.set_leads(true);
+    // The window reads no set; the constructor's read of the row is fenced.
+    n.stub.script_row_reads(&[SERVED, LAG_FENCED, LAG_FENCED]);
+    let mut attempts = 0;
+
+    let mut window = StartUpWindow::cold_start(Duration::from_secs(120));
+    let engine = tokio::time::timeout(
+        Duration::from_secs(10),
+        window.run(&storage, || {
+            attempts += 1;
+            start_identity(&storage)
+        }),
+    )
+    .await
+    .expect("the leader loads once its reads are served")
+    .expect("a fenced read does not end start-up");
+    assert_eq!(attempts, 2, "the fence cut the first run");
+    assert_eq!(n.stub.writes_of(&keys::encode_global_signing_key()), 1);
+    let system = keys::system_realm_id();
+    assert_eq!(n.stub.writes_of(&keys::encode_realm_id(&system)), 1);
+    let stored = n
+        .inner
+        .get(&system, &keys::encode_global_signing_key())
+        .expect("read")
+        .expect("the global signing key is stored");
+    let stored = crate::identity::key_encryption::unwrap_key_strict(&stored, None).expect("plain");
+    assert_eq!(
+        SigningKey::from_pkcs8(&stored)
+            .expect("key")
+            .public_key_bytes(),
+        engine.signing_key().public_key_bytes(),
+        "the engine signs with the stored key"
+    );
+}
+
+/// The start-up write set runs on the leader only. When the fence cuts it
+/// and the node loses the leadership while it waits, the new leader
+/// completes the set. The node waits in the window again until the system
+/// realm has been applied here, and then writes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_leader_that_loses_the_leadership_while_it_waits_writes_no_more_of_the_set() {
+    let n = node();
+    let storage = n.storage();
+    n.stub.set_leads(true);
+    n.stub.script_row_reads(&[SERVED, LAG_FENCED]);
+    let mut attempts = 0;
+
+    let mut window = StartUpWindow::cold_start(Duration::from_secs(120));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        window.run(&storage, || {
+            attempts += 1;
+            let outcome = start_identity(&storage);
+            if attempts == 1 {
+                assert!(
+                    outcome.as_ref().err().is_some_and(is_lag_fence),
+                    "the fence cut the first run"
+                );
+                // Another node wins the election and completes the set,
+                // which replicates here.
+                n.stub.set_leads(false);
+                run_the_start_up_set(&n.inner);
+            }
+            outcome
+        }),
+    )
+    .await
+    .expect("the node loads once the set has been applied here")
+    .expect("a fenced read does not end start-up");
+    assert_eq!(attempts, 2);
+    let system = keys::system_realm_id();
+    assert_eq!(
+        n.stub.writes_of(&keys::encode_realm_id(&system)),
+        0,
+        "the system realm is the new leader's"
+    );
+    assert_eq!(
+        n.stub.writes_of(&keys::encode_global_signing_key()),
+        1,
+        "the first run's key, which the new leader read back"
     );
 }

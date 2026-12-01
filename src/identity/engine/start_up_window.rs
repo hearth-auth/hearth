@@ -1,5 +1,6 @@
 //! The start-up windows: where `serve` waits, in cluster mode, before the
-//! identity engine runs its start-up write set.
+//! identity engine runs its start-up write set, and before each start-up
+//! step that reads the store ([`StartUpWindow`], #991).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,9 +32,168 @@ enum StartUpView {
     /// This node leads, and the read failed for another reason. The
     /// constructor reads again and reports the error, which stops start-up.
     LeadsReadFailed,
+    /// This node does not lead, and its reads are fenced (replication lag):
+    /// it still applies a log backlog, as a learner that catches up does.
+    FollowsBehind,
     /// This node does not lead, and the row has not been applied here, or
-    /// its reads are fenced.
+    /// the read failed for another reason.
     Follows,
+}
+
+/// When a start-up wait may log its next line. The waits of one start-up
+/// share it, so a node that waits again logs at most one line per 30 s in
+/// all.
+struct WaitLog {
+    /// The earliest time of the next line.
+    next: Instant,
+    /// Whether the cold-start window said that it waits for a leader.
+    announced: bool,
+}
+
+impl WaitLog {
+    fn new() -> Self {
+        Self {
+            next: Instant::now(),
+            announced: false,
+        }
+    }
+
+    /// Whether a line may be logged at `now`. When it may, the next one may
+    /// follow 30 s later.
+    fn due(&mut self, now: Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + LOG_EVERY;
+        true
+    }
+}
+
+/// Which window a [`StartUpWindow`] waits in.
+enum WindowKind<'a> {
+    /// A single node: its reads are never fenced, so a step runs at once.
+    Local,
+    /// A cluster node that starts cold or restarts
+    /// ([`EmbeddedIdentityEngine::await_cold_start_window`]). The deadline
+    /// holds for every wait of the start-up.
+    ColdStart { deadline: Instant },
+    /// A node that joins a running cluster
+    /// ([`EmbeddedIdentityEngine::await_join_window`]), with no deadline.
+    Join {
+        add_command: &'a str,
+        joined: &'a dyn Fn() -> bool,
+    },
+}
+
+/// Where `serve` waits before each start-up step that reads the store: the
+/// identity engine's load and the start-up reads after it (#991).
+///
+/// A node that still applies a log backlog has its reads fenced while the
+/// backlog exceeds `cluster.read_lag_threshold_ms`. The backlog grows and
+/// shrinks as entries arrive, so the one read that opens a window can be
+/// served and the next read fenced. [`Self::run`] does not let that read end
+/// start-up: it waits in the window again and runs the step again.
+pub struct StartUpWindow<'a> {
+    kind: WindowKind<'a>,
+    log: WaitLog,
+}
+
+impl<'a> StartUpWindow<'a> {
+    /// The window of a single node: none. Its reads are never fenced, so
+    /// [`Self::run`] runs a step once, at once.
+    #[must_use]
+    pub fn local() -> Self {
+        Self::with_kind(WindowKind::Local)
+    }
+
+    /// The window of a cluster node that starts cold or restarts:
+    /// [`EmbeddedIdentityEngine::await_cold_start_window`]. `timeout` bounds
+    /// the whole start-up from now: every wait in the window, and every wait
+    /// after a fenced step.
+    #[must_use]
+    pub fn cold_start(timeout: Duration) -> Self {
+        Self::with_kind(WindowKind::ColdStart {
+            deadline: Instant::now() + timeout,
+        })
+    }
+
+    /// The window of a node that joins a running cluster:
+    /// [`EmbeddedIdentityEngine::await_join_window`], with no deadline.
+    #[must_use]
+    pub fn join(add_command: &'a str, joined: &'a dyn Fn() -> bool) -> Self {
+        Self::with_kind(WindowKind::Join {
+            add_command,
+            joined,
+        })
+    }
+
+    fn with_kind(kind: WindowKind<'a>) -> Self {
+        Self {
+            kind,
+            log: WaitLog::new(),
+        }
+    }
+
+    /// Waits until the window is open, then runs `step`, a start-up step
+    /// that reads the store over `storage`. While the replication-lag fence
+    /// refuses a read of `step`, it waits in the window again and runs
+    /// `step` again. It logs at most one line per 30 s, for this and every
+    /// other wait of the start-up.
+    ///
+    /// `step` must be safe to run again after it failed part-way. The
+    /// identity engine's load is: each write of its start-up set is made
+    /// only when a read finds the row absent, and the window lets only the
+    /// leader run the set. The window is waited in again, not only the
+    /// fence, because the leadership can move during the wait: a node that
+    /// lost it waits until the new leader's set has been applied here, and
+    /// then writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The window's own error: the cold-start deadline passed, also while
+    /// the reads of `step` were fenced. Any other error of `step`, at once.
+    pub async fn run<T>(
+        &mut self,
+        storage: &Arc<dyn StorageEngine>,
+        mut step: impl FnMut() -> Result<T, IdentityError>,
+    ) -> Result<T, IdentityError> {
+        loop {
+            match &self.kind {
+                WindowKind::Local => return step(),
+                WindowKind::ColdStart { deadline } => {
+                    EmbeddedIdentityEngine::cold_start_window(storage, *deadline, &mut self.log)
+                        .await?;
+                }
+                WindowKind::Join {
+                    add_command,
+                    joined,
+                } => {
+                    EmbeddedIdentityEngine::join_window(
+                        storage,
+                        add_command,
+                        *joined,
+                        &mut self.log,
+                    )
+                    .await;
+                }
+            }
+            match step() {
+                Err(e) if is_lag_fence(&e) => {}
+                outcome => return outcome,
+            }
+            let now = Instant::now();
+            let leads = storage.accepts_writes();
+            if let WindowKind::ColdStart { deadline } = self.kind {
+                if now >= deadline {
+                    return Err(backlog_deadline_err(leads));
+                }
+            }
+            if self.log.due(now) {
+                log_backlog_wait(leads);
+            }
+            tokio::time::sleep(POLL_EVERY).await;
+        }
+    }
 }
 
 impl EmbeddedIdentityEngine {
@@ -77,14 +237,25 @@ impl EmbeddedIdentityEngine {
     ///
     /// While it waits it logs at most one line per 30 s.
     ///
+    /// The window opens on one served read, and the next read can be fenced
+    /// again: `serve` waits through [`StartUpWindow::run`], which waits here
+    /// again when a step's read is fenced (#991).
+    ///
     /// Returns an error if neither condition holds before `timeout`.
     pub async fn await_cold_start_window(
         storage: &Arc<dyn StorageEngine>,
         timeout: Duration,
     ) -> Result<(), IdentityError> {
-        let deadline = Instant::now() + timeout;
-        let mut next_log = Instant::now();
-        let mut announced = false;
+        Self::cold_start_window(storage, Instant::now() + timeout, &mut WaitLog::new()).await
+    }
+
+    /// [`Self::await_cold_start_window`] until `deadline`, logging through
+    /// `log`.
+    async fn cold_start_window(
+        storage: &Arc<dyn StorageEngine>,
+        deadline: Instant,
+        log: &mut WaitLog,
+    ) -> Result<(), IdentityError> {
         loop {
             let view = Self::start_up_view(storage);
             if matches!(
@@ -97,30 +268,28 @@ impl EmbeddedIdentityEngine {
             }
             let now = Instant::now();
             if now >= deadline {
-                return Err(Self::storage_err(StorageError::Io(std::io::Error::other(
-                    if view == StartUpView::LeadsBehind {
-                        "this node was elected leader but did not apply its log backlog within \
-                         the start-up window: its reads stayed fenced (replication lag)"
-                    } else {
+                return Err(match view {
+                    StartUpView::LeadsBehind => backlog_deadline_err(true),
+                    StartUpView::FollowsBehind => backlog_deadline_err(false),
+                    _ => Self::storage_err(StorageError::Io(std::io::Error::other(
                         "cluster did not become writable within the start-up window: no Raft \
                          leader was elected and no peer completed the start-up write set. \
                          Check that every node lists the same membership under \
                          `cluster.peers`, that the peer addresses are reachable, and that the \
-                         mTLS material is signed by the same CA"
-                    },
-                ))));
+                         mTLS material is signed by the same CA",
+                    ))),
+                });
             }
-            if now >= next_log {
-                if view == StartUpView::LeadsBehind {
-                    log_backlog_wait();
-                    next_log = now + LOG_EVERY;
-                } else if !announced {
+            let behind = matches!(view, StartUpView::LeadsBehind | StartUpView::FollowsBehind);
+            if (behind || !log.announced) && log.due(now) {
+                if behind {
+                    log_backlog_wait(view == StartUpView::LeadsBehind);
+                } else {
                     tracing::info!(
-                        "waiting for the cluster to elect a leader before start-up writes; \
-                         this node is not the leader and the system realm has not replicated yet"
+                        "waiting for the cluster to elect a leader before start-up writes; this \
+                         node is not the leader and the system realm has not replicated yet"
                     );
-                    announced = true;
-                    next_log = now + LOG_EVERY;
+                    log.announced = true;
                 }
             }
             tokio::time::sleep(POLL_EVERY).await;
@@ -148,12 +317,24 @@ impl EmbeddedIdentityEngine {
     /// has applied it, opens the window. A leader whose read fails for a
     /// reason other than the replication-lag fence goes on, and the
     /// constructor reports the error.
+    ///
+    /// A learner that catches up can have its next read fenced again:
+    /// `serve` waits through [`StartUpWindow::run`] (#991).
     pub async fn await_join_window(
         storage: &Arc<dyn StorageEngine>,
         add_command: &str,
         joined: &dyn Fn() -> bool,
     ) {
-        let mut next_log = Instant::now();
+        Self::join_window(storage, add_command, joined, &mut WaitLog::new()).await;
+    }
+
+    /// [`Self::await_join_window`], logging through `log`.
+    async fn join_window(
+        storage: &Arc<dyn StorageEngine>,
+        add_command: &str,
+        joined: &dyn Fn() -> bool,
+        log: &mut WaitLog,
+    ) {
         loop {
             let view = joined().then(|| Self::start_up_view(storage));
             if matches!(
@@ -162,21 +343,20 @@ impl EmbeddedIdentityEngine {
             ) {
                 return;
             }
-            let now = Instant::now();
-            if now >= next_log {
+            if log.due(Instant::now()) {
                 match view {
                     None => tracing::info!(
                         add_command,
                         "this node joins a running cluster (cluster.join_existing) and waits to \
                          be added; on a member of the cluster, run the add command"
                     ),
-                    Some(StartUpView::LeadsBehind) => log_backlog_wait(),
+                    Some(StartUpView::LeadsBehind) => log_backlog_wait(true),
+                    Some(StartUpView::FollowsBehind) => log_backlog_wait(false),
                     Some(_) => tracing::info!(
                         "this node was added to the cluster and waits until the system realm \
                          has been applied here"
                     ),
                 }
-                next_log = now + LOG_EVERY;
             }
             tokio::time::sleep(POLL_EVERY).await;
         }
@@ -187,28 +367,63 @@ impl EmbeddedIdentityEngine {
     fn start_up_view(storage: &Arc<dyn StorageEngine>) -> StartUpView {
         let sys_realm = keys::system_realm_id();
         let row = storage.get(&sys_realm, &keys::encode_realm_id(&sys_realm));
-        if matches!(row, Ok(Some(_))) {
-            return StartUpView::Replicated;
-        }
-        if !storage.accepts_writes() {
-            return StartUpView::Follows;
-        }
-        match row {
-            Ok(_) => StartUpView::LeadsWithoutSet,
+        let lag_fenced = matches!(
+            row,
             Err(StorageError::ClusterUnavailable {
                 cause: ClusterUnavailableCause::ReplicationLag,
                 ..
-            }) => StartUpView::LeadsBehind,
-            Err(_) => StartUpView::LeadsReadFailed,
+            })
+        );
+        match (row, storage.accepts_writes()) {
+            (Ok(Some(_)), _) => StartUpView::Replicated,
+            (_, false) if lag_fenced => StartUpView::FollowsBehind,
+            (_, false) => StartUpView::Follows,
+            (Ok(None), true) => StartUpView::LeadsWithoutSet,
+            (Err(_), true) if lag_fenced => StartUpView::LeadsBehind,
+            (Err(_), true) => StartUpView::LeadsReadFailed,
         }
     }
 }
 
-/// The line a window logs while this node leads but still applies its log
-/// backlog.
-fn log_backlog_wait() {
-    tracing::info!(
-        "this node leads the cluster but still applies its log backlog, so its reads are \
-         fenced (replication lag); start-up waits until they are served"
-    );
+/// The line a window logs while this node still applies its log backlog.
+/// `leads` says whether it leads the cluster.
+fn log_backlog_wait(leads: bool) {
+    if leads {
+        tracing::info!(
+            "this node leads the cluster but still applies its log backlog, so its reads are \
+             fenced (replication lag); start-up waits until they are served"
+        );
+    } else {
+        tracing::info!(
+            "this node still applies its log backlog, so its reads are fenced (replication \
+             lag); start-up waits until they are served"
+        );
+    }
+}
+
+/// Whether `err` is the replication-lag fence refusing a read: this node
+/// still applies a log backlog.
+fn is_lag_fence(err: &IdentityError) -> bool {
+    let IdentityError::Storage(source) = err else {
+        return false;
+    };
+    matches!(
+        source.downcast_ref::<StorageError>(),
+        Some(StorageError::ClusterUnavailable {
+            cause: ClusterUnavailableCause::ReplicationLag,
+            ..
+        })
+    )
+}
+
+/// The error of a cold start whose reads were still fenced (replication lag)
+/// at the deadline. `leads` says whether this node leads the cluster.
+fn backlog_deadline_err(leads: bool) -> IdentityError {
+    EmbeddedIdentityEngine::storage_err(StorageError::Io(std::io::Error::other(if leads {
+        "this node was elected leader but did not apply its log backlog within the start-up \
+         window: its reads stayed fenced (replication lag)"
+    } else {
+        "this node did not apply its log backlog within the start-up window: its reads stayed \
+         fenced (replication lag)"
+    })))
 }

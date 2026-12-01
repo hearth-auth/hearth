@@ -453,6 +453,8 @@ pub(super) mod cross_realm;
 pub(super) mod spiffe;
 pub(super) mod txn;
 
+pub use start_up_window::StartUpWindow;
+
 use retired_keys::KeyFamily;
 use sharded_cache::ShardedEpochMap;
 
@@ -19481,7 +19483,8 @@ mod tests {
     mod epoch_sync_debounce;
     /// A node that joins a running cluster waits for its start-up window
     /// with no deadline (cluster-membership-changes 3.5); a node that leads
-    /// while its reads are fenced waits in either window (#983).
+    /// while its reads are fenced waits in either window (#983); a start-up
+    /// read fenced after the window opened is waited out too (#991).
     mod join_window;
     /// A node whose storage serves no reads accepts no credential, also
     /// from a warm cache (cluster-read-fencing V2).
