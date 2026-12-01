@@ -1343,6 +1343,28 @@ const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect
 /// refuses any directory that holds it (GA audit 2026-09-28 OPS-13).
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
 
+/// Opens the node's storage engine. A cluster node first finishes a Raft
+/// snapshot install that a stopped process left torn (#982); a single node
+/// never installs one, so its open refuses such a directory.
+///
+/// # Errors
+///
+/// Any error opening the store, and a torn snapshot install that cannot be
+/// finished.
+fn open_node_storage(
+    storage_config: &StorageConfig,
+    clustered: bool,
+) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
+    if clustered {
+        hearth::cluster::state_machine::open_storage(
+            storage_config.clone(),
+            Arc::new(hearth::storage::RealFs),
+        )
+    } else {
+        EmbeddedStorageEngine::open(storage_config.clone())
+    }
+}
+
 /// Marks `data_dir` as a production store. Idempotent.
 ///
 /// # Errors
@@ -1635,7 +1657,10 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        let engine = Arc::new(EmbeddedStorageEngine::open(storage_config.clone())?);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
         (engine, storage_config)
     } else {
         let hot_tier_capacity = config.storage.hot_tier_capacity.unwrap_or_else(|| {
@@ -1673,7 +1698,10 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        let engine = Arc::new(EmbeddedStorageEngine::open(storage_config.clone())?);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
         // OPS-13: from now on `serve --dev` refuses this directory.
         mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
         (engine, storage_config)

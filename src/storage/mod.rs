@@ -37,7 +37,7 @@ pub mod wal;
 pub(crate) mod write_pipeline;
 
 pub use compaction_worker::CompactionWorker;
-pub use engine::{CompactionConfig, EmbeddedStorageEngine, StorageConfig};
+pub use engine::{CompactionConfig, EmbeddedStorageEngine, RestoreFinisher, StorageConfig};
 pub use error::{ClusterUnavailableCause, RetryClass, StorageError};
 pub use fs::{Fs, FsFile, RealFs};
 pub use key_merge::EntryVisitor;
@@ -567,10 +567,13 @@ pub trait StorageEngine: Send + Sync {
     /// [`complete_snapshot_restore`](Self::complete_snapshot_restore) leaves
     /// the marker on disk.  The engine detects the marker at next startup and
     /// returns [`StorageError::TornSnapshotRestore`] rather than silently
-    /// serving mixed data from two different snapshot epochs.
+    /// serving mixed data from two different snapshot epochs, unless the
+    /// open was given a finisher that restores the snapshot again
+    /// ([`EmbeddedStorageEngine::open_finishing_restore`], #982).
     ///
-    /// [`EmbeddedStorageEngine`] writes and `fsync`s the marker file and its
-    /// parent directory.  Wrappers must delegate to their inner engine.
+    /// [`EmbeddedStorageEngine`] writes the marker to a temporary file,
+    /// `fsync`s it, renames it into place and `fsync`s the parent directory,
+    /// so the marker is whole or absent.  Wrappers must delegate to their inner engine.
     /// Test doubles that have no persistent marker should return `Ok(())`
     /// explicitly — there is no silent default: a missing override would
     /// silently skip crash detection on the snapshot-install path (HEA-2135).
@@ -579,9 +582,9 @@ pub trait StorageEngine: Send + Sync {
     /// Remove the "snapshot restore in progress" marker after Phase 2 completes
     /// successfully (HEA-2132).
     ///
-    /// Called after all snapshot data has been replayed.  Removing the marker
-    /// signals that the restore finished cleanly — the engine will start
-    /// normally on the next open.
+    /// Called after all snapshot data has been replayed and the snapshot file
+    /// kept.  Removing the marker signals that the restore finished cleanly —
+    /// the engine will start normally on the next open.
     ///
     /// [`EmbeddedStorageEngine`] unlinks the marker and `fsync`s the parent
     /// directory.  Wrappers must delegate to their inner engine.  Test doubles

@@ -59,6 +59,10 @@ pub trait SessionOracle {
 
 // ─── FaultFs: Deterministic fault injection filesystem ───
 
+/// The file the storage engine writes before a Raft snapshot restore changes
+/// the store, and removes after it (HEA-2132).
+pub const RESTORE_MARKER: &str = "SNAPSHOT_RESTORE_IN_PROGRESS";
+
 /// Controls when and how the `FaultFs` injects I/O failures.
 #[derive(Debug, Clone)]
 pub struct FaultConfig {
@@ -100,6 +104,17 @@ pub struct FaultConfig {
     pub fail_next_remove_file: Arc<AtomicBool>,
     /// If true, the next `sync_dir` call will fail with an injected error.
     pub fail_next_sync_dir: Arc<AtomicBool>,
+    /// Disk changes left before a simulated `kill -9` (`u64::MAX`: none
+    /// armed). See [`Self::kill_after_ops`].
+    pub kill_countdown: Arc<AtomicU64>,
+    /// Set while the countdown waits for the snapshot restore marker. See
+    /// [`Self::kill_after_marker_ops`].
+    pub kill_waits_for_marker: Arc<AtomicBool>,
+    /// Set to kill at the restore marker's creation. See
+    /// [`Self::kill_at_marker`].
+    pub kill_at_marker: Arc<AtomicBool>,
+    /// Set once the simulated `kill -9` has happened.
+    pub killed: Arc<AtomicBool>,
 }
 
 impl Default for FaultConfig {
@@ -120,6 +135,10 @@ impl Default for FaultConfig {
             fail_next_rename: Arc::new(AtomicBool::new(false)),
             fail_next_remove_file: Arc::new(AtomicBool::new(false)),
             fail_next_sync_dir: Arc::new(AtomicBool::new(false)),
+            kill_countdown: Arc::new(AtomicU64::new(u64::MAX)),
+            kill_waits_for_marker: Arc::new(AtomicBool::new(false)),
+            kill_at_marker: Arc::new(AtomicBool::new(false)),
+            killed: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -161,6 +180,89 @@ impl FaultConfig {
         self.fail_next_sync_dir.store(true, Ordering::SeqCst);
     }
 
+    /// Simulates `kill -9` after `n` more changes to the disk (a create,
+    /// write, sync, rename, remove or directory sync). The next change does
+    /// not happen and fails, and so does every later one. Reads still work.
+    /// So nothing the process does after that point, its error-path clean-up
+    /// included, reaches the disk, as after a real kill.
+    pub fn kill_after_ops(&self, n: u64) {
+        self.kill_waits_for_marker.store(false, Ordering::SeqCst);
+        self.kill_countdown.store(n, Ordering::SeqCst);
+    }
+
+    /// As [`Self::kill_after_ops`], with the `n` changes counted from the
+    /// moment the snapshot restore marker ([`RESTORE_MARKER`]) is in place.
+    pub fn kill_after_marker_ops(&self, n: u64) {
+        self.kill_waits_for_marker.store(true, Ordering::SeqCst);
+        self.kill_countdown.store(n, Ordering::SeqCst);
+    }
+
+    /// Simulates `kill -9` just before the snapshot restore marker, or a
+    /// temporary file for it, is created: the last moment before a restore
+    /// changes anything.
+    pub fn kill_at_marker(&self) {
+        self.kill_at_marker.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the simulated `kill -9` has happened.
+    pub fn killed(&self) -> bool {
+        self.killed.load(Ordering::SeqCst)
+    }
+
+    /// Kills: this change and every later one fails.
+    fn kill(&self) -> io::Error {
+        self.killed.store(true, Ordering::SeqCst);
+        io::Error::other("simulated kill -9 at this change to the disk")
+    }
+
+    /// Counts one change to the disk, at `path`, toward an armed kill. Fails
+    /// once the kill has happened, and kills when the change is the one an
+    /// armed kill lands on.
+    fn tick(&self, path: &Path) -> io::Result<()> {
+        if self.killed() {
+            return Err(io::Error::other("simulated kill -9: the process is gone"));
+        }
+        if self.kill_at_marker.load(Ordering::SeqCst)
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(RESTORE_MARKER))
+        {
+            return Err(self.kill());
+        }
+        if self.kill_waits_for_marker.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // A compare-exchange loop: `fetch_update` is deprecated on newer
+        // toolchains and its replacement is newer than the MSRV.
+        let mut left = self.kill_countdown.load(Ordering::SeqCst);
+        loop {
+            if left == u64::MAX {
+                return Ok(());
+            }
+            if left == 0 {
+                return Err(self.kill());
+            }
+            match self.kill_countdown.compare_exchange(
+                left,
+                left - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(now) => left = now,
+            }
+        }
+    }
+
+    /// Starts a countdown that waits for the restore marker once `path`,
+    /// just created or renamed into place, is the marker.
+    fn note_created(&self, path: &Path) {
+        if path.file_name().is_some_and(|n| n == RESTORE_MARKER) {
+            self.kill_waits_for_marker.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// Configures per-op latency injection.
     ///
     /// Each read/write/sync sleeps for `base + splitmix64(seed) % (jitter+1)`
@@ -192,6 +294,10 @@ impl FaultConfig {
         self.fail_next_sync_dir.store(false, Ordering::SeqCst);
         self.writes_before_failure.store(u64::MAX, Ordering::SeqCst);
         self.write_count.store(0, Ordering::SeqCst);
+        self.kill_countdown.store(u64::MAX, Ordering::SeqCst);
+        self.kill_waits_for_marker.store(false, Ordering::SeqCst);
+        self.kill_at_marker.store(false, Ordering::SeqCst);
+        self.killed.store(false, Ordering::SeqCst);
         self.clear_latency();
     }
 
@@ -314,11 +420,14 @@ impl Default for FaultFs {
 struct FaultFsFile {
     inner: Box<dyn FsFile>,
     config: FaultConfig,
+    /// The file's path, for the kill switches that look at file names.
+    path: PathBuf,
 }
 
 impl FsFile for FaultFsFile {
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         self.config.sleep_write();
+        self.config.tick(&self.path)?;
         if self.config.fail_next_write.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected write fault"));
         }
@@ -352,6 +461,7 @@ impl FsFile for FaultFsFile {
 
     fn sync_all(&self) -> io::Result<()> {
         self.config.sleep_sync();
+        self.config.tick(&self.path)?;
         if self.config.fail_next_sync.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync fault"));
         }
@@ -367,6 +477,7 @@ impl FsFile for FaultFsFile {
         // assertions are unaffected, and honours the same injected sync fault
         // as `sync_all` so crash tests still cover the commit path.
         self.config.sleep_sync();
+        self.config.tick(&self.path)?;
         if self.config.fail_next_sync.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync fault"));
         }
@@ -383,24 +494,30 @@ impl FsFile for FaultFsFile {
     }
 
     fn set_len(&self, size: u64) -> io::Result<()> {
+        self.config.tick(&self.path)?;
         self.inner.set_len(size)
     }
 }
 
 impl Fs for FaultFs {
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
+        self.config.tick(path)?;
         let real = hearth::storage::RealFs.open_append(path)?;
         Ok(Box::new(FaultFsFile {
             inner: real,
             config: self.config.clone(),
+            path: path.to_path_buf(),
         }))
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
+        self.config.tick(path)?;
         let real = hearth::storage::RealFs.create(path)?;
+        self.config.note_created(path);
         Ok(Box::new(FaultFsFile {
             inner: real,
             config: self.config.clone(),
+            path: path.to_path_buf(),
         }))
     }
 
@@ -413,6 +530,7 @@ impl Fs for FaultFs {
         Ok(Box::new(FaultFsFile {
             inner: real,
             config: self.config.clone(),
+            path: path.to_path_buf(),
         }))
     }
 
@@ -426,6 +544,7 @@ impl Fs for FaultFs {
 
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
         self.config.sleep_write();
+        self.config.tick(path)?;
         if self.should_fail_write() {
             // Track partial write for crash simulation
             let half = data.len() / 2;
@@ -444,6 +563,7 @@ impl Fs for FaultFs {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.config.tick(path)?;
         hearth::storage::RealFs.create_dir_all(path)
     }
 
@@ -452,6 +572,7 @@ impl Fs for FaultFs {
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.config.tick(path)?;
         if self
             .config
             .fail_next_remove_file
@@ -467,7 +588,9 @@ impl Fs for FaultFs {
         // If armed: the rename committed to disk but we then return an error,
         // simulating a crash that landed after the atomic rename committed but
         // before any subsequent unlink could run (the C-4 post-rename window).
+        self.config.tick(to)?;
         hearth::storage::RealFs.rename(from, to)?;
+        self.config.note_created(to);
         if self.config.fail_next_rename.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other(
                 "injected rename fault (post-rename crash simulation)",
@@ -477,6 +600,7 @@ impl Fs for FaultFs {
     }
 
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        self.config.tick(dir)?;
         if self.config.fail_next_sync_dir.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync_dir fault"));
         }
