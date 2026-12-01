@@ -387,8 +387,11 @@ Each node needs its own certificate; nodes cannot share one.
 
 Every peer RPC also carries the cluster's ID and the sender's and receiver's
 node IDs. A node refuses an RPC meant for another node ID (`WRONG_NODE`), from
-another cluster (`WRONG_CLUSTER`) or from a node outside its membership
-(`NOT_A_MEMBER`), and logs the refusal at `WARN` at most every 30 seconds. The
+another cluster (`WRONG_CLUSTER`) or from a removed node (`REMOVED`), and a
+forwarded write or membership call, or a promotion preflight, from a node
+outside its membership (`NOT_A_MEMBER`). It logs a refusal at `WARN` at most
+once every 30 seconds. It serves the Raft RPCs of a leader or candidate that
+its own membership lacks: a node that is behind holds an older membership. The
 cluster ID is a random UUID: the node that initialises the cluster generates
 it, and every other node that holds none adopts it from the first leader whose
 `AppendEntries` or snapshot chunk its Raft accepts. Each node keeps it in
