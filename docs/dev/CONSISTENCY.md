@@ -3,12 +3,15 @@
 Status: **Reference. Cluster mode is incomplete.** The normative promises — the ones Hearth
 meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R2, R3, R4 and V2
 (`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27 under
-`openspec/changes/archive/`. Two parked changes propose more
+`openspec/changes/archive/`. W6 is in the delta spec of the active change
+`cluster-membership-changes`
+(`openspec/changes/cluster-membership-changes/specs/cluster-consistency/spec.md`), which is part
+of the contract until the change is archived into the main spec. Two parked changes propose more
 promises, under `openspec/parked/{cluster-local-state-and-clock,cluster-audit-chain}/`. They are
 not part of the contract until they move back to `openspec/changes/`.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).
-This document keeps the target model, the evidence for each status and the open items (G3–G9;
-G1 and G2 are closed).
+This document keeps the target model, the evidence for each status and the open items (G3, G4,
+G6, G7 and G8; G1, G2, G5 and G9 are closed).
 Requirement levels follow RFC 2119 (MUST / SHOULD / MAY).
 Scope: what a client of a multi-node Hearth cluster may rely on — for writes, reads,
 revocations, clocks and membership. The implementation lives under `src/cluster/`, with the
@@ -59,8 +62,12 @@ defined in `src/identity/error/wire_codes.rs:190-197`.
 | **W3** | A write answered with **unknown outcome** MAY have committed or MAY NOT. Clients MUST treat it as unknown and re-read before retrying. A write answered **unavailable** was not committed. | Implemented |
 | **W4** | A single-use claim (`PutIfAbsent`) succeeds at most once across the cluster, for any number of racing nodes. | Implemented |
 | **W5** | A counter increment (`IncrementU64`) counts at most once per log entry, also when a snapshot install re-applies entries. | Implemented |
-| **W6** | A client can retry an unknown-outcome write safely, because the server recognises the repeat. | Not yet implemented (G7) |
+| **W6** | A membership change loses no acknowledged write. After a node is added, promoted, removed or replaced, every voter shows every write acknowledged before and during the change, also when the leader changes, a partition happens or a node is killed with `kill -9` during it. | Implemented (cluster-membership-changes) |
 | **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Not yet implemented (G4) |
+| **W8** | A client can retry an unknown-outcome write safely, because the server recognises the repeat. | Not yet implemented (G7) |
+
+W8 was W6 until 2026-12-02. The `cluster-membership-changes` spec gave W6 to the membership
+promise; the idempotent retry has no spec yet.
 
 Evidence:
 
@@ -86,6 +93,21 @@ Evidence:
   declared, and an installing node then re-applied those entries. The sidecar kept counters
   right, but a re-applied `PutIfAbsent` answered `false` where the leader had answered `true`.
   S1 below closes this for every command.
+- **W6.** Every change to the voters goes through openraft's joint consensus: while the
+  configuration is joint, an entry commits only with a majority of the old voters and a
+  majority of the new ones. A learner counts toward no quorum, and is promoted only once it has
+  caught up. The leader refuses a change whose joint or new voter set has no majority among
+  the voters in recent contact with it (`plan_membership_change`,
+  `src/cluster/membership_plan.rs`). Section 6 has the model. `tests/cluster_membership.rs`
+  reads every acknowledged write on the new voter after an add caught up by log
+  (`a_learner_catches_up_by_log_is_promoted_and_serves_every_acknowledged_write`) and by
+  snapshot (`a_learner_added_after_compaction_catches_up_by_snapshot`), after a replace
+  (`a_dead_voter_is_replaced_by_a_learner_in_one_joint_change`), and on every live node after a
+  leader cut off between the joint and the final entry
+  (`the_next_leader_finishes_a_joint_change_the_old_leader_left`) and after a partition in the
+  joint phase (`a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_heal`).
+  The Jepsen `membership` and `replace` tests check it under partitions and `kill -9`,
+  the leader's included (section 9).
 
 ### Snapshot promises
 
@@ -226,22 +248,100 @@ Evidence:
 
 ## 6. Membership
 
-Membership is **static**. It is set once, from `cluster.peers`, when the cluster first starts:
-the node with the lowest ID calls `initialize` if Raft is not yet initialised
-(`engine.rs:445-500`), or an operator calls `POST /admin/cluster/bootstrap`.
+Membership changes **online**, one operator call at a time, through joint consensus (OpenSpec
+change `cluster-membership-changes`, #942). The normative rules are its `cluster-membership`
+delta spec. The operator procedures are in the
+[clustering guide](../guides/clustering.md#changing-the-membership-hearth-cluster-members).
 
-- There is no way to add or remove a voter. No code calls `add_learner` or
-  `change_membership` (G5).
-- Editing `cluster.peers` and restarting does **not** change membership. Membership lives in
-  the Raft log, and `initialize` runs only on an uninitialised node.
-- A failed node stays a voter. A 3-node cluster with one dead node keeps working, but it now
-  tolerates no further failure.
-- The documented way to replace a node is to restart it **with the same node ID and address**
-  and an empty data directory; the leader sends it a snapshot
-  ([backup guide](../guides/backup.md)). That node has forgotten its Raft vote. Raft's safety
-  proof assumes a node never forgets its vote (G9).
-- `POST /admin/cluster/transfer-leadership` is an untargeted step-down
-  (`src/protocol/cluster_admin.rs:186-207`). Shutdown does not call it (G6).
+**The first membership.** It is set once, from `cluster.peers`, when the cluster first starts:
+the node with the lowest ID calls `initialize` if Raft is not yet initialised
+(`self_initialise_if_designated`, `src/cluster/engine.rs`), or an operator calls
+`POST /admin/cluster/bootstrap`. The initialising node first writes a random cluster ID to its
+`raft.db`. After that, a node takes the membership and every peer address from its Raft state,
+never from `cluster.peers`. Editing `cluster.peers` and restarting changes nothing. A node whose
+`cluster.peers` names other voters than the membership logs a `WARN` and reports
+`peers_drift: true` on `/admin/cluster/status` and `GET /admin/cluster/members`
+(`src/cluster/peers_drift.rs`). It starts either way.
+
+**Changes.** Each change is one call to the `/admin/cluster/members` routes, directly or through
+the `hearth cluster members` CLI. The caller needs a system-realm `hearth.admin` token. Any
+member takes the call and forwards it to the leader (the `ForwardMembershipChange` peer RPC).
+The leader checks the refusal rules in one pure function (`plan_membership_change`,
+`src/cluster/membership_plan.rs`), then runs the change in a task of its own
+(`src/cluster/engine_membership.rs`), so a caller that stops waiting cannot leave the cluster
+joint. Each committed change writes one audit event in the system realm.
+
+- **Add.** A new node starts with `cluster.join_existing: true`. It never initialises a
+  cluster, and waits with no deadline to be added. The leader adds it as a **learner** (openraft
+  `add_learner`, never with `blocking: true`). A learner replicates the log but counts toward no
+  quorum, and its `/readyz` answers `503` `learner`. It catches up by log or by snapshot. A
+  leader whose log was never purged first takes a snapshot and purges its log up to it, so the
+  learner also gets the rows written before the log began (`purge_before_add`).
+- **Promote.** The leader promotes a learner only when its matched index is within 100 entries
+  of the leader's last log index on two metrics reports in a row, and its `GetNodeInfo`
+  preflight reports the node ID it was added under, the cluster ID, the leader's build
+  version, and that its own KEK unwraps the stored signing key (`src/cluster/engine_preflight.rs`).
+  Otherwise it answers `409` `HEARTH_CLUSTER_LEARNER_NOT_READY` with the reason.
+- **Remove and replace.** The leader first writes the node ID to the replicated retired-ID set
+  (`RaftCommand::RetireNode`, row `\0raft:retired`), then proposes the change. A replace moves
+  the voters to the current set without the dead voter and with a caught-up learner, in one
+  joint change (`ReplaceAllVoters`). A retired ID can never be added again.
+- **Joint consensus.** Every change to the voters passes through a joint configuration (openraft
+  `change_membership`): while it lasts, an entry commits only with a majority of the old voters
+  and a majority of the new ones.
+
+The leader answers `409` to a change while a membership entry is uncommitted or the
+configuration is joint (`HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS`), a change that leaves fewer
+voters than before and fewer than 3 (`HEARTH_CLUSTER_TOO_FEW_VOTERS`), a change whose joint or
+new voter set has no majority among the voters that acknowledged the leader in the last 6 s,
+two election timeouts (`HEARTH_CLUSTER_NO_QUORUM_AFTER_CHANGE`), a node ID that is retired or a
+member at another address (`HEARTH_CLUSTER_NODE_ID_USED`), another member's address
+(`HEARTH_CLUSTER_ADDRESS_IN_USE`), and a remove or replace of the leader itself
+(`HEARTH_CLUSTER_TARGET_IS_LEADER`).
+
+**An unknown outcome.** A change whose commit is not confirmed within `cluster.write_timeout_ms`
+answers `503` `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN`. The caller re-reads
+`GET /admin/cluster/members`. Every call is idempotent on its target state: a repeated call
+whose target holds answers success and proposes nothing.
+
+**An interrupted change.** If the leader stops after the joint entry commits, openraft leaves the
+cluster joint. A node that wins an election while the configuration is joint proposes the newest
+voter set, never the older one (`finish_joint`), and writes the change's audit event with the
+system as the actor. A change whose joint entry never committed may be lost with the old
+leader; `GET /admin/cluster/members` shows which.
+
+**A removed node.** A node becomes removed when a peer answers it `REMOVED`, or when its ID is
+retired and the committed membership no longer holds it. A learner hears no more `AppendEntries`
+once it is removed, so after 6 s of silence it asks its leader with `GetNodeInfo`, and the
+leader answers `REMOVED`. A removed node stops voting and campaigning, writes a mark to
+`raft.db` so it stays removed after a restart, and its `/readyz` answers `503` `removed`
+(`src/cluster/removal.rs`).
+
+**Peer identity.** Every peer RPC carries the cluster ID and the sender's and receiver's node
+IDs, and every peer certificate names its node ID (URI SAN `urn:hearth:node:<id>`,
+`src/cluster/peer_identity.rs`). A node refuses an RPC meant for another node (`WRONG_NODE`),
+from another cluster (`WRONG_CLUSTER`), from a retired ID (`REMOVED`), or whose certificate
+names another node (`CERTIFICATE_MISMATCH`). A node without a cluster ID adopts the first one
+from a leader RPC its Raft accepts, and has it in `raft.db` before it answers. A node serves a
+Raft RPC (`AppendEntries`, `InstallSnapshot`, `Vote`) from a sender its own membership lacks,
+because a node that is behind holds an older membership (#988). It refuses a forwarded write, a
+forwarded membership call and `GetNodeInfo` from a node that is not a member (`NOT_A_MEMBER`).
+
+What this does not cover:
+
+- A node restarted by hand under its old, still-member ID on an empty data directory has
+  forgotten its Raft vote, and the checks above do not detect it: it has the right certificate
+  and adopts the cluster ID. Raft's safety proof assumes a node never forgets its vote. The
+  guides forbid it: a replacement always gets a new ID. Fencing it is left to a later change
+  (the change's design, Open Question 1).
+- Since #988, a holder of a cluster-CA certificate for a node ID that is not retired, who also
+  knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. openraft 0.9.25
+  has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
+  accepted this on 2026-12-01: a stolen node certificate is already a compromised node.
+- The catch-up time and memory of an add at 1,000,000 users are not measured yet
+  (`cluster-membership-changes` task 4.4).
+- `POST /admin/cluster/transfer-leadership` is an untargeted step-down: openraft 0.9.25 has no
+  targeted transfer. Shutdown does not call it (G6).
 
 ---
 
@@ -270,11 +370,9 @@ are build steps for finishing cluster mode, not regressions.
 |---|---|---|---|
 | **G3** | Section 7 | The snapshot builder skips only the two applied-state rows (`state_machine.rs:204`). Tracker rows travel to the installing node and replace its own. | Exclude node-local key families from snapshot build and from the install's delete phase. |
 | **G4** | W7 | The audit chain head is read and written under a per-node mutex, then written with a plain `write_batch` (`src/audit/engine.rs:682`, `850`, `1166-1199`). Nothing stops two nodes from chaining from the same head. | Make the head advance a conditional Raft command, or append on the leader only. |
-| **G5** | Section 6 | No `add_learner` / `change_membership`. | Online membership changes (joint consensus) with an admin API. |
 | **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | Shutdown calls only `raft.shutdown()` (`src/main.rs:3155` → `engine.rs:546-552`). | Step down before the drain when the node is leader. |
-| **G7** | W6 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
+| **G7** | W8 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
 | **G8** | C3 | `leader_timestamp` is discarded at apply (`state_machine.rs:499-531`). | Apply the leader's timestamp to replicated records, or drop the C3 promise. |
-| **G9** | Section 6 | Replacing a node reuses its ID with an empty data directory, which discards its saved vote. If that node is the lowest ID, it also self-initialises on start (`engine.rs:493-497`). The leader also still records the entries the node had: in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking (`progress/entry/mod.rs:267`; the release profile checks overflow and aborts on panic). | A replacement procedure that does not reuse a voter's identity — needs G5. |
 
 Closed:
 
@@ -282,6 +380,8 @@ Closed:
 |---|---|---|
 | **G1** | R2, V2 | OpenSpec change `cluster-read-fencing` (2026-11): the read gate's contact check, the leader's quorum-ack age on each `AppendEntries`, the apply wait, and the credential checks that ask the gate before any cache. Before it, the gate measured only the unapplied backlog, and a partitioned follower or a deposed leader served reads and accepted revoked sessions with no time limit. |
 | **G2** | R3, R4 | The same change: a snapshot install holds the gate closed from before its delete phase until a contact after the cache rebuild. Before it, reads during an install saw a partly installed store. |
+| **G5** | Section 6 | OpenSpec change `cluster-membership-changes` (#942; PRs #955 to #995, 2026-11 and 2026-12): the `/admin/cluster/members` routes and the `hearth cluster members` CLI add, promote, remove and replace members on a running cluster, through joint consensus, one change at a time (section 6, W6). Before it, no code called `add_learner` or `change_membership`: a dead voter stayed a voter, and a 3-node cluster with one dead node tolerated no further failure. |
+| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. Restarting a live member's ID on an empty data directory is still not detected (section 6), and stays forbidden. |
 
 ---
 
@@ -304,8 +404,8 @@ G-item and flips to **pass** when the G-item lands (`jepsen/expectations.edn`).
 | R3, R4 | `snapshot` | Cut one node off, write past the snapshot point, heal; read the node while it installs the snapshot | Timed partition; `read_lag_threshold_ms` raised for this test only | No read goes backwards or misses data; at least one install logged | pass |
 | V1 | `revocation` | Revoke a session, then validate it on every node | Delays on the peer links | Rejected on every node within the V1 bound | pass |
 | V2 | `revocation-isolated` | Cut one node off, revoke a session elsewhere, validate it on the cut-off node | Timed partition | The cut-off node never accepts the session after the bound | pass |
-| Section 6 | `replace` | The `set` workload on 3 voters and 2 spare nodes while voters are replaced: the voter is killed, a free node starts with a Raft ID never used and `cluster.join_existing`, and the admin API adds it and puts it in the voter's place | Partitions, the replacement, `kill -9` of the leader a few ms into a replace call | The `set` checkers on every member after the heal; the membership checker | pass |
-| Section 6 | `membership` | The `set` and `register` workloads on 3 voters and 2 spare nodes while the admin API adds learners (new IDs, `cluster.join_existing`), promotes them, removes members and replaces voters | Partitions, `kill -9` and restart, `kill -9` of the leader a few ms into a membership call | The `set` and `register` checkers on every member after the heal; the membership checker: every live member reports the same membership, one the history's acknowledged and unknown calls can produce, with no voter whose removal was acknowledged and at least 3 voters | pass |
+| W6, section 6 | `replace` | The `set` workload on 3 voters and 2 spare nodes while voters are replaced: the voter is killed, a free node starts with a Raft ID never used and `cluster.join_existing`, and the admin API adds it and puts it in the voter's place | Partitions, the replacement, `kill -9` of the leader a few ms into a replace call | The `set` checkers on every member after the heal; the membership checker | pass |
+| W6, section 6 | `membership` | The `set` and `register` workloads on 3 voters and 2 spare nodes while the admin API adds learners (new IDs, `cluster.join_existing`), promotes them, removes members and replaces voters | Partitions, `kill -9` and restart, `kill -9` of the leader a few ms into a membership call | The `set` and `register` checkers on every member after the heal; the membership checker: every live member reports the same membership, one the history's acknowledged and unknown calls can produce, with no voter whose removal was acknowledged and at least 3 voters | pass |
 | — | `noop` | No client operations | none | Setup, faults, log collection and convergence work | pass |
 
 The `snapshot` test raises `cluster.read_lag_threshold_ms`, so the lag hold cannot hide a
