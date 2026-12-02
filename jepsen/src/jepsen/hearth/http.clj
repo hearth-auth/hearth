@@ -1,15 +1,17 @@
 (ns jepsen.hearth.http
   "The shared HTTPS client and the outcome mapping of design decision 6:
 
-    | Hearth answer                               | Write   | Read    |
-    |---------------------------------------------|---------|---------|
-    | 2xx                                         | :ok     | :ok     |
-    | 503 HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN    | :info   | :fail   |
-    | 503 HEARTH_CLUSTER_UNAVAILABLE              | :fail   | :fail   |
-    | timeout, or connection broken mid-request   | :info   | :fail   |
-    | connection refused (nothing was sent)       | :fail   | :fail   |
-    | any other error                             | :fail   | :fail   |
+    | Hearth answer                                 | Write   | Read    |
+    |-----------------------------------------------|---------|---------|
+    | 2xx                                           | :ok     | :ok     |
+    | 503 HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN      | :info   | :fail   |
+    | 503 HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN | :info   | :fail   |
+    | 503 HEARTH_CLUSTER_UNAVAILABLE                | :fail   | :fail   |
+    | timeout, or connection broken mid-request     | :info   | :fail   |
+    | connection refused (nothing was sent)         | :fail   | :fail   |
+    | any other error                               | :fail   | :fail   |
 
+  A membership call (an add, promote, remove or replace) is a write.
   Every :fail and :info keeps the HTTP status and the Hearth error code, or
   the client error, in the op's :error."
   (:require [clojure.data.json :as json]
@@ -25,6 +27,7 @@
            (javax.net.ssl SSLContext TrustManagerFactory)))
 
 (def unknown-code "HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN")
+(def membership-unknown-code "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN")
 (def unavailable-code "HEARTH_CLUSTER_UNAVAILABLE")
 
 (def default-timeout-ms
@@ -57,7 +60,7 @@
         (<= 200 status 299)
         {:type :ok}
 
-        (and (= kind :write) (= status 503) (= code unknown-code))
+        (and (= kind :write) (= status 503) (#{unknown-code membership-unknown-code} code))
         {:type :info :error {:status status :code code}}
 
         :else

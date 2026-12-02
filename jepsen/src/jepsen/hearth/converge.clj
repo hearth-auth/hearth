@@ -1,7 +1,9 @@
 (ns jepsen.hearth.converge
   "The heal-and-converge phase (design decision 8; spec \"Final reads follow
   a heal\"). After the faults heal, a :converge op waits until every node
-  reports the same last_applied_index in GET /admin/cluster/status. The
+  reports the same last_applied_index in GET /admin/cluster/status. Every
+  node is every node the harness does not hold down: a membership test holds
+  down the nodes that host no member. The
   checker marks a test invalid when that never happened, and names the
   nodes that stayed behind."
   (:require [clojure.string :as str]
@@ -92,7 +94,7 @@
           {:status (:status r) :body (:body r)}))))
 
 (defn nemesis
-  "Handles {:f :converge}: waits for every node to reach the same
+  "Handles {:f :converge}: waits for every running node to reach the same
   last_applied_index. Compose it with the fault nemeses."
   [opts]
   (reify
@@ -105,7 +107,7 @@
       (invoke! [_ test op]
         (let [fetch  (status-fetcher (:db test))
               result (await-convergence
-                       fetch (:nodes test)
+                       fetch (hdb/running-nodes (:db test) test)
                        {:timeout-ms (:recovery-timeout-ms
                                       opts default-recovery-timeout-ms)})]
           (if (:converged? result)

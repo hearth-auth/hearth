@@ -125,10 +125,11 @@
      :checker         (checker)}))
 
 (defn agree-checker
-  "Valid when every node has a final read of every written key and, per key,
-  all those reads return the same value. A node's final read of a key is its
-  last :ok read of it; each read carries the :node it ran on."
-  []
+  "Valid when every node `(nodes-of test history)` names has a final read of
+  every written key and, per key, all those reads return the same value. A
+  node's final read of a key is its last :ok read of it; each read carries
+  the :node it ran on."
+  [nodes-of]
   (reify checker/Checker
     (check [_ test history _opts]
       (let [ks       (into (sorted-set)
@@ -141,13 +142,14 @@
                              {}
                              (filter #(and (= :read (:f %)) (= :ok (:type %)))
                                      history))
+            nodes    (nodes-of test history)
             unread   (into (sorted-map)
                            (keep (fn [k]
                                    ; contains?, not the map as a predicate:
                                    ; nil is a value a node read.
                                    (let [read    (get finals k {})
                                          missing (vec (remove #(contains? read %)
-                                                              (:nodes test)))]
+                                                              nodes))]
                                      (when (seq missing) [k missing]))))
                            ks)
             disagree (into (sorted-map)
@@ -161,11 +163,13 @@
          :disagree disagree}))))
 
 (defn checker
-  "Knossos per key, plus `agree-checker`. The model starts at nil: a key
-  whose writes all failed reads as nil."
-  []
-  (checker/compose
-    {:linear (independent/checker
-               (checker/linearizable {:model     (model/register nil)
-                                      :algorithm :linear}))
-     :agree  (agree-checker)}))
+  "Knossos per key, plus `agree-checker` over the nodes `nodes-of` names
+  (default: every node of the test). The model starts at nil: a key whose
+  writes all failed reads as nil."
+  ([] (checker (fn [test _history] (:nodes test))))
+  ([nodes-of]
+   (checker/compose
+     {:linear (independent/checker
+                (checker/linearizable {:model     (model/register nil)
+                                       :algorithm :linear}))
+      :agree  (agree-checker nodes-of)})))

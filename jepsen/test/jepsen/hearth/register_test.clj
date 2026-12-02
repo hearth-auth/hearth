@@ -43,9 +43,11 @@
   [op-pairs]
   (mapcat (fn [x] (if (map? (first x)) [x] x)) op-pairs))
 
+(defn- history [op-pairs]
+  (h/history (vec (apply concat (flatten-pairs op-pairs)))))
+
 (defn- check [& op-pairs]
-  (let [hist (h/history (vec (apply concat (flatten-pairs op-pairs))))]
-    (checker/check (register/checker) test-map hist {})))
+  (checker/check (register/checker) test-map (history op-pairs) {}))
 
 (deftest the-last-acknowledged-value-on-every-node-is-valid
   (let [r (check (write 0 :a 1 :ok)
@@ -102,3 +104,14 @@
   (is (nil? (register/parse-value "init")))
   (is (nil? (register/parse-value nil)))
   (is (= "v3" (register/render-value 3))))
+
+(deftest the-nodes-to-read-can-come-from-the-history
+  (testing "a test that changes the membership reads the members after the heal"
+    (let [members (fn [_test _history] ["n1" "n2"])
+          check   #(checker/check (register/checker members) test-map (history %) {})]
+      (is (true? (:valid? (check [(write 0 :a 1 :ok)
+                                  (final-read 10 "n1" :a 1)
+                                  (final-read 11 "n2" :a 1)]))))
+      (let [r (check [(write 0 :a 1 :ok) (final-read 10 "n1" :a 1)])]
+        (is (false? (:valid? r)))
+        (is (= {:a ["n2"]} (get-in r [:agree :unread])) (pr-str r))))))

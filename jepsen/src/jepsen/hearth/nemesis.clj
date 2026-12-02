@@ -63,9 +63,10 @@
 
 (defn package
   "A map with :nemesis, :generator (the faults, staggered by `interval`
-  seconds), :final-generator (heal every fault, restart killed nodes, then
-  :converge) and :perf. `fault-names` are keys of `faults`."
-  [{:keys [db fault-names interval recovery-timeout-ms]}]
+  seconds), :final-generator (heal every fault, restart killed nodes, run
+  `after-heal` when given, then :converge) and :perf. `fault-names` are
+  keys of `faults`."
+  [{:keys [db fault-names interval recovery-timeout-ms after-heal]}]
   ; Only the packages the faults need. combined/nemesis-package would add
   ; its file-corruption nemesis, whose setup downloads a tool onto every node.
   (let [opts (combined-opts db fault-names interval)
@@ -80,8 +81,10 @@
                         (n/compose [(:nemesis pkg) conv])
                         conv)
      :generator       (:generator pkg)
-     :final-generator (gen/phases (gen/log "Healing every fault")
-                                  (:final-generator pkg)
-                                  (gen/log "Waiting for the nodes to converge")
-                                  {:type :info :f :converge})
+     :final-generator (apply gen/phases
+                             (remove nil? [(gen/log "Healing every fault")
+                                           (:final-generator pkg)
+                                           after-heal
+                                           (gen/log "Waiting for the nodes to converge")
+                                           {:type :info :f :converge}]))
      :perf            (:perf pkg)}))
