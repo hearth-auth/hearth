@@ -32,6 +32,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   token, a bad `--url` or `--ca-cert`) exits `2`.
 
 ### Fixed
+- **Cluster mode: a node that is behind accepts a leader its old membership lacks** (#988).
+  Once a node that replaced a voter became the leader, every node it added installed a snapshot
+  older than that leader, then refused all its replication with `NOT_A_MEMBER`. The add never
+  caught up, and each promote or replace answered `409` `HEARTH_CLUSTER_LEARNER_NOT_READY`
+  (`not_caught_up`) until leadership moved. A follower that missed the entry that added its
+  leader refused it the same way. A node now serves `AppendEntries`, snapshot chunks and vote
+  requests whatever membership it holds; the certificate, node ID, cluster ID and `REMOVED`
+  checks still apply. `NOT_A_MEMBER` now refuses only a forwarded write, a forwarded membership
+  call or a promotion preflight from a node outside the membership.
 - **Cluster mode: a node elected leader during its start-up no longer exits** (#983). A node
   started with `cluster.join_existing` that a replace or promote made a voter could win an
   election while it still applied its log backlog. Its reads were fenced, and it exited with
@@ -39,6 +48,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   system realm and its reads are served, then starts. A restarted voter elected while it
   still applies entries waits the same way, within the 120 s start-up window. While a node
   waits, it logs why at most once every 30 s. Other read errors still stop start-up.
+- **Cluster mode: a node that catches up no longer exits at start-up on a fenced read** (#991).
+  A learner that still applied its log backlog, or a restarted node far behind, could open its
+  start-up window on one served read and have the next read fenced for replication lag: the
+  backlog grows and shrinks as entries arrive. The node exited with code 1 and `cluster
+  unavailable (replication lag)`, and did not start again. Now a start-up read that this fence
+  refuses makes the node wait in its start-up window again and read again, logging why at most
+  once every 30 s. A joining node waits with no deadline, as before; any other node still stops
+  120 s after its start-up began, with an error that names its log backlog. Other read errors
+  still stop start-up.
 - **Cluster mode: a node stopped during a Raft snapshot install starts again on its own**
   (#982). Before, every start of such a node exited with `torn Raft snapshot restore detected:
   marker file '…/SNAPSHOT_RESTORE_IN_PROGRESS'`, and the documented recovery (delete the marker)
