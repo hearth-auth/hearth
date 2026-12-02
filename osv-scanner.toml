@@ -189,6 +189,117 @@ reason = "Same websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.
 id = "GHSA-v674-7268-hvqh"
 reason = "Same websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.24 under webpack-dev-server 5.2.6; the fix is 0.8.1. A client that sends a close frame and keeps its half of the socket open can make the server buffer the data it keeps sending until it runs out of memory. webpack-dev-server (local preview only) loads sockjs only when webSocketServer is 'sockjs'; the default is 'ws' and neither Docusaurus 3.10.1 nor docs-site changes it (read 2026-12-01), so this code never runs. CI only builds the static site. Revisit when webpack-dev-server drops sockjs or sockjs accepts websocket-driver >= 0.8.1."
 
+# tar advisories published on the evening of 2026-12-01, after the batch above.
+# All hit one copy: tar 7.5.22 bundled inside the npm CLI 11.21.1 in the root
+# package-lock.json (release tooling, dev scope), pulled in by
+# @semantic-release/npm 13.2.0, which requires npm ^11.6.2. A lockfile cannot
+# change a bundled copy, and no npm release bundles a fixed tar: npm 11.21.3
+# (the newest 11.x) and 12.2.3 (latest) still require tar ^7.5.22 and bundle
+# 7.5.22 (registry and npm/cli tags, checked 2026-12-01). The fixes are tar
+# 7.5.24 for GHSA-ph3c-p786-j4rp, 8.0.2 for GHSA-7c32-79xj-j3jp and 8.0.0 for
+# the rest.
+# Where this npm runs. In CI, only in the `release typescript` job of
+# semantic-release.yml: sdks/typescript/.releaserc.json sets npmPublish: false
+# and no tarballDir, so @semantic-release/npm runs one command, `npm version
+# <next> --no-git-tag-version --allow-same-version`, which rewrites the version
+# in package.json and package-lock.json and reads or writes no archive (no
+# whoami, pack or publish). The job's `npm ci --ignore-scripts` is the runner's
+# own npm. On a developer machine, a root `npm install` with scripts enabled
+# (no doc or Makefile target runs one) starts scripts/patch-shrinkwrap.js, whose
+# `npm install --ignore-scripts` finds this npm in node_modules/.bin and
+# extracts npm registry tarballs of the root tooling through pacote (node-gyp,
+# the bundle's other extractor, runs only for install scripts, which that
+# reinstall skips). pacote passes tar a filter that drops every Link and
+# SymbolicLink entry before tar's Unpack sees it (tar checks the filter before
+# it queues or reserves an entry), and strips the top directory. No npm release
+# bundles tar 8, so a developer's own npm, which runs the first install, has
+# the same exposure. Revisit all of these when npm bundles tar >= 8.0.2.
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-3wwj-8j6r-q339"
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0); the fix is tar 8.0.0, which no npm release bundles (npm 11.21.3 and 12.2.3 bundle 7.5.22, checked 2026-12-01). A symlink whose target goes through an earlier in-archive symlink and then `..` (`sub/up -> ..`, `esc -> sub/up/..`) is created pointing outside the extraction directory. Not reached: in CI this npm runs only `npm version`, which reads no archive, and its only extraction path, pacote on a developer's root `npm install`, drops every Link and SymbolicLink entry, so no link is created. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-4pf9-5fpx-xmr6"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A directory and two symlinks leave a symlink whose target escapes the extraction directory through an in-archive symlink chain. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every link entry; the advisory itself notes that npm filters links from package artifacts. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-6wwr-g865-f46r"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A second symlink whose target goes through a first in-archive symlink and then `..` passes the lexical containment check but resolves outside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-72fp-85cc-g945"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A four-byte file with the zstd magic crashes a process that lists or extracts it on a Node runtime without native zstd (Node 18, 20, 21, 22.0-22.14, 23.0-23.7); availability only. Not reached: in CI this npm runs only `npm version` (no archive), on Node 22.15 or later; the worst case is a developer's root `npm install` on an old Node crashing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-7c32-79xj-j3jp"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.2, which no npm release bundles. Path-reservation bookkeeping grows with component count times path length, is not bounded for linkpath or long components, and is never released during an extraction, so a small archive exhausts memory or CPU; availability only. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` stalling on a malicious registry tarball, which any current npm would do too. Revisit when npm bundles tar >= 8.0.2."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-98v3-7xjr-fg83"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A Link or SymbolicLink entry whose linkpath is an ancestor or descendant of its own path leaves the path-reservation queue unsatisfiable, so async extraction hangs forever; availability only. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, filters link entries out in tar's parser before they are reserved (tar 7.5.22 parse.js, read 2026-12-01). Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-ffhw-4r4q-5cwv"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A global PAX header's linkpath is copied onto every entry that tar.Parser or tar.list() returns, File and Directory entries included, with no warning under strict; the advisory lists tar.x as unaffected. Not reached: npm 11.21.1 extracts only through tar.x (pacote, node-gyp), and its tar.list callers (the pack/publish file summary, `npm diff`) read entry.path, never entry.linkpath (read 2026-12-01); in CI it runs only `npm version`. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-gvrf-jx37-rjv5"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A `..` after a symlink the archive created earlier (`l1 -> .`, `esc -> l1/../..`) passes the lexical check and plants a symlink that points outside the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-hqgx-p3r3-2cfg"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. On non-Windows hosts the containment check counts a backslash in a symlink target as a separator while the kernel does not, so a padded `..` run escapes the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-jmj2-9c5q-vw73"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A symlink entry whose path ends in `/.` is checked one level shallower than where it is created, so one `..` of its target escapes the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-mhqm-9wj8-w7r4"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. The symlink containment check is lexical, so `s1 -> .` followed by `s2 -> s1/../secret.txt` passes it while the kernel resolves `s2` outside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-mpg7-vg3p-wc3m"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A newline in a PAX value is read as a record boundary, so an archive can forge PAX records such as path; on Windows with npm's strip: 1 this overwrites an installed package's package.json and its injected postinstall runs. Not reached: in CI this npm runs only `npm version` (no archive) on Linux; its only extraction path, a developer's root `npm install` re-run by scripts/patch-shrinkwrap.js, passes --ignore-scripts, and on POSIX tar still keeps the forged path inside the package's own directory. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-p96f-8xj2-g85p"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. Consecutive PAX headers make node-tar treat a block inside a PAX body as a real entry, which another tar reader does not see and which can create or truncate a file inside the extraction directory. It matters only when a different tool inspects an archive before node-tar extracts it. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-ph3c-p786-j4rp"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 7.5.24 (2026-11-26), which no npm release bundles: npm 11.21.3, the newest 11.x, was published on 2026-11-17 and bundles 7.5.22. A PAX size of Infinity passes validation, so every later entry is silently swallowed, and re-packing such an entry throws an uncaught exception; availability only. Not reached: in CI this npm runs only `npm version`, which neither reads nor re-packs an archive; the worst case is a developer's root `npm install` losing files of a malicious registry tarball. Revisit when npm bundles tar >= 7.5.24."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-qv2w-fc3h-pm27"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. ReadEntry still applies a PAX size to GNU and PAX meta entries, so node-tar frames an archive differently from other tar tools (a file a scanner did not see can be extracted) and can exceed its meta-entry memory limit. It matters only when a different tool inspects an archive before node-tar extracts it. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-rgjp-p5j7-w36x"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. PAX records are split on newlines instead of by their length prefix, so a newline in a value drops the real record and can forge path, size, linkpath, mode or mtime, which other tar readers see differently; default extraction stays inside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-wpwg-r92p-fjjh"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. Name truncation at the first NUL misses a NUL followed by a line terminator, so the name keeps a NUL: async extraction throws and crashes a caller that does not catch it, and with strip other tools read a different name. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` failing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+
 # GHSA-g7r4-m6w7-qqqr (esbuild dev-server file read on Windows) was removed on
 # 2026-09-08 by audit 2026-08-28 §4.12#15. Its reason called esbuild an
 # "sdks/node devDependency"; esbuild is not installed in sdks/node,
