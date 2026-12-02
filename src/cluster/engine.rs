@@ -525,9 +525,15 @@ impl ClusterEngine {
         // Closed until the first contact: a node that has just started has
         // not yet heard from any leader.
         let read_gate = Arc::new(ReadGate::new(threshold));
+        let last_purged = openraft::storage::RaftLogStorage::get_log_state(&mut log_store)
+            .await
+            .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?
+            .last_purged_log_id;
         let slot = Arc::clone(&observer_slot);
+        // A node stopped during a snapshot install whose log openraft had
+        // already purged for it finishes the install here (#982).
         let state_machine = tokio::task::spawn_blocking(move || {
-            HearthStateMachine::with_observer_slot(sm_engine, slot)
+            HearthStateMachine::open(sm_engine, slot, last_purged)
         })
         .await
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
@@ -535,10 +541,7 @@ impl ClusterEngine {
         .with_read_gate(Arc::clone(&read_gate));
         let retired = state_machine.retired_nodes();
         if state_machine.has_no_applied_state() {
-            let log_state = openraft::storage::RaftLogStorage::get_log_state(&mut log_store)
-                .await
-                .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
-            refuse_restart_without_applied_state(log_state.last_purged_log_id)?;
+            refuse_restart_without_applied_state(last_purged)?;
         }
 
         // Taken before `Raft::new` consumes the store; share its database.

@@ -11,4 +11,5 @@
  "staleness"  :pass
  "audit"      {:xfail "G4"}
  "snapshot"   :pass
- "replace"    {:xfail "G9"}}
+ "replace"    :pass
+ "membership" :pass}

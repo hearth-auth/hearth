@@ -66,3 +66,14 @@
                             (final-read 2 "n3" [1 2])))]
       (is (false? (:valid? r)))
       (is (= #{2} (get-in r [:every-node :unexpected])) (pr-str r)))))
+
+(deftest the-nodes-to-read-can-come-from-the-history
+  (testing "a test that changes the membership reads the members after the heal"
+    (let [members (fn [_test _history] ["n1" "n2"])
+          check   #(checker/check (hset/checker members) test-map % {})]
+      (is (true? (:valid? (check (history (add 0 1 :ok)
+                                          (final-read 0 "n1" [1])
+                                          (final-read 1 "n2" [1]))))))
+      (let [r (check (history (add 0 1 :ok) (final-read 0 "n1" [1])))]
+        (is (false? (:valid? r)))
+        (is (= ["n2"] (get-in r [:every-node :unread])) (pr-str r))))))

@@ -955,8 +955,19 @@ mod tests {
         assert_eq!(refusal(wrong_target), PeerRefusal::WrongNode);
         let wrong_cluster = send(&handler, &ca, (Some(B), 1, 2), 1).await;
         assert_eq!(refusal(wrong_cluster), PeerRefusal::WrongCluster);
-        let non_member = send(&handler, &ca, (Some(A), 7, 2), 7).await;
-        assert_eq!(refusal(non_member), PeerRefusal::NotAMember);
+        // A non-member is refused its forwarded calls only (#988).
+        let non_member = handler
+            .serve_forward_write(
+                &metadata(Some(A), 7, 2),
+                Some(&cert_of(&ca, 7)),
+                ForwardWriteRequest { payload: vec![] },
+            )
+            .await
+            .expect_err("a non-member's forwarded write was served");
+        assert_eq!(
+            PeerRefusal::from_status(&non_member),
+            Some(PeerRefusal::NotAMember)
+        );
         let retired = send(&handler, &ca, (Some(A), 3, 2), 3).await;
         assert_eq!(refusal(retired), PeerRefusal::Removed);
         let wrong_cert = send(&handler, &ca, (Some(A), 1, 2), 5).await;
@@ -1027,6 +1038,120 @@ mod tests {
             );
         }
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
+    }
+
+    /// Sends node 2 one RPC of each kind, with `md` and `certs`. Returns
+    /// each kind with its refusal, `None` when it was served.
+    async fn refusal_of_each_kind(
+        handler: &RaftRpcHandler<FakeDispatch>,
+        md: &MetadataMap,
+        certs: &[CertificateDer<'static>],
+    ) -> Vec<(PeerRpc, Option<PeerRefusal>)> {
+        let certs = Some(certs);
+        let refused = |status: Option<Status>| {
+            status.map(|s| PeerRefusal::from_status(&s).expect("a peer refusal"))
+        };
+        vec![
+            (
+                PeerRpc::AppendEntries,
+                refused(handler.serve_append_entries(md, certs, aer()).await.err()),
+            ),
+            (
+                PeerRpc::InstallSnapshot,
+                refused(
+                    handler
+                        .serve_install_snapshot(
+                            md,
+                            certs,
+                            InstallSnapshotRequest { payload: vec![] },
+                        )
+                        .await
+                        .err(),
+                ),
+            ),
+            (
+                PeerRpc::Vote,
+                refused(
+                    handler
+                        .serve_vote(md, certs, VoteRequest { payload: vec![] })
+                        .await
+                        .err(),
+                ),
+            ),
+            (
+                PeerRpc::ForwardWrite,
+                refused(
+                    handler
+                        .serve_forward_write(md, certs, ForwardWriteRequest { payload: vec![] })
+                        .await
+                        .err(),
+                ),
+            ),
+            (
+                PeerRpc::ForwardMembershipChange,
+                refused(
+                    handler
+                        .serve_forward_membership_change(
+                            md,
+                            certs,
+                            ForwardMembershipChangeRequest { payload: vec![] },
+                        )
+                        .await
+                        .err(),
+                ),
+            ),
+            (
+                PeerRpc::GetNodeInfo,
+                refused(
+                    handler
+                        .serve_get_node_info(md, certs, GetNodeInfoRequest {})
+                        .await
+                        .err(),
+                ),
+            ),
+        ]
+    }
+
+    /// #988: a node that is behind holds a membership that may lack its
+    /// current leader, or a voter that asks for its vote. It serves the Raft
+    /// RPCs of a sender its membership lacks, and refuses that sender's
+    /// forwarded write, forwarded membership call and preflight with
+    /// `NOT_A_MEMBER`. A retired node is refused every RPC with `REMOVED`.
+    #[tokio::test]
+    async fn a_non_member_is_served_its_raft_rpcs_and_refused_its_other_calls() {
+        let ca = TestCa::new();
+        let dispatch = FakeDispatch::new(ClusterIdentity::in_memory(Some(A)), false);
+        let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+
+        let md = metadata(Some(A), 7, 2);
+        let got = refusal_of_each_kind(&handler, &md, &cert_of(&ca, 7)).await;
+        assert_eq!(
+            got,
+            vec![
+                (PeerRpc::AppendEntries, None),
+                (PeerRpc::InstallSnapshot, None),
+                (PeerRpc::Vote, None),
+                (PeerRpc::ForwardWrite, Some(PeerRefusal::NotAMember)),
+                (
+                    PeerRpc::ForwardMembershipChange,
+                    Some(PeerRefusal::NotAMember)
+                ),
+                (PeerRpc::GetNodeInfo, Some(PeerRefusal::NotAMember)),
+            ]
+        );
+        assert_eq!(
+            dispatch.served.load(Ordering::SeqCst),
+            3,
+            "only the three Raft RPCs reached the dispatcher"
+        );
+
+        let md = metadata(Some(A), 3, 2);
+        let got = refusal_of_each_kind(&handler, &md, &cert_of(&ca, 3)).await;
+        assert!(
+            got.iter().all(|(_, r)| *r == Some(PeerRefusal::Removed)),
+            "a retired node is refused every RPC: {got:?}"
+        );
+        assert_eq!(dispatch.served.load(Ordering::SeqCst), 3);
     }
 
     /// Task 2.10: a `GetNodeInfo` that passes the identity checks gets the

@@ -359,16 +359,36 @@ prevents the advisory lock from working on the next run.
 
 ### Failure shape
 
-After a follower crash or kill during Raft snapshot install, Hearth refuses to
-start and prints:
+A cluster node stopped (crash, `kill -9`, power cut) during a Raft snapshot
+install finishes the install itself at its next start, with no operator step
+(#982). Its log shows:
+
+```
+WARN storage: a stopped process left a Raft snapshot restore torn; finishing it before the store opens
+INFO cluster: finished a snapshot install that a stopped process left unfinished
+```
+
+This section is for the case where it cannot. Hearth then refuses to start
+and prints one of:
 
 ```
 ERROR storage: torn Raft snapshot restore detected: marker file
                '/var/lib/hearth/data/SNAPSHOT_RESTORE_IN_PROGRESS'
-               (snapshot <id>) was left by a process killed between
-               Phase 1 (delete) and Phase 2 (replay); delete the
-               marker file and restart so the node can re-request
-               the snapshot from the leader, or wipe the data directory entirely
+               (snapshot <id>) was left by a process stopped during a Raft
+               snapshot install; start the node in cluster mode, which
+               finishes the install from the snapshot file it received;
+               do not delete the marker file
+```
+
+```
+ERROR storage: torn Raft snapshot restore detected: marker file
+               '/var/lib/hearth/data/SNAPSHOT_RESTORE_IN_PROGRESS'
+               (snapshot <id>) was left by a process stopped during a Raft
+               snapshot install, and the install cannot be finished at
+               start-up: no whole file of snapshot <id> is in
+               /var/lib/hearth/data/raft-snapshots/; do not delete the
+               marker file or wipe the data directory; see "Torn Raft
+               snapshot restore" in docs/guides/disaster-recovery.md
 ```
 
 ### Why this happens
@@ -380,44 +400,31 @@ Hearth's Raft snapshot install is a two-phase operation:
 
 The snapshot itself is a file the node received into `{data_dir}/raft-snapshots/`
 and checked whole before Phase 1. Files there are rebuilt or received again as needed:
-the directory needs no backup, and at startup the node removes files it cannot use.
+the directory needs no backup, and at startup the node removes files it cannot use,
+after it has finished any install that needs one.
 
 Before Phase 1 begins, the engine writes `{data_dir}/SNAPSHOT_RESTORE_IN_PROGRESS`
-durably to disk. After Phase 2 completes, the marker is removed. If the node is
-killed between the two phases, the marker remains and the data directory contains
-a partial (empty or mixed) state. Hearth refuses to serve reads from this state
-rather than silently returning incorrect data.
+durably to disk. After Phase 2 completes and the snapshot file is kept, the marker
+is removed. If the node stops in between, the marker remains and the data
+directory holds a partial (empty or mixed) state. Hearth never serves reads from
+this state. A node started in cluster mode runs both phases again from the
+received snapshot file, then removes the marker and starts. Only if that file is
+gone or damaged (a disk fault, or a power cut before the file's directory entry
+reached the disk) does the node refuse to start.
 
 ### Recovery
 
-The node needs to receive the snapshot again from the leader. The recovery steps
-depend on whether the cluster is healthy.
+**The first message** (start the node in cluster mode): the data directory was
+opened by something that does not finish a snapshot install, such as
+`hearth serve` without the node's `cluster:` configuration, or an offline
+command. Start the node with its usual cluster configuration.
 
-**Cluster is healthy (preferred path):**
+**Do not delete the marker file.** Without it the node opens a store that holds
+part of one state and part of another, and with a purged Raft log it is refused
+anyway (`this node's Raft log is purged through index N but its data directory
+holds no persisted applied state …`).
 
-1. Delete the marker file:
-
-   ```bash
-   rm /var/lib/hearth/data/SNAPSHOT_RESTORE_IN_PROGRESS
-   ```
-
-2. Restart the node:
-
-   ```bash
-   systemctl start hearth
-   ```
-
-The node re-joins the cluster, the leader detects that it is behind, and
-re-sends the snapshot. Phase 1 + Phase 2 run to completion; the marker
-is removed automatically.
-
-If the node's Raft log has been purged, this restart is refused instead
-(`this node's Raft log is purged through index N but its data directory
-holds no persisted applied state …`): Phase 1 removed the node's persisted
-applied index, and the log no longer holds the entries to rebuild from.
-The node cannot rejoin. Use the path below.
-
-**The restart is refused, or the cluster has no leader:**
+**The second message** (the install cannot be finished):
 
 There is no safe way to bring this one node back. **Do not wipe its data
 directory and start it empty.** The data directory holds `raft.db`, and a

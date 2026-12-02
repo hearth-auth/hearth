@@ -629,6 +629,83 @@ async fn a_dead_voter_is_replaced_by_a_learner_in_one_joint_change() {
     cluster.shutdown();
 }
 
+/// Stops node `id`: its Raft core and its peer server.
+async fn stop(cluster: &ThreeNodes, id: u64) {
+    cluster.node(id).cluster.shutdown().await;
+    cluster.node(id).server.abort();
+}
+
+/// #988: node 4 replaces a dead voter. It caught up from the snapshot the
+/// leader took before the add, whose membership is voters 1, 2 and 3, and
+/// keeps that snapshot. Once node 4 leads, it sends that snapshot to learner
+/// 5, so node 5 holds a membership without its leader. Node 5 still takes
+/// node 4's entries, catches up and is promoted.
+///
+/// Node 4 is made the leader by stopping the other old voter: the first
+/// leader then steps down without standing, and node 4 is the only voter
+/// left that can win.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_sent_a_snapshot_older_than_its_leader_catches_up_and_is_promoted() {
+    let mut cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let first = cluster.leader_id;
+    let leader = Arc::clone(&cluster.leader().cluster);
+    write(&leader, &realm, 0..10).await;
+    wait_converged(&cluster.engines(), WAIT).await;
+    let followers: Vec<u64> = cluster.followers().iter().map(|n| n.id).collect();
+    let (dead, kept) = (followers[0], followers[1]);
+    stop(&cluster, dead).await;
+
+    let addr = cluster.start_spare(4).await.addr.clone();
+    let added = leader.add_learner(4, addr).await.unwrap();
+    let MembershipChange::Committed {
+        log_index: four_added,
+    } = added
+    else {
+        panic!("the add proposed no membership entry: {added:?}");
+    };
+    let four = Arc::clone(&cluster.node(4).cluster);
+    wait_caught_up(&leader, &four).await;
+    when_ready(|| leader.replace(dead, 4))
+        .await
+        .unwrap_or_else(|e| panic!("replace {dead} by 4 failed: {e}"));
+    wait_caught_up(&leader, &four).await;
+    let held = four.raft_metrics().unwrap().snapshot;
+    assert!(
+        held.is_some_and(|s| s.index < four_added),
+        "node 4 holds the snapshot taken before its add (entry {four_added}): {held:?}"
+    );
+
+    stop(&cluster, kept).await;
+    let now_leading = leader
+        .transfer_leadership()
+        .await
+        .unwrap_or_else(|e| panic!("node {first} did not step down: {e}"));
+    assert_eq!(now_leading, 4, "node 4 is the only voter that can win");
+    write(&four, &realm, 10..20).await;
+
+    let addr = cluster.start_spare(5).await.addr.clone();
+    four.add_learner(5, addr).await.unwrap();
+    let five = Arc::clone(&cluster.node(5).cluster);
+    wait_caught_up(&four, &five).await;
+    assert_eq!(
+        five.raft_metrics().unwrap().snapshot,
+        held,
+        "node 5 installed the snapshot node 4 holds, which predates node 4"
+    );
+
+    let promoted = promote_when_ready(&four, 5).await;
+    assert!(
+        matches!(promoted, MembershipChange::Committed { .. }),
+        "the promote proposed a membership change: {promoted:?}"
+    );
+    assert_eq!(roles(&four), (ids(&[first, kept, 4, 5]), ids(&[])));
+    write(&four, &realm, 20..30).await;
+    wait_caught_up(&four, &five).await;
+    assert_reads(&cluster, 5, &realm, 0..30).await;
+    cluster.shutdown();
+}
+
 /// 2.7: the leader is cut off right after the joint entry of a replace
 /// commits, before the uniform entry leaves it. The next leader finishes the
 /// change (design decision 8): it commits the replace's new voter set, never

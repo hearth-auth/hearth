@@ -23,7 +23,7 @@ use hearth::identity::email::{
 use hearth::identity::onboarding::{self, OnboardingService};
 use hearth::identity::{
     CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OidcConfig,
-    RateLimitConfig, TokenConfig,
+    RateLimitConfig, StartUpWindow, TokenConfig,
 };
 use hearth::protocol::admin_auth::JwksRateLimiter;
 use hearth::protocol::http::{self, AppState};
@@ -1343,6 +1343,28 @@ const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect
 /// refuses any directory that holds it (GA audit 2026-09-28 OPS-13).
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
 
+/// Opens the node's storage engine. A cluster node first finishes a Raft
+/// snapshot install that a stopped process left torn (#982); a single node
+/// never installs one, so its open refuses such a directory.
+///
+/// # Errors
+///
+/// Any error opening the store, and a torn snapshot install that cannot be
+/// finished.
+fn open_node_storage(
+    storage_config: &StorageConfig,
+    clustered: bool,
+) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
+    if clustered {
+        hearth::cluster::state_machine::open_storage(
+            storage_config.clone(),
+            Arc::new(hearth::storage::RealFs),
+        )
+    } else {
+        EmbeddedStorageEngine::open(storage_config.clone())
+    }
+}
+
 /// Marks `data_dir` as a production store. Idempotent.
 ///
 /// # Errors
@@ -1635,7 +1657,10 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        let engine = Arc::new(EmbeddedStorageEngine::open(storage_config.clone())?);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
         (engine, storage_config)
     } else {
         let hot_tier_capacity = config.storage.hot_tier_capacity.unwrap_or_else(|| {
@@ -1673,7 +1698,10 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        let engine = Arc::new(EmbeddedStorageEngine::open(storage_config.clone())?);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
         // OPS-13: from now on `serve --dev` refuses this directory.
         mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
         (engine, storage_config)
@@ -1985,36 +2013,46 @@ async fn run_serve(
     // `raft: not the leader` before `POST /admin/cluster/bootstrap` can be
     // reached (task 26.46). A no-op in single-node mode.
     //
-    // A node that joins a running cluster waits with no deadline instead: only
-    // an operator's add ends its wait (cluster-membership-changes 3.5).
-    if let Some(cluster_cfg) = config.cluster.as_ref().filter(|c| c.join_existing) {
-        let joined = || cluster_engine.joined();
-        EmbeddedIdentityEngine::await_join_window(
-            &storage,
-            &join_add_command(cluster_cfg),
-            &joined,
-        )
-        .await;
-    } else if config.cluster.is_some() {
-        if let Err(e) = EmbeddedIdentityEngine::await_cold_start_window(
-            &storage,
-            std::time::Duration::from_secs(120),
-        )
-        .await
-        {
-            report_startup_fatal(&format!("cluster start-up window never opened: {e}"));
-            return Err(e.into());
-        }
-    }
+    // A node that joins a running cluster waits with no deadline instead, until
+    // an operator has added it and it has applied the system realm
+    // (cluster-membership-changes 3.5). Either window holds a node that leads
+    // while its reads are fenced (replication lag) until they are served:
+    // the constructor's first read would fail and stop the process (#983).
+    //
+    // The window opens on one served read, and a node that still applies a
+    // backlog can have its next read fenced again (replication lag). Every
+    // start-up step whose read error ends start-up runs in the window: on the
+    // fence it waits in the window again and runs again (#991).
+    let joined = || cluster_engine.joined();
+    let add_command = config
+        .cluster
+        .as_ref()
+        .filter(|c| c.join_existing)
+        .map(join_add_command);
+    let mut window = match (config.cluster.as_ref(), add_command.as_deref()) {
+        (Some(_), Some(add_command)) => StartUpWindow::join(add_command, &joined),
+        (Some(_), None) => StartUpWindow::cold_start(std::time::Duration::from_secs(120)),
+        (None, _) => StartUpWindow::local(),
+    };
 
-    let identity_started = std::time::Instant::now();
-    let raw_identity_engine = Arc::new(EmbeddedIdentityEngine::with_rbac(
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
-        Arc::clone(&clock),
-        identity_config,
-        Arc::clone(&rbac_engine),
-        Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
-    )?);
+    let mut identity_started = std::time::Instant::now();
+    let raw_identity_engine = Arc::new(
+        window
+            .run(&storage, || {
+                identity_started = std::time::Instant::now();
+                EmbeddedIdentityEngine::with_rbac(
+                    Arc::clone(&storage) as Arc<dyn StorageEngine>,
+                    Arc::clone(&clock),
+                    identity_config.clone(),
+                    Arc::clone(&rbac_engine),
+                    Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
+                )
+            })
+            .await?,
+    );
+    // It holds the KEK, and the engine has its own copy: do not keep this one
+    // for the life of the process.
+    drop(identity_config);
     info!(
         elapsed_ms = identity_started.elapsed().as_millis(),
         "identity engine loaded"
@@ -2217,8 +2255,11 @@ async fn run_serve(
     // MFA policy (spec `mfa-policy`). The system realm — the admin console —
     // always requires a second factor, in `--dev` as in production. Every
     // other realm whose MFA is off is named once, loudly.
-    identity_engine
-        .apply_system_realm_mfa_required(true)
+    window
+        .run(&storage, || {
+            identity_engine.apply_system_realm_mfa_required(true)
+        })
+        .await
         .map_err(|e| format!("could not apply the system realm MFA policy: {e}"))?;
     match hearth::identity::realms_with_mfa_off(identity_engine.as_ref()) {
         Ok(off) if !off.is_empty() => warn!(
@@ -2427,7 +2468,10 @@ async fn run_serve(
     // Validate server.default_realm after reconciliation so auto-created
     // or YAML-declared realms are visible to the lookup.
     if let Some(name) = config.server.default_realm.as_deref() {
-        match identity_engine.get_realm_by_name(name) {
+        match window
+            .run(&storage, || identity_engine.get_realm_by_name(name))
+            .await
+        {
             Ok(Some(_)) => {}
             Ok(None) => {
                 error!(

@@ -3,7 +3,7 @@
 These tests run [Jepsen](https://jepsen.io) against a 5-node, production-mode Hearth
 cluster in Docker. They check the cluster-mode promises (W1–W5, R1, V1, …) in
 [`docs/dev/CONSISTENCY.md`](../docs/dev/CONSISTENCY.md) under network partitions,
-`kill -9`, restarts and peer-link delay.
+`kill -9`, restarts, peer-link delay and membership changes.
 
 The plan, the decisions and the open items are in the OpenSpec change
 [`cluster-jepsen-harness`](../openspec/changes/cluster-jepsen-harness/).
@@ -80,6 +80,17 @@ current leader), `kill` (`kill -9` a minority, then restart) and `packet` (delay
 node-to-node links). After the last fault, every test heals the cluster and waits until all
 nodes report the same `last_applied_index`; a test whose nodes never agree is invalid.
 
+The `membership` and `replace` tests start 3 voters and keep n4 and n5 as spares, installed
+but not started. Their nemesis changes the membership through the admin API: it adds a
+learner (a free node starts with a Raft ID never used, an empty data directory and
+`cluster.join_existing`), promotes a learner, removes a member, or replaces a voter (kills
+it, starts a free node with a new ID, adds it, and puts it in the voter's place). Node nX
+hosts the IDs X, X+5, X+10, …, so each ID keeps one address and a peer certificate that
+names it. After the heal, the nodes that host a member run and the others stay down; the
+membership checker then requires every member to report the same membership, one that the
+calls in the history can produce, with no voter whose removal was acknowledged and at least
+3 voters.
+
 ### In CI
 
 `.github/workflows/jepsen.yml` runs the suite nightly and on manual dispatch (inputs: `test`,
@@ -97,8 +108,8 @@ gh workflow run jepsen.yml -f test=staleness -f time_limit=60     # one test
 | Path | What it is |
 |------|------------|
 | `docker/` | Compose file, node image (bookworm, sshd, iptables, iproute2), control image (JDK 21, Leiningen) |
-| `scripts/gen-material.sh` | Per-run secrets and certificates: KEK, master key, CA, peer and HTTPS leaves with `DNS:nX` |
-| `scripts/gen-configs.sh` | One bundle per node for `/opt/hearth`: `hearth.yaml`, seed config, master key, TLS files |
+| `scripts/gen-material.sh` | Per-run secrets and certificates: KEK, master key, CA, peer and HTTPS leaves with `DNS:nX`; `--peer-leaf` issues a peer leaf for a new Raft ID |
+| `scripts/gen-configs.sh` | One bundle per node for `/opt/hearth`: `hearth.yaml`, `join.yaml` (the node as a joining member), seed config, master key, TLS files |
 | `scripts/seed-store.sh` | Seeds one store with an operator and mints a system-realm token into it |
 | `project.clj`, `src/`, `test/` | The Jepsen project; `make jepsen-unit` runs its unit tests (`lein test`) in the control container, and the Jepsen workflow runs them before the suite |
 | `expectations.edn` | `:pass` or `{:xfail "G<n>"}` for each test in the suite |
@@ -133,14 +144,15 @@ Each Hearth answer maps to one outcome (design decision 6):
 |---|---|---|
 | `2xx` | `:ok` | `:ok` |
 | `503` `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | `:info` | — |
+| `503` `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | `:info` | — |
 | `503` `HEARTH_CLUSTER_UNAVAILABLE` | `:fail` | `:fail` |
 | Timeout, or connection broken during the request | `:info` | `:fail` |
 | Connection refused (nothing sent) | `:fail` | `:fail` |
 | Any other error | `:fail`, with the code in the history | `:fail` |
 
-`:ok` means Hearth acknowledged the write. `:fail` means it did not happen. `:info`
-means the outcome is unknown: the checkers allow the write to have happened or not.
-A `:fail` write that later shows up breaks W3.
+A membership call counts as a write. `:ok` means Hearth acknowledged the write. `:fail`
+means it did not happen. `:info` means the outcome is unknown: the checkers allow the
+write to have happened or not. A `:fail` write that later shows up breaks W3.
 
 Some tests check a promise that Hearth does not keep yet. They are marked `xfail` with
 a gap ID (`G1`, `G2`, …) from `docs/dev/CONSISTENCY.md`. Such a test reports `xfail`

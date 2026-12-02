@@ -90,18 +90,25 @@ pub enum StorageError {
     /// A Raft snapshot restore was interrupted mid-way (torn restore).
     ///
     /// The data directory contains a marker file left by the two-phase snapshot
-    /// install; the node was killed between Phase 1 (delete all keys) and Phase 2
-    /// (replay snapshot data). Serving reads from this state risks silently returning
-    /// mixed data from two different snapshots.
+    /// install; the process stopped between the start of Phase 1 (delete all
+    /// keys) and the end of Phase 2 (replay snapshot data). Serving reads from
+    /// this state risks silently returning mixed data from two different
+    /// snapshots.
     ///
-    /// **Recovery**: delete the marker file named in `marker_path` and restart —
-    /// the node will re-request the snapshot from the leader. Alternatively, wipe
-    /// the data directory entirely.
+    /// **Recovery**: a cluster node finishes the restore itself at start-up,
+    /// from the snapshot file it received (#982). This error means the open
+    /// could not: either it does not finish restores (`finish_error` is
+    /// `None`: start the node in cluster mode), or the snapshot file is gone
+    /// or damaged (`finish_error` says why). Do not delete the marker; see
+    /// `docs/guides/disaster-recovery.md`.
     TornSnapshotRestore {
         /// Path to the `SNAPSHOT_RESTORE_IN_PROGRESS` marker file.
         marker_path: PathBuf,
         /// The snapshot ID from the interrupted install (from the marker file).
         snapshot_id: String,
+        /// Why the install could not be finished at start-up, when the open
+        /// tried to finish it.
+        finish_error: Option<String>,
     },
 
     /// The data directory's `FORMAT` file names a store format that this build
@@ -316,16 +323,8 @@ impl fmt::Display for StorageError {
             Self::TornSnapshotRestore {
                 marker_path,
                 snapshot_id,
-            } => {
-                write!(
-                    f,
-                    "torn Raft snapshot restore detected: marker file '{}' (snapshot {snapshot_id}) \
-                     was left by a process killed between Phase 1 (delete) and Phase 2 (replay); \
-                     delete the marker file and restart so the node can re-request the snapshot \
-                     from the leader, or wipe the data directory entirely",
-                    marker_path.display()
-                )
-            }
+                finish_error,
+            } => write_torn_restore(f, marker_path, snapshot_id, finish_error.as_deref()),
             Self::UnsupportedStoreFormat {
                 data_dir,
                 found,
@@ -338,6 +337,34 @@ impl fmt::Display for StorageError {
                 data_dir.display()
             ),
         }
+    }
+}
+
+/// The message of [`StorageError::TornSnapshotRestore`]: what to do differs
+/// by whether the open tried to finish the restore (#982).
+fn write_torn_restore(
+    f: &mut fmt::Formatter<'_>,
+    marker_path: &std::path::Path,
+    snapshot_id: &str,
+    finish_error: Option<&str>,
+) -> fmt::Result {
+    write!(
+        f,
+        "torn Raft snapshot restore detected: marker file '{}' (snapshot {snapshot_id}) was \
+         left by a process stopped during a Raft snapshot install",
+        marker_path.display()
+    )?;
+    match finish_error {
+        None => f.write_str(
+            "; start the node in cluster mode, which finishes the install from the snapshot \
+             file it received; do not delete the marker file",
+        ),
+        Some(reason) => write!(
+            f,
+            ", and the install cannot be finished at start-up: {reason}; do not delete the \
+             marker file or wipe the data directory; see \"Torn Raft snapshot restore\" in \
+             docs/guides/disaster-recovery.md"
+        ),
     }
 }
 

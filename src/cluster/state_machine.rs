@@ -368,6 +368,34 @@ impl HearthStateMachine {
         })
     }
 
+    /// Opens the state machine of a starting node whose Raft log is purged
+    /// through `last_purged` (as [`Self::with_observer_slot`]).
+    ///
+    /// openraft purges the log for a snapshot install while the state
+    /// machine installs it (openraft 0.9 `install_full_snapshot`), so a node
+    /// stopped in between starts with its applied state behind its purged
+    /// log. This first finishes that install, from the received snapshot
+    /// whose last log ID is `last_purged` (#982). Without such a file the
+    /// state is left as it is, for the start-up checks that follow. Blocking
+    /// file and storage I/O.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`], and any error finishing the install.
+    pub fn open(
+        engine: Arc<EmbeddedStorageEngine>,
+        observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+        last_purged: Option<LogId<u64>>,
+    ) -> Result<Self, StorageError<u64>> {
+        if let Some(purged) = last_purged {
+            let (applied, _) = load_applied_state(engine.as_ref())?;
+            if applied < Some(purged) {
+                finish_install_behind_log(&engine, purged)?;
+            }
+        }
+        Self::with_observer_slot(engine, observer)
+    }
+
     /// The retired-ID set this state machine applies to. Take it before
     /// `Raft::new` consumes the state machine.
     #[must_use]
@@ -514,8 +542,9 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         // checked it (cluster-file-snapshots, design decision 5): a bad
         // transfer failed there and was sent again.
         let (part, summary) = snapshot.take_received().map_err(io_read_err)?;
-        // Until it is kept, a file the install fails on is removed: it must
-        // not hold the disk until the next start-up.
+        // A file the install cannot use (its META does not match, or does
+        // not check) is removed: it must not hold the disk until the next
+        // start-up.
         let mut unkept = UnkeptFile::new(&self.store, &part);
         if summary.meta != *meta {
             return Err(io_read_err(std::io::Error::new(
@@ -524,26 +553,13 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
             )));
         }
 
-        let engine = Arc::clone(&self.engine);
-        let snapshot_id = meta.snapshot_id.clone();
-        // The snapshot's applied state, persisted inside the restore (before
-        // its completion marker is cleared), so a node that restarts after an
-        // install resumes from it instead of replaying from index 0.
-        let mut meta_rows = vec![(
-            SM_MEMBERSHIP_KEY.to_vec(),
-            encode_row(&meta.last_membership)?,
-        )];
-        if let Some(last) = &meta.last_log_id {
-            meta_rows.push((SM_APPLIED_KEY.to_vec(), encode_row(last)?));
-        }
-
         // Apply the snapshot in-place through the live engine — no directory swap,
         // no new EmbeddedStorageEngine open (HEA-2126).
         //
-        // `restore_snapshot_in_place` writes a durable marker before Phase 1 and
-        // removes it after Phase 2.  A crash between the two phases leaves the
-        // marker on disk; the engine refuses to start on next open rather than
-        // silently serving mixed data (HEA-2132).
+        // `restore_and_keep` runs inside a durable marker: written before
+        // Phase 1, removed once the file is kept. A crash in between leaves
+        // the marker on disk, and the next start finishes the install from
+        // the received file instead of serving mixed data (HEA-2132, #982).
         // No read until a contact after the install (`cluster-consistency`
         // R3): an error below leaves the gate closed.
         if let Some(gate) = &self.read_gate {
@@ -551,26 +567,27 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         }
         let files = self.store.files().clone();
         let restore_from = part.clone();
-        let retired = spawn_blocking(move || {
-            let stream = open_stream(&files, &restore_from)?;
-            restore_snapshot_in_place(&engine, stream, &snapshot_id, &meta_rows)?;
-            load_retired(engine.as_ref())
+        let stream = spawn_blocking(move || open_stream(&files, &restore_from))
+            .await
+            .map_err(join_err)??;
+        // From here the file must stay whatever happens: openraft has purged
+        // the log for this snapshot, or soon will, so the received file is
+        // what a start after a crash finishes the install from (#982).
+        unkept.kept();
+        let engine = Arc::clone(&self.engine);
+        let store = self.store.clone();
+        let kept_meta = meta.clone();
+        let (stored, retired) = spawn_blocking(move || {
+            engine
+                .begin_snapshot_restore(&kept_meta.snapshot_id)
+                .map_err(to_write_err)?;
+            let stored = restore_and_keep(engine.as_ref(), &store, stream, &part, kept_meta)?;
+            Ok::<_, StorageError<u64>>((stored, load_retired(engine.as_ref())?))
         })
         .await
         .map_err(join_err)??;
         // The storage holds the snapshot's retired IDs now.
         self.retired.store(retired);
-
-        // The store holds the snapshot now: keep its file as this node's
-        // snapshot, durably, before the install is acknowledged (design
-        // decision 7).
-        let store = self.store.clone();
-        let kept_meta = meta.clone();
-        let stored = spawn_blocking(move || store.keep(&part, kept_meta))
-            .await
-            .map_err(join_err)?
-            .map_err(io_write_err)?;
-        unkept.kept();
 
         // The whole key-space was replaced — node-local projections derived
         // from it (revoked-JTI blocklist, …) must be rebuilt from storage
@@ -1113,7 +1130,7 @@ fn open_stream(
 }
 
 /// Deletes every live key of `realm`, a batch of keys at a time.
-fn clear_realm(engine: &Arc<dyn StorageEngine>, realm: &RealmId) -> Result<(), StorageError<u64>> {
+fn clear_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<(), StorageError<u64>> {
     let mut start = Vec::new();
     loop {
         let mut keys: Vec<Vec<u8>> = Vec::new();
@@ -1147,7 +1164,7 @@ fn clear_realm(engine: &Arc<dyn StorageEngine>, realm: &RealmId) -> Result<(), S
 
 /// Writes a restore batch of `realm`'s rows and empties it.
 fn put_rows(
-    engine: &Arc<dyn StorageEngine>,
+    engine: &dyn StorageEngine,
     realm: Option<&RealmId>,
     rows: &mut Vec<(Vec<u8>, Vec<u8>)>,
     bytes: &mut usize,
@@ -1166,13 +1183,14 @@ fn put_rows(
 ///
 /// Clears every live key for every realm currently present on disk (memtable
 /// and SST files), then replays the snapshot's rows via `put_batch`, reading
-/// them from `stream` one at a time. Both phases write batches of at most
+/// them from `stream` one at a time, then writes `meta_rows` (this node's
+/// applied state). Both phases write batches of at most
 /// [`RESTORE_BATCH_ROWS`] rows or [`RESTORE_BATCH_BYTES`] bytes, so the
 /// restore's memory does not grow with the store.
-/// Because this operates on the same `Arc<dyn StorageEngine>` that the server
-/// reads through (the `inner` handle from `build_clustered`), all reads via
-/// the server's original `Arc` immediately observe the post-snapshot state —
-/// no pointer swap required.
+/// Because this operates on the same engine that the server reads through
+/// (the `inner` handle from `build_clustered`), all reads via the server's
+/// original `Arc` immediately observe the post-snapshot state — no pointer
+/// swap required.
 ///
 /// Phase 1 uses [`StorageEngine::list_realms`] to discover on-disk realms
 /// rather than an in-memory set the state machine fills as it applies.  This
@@ -1189,37 +1207,26 @@ fn put_rows(
 ///
 /// # Crash safety
 ///
-/// An in-place restore is not atomic across a crash mid-restore.  To make a
-/// torn restore detectable rather than silently corrupt, this function writes
-/// a `SNAPSHOT_RESTORE_IN_PROGRESS` marker file (via
-/// [`StorageEngine::begin_snapshot_restore`]) before Phase 1 and removes it
-/// after Phase 2 (via [`StorageEngine::complete_snapshot_restore`]).
-///
-/// If the process is killed between the two phases the marker remains on disk.
-/// When [`EmbeddedStorageEngine::open`] finds the marker it returns
-/// [`StorageError::TornSnapshotRestore`] and refuses to serve rather than
-/// starting up in a mixed-data state.  The operator can recover by deleting
-/// the marker file and restarting (the node will re-request the snapshot from
-/// the leader via normal Raft catch-up) — unless its log was purged: Phase 1
-/// removed its persisted applied state, so startup refuses and the data
-/// directory must be wiped (see `docs/guides/disaster-recovery.md`).
+/// An in-place restore is not atomic across a crash. The caller writes the
+/// `SNAPSHOT_RESTORE_IN_PROGRESS` marker
+/// ([`StorageEngine::begin_snapshot_restore`]) first, and [`restore_and_keep`]
+/// removes it once the restore is done and its file kept. A process stopped
+/// in between leaves the marker on disk: a plain
+/// [`EmbeddedStorageEngine::open`] refuses the store
+/// ([`crate::storage::StorageError::TornSnapshotRestore`]) rather than serve
+/// mixed data, and [`open_storage`] runs this restore again from the same
+/// file (#982). The
+/// restore only ever writes the snapshot's state, so running it again
+/// from the start, on a store it left torn, ends in the same state.
 ///
 /// Note: the directory-swap this replaces was also not crash-atomic — the OS
 /// advisory lock file was moved with `data_dir` and immediately unlinked,
 /// leaving the directory unprotected after any install (HEA-2126 bug 3).
 fn restore_snapshot_in_place<R: Read>(
-    engine: &Arc<dyn StorageEngine>,
+    engine: &dyn StorageEngine,
     mut stream: StreamReader<R>,
-    snapshot_id: &str,
     meta_rows: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<(), StorageError<u64>> {
-    // Write a durable marker before Phase 1 so a crash between the two phases
-    // is detectable at next startup rather than silently serving mixed data
-    // (HEA-2132).  The marker is removed after Phase 2 completes.
-    engine
-        .begin_snapshot_restore(snapshot_id)
-        .map_err(to_write_err)?;
-
     // Phase 1: delete all live keys for every realm currently on disk.
     //
     // `list_realms` enumerates from the live engine (memtable + SST files), so
@@ -1253,11 +1260,132 @@ fn restore_snapshot_in_place<R: Read>(
     engine
         .write_batch(&meta_realm(), meta_rows, &[])
         .map_err(to_write_err)?;
+    Ok(())
+}
 
+/// Blocking: with the restore marker in place, restores the store from the
+/// snapshot file at `path` (read through `stream`, META `meta`), keeps the
+/// file as this node's snapshot, and only then removes the marker.
+///
+/// The snapshot's applied state is persisted inside the restore, so a node
+/// that restarts after an install resumes from it instead of replaying from
+/// index 0. The file is kept before the marker goes (design decision 7): a
+/// node whose marker is gone always holds the file of the snapshot it
+/// installed, and a node whose marker is still there always holds the file
+/// to finish the install from.
+fn restore_and_keep<R: Read>(
+    engine: &dyn StorageEngine,
+    store: &SnapshotStore,
+    stream: StreamReader<R>,
+    path: &Path,
+    meta: SnapshotMeta<u64, HearthNode>,
+) -> Result<Arc<StoredSnapshot>, StorageError<u64>> {
+    let mut meta_rows = vec![(
+        SM_MEMBERSHIP_KEY.to_vec(),
+        encode_row(&meta.last_membership)?,
+    )];
+    if let Some(last) = &meta.last_log_id {
+        meta_rows.push((SM_APPLIED_KEY.to_vec(), encode_row(last)?));
+    }
+    restore_snapshot_in_place(engine, stream, &meta_rows)?;
+    let stored = store.keep(path, meta).map_err(io_write_err)?;
     // Remove the marker: the restore completed cleanly.
     engine.complete_snapshot_restore().map_err(to_write_err)?;
+    Ok(stored)
+}
 
+/// Blocking: finishes, from its file, the install of the snapshot whose
+/// META `wanted` accepts. The marker is written first unless `torn`
+/// (a restore that already began, whose marker is in place).
+fn finish_install_from_file(
+    engine: &dyn StorageEngine,
+    store: &SnapshotStore,
+    path: &Path,
+    meta: SnapshotMeta<u64, HearthNode>,
+    torn: bool,
+) -> Result<(), StorageError<u64>> {
+    let stream = open_stream(store.files(), path)?;
+    if !torn {
+        engine
+            .begin_snapshot_restore(&meta.snapshot_id)
+            .map_err(to_write_err)?;
+    }
+    let snapshot_id = meta.snapshot_id.clone();
+    let last = meta.last_log_id;
+    restore_and_keep(engine, store, stream, path, meta)?;
+    info!(
+        snapshot_id = %snapshot_id,
+        last_log_index = last.map(|l| l.index),
+        "finished a snapshot install that a stopped process left unfinished"
+    );
     Ok(())
+}
+
+/// Blocking: the [`crate::storage::RestoreFinisher`] of [`open_storage`].
+/// Runs the torn restore of `snapshot_id` again from the snapshot's file,
+/// still received or already kept (#982).
+fn finish_torn_install(engine: &EmbeddedStorageEngine, snapshot_id: &str) -> Result<(), String> {
+    let store = SnapshotStore::open(engine.sealed_files(), engine.data_dir())
+        .map_err(|e| format!("the snapshot directory does not open: {e}"))?;
+    let found = store
+        .find(|m| m.snapshot_id == snapshot_id)
+        .map_err(|e| format!("the snapshot directory cannot be read: {e}"))?;
+    let Some((path, meta)) = found else {
+        return Err(format!(
+            "no whole file of snapshot {snapshot_id} is in {}/",
+            engine
+                .data_dir()
+                .join(crate::cluster::snapshot_store::DIR_NAME)
+                .display()
+        ));
+    };
+    finish_install_from_file(engine, &store, &path, meta, true)
+        .map_err(|e| format!("the restore from {} failed: {e}", path.display()))
+}
+
+/// Blocking: finishes the install of the snapshot whose last log ID is
+/// `purged`, for a node whose log is purged past its applied state
+/// ([`HearthStateMachine::open`]). Does nothing without such a file.
+fn finish_install_behind_log(
+    engine: &EmbeddedStorageEngine,
+    purged: LogId<u64>,
+) -> Result<(), StorageError<u64>> {
+    let store =
+        SnapshotStore::open(engine.sealed_files(), engine.data_dir()).map_err(io_read_err)?;
+    let found = store
+        .find(|m| m.last_log_id == Some(purged))
+        .map_err(io_read_err)?;
+    let Some((path, meta)) = found else {
+        return Ok(());
+    };
+    info!(
+        purged_index = purged.index,
+        "the Raft log is purged past the applied state: finishing the snapshot install it was \
+         purged for"
+    );
+    finish_install_from_file(engine, &store, &path, meta, false)
+}
+
+/// Opens the storage of a cluster node at start-up (`hearth serve` in
+/// cluster mode).
+///
+/// A store a stopped process left in the middle of a snapshot restore
+/// (the `SNAPSHOT_RESTORE_IN_PROGRESS` marker is in place) is restored
+/// again from the snapshot file the node received, which a start never
+/// removes before this runs, then opened (#982). Blocking file and storage
+/// I/O.
+///
+/// # Errors
+///
+/// As [`EmbeddedStorageEngine::open_with_fs`], and
+/// [`crate::storage::StorageError::TornSnapshotRestore`] when no whole file
+/// of the snapshot is on disk or the restore fails: the store stays torn
+/// and refused.
+pub fn open_storage(
+    config: crate::storage::StorageConfig,
+    fs: Arc<dyn crate::storage::Fs>,
+) -> Result<EmbeddedStorageEngine, crate::storage::StorageError> {
+    EmbeddedStorageEngine::open_finishing_restore(config, fs, &finish_torn_install)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -2204,6 +2332,107 @@ mod tests {
                 .await,
             "the received file is removed"
         );
+    }
+
+    /// A leader state machine in `dir` with 100 rows in `realm`, and its
+    /// snapshot.
+    #[allow(clippy::unwrap_used)]
+    async fn leader_snapshot(
+        dir: &std::path::Path,
+        realm: &RealmId,
+    ) -> (HearthStateMachine, Snapshot<HearthRaftConfig>) {
+        let mut sm = open_sm(dir);
+        let rows = (0..100u32)
+            .map(|i| (format!("new-{i:03}").into_bytes(), b"v".to_vec()))
+            .collect();
+        sm.apply([make_batch_entry(1, realm.clone(), rows)])
+            .await
+            .unwrap();
+        let snap = sm
+            .get_snapshot_builder()
+            .await
+            .build_snapshot()
+            .await
+            .unwrap();
+        (sm, snap)
+    }
+
+    /// A restore that stops after its marker is in place (here the disk is
+    /// full; in production the process is killed) keeps the received file,
+    /// and the next start finishes the install from it (#982).
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_restore_cut_short_is_finished_by_the_next_start() {
+        let dir = tempdir().unwrap();
+        let realm = make_realm();
+        let (_leader, snap) = leader_snapshot(&dir.path().join("a"), &realm).await;
+        let meta = snap.meta.clone();
+
+        let follower = dir.path().join("b");
+        let fs = crate::cluster::test_fs::TestFs::new();
+        let engine = Arc::new(
+            EmbeddedStorageEngine::open_with_fs(
+                StorageConfig::dev(follower.clone()),
+                Arc::clone(&fs) as Arc<dyn crate::storage::Fs>,
+            )
+            .unwrap(),
+        );
+        let mut sm_b = HearthStateMachine::new(Arc::clone(&engine)).unwrap();
+        let snap = transfer(&mut sm_b, snap).await;
+        // Room for the marker, not for the rows.
+        fs.set_space(256);
+        assert!(install_received(&mut sm_b, snap).await.is_err());
+        assert_ne!(fs.refused_writes(), 0, "the restore ran out of space");
+        drop(sm_b);
+        drop(engine);
+        let marker = follower.join("SNAPSHOT_RESTORE_IN_PROGRESS");
+        assert!(marker.exists(), "the store is torn");
+
+        let engine = open_storage(
+            StorageConfig::dev(follower.clone()),
+            Arc::new(crate::storage::RealFs),
+        )
+        .expect("the start finishes the install");
+        assert!(!marker.exists());
+        let mut sm_b = HearthStateMachine::new(Arc::new(engine)).unwrap();
+        assert_eq!(sm_b.applied_state().await.unwrap().0, meta.last_log_id);
+        assert_eq!(keys_of(&sm_b, &realm).len(), 100);
+        let current = sm_b.get_current_snapshot().await.unwrap();
+        assert_eq!(
+            current.map(|s| s.meta),
+            Some(meta),
+            "the received file is this node's snapshot now"
+        );
+    }
+
+    /// openraft purges the log for a snapshot install while the state
+    /// machine installs it (openraft 0.9 `install_full_snapshot`). A node
+    /// killed in between, before the restore began, starts with its applied
+    /// state behind its purged log. Opening it finishes the install from the
+    /// received file (#982).
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_start_behind_the_purged_log_finishes_the_install() {
+        let dir = tempdir().unwrap();
+        let realm = make_realm();
+        let (_leader, snap) = leader_snapshot(&dir.path().join("a"), &realm).await;
+        let meta = snap.meta.clone();
+
+        let follower = dir.path().join("b");
+        let mut sm_b = open_sm(&follower);
+        let received = transfer(&mut sm_b, snap).await;
+        // Killed here: the received file stays where it is.
+        let (part, _) = received.snapshot.take_received().unwrap();
+        drop(sm_b);
+        assert!(part.exists());
+
+        let engine = Arc::new(EmbeddedStorageEngine::open(StorageConfig::dev(follower)).unwrap());
+        let mut sm_b =
+            HearthStateMachine::open(engine, Arc::new(OnceLock::new()), meta.last_log_id).unwrap();
+        assert_eq!(sm_b.applied_state().await.unwrap().0, meta.last_log_id);
+        assert_eq!(keys_of(&sm_b, &realm).len(), 100);
+        let current = sm_b.get_current_snapshot().await.unwrap();
+        assert_eq!(current.map(|s| s.meta), Some(meta));
     }
 
     #[tokio::test]

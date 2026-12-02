@@ -91,11 +91,18 @@
               (map :value))
         history))
 
+(defn all-nodes
+  "Every node of the test: the nodes that must answer the final reads,
+  unless a test changes the membership."
+  [test _history]
+  (:nodes test))
+
 (defn every-node-checker
-  "Valid when every node in the test has a final read, every final read holds
-  every :ok add, and no final read holds a :fail add. A node's final read is
-  its last :ok read; each read carries the :node it ran on."
-  []
+  "Valid when every node `(nodes-of test history)` names has a final read,
+  every final read holds every :ok add, and no final read holds a :fail add.
+  A node's final read is its last :ok read; each read carries the :node it
+  ran on."
+  [nodes-of]
   (reify checker/Checker
     (check [_ test history _opts]
       (let [acked      (values history :add :ok)
@@ -105,7 +112,7 @@
                             (group-by :node)
                             (into {} (map (fn [[node reads]]
                                             [node (set (:value (last reads)))]))))
-            unread     (vec (remove finals (:nodes test)))
+            unread     (vec (remove finals (nodes-of test history)))
             missing    (into (sorted-map)
                              (keep (fn [[node xs]]
                                      (let [m (set/difference acked xs)]
@@ -119,7 +126,9 @@
          :unexpected   unexpected}))))
 
 (defn checker
-  "set-full plus the per-node check."
-  []
-  (checker/compose {:set-full   (checker/set-full)
-                    :every-node (every-node-checker)}))
+  "set-full plus the per-node check, over the nodes `nodes-of` names
+  (default: every node of the test)."
+  ([] (checker all-nodes))
+  ([nodes-of]
+   (checker/compose {:set-full   (checker/set-full)
+                     :every-node (every-node-checker nodes-of)})))
