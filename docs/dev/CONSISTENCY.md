@@ -2,11 +2,9 @@
 
 Status: **Reference. Cluster mode is incomplete.** The normative promises — the ones Hearth
 meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R2, R3, R4 and V2
-(`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27 under
-`openspec/changes/archive/`. W6 is in the delta spec of the active change
-`cluster-membership-changes`
-(`openspec/changes/cluster-membership-changes/specs/cluster-consistency/spec.md`), which is part
-of the contract until the change is archived into the main spec. Two parked changes propose more
+(`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27, and W6
+(`cluster-membership-changes`, archived 2026-12-04), all under `openspec/changes/archive/`. The
+membership rules are in `openspec/specs/cluster-membership/spec.md`. Two parked changes propose more
 promises, under `openspec/parked/{cluster-local-state-and-clock,cluster-audit-chain}/`. They are
 not part of the contract until they move back to `openspec/changes/`.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).
@@ -249,8 +247,8 @@ Evidence:
 ## 6. Membership
 
 Membership changes **online**, one operator call at a time, through joint consensus (OpenSpec
-change `cluster-membership-changes`, #942). The normative rules are its `cluster-membership`
-delta spec. The operator procedures are in the
+change `cluster-membership-changes`, #942, archived 2026-12-04). The normative rules are in
+`openspec/specs/cluster-membership/spec.md`. The operator procedures are in the
 [clustering guide](../guides/clustering.md#changing-the-membership-hearth-cluster-members).
 
 **The first membership.** It is set once, from `cluster.peers`, when the cluster first starts:
