@@ -35,8 +35,9 @@
   - Suite `release-v5.3.4` (commit `23353b36`). Guard self-test `scripts/tests/conformance-oidf.test.sh` runs in ci.yml's filter job (#639).
 - [x] 2.2 Run Config OP; confirm the RS256 failure from 2026-09-21 is gone
   - 2026-11-08: 39 conditions passed, 0 failed, 1 warning (`resource_indicators_supported`, task 2.4). `OIDCCCheckDiscEndpointIdTokenSigningAlgValuesSupported` passes (#639).
-- [ ] 2.3 Run Basic OP and Dynamic OP; fix each failure with a red test first
+- [x] 2.3 Run Basic OP and Dynamic OP; fix each failure with a red test first
   - 2026-11-08: both plans run (Basic OP only with the PKCE check off, in a diagnostic image). Fixed: #778, #779, #786 and #787. Open: PKCE decision #780, form POST #781, `max_age` / `prompt=login` #782, code reuse #783, Dynamic OP scope #784, assertion without `client_id` #785.
+  - 2026-11-14: Basic OP passes with the release code: 1744 conditions passed, 0 failed; each warning and skip has a recorded decision (`reports/oidf-conformance-2026-11-14.md`). #780 to #783 and #785 are closed. Dynamic OP is not a goal (owner decision 2026-11-11 on #784, option 1): the report records its failures as known, and a run of the plan checks for regressions only, not as a gate.
 - [x] 2.4 Record each warning and its decision (design Open Question 1 for `resource_indicators_supported`)
   - `scripts/conformance-oidf/expected-warnings.json` and `expected-skips.json`; each entry has a decision. `resource_indicators_supported`: KEEP, Open Question 1 stays open for the owner.
 - [x] 2.5 Write the run report under `reports/`, and update `docs/dev/TESTING.md` §7

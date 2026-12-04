@@ -270,8 +270,8 @@ blocks a merge. This README does not claim a green result for a commit. Look at 
 above, or at the `validation-summary.txt` asset of a release.
 
 **Hearth is not certified** against any standard. The OpenID Foundation conformance suite runs
-locally: the latest run (2026-11-08) passes the Config OP profile and fails the Basic OP and
-Dynamic OP profiles ([`reports/oidf-conformance-2026-11-08.md`](reports/oidf-conformance-2026-11-08.md)).
+locally: the latest run (2026-11-14) passes the Config OP and Basic OP profiles and fails the
+Dynamic OP profile, which is not a goal ([`reports/oidf-conformance-2026-11-14.md`](reports/oidf-conformance-2026-11-14.md)).
 
 ---
 

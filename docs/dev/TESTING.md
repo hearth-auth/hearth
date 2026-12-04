@@ -187,8 +187,8 @@ script's own guards and self-tests (`scripts/tests/conformance-oidf.test.sh`). F
 | Suite | Status |
 |---|---|
 | **OIDF Config OP** (`oidcc-config-certification-test-plan`) | **Passes** (2026-11-08): 39 conditions passed, 0 failed, 1 warning (`resource_indicators_supported`, recorded as KEEP). The RS256 failure of 2026-09-21 is gone. A release step (`docs/release-runbook.md`). |
-| **OIDF Basic OP** | **Fails.** The plan sends most requests without PKCE, which Hearth requires (owner decision #780). With the PKCE check off (diagnostic image only): 6 failures, from `max_age` / `prompt=login` (#782) and form POST to `/authorize` (#781). |
-| **OIDF Dynamic OP** | **Fails.** Most failures are design choices: code flow only, no `jwks_uri`, no signed UserInfo, no `request_uri` by reference, no RS256 client assertions (owner decision #784), and #785. |
+| **OIDF Basic OP** (`oidcc-basic-certification-test-plan`) | **Passes** (2026-11-14): 1744 conditions passed, 0 failed, 10 warnings; each warning and skip has a recorded decision (`reports/oidf-conformance-2026-11-14.md`). The two static clients of the conformance config set `require_pkce: false` (#780). |
+| **OIDF Dynamic OP** | **Fails, and that is not a goal** (owner decision #784). Most failures are design choices: code flow only, no `jwks_uri`, no signed UserInfo, no `request_uri` by reference, no RS256 client assertions. The report lists the known failures; a failure that is not on that list is a regression. |
 | OIDF Implicit / Hybrid OP | **Not run.** Hearth supports the code flow only. |
 | SCIM compliance suite | **Not run — and none exists to run.** The IETF operates no SCIM certification programme. The available options are Microsoft's hosted Entra SCIM Validator (needs a publicly reachable endpoint) and third-party checkers such as `scim2-tester`; neither is a certifying body's harness. |
 | SAML interop suite | **Not run.** The OASIS interop programme is dormant; the practical options are hosted services requiring public ingress. |

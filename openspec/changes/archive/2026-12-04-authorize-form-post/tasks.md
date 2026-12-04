@@ -12,4 +12,5 @@
 ## 3. Close-out
 
 - [x] 3.1 `CHANGELOG.md` `Fixed` entry.
-- [ ] 3.2 OpenID Foundation run: `oidcc-ensure-post-request-succeeds` passes (next `make conformance-oidf` run).
+- [x] 3.2 OpenID Foundation run: `oidcc-ensure-post-request-succeeds` passes (next `make conformance-oidf` run).
+  - 2026-11-14 run: the module passes (`reports/oidf-conformance-2026-11-14.md` §1).
