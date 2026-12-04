@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openraft::{
-    error::{InstallSnapshotError, NetworkError as OraftNetworkError, RPCError, RaftError},
+    error::{
+        InstallSnapshotError, NetworkError as OraftNetworkError, RPCError, RaftError, Unreachable,
+    },
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::{
         AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,
@@ -80,6 +82,11 @@ pub(crate) struct TlsCredentials {
 /// it would see from an unreachable host. A delay is applied before the drop
 /// check, so a peer can be both slow and reachable.
 ///
+/// A peer's log can also be cut at a membership entry, so a test holds a
+/// membership change between its joint and its uniform entry on the peers
+/// it picks, however slow the host is: see
+/// [`Self::withhold_after_next_membership`].
+///
 /// Production never constructs one: [`HearthNetworkFactory::new`] leaves the
 /// slot `None` and the gate is a null check on an `Option`.
 #[derive(Debug, Default)]
@@ -96,6 +103,19 @@ struct FaultState {
     lost_forward_replies: HashSet<u64>,
     /// Forwarded writes put on the wire, per peer.
     forwards_sent: HashMap<u64, u64>,
+    /// Peers whose log is cut at a membership entry.
+    cuts: HashMap<u64, LogCut>,
+}
+
+/// Where a peer's log is cut: at the next membership entry this node sends
+/// it, or just after that entry.
+#[derive(Debug, Clone, Copy)]
+struct LogCut {
+    /// Whether the peer still gets the membership entry itself.
+    keeps_membership: bool,
+    /// The index of the first entry withheld, once the membership entry
+    /// has been sent.
+    from: Option<u64>,
 }
 
 impl PeerFaults {
@@ -119,13 +139,73 @@ impl PeerFaults {
         });
     }
 
-    /// Clear every drop, every delay and every lost-reply fault.
+    /// Clear every drop, every delay, every log cut and every lost-reply
+    /// fault.
     pub fn heal_all(&self) {
         self.with_state(|s| {
             s.isolated.clear();
             s.delays.clear();
             s.lost_forward_replies.clear();
+            s.cuts.clear();
         });
+    }
+
+    /// Withhold from `peer` every log entry after the next membership entry
+    /// this node sends it, until [`Self::heal_all`]: `peer` gets that entry
+    /// and every entry before it. Arm it once `peer` holds every membership
+    /// entry already in this node's log.
+    ///
+    /// Each `AppendEntries` to `peer` is cut before the first entry
+    /// withheld. One with no entry left still goes, empty, so `peer` keeps
+    /// hearing from its leader and starts no election; openraft is then told
+    /// `peer` is unreachable, and backs off before it sends the entries
+    /// again. Snapshots are not cut.
+    pub fn withhold_after_next_membership(&self, peer: u64) {
+        self.cut_at_next_membership(peer, true);
+    }
+
+    /// Withhold from `peer` the next membership entry this node sends it,
+    /// and every entry after it, until [`Self::heal_all`]. Otherwise as
+    /// [`Self::withhold_after_next_membership`].
+    pub fn withhold_from_next_membership(&self, peer: u64) {
+        self.cut_at_next_membership(peer, false);
+    }
+
+    fn cut_at_next_membership(&self, peer: u64, keeps_membership: bool) {
+        self.with_state(|s| {
+            let cut = LogCut {
+                keeps_membership,
+                from: None,
+            };
+            s.cuts.insert(peer, cut);
+        });
+    }
+
+    /// Cuts `entries`, bound for `peer`, before the first entry withheld
+    /// from it, and reports whether it cut any.
+    fn withhold(&self, peer: u64, entries: &mut Vec<openraft::Entry<HearthRaftConfig>>) -> bool {
+        let Ok(mut s) = self.state.lock() else {
+            // Fail closed, as `plan` does: a poisoned injector withholds all.
+            let cut = !entries.is_empty();
+            entries.clear();
+            return cut;
+        };
+        let Some(cut) = s.cuts.get_mut(&peer) else {
+            return false;
+        };
+        if cut.from.is_none() {
+            cut.from = entries
+                .iter()
+                .find(|e| matches!(e.payload, openraft::EntryPayload::Membership(_)))
+                .map(|e| e.log_id.index + u64::from(cut.keeps_membership));
+        }
+        let Some(from) = cut.from else {
+            return false;
+        };
+        let kept = entries.iter().take_while(|e| e.log_id.index < from).count();
+        let cut_any = kept < entries.len();
+        entries.truncate(kept);
+        cut_any
     }
 
     /// Discard the reply to every write this node forwards to `peer`, after
@@ -607,7 +687,14 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, HearthNode, RaftError<u64>>> {
         self.gate().await.map_err(net_err)?;
         let vote = rpc.vote;
-        let sent_through = fit_append_batch(&mut rpc).map_err(net_err)?;
+        let withheld = self
+            .faults
+            .as_ref()
+            .is_some_and(|faults| faults.withhold(self.target, &mut rpc.entries));
+        let sent_through = match fit_append_batch(&mut rpc).map_err(net_err)? {
+            None if withheld => rpc.entries.last().map(|e| e.log_id),
+            fitted => fitted,
+        };
         let payload = encode_bounded(&rpc).map_err(net_err)?;
         let ch = self.get_or_connect().await.map_err(net_err)?;
         let mut client = RaftServiceClient::new(ch)
@@ -657,6 +744,10 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         Ok(match (resp, sent_through) {
             (AppendEntriesResponse::Success, Some(last)) => {
                 AppendEntriesResponse::PartialSuccess(Some(last))
+            }
+            // Every entry was withheld, so the request went as a heartbeat.
+            (AppendEntriesResponse::Success, None) if withheld => {
+                return Err(unreachable(TransportError::InjectedPartition(self.target)));
             }
             (other, _) => other,
         })
@@ -1103,6 +1194,13 @@ fn net_err<E: std::error::Error>(e: TransportError) -> RPCError<u64, HearthNode,
     RPCError::Network(OraftNetworkError::new(&io))
 }
 
+/// Wraps a [`TransportError`] as `RPCError::Unreachable`, after which
+/// openraft backs off before it calls the peer again.
+fn unreachable<E: std::error::Error>(e: TransportError) -> RPCError<u64, HearthNode, E> {
+    let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
+    RPCError::Unreachable(Unreachable::new(&io))
+}
+
 /// Wraps a [`TransportError`] as `RPCError::Network` for `install_snapshot`.
 fn net_err_ise(
     e: TransportError,
@@ -1208,11 +1306,13 @@ mod tests {
         pub(super) const EPOCH: u64 = 0x5EED;
 
         /// Answers each `AppendEntries` with `Success` and a stamp 100 ms
-        /// later than the one before, and records the echo each carried.
+        /// later than the one before, and records the echo each carried and
+        /// the indexes of the entries each carried.
         #[derive(Default)]
         pub(super) struct StampingPeer {
             answers: AtomicU64,
             pub(super) echoes: Mutex<Vec<Option<FollowerStamp>>>,
+            pub(super) entries: Mutex<Vec<Vec<u64>>>,
         }
 
         #[tonic::async_trait]
@@ -1221,7 +1321,12 @@ mod tests {
                 &self,
                 request: Request<AppendEntriesRequest>,
             ) -> Result<Response<AppendEntriesResponse>, Status> {
-                let echo = request.into_inner().follower_stamp_echo;
+                let request = request.into_inner();
+                let rpc: openraft::raft::AppendEntriesRequest<crate::cluster::HearthRaftConfig> =
+                    wire::decode(&request.payload).expect("decode");
+                let indexes = rpc.entries.iter().map(|e| e.log_id.index).collect();
+                self.entries.lock().expect("entries lock").push(indexes);
+                let echo = request.follower_stamp_echo;
                 self.echoes.lock().expect("echoes lock").push(echo);
                 let n = self.answers.fetch_add(1, Ordering::SeqCst) + 1;
                 let success = openraft::raft::AppendEntriesResponse::<u64>::Success;
@@ -1266,17 +1371,18 @@ mod tests {
         }
     }
 
-    /// #957 (`cluster-read-echo-dating` 2.3), over mTLS: the leader's peer
-    /// client echoes, in each `AppendEntries`, the stamp of the answer before
-    /// it. Its first request echoes none, and so does a new client (a new
-    /// leadership): the follower then counts no contact until one round trip.
-    #[tokio::test]
-    #[allow(clippy::unwrap_used, clippy::expect_used)]
-    async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
+    /// A [`stamping_peer::StampingPeer`] served as node 2 over mTLS, node 1's
+    /// network factory, node 2's address, and the server task.
+    #[allow(clippy::unwrap_used)]
+    fn serve_stamping_peer() -> (
+        Arc<stamping_peer::StampingPeer>,
+        HearthNetworkFactory,
+        HearthNode,
+        tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+    ) {
         use crate::cluster::peer_identity::test_pki::TestCa;
         use crate::cluster::rpc::raft_service_server::RaftServiceServer;
         use crate::cluster::types::ClusterId;
-        use openraft::network::RaftNetworkFactory;
         use tonic::transport::{Certificate, Server, ServerTlsConfig};
 
         let ca = TestCa::new();
@@ -1300,14 +1406,26 @@ mod tests {
         let server = tokio::spawn(server);
 
         let cluster_id = ClusterId::new(uuid::Uuid::from_u128(0xC1));
-        let mut factory = HearthNetworkFactory::new(
+        let factory = HearthNetworkFactory::new(
             1,
             ClusterIdentity::in_memory(Some(cluster_id)),
             client_leaf.cert_pem.into_bytes(),
             client_leaf.key_pem.into_bytes(),
             ca.pem().into_bytes(),
         );
-        let node = HearthNode { addr };
+        (peer, factory, HearthNode { addr }, server)
+    }
+
+    /// #957 (`cluster-read-echo-dating` 2.3), over mTLS: the leader's peer
+    /// client echoes, in each `AppendEntries`, the stamp of the answer before
+    /// it. Its first request echoes none, and so does a new client (a new
+    /// leadership): the follower then counts no contact until one round trip.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
+        use openraft::network::RaftNetworkFactory;
+
+        let (peer, mut factory, node, server) = serve_stamping_peer();
         let heartbeat = || AppendEntriesRequest {
             vote: openraft::Vote::new_committed(1, 1),
             prev_log_id: None,
@@ -1343,6 +1461,44 @@ mod tests {
             peer.echoes.lock().unwrap().last().copied(),
             Some(None),
             "a new client has received no answer, so it echoes none"
+        );
+    }
+
+    /// A peer whose log is cut gets each batch up to the cut, and openraft
+    /// hears the last entry sent (`PartialSuccess`). A batch with nothing
+    /// before the cut still goes, empty, as a heartbeat, and openraft hears
+    /// the peer is unreachable, so it backs off before it sends it again.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_batch_past_a_log_cut_goes_as_a_heartbeat_and_reads_as_unreachable() {
+        use openraft::network::RaftNetworkFactory;
+
+        let (peer, factory, node, server) = serve_stamping_peer();
+        let faults = PeerFaults::new();
+        let mut factory = factory.with_peer_faults(Arc::clone(&faults));
+        faults.withhold_after_next_membership(2);
+        let option = || RPCOption::new(Duration::from_secs(5));
+        let mut client = factory.new_client(2, &node).await;
+
+        let batch = request(vec![entry(1, 8), membership(2), entry(3, 8)]);
+        let cut = client.append_entries(batch, option()).await.unwrap();
+        assert_eq!(
+            cut,
+            AppendEntriesResponse::PartialSuccess(Some(membership(2).log_id)),
+            "openraft hears the batch went up to the membership entry"
+        );
+        let withheld = client
+            .append_entries(request(vec![entry(3, 8)]), option())
+            .await;
+        assert!(
+            matches!(withheld, Err(RPCError::Unreachable(_))),
+            "a batch with every entry withheld reads as unreachable: {withheld:?}"
+        );
+        server.abort();
+        assert_eq!(
+            *peer.entries.lock().unwrap(),
+            [vec![1, 2], vec![]],
+            "the peer got entries 1 and 2, then a heartbeat"
         );
     }
 
@@ -1595,6 +1751,75 @@ mod tests {
         );
     }
 
+    fn indexes(entries: &[openraft::Entry<HearthRaftConfig>]) -> Vec<u64> {
+        entries.iter().map(|e| e.log_id.index).collect()
+    }
+
+    /// A peer cut after the next membership entry gets that entry and every
+    /// entry before it, also when a batch is sent again, and no entry after
+    /// it. Heartbeats and other peers are untouched, and `heal_all` ends it.
+    #[test]
+    fn a_cut_after_the_next_membership_entry_withholds_only_the_entries_after_it() {
+        let faults = PeerFaults::new();
+        faults.withhold_after_next_membership(2);
+
+        let mut before = vec![entry(1, 8), entry(2, 8)];
+        assert!(!faults.withhold(2, &mut before));
+        assert_eq!(indexes(&before), [1, 2], "no membership entry sent yet");
+
+        let mut batch = vec![entry(3, 8), membership(4), entry(5, 8), membership(6)];
+        assert!(faults.withhold(2, &mut batch));
+        assert_eq!(
+            indexes(&batch),
+            [3, 4],
+            "the batch ends at the membership entry"
+        );
+
+        let mut resent = vec![membership(4), entry(5, 8)];
+        assert!(faults.withhold(2, &mut resent));
+        assert_eq!(
+            indexes(&resent),
+            [4],
+            "a batch sent again is cut at the same entry"
+        );
+
+        let mut after = vec![entry(5, 8)];
+        assert!(faults.withhold(2, &mut after));
+        assert!(after.is_empty(), "every later entry is withheld");
+
+        let mut heartbeat = Vec::new();
+        assert!(!faults.withhold(2, &mut heartbeat), "a heartbeat goes");
+
+        let mut other_peer = vec![entry(5, 8)];
+        assert!(!faults.withhold(3, &mut other_peer));
+        assert_eq!(indexes(&other_peer), [5], "another peer gets everything");
+
+        faults.heal_all();
+        let mut healed = vec![entry(5, 8), membership(6)];
+        assert!(!faults.withhold(2, &mut healed));
+        assert_eq!(indexes(&healed), [5, 6], "heal_all ends the cut");
+    }
+
+    /// A peer cut at the next membership entry gets every entry before it,
+    /// and neither that entry nor any after it.
+    #[test]
+    fn a_cut_at_the_next_membership_entry_withholds_it_and_every_entry_after_it() {
+        let faults = PeerFaults::new();
+        faults.withhold_from_next_membership(2);
+
+        let mut batch = vec![entry(1, 8), membership(2), entry(3, 8)];
+        assert!(faults.withhold(2, &mut batch));
+        assert_eq!(
+            indexes(&batch),
+            [1],
+            "the batch ends before the membership entry"
+        );
+
+        let mut resent = vec![membership(2)];
+        assert!(faults.withhold(2, &mut resent));
+        assert!(resent.is_empty(), "the membership entry is withheld");
+    }
+
     /// A peer's record keeps its newest vote, and the latest send time under
     /// it: an answer that arrives late, from an earlier request or an earlier
     /// leadership, never moves it back.
@@ -1661,6 +1886,16 @@ mod tests {
                 key: b"k".to_vec(),
                 value: vec![7; value_len],
             }),
+        }
+    }
+
+    fn membership(index: u64) -> openraft::Entry<HearthRaftConfig> {
+        openraft::Entry {
+            log_id: LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
+            payload: openraft::EntryPayload::Membership(openraft::Membership::new(
+                vec![BTreeSet::from([1, 2, 3])],
+                (),
+            )),
         }
     }
 

@@ -129,21 +129,6 @@ async fn promote_when_ready(leader: &ClusterEngine, id: u64) -> MembershipChange
         .unwrap_or_else(|e| panic!("promote {id} failed: {e}"))
 }
 
-/// How long the leader holds each RPC it sends in the tests that cut a
-/// change off in its joint phase: below openraft's 250 ms `AppendEntries`
-/// timeout (one heartbeat interval), so replication still works, and long
-/// enough for the test to cut the leader off before an entry it has just
-/// appended leaves it.
-const JOINT_WINDOW: Duration = Duration::from_millis(150);
-
-/// Holds every RPC the leader sends for [`JOINT_WINDOW`] before it leaves.
-fn slow_leader(cluster: &ThreeNodes) {
-    let leader = cluster.leader();
-    for peer in cluster.followers() {
-        leader.faults.delay(peer.id, JOINT_WINDOW);
-    }
-}
-
 /// Whether `engine`'s newest membership is the uniform configuration with
 /// `voters` and no learner.
 fn is_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
@@ -167,8 +152,7 @@ fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
 }
 
 /// Waits until the leader's newest membership is `what`, as `holds` reads
-/// it. Polls every millisecond: [`JOINT_WINDOW`] is the time left before
-/// the entry just appended leaves the leader.
+/// it.
 async fn wait_appended(leader: &ClusterEngine, what: &str, holds: impl Fn(&ClusterEngine) -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !holds(leader) {
@@ -176,8 +160,21 @@ async fn wait_appended(leader: &ClusterEngine, what: &str, holds: impl Fn(&Clust
             tokio::time::Instant::now() < deadline,
             "the leader did not append {what} within {WAIT:?}"
         );
-        // AUDIT: justified-sleep: tight poll of the leader's metrics; the test must act within JOINT_WINDOW of the append
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        // AUDIT: justified-sleep: poll interval for the leader's membership; openraft has no append notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits until every node of `nodes` holds a joint configuration.
+async fn wait_joint(cluster: &ThreeNodes, nodes: &[u64]) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !nodes.iter().all(|id| is_joint(&cluster.node(*id).cluster)) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "nodes {nodes:?} did not all hold the joint entry within {WAIT:?}"
+        );
+        // AUDIT: justified-sleep: poll interval for the nodes' membership; openraft has no append notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -711,6 +708,10 @@ async fn a_learner_sent_a_snapshot_older_than_its_leader_catches_up_and_is_promo
 /// change (design decision 8): it commits the replace's new voter set, never
 /// the old one. After the heal the old leader takes the new set, and every
 /// acknowledged write is on every voter.
+///
+/// The leader withholds the uniform entry from every follower (`PeerFaults`),
+/// so the change stops between its two entries however slow the host is
+/// (#1001).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_next_leader_finishes_a_joint_change_the_old_leader_left() {
     let mut cluster = ThreeNodes::start().await;
@@ -720,25 +721,27 @@ async fn the_next_leader_finishes_a_joint_change_the_old_leader_left() {
     write(&leader, &realm, 0..10).await;
     let addr = cluster.start_spare(4).await.addr.clone();
     leader.add_learner(4, addr).await.unwrap();
-    wait_caught_up(&leader, &cluster.node(4).cluster).await;
     // A live follower is replaced, so the others keep a majority of both
     // voter sets once the leader is cut off.
     let replaced = cluster.followers()[0].id;
     let kept = cluster.followers()[1].id;
     let voters = ids(&[old, kept, 4]);
+    let followers = [replaced, kept, 4];
 
-    slow_leader(&cluster);
+    // Each follower first holds the leader's whole log, so the next
+    // membership entry it is sent is the joint entry of the replace.
+    for id in followers {
+        wait_caught_up(&leader, &cluster.node(id).cluster).await;
+        cluster.node(old).faults.withhold_after_next_membership(id);
+    }
     let caller = Arc::clone(&leader);
     let call = tokio::spawn(async move { when_ready(|| caller.replace(replaced, 4)).await });
     wait_uniform_appended(&leader, &voters).await;
-    cluster.partition(&[old], &[replaced, kept, 4]);
-    for id in [replaced, kept, 4] {
-        assert!(
-            is_joint(&cluster.node(id).cluster),
-            "node {id} must hold only the joint entry when the leader is cut off \
-             (raise JOINT_WINDOW if the host is slow)"
-        );
-    }
+    // The joint entry has committed. The followers get it and nothing
+    // after it, and the leader's heartbeats keep them from an election, so
+    // they hold only the joint entry when the leader is cut off.
+    wait_joint(&cluster, &followers).await;
+    cluster.partition(&[old], &followers);
 
     wait_applied_uniform(&cluster, &[kept, 4], &voters).await;
     let kept_engine = Arc::clone(&cluster.node(kept).cluster);
@@ -813,12 +816,13 @@ async fn a_learner_cut_off_from_the_leader_is_refused_as_not_caught_up() {
     cluster.shutdown();
 }
 
-/// 2.8: the cluster splits 2-2 as the joint entry of a promote leaves the
-/// leader: the leader and one follower on one side, the other follower and
-/// the learner being promoted on the other. Neither side holds a majority
-/// of both voter sets, so neither elects a second leader or commits a write
-/// (design, failure cases). After the heal the cluster converges on the new
-/// voter set, and every acknowledged write is on every voter.
+/// 2.8: the cluster splits 2-2 once the leader has appended the joint entry
+/// of a promote, which it withholds from the other side (`PeerFaults`): the
+/// leader and one follower on one side, the other follower and the learner
+/// being promoted on the other. Neither side holds a majority of both voter
+/// sets, so neither elects a second leader or commits a write (design,
+/// failure cases). After the heal the cluster converges on the new voter
+/// set, and every acknowledged write is on every voter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_heal() {
     let mut cluster = ThreeNodes::start().await;
@@ -830,9 +834,14 @@ async fn a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_
     write(&leader, &realm, 0..10).await;
     let addr = cluster.start_spare(4).await.addr.clone();
     leader.add_learner(4, addr).await.unwrap();
-    wait_caught_up(&leader, &cluster.node(4).cluster).await;
+    // Each node of the other side first holds the leader's whole log, so
+    // the next membership entry it is sent is the joint entry of the
+    // promote.
+    for id in [far, 4] {
+        wait_caught_up(&leader, &cluster.node(id).cluster).await;
+        cluster.node(lead).faults.withhold_from_next_membership(id);
+    }
 
-    slow_leader(&cluster);
     let caller = Arc::clone(&leader);
     let call = tokio::spawn(async move { when_ready(|| caller.promote(4)).await });
     wait_appended(&leader, "the joint configuration", is_joint).await;
@@ -840,8 +849,7 @@ async fn a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_
     for id in [far, 4] {
         assert!(
             !is_joint(&cluster.node(id).cluster),
-            "node {id} must not hold the joint entry when the cluster splits \
-             (raise JOINT_WINDOW if the host is slow)"
+            "node {id} must not hold the joint entry when the cluster splits"
         );
     }
 
