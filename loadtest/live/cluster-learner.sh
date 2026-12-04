@@ -148,6 +148,7 @@ cmd_up() {
   umask 077
   mkdir -p "$state"
   date +%s > "$state/up_at"
+  went_up=1
   phase up
   # Opened before the launch, closed after `down` confirms: never under the bill.
   local id
@@ -390,7 +391,7 @@ cmd_form() {
   NODES="1 2 3" each_node on_start || die "starting nodes 1-3 failed"
   local i leader="" ready
   for _ in $(seq 1 60); do
-    leader=$(members_json 2 | jfield 'm["leader_id"] if m.get("leader_id") and len(m["voters"]) == 3 else ""'2> /dev/null || true)
+    leader=$(members_json 2 | jfield 'm["leader_id"] if m.get("leader_id") and len(m["voters"]) == 3 else ""' 2> /dev/null || true)
     ready=0
     for i in 1 2 3; do
       [ "$(on "$i" "curl -s -o /dev/null -w '%{http_code}' --max-time 3 --cacert /opt/hearth/ca.crt https://127.0.0.1:8443/readyz" || true)" = 200 ] \
@@ -497,8 +498,15 @@ cmd_collect() {
   return "$rc"
 }
 
+# One down at a time: the watchdog, a guard and the exit trap may all call it.
 cmd_down() {
   [ -e "$build/run-$STRESS_RUN/run.env" ] || die "no run $STRESS_RUN"
+  {
+    flock 9
+    down_locked
+  } 9> "$state/down.lock"
+}
+down_locked() {
   phase down
   local out=$state/down.txt id left
   "$here/cloud.sh" down 2>&1 | tee "$out" || true
@@ -524,31 +532,37 @@ cmd_down() {
   clog "down: left over (must be empty): nothing. The total is \$$(total)"
 }
 
+# Set once `up` has made this run's state: from then on, the exit goes down.
+went_up=""
+watchdog=""
 cmd_all() {
+  local main=$$
+  trap '[ -z "$watchdog" ] || kill "$watchdog" 2> /dev/null; [ -z "$went_up" ] || [ -e "$state/down.done" ] || cmd_down' EXIT
   cmd_up
-  local main=$$ wd
-  trap '[ -e "$state/down.done" ] || cmd_down' EXIT
   (
     while sleep 60; do
       if ! within_limits; then
         clog "watchdog: the limit is reached; going down"
         touch "$state/STOPPED"
         [ -e "$state/down.done" ] || cmd_down
-        pkill -TERM -P "$main" || true
-        kill -TERM "$main" || true
+        kill -TERM "$main" 2> /dev/null || true
+        for p in $(pgrep -P "$main"); do
+          [ "$p" = "$BASHPID" ] || kill -TERM "$p" 2> /dev/null || true
+        done
         exit 0
       fi
     done
   ) &
-  wd=$!
+  watchdog=$!
   cmd_install
   cmd_seed
   cmd_form
   cmd_measure
   local rc=0
   cmd_collect || rc=$?
-  kill "$wd" 2> /dev/null || true
-  cmd_down || true
+  kill "$watchdog" 2> /dev/null || true
+  watchdog=""
+  cmd_down || rc=1
   return "$rc"
 }
 

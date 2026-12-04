@@ -14,13 +14,16 @@
 #   case 5  down that leaves something over: reported, and the ledger stays open
 #   case 6  refused: a run id used before, .build/HOLD-DOWN, a deadline at or
 #           after the lifetime
+#   case 7  all: a step that fails after up takes the round down and closes the
+#           ledger; `all` on a used run id goes down for nothing
 #
 # Fakes (written below) stand in for aws, ssh, scp, ssh-keygen, curl and sleep;
 # nothing reaches AWS. The addresses they hand out are made at run time. The
 # remote steps (install, seed, form, measure) are not run here; see
 # loadtest/live/README.md for how they were rehearsed.
 #
-# Usage: bash loadtest/live/test_cluster_learner.sh
+# Usage: bash loadtest/live/test_cluster_learner.sh [keep]   (keep: leave the
+# temporary tree, with each case's output and aws calls, and print its path)
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -191,6 +194,16 @@ rm -f "$live/.build/HOLD-DOWN"
 run_case late STRESS_RUN=r5 DEADLINE_MIN=180 -- up
 [ $? != 0 ] && ! grep -q '^run-instances$' "$tmp/late.log" && pass "a deadline at the lifetime is refused" \
   || fail "DEADLINE_MIN=LIFETIME_MIN was not refused"
+
+# case 7 (the fake ssh answers nothing, so the seed finds no seed users and fails)
+run_case all STRESS_RUN=r6 -- all
+rc=$?
+[ "$rc" != 0 ] && grep -q '^terminate-instances$' "$tmp/all.log" && [ -e "$live/.build/learner-r6/down.done" ] \
+  && [ -e "$live/.build/learner-r6/ledger.closed" ] && pass "a failure after up takes the round down" \
+  || fail "all after a failure: exit $rc, $(tail -n 3 "$tmp/all.out")"
+run_case allagain STRESS_RUN=r6 -- all
+[ $? != 0 ] && ! grep -q -e '^run-instances$' -e '^terminate-instances$' "$tmp/allagain.log" \
+  && pass "all on a used run id launches and terminates nothing" || fail "all on a used run id: $(tail -n 3 "$tmp/allagain.out")"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"
