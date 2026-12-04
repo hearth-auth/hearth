@@ -139,8 +139,10 @@ reason = "glob 13.0.6 bundled inside the npm CLI 11.21.1 (release tooling, dev s
 # http-proxy-middleware 2.0.12, terser 5.51.4, ws 7.5.14 and ws 8.23.1, and the
 # TypeScript SDK takes ws 8.23.1. The copies below cannot take a fix: the tar
 # and minimatch fixes exist only in a new major version that the npm CLI's
-# bundle and the reflex-search shrinkwrap do not accept, and no sockjs release
-# accepts the fixed websocket-driver 0.8.x.
+# bundle and the reflex-search shrinkwrap do not accept. This batch also had five
+# websocket-driver 0.7.5 ignores for docs-site; they were removed on
+# 2026-12-03, when docs-site/package.json started to override websocket-driver
+# to ^0.8.2 (the fix for all of them and for GHSA-j7r2-xppq-m353).
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
@@ -151,43 +153,6 @@ reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev sc
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
 reason = "minimatch 7.4.0 up to 11.0.8 in dev and build tooling only: root 10.2.5 bundled inside the npm CLI 11.21.1 and 10.2.6 pinned by the reflex-search 2.2.0 shrinkwrap (glob 13.0.3 via rimraf 6.1.3); sdks/typescript 10.2.6 (eslint 10.14.0 requires ^10.2.6, @eslint/config-array 0.23.5 ^10.2.4). The other copies (sdks/typescript 5.1.9 and 11.0.9, docs-site 3.1.5) are outside the range. The fix exists only in 11.0.8: npm 11.21.3 and 12.2.3 still require ^10.2.5, and reflex-search 2.3.1, its newest release, still pins 10.2.6 (checked 2026-12-01). The flaw is in minimatch.escape() only: it leaves a leading `!` or `#` and some backslash and brace cases unescaped, so an escaped string can match more or less than its literal text. No dependent here calls escape(): npm 11.21.1's bundle, rimraf 6.1.3, eslint 10.14.0 and @eslint/config-array 0.23.5 never do, and glob 13.0.3 and 13.0.6 only re-export it (read 2026-12-01). None ships: the TypeScript SDK's runtime dependencies are jose and openapi-fetch. Revisit when npm bundles minimatch >= 11.0.8 and reflex-search updates its shrinkwrap; the TypeScript SDK copy goes away with eslint 10.16.0, which requires minimatch ^11.0.5 and @eslint/config-array ^0.23.7."
-
-# websocket-driver 0.7.5 in docs-site comes from @docusaurus/core 3.10.1 ->
-# webpack-dev-server 5.2.6 -> sockjs 0.3.24, which requires websocket-driver
-# ^0.7.4 (directly and through faye-websocket 0.11.4). The fixes are in 0.8.0
-# and 0.8.1, outside that range. sockjs 0.3.24 (2021) is its newest release, and
-# webpack-dev-server 5.2.7, the newest 5.x, still requires sockjs ^0.3.24
-# (checked 2026-12-01). Each flaw lets a WebSocket client crash the server or
-# exhaust its memory. The only server here is webpack-dev-server under
-# `docusaurus start`, the local preview. It loads sockjs only when
-# webSocketServer is 'sockjs' (lib/Server.js; the default is 'ws'), and neither
-# Docusaurus 3.10.1 nor docs-site sets webSocketServer (read 2026-12-01). CI
-# runs only `docusaurus build`, and the site ships as static HTML.
-
-# guard: package=websocket-driver lockfile=docs-site/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-v36f-rjg3-3v46"
-reason = "websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.24 (newest release) under webpack-dev-server 5.2.6; the fix is 0.8.0, outside sockjs's ^0.7.4. A short crafted draft75 or draft76 message makes the server duplicate messages or crash. webpack-dev-server (`docusaurus start`, local preview only) loads sockjs only when webSocketServer is 'sockjs'; the default is 'ws' and neither Docusaurus 3.10.1 nor docs-site changes it (read 2026-12-01), so this code never runs. CI only builds the static site. Revisit when webpack-dev-server drops sockjs or sockjs accepts websocket-driver >= 0.8.1."
-
-# guard: package=websocket-driver lockfile=docs-site/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-c4gv-fww2-jp3r"
-reason = "Same websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.24 under webpack-dev-server 5.2.6; the fix is 0.8.0. A draft76 handshake with a crafted Sec-WebSocket-Key1 header crashes the server. webpack-dev-server (local preview only) loads sockjs only when webSocketServer is 'sockjs'; the default is 'ws' and neither Docusaurus 3.10.1 nor docs-site changes it (read 2026-12-01), so this code never runs. CI only builds the static site. Revisit when webpack-dev-server drops sockjs or sockjs accepts websocket-driver >= 0.8.1."
-
-# guard: package=websocket-driver lockfile=docs-site/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-9g4r-f5gq-qjrr"
-reason = "Same websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.24 under webpack-dev-server 5.2.6; the fix is 0.8.0. A pong frame whose payload names an Object property, such as hasOwnProperty, crashes the server. webpack-dev-server (local preview only) loads sockjs only when webSocketServer is 'sockjs'; the default is 'ws' and neither Docusaurus 3.10.1 nor docs-site changes it (read 2026-12-01), so this code never runs. CI only builds the static site. Revisit when webpack-dev-server drops sockjs or sockjs accepts websocket-driver >= 0.8.1."
-
-# guard: package=websocket-driver lockfile=docs-site/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-7487-9gcw-9w8w"
-reason = "Same websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.24 under webpack-dev-server 5.2.6; the fix is 0.8.1. An endless stream of zero-length fragment frames makes the server buffer without bound until it runs out of memory. webpack-dev-server (local preview only) loads sockjs only when webSocketServer is 'sockjs'; the default is 'ws' and neither Docusaurus 3.10.1 nor docs-site changes it (read 2026-12-01), so this code never runs. CI only builds the static site. Revisit when webpack-dev-server drops sockjs or sockjs accepts websocket-driver >= 0.8.1."
-
-# guard: package=websocket-driver lockfile=docs-site/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-v674-7268-hvqh"
-reason = "Same websocket-driver 0.7.5 in docs-site, held at 0.7.x by sockjs 0.3.24 under webpack-dev-server 5.2.6; the fix is 0.8.1. A client that sends a close frame and keeps its half of the socket open can make the server buffer the data it keeps sending until it runs out of memory. webpack-dev-server (local preview only) loads sockjs only when webSocketServer is 'sockjs'; the default is 'ws' and neither Docusaurus 3.10.1 nor docs-site changes it (read 2026-12-01), so this code never runs. CI only builds the static site. Revisit when webpack-dev-server drops sockjs or sockjs accepts websocket-driver >= 0.8.1."
 
 # tar advisories published on the evening of 2026-12-01, after the batch above.
 # All hit one copy: tar 7.5.22 bundled inside the npm CLI 11.21.1 in the root
@@ -299,6 +264,21 @@ reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0
 [[IgnoredVulns]]
 id = "GHSA-wpwg-r92p-fjjh"
 reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. Name truncation at the first NUL misses a NUL followed by a line terminator, so the name keeps a NUL: async extraction throws and crashes a caller that does not catch it, and with strip other tools read a different name. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` failing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+
+# Two more tar advisories, published on 2026-12-02. Same single copy (tar
+# 7.5.22 bundled inside the npm CLI 11.21.1) and same reach as the block above.
+# The fix is tar 8.0.0; npm 12.2.3 (latest) and 11.21.3 (newest 11.x) still
+# require tar ^7.5.22 (registry, checked 2026-12-03).
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-9hmx-4f52-v64x"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles (npm 12.2.3 and 11.21.3 require ^7.5.22, checked 2026-12-03). Output that stays under maxDecompressionRatio is still buffered in memory without backpressure when tar reads from a file, and zero-size entries queue without a limit, so a crafted archive can exhaust memory; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive; the worst case is a developer's root `npm install` running out of memory on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-xm6h-2993-3ch9"
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles (npm 12.2.3 and 11.21.3 require ^7.5.22, checked 2026-12-03). The maxDepth guard checks entry.path but not a symlink's linkpath, and PathReservations.getDirs() builds every parent prefix of a deep linkpath, so a tiny archive kills the process with an out-of-memory error; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive, and its only extraction path, pacote on a developer's root `npm install`, drops every Link and SymbolicLink entry in its filter, which tar checks before it reserves an entry's paths. Revisit when npm bundles tar >= 8.0.0."
 
 # GHSA-g7r4-m6w7-qqqr (esbuild dev-server file read on Windows) was removed on
 # 2026-09-08 by audit 2026-08-28 §4.12#15. Its reason called esbuild an
