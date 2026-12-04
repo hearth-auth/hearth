@@ -13,4 +13,5 @@
 ## 3. Close-out
 
 - [x] 3.1 `CHANGELOG.md` entry.
-- [ ] 3.2 OpenID Foundation run: `oidcc-prompt-login`, `oidcc-max-age-1` and `oidcc-max-age-10000` pass (next `make conformance-oidf` run).
+- [x] 3.2 OpenID Foundation run: `oidcc-prompt-login`, `oidcc-max-age-1` and `oidcc-max-age-10000` pass (next `make conformance-oidf` run).
+  - 2026-11-14 run: the three modules have no failed condition. `oidcc-prompt-login` and `oidcc-max-age-1` are REVIEW modules: a certification submission needs their screenshots, a local run does not (`reports/oidf-conformance-2026-11-14.md` §1 and §2).
