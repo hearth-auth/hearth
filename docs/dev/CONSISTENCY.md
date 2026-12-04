@@ -327,6 +327,11 @@ Raft RPC (`AppendEntries`, `InstallSnapshot`, `Vote`) from a sender its own memb
 because a node that is behind holds an older membership (#988). It refuses a forwarded write, a
 forwarded membership call and `GetNodeInfo` from a node that is not a member (`NOT_A_MEMBER`).
 
+Measured at 1,000,000 users on four c7i.large nodes (`cluster-membership-changes` task 4.4,
+`docs/perf/2026-12-03-aws-learner-add-1m.md`): a learner started on an empty data directory
+caught up 60 s after the add. Its anonymous RSS rose 253 MiB and the leader's rose 28 MiB, within
+the 512 MiB budget.
+
 What this does not cover:
 
 - A node restarted by hand under its old, still-member ID on an empty data directory has
@@ -338,8 +343,6 @@ What this does not cover:
   knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. openraft 0.9.25
   has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
   accepted this on 2026-12-01: a stolen node certificate is already a compromised node.
-- The catch-up time and memory of an add at 1,000,000 users are not measured yet
-  (`cluster-membership-changes` task 4.4).
 - `POST /admin/cluster/transfer-leadership` is an untargeted step-down: openraft 0.9.25 has no
   targeted transfer. Shutdown does not call it (G6).
 
