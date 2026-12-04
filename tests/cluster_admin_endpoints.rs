@@ -1043,13 +1043,6 @@ async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
     cluster.shutdown();
 }
 
-/// How long the leader holds each RPC it sends while a test cuts a change
-/// off in its joint phase (as in `tests/cluster_membership.rs`): below
-/// openraft's 250 ms `AppendEntries` timeout, so replication still works,
-/// and long enough to cut the leader off before an entry it has just
-/// appended leaves it.
-const JOINT_WINDOW: Duration = Duration::from_millis(150);
-
 /// The voter sets of `engine`'s newest membership: one, or two while it is
 /// joint.
 fn voter_sets(engine: &ClusterEngine) -> Vec<BTreeSet<u64>> {
@@ -1072,8 +1065,7 @@ fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
 
 /// Waits until the leader `engine` has appended the uniform configuration
 /// with `voters`: openraft proposes it once the joint entry has committed,
-/// so the change is then between its two entries. Polls every millisecond:
-/// [`JOINT_WINDOW`] is the time left before the entry leaves the leader.
+/// so the change is then between its two entries.
 async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
     let deadline = tokio::time::Instant::now() + CATCH_UP;
     while voter_sets(engine) != [voters.clone()] {
@@ -1081,8 +1073,24 @@ async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
             tokio::time::Instant::now() < deadline,
             "the leader did not append the uniform configuration {voters:?} within {CATCH_UP:?}"
         );
-        // AUDIT: justified-sleep: tight poll of the leader's metrics; the test must act within JOINT_WINDOW of the append
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        // AUDIT: justified-sleep: poll interval for the leader's membership; openraft has no append notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits until every node of `nodes` holds a joint configuration.
+async fn wait_joint(cluster: &ThreeNodes, nodes: &[u64]) {
+    let deadline = tokio::time::Instant::now() + CATCH_UP;
+    while !nodes
+        .iter()
+        .all(|id| voter_sets(&cluster.node(*id).cluster).len() == 2)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "nodes {nodes:?} did not all hold the joint entry within {CATCH_UP:?}"
+        );
+        // AUDIT: justified-sleep: poll interval for the nodes' membership; openraft has no append notification for a test
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -1092,7 +1100,9 @@ async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
 /// event. The next leader's finisher commits the replace's voter set and
 /// writes the change's one audit event: `cluster_member_replaced`, with the
 /// system as the actor (no operator called that leader) and the voter set
-/// it committed.
+/// it committed. The leader withholds the uniform entry from every follower
+/// (`PeerFaults`), so the change stops between its two entries however slow
+/// the host is (#1001).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
     let mut cluster = ThreeNodes::start().await;
@@ -1116,9 +1126,17 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
     let replaced = cluster.followers()[0].id;
     let kept = cluster.followers()[1].id;
     let voters = BTreeSet::from([old, kept, 4]);
+    let followers = [replaced, kept, 4];
 
-    for peer in [replaced, kept, 4] {
-        cluster.leader().faults.delay(peer, JOINT_WINDOW);
+    // Every follower first holds the leader's whole log, so the next
+    // membership entry it is sent is the joint entry of the replace.
+    let engines: Vec<_> = [old, replaced, kept, 4]
+        .iter()
+        .map(|id| Arc::clone(&cluster.node(*id).cluster))
+        .collect();
+    cluster_fixture::wait_converged(&engines, CATCH_UP).await;
+    for peer in followers {
+        cluster.leader().faults.withhold_after_next_membership(peer);
     }
     let replace = format!("/admin/cluster/members/{replaced}/replace");
     let caller = Arc::clone(&leader);
@@ -1128,15 +1146,11 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
             .await
     });
     wait_uniform_appended(&cluster.leader().cluster, &voters).await;
-    cluster.partition(&[old], &[replaced, kept, 4]);
-    for id in [replaced, kept, 4] {
-        assert_eq!(
-            voter_sets(&cluster.node(id).cluster).len(),
-            2,
-            "node {id} must hold only the joint entry when the leader is cut off \
-             (raise JOINT_WINDOW if the host is slow)"
-        );
-    }
+    // The joint entry has committed. The followers get it and nothing
+    // after it, and the leader's heartbeats keep them from an election, so
+    // they hold only the joint entry when the leader is cut off.
+    wait_joint(&cluster, &followers).await;
+    cluster.partition(&[old], &followers);
 
     // The next leader finishes the change.
     let deadline = tokio::time::Instant::now() + CATCH_UP;
