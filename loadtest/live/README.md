@@ -304,6 +304,31 @@ passwordless sudo, no `/opt/hearth` and no `/var/lib/hearth`.
   of each `hearth backup` command. The archive, the keys and the passwords stay in a private
   temporary directory that the drill deletes.
 
+## Cluster learner round (cluster-membership-changes 4.4)
+
+`STRESS_RUN=<id> cluster-learner.sh all` adds a learner to a 3-voter cluster whose store holds
+1,000,000 users, promotes it, and judges the anonymous RSS rise of the leader and the learner.
+It runs on AWS (`aws-iam.sh up` first) and goes down at the end, at `STOP_USD` (2.00) or at
+`DEADLINE_MIN` (165) after `up`; each instance also ends by itself after `LIFETIME_MIN` (180).
+Run it detached (`scripts/run-detached.sh`).
+
+- **The nodes:** four c7i.large and one c7i.xlarge generator, 40 GB gp3 each. The binary is the
+  v4.18.0 release asset, downloaded on each node and checked against a pinned sha256 and the
+  release's `SHA256SUMS`.
+- **The store:** node 1 alone gets the operator account (`jepsen/scripts/seed-store.sh`) and the
+  users through the bulk import (the #647 method); it settles and stops. A system-realm token
+  is minted from that store, which is copied to nodes 2 and 3. `gen-cluster.sh` (tested by
+  `test_gen_cluster.sh`) writes the four cluster configs; node 4 starts empty with
+  `cluster.join_existing`.
+- **The measurement:** `sampler.sh` on each node, `remote/members-poll.sh` on a follower, then
+  `remote/learner-change.sh` there: add, promote, 300 s more. `learner_rss.py` (tested by
+  `test_learner_rss.py`; its docstring has the method and the verdicts) writes `verdict.json` and
+  `summary.md` into `results/<run>/learner/`, which holds addresses: the perf report must not.
+- **The driver's AWS side** (launches, the cost stop, `down`) is tested with fakes by
+  `test_cluster_learner.sh`. The node-side steps were rehearsed on one host with a build of
+  main: `seed-store.sh` on the bundle's config, the token, a cluster formed from copies of the
+  store, and the add and promote of a fourth node through `learner-change.sh`.
+
 ## Memory soaks (#445)
 
 A memory soak answers one question: does Hearth's memory stop growing once its caches are full?

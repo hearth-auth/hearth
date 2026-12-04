@@ -595,6 +595,16 @@ jobs:
       - name: Restore drill comparison — tests (test_restore_drill.py)
         run: python3 -I loadtest/live/test_restore_drill.py
 
+      # cluster-membership-changes 4.4 runs once, on AWS, under a $2 stop: its
+      # verdict (learner_rss.py), its cluster configs (gen-cluster.sh) and the
+      # driver's launches and cost stop are checked here, before AWS can find a
+      # mistake at a cost.
+      - name: Cluster learner round — tests (test_learner_rss.py, test_gen_cluster.sh, test_cluster_learner.sh)
+        run: |
+          python3 -I loadtest/live/test_learner_rss.py
+          bash loadtest/live/test_gen_cluster.sh
+          bash loadtest/live/test_cluster_learner.sh
+
       # #647 round B runs the live stress test over several realms (REALMS).
       # With REALMS=1 the bundle must stay byte-identical to the one-realm
       # bundle (rounds A and C), and k6/realms.js decides how VUs, token pools
