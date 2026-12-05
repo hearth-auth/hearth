@@ -3,7 +3,8 @@
 - [x] 0.1 Archive `scope-trim-trusted-core` first — done: `scope-trim-trusted-core` archived
 - [x] 0.2 Add the feature-freeze rule and its end condition to `CONTRIBUTING.md` (design decision 1)
   - Done during `scope-trim-trusted-core` task 14.4.
-- [ ] 0.3 `README.md` and `docs/STATUS.md`: say Hearth is not yet production-ready, and name the open gates (the "A gate is open" scenario)
+- [x] 0.3 `README.md` and `docs/STATUS.md`: say Hearth is not yet production-ready, and name the open gates (the "A gate is open" scenario)
+  - `docs/STATUS.md` (the confidence-gates row) and a note under the release note at the top of `README.md`. The open gate on 2026-12-04: the external pentest (group 5). Update both when a gate changes.
 
 ## 1. Known defects carried from the scope trim (allowed under the freeze)
 
