@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Changed
+- **Password hashing reuses its Argon2id memory** (#1007). Password sign-in, password
+  changes, the timing-defence dummy check, and the checks of caller-chosen client secrets
+  and MFA recovery codes take their Argon2id working memory (`auth.password_memory_cost`,
+  19 MiB by default) from a pool instead of allocating and freeing it for each hash. The
+  results are unchanged: new hashes are identical, and stored hashes verify as before. A
+  buffer is cleared before it is reused or freed. The pool keeps at most
+  `security.password.kdf.max_in_flight + admin_max_in_flight` buffers (by default the core
+  count plus 2), so a server can keep that many resident: 114 MiB on a 4-core host with
+  the defaults. Hashes with other parameters (a realm's own `password_memory_cost`, an
+  imported or older hash) still allocate per hash. The startup log line `argon2id memory
+  pool sized from the kdf gates` gives the size.
+
 ## [4.18.0] — 2026-12-02
 
 ### Added

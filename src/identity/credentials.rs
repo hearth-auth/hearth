@@ -18,7 +18,6 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use argon2::Argon2;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -30,6 +29,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::identity::argon2_pool::{self, PooledArgon2};
 use crate::identity::error::IdentityError;
 
 /// A secret pepper key used to pre-hash passwords before Argon2id.
@@ -304,14 +304,16 @@ impl CredentialConfig {
         }
     }
 
-    /// Builds an `Argon2` hasher from this configuration.
-    fn to_argon2(&self) -> Result<Argon2<'static>, IdentityError> {
+    /// Builds an Argon2id hasher from this configuration. It takes its
+    /// working memory from the process-wide pool (#1007).
+    fn to_argon2(&self) -> Result<PooledArgon2<'static>, IdentityError> {
         let params =
             argon2::Params::new(self.memory_cost_kib, self.time_cost, self.parallelism, None)
                 .map_err(|e| IdentityError::InvalidInput {
                     reason: format!("invalid Argon2id parameters: {e}"),
                 })?;
-        Ok(Argon2::new(
+        Ok(PooledArgon2::new(
+            argon2_pool::global(),
             argon2::Algorithm::Argon2id,
             argon2::Version::V0x13,
             params,
@@ -653,7 +655,8 @@ pub(crate) fn verify_hash(
         // Refuse BEFORE the KDF runs (26.36). `m` is memory in KiB, so an
         // unbounded one is an allocation request, not merely slow.
         argon2_params_within(&parsed)?;
-        Ok(Argon2::default()
+        // The stored hash's own parameters, on pooled memory (#1007).
+        Ok(PooledArgon2::verifier(argon2_pool::global())
             .verify_password(password.as_bytes(), &parsed)
             .is_ok())
     } else if alg_id == scrypt::ALG_ID {
@@ -893,8 +896,8 @@ pub(crate) fn hash_raw_secret(
 /// Counted in [`hash_verification_count`] so timing-parity tests can assert
 /// that every arm of client authentication does the same amount of work
 /// (22.25). The Argon2 parameters come from the parsed PHC string, not from
-/// the `Argon2::default()` instance, so a dummy hash minted with the realm's
-/// own `CredentialConfig` costs exactly what a real one costs.
+/// the verifier's defaults, so a dummy hash minted with the realm's own
+/// `CredentialConfig` costs exactly what a real one costs.
 pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
     HASH_VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
     let parsed = PasswordHash::new(hash_str).map_err(|e| IdentityError::InvalidInput {
@@ -917,7 +920,10 @@ pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, I
         }
         return Ok(false);
     }
-    Ok(Argon2::default().verify_password(secret, &parsed).is_ok())
+    // The stored hash's own parameters, on pooled memory (#1007).
+    Ok(PooledArgon2::verifier(argon2_pool::global())
+        .verify_password(secret, &parsed)
+        .is_ok())
 }
 
 /// Self-describing prefix of a fast client-secret hash.
@@ -1921,6 +1927,56 @@ mod tests {
         );
     }
 
+    // ===== #1007: Argon2id working memory comes from the pool =====
+
+    /// Every Argon2id entry point that runs per sign-in or per password
+    /// change takes its working memory from the process-wide pool: a
+    /// password hash and check (with and without pepper handling), a
+    /// client-secret or recovery-code hash and check, and the
+    /// timing-defence dummy hash. A new hash is still the crate's hash.
+    #[test]
+    fn every_argon2id_entry_point_takes_its_memory_from_the_pool() {
+        use crate::identity::argon2_pool::{configure_argon2_memory_pool, global, Argon2PoolStats};
+
+        let config = test_config();
+        configure_argon2_memory_pool(&config, 2).expect("valid parameters");
+        let checkouts = |s: Argon2PoolStats| s.allocated + s.reused;
+        let before = global().stats();
+
+        let pw = CleartextPassword::from_string("correct horse".to_string());
+        let cred = hash_password(&pw, &config, 0).expect("hash");
+        assert!(verify_hash(&pw, &cred.hash).expect("check"));
+        let (matches, _) = verify_password_with_pepper(&pw, &cred, &config).expect("check");
+        assert!(matches);
+        let secret = hash_raw_secret(b"caller-chosen", &config).expect("hash secret");
+        assert!(verify_raw_secret(b"caller-chosen", &secret).expect("check secret"));
+        let dummy = compute_dummy_hash(&config);
+        assert!(!verify_hash(&pw, &dummy).expect("check dummy"));
+
+        let after = global().stats();
+        assert_eq!(checkouts(after) - checkouts(before), 7, "{after:?}");
+        assert!(
+            after.reused - before.reused >= 6,
+            "at most the first one allocates: {after:?}"
+        );
+
+        // The stored hash is the one the crate writes for this salt.
+        let parsed = PasswordHash::new(&cred.hash).expect("PHC");
+        let params = argon2::Params::new(
+            config.memory_cost_kib,
+            config.time_cost,
+            config.parallelism,
+            None,
+        )
+        .expect("params");
+        let reference =
+            argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+                .hash_password(pw.as_bytes(), parsed.salt.expect("salt"))
+                .expect("reference hash")
+                .to_string();
+        assert_eq!(cred.hash, reference);
+    }
+
     // ===== Property tests =====
 
     mod proptests {
@@ -2120,7 +2176,8 @@ mod tests {
     /// hostile backup archive would carry.
     fn argon2id_hash_with(secret: &[u8], m: u32, t: u32, p: u32) -> String {
         let params = argon2::Params::new(m, t, p, None).expect("params");
-        let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+        let argon2 =
+            argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
         argon2
             .hash_password(secret, &SaltString::generate(&mut OsRng))
             .expect("hash")
