@@ -5,6 +5,7 @@
 //! May call `authz` (lateral dependency). Never the reverse.
 
 pub mod approval_notifier;
+pub(crate) mod argon2_pool;
 pub mod audit_prune;
 pub mod claims_config;
 pub(crate) mod cleanup;
@@ -75,6 +76,7 @@ pub mod keys_test_helpers {
     }
 }
 
+pub use argon2_pool::{configure_argon2_memory_pool, Argon2PoolSize};
 pub use credentials::{
     hash_password, validate_argon2_cost, verify_password_with_pepper, CleartextPassword,
     CredentialConfig, PepperConfig, PepperKey, StoredCredential, ARGON2_MAX_MEMORY_KIB,
