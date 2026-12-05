@@ -205,7 +205,7 @@ store was not 10× RAM in these runs.
 
 | Total users | Server (RAM) | Store on disk | Peak RSS in the load steps | Peak RSS at start | Hot-tier entries (used / auto capacity) | `GET /admin/users/{id}` p99 at 2,000/s |
 |---|---|---|---|---|---|---|
-| 1 M | c7i.large (3.7 GiB) | 1.7 GB | 2.6 GiB (69 %) | 2.7 GiB (72 %) | 113 K–160 K / not recorded | 0.9 ms (HTTPS, end to end) |
+| 1 M | c7i.large (3.7 GiB) | 1.7 GiB | 2.6 GiB (69 %) | 2.7 GiB (72 %) | 113 K–160 K / not recorded | 0.9 ms (HTTPS, end to end) |
 | 10 M | r7i.large (15.3 GiB) | 17.3 GiB | 3.4 GiB (22 %) | 2.0 GiB (13 %) | 53 K / 12.4 M | 0.8 ms (HTTPS, end to end) |
 
 - **1 M users:** 4 GiB of RAM is enough.
