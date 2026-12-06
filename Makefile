@@ -13,7 +13,7 @@ BUF := buf
 ## with `--workspace`.
 DEV_FEATURES ?= --features hearth/dev-endpoints
 
-.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality abuse-check auth-discard-check mfa-resolver-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install
+.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality abuse-check auth-discard-check mfa-resolver-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
 
 # ── Contributor Setup ─────────────────────────────────
 
@@ -964,3 +964,19 @@ scratch-timer-install:
 	systemctl --user daemon-reload
 	systemctl --user enable --now hearth-scratch-retention.timer
 	systemctl --user list-timers hearth-scratch-retention.timer
+
+## Run a local Shannon AI pentest against a production-mode Hearth container.
+## Needs Docker, Node and a configured ~/.shannon/config.toml (see pentest/README.md).
+## Reports go to $HEARTH_PENTEST_REPORTS (default ~/hearth-pentest-reports), never
+## the repo. The scan runs over an hour and executes real exploits.
+pentest:
+	bash pentest/run-pentest.sh all
+
+## Bring the target up and validate the Shannon login flow only, then stop.
+## Cheap; use it before a full pentest to confirm sign-in and TLS work.
+pentest-check:
+	bash pentest/run-pentest.sh check
+
+## Run the pentest harness unit tests (no Docker, no Shannon).
+pentest-test:
+	bash pentest/test_run_pentest.sh
