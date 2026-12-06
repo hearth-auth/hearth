@@ -18,6 +18,13 @@ Token validation, session lookup, and permission checks run in-process against l
 > changes several defaults and token claim values; read the [upgrading guide](docs/guides/upgrading.md)
 > and the breaking entries in the [CHANGELOG](CHANGELOG.md) before you upgrade.
 
+> **Hearth is not yet production-ready.** It does not make that claim until every gate of
+> [`trusted-core-confidence`](openspec/changes/trusted-core-confidence/proposal.md) passes.
+> **Open gate:** the external penetration test. **Passed:** OpenID Foundation conformance
+> (Config OP and Basic OP, [report](reports/oidf-conformance-2026-11-14.md)), the entry-point
+> invariant registry and the mutation budget. Status and evidence: [`docs/STATUS.md`](docs/STATUS.md).
+> Cluster mode is experimental.
+
 ---
 
 ## Install
