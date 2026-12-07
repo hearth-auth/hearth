@@ -37,7 +37,7 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "openapi-fetch": "^0.17.0"
   },
   "peerDependencies": {
@@ -60,7 +60,7 @@
     "eslint": "^10.14.0",
     "jsdom": "^25.0.0",
     "openapi-typescript": "7.13.0",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "tsx": "4.23.15",
