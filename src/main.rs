@@ -1987,6 +1987,29 @@ async fn run_serve(
         }
     }
 
+    // #1007: password hashing and checks reuse their Argon2id working memory
+    // from a bounded pool instead of allocating and freeing `m_cost` KiB per
+    // run. One buffer per Argon2id run the KDF gates admit at once (shared plus
+    // admin permits, both installed above).
+    let argon2_pool_capacity =
+        hearth::identity::gate().permits() + hearth::identity::admin_gate().permits();
+    match hearth::identity::configure_argon2_memory_pool(
+        &identity_config.credential,
+        argon2_pool_capacity,
+    ) {
+        Ok(size) => info!(
+            buffers = size.buffers,
+            buffer_kib = size.buffer_bytes / 1024,
+            max_mib = size.buffers * size.buffer_bytes / (1024 * 1024),
+            "argon2id memory pool sized from the kdf gates"
+        ),
+        Err(e) => warn!(
+            error = %e,
+            "argon2id memory pool keeps its default size; hashes with the configured \
+             parameters allocate their memory per run"
+        ),
+    }
+
     // Extract cleanup config before identity_config is consumed by the engine.
     let cleanup_enabled = identity_config.cleanup.enabled;
     let cleanup_interval_secs = identity_config.cleanup.interval_secs;
