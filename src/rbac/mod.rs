@@ -393,6 +393,24 @@ pub trait RbacEngine: Send + Sync {
         role_id: &RoleId,
     ) -> Result<Vec<Permission>, RbacError>;
 
+    /// The transitive permission set that membership in `group_id` confers.
+    ///
+    /// Adding a principal to a group grants it every role the group carries,
+    /// and every role carried by a group that `group_id` is itself a member of
+    /// (transitively). This resolves that full set, with role inheritance
+    /// expanded, so a protocol handler can apply the privilege-ceiling rule to
+    /// a group-member add: the adding principal may not place a member into a
+    /// group that confers a permission the principal does not already hold.
+    ///
+    /// Scope is not considered, which matches [`Self::resolve_role_permissions`]
+    /// and the role-assignment ceiling: an org-scoped role still names the
+    /// permission the ceiling must compare.
+    fn group_conferred_permissions(
+        &self,
+        realm_id: &RealmId,
+        group_id: &GroupId,
+    ) -> Result<Vec<Permission>, RbacError>;
+
     /// Assigns a role to a user or group, optionally scoped to an organization.
     fn assign_role(
         &self,

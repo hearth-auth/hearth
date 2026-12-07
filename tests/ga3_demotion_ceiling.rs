@@ -150,6 +150,22 @@ impl Fixture {
         group.id
     }
 
+    /// A new group with no members and no role assignment.
+    fn empty_group(&self) -> GroupId {
+        self.h
+            .rbac()
+            .create_group(
+                &self.realm,
+                &CreateGroupRequest {
+                    name: format!("g-{}", uuid::Uuid::new_v4().simple()),
+                    slug: format!("g-{}", uuid::Uuid::new_v4().simple()),
+                    description: None,
+                },
+            )
+            .expect("create group")
+            .id
+    }
+
     fn holds_superuser(&self, user: &UserId) -> bool {
         self.h
             .rbac()
@@ -280,6 +296,122 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_group() {
         f.holds_superuser(&root),
         "the superuser must keep hearth.admin"
     );
+}
+
+// ── grant ceiling on group-member ADD over REST ──────────────────────────────
+
+/// Adding a member to a group confers the group's roles on the member. A
+/// realm sub-admin must not place a principal into a group that grants a
+/// permission the sub-admin does not hold: that is a self-serve escalation
+/// (POST /admin/groups/{id}/members). The REMOVE path already has this
+/// ceiling; the ADD path must too.
+#[tokio::test]
+async fn rest_realm_sub_admin_cannot_add_a_member_to_a_group_above_its_ceiling() {
+    let f = Fixture::new().await;
+    // A group that confers superuser (`hearth.admin`) through `realm.admin`.
+    let group = f.empty_group();
+    f.assign(Subject::Group(group.clone()), "realm.admin");
+    let victim = f.user("victim");
+    let token = f.sub_admin("hearth.realm.admin");
+
+    let status = f
+        .rest_json(
+            "POST",
+            &format!("/admin/groups/{}/members", group.as_uuid()),
+            &token,
+            &json!({ "type": "user", "id": victim.as_uuid().to_string() }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "add to a superuser group");
+    assert!(
+        !f.holds_superuser(&victim),
+        "the refused add must not have granted hearth.admin"
+    );
+}
+
+/// The same escalation through a nested group: the target group carries no
+/// role itself, but is a member of a parent group that grants `realm.admin`,
+/// so its members inherit superuser. The ceiling must see the inherited grant.
+#[tokio::test]
+async fn rest_realm_sub_admin_cannot_add_through_a_nested_group() {
+    let f = Fixture::new().await;
+    let parent = f.empty_group();
+    f.assign(Subject::Group(parent.clone()), "realm.admin");
+    // `child` carries no role, but is a member of `parent`.
+    let child = f.empty_group();
+    f.h.rbac()
+        .add_group_member(&f.realm, &parent, &GroupMember::Group(child.clone()))
+        .expect("nest child under parent");
+    let victim = f.user("victim");
+    let token = f.sub_admin("hearth.realm.admin");
+
+    let status = f
+        .rest_json(
+            "POST",
+            &format!("/admin/groups/{}/members", child.as_uuid()),
+            &token,
+            &json!({ "type": "user", "id": victim.as_uuid().to_string() }),
+        )
+        .await;
+
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "add to a nested superuser group"
+    );
+    assert!(
+        !f.holds_superuser(&victim),
+        "the refused add must not have granted hearth.admin"
+    );
+}
+
+/// A superuser (`hearth.admin`) clears the grant ceiling: it may add a member
+/// to a group that confers superuser.
+#[tokio::test]
+async fn rest_superuser_may_add_a_member_to_a_superuser_group() {
+    let f = Fixture::new().await;
+    let group = f.empty_group();
+    f.assign(Subject::Group(group.clone()), "realm.admin");
+    let newcomer = f.user("newcomer");
+    // `realm.admin` grants `hearth.admin` (superuser), which clears the ceiling.
+    let token = f.sub_admin("realm.admin");
+
+    let status = f
+        .rest_json(
+            "POST",
+            &format!("/admin/groups/{}/members", group.as_uuid()),
+            &token,
+            &json!({ "type": "user", "id": newcomer.as_uuid().to_string() }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "superuser add");
+    assert!(
+        f.holds_superuser(&newcomer),
+        "the add must have granted hearth.admin"
+    );
+}
+
+/// The ceiling does not block an ordinary add: a realm sub-admin may add a
+/// member to a group that confers no permission it lacks (here, no role).
+#[tokio::test]
+async fn rest_realm_sub_admin_may_add_a_member_to_a_plain_group() {
+    let f = Fixture::new().await;
+    let group = f.empty_group();
+    let member = f.user("member");
+    let token = f.sub_admin("hearth.realm.admin");
+
+    let status = f
+        .rest_json(
+            "POST",
+            &format!("/admin/groups/{}/members", group.as_uuid()),
+            &token,
+            &json!({ "type": "user", "id": member.as_uuid().to_string() }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "plain add");
 }
 
 // ── sessions and consents over REST ──────────────────────────────────────────
