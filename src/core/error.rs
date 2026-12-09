@@ -37,7 +37,6 @@ mod tests {
         let display2 = format!("{err2}");
         assert!(display2.contains("timestamp"), "got: {display2}");
 
-        // Verify it implements std::error::Error
         let _: &dyn std::error::Error = &err2;
     }
 }

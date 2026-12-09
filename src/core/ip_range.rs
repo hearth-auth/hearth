@@ -121,8 +121,6 @@ impl FromStr for IpRange {
     type Err = IpRangeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // `IpAddr::from_str` is itself strict: no whitespace, no zone index,
-        // no brackets or port, no zero-padded IPv4 octets.
         let (addr, prefix) = match s.split_once('/') {
             None => {
                 let addr = s.parse::<IpAddr>().map_err(|_| IpRangeError::Malformed)?;
@@ -334,7 +332,6 @@ mod tests {
                 prefix: 48
             }
         );
-        // A mapped address below /96 is never a network address.
         assert!(matches!(
             refused("::ffff:192.0.2.0/95"),
             IpRangeError::HostBitsSet { .. }

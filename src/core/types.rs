@@ -456,8 +456,6 @@ mod tests {
         assert_ne!(id1, id2);
     }
 
-    // ===== Uri tests =====
-
     #[test]
     fn uri_valid_construction() {
         let uri = Uri::try_from("https://api.example.com/resource".to_string())

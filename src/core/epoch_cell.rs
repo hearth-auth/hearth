@@ -132,9 +132,6 @@ thread_local! {
 fn pin() -> epoch::Guard {
     PARTICIPANT
         .try_with(epoch::LocalHandle::pin)
-        // Only while this thread's thread-locals are being destroyed, as
-        // `crossbeam_epoch::pin` does: a participant registered for this one
-        // guard, which unregisters itself when the guard drops.
         .unwrap_or_else(|_| COLLECTOR.register().pin())
 }
 
@@ -214,6 +211,8 @@ impl<T> Deref for EpochGuard<'_, T> {
     fn deref(&self) -> &T {
         // SAFETY: `ptr` was loaded from an `EpochCell` after `pin` pinned this
         // thread in `COLLECTOR`, the collector every write retires into. The
+        // load is `Acquire` and pairs with the `Release` half of the write that
+        // published `ptr`, so the value's contents are visible here. The
         // cell only ever holds non-null `Arc::into_raw` pointers and owns a
         // strong count for each: while it is current, and on the retired list
         // after a write replaces it. A retired value is dropped only after its
@@ -266,8 +265,6 @@ impl<T> EpochCell<T> {
     #[inline]
     pub fn load(&self) -> EpochGuard<'_, T> {
         let pin = pin();
-        // Acquire pairs with the writer's release, making the value's contents
-        // visible. Loaded after pinning, so the pin covers it.
         let ptr = self.current.load(Ordering::Acquire);
         EpochGuard {
             ptr,
@@ -332,16 +329,12 @@ impl<T> EpochCell<T> {
                 Ordering::Acquire,
             ) {
                 Ok(prev) => {
-                    // The cell now owns `next`'s strong count.
                     let published = Arc::into_raw(next);
                     debug_assert!(std::ptr::eq(published, next_ptr));
                     let EpochGuard { pin, .. } = current;
                     self.retire(prev, pin);
                     return;
                 }
-                // Another write won. `next` was never published and drops
-                // here. `actual` was loaded under the same, still-held pin, so
-                // the guard covers it exactly as it covered the first load.
                 Err(actual) => current.ptr = actual.cast_const(),
             }
         }
@@ -361,15 +354,12 @@ impl<T> EpochCell<T> {
 
         let grace_elapsed = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&grace_elapsed);
-        // Registered after the exchange, while still pinned in `COLLECTOR`: it
-        // runs only once every thread pinned there now — every reader that
-        // could have loaded `prev`, since a load pins `COLLECTOR` too — has
-        // unpinned. It raises a flag instead of dropping `value` because it
-        // may run inside any thread's `pin()`, readers included.
+        // A deferred function runs on whichever thread next cleans the caches,
+        // inside a reader's `pin()` too, so it only raises a flag:
+        // https://docs.rs/crossbeam-epoch/0.9.20/crossbeam_epoch/struct.Guard.html#method.defer
         pin.defer(move || signal.store(true, Ordering::Release));
-        // Seal the callback into the collector's queue now, so its grace
-        // period is counted from this write rather than from whenever this
-        // thread's local bag next fills.
+        // Without a flush the callback waits in this thread's local cache:
+        // https://docs.rs/crossbeam-epoch/0.9.20/crossbeam_epoch/struct.Guard.html#method.flush
         pin.flush();
         drop(pin);
 
@@ -440,9 +430,6 @@ fn nudge_collector(grace_elapsed: &AtomicBool) {
         if grace_elapsed.load(Ordering::Acquire) {
             return;
         }
-        // A guard further up this thread's stack holds the collector's epoch
-        // back, so no nudge can end the grace period until it drops. A later
-        // write releases the value instead.
         if is_pinned() {
             return;
         }
@@ -456,11 +443,11 @@ impl<T> Drop for EpochCell<T> {
         // SAFETY: `current` came from `Arc::into_raw` and the cell owns one
         // strong count for it. `&mut self` proves no `EpochGuard` and no
         // in-flight `load_full` borrows this cell, so nothing reads through
-        // `current` again; adopting the count releases the cell's share.
+        // `current` again; adopting the count releases the cell's share. The
+        // same proof lets `retired` drop with the cell before its grace periods
+        // end: a reader reaches a retired value only through a borrow of this
+        // cell.
         drop(unsafe { Arc::from_raw(current) });
-        // `retired` drops with the cell. Their grace periods need not have
-        // ended: a reader can only reach a retired value through a borrow of
-        // this cell, and `&mut self` proves there is none.
     }
 }
 
@@ -650,7 +637,6 @@ mod tests {
         cell.rcu(|current| {
             seen.push(*current);
             if seen.len() == 1 {
-                // A writer lands between this closure's read and its publish.
                 cell.store(Arc::new(100));
             }
             *current + 1
@@ -713,7 +699,6 @@ mod tests {
                 let guard = cell.load();
                 pinned_tx.send(guard.id).expect("main thread is listening");
                 release_rx.recv().expect("main thread releases the reader");
-                // Read through the guard AFTER two writes replaced its value.
                 guard.id
             }
         });
@@ -734,7 +719,6 @@ mod tests {
             "the pinned reader still reads the value it loaded"
         );
 
-        // The reader has unpinned, so the next write can release all three.
         cell.store(Arc::new(Tracked::new(3, &drops)));
         reclaim_until(&cell, &drops, 3);
         assert_eq!(cell.load().id, 3);
@@ -812,8 +796,6 @@ mod tests {
     fn loads_never_run_work_deferred_to_the_default_collector() {
         static RAN_ON_READER: AtomicUsize = AtomicUsize::new(0);
         fn note_if_on_reader() {
-            // `try_with`: a deferred function can run while some thread's
-            // thread-locals are being torn down.
             if IS_READER.try_with(Cell::get).unwrap_or(false) {
                 RAN_ON_READER.fetch_add(1, Ordering::SeqCst);
             }
@@ -1047,9 +1029,6 @@ mod tests {
                 thread::spawn(move || {
                     start.wait();
                     for _ in 0..PER_WRITER {
-                        // The closure reads the value it replaces, so a writer
-                        // is also a reader of a value another writer may be
-                        // retiring at that moment.
                         cell.rcu(|current| {
                             current.assert_consistent();
                             Versioned::new(current.version + 1)
@@ -1085,15 +1064,12 @@ mod tests {
         let drops = Arc::new(AtomicUsize::new(0));
         {
             let cell = EpochCell::from_pointee(Tracked::new(0, &drops));
-            // Keep this thread pinned in the cells' collector so no write can
-            // release anything: every replaced value is still on the retired
-            // list when the cell drops.
-            let pin = super::pin();
+            let pin_that_keeps_every_write_retired = super::pin();
             for id in 1..=5 {
                 cell.store(Arc::new(Tracked::new(id, &drops)));
             }
             assert_eq!(drops.load(Ordering::SeqCst), 0);
-            drop(pin);
+            drop(pin_that_keeps_every_write_retired);
         }
         assert_eq!(
             drops.load(Ordering::SeqCst),

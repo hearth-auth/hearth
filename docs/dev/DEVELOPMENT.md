@@ -15,12 +15,13 @@ make tailwind-install  # downloads Tailwind standalone CLI to ui/tailwindcss
 
 | Command | What it does |
 |---------|-------------|
-| `make check` | clippy + fmt + nextest — run before every PR |
+| `make check` | clippy + fmt + structure check + nextest — run before every PR |
 | `make test` | `cargo nextest run --workspace --features hearth/dev-endpoints` (PROTOC env var required) |
 | `make test-detached` | The full suite in one `--workspace` pass, detached from the caller — **agents MUST use this (or `scripts/run-detached.sh`) for any long run**; see "Long-running commands" in `CLAUDE.md` |
 | `make test-no-dev-endpoints` | Runs the tests that only compile WITHOUT `dev-endpoints` (the production feature set) — CI job `no-dev-endpoints` |
-| `make clippy` | `cargo clippy --all-targets -- -D warnings`, once without and once with `dev-endpoints` |
-| `make fmt` | `cargo fmt --check` |
+| `make clippy` | `cargo clippy --all-targets -- -D warnings`, once without and once with `dev-endpoints`, then on `xtask` |
+| `make fmt` | `cargo fmt --all --check` |
+| `make structure-check` | Inline-comment ban (#1017) in the paths listed in `structure/comments.paths`. `cargo run -q -p xtask -- comments strip <path>` deletes every banned comment under a path |
 | `make build` | Tailwind CSS + `cargo build --features hearth/dev-endpoints` |
 | `make css` | Rebuilds `src/protocol/web/assets/app.css` from Tailwind |
 | `make css-check` | CI gate — fails if app.css is stale |

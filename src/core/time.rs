@@ -20,9 +20,7 @@ impl Timestamp {
         let duration = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        let micros = duration.as_micros() as i64;
-        Self(micros)
+        Self(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
     }
 
     /// Creates a timestamp from raw microseconds since Unix epoch.
@@ -64,14 +62,7 @@ impl Clock for SystemClock {
         let duration = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
-
-        // duration_since returns Ok for any time after epoch, and we use
-        // unwrap_or_default for pre-epoch (returns Duration::ZERO).
-        // Truncation is acceptable: u128 micros won't exceed i64 range
-        // until year ~292,277 CE.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        let micros = duration.as_micros() as i64;
-        Timestamp::from_micros(micros)
+        Timestamp::from_micros(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
     }
 }
 
@@ -143,9 +134,7 @@ mod tests {
     fn system_clock_returns_reasonable_time() {
         let clock = SystemClock;
         let now = clock.now();
-        // After 2024-01-01 UTC in microseconds
         let after_2024 = 1_704_067_200_000_000_i64;
-        // Before 2100-01-01 UTC in microseconds
         let before_2100 = 4_102_444_800_000_000_i64;
         assert!(
             now.as_micros() > after_2024,
@@ -163,7 +152,7 @@ mod tests {
     fn fake_clock_deterministic() {
         let clock = FakeClock::new(Timestamp::from_micros(42));
         assert_eq!(clock.now().as_micros(), 42);
-        assert_eq!(clock.now().as_micros(), 42); // stable
+        assert_eq!(clock.now().as_micros(), 42);
     }
 
     #[test]

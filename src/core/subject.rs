@@ -36,7 +36,6 @@ impl TokenSubject {
     pub fn parse(sub: &str) -> Option<Self> {
         let canonical = |text: &str| {
             let uuid = Uuid::try_parse(text).ok()?;
-            // Only the form Hearth writes: lowercase and hyphenated.
             let mut buf = Uuid::encode_buffer();
             (uuid.hyphenated().encode_lower(&mut buf) == text).then_some(uuid)
         };

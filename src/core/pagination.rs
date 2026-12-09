@@ -9,10 +9,6 @@
 
 use serde::{Deserialize, Serialize};
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
 /// Default items per page when the caller does not specify.
 pub const DEFAULT_PAGE_LIMIT: u32 = 50;
 
@@ -27,10 +23,6 @@ pub const MAX_PAGE_LIMIT: u32 = 200;
 /// record). This constant is retained for callers that deliberately want a
 /// bounded, "N+"-style display on pathologically large prefixes.
 pub const DEFAULT_COUNT_CAP: u64 = 10_000;
-
-// ---------------------------------------------------------------------------
-// Offset-based request
-// ---------------------------------------------------------------------------
 
 /// Offset-based page request.
 ///
@@ -78,10 +70,6 @@ impl Default for PageRequest {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Offset-based result
-// ---------------------------------------------------------------------------
 
 /// Result of an offset-based paged query.
 ///
@@ -142,10 +130,6 @@ impl<T> PagedResult<T> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Cursor-based page (unified — replaces duplicates in identity + rbac)
-// ---------------------------------------------------------------------------
-
 /// A cursor-based page of results.
 ///
 /// `next_cursor` is an opaque token the client echoes back to fetch the
@@ -171,18 +155,12 @@ impl<T> Default for Page<T> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[cfg(test)]
     use proptest::prelude::*;
-
-    // ===== PageRequest::from_page_number =====
 
     #[test]
     fn page_request_page_1_offset_zero() {
@@ -231,12 +209,10 @@ mod tests {
         assert_eq!(req.limit, DEFAULT_PAGE_LIMIT);
     }
 
-    // ===== PagedResult helpers =====
-
     #[test]
     fn paged_result_total_pages_rounds_up() {
         let r = PagedResult::new(vec![1u32; 10], 25, 0, 10);
-        assert_eq!(r.total_pages(), 3); // ceil(25/10) = 3
+        assert_eq!(r.total_pages(), 3);
     }
 
     #[test]
@@ -254,7 +230,7 @@ mod tests {
     #[test]
     fn paged_result_current_page() {
         let r = PagedResult::new(vec![0u32; 5], 100, 40, 20);
-        assert_eq!(r.current_page(), 3); // offset=40, limit=20 → page 3
+        assert_eq!(r.current_page(), 3);
     }
 
     #[test]
@@ -263,16 +239,12 @@ mod tests {
         assert_eq!(r.current_page(), 1);
     }
 
-    // ===== Page (cursor-based) =====
-
     #[test]
     fn page_default_is_empty_no_cursor() {
         let p: Page<u32> = Page::default();
         assert_eq!(p.items, [] as [u32; 0]);
         assert!(p.next_cursor.is_none());
     }
-
-    // ===== Property tests =====
 
     proptest! {
         #![proptest_config(proptest::test_runner::Config {
@@ -296,7 +268,6 @@ mod tests {
             prop_assert!(req.limit >= 1);
             prop_assert!(req.limit <= MAX_PAGE_LIMIT);
 
-            // Simulate the item window for these params.
             let window_size = if req.offset >= count {
                 0u64
             } else {
@@ -305,10 +276,8 @@ mod tests {
             let items: Vec<u32> = vec![0; window_size as usize];
             let result = PagedResult::new(items, count, req.offset, req.limit);
 
-            // Window must not exceed limit.
             prop_assert!(result.items.len() as u64 <= u64::from(result.limit));
 
-            // total_pages consistency.
             if count == 0 {
                 prop_assert_eq!(result.total_pages(), 0);
             } else {
@@ -316,7 +285,6 @@ mod tests {
                 prop_assert_eq!(result.total_pages(), expected_pages);
             }
 
-            // current_page derived from offset.
             let expected_page = req.offset / u64::from(req.limit) + 1;
             prop_assert_eq!(result.current_page(), expected_page);
         }

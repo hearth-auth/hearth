@@ -246,8 +246,6 @@ mod tests {
         }
     }
 
-    // ── single addresses ──────────────────────────────────────────────────
-
     #[test]
     fn a_bare_ipv4_address_matches_only_itself() {
         let p = entry("10.0.0.7");
@@ -264,8 +262,6 @@ mod tests {
         assert!(!p.contains(ip("2001:db8::8")));
         assert_eq!(p.to_string(), "2001:db8::7");
     }
-
-    // ── CIDR ranges ───────────────────────────────────────────────────────
 
     #[test]
     fn an_ipv4_cidr_matches_inside_and_not_outside() {
@@ -300,8 +296,6 @@ mod tests {
         assert!(entry("fd00::/16").contains(ip("fd00:1::1")));
     }
 
-    // ── v4-mapped peers and entries ───────────────────────────────────────
-
     #[test]
     fn a_v4_mapped_peer_matches_an_ipv4_entry() {
         assert!(entry("10.0.0.0/24").contains(ip("::ffff:10.0.0.9")));
@@ -315,8 +309,6 @@ mod tests {
         assert_eq!(entry("::ffff:10.0.0.0/120"), entry("10.0.0.0/24"));
         assert!(entry("::ffff:10.0.0.0/120").contains(ip("10.0.0.200")));
     }
-
-    // ── refusals ──────────────────────────────────────────────────────────
 
     /// The grammar is `IpRange`'s (tested in `core::ip_range`); its refusals
     /// surface as `Invalid`.
@@ -354,7 +346,6 @@ mod tests {
         ] {
             assert_eq!(refused(bad), TrustedProxyError::Unspecified, "'{bad}'");
         }
-        // `::ffff:0:0/96` is every IPv4 address, spelled as IPv6.
         assert!(
             "::ffff:0.0.0.0/96".parse::<TrustedProxy>().is_err(),
             "the whole v4-mapped block is 0.0.0.0/0"
@@ -391,8 +382,6 @@ mod tests {
         assert!(entry("::1").is_loopback());
         assert!(!entry("10.0.0.1").is_loopback());
     }
-
-    // ── the list ──────────────────────────────────────────────────────────
 
     #[test]
     fn a_list_matches_any_entry() {

@@ -111,7 +111,6 @@ pub struct ExpiringMap<K, V, T = Instant> {
 }
 
 impl<K, V, T> fmt::Debug for ExpiringMap<K, V, T> {
-    // Keys are client addresses and account ids: report the shape, not them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExpiringMap")
             .field("len", &self.entries.len())
@@ -231,8 +230,6 @@ impl<K: Eq + Hash, V, T: LimiterClock> ExpiringMap<K, V, T> {
         }
         let mut expiries: Vec<T> = self.entries.values().map(|slot| slot.expires_at).collect();
         let (_, &mut cutoff, _) = expiries.select_nth_unstable(count - 1);
-        // Everything strictly before the cutoff goes; ties at the cutoff go
-        // only until `count` entries are gone.
         let strictly_before = expiries[..count].iter().filter(|&&e| e < cutoff).count();
         let mut ties_to_evict = count - strictly_before;
         self.entries.retain(|_, slot| {
@@ -270,8 +267,6 @@ mod tests {
             },
         );
     }
-
-    // ── rate_limit_key ───────────────────────────────────────────────────────
 
     #[test]
     fn ipv4_is_its_own_rate_limit_key() {
@@ -312,7 +307,14 @@ mod tests {
         assert_eq!(rate_limit_key_str("not-an-ip"), "not-an-ip");
     }
 
-    // ── ExpiringMap ──────────────────────────────────────────────────────────
+    #[test]
+    fn debug_output_shows_the_size_but_never_a_key() {
+        let mut m = map(10, 10);
+        put(&mut m, 4_242_424, 0, SEC);
+        let shown = format!("{m:?}");
+        assert!(shown.contains("len: 1"), "got: {shown}");
+        assert!(!shown.contains("4242424"), "a key leaked: {shown}");
+    }
 
     /// The periodic sweep drops every expired entry, so after N distinct keys
     /// and their expiry the map shrinks back to what is live.
@@ -323,7 +325,6 @@ mod tests {
             put(&mut m, k, 0, SEC);
         }
         assert_eq!(m.len(), 500);
-        // The first write after the interval sweeps.
         put(&mut m, 9_999, 11 * SEC, 12 * SEC);
         assert_eq!(m.len(), 1, "only the entry written after expiry is live");
     }

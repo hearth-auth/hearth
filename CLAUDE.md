@@ -12,7 +12,7 @@ Reflex MCP tools (`mcp__reflex__*`) index this repo. Prefer them over `grep`/`gl
 
 | Command | What it does |
 |---------|-------------|
-| `make check` | clippy + fmt + nextest — run before every PR |
+| `make check` | clippy + fmt + structure check + nextest — run before every PR |
 | `make test` | `cargo nextest run --workspace --features hearth/dev-endpoints` |
 | `make test-detached` | The full suite, detached — **agents MUST use this for full runs** (see "Long-running commands") |
 | `make clippy` | clippy `--all-targets -D warnings`, without and with `dev-endpoints` |
@@ -65,12 +65,13 @@ specs of the active changes in `openspec/changes/` are part of the contract too.
 
 ## Workspace Structure
 
-Two crates in the workspace:
+Three crates in the workspace:
 
 | Crate | Path | Purpose |
 |-------|------|---------|
 | `hearth` | `.` | Main binary + library (`src/main.rs`, `src/lib.rs`) |
 | `hearth-simulation` | `simulation/` | Real-thread crash-recovery simulation tests (`FaultFs`), depends on `hearth` with `features = ["test-hooks"]` |
+| `xtask` | `xtask/` | Structure checks over the source tree (`make structure-check`, #1017). Not shipped. |
 
 Generated proto code lives at `src/protocol/generated/` (gitignored, produced by `build.rs` on every `cargo build`). Proto sources at `proto/` are the single source of truth.
 
@@ -161,7 +162,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - `clippy::pedantic` MUST pass (enforced via `-- -D warnings`). Allowed lints in `Cargo.toml`/`clippy.toml`.
 - `clippy::unwrap_used` is **denied**. `unwrap()` permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment. `expect()` only in tests and startup.
 - `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
-- All `pub`/`pub(crate)` items MUST have doc comments.
+- **No inline comments.** `make structure-check` enforces this in the paths listed in `structure/comments.paths`; its error message lists the allowed forms (#1017). Add doc comments only to traits and types that other layers use.
 - **No `println!`, `eprintln!`, or `log` crate.** Use `tracing` only.
 - Hot path MUST NOT log at `info` or above in steady state.
 - MUST NOT log passwords, tokens, keys, or PII.

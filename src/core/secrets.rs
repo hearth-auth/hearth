@@ -275,8 +275,6 @@ mod tests {
         assert!(!ct_eq_secret_opt(None, None));
     }
 
-    // ── FormSecret (GA audit L20) ────────────────────────────────────────────
-
     #[derive(serde::Deserialize, Debug)]
     struct Body {
         name: String,
