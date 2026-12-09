@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-ra-ap-rustc_lexer = "0.189"
+ra-ap-rustc_lexer = "0.186"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
