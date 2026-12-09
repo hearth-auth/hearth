@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Security
+- **serde_json 1.0.157** (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659): the lockfiles
+  move from serde_json 1.0.151. The one that affects Hearth is RUSTSEC-2026-0650: with
+  serde_json's `raw_value` feature on, a crafted JSON document can get past the nesting limit of
+  128 and overflow the stack, which stops the process. axum turns that feature on, and Hearth
+  parses some request bodies as generic JSON. Hearth's code does not use `RawValue`
+  (RUSTSEC-2026-0649) or deserialize maps with `bool` keys (RUSTSEC-2026-0659).
+
 ## [4.18.0] — 2026-12-02
 
 ### Added
