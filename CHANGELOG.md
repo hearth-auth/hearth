@@ -13,6 +13,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   128 and overflow the stack, which stops the process. axum turns that feature on, and Hearth
   parses some request bodies as generic JSON. Hearth's code does not use `RawValue`
   (RUSTSEC-2026-0649) or deserialize maps with `bool` keys (RUSTSEC-2026-0659).
+- **Go SDK: golang.org/x/net 0.64.0** (CVE-2026-97047, CVE-2026-97044): the Go SDK and the Go
+  examples move from x/net 0.62.0. CVE-2026-97047: the HTTP/2 server in `x/net/http2` removes
+  duplicate names from a response's `Trailer` header in quadratic time, which costs CPU. The
+  SDK's Gin adapter (`hearth/gin`) imports Gin, which imports `x/net/http2`. CVE-2026-97044 has
+  no public description yet. x/crypto, x/sys and x/text each move one minor version, because
+  x/net 0.64.0 requires them. An app gets the new minimum when it updates the SDK; to update
+  sooner, run `go get golang.org/x/net@v0.64.0`.
 
 ## [4.18.0] — 2026-12-02
 
