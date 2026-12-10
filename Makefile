@@ -112,6 +112,7 @@ clippy:
 	PROTOC=$(PROTOC) cargo clippy --all-targets $(CARGO_FLAGS) -- -D warnings
 	PROTOC=$(PROTOC) cargo clippy --all-targets $(DEV_FEATURES) $(CARGO_FLAGS) -- -D warnings
 	cargo clippy -p xtask --all-targets $(CARGO_FLAGS) -- -D warnings
+	cargo clippy -p hearth-verification --all-targets $(CARGO_FLAGS) -- -D warnings
 
 ## `make loadtest` — that's the whole contract. Nothing else is required: no
 ## running server, no bootstrap, no seed, no ARGS, no env vars, no free port.

@@ -1,0 +1,15 @@
+[package]
+name = "hearth-verification"
+version = "0.0.0"
+edition = "2021"
+description = "Model checks of Hearth's protocol designs"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+stateright = "=0.31.0"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+missing_panics_doc = "allow"
