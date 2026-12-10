@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Security
+- **lettre 0.11.26** (RUSTSEC-2026-0665 to RUSTSEC-2026-0669): the SMTP email library moves from
+  0.11.24, and its dependency email-encoding from 0.4.3 to 0.4.4. The one on Hearth's path is
+  RUSTSEC-2026-0666: lettre converted the line endings of an email body in quadratic time, so a
+  very long body cost CPU. Hearth does not compile in `FileTransport` (RUSTSEC-2026-0665), does not
+  run on wasm (RUSTSEC-2026-0667), adds no custom header names (RUSTSEC-2026-0668), and passes no
+  outside text to SMTP commands such as `VRFY` or to a custom `hello_name` (RUSTSEC-2026-0669).
+
 ## [4.18.2] — 2026-12-09
 
 ### Security
