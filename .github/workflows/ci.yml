@@ -816,7 +816,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: make test-quality
 
-      - name: make structure-check (inline-comment ban — #1017)
+      - name: make structure-check (comment ban — #1017)
         if: ${{ !cancelled() }}
         run: make structure-check
 

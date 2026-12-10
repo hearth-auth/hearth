@@ -1,69 +1,15 @@
-//! [`IpRange`]: the one strict parser for "an IP address or a CIDR range".
-//!
-//! Every operator-supplied network list in Hearth goes through
-//! [`IpRange::from_str`]: `server.trusted_proxies` (via
-//! [`crate::core::TrustedProxy`], which adds its own breadth policy on top),
-//! the per-realm `security.cidr_policy` allow/deny lists (via
-//! `abuse::cidr::CidrFilter`), and the webhook SSRF blocklist. The
-//! config validator uses the same function, so an entry validation accepts is
-//! an entry the runtime matches — and an entry the runtime would refuse is
-//! refused at load, naming the entry, instead of being dropped.
-//!
-//! # Grammar
-//!
-//! | Form | Example | Meaning |
-//! |------|---------|---------|
-//! | IPv4 address | `192.0.2.7` | exactly that address (`/32`) |
-//! | IPv6 address | `2001:db8::7` | exactly that address (`/128`) |
-//! | IPv4 CIDR | `10.42.0.0/16` | every address in the range |
-//! | IPv6 CIDR | `2001:db8:42::/48` | every address in the range |
-//!
-//! Refused, because a lenient parse in an allow/deny/trust decision is a
-//! bypass (HEA-2165):
-//!
-//! * anything that is not exactly an address or `address/prefix`: whitespace,
-//!   a second `/`, a zone index (`fe80::1%eth0`), brackets, a port;
-//! * a prefix that is signed (`/+8`), zero-padded (`/08`), non-decimal, or
-//!   wider than the address family;
-//! * a range with **host bits set** (`10.1.2.255/24`). The writer meant either
-//!   the single address or the network, and those differ; refusing is safer
-//!   than guessing. The error names the network form.
-//!
-//! This type has no opinion on breadth: `0.0.0.0/0` and `::/0` are valid
-//! ranges (a deny list may legitimately block everything). Policies that must
-//! refuse broad ranges — trusted proxies — add that check themselves.
-//!
-//! An IPv4-mapped IPv6 range (`::ffff:192.0.2.0/120`) is stored as its IPv4
-//! form, and [`IpRange::contains`] canonicalizes the address it is asked
-//! about, so a dual-stack listener's `::ffff:a.b.c.d` peers match IPv4 entries.
-
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
 use ipnet::IpNet;
 
-/// Why a string is not an [`IpRange`].
-///
-/// The `Display` text is written for an operator and reads after the quoted
-/// entry: `'10.1.2.255/24' has host bits set …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IpRangeError {
-    /// Not an IP address or `address/prefix`.
     Malformed,
-    /// The prefix length exceeds the address family's width.
-    PrefixOutOfRange {
-        /// 32 for IPv4, 128 for IPv6.
-        max: u8,
-    },
-    /// A CIDR whose address has bits set below the prefix.
-    HostBitsSet {
-        /// The network the writer probably meant.
-        network: IpAddr,
-        /// The entry's prefix length.
-        prefix: u8,
-    },
+    PrefixOutOfRange { max: u8 },
+    HostBitsSet { network: IpAddr, prefix: u8 },
 }
 
 impl fmt::Display for IpRangeError {
@@ -90,27 +36,20 @@ impl fmt::Display for IpRangeError {
 
 impl std::error::Error for IpRangeError {}
 
-/// A single IP address or a CIDR range, parsed strictly.
-///
-/// Construct with [`str::parse`]; see the [module docs](self) for the grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IpRange(IpNet);
 
 impl IpRange {
-    /// `true` when `ip` — canonicalized, so `::ffff:a.b.c.d` is `a.b.c.d` —
-    /// falls inside this range. Addresses of the other family never match.
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.0.contains(&ip.to_canonical())
     }
 
-    /// The network address (the range's first address).
     #[must_use]
     pub fn network(&self) -> IpAddr {
         self.0.network()
     }
 
-    /// The prefix length: 32 or 128 for a single address.
     #[must_use]
     pub fn prefix_len(&self) -> u8 {
         self.0.prefix_len()
@@ -150,7 +89,6 @@ impl FromStr for IpRange {
 }
 
 impl fmt::Display for IpRange {
-    /// A single address prints bare (`192.0.2.7`), a range as `net/prefix`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.prefix_len() == self.0.max_prefix_len() {
             write!(f, "{}", self.0.addr())
@@ -160,7 +98,6 @@ impl fmt::Display for IpRange {
     }
 }
 
-/// The width of `addr`'s family: 32 or 128.
 fn max_prefix(addr: IpAddr) -> u8 {
     match addr {
         IpAddr::V4(_) => 32,
@@ -168,11 +105,6 @@ fn max_prefix(addr: IpAddr) -> u8 {
     }
 }
 
-/// Parses a prefix length: 1–3 ASCII digits, no sign, no zero padding.
-///
-/// `u8::from_str` alone would take `+8`; `08` is refused so that the only
-/// spelling of a prefix is the one every other tool prints. The range check
-/// against the address family is the caller's.
 fn parse_prefix(prefix: &str) -> Result<u16, IpRangeError> {
     let digits_only = !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit());
     let padded = prefix.len() > 1 && prefix.starts_with('0');
@@ -182,12 +114,6 @@ fn parse_prefix(prefix: &str) -> Result<u16, IpRangeError> {
     prefix.parse().map_err(|_| IpRangeError::Malformed)
 }
 
-/// Builds the network, folding an IPv4-mapped IPv6 range into IPv4 so it
-/// matches canonicalized addresses.
-///
-/// A mapped address with a prefix below 96 cannot be a network address — bits
-/// 80–95 of `::ffff:0:0` are ones — so it is left as IPv6 and refused by the
-/// host-bits check.
 fn canonical_net(addr: IpAddr, prefix: u8) -> Result<IpNet, IpRangeError> {
     let (addr, prefix) = match addr {
         IpAddr::V6(v6) if prefix >= 96 => match v6.to_ipv4_mapped() {
@@ -249,7 +175,6 @@ mod tests {
         assert!(!v6.contains(ip("10.0.0.1")), "other family");
     }
 
-    /// No breadth policy here — that belongs to the caller.
     #[test]
     fn whole_family_ranges_are_valid() {
         assert!(range("0.0.0.0/0").contains(ip("203.0.113.9")));

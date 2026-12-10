@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use ra_ap_rustc_lexer::{tokenize, FrontmatterAllowed, TokenKind};
+use ra_ap_rustc_lexer::{tokenize, DocStyle, FrontmatterAllowed, TokenKind};
 
 pub struct Finding {
     pub line: usize,
@@ -11,22 +11,23 @@ struct Comment {
     span: Range<usize>,
     alone: bool,
     is_line: bool,
+    doc_style: Option<DocStyle>,
 }
 
 pub fn check(source: &str) -> Vec<Finding> {
     let comments = comments(source);
-    banned_runs(source, &comments)
-        .map(|run| {
-            let first = &comments[run.start].span;
-            Finding {
-                line: source[..first.start].matches('\n').count() + 1,
-                text: source[first.clone()]
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
-            }
+    let mut starts: Vec<usize> = banned_runs(source, &comments)
+        .map(|run| comments[run.start].span.start)
+        .chain(doc_attributes(source))
+        .collect();
+    starts.sort_unstable();
+    starts
+        .into_iter()
+        .map(|start| Finding {
+            line: source[..start].matches('\n').count() + 1,
+            text: source[line_start(source, start)..line_end(source, start)]
+                .trim()
+                .to_owned(),
         })
         .collect()
 }
@@ -51,35 +52,76 @@ pub fn strip(source: &str) -> String {
     stripped
 }
 
-fn comments(source: &str) -> Vec<Comment> {
-    let mut found = Vec::new();
+fn tokens(source: &str) -> impl Iterator<Item = (TokenKind, Range<usize>)> + '_ {
     let mut offset = 0;
-    for token in tokenize(source, FrontmatterAllowed::No) {
+    tokenize(source, FrontmatterAllowed::No).map(move |token| {
         let span = offset..offset + token.len as usize;
         offset = span.end;
-        let is_line = matches!(token.kind, TokenKind::LineComment { doc_style: None });
-        let block_comment = matches!(
-            token.kind,
-            TokenKind::BlockComment {
-                doc_style: None,
-                ..
-            }
-        );
-        if is_line || block_comment {
+        (token.kind, span)
+    })
+}
+
+fn comments(source: &str) -> Vec<Comment> {
+    tokens(source)
+        .filter_map(|(kind, span)| {
+            let (is_line, doc_style) = match kind {
+                TokenKind::LineComment { doc_style } => (true, doc_style),
+                TokenKind::BlockComment { doc_style, .. } => (false, doc_style),
+                _ => return None,
+            };
             let alone = source[line_start(source, span.start)..span.start]
                 .trim()
                 .is_empty()
                 && source[span.end..line_end(source, span.end)]
                     .trim()
                     .is_empty();
-            found.push(Comment {
+            Some(Comment {
                 span,
                 alone,
                 is_line,
-            });
+                doc_style,
+            })
+        })
+        .collect()
+}
+
+fn doc_attributes(source: &str) -> Vec<usize> {
+    let code: Vec<(TokenKind, Range<usize>)> = tokens(source)
+        .filter(|(kind, _)| {
+            !matches!(
+                kind,
+                TokenKind::Whitespace
+                    | TokenKind::LineComment { .. }
+                    | TokenKind::BlockComment { .. }
+            )
+        })
+        .collect();
+    let mut found = Vec::new();
+    let mut depth = 0usize;
+    for (index, (kind, span)) in code.iter().enumerate() {
+        match kind {
+            TokenKind::OpenBracket if depth > 0 || opens_attribute(&code, index) => depth += 1,
+            TokenKind::CloseBracket if depth > 0 => depth -= 1,
+            TokenKind::Ident
+                if depth > 0
+                    && &source[span.clone()] == "doc"
+                    && matches!(code.get(index + 1), Some((TokenKind::Eq, _))) =>
+            {
+                found.push(span.start);
+            }
+            _ => {}
         }
     }
     found
+}
+
+fn opens_attribute(code: &[(TokenKind, Range<usize>)], bracket: usize) -> bool {
+    let before = |back: usize| bracket.checked_sub(back).map(|index| code[index].0);
+    match before(1) {
+        Some(TokenKind::Pound) => true,
+        Some(TokenKind::Bang) => before(2) == Some(TokenKind::Pound),
+        _ => false,
+    }
 }
 
 fn banned_runs<'a>(
@@ -95,75 +137,26 @@ fn banned_runs<'a>(
         }
     }
     runs.into_iter()
-        .filter(move |run| !allowed(source, &comments[run.clone()]))
+        .filter(move |run| !allowed(source, &comments[run.start]))
 }
 
 fn continues(source: &str, previous: &Comment, next: &Comment) -> bool {
     let gap = &source[previous.span.end..next.span.start];
     previous.is_line
         && next.is_line
+        && previous.doc_style == next.doc_style
         && previous.alone
         && next.alone
         && gap.trim().is_empty()
         && gap.matches('\n').count() == 1
 }
 
-fn allowed(source: &str, run: &[Comment]) -> bool {
-    let first = source[run[0].span.clone()]
+fn allowed(source: &str, first: &Comment) -> bool {
+    let text = source[first.span.clone()]
         .trim_start_matches('/')
         .trim_start_matches('*')
         .trim_start();
-    first.starts_with("SAFETY:")
-        || first.starts_with("INVARIANT:")
-        || run
-            .iter()
-            .any(|comment| cites(&source[comment.span.clone()]))
-}
-
-fn cites(text: &str) -> bool {
-    text.contains("https://")
-        || text.contains("http://")
-        || cites_rfc(text)
-        || cites_upstream_issue(text)
-}
-
-fn cites_rfc(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.match_indices("rfc").any(|(index, _)| {
-        let standalone = lower[..index]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_ascii_alphanumeric());
-        let after = &lower[index + 3..];
-        let number = after.strip_prefix(' ').unwrap_or(after);
-        let digits = number.bytes().take_while(u8::is_ascii_digit).count();
-        let ends = number[digits..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric());
-        standalone && (3..=5).contains(&digits) && ends
-    })
-}
-
-fn cites_upstream_issue(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    text.match_indices('#').any(|(hash, _)| {
-        let numbered = bytes.get(hash + 1).is_some_and(u8::is_ascii_digit);
-        let repo = name_length_before(bytes, hash);
-        let owner = hash
-            .checked_sub(repo + 1)
-            .filter(|&slash| repo > 0 && bytes[slash] == b'/')
-            .map_or(0, |slash| name_length_before(bytes, slash));
-        numbered && owner > 0
-    })
-}
-
-fn name_length_before(bytes: &[u8], end: usize) -> usize {
-    bytes[..end]
-        .iter()
-        .rev()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-        .count()
+    first.doc_style.is_none() && (text.starts_with("SAFETY:") || text.starts_with("INVARIANT:"))
 }
 
 fn removal(source: &str, comment: &Comment) -> Range<usize> {
@@ -234,9 +227,28 @@ mod tests {
     }
 
     #[test]
-    fn ignores_doc_comments() {
+    fn flags_every_kind_of_doc_comment() {
         let source = "//! crate\n/// item\nfn a() {}\n/** item */\nfn b() {}\n/*! inner */\n";
-        assert_eq!(lines(source), NONE);
+        assert_eq!(lines(source), vec![1, 2, 4, 6]);
+    }
+
+    #[test]
+    fn reports_a_run_of_doc_comment_lines_once() {
+        assert_eq!(lines("/// one\n/// two\nfn a() {}\n"), vec![1]);
+    }
+
+    #[test]
+    fn flags_a_doc_attribute_but_not_a_doc_flag() {
+        let source = "#[doc = \"x\"]\nfn a() {}\n#![doc = include_str!(\"r.md\")]\n\
+                      #[doc(hidden)]\nfn b() {}\n#[cfg_attr(test, doc = \"y\")]\nfn c() {}\n\
+                      let doc = 1;\nlet v = x[doc];\n";
+        assert_eq!(lines(source), vec![1, 3, 6]);
+    }
+
+    #[test]
+    fn reports_the_whole_line_of_a_doc_attribute_as_text() {
+        let findings = check("    #[doc = \"x\"]\nfn a() {}\n");
+        assert_eq!(findings[0].text, "#[doc = \"x\"]");
     }
 
     #[test]
@@ -268,18 +280,23 @@ mod tests {
     }
 
     #[test]
-    fn allows_a_comment_that_cites_an_outside_source() {
+    fn flags_a_safety_or_invariant_marker_in_a_doc_comment() {
+        let source = "/// SAFETY: valid\nunsafe fn f() {}\n//! INVARIANT: set\n";
+        assert_eq!(lines(source), vec![1, 3]);
+    }
+
+    #[test]
+    fn does_not_join_a_doc_comment_and_a_safety_comment_into_one_run() {
+        assert_eq!(lines("/// doc\n// SAFETY: ok\nunsafe { f() };\n"), vec![1]);
+    }
+
+    #[test]
+    fn flags_a_comment_that_cites_an_outside_source() {
         let source = "// The spec requires a 200 here.\n// RFC 7009 section 2.2\nfn a() {}\n\
                       // rfc6749 4.1.2\nfn b() {}\n\
                       // https://github.com/x/y/issues/3\nfn c() {}\n\
                       // upstream bug crossbeam-rs/crossbeam#1217\nfn d() {}\n";
-        assert_eq!(lines(source), NONE);
-    }
-
-    #[test]
-    fn does_not_accept_a_bare_issue_number_or_a_short_rfc_number_as_a_citation() {
-        let source = "// see #445\nfn a() {}\n// RFC 12\nfn b() {}\n// MyRFC 7009x\nfn c() {}\n";
-        assert_eq!(lines(source), vec![1, 3, 5]);
+        assert_eq!(lines(source), vec![1, 4, 6, 8]);
     }
 
     #[test]
@@ -322,14 +339,27 @@ mod tests {
     }
 
     #[test]
-    fn strip_keeps_allowed_comments_and_doc_comments() {
-        let source = "/// doc\n// SAFETY: ok\nunsafe { f() };\n// RFC 6749 says so\nfn a() {}\n";
-        assert_eq!(strip(source), source);
+    fn strip_removes_doc_comments() {
+        assert_eq!(
+            strip("//! m\n/// a\nfn a() {}\n/** b */\nfn b() {}\n"),
+            "fn a() {}\nfn b() {}\n"
+        );
+    }
+
+    #[test]
+    fn strip_keeps_only_safety_and_invariant_comments() {
+        let source = "/// doc\n// SAFETY: ok\nunsafe { f() };\n// RFC 6749 says so\nfn a() {}\n\
+                      // INVARIANT: set\nx.unwrap();\n";
+        assert_eq!(
+            strip(source),
+            "// SAFETY: ok\nunsafe { f() };\nfn a() {}\n// INVARIANT: set\nx.unwrap();\n"
+        );
     }
 
     #[test]
     fn strip_leaves_nothing_for_check_and_a_second_strip_changes_nothing() {
-        let source = "// a\nfn a() { // b\n    /* c */ let x = 1; /* d */\n}\n//// e\n";
+        let source =
+            "//! m\n// a\nfn a() { // b\n    /* c */ let x = 1; /* d */\n}\n//// e\n/// f\n";
         let stripped = strip(source);
         assert_eq!(stripped, "fn a() {\n    let x = 1;\n}\n");
         assert_eq!(lines(&stripped), NONE);

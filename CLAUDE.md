@@ -162,7 +162,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - `clippy::pedantic` MUST pass (enforced via `-- -D warnings`). Allowed lints in `Cargo.toml`/`clippy.toml`.
 - `clippy::unwrap_used` is **denied**. `unwrap()` permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment. `expect()` only in tests and startup.
 - `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
-- **No inline comments.** `make structure-check` enforces this in the paths listed in `structure/comments.paths`; its error message lists the allowed forms (#1017). Add doc comments only to traits and types that other layers use.
+- **No comments, doc comments included** (#1017). `make structure-check` enforces this in the paths listed in `structure/comments.paths`. Only a plain `// SAFETY:` or `// INVARIANT:` comment may stay. No `#[doc = ...]` attributes either.
 - **No `println!`, `eprintln!`, or `log` crate.** Use `tracing` only.
 - Hot path MUST NOT log at `info` or above in steady state.
 - MUST NOT log passwords, tokens, keys, or PII.

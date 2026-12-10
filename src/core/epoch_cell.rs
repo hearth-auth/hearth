@@ -1,110 +1,3 @@
-//! [`EpochCell`] — a lock-free atomic `Arc<T>` with epoch-based reclamation,
-//! the hot-path replacement for `ArcSwap` (task 26.5).
-//!
-//! # Why this exists
-//!
-//! `arc-swap` 1.9.2 corrupts the heap under the `load` + `rcu` pattern this
-//! codebase used: 3 failures in 150 loaded runs under `MALLOC_CHECK_=3` (two
-//! `SIGSEGV`, one `free(): invalid size`), 0 once the primitive was replaced.
-//! See `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/arc-swap-use-after-free-2026-09-21.md`. [`SwapCell`] fixed the
-//! sites off the hot path with a read lock. The hot path — `validate_token`,
-//! `lookup_session` and every storage read — may not take one (`CLAUDE.md`,
-//! hot-path rule 3), so this cell uses epoch-based reclamation from
-//! `crossbeam-epoch`, the mechanism that rule names.
-//!
-//! # How it works
-//!
-//! The cell stores the current value as the raw pointer of an `Arc<T>`
-//! (`Arc::into_raw`) in an `AtomicPtr`, and owns that pointer's strong count.
-//!
-//! * **A read** ([`EpochCell::load`]) pins the thread in the cells' epoch
-//!   collector and reads through the pointer: no lock, no syscall and no
-//!   write to the shared refcount. What it can cost in allocation is below.
-//!   [`EpochCell::load_full`] also bumps the refcount — an atomic increment,
-//!   not an allocation — for a caller that keeps the value.
-//! * **A write** ([`EpochCell::store`], [`EpochCell::rcu`]) swaps or
-//!   compare-and-swaps the pointer and *retires* the `Arc` it replaced: the
-//!   cell keeps it on a retired list and registers an epoch callback that does
-//!   nothing but raise a flag. `crossbeam-epoch` runs that callback only after
-//!   every thread that was pinned in the collector when it was registered has
-//!   unpinned — the grace period after which no reader can still be reading
-//!   through the old pointer.
-//! * **The writer releases** retired values whose flag is up.
-//!   `crossbeam-epoch` runs deferred callbacks inside whichever thread's
-//!   `pin()` collects them, which on the hot path is usually a reader, so the
-//!   callback must not be the thing that frees. The flag keeps the destructor
-//!   of a replaced value — a whole cache map, a flushed memtable, a list of SST
-//!   readers — off the reader and on the write path that replaced it. (An
-//!   `Arc` a reader took with `load_full` is the reader's to drop, as with any
-//!   `Arc`.)
-//!
-//! A write nudges the collector a bounded number of times
-//! (`RECLAIM_NUDGES`), so in the common case the value it replaced is
-//! released before the write returns. A value whose grace period is still
-//! open — some thread stayed pinned throughout, typically one preempted
-//! mid-read — is released by a later write to the same cell, by an explicit
-//! [`EpochCell::reclaim`], or when the cell drops. Measured with 8 to 15
-//! readers pinning in tight loops on a loaded 16-core host, 82–99.5% of writes
-//! released their predecessor before returning, and the worst backlog was 42
-//! values after 2,000 back-to-back writes.
-//!
-//! # The collector, and what a read costs
-//!
-//! All `EpochCell`s in the process share one collector, `COLLECTOR`, rather
-//! than `crossbeam-epoch`'s default one. Pinning writes only the thread's own
-//! participant, except that every 128th pin on a thread also runs a slice of
-//! the collector's pending work — `crossbeam-epoch`'s amortised collection,
-//! which no pin can opt out of. The slice tries to advance the epoch and
-//! retires up to eight bags of expired callbacks. Retiring a bag runs its
-//! callbacks — here they only raise a flag or free the collector's own
-//! bookkeeping (a queue node, a flag, an exited thread's participant), never
-//! a replaced value — and queues the bag's emptied queue node for release in
-//! the thread's own bag of deferred work. When that bag is full, at 64
-//! entries, it moves to the collector's queue, which allocates one queue
-//! node. So a load's allocation is amortised and bounded, not zero:
-//!
-//! * With no cell being written (and no thread that used one exiting), a warm
-//!   load allocates nothing.
-//! * While cells are being written, a thread's loads allocate at most once per
-//!   1,024 (eight bags per 128 pins, 64 bags per allocation), however hard
-//!   anything writes. Measured on a 16-core host with a writer storing in a
-//!   tight loop, about 65,000 writes during the window: 13–16 allocations in
-//!   2,000,000 loads.
-//!
-//! `tests/epoch_cell_hot_path.rs` gates both, the second with the writer
-//! running during the measurement. `docs/dev/ARCHITECTURE.md` §3.2 records this
-//! bookkeeping as the one allocation the hot path permits.
-//!
-//! A separate collector keeps everything else out of that slice. On the
-//! default collector a load also ran other crates' deferred work:
-//! `crossbeam-skiplist` frees memtable nodes there, and with one thread
-//! inserting and removing skiplist entries, a reader made about 160,000 frees
-//! and 20 allocations in 2,000,000 loads, where it now makes none. It also
-//! keeps grace periods apart: a guard held on the default collector, a
-//! skiplist read say, cannot hold back a value an `EpochCell` replaced, and an
-//! [`EpochGuard`] cannot hold back the skiplist's garbage.
-//!
-//! # Rules for callers
-//!
-//! * Hold an [`EpochGuard`] only across a short, non-blocking read. While any
-//!   thread is pinned in the cells' collector, *no* value any `EpochCell`
-//!   retired can be released, so a guard held across I/O, a lock or a long
-//!   scan stalls reclamation for every cell. Use [`EpochCell::load_full`] for
-//!   anything longer.
-//! * An [`EpochGuard`] is `!Send`: the pin belongs to the thread that took it.
-//!
-//! # `unsafe`
-//!
-//! The four `unsafe` blocks below are the `Arc` raw-pointer round trip and the
-//! pinned dereference; each states the invariant it relies on. The grace
-//! period itself is `crossbeam-epoch`'s documented guarantee for
-//! `Guard::defer`: the callback "won't be executed until all currently pinned
-//! threads get unpinned" — pinned in the collector the guard belongs to,
-//! which is why a load and the write that retires what it read must pin the
-//! same one.
-//!
-//! [`SwapCell`]: crate::core::SwapCell
-
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -113,21 +6,12 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use crossbeam_epoch as epoch;
 
-/// The collector every `EpochCell` pins and retires into: its own, never
-/// `crossbeam-epoch`'s default one. See the module docs for why.
-///
-/// Soundness rests on one invariant here: [`EpochCell::load`] and the write
-/// that retires a value pin this same collector (through [`pin`]), so the
-/// grace period a write waits for covers every reader that could hold the
-/// value it replaced.
 static COLLECTOR: LazyLock<epoch::Collector> = LazyLock::new(epoch::Collector::new);
 
 thread_local! {
-    /// This thread's participant in [`COLLECTOR`], registered on first use.
     static PARTICIPANT: epoch::LocalHandle = COLLECTOR.register();
 }
 
-/// Pins this thread in [`COLLECTOR`].
 #[inline]
 fn pin() -> epoch::Guard {
     PARTICIPANT
@@ -135,49 +19,22 @@ fn pin() -> epoch::Guard {
         .unwrap_or_else(|_| COLLECTOR.register().pin())
 }
 
-/// Whether this thread is pinned in [`COLLECTOR`] — by a guard further up
-/// its stack, since [`pin`] is the only way in.
 fn is_pinned() -> bool {
     PARTICIPANT
         .try_with(epoch::LocalHandle::is_pinned)
         .unwrap_or(false)
 }
 
-/// How many times a write nudges the epoch collector, waiting for the grace
-/// period of the value it just replaced, before leaving that value for a later
-/// write to release.
-///
-/// Each nudge is one `pin()` + `flush()`: it hands this thread's deferred
-/// callbacks to the collector's queue, tries to advance the collector's epoch
-/// by one and runs the callbacks whose grace period has ended. Two advances
-/// end a grace period; the other two absorb advances refused because some
-/// thread was mid-read in the previous epoch.
 const RECLAIM_NUDGES: usize = 4;
 
-/// A cell holding an `Arc<T>` that readers load without a lock or a syscall,
-/// and writers replace wholesale.
-///
-/// The epoch-reclaimed counterpart of [`SwapCell`](crate::core::SwapCell), for
-/// the hot path, where `SwapCell`'s read lock is not allowed. See the module
-/// docs for how reclamation works, for what a load can cost in allocation
-/// (amortised, at most one per 1,024 loads on a thread), and for the one rule
-/// callers must keep: drop an [`EpochGuard`] promptly.
 pub struct EpochCell<T> {
-    /// `Arc::into_raw` of the current value. Never null; the cell owns one
-    /// strong count for it.
     current: AtomicPtr<T>,
-    /// Values replaced by a write whose grace period may still be open.
     retired: Mutex<Vec<Retired<T>>>,
-    /// The cell owns `T` values and shares them across threads exactly as an
-    /// `Arc<T>` does, so it takes `Arc<T>`'s auto traits and drop check.
     _owns: PhantomData<Arc<T>>,
 }
 
-/// A value a write replaced, held until no reader can still reach it.
 struct Retired<T> {
-    /// Held only so it can be dropped once the grace period ends.
     _value: Arc<T>,
-    /// Raised by the epoch callback registered when the value was retired.
     grace_elapsed: Arc<AtomicBool>,
 }
 
@@ -187,20 +44,10 @@ impl<T> Retired<T> {
     }
 }
 
-/// A pinned, borrowed view of the value an [`EpochCell`] held when it was
-/// loaded.
-///
-/// Dereferences to that value for as long as the guard lives, even after a
-/// writer replaces it. The guard keeps its thread pinned, which holds back
-/// every `EpochCell`'s reclamation, so drop it promptly — see the module
-/// docs.
 #[must_use = "an EpochGuard pins the thread until it is dropped"]
 pub struct EpochGuard<'a, T> {
-    /// The loaded value, valid while `pin` lives.
     ptr: *const T,
-    /// Keeps the loaded value's grace period open.
     pin: epoch::Guard,
-    /// Ties the guard to the cell that owns the value.
     _cell: PhantomData<&'a EpochCell<T>>,
 }
 
@@ -236,13 +83,11 @@ impl<T: fmt::Debug> fmt::Debug for EpochGuard<'_, T> {
 }
 
 impl<T> EpochCell<T> {
-    /// Creates a cell owning `value`.
     #[must_use]
     pub fn from_pointee(value: T) -> Self {
         Self::from_arc(Arc::new(value))
     }
 
-    /// Creates a cell from an already-shared `value`.
     #[must_use]
     pub fn from_arc(value: Arc<T>) -> Self {
         Self {
@@ -252,16 +97,6 @@ impl<T> EpochCell<T> {
         }
     }
 
-    /// Returns a pinned view of the current value.
-    ///
-    /// Takes no lock and makes no syscall, and the read allocates nothing
-    /// itself. Every 128th load on a thread also runs a slice of the cells'
-    /// epoch collector, which allocates at most once per 1,024 loads on that
-    /// thread, and only while cells are being written (or a thread that used
-    /// one exits) — see the module docs.
-    /// The guard must be dropped promptly: hold it across a short read only,
-    /// never across I/O, a lock or a long scan — use
-    /// [`load_full`](Self::load_full) for those.
     #[inline]
     pub fn load(&self) -> EpochGuard<'_, T> {
         let pin = pin();
@@ -273,11 +108,6 @@ impl<T> EpochCell<T> {
         }
     }
 
-    /// Returns the current value as an owned `Arc`.
-    ///
-    /// One atomic refcount increment on top of [`load`](Self::load), which it
-    /// is otherwise identical to, allocation included. The `Arc` does not pin
-    /// the thread, so it may be held for as long as the caller likes.
     #[must_use]
     pub fn load_full(&self) -> Arc<T> {
         let guard = self.load();
@@ -293,12 +123,6 @@ impl<T> EpochCell<T> {
         }
     }
 
-    /// Replaces the current value with `value`.
-    ///
-    /// Readers already holding the previous value keep reading it; readers
-    /// arriving after the store see `value`. The previous value is released on
-    /// this thread once no reader can still hold it — before this call returns
-    /// in the common case.
     pub fn store(&self, value: Arc<T>) {
         let next = Arc::into_raw(value).cast_mut();
         let pin = pin();
@@ -306,14 +130,6 @@ impl<T> EpochCell<T> {
         self.retire(prev, pin);
     }
 
-    /// Replaces the value with `f(current)`.
-    ///
-    /// A compare-and-swap loop, as `ArcSwap::rcu` was: if another write lands
-    /// between reading the current value and publishing `f`'s result, the
-    /// result is discarded and `f` runs again against the value that write
-    /// installed. So `f` may run more than once, whatever it reads — a
-    /// generation counter, say — is re-read on every attempt, and no update is
-    /// ever lost.
     pub fn rcu<F>(&self, mut f: F)
     where
         F: FnMut(&T) -> T,
@@ -340,10 +156,6 @@ impl<T> EpochCell<T> {
         }
     }
 
-    /// Takes ownership of `prev`, the pointer a write just exchanged out of the
-    /// cell, and releases it once no reader can still hold it.
-    ///
-    /// `pin` must be the guard the write held across the exchange.
     fn retire(&self, prev: *mut T, pin: epoch::Guard) {
         // SAFETY: `prev` is the pointer this cell held until the swap or
         // compare-and-swap that returned it: produced by `Arc::into_raw`, with
@@ -354,12 +166,7 @@ impl<T> EpochCell<T> {
 
         let grace_elapsed = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&grace_elapsed);
-        // A deferred function runs on whichever thread next cleans the caches,
-        // inside a reader's `pin()` too, so it only raises a flag:
-        // https://docs.rs/crossbeam-epoch/0.9.20/crossbeam_epoch/struct.Guard.html#method.defer
         pin.defer(move || signal.store(true, Ordering::Release));
-        // Without a flush the callback waits in this thread's local cache:
-        // https://docs.rs/crossbeam-epoch/0.9.20/crossbeam_epoch/struct.Guard.html#method.flush
         pin.flush();
         drop(pin);
 
@@ -375,15 +182,6 @@ impl<T> EpochCell<T> {
         self.release_elapsed();
     }
 
-    /// Releases every retired value whose grace period has ended, after
-    /// nudging the epoch collector towards ending the newest one.
-    ///
-    /// Every write already does this for the value it replaced, but a grace
-    /// period can outlast the write — a reader preempted while pinned holds the
-    /// epoch back — and the value then waits for the next write to this cell.
-    /// Call this after the last write of a burst to a cell that is rarely
-    /// written, such as a memtable after a flush, so a large replaced value is
-    /// not held until the next burst.
     pub fn reclaim(&self) {
         let newest = self
             .retired
@@ -397,9 +195,6 @@ impl<T> EpochCell<T> {
         self.release_elapsed();
     }
 
-    /// How many replaced values the cell is still holding, released or not.
-    /// Lets a consumer's tests prove a write path does not keep a large value
-    /// alive after it returns.
     #[cfg(test)]
     pub(crate) fn retired_len(&self) -> usize {
         self.retired
@@ -408,10 +203,6 @@ impl<T> EpochCell<T> {
             .len()
     }
 
-    /// Drops every retired value whose grace period has ended.
-    ///
-    /// The destructors run on this (writing) thread, after the lock is
-    /// released, so a large value never runs its destructor under the lock.
     fn release_elapsed(&self) {
         let released: Vec<Retired<T>> = self
             .retired
@@ -423,8 +214,6 @@ impl<T> EpochCell<T> {
     }
 }
 
-/// Drives the epoch collector until `grace_elapsed` is raised, at most
-/// [`RECLAIM_NUDGES`] times.
 fn nudge_collector(grace_elapsed: &AtomicBool) {
     for _ in 0..RECLAIM_NUDGES {
         if grace_elapsed.load(Ordering::Acquire) {
@@ -463,18 +252,11 @@ impl<T: fmt::Debug> fmt::Debug for EpochCell<T> {
     }
 }
 
-/// The `Option<Arc<T>>` form of [`EpochCell`], the replacement for
-/// `ArcSwapOption`.
-///
-/// A safe wrapper over `EpochCell<Option<Arc<T>>>` that adds no `unsafe` of
-/// its own. A store allocates the small `Option` box that loads dereference
-/// through; a load costs what [`EpochCell::load`] costs.
 pub struct EpochCellOption<T> {
     inner: EpochCell<Option<Arc<T>>>,
 }
 
 impl<T> EpochCellOption<T> {
-    /// Creates an empty cell.
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -482,32 +264,24 @@ impl<T> EpochCellOption<T> {
         }
     }
 
-    /// Returns a pinned view of the current value. The same rules as
-    /// [`EpochCell::load`] apply: drop the guard promptly.
     #[inline]
     pub fn load(&self) -> EpochGuard<'_, Option<Arc<T>>> {
         self.inner.load()
     }
 
-    /// Returns the current value as an owned `Arc`, if any: a load, plus one
-    /// atomic refcount increment when a value is present.
     #[must_use]
     pub fn load_full(&self) -> Option<Arc<T>> {
         self.inner.load().as_ref().map(Arc::clone)
     }
 
-    /// Replaces the current value with `value`.
     pub fn store(&self, value: Option<Arc<T>>) {
         self.inner.store(Arc::new(value));
     }
 
-    /// Releases retired values whose grace period has ended; see
-    /// [`EpochCell::reclaim`].
     pub fn reclaim(&self) {
         self.inner.reclaim();
     }
 
-    /// See [`EpochCell::retired_len`].
     #[cfg(test)]
     pub(crate) fn retired_len(&self) -> usize {
         self.inner.retired_len()
@@ -538,14 +312,6 @@ mod tests {
     use std::sync::{mpsc, Arc, Barrier};
     use std::thread;
 
-    /// Scales a stress test's iteration count down under Miri, which
-    /// interprets every memory access: there the point is checking the
-    /// `unsafe` blocks against the interleavings Miri schedules, not volume.
-    /// `make miri` runs these tests that way, from `unsafe-check/` (CI: the
-    /// `unsafe-code` job), with `-Zmiri-tree-borrows -Zmiri-ignore-leaks` —
-    /// `crossbeam-epoch`'s intrusive list trips Stacked Borrows inside the
-    /// crate, and the cells' collector, a static, never frees its own bags at
-    /// exit.
     const fn stress(n: u64) -> u64 {
         if cfg!(miri) {
             n / 100 + 2
@@ -554,9 +320,6 @@ mod tests {
         }
     }
 
-    /// A value that counts its own construction and destruction, so a test can
-    /// prove exactly when the cell released it — and that it released each
-    /// value once.
     struct Tracked {
         id: u64,
         drops: Arc<AtomicUsize>,
@@ -625,10 +388,6 @@ mod tests {
         assert_eq!(*cell.load(), vec![1, 2]);
     }
 
-    /// The claims cache depends on this: its generation check lives inside the
-    /// `rcu` closure and is only sound if a write that lands between the
-    /// closure's read and its publish forces the closure to run again against
-    /// the value that write installed.
     #[test]
     fn rcu_reruns_against_the_value_a_racing_writer_installed() {
         let cell = EpochCell::from_pointee(0_u64);
@@ -650,14 +409,6 @@ mod tests {
         assert_eq!(*cell.load(), 101, "the racing store must not be lost");
     }
 
-    /// Drives the cell's own reclamation until `drops` reaches `expected`.
-    ///
-    /// The release must come from the cell — `reclaim` is its writer-side
-    /// release, the one a write runs itself — but in a test process shared
-    /// with other tests, a thread of theirs that is pinned at the wrong moment
-    /// delays a grace period by an unpredictable amount. The strict version,
-    /// released before the write returns, needs a process nothing else pins
-    /// in: `tests/epoch_cell_hot_path.rs` checks it there.
     fn reclaim_until<T>(cell: &EpochCell<T>, drops: &AtomicUsize, expected: usize) {
         for _ in 0..100_000 {
             if drops.load(Ordering::SeqCst) >= expected {
@@ -728,7 +479,6 @@ mod tests {
         static IS_READER: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Counts drops that ran on a thread marked as a reader.
     struct DropSite {
         on_reader: Arc<AtomicUsize>,
     }
@@ -741,11 +491,6 @@ mod tests {
         }
     }
 
-    /// `crossbeam-epoch` runs deferred work inside whichever thread's `pin()`
-    /// happens to collect it — on the hot path that is usually a reader. A
-    /// replaced value can be a whole cache map, so the cell must never let its
-    /// destructor run there: readers only load, and the cost of freeing what a
-    /// write replaced stays on the write path.
     #[test]
     fn replaced_values_are_never_dropped_on_a_reader_thread() {
         let on_reader = Arc::new(AtomicUsize::new(0));
@@ -787,11 +532,6 @@ mod tests {
         );
     }
 
-    /// Work that other code defers to `crossbeam-epoch`'s default collector —
-    /// `crossbeam-skiplist` frees memtable nodes there — must never run inside
-    /// an `EpochCell` load. A load's pin runs a slice of its collector's
-    /// pending work every 128 pins, so on a shared collector a
-    /// `validate_token` read would run another subsystem's destructors.
     #[test]
     fn loads_never_run_work_deferred_to_the_default_collector() {
         static RAN_ON_READER: AtomicUsize = AtomicUsize::new(0);
@@ -840,9 +580,6 @@ mod tests {
         );
     }
 
-    /// The other half of having a collector of its own: a guard held on
-    /// `crossbeam-epoch`'s default collector (a `crossbeam-skiplist` read, say)
-    /// cannot hold back the grace period of a value an `EpochCell` replaced.
     #[test]
     fn a_default_collector_guard_does_not_hold_back_reclamation() {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -856,8 +593,6 @@ mod tests {
         assert_eq!(cell.load().id, 1);
     }
 
-    /// Writers racing on `rcu` must not lose an increment, and concurrent
-    /// readers must never observe a value that went backwards.
     #[test]
     fn concurrent_rcu_never_loses_an_update() {
         const WRITERS: u64 = 4;
@@ -908,8 +643,6 @@ mod tests {
         );
     }
 
-    /// `store` must publish every value it is handed, with the last store
-    /// winning, while readers are loading concurrently.
     #[test]
     fn concurrent_store_publishes_the_last_value() {
         const STORES: u64 = stress(5_000);
@@ -941,8 +674,6 @@ mod tests {
         assert_eq!(*cell.load(), STORES, "the last store was not published");
     }
 
-    /// A value whose parts must agree. A reader that ever sees them disagree
-    /// saw a torn or freed value.
     #[derive(Clone)]
     struct Versioned {
         version: u64,
@@ -979,15 +710,6 @@ mod tests {
         }
     }
 
-    /// The shape of the `arc-swap` fault (task 26.1): readers walking heap-owned
-    /// data inside a snapshot while writers replace it. Run several copies at
-    /// once with glibc's heap checking on — `MALLOC_CHECK_=3` with
-    /// `libc_malloc_debug.so` preloaded (glibc 2.34+ ignores the variable
-    /// without it) and `MALLOC_PERTURB_=165` — so a use-after-free aborts or
-    /// reads garbage rather than intact stale memory; see
-    /// `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/arc-swap-use-after-free-2026-09-21.md`. `make heap-check` does
-    /// exactly that (CI: the `quality` job), and `make asan` runs it under
-    /// AddressSanitizer.
     #[test]
     fn concurrent_readers_never_observe_a_torn_or_freed_value() {
         const WRITERS: u64 = 2;
@@ -1108,9 +830,6 @@ mod tests {
         ]
     }
 
-    /// The default configuration (so `PROPTEST_CASES` still applies), except
-    /// under Miri: a handful of cases, and no failure file, which Miri's
-    /// isolation would refuse to write.
     fn proptest_config() -> ProptestConfig {
         if cfg!(miri) {
             ProptestConfig {
@@ -1126,8 +845,6 @@ mod tests {
     proptest! {
         #![proptest_config(proptest_config())]
 
-        /// Any sequence of writes leaves the cell equal to a plain model, and
-        /// every value the cell was ever handed is released exactly once.
         #[test]
         fn any_write_sequence_matches_a_model_and_releases_each_value_once(
             ops in proptest::collection::vec(op(), 0..48)

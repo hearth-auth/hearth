@@ -1,21 +1,11 @@
-//! Timestamp and Clock abstractions for deterministic time handling.
-//!
-//! All timestamps are UTC Unix microseconds. The `Clock` trait enables
-//! injectable time for deterministic testing.
-
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::SystemTime;
 
-/// A UTC timestamp stored as Unix microseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Timestamp(i64);
 
 impl Timestamp {
-    /// Returns the current UTC timestamp from the system clock.
-    ///
-    /// Convenience method for code that doesn't need an injectable clock.
-    /// For testable code, prefer using the `Clock` trait.
     pub fn now() -> Self {
         let duration = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -23,38 +13,29 @@ impl Timestamp {
         Self(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
     }
 
-    /// Creates a timestamp from raw microseconds since Unix epoch.
     pub fn from_micros(micros: i64) -> Self {
         Self(micros)
     }
 
-    /// Returns the raw microseconds since Unix epoch.
     pub fn as_micros(&self) -> i64 {
         self.0
     }
 
-    /// Returns a new timestamp advanced by the given microseconds.
     #[must_use]
     pub fn add_micros(&self, micros: i64) -> Self {
         Self(self.0 + micros)
     }
 
-    /// Returns a new timestamp rewound by the given microseconds.
     #[must_use]
     pub fn sub_micros(&self, micros: i64) -> Self {
         Self(self.0 - micros)
     }
 }
 
-/// Trait for obtaining the current time. Implementations must be thread-safe.
 pub trait Clock: Send + Sync {
-    /// Returns the current timestamp.
     fn now(&self) -> Timestamp;
 }
 
-/// Real system clock implementation.
-///
-/// Zero-sized type that delegates to `SystemTime::now()`.
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -66,25 +47,21 @@ impl Clock for SystemClock {
     }
 }
 
-/// Deterministic clock for testing. Thread-safe via `AtomicI64`.
 pub struct FakeClock {
     micros: AtomicI64,
 }
 
 impl FakeClock {
-    /// Creates a new fake clock starting at the given timestamp.
     pub fn new(initial: Timestamp) -> Self {
         Self {
             micros: AtomicI64::new(initial.as_micros()),
         }
     }
 
-    /// Advances the clock by the given number of microseconds.
     pub fn advance(&self, micros: i64) {
         self.micros.fetch_add(micros, Ordering::SeqCst);
     }
 
-    /// Sets the clock to an exact timestamp.
     pub fn set(&self, ts: Timestamp) {
         self.micros.store(ts.as_micros(), Ordering::SeqCst);
     }

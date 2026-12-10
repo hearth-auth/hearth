@@ -1,14 +1,9 @@
-//! Core error types shared across layers.
-
 use std::fmt;
 
-/// Errors originating from the core types layer.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum CoreError {
-    /// An entity ID string could not be parsed.
     InvalidId(String),
-    /// A timestamp value was outside the representable range.
     TimestampOutOfRange,
 }
 

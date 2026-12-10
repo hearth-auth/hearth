@@ -12,16 +12,16 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- comments strip <path>...";
 
 const GUIDANCE: &str =
-    "Hearth bans inline comments (https://github.com/hearth-auth/hearth/issues/1017).
+    "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
 Delete each comment above. If the code is unclear without it, make the code clear:
 rename, extract a function, add a type, or add a test.
-Do not move the text into a doc comment (///).
-A comment may stay only if:
-  - it starts with SAFETY: (before unsafe) or INVARIANT: (before an allowed unwrap), or
-  - it explains a constraint from outside Hearth and cites it: RFC NNNN, an https:// URL,
-    or owner/repo#N.
+Do not move the text into a #[doc] attribute, a string, or a log message.
+A comment may stay only if it is a plain comment (// or /* */) that starts with
+  - SAFETY: (before unsafe), or
+  - INVARIANT: (before an allowed unwrap).
 To delete every banned comment under a path:
-  cargo run -q -p xtask -- comments strip <path>";
+  cargo run -q -p xtask -- comments strip <path>
+strip does not remove #[doc = ...] attributes. Delete them by hand.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

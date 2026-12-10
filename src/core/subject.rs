@@ -1,38 +1,21 @@
-//! The subject a token names in its `sub` claim.
-//!
-//! Entity IDs show as bare UUIDs. A token's `sub` must also tell a user from
-//! an OAuth client or an agent without a lookup, because the three share no
-//! namespace. So a client and an agent keep a kind prefix in `sub`, and a user
-//! does not (OpenSpec `rbac-token-claims`, "Entity IDs are bare UUIDs").
-
 use std::fmt;
 
 use uuid::Uuid;
 
 use super::types::{AgentId, ClientId, UserId};
 
-/// The subject of a token Hearth issues.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenSubject {
-    /// A user: `sub` is the bare UUID, the user's `id` in every API.
     User(UserId),
-    /// An OAuth client acting for itself: `sub` is `client_<uuid>`.
     Client(ClientId),
-    /// An agent: `sub` is `agt_<uuid>`.
     Agent(AgentId),
 }
 
-/// The `sub` prefix of a client subject.
 const CLIENT_PREFIX: &str = "client_";
-/// The `sub` prefix of an agent subject.
 const AGENT_PREFIX: &str = "agt_";
-/// The `sub` prefix of a user subject in tokens issued before 4.0.
 const LEGACY_USER_PREFIX: &str = "user_";
 
 impl TokenSubject {
-    /// Reads a `sub` claim: `client_<uuid>` is a client, `agt_<uuid>` an
-    /// agent, and a bare UUID or the legacy `user_<uuid>` a user. Any other
-    /// text is `None`. It does not allocate (`validate_token` calls it).
     pub fn parse(sub: &str) -> Option<Self> {
         let canonical = |text: &str| {
             let uuid = Uuid::try_parse(text).ok()?;
@@ -96,8 +79,6 @@ mod tests {
         }
     }
 
-    /// Tokens issued before 4.0 carry `user_<uuid>`; they stay valid until
-    /// they expire.
     #[test]
     fn parse_reads_a_legacy_user_subject() {
         let uuid = Uuid::new_v4();

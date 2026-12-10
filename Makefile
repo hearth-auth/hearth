@@ -230,7 +230,7 @@ check:
 test-quality:
 	@bash scripts/check-test-quality.sh
 
-## Inline-comment ban (#1017) in the paths listed in structure/comments.paths.
+## Comment ban, doc comments included (#1017), in the paths listed in structure/comments.paths.
 structure-check:
 	@cargo run -q -p xtask -- comments check
 
