@@ -348,3 +348,23 @@ reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev sc
 [[IgnoredVulns]]
 id = "GHSA-5qxq-cgm8-6j7r"
 reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-08), and a lockfile cannot change a bundled copy. The flaw: during async extraction, a symlink entry with a deeply nested linkpath makes directory lookup quadratic, and the process runs out of memory; availability only. Not reached: in CI this npm runs only `npm version --no-git-tag-version` (sdks/typescript/.releaserc.json sets npmPublish false and no tarballDir, so @semantic-release/npm 13.2.0 runs no pack, publish or whoami), and libnpmversion loads neither tar nor pacote (read 2026-12-08). The workflow's `npm ci` uses the runner's npm, not this copy. Revisit when npm bundles tar >= 8.0.0."
+
+# Advisories published on 2026-12-10 against css-what 6.2.2 in docs-site
+# (CVE-2026-141399, CVE-2026-141400, CVE-2026-141401). The fix exists only in
+# css-what 8.1.0, outside the range of every package that pulls it in, and no
+# selector in the docs build comes from outside the repository.
+
+# guard: package=css-what lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+reason = "css-what 6.2.2 in docs-site build tooling only: cheerio-select 2.1.0 (through cheerio, for the blog plugin and the local search index), svgo 3.3.5 (SVG minification) and css-select 5.2.2 and 4.3.0 (renderkid, for dev-server error output). The flaw: a deeply nested selector overflows the parser's call stack. Every selector these tools parse comes from this repository: plugin code and the site's own CSS and SVG files. The docs site ships as static HTML, so no outside input reaches css-what. The fix exists only in css-what 8.1.0, two major versions ahead: the newest cheerio-select (2.1.0) still requires ^6.1.0 and the newest svgo (4.1.0) requires ^7.0.0 (checked 2026-12-09). Revisit when cheerio-select, css-select and svgo releases that Docusaurus uses accept css-what >= 8.1.0."
+
+# guard: package=css-what lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+reason = "css-what 6.2.2 in docs-site build tooling only: cheerio-select 2.1.0 (through cheerio, for the blog plugin and the local search index), svgo 3.3.5 (SVG minification) and css-select 5.2.2 and 4.3.0 (renderkid, for dev-server error output). The flaw: serializing a deeply nested selector AST exhausts the call stack. Every selector these tools parse comes from this repository: plugin code and the site's own CSS and SVG files. The docs site ships as static HTML, so no outside input reaches css-what. The fix exists only in css-what 8.1.0, two major versions ahead: the newest cheerio-select (2.1.0) still requires ^6.1.0 and the newest svgo (4.1.0) requires ^7.0.0 (checked 2026-12-09). Revisit when cheerio-select, css-select and svgo releases that Docusaurus uses accept css-what >= 8.1.0."
+
+# guard: package=css-what lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+reason = "css-what 6.2.2 in docs-site build tooling only: cheerio-select 2.1.0 (through cheerio, for the blog plugin and the local search index), svgo 3.3.5 (SVG minification) and css-select 5.2.2 and 4.3.0 (renderkid, for dev-server error output). The flaw: css-what accepts raw CSS structural delimiters in a selector and writes them back out, so a consumer that builds CSS from an outside selector can have its scope escaped. Every selector these tools parse comes from this repository: plugin code and the site's own CSS and SVG files. The docs site ships as static HTML, so no outside input reaches css-what. The fix exists only in css-what 8.1.0, two major versions ahead: the newest cheerio-select (2.1.0) still requires ^6.1.0 and the newest svgo (4.1.0) requires ^7.0.0 (checked 2026-12-09). Revisit when cheerio-select, css-select and svgo releases that Docusaurus uses accept css-what >= 8.1.0."
