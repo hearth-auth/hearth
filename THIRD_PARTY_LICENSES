@@ -4756,7 +4756,7 @@ Used by:
   - tinytemplate 1.2.1
   - ucd-trie 0.1.7
   - unicase 2.9.0
-  - unicode-normalization 0.1.25
+  - unicode-normalization 0.1.26
   - unicode-segmentation 1.13.2
   - unicode-xid 0.2.6
   - url 2.5.9
@@ -6501,7 +6501,7 @@ Used by:
   - time-core 0.1.9
   - time-macros 0.2.32
   - time 0.3.55
-  - unicode-ident 1.0.24
+  - unicode-ident 1.0.27
   - ureq-proto 0.6.0
   - utf8-zero 0.8.1
   - utf8parse 0.2.2
@@ -8656,7 +8656,8 @@ THE SOFTWARE.
 --------------------------------------------------------------------------------
 License: Unicode License v3 (Unicode-3.0)
 Used by:
-  - unicode-ident 1.0.24
+  - unicode-ident 1.0.27
+  - unicode-normalization 0.1.26
 
 UNICODE LICENSE V3
 

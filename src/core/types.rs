@@ -1,44 +1,17 @@
-//! Entity ID newtypes for type-safe identification.
-//!
-//! Each ID type wraps a UUID and shows as the bare UUID. Parsing also
-//! accepts the kind prefix (`user_`, `realm_`, ...) that releases before 4.0
-//! wrote, so older tokens and stored values still parse.
-//! No `Deref` to inner type — access via `.as_uuid()` only.
-
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use uuid::Uuid;
 
-/// Outcome of importing a single record during a backup restore.
-///
-/// Distinguishes the three ways a per-record import can resolve so the restore
-/// report can surface accurate per-member counts (rather than a boolean). Used
-/// by the backup importer and the engine `import_*` methods it drives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportOutcome {
-    /// The record did not exist and was written.
     Created,
-    /// The record already existed and was left untouched (Skip / Merge mode).
     Skipped,
-    /// The record already existed and was replaced (Overwrite mode).
     Overwritten,
 }
 
-/// A callback that takes one record of a backup export walk.
-///
-/// The `export_*` methods of the engines pass each record to it in key order,
-/// one at a time, so a walk over a million records holds one at a time
-/// (#866). `ControlFlow::Break` stops the walk; the method then returns `Ok`.
 pub type ExportVisitor<'a, T> = dyn FnMut(T) -> std::ops::ControlFlow<()> + 'a;
 
-/// Generates a newtype ID wrapper around `Uuid` with consistent behavior.
-///
-/// Each generated type gets:
-/// - `new(Uuid)` and `generate()` constructors
-/// - `as_uuid()` accessor (no `Deref`)
-/// - `Display` as the bare UUID, and `FromStr` that also accepts `$prefix`
-/// - Standard derives: `Clone`, `Debug`, `PartialEq`, `Eq`, `Hash`, `Serialize`, `Deserialize`
 macro_rules! define_id_type {
     (
         $(#[$meta:meta])*
@@ -49,23 +22,19 @@ macro_rules! define_id_type {
         pub struct $name(Uuid);
 
         impl $name {
-            /// Creates a new ID from an existing UUID.
             pub fn new(id: Uuid) -> Self {
                 Self(id)
             }
 
-            /// Generates a new random ID.
             pub fn generate() -> Self {
                 Self(Uuid::new_v4())
             }
 
-            /// Returns a reference to the inner UUID.
             pub fn as_uuid(&self) -> &Uuid {
                 &self.0
             }
         }
 
-        /// The bare UUID, the same text serde writes.
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 fmt::Display::fmt(&self.0, f)
@@ -75,8 +44,6 @@ macro_rules! define_id_type {
         impl FromStr for $name {
             type Err = uuid::Error;
 
-            /// Parses the bare UUID, or the prefixed form that releases
-            /// before 4.0 wrote.
             fn from_str(s: &str) -> Result<Self, Self::Err> {
                 let uuid_part = s.strip_prefix($prefix).unwrap_or(s);
                 Uuid::parse_str(uuid_part).map(Self)
@@ -85,124 +52,36 @@ macro_rules! define_id_type {
     };
 }
 
-define_id_type!(
-    /// Unique identifier for a realm. All storage operations require this.
-    RealmId,
-    "realm_"
-);
+define_id_type!(RealmId, "realm_");
 
-define_id_type!(
-    /// Unique identifier for a user within a realm.
-    UserId,
-    "user_"
-);
+define_id_type!(UserId, "user_");
 
-define_id_type!(
-    /// Unique identifier for an authentication session.
-    SessionId,
-    "session_"
-);
+define_id_type!(SessionId, "session_");
 
-define_id_type!(
-    /// Unique identifier for an OAuth 2.0 client registration.
-    ClientId,
-    "client_"
-);
+define_id_type!(ClientId, "client_");
 
-define_id_type!(
-    /// Unique identifier for an audit log event.
-    AuditEventId,
-    "audit_"
-);
+define_id_type!(AuditEventId, "audit_");
 
-define_id_type!(
-    /// Unique identifier for an organization within a realm.
-    OrganizationId,
-    "org_"
-);
+define_id_type!(OrganizationId, "org_");
 
-define_id_type!(
-    /// Unique identifier for an organization invitation.
-    InvitationId,
-    "inv_"
-);
+define_id_type!(InvitationId, "inv_");
 
-define_id_type!(
-    /// Unique identifier for an external Identity Provider (IdP) connector
-    /// registered against a realm for social login / federated sign-in.
-    ///
-    /// Scoped to a single realm via the containing `RealmId`; the same
-    /// `IdpId` value would not appear across realms in practice because
-    /// each `register_idp` call generates a fresh UUID.
-    IdpId,
-    "idp_"
-);
+define_id_type!(IdpId, "idp_");
 
-define_id_type!(
-    /// Unique identifier for a webhook subscription within a realm.
-    WebhookId,
-    "wh_"
-);
+define_id_type!(WebhookId, "wh_");
 
-define_id_type!(
-    /// Unique identifier for an autonomous agent registered within a realm.
-    ///
-    /// Agents are distinct from users and OAuth clients — they are autonomous
-    /// actors with their own identity lifecycle, credential set, and delegation
-    /// chain support. See `openspec/specs/agent-identity/spec.md` for the full specification.
-    AgentId,
-    "agt_"
-);
+define_id_type!(AgentId, "agt_");
 
-define_id_type!(
-    /// Unique identifier for a single agent credential (API key, Ed25519 key, or mTLS cert).
-    ///
-    /// Scoped to a specific agent; the same `AgentCredentialId` does not appear
-    /// across agents.
-    AgentCredentialId,
-    "acred_"
-);
+define_id_type!(AgentCredentialId, "acred_");
 
-define_id_type!(
-    /// Unique identifier for a single webhook delivery attempt.
-    WebhookDeliveryId,
-    "whd_"
-);
+define_id_type!(WebhookDeliveryId, "whd_");
 
-define_id_type!(
-    /// Unique identifier for a protected resource (MCP server) registered in a realm.
-    ///
-    /// Used as the primary key for protected resource records. See openspec/specs/mcp-authorization/spec.md
-    /// and RFC 9728 for the Protected Resource Metadata discovery specification.
-    ResourceServerId,
-    "rs_"
-);
+define_id_type!(ResourceServerId, "rs_");
 
-/// Validated RFC 8707 resource indicator, held in its one canonical form.
-///
-/// Construction (and deserialization) validates and canonicalizes, so every
-/// `Uri` compares canonical-to-canonical and every spelling of one resource is
-/// the same value. The rule (RFC 3986 §6.2.2 syntax- and §6.2.3
-/// scheme-based normalization, restricted to what is unambiguous):
-///
-/// - surrounding whitespace is trimmed;
-/// - it must be absolute (`scheme://authority...`), with a non-empty scheme
-///   and host, no userinfo and no fragment;
-/// - scheme and authority are lowercased; path and query keep their case;
-/// - the scheme's default port is dropped (`:443` for `https`, `:80` for
-///   `http`);
-/// - trailing slashes are dropped from the path, so the root is the bare
-///   authority (`https://api.example.com`) and `/v1/` is `/v1`;
-/// - the query is kept verbatim (two URIs differing only by query are
-///   different resources).
-///
-/// This is the form stored in the protected-resource registry, hashed for
-/// RBAC's resource scope keys, and minted into `aud`.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Uri(String);
 
-/// Error returned when a URI fails validation.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum UriError {
@@ -211,12 +90,10 @@ pub enum UriError {
 }
 
 impl Uri {
-    /// The canonical URI string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// SHA-256 first 12 hex characters of the canonical form.
     pub(crate) fn storage_hash(&self) -> String {
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
@@ -225,8 +102,6 @@ impl Uri {
         hex::encode(&digest[..6])
     }
 
-    /// Canonicalizes `raw` per the type-level rule, or `None` when it is not
-    /// a valid resource indicator.
     fn canonicalize(raw: &str) -> Option<String> {
         let trimmed = raw.trim();
         if trimmed.contains('#') {
@@ -328,9 +203,6 @@ mod tests {
         assert_eq!(format!("{id}"), id.as_uuid().to_string());
     }
 
-    /// Every entity ID shows as its bare UUID, the same text serde writes,
-    /// and parses from the bare form and from the prefixed form that
-    /// releases before 4.0 issued.
     #[test]
     fn every_id_displays_bare_and_parses_both_forms() {
         fn check<T>(make: fn(Uuid) -> T, legacy_prefix: &str)
@@ -456,8 +328,6 @@ mod tests {
         assert_ne!(id1, id2);
     }
 
-    // ===== Uri tests =====
-
     #[test]
     fn uri_valid_construction() {
         let uri = Uri::try_from("https://api.example.com/resource".to_string())
@@ -480,11 +350,6 @@ mod tests {
         assert!(Uri::try_from("https://api.example.com#admin".to_string()).is_err());
     }
 
-    /// One canonical form for every resource indicator (RFC 3986 §6.2.2 /
-    /// §6.2.3): scheme and host lowercased, the scheme's default port
-    /// dropped, no trailing slash, path case and query kept. Both the
-    /// token-exchange allowlist and RBAC's resource scope lookup compare this
-    /// form, so every spelling of one URI behaves identically.
     #[test]
     fn uri_is_canonical_at_construction() {
         for (raw, canonical) in [
@@ -555,8 +420,6 @@ mod tests {
         }
     }
 
-    /// A stored URI re-canonicalizes on load, so a value persisted in another
-    /// spelling cannot defeat a canonical comparison.
     #[test]
     fn uri_deserialize_canonicalizes_and_validates() {
         let uri: Uri = serde_json::from_str("\"HTTPS://API.example.com:443/\"").expect("valid");

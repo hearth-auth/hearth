@@ -1,58 +1,19 @@
-//! `server.trusted_proxies` entries: single addresses and CIDR ranges.
-//!
-//! One type, one parser, one matcher. Every consumer of the operator's
-//! trusted-proxy list — the `X-Forwarded-For` trust walk, the
-//! `X-Forwarded-Proto` peer check, the per-address connection-cap exemption —
-//! and the config validator all go through [`TrustedProxy::from_str`] and
-//! [`TrustedProxies::contains`]. Validation and runtime used to parse the
-//! list differently (the validator accepted a CIDR the runtime then threw
-//! away, task 26.24); sharing the parser makes that disagreement impossible.
-//!
-//! The grammar — address or `address/prefix`, strict, host bits refused,
-//! IPv4-mapped forms folded to IPv4 — is [`IpRange`]'s, shared with every
-//! other network list in Hearth. On top of it, a trusted proxy must not be a
-//! catch-all:
-//!
-//! * the unspecified address or any range starting at it (`0.0.0.0`,
-//!   `0.0.0.0/0`, `::/0`, `::/16`) is refused — it trusts every peer;
-//! * a range broader than `/8` (IPv4) or `/16` (IPv6)
-//!   ([`MIN_IPV4_PREFIX`], [`MIN_IPV6_PREFIX`]) is refused. The largest private
-//!   IPv4 block is `10.0.0.0/8`, and real proxy fleets — Kubernetes pod
-//!   networks, a CDN's published ranges — are far narrower than either floor.
-//!
-//! These breadth rules are specific to trusted proxies: a deny list may block
-//! `0.0.0.0/0` on purpose, so [`IpRange`] itself does not apply them.
-
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
 use super::ip_range::{IpRange, IpRangeError};
 
-/// The broadest IPv4 range accepted as a trusted proxy (`/8`).
 pub const MIN_IPV4_PREFIX: u8 = 8;
 
-/// The broadest IPv6 range accepted as a trusted proxy (`/16`).
 pub const MIN_IPV6_PREFIX: u8 = 16;
 
-/// Why a `server.trusted_proxies` entry was refused.
-///
-/// The `Display` text is written for an operator: it is the reason shown by
-/// `hearth config validate` after the offending entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TrustedProxyError {
-    /// Not a valid address or CIDR range (see [`IpRange`]).
     Invalid(IpRangeError),
-    /// The unspecified address, or a range starting at it.
     Unspecified,
-    /// A range broader than the family's floor.
-    TooBroad {
-        /// The entry's prefix length.
-        prefix: u8,
-        /// The broadest prefix accepted for this family.
-        min: u8,
-    },
+    TooBroad { prefix: u8, min: u8 },
 }
 
 impl From<IpRangeError> for TrustedProxyError {
@@ -82,22 +43,15 @@ impl fmt::Display for TrustedProxyError {
 
 impl std::error::Error for TrustedProxyError {}
 
-/// One `server.trusted_proxies` entry: a single address or a CIDR range.
-///
-/// Construct with [`str::parse`]; see the [module docs](self) for exactly
-/// what is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrustedProxy(IpRange);
 
 impl TrustedProxy {
-    /// `true` when `ip` (canonicalized, so `::ffff:a.b.c.d` is `a.b.c.d`)
-    /// falls inside this entry.
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.0.contains(ip)
     }
 
-    /// `true` when the entry lies in the loopback range.
     #[must_use]
     pub fn is_loopback(&self) -> bool {
         self.0.network().is_loopback()
@@ -128,28 +82,18 @@ impl FromStr for TrustedProxy {
 }
 
 impl fmt::Display for TrustedProxy {
-    /// A single address prints bare (`10.0.0.7`), a range as `net/prefix`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
-/// The parsed `server.trusted_proxies` list.
-///
-/// Empty (the default) trusts no peer: `X-Forwarded-For` and
-/// `X-Forwarded-Proto` are ignored from everyone, and no peer is exempt from
-/// the per-address connection cap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedProxies(Vec<TrustedProxy>);
 
-/// A `server.trusted_proxies` entry that failed to parse, with its position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedProxyListError {
-    /// Zero-based position of the entry in the list.
     pub index: usize,
-    /// The entry as written.
     pub entry: String,
-    /// Why it was refused.
     pub reason: TrustedProxyError,
 }
 
@@ -166,14 +110,6 @@ impl fmt::Display for TrustedProxyListError {
 impl std::error::Error for TrustedProxyListError {}
 
 impl TrustedProxies {
-    /// Parses every entry, refusing the whole list at the first bad one.
-    ///
-    /// There is no "skip the bad entry" mode: a dropped entry silently
-    /// changes whose headers are trusted (task 26.24).
-    ///
-    /// # Errors
-    ///
-    /// Returns the first entry [`TrustedProxy::from_str`] refuses.
     pub fn parse<I, S>(entries: I) -> Result<Self, TrustedProxyListError>
     where
         I: IntoIterator<Item = S>,
@@ -196,25 +132,21 @@ impl TrustedProxies {
             .map(Self)
     }
 
-    /// `true` when `ip` falls inside any entry.
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.0.iter().any(|entry| entry.contains(ip))
     }
 
-    /// `true` when the list trusts no peer.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// The entries, in configured order.
     pub fn iter(&self) -> impl Iterator<Item = &TrustedProxy> {
         self.0.iter()
     }
@@ -246,8 +178,6 @@ mod tests {
         }
     }
 
-    // ── single addresses ──────────────────────────────────────────────────
-
     #[test]
     fn a_bare_ipv4_address_matches_only_itself() {
         let p = entry("10.0.0.7");
@@ -264,8 +194,6 @@ mod tests {
         assert!(!p.contains(ip("2001:db8::8")));
         assert_eq!(p.to_string(), "2001:db8::7");
     }
-
-    // ── CIDR ranges ───────────────────────────────────────────────────────
 
     #[test]
     fn an_ipv4_cidr_matches_inside_and_not_outside() {
@@ -300,8 +228,6 @@ mod tests {
         assert!(entry("fd00::/16").contains(ip("fd00:1::1")));
     }
 
-    // ── v4-mapped peers and entries ───────────────────────────────────────
-
     #[test]
     fn a_v4_mapped_peer_matches_an_ipv4_entry() {
         assert!(entry("10.0.0.0/24").contains(ip("::ffff:10.0.0.9")));
@@ -316,10 +242,6 @@ mod tests {
         assert!(entry("::ffff:10.0.0.0/120").contains(ip("10.0.0.200")));
     }
 
-    // ── refusals ──────────────────────────────────────────────────────────
-
-    /// The grammar is `IpRange`'s (tested in `core::ip_range`); its refusals
-    /// surface as `Invalid`.
     #[test]
     fn grammar_refusals_are_ip_range_errors() {
         assert_eq!(
@@ -354,7 +276,6 @@ mod tests {
         ] {
             assert_eq!(refused(bad), TrustedProxyError::Unspecified, "'{bad}'");
         }
-        // `::ffff:0:0/96` is every IPv4 address, spelled as IPv6.
         assert!(
             "::ffff:0.0.0.0/96".parse::<TrustedProxy>().is_err(),
             "the whole v4-mapped block is 0.0.0.0/0"
@@ -391,8 +312,6 @@ mod tests {
         assert!(entry("::1").is_loopback());
         assert!(!entry("10.0.0.1").is_loopback());
     }
-
-    // ── the list ──────────────────────────────────────────────────────────
 
     #[test]
     fn a_list_matches_any_entry() {

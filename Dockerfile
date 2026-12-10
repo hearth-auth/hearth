@@ -83,6 +83,7 @@ COPY build.rs ./
 COPY proto ./proto
 COPY src ./src
 COPY simulation ./simulation
+COPY xtask ./xtask
 COPY templates ./templates
 # openapi.json and openapi.supplement.yaml are embedded via include_str!() in
 # src/protocol/web/openapi.rs — they must be present at compile time.

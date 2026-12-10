@@ -13,7 +13,7 @@ BUF := buf
 ## with `--workspace`.
 DEV_FEATURES ?= --features hearth/dev-endpoints
 
-.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality abuse-check auth-discard-check mfa-resolver-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
+.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality structure-check abuse-check auth-discard-check mfa-resolver-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
 
 # ── Contributor Setup ─────────────────────────────────
 
@@ -111,6 +111,7 @@ test-heap-profile:
 clippy:
 	PROTOC=$(PROTOC) cargo clippy --all-targets $(CARGO_FLAGS) -- -D warnings
 	PROTOC=$(PROTOC) cargo clippy --all-targets $(DEV_FEATURES) $(CARGO_FLAGS) -- -D warnings
+	cargo clippy -p xtask --all-targets $(CARGO_FLAGS) -- -D warnings
 
 ## `make loadtest` — that's the whole contract. Nothing else is required: no
 ## running server, no bootstrap, no seed, no ARGS, no env vars, no free port.
@@ -195,9 +196,9 @@ coverage:
 	@echo "✓ LCOV data:   coverage/lcov.info"
 
 fmt:
-	cargo fmt --check
+	cargo fmt --all --check
 
-## Run all Rust checks (clippy + fmt + test-quality guardrail + tests).
+## Run all Rust checks (clippy + fmt + structure check + test-quality guardrail + tests).
 ##
 ## Every gate runs to completion and reports its own result. The exit code
 ## reflects the worst result, not the first. Prerequisite-style chaining
@@ -206,7 +207,7 @@ fmt:
 ## test suite never executed on that commit (audit 2026-08-28 §1, §2.3).
 check:
 	@failed=""; \
-	for gate in clippy fmt test-quality test; do \
+	for gate in clippy fmt structure-check test-quality test; do \
 	  echo ""; \
 	  echo "===> make $$gate"; \
 	  if $(MAKE) --no-print-directory $$gate; then \
@@ -228,6 +229,10 @@ check:
 ## See docs/dev/TESTING.md § "Test Quality Anti-Patterns" and HEA-571.
 test-quality:
 	@bash scripts/check-test-quality.sh
+
+## Comment ban, doc comments included (#1017), in the paths listed in structure/comments.paths.
+structure-check:
+	@cargo run -q -p xtask -- comments check
 
 # ── Unsafe code (docs/dev/ARCHITECTURE.md §9.2) ────────────────
 
@@ -612,8 +617,8 @@ sdk-lint:
 
 # ── CI Tiers ──────────────────────────────────────────
 
-## CI fast tier: lint + fmt + proto lint + css freshness + test-quality + §3.41 abuse gate (every commit).
-ci-fast: fmt clippy proto-lint css-check test-quality abuse-check security-gate
+## CI fast tier: lint + fmt + structure check + proto lint + css freshness + test-quality + §3.41 abuse gate (every commit).
+ci-fast: fmt clippy structure-check proto-lint css-check test-quality abuse-check security-gate
 
 ## CI benchmark gate: compile and run hot-path perf threshold gates.
 ##
@@ -740,7 +745,7 @@ conformance-oidf-check: ## Assert the OIDF conformance script's guards can go re
 ci-standard: ci-fast test proto-breaking sdk-test proto-check bench-gate cluster-route-check
 
 ## Host-side reproduction of PR-blocking CI checks (~5 min cold).
-## Mirrors the seven checks that gate every PR: test-quality, check (clippy+fmt+nextest),
+## Mirrors the seven checks that gate every PR: test-quality, check (clippy+fmt+structure+nextest),
 ## css-check, proto-check, cargo deny, sdk-conformance, and sdk-smoke.
 ## For full reproduction including workflow files and matrix legs: make ci-local-full
 ci-local-fast: ## Run host-side checks that mirror PR-blocking CI (~5 min)
@@ -749,7 +754,7 @@ ci-local-fast: ## Run host-side checks that mirror PR-blocking CI (~5 min)
 	@echo "==> auth-discard-check (HEA-1657)" && $(MAKE) auth-discard-check
 	@echo "==> rbac-storage-check (HEA-1781)" && $(MAKE) rbac-storage-check
 	@echo "==> mfa-resolver-check"        && $(MAKE) mfa-resolver-check
-	@echo "==> check (clippy + fmt + nextest)" && $(MAKE) check
+	@echo "==> check (clippy + fmt + structure + nextest)" && $(MAKE) check
 	@echo "==> test-no-dev-endpoints"     && $(MAKE) test-no-dev-endpoints
 	@echo "==> miri + asan (unsafe-check/, §9.2)" && $(MAKE) miri asan
 	@if [ "$$(uname -s)" = Linux ]; then \

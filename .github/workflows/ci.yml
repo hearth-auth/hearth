@@ -816,6 +816,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: make test-quality
 
+      - name: make structure-check (comment ban — #1017)
+        if: ${{ !cancelled() }}
+        run: make structure-check
+
       # Asserts the ROPC (RFC 6749 §4.3) password grant stays unreachable, in both
       # the config allowlist and the HTTP token dispatch. HEA-1862: the two drifted
       # apart — config was clean while both token endpoints still served ROPC — so

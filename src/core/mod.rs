@@ -1,7 +1,3 @@
-//! Core types and traits shared across all Hearth layers.
-//!
-//! Contains only types and traits — no logic, no state, no I/O.
-
 mod epoch_cell;
 mod error;
 mod ip_range;

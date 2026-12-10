@@ -417,7 +417,7 @@ See [TESTING.md](./TESTING.md) for the full eight-layer testing strategy, toolin
 - `clippy::pedantic` MUST pass. Allowed lints MUST be documented in `Cargo.toml` or `clippy.toml`.
 - `rustfmt` with the project's `rustfmt.toml`. No formatting debates in PRs.
 - Follow the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/).
-- All `pub` and `pub(crate)` items MUST have doc comments describing behavior and invariants, not implementation details.
+- Comments are banned, doc comments (`///`, `//!`, `/** */`) and `#[doc = ...]` attributes included (#1017). `make structure-check` enforces the ban in the paths listed in `structure/comments.paths`, and each sweep PR adds its area. A comment MAY stay only if it is a plain comment (`//` or `/* */`) that starts with `SAFETY:` (before `unsafe`) or `INVARIANT:` (before an allowed `unwrap()`). Express everything else as a name, a type or a test.
 - Doc comments MUST NOT contain Rust doctests. Hearth does not use doctests as a testing layer (see TESTING.md § "No doctests"). Fenced code blocks inside `///` / `//!` MUST use non-Rust languages (`text`, `json`, `yaml`, etc.) or be omitted. Runnable examples belong under `examples/`; behavioral tests in `#[cfg(test)] mod tests` or under `tests/`.
 
 ---

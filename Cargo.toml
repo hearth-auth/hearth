@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "simulation"]
+members = [".", "simulation", "xtask"]
 # `loadtest` is deliberately excluded, not a member: it depends on goose (a
 # heavy async load-testing framework). Including it would compile goose and its
 # transitive tree on every `cargo nextest run --workspace`, slowing the unit

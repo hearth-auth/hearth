@@ -1,14 +1,9 @@
-//! Core error types shared across layers.
-
 use std::fmt;
 
-/// Errors originating from the core types layer.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum CoreError {
-    /// An entity ID string could not be parsed.
     InvalidId(String),
-    /// A timestamp value was outside the representable range.
     TimestampOutOfRange,
 }
 
@@ -37,7 +32,6 @@ mod tests {
         let display2 = format!("{err2}");
         assert!(display2.contains("timestamp"), "got: {display2}");
 
-        // Verify it implements std::error::Error
         let _: &dyn std::error::Error = &err2;
     }
 }
