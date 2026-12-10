@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [4.18.2] — 2026-12-09
+
 ### Security
 - **serde_json 1.0.157** (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659): the lockfiles
   move from serde_json 1.0.151. The one that affects Hearth is RUSTSEC-2026-0650: with
