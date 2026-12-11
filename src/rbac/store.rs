@@ -60,17 +60,13 @@ impl RbacStore {
         self.storage.visit_entries(realm_id, start, end, visit)
     }
 
-    // INVARIANT: every write bumps the realm after its storage write, never before, so a
-    // resolve_cached fill that raced the write sees a new generation and is dropped.
     pub(super) fn put(
         &self,
         realm_id: &RealmId,
         key: &[u8],
         value: &[u8],
     ) -> Result<(), StorageError> {
-        self.storage.put(realm_id, key, value)?;
-        self.resolutions.bump(realm_id);
-        Ok(())
+        self.write_then_invalidate(realm_id, || self.storage.put(realm_id, key, value))
     }
 
     pub(super) fn put_batch(
@@ -78,9 +74,7 @@ impl RbacStore {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
-        self.storage.put_batch(realm_id, entries)?;
-        self.resolutions.bump(realm_id);
-        Ok(())
+        self.write_then_invalidate(realm_id, || self.storage.put_batch(realm_id, entries))
     }
 
     pub(super) fn write_batch(
@@ -89,15 +83,13 @@ impl RbacStore {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
-        self.storage.write_batch(realm_id, puts, deletes)?;
-        self.resolutions.bump(realm_id);
-        Ok(())
+        self.write_then_invalidate(realm_id, || {
+            self.storage.write_batch(realm_id, puts, deletes)
+        })
     }
 
     pub(super) fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
-        self.storage.delete(realm_id, key)?;
-        self.resolutions.bump(realm_id);
-        Ok(())
+        self.write_then_invalidate(realm_id, || self.storage.delete(realm_id, key))
     }
 
     pub(super) fn import_staged<T>(
@@ -111,8 +103,7 @@ impl RbacStore {
             match stage(record) {
                 Ok(None) => pipeline.push_result(Ok(ImportOutcome::Skipped)),
                 Ok(Some((rows, outcome))) => {
-                    pipeline.push_rows(&rows, outcome);
-                    self.resolutions.bump(realm_id);
+                    self.write_then_invalidate(realm_id, || pipeline.push_rows(&rows, outcome));
                 }
                 Err(e) => pipeline.push_result(Err(e)),
             }
@@ -121,6 +112,12 @@ impl RbacStore {
             }
         }
         pipeline.finish()
+    }
+
+    fn write_then_invalidate<R>(&self, realm_id: &RealmId, write: impl FnOnce() -> R) -> R {
+        let written = write();
+        self.resolutions.bump(realm_id);
+        written
     }
 
     pub(super) fn resolve_cached(
