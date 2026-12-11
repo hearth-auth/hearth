@@ -1,14 +1,3 @@
-//! Storage-backed implementation of [`RbacEngine`].
-//!
-//! Thread-safe via the underlying [`StorageEngine`]. All write paths that
-//! touch two or more keys use [`StorageEngine::put_batch`] so that index
-//! entries can never lag behind their primary records on crash recovery.
-//!
-//! Cycle detection for role parents and group membership runs at write
-//! time (write-time rejection is cheaper than paying for it on every
-//! token issuance; `resolve.rs` still tolerates a late-appearing cycle
-//! in case storage was corrupted out-of-band).
-
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -31,22 +20,14 @@ use super::types::{
 };
 use super::{RbacEngine, SvBumper};
 
-/// Embedded RBAC engine backed by [`StorageEngine`].
 pub struct EmbeddedRbacEngine {
     store: RbacStore,
     clock: Arc<dyn Clock>,
-    /// Injected at startup via [`Self::init_sv_bumper`]. Absent until the
-    /// identity engine is fully constructed (avoids construction-order coupling).
-    /// Weak: the bumper (the identity engine) holds this engine, and a strong
-    /// reference back made a cycle that kept both engines alive forever.
     sv_bumper: OnceLock<Weak<dyn SvBumper>>,
-    /// Serializes concurrent role-assignment writes to prevent duplicate assignments
-    /// (A-28: same user+role+scope pair from two concurrent requests).
     assign_write_lock: std::sync::Mutex<()>,
 }
 
 impl EmbeddedRbacEngine {
-    /// Creates a new embedded RBAC engine.
     pub fn new(storage: Arc<dyn StorageEngine>, clock: Arc<dyn Clock>) -> Self {
         Self {
             store: RbacStore::new(storage),
@@ -56,14 +37,12 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    /// The error of a one-record import that returned no result.
     fn no_result() -> RbacError {
         RbacError::Storage(Box::new(std::io::Error::other(
             "a one-record import returned no result",
         )))
     }
 
-    /// The outcome of writing a record that exists already (`exists`) or not.
     fn outcome(exists: bool) -> ImportOutcome {
         if exists {
             ImportOutcome::Overwritten
@@ -72,7 +51,6 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    /// A group with its slug index.
     fn stage_group(
         store: &RbacStore,
         realm_id: &RealmId,
@@ -94,7 +72,6 @@ impl EmbeddedRbacEngine {
         )))
     }
 
-    /// A role assignment with every secondary index (subject and role).
     fn stage_assignment(
         store: &RbacStore,
         realm_id: &RealmId,
@@ -121,11 +98,6 @@ impl EmbeddedRbacEngine {
         )))
     }
 
-    /// Both entries of a group-membership edge, exactly as
-    /// `add_group_member` writes them: the reverse index is what permission
-    /// resolution scans. No session-version bump: import writes verbatim into
-    /// a target that has no sessions of its own, matching the other
-    /// `import_*` helpers.
     fn stage_group_membership(
         store: &RbacStore,
         realm_id: &RealmId,
@@ -147,14 +119,6 @@ impl EmbeddedRbacEngine {
         )))
     }
 
-    /// Deletes every `rba:org_role:` row under `prefix`, optionally keeping
-    /// only those whose key names `only_user`, and returns the row count.
-    ///
-    /// The key layout is `rba:org_role:{realm}:{org}:{user}:{role}`, so a scan
-    /// over one org (or one org + user) is a plain prefix, while a realm-wide
-    /// purge for a single user has to filter the user segment out of each key.
-    /// Shared by the three cascade entry points
-    /// (subsystem audit 2026-09-21, finding O-1).
     fn purge_org_role_rows(
         &self,
         realm_id: &RealmId,
@@ -176,10 +140,6 @@ impl EmbeddedRbacEngine {
         Ok(removed)
     }
 
-    /// True when `key` is an `rba:org_role:{realm}:{org}:{user}:{role}` row
-    /// whose `{user}` segment is `user_id`. Anything that does not parse is
-    /// reported as "not this user" so a malformed row is never deleted by a
-    /// user-scoped purge.
     fn org_role_key_names_user(key: &[u8], user_id: &UserId) -> bool {
         let Ok(text) = std::str::from_utf8(key) else {
             return false;
@@ -187,16 +147,11 @@ impl EmbeddedRbacEngine {
         let Some(rest) = text.strip_prefix(keys::ORG_ROLE_PREFIX) else {
             return false;
         };
-        // `{realm}:{org}:{user}:{role}` — role names may themselves contain
-        // `:`, so bound the split at four parts and read the third.
         let mut parts = rest.splitn(4, ':');
         let (_realm, _org, user) = (parts.next(), parts.next(), parts.next());
         user.is_some_and(|u| u == user_id.as_uuid().to_string())
     }
 
-    /// Every reference to `role`: its assignments (by-role index key, the
-    /// assignment if it still loads, and its id), the roles naming it as a
-    /// parent, and the extra org-role row keys naming it (stored by name).
     fn role_references(
         &self,
         realm_id: &RealmId,
@@ -235,9 +190,6 @@ impl EmbeddedRbacEngine {
         })
     }
 
-    /// The `{user}` of an `rba:org_role:{realm}:{org}:{user}:{role}` row when
-    /// its `{role}` is `role_name`; `None` for another role or a row that
-    /// does not parse.
     fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {
         let text = std::str::from_utf8(key).ok()?;
         let rest = text.strip_prefix(keys::ORG_ROLE_PREFIX)?;
@@ -249,26 +201,16 @@ impl EmbeddedRbacEngine {
         uuid::Uuid::parse_str(user).ok().map(UserId::new)
     }
 
-    /// Injects the [`SvBumper`] implementation. Called once at startup after
-    /// the identity engine is fully constructed. Subsequent calls are silently
-    /// ignored (OnceLock semantics). The engine keeps only a weak reference:
-    /// the caller keeps `bumper` alive.
     pub fn init_sv_bumper(&self, bumper: Arc<dyn SvBumper>) {
         let _ = self.sv_bumper.set(Arc::downgrade(&bumper));
     }
 
-    /// Best-effort sv bump for a single user. Logs on failure.
     fn bump_sv_for_user(&self, realm_id: &RealmId, user_id: &UserId) {
         if let Some(b) = self.sv_bumper.get().and_then(Weak::upgrade) {
             b.bump_user_sessions(realm_id, user_id);
         }
     }
 
-    /// Best-effort sv bump for all users that are direct members of `group_id`.
-    ///
-    /// Scans the forward membership index and bumps each user member found.
-    /// Non-recursive: group-within-group nesting is not followed; tokens for
-    /// transitively-affected users will become stale at natural expiry.
     fn bump_sv_for_group_members(&self, realm_id: &RealmId, group_id: &GroupId) {
         let prefix = keys::gm_forward_scan_prefix(group_id);
         let end = keys::prefix_end(&prefix);
@@ -282,8 +224,6 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    // -------------------- helpers (serde wrapping) --------------------
-
     fn ser<T: serde::Serialize>(v: &T) -> Result<Vec<u8>, RbacError> {
         serde_json::to_vec(v).map_err(|e| RbacError::Serialization {
             reason: e.to_string(),
@@ -296,15 +236,12 @@ impl EmbeddedRbacEngine {
         })
     }
 
-    // -------------------- role helpers --------------------
-
     fn load_role(&self, realm_id: &RealmId, role_id: &RoleId) -> Result<Option<Role>, RbacError> {
         let k = keys::encode_role(role_id);
         match self.store.get(realm_id, &k)? {
             Some(bytes) => {
                 let role: Role = Self::de(&bytes)?;
                 if &role.realm_id != realm_id {
-                    // Belongs to another realm — treat as not found here.
                     return Ok(None);
                 }
                 Ok(Some(role))
@@ -325,10 +262,6 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    /// Refuses a runtime change to a role `hearth.yaml` declares. An archived
-    /// role is no longer declared (reconciliation archived it when the YAML
-    /// dropped it), so it may be edited or deleted. Reconciliation writes
-    /// roles directly and never comes through here.
     fn refuse_yaml_managed_role(role: &Role) -> Result<(), RbacError> {
         if role.yaml_managed && role.status != RoleStatus::Archived {
             return Err(RbacError::YamlManaged { kind: "role" });
@@ -378,7 +311,6 @@ impl EmbeddedRbacEngine {
         Ok(())
     }
 
-    /// Maps a stored scope row to its lookup result.
     fn scope_lookup(stored: &StoredScope) -> ScopeLookup {
         match &stored.permissions {
             None => ScopeLookup::NoNarrowing,
@@ -397,8 +329,6 @@ impl EmbeddedRbacEngine {
         Ok(())
     }
 
-    /// Walk role parents (DFS) to ensure no cycle involves `start` via
-    /// `parents`. Also ensures depth bound.
     fn check_role_parents_no_cycle(
         &self,
         realm_id: &RealmId,
@@ -450,8 +380,6 @@ impl EmbeddedRbacEngine {
         Ok(())
     }
 
-    // -------------------- group helpers --------------------
-
     fn load_group(
         &self,
         realm_id: &RealmId,
@@ -482,11 +410,6 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    /// Check that adding `member` to `group` would not create a cycle.
-    ///
-    /// Only relevant when `member` is itself a group: walk from `member`
-    /// through forward edges (group → members) and confirm the target
-    /// `group` is not reachable.
     fn check_group_no_cycle(
         &self,
         realm_id: &RealmId,
@@ -503,9 +426,6 @@ impl EmbeddedRbacEngine {
             });
         }
 
-        // BFS forward edges from member_group; if we can reach target_group,
-        // adding member→target would create a cycle (target would contain a
-        // group that transitively contains target).
         let mut visited: HashSet<GroupId> = HashSet::new();
         let mut stack: Vec<(GroupId, usize)> = vec![(member_group.clone(), 0)];
 
@@ -519,11 +439,9 @@ impl EmbeddedRbacEngine {
             if !visited.insert(cur.clone()) {
                 continue;
             }
-            // Walk forward members of `cur` that are themselves groups.
             let prefix = keys::gm_forward_scan_prefix(&cur);
             let end = keys::prefix_end(&prefix);
             for entry in self.store.scan(realm_id, &prefix, &end)? {
-                // Decode the stored GroupMember to see if it's a group we must traverse.
                 let decoded: GroupMember = Self::de(&entry.value)?;
                 if let GroupMember::Group(child) = decoded {
                     if &child == target_group {
@@ -539,8 +457,6 @@ impl EmbeddedRbacEngine {
 
         Ok(())
     }
-
-    // -------------------- assignment helpers --------------------
 
     fn load_assignment(
         &self,
@@ -577,9 +493,6 @@ impl EmbeddedRbacEngine {
         Ok(out)
     }
 
-    /// Returns all [`RoleAssignment`]s for `subject`, regardless of whether it
-    /// is a user or a group. Used by [`Self::assign_role`] for the A-28
-    /// idempotency check under the write lock.
     fn subject_assignments(
         &self,
         realm_id: &RealmId,
@@ -604,13 +517,7 @@ impl EmbeddedRbacEngine {
         }
         Ok(out)
     }
-
-    // Resource-scope methods are implemented in the Resolver trait impl below.
 }
-
-// ---------------------------------------------------------------------------
-// Resolver impl — allows resolve.rs to drive the DB.
-// ---------------------------------------------------------------------------
 
 impl Resolver for EmbeddedRbacEngine {
     fn resolve_full_cached(
@@ -744,17 +651,9 @@ impl Resolver for EmbeddedRbacEngine {
     }
 }
 
-// ---------------------------------------------------------------------------
-// RbacEngine trait impl
-// ---------------------------------------------------------------------------
-
-/// What refers to a role, as found by `EmbeddedRbacEngine::role_references`.
 struct RoleReferences {
-    /// `(by-role index key, assignment if it loads, assignment id)`.
     assignments: Vec<(Vec<u8>, Option<RoleAssignment>, AssignmentId)>,
-    /// Roles that list the role as a parent.
     children: Vec<Role>,
-    /// Extra org-role row keys naming the role.
     org_rows: Vec<Vec<u8>>,
 }
 
@@ -803,9 +702,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         grant: &UserPermissionGrant,
     ) -> Result<UserPermissionGrant, RbacError> {
-        // `hearth.*` authority comes only from Hearth itself and the roles
-        // seeded at realm bootstrap, never from a direct grant. The check sits
-        // here so the REST route and both console grant paths share it.
         if grant.permission.is_reserved() {
             return Err(RbacError::ReservedNamespace {
                 permission: grant.permission.as_str().to_string(),
@@ -952,8 +848,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         role_names: &[&str],
         limit: usize,
     ) -> Result<Vec<UserId>, RbacError> {
-        // The key layout is org-major, so a role cannot be a prefix: scan the
-        // realm's extra-role keys (no values) and filter on the last segment.
         let prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
         let mut seen = HashSet::new();
@@ -980,9 +874,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         permissions: &[&str],
         limit: usize,
     ) -> Result<Vec<UserId>, RbacError> {
-        // The primary rows (`rba:user_perm:{realm}:{user}:{scope}:{perm}`),
-        // not the by-permission index: the primary row is what resolution
-        // reads, so it is the authority on who holds a grant.
         let prefix = keys::user_permission_realm_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
         let mut seen = HashSet::new();
@@ -1034,8 +925,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         self.purge_org_role_rows(realm_id, &prefix, None)
     }
 
-    // ---------- Roles ----------
-
     fn create_role(&self, realm_id: &RealmId, req: &CreateRoleRequest) -> Result<Role, RbacError> {
         Self::validate_role_name(&req.name)?;
         Self::validate_permissions_for_operator(&req.permissions)?;
@@ -1044,7 +933,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             return Err(RbacError::DuplicateRoleName);
         }
 
-        // Verify parents exist + no immediate cycle.
         for p in &req.parent_roles {
             if self.load_role(realm_id, p)?.is_none() {
                 return Err(RbacError::RoleNotFound);
@@ -1066,9 +954,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             updated_at: now,
         };
 
-        // Self-edge cycle check isn't strictly needed for create (id is
-        // freshly generated and can't appear in parent_roles), but calling
-        // through keeps behavior consistent and respects MAX_ROLE_DEPTH.
         self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
 
         let role_key = keys::encode_role(&role.id);
@@ -1212,7 +1097,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         deletes.push(keys::encode_role_name(realm_id, &role.name));
         self.store.write_batch(realm_id, &puts, &deletes)?;
 
-        // As `unassign_role`: the subjects' live sessions re-read authority.
         for subject in &subjects {
             match subject {
                 Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
@@ -1234,7 +1118,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             Some(c) => {
                 let mut v = prefix.clone();
                 v.extend_from_slice(c.as_bytes());
-                // Exclusive: bump one byte.
                 v.push(0);
                 v
             }
@@ -1246,9 +1129,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         let mut next_cursor = None;
         for entry in entries {
             if items.len() >= limit {
-                // Derive cursor from the boundary entry's key (role name),
-                // not from items.last() — the boundary entry always exists
-                // and its key carries the correct sort position.
                 let name_bytes = &entry.key[prefix.len()..];
                 next_cursor = Some(String::from_utf8_lossy(name_bytes).to_string());
                 break;
@@ -1261,8 +1141,6 @@ impl RbacEngine for EmbeddedRbacEngine {
 
         Ok(Page { items, next_cursor })
     }
-
-    // ---------- Groups ----------
 
     fn create_group(
         &self,
@@ -1371,7 +1249,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             return Err(RbacError::YamlManaged { kind: "group" });
         }
 
-        // Cascade: remove forward + reverse memberships and group-scoped assignments.
         let fwd_prefix = keys::gm_forward_scan_prefix(group_id);
         let fwd_end = keys::prefix_end(&fwd_prefix);
         for e in self.store.scan(realm_id, &fwd_prefix, &fwd_end)? {
@@ -1381,8 +1258,6 @@ impl RbacEngine for EmbeddedRbacEngine {
                 .delete(realm_id, &keys::encode_gm_reverse(&member, group_id))?;
         }
 
-        // Also walk the reverse index keyed as this group-as-member, so we
-        // remove its edges out of any parent group.
         let rev_prefix = keys::gm_reverse_scan_prefix(&GroupMember::Group(group_id.clone()));
         let rev_end = keys::prefix_end(&rev_prefix);
         for e in self.store.scan(realm_id, &rev_prefix, &rev_end)? {
@@ -1394,7 +1269,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             )?;
         }
 
-        // Remove all role assignments bound to this group.
         let asgn_prefix = keys::assign_group_scan_prefix(group_id);
         let asgn_end = keys::prefix_end(&asgn_prefix);
         for e in self.store.scan(realm_id, &asgn_prefix, &asgn_end)? {
@@ -1423,8 +1297,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         let end = keys::prefix_end(&prefix);
         let all = self.store.scan(realm_id, &prefix, &end)?;
 
-        // Exact total: full result set is already materialised, so capping the
-        // count only hides groups from the admin UI pager (HEA-1614).
         let total = all.len() as u64;
         let start = (page.offset as usize).min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
@@ -1455,7 +1327,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         if self.load_group(realm_id, group_id)?.is_none() {
             return Err(RbacError::GroupNotFound);
         }
-        // If member is a group, verify it exists.
         if let GroupMember::Group(g) = member {
             if self.load_group(realm_id, g)?.is_none() {
                 return Err(RbacError::GroupNotFound);
@@ -1472,8 +1343,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             added_by: None,
         };
 
-        // Forward value holds the GroupMember (for cycle scans).
-        // Reverse value holds the GroupId (so user → parent groups list is cheap).
         self.store.put_batch(
             realm_id,
             &[
@@ -1540,8 +1409,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         })
     }
 
-    // ---------- Assignments ----------
-
     fn resolve_role_permissions(
         &self,
         realm_id: &RealmId,
@@ -1557,11 +1424,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         group_id: &GroupId,
     ) -> Result<Vec<Permission>, RbacError> {
-        // The groups whose roles a new member of `group_id` inherits: the
-        // group itself, and every group it is a member of, transitively. The
-        // group membership graph is acyclic and depth/breadth bounded at write
-        // time (`CycleDetected` / `DepthExceeded` / `BreadthExceeded`); the
-        // `visited` set guards the traversal even if that ever regresses.
         let mut conferred: BTreeSet<Permission> = BTreeSet::new();
         let mut visited: HashSet<GroupId> = HashSet::new();
         let mut queue: Vec<GroupId> = vec![group_id.clone()];
@@ -1595,23 +1457,18 @@ impl RbacEngine for EmbeddedRbacEngine {
             }
             Some(_) => {}
         }
-        // Subject existence: user existence is the identity layer's concern;
-        // here we just verify group subject exists if that's what was named.
         if let Subject::Group(g) = &req.subject {
             if self.load_group(realm_id, g)?.is_none() {
                 return Err(RbacError::GroupNotFound);
             }
         }
 
-        // A-28: acquire write lock to prevent concurrent duplicate assignments.
         let assignment = {
             let _guard = self
                 .assign_write_lock
                 .lock()
                 .expect("assign write lock poisoned");
 
-            // Idempotency: if this exact (subject, role, scope) already exists,
-            // return it without creating a duplicate record.
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?
                 .into_iter()
@@ -1649,7 +1506,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             )?;
 
             assignment
-            // _guard dropped here — lock released before sv_bump
         };
 
         match &assignment.subject {
@@ -1726,8 +1582,6 @@ impl RbacEngine for EmbeddedRbacEngine {
     }
 
     fn purge_user_from_realm(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), RbacError> {
-        // Remove all direct role assignments where this user is the subject.
-        // Each user-index entry's value is the AssignmentId; mirrors delete_group cascade.
         let asgn_prefix = keys::assign_user_scan_prefix(user_id);
         let asgn_end = keys::prefix_end(&asgn_prefix);
         for e in self.store.scan(realm_id, &asgn_prefix, &asgn_end)? {
@@ -1741,7 +1595,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             self.store.delete(realm_id, &e.key)?;
         }
 
-        // Remove the user from all groups they belong to.
         let member = GroupMember::User(user_id.clone());
         let gm_prefix = keys::gm_reverse_scan_prefix(&member);
         let gm_end = keys::prefix_end(&gm_prefix);
@@ -1752,10 +1605,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             self.store.delete(realm_id, &e.key)?;
         }
 
-        // Remove every extra org-scoped role the user holds anywhere in the
-        // realm. Without this the rows outlive the user and are silently
-        // reactivated when the same `UserId` is re-imported
-        // (subsystem audit 2026-09-21, finding O-1).
         let org_role_prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         self.purge_org_role_rows(realm_id, &org_role_prefix, Some(user_id))?;
 
@@ -1801,13 +1650,9 @@ impl RbacEngine for EmbeddedRbacEngine {
         Ok(Page { items, next_cursor })
     }
 
-    // ---------- Bootstrap ----------
-
     fn seed_realm(&self, realm_id: &RealmId) -> Result<(), RbacError> {
         seed::seed_realm(&self.store, &self.clock, realm_id)
     }
-
-    // ---------- Declarative reconciliation ----------
 
     fn reconcile_permissions(
         &self,
@@ -1819,7 +1664,6 @@ impl RbacEngine for EmbeddedRbacEngine {
                 .map_err(|reason| RbacError::InvalidPermission { reason })?;
             let key = keys::encode_permission(realm_id, perm.as_str());
             if let Some(raw) = self.store.get(realm_id, &key)? {
-                // If previously archived, restore to Active.
                 if let Ok(mut record) = Self::de::<PermissionRecord>(&raw) {
                     if record.status == PermissionStatus::Archived {
                         record.status = PermissionStatus::Active;
@@ -1853,7 +1697,6 @@ impl RbacEngine for EmbeddedRbacEngine {
                 continue;
             }
             let perm_name = record.name.as_str();
-            // Never archive seed permissions (hearth.* namespace).
             if perm_name.starts_with("hearth.") {
                 continue;
             }
@@ -1882,7 +1725,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             let Some(mut role) = self.load_role(realm_id, &id)? else {
                 continue;
             };
-            // Only archive roles that were YAML-managed and are now missing.
             if !role.yaml_managed || role.status == RoleStatus::Archived {
                 continue;
             }
@@ -1912,9 +1754,6 @@ impl RbacEngine for EmbeddedRbacEngine {
                 .collect::<Result<_, _>>()?;
             Self::validate_permissions_for_operator(&permissions)?;
 
-            // Resolve parent names against the realm's current state.
-            // Unknown parents are a hard error — the YAML referenced something
-            // that doesn't exist (and isn't being created in this batch).
             let mut parent_roles: Vec<RoleId> = Vec::with_capacity(spec.parent_names.len());
             for pname in &spec.parent_names {
                 match self.load_role_id_by_name(realm_id, pname)? {
@@ -1934,7 +1773,6 @@ impl RbacEngine for EmbeddedRbacEngine {
                 let Some(mut role) = self.load_role(realm_id, &existing_id)? else {
                     continue;
                 };
-                // Re-activate if previously archived, and always mark yaml_managed.
                 let was_archived = role.status == RoleStatus::Archived;
                 let drift = role.description != spec.description
                     || role.permissions != permissions
@@ -1957,7 +1795,6 @@ impl RbacEngine for EmbeddedRbacEngine {
                 continue;
             }
 
-            // New role: create.
             let role = Role {
                 id: RoleId::generate(),
                 realm_id: realm_id.clone(),
@@ -2006,10 +1843,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             self.store.put(realm_id, &key, &Self::ser(&stored)?)?;
         }
 
-        // A bundle that the YAML no longer defines is deleted, so it can never
-        // narrow or widen a token again. Only bundle names (`a:b`) come from
-        // YAML; the seeded bare-word scopes (`openid`, `admin`, `org`, ...)
-        // are not YAML bundles and stay.
         let declared: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
         let prefix = keys::scope_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
@@ -2030,13 +1863,9 @@ impl RbacEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         resources: &[ProtectedResource],
     ) -> Result<(), RbacError> {
-        // Build (and validate) the whole declared set first, so an invalid
-        // URI changes nothing.
         let mut desired: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut desired_keys: HashSet<Vec<u8>> = HashSet::new();
         for resource in resources {
-            // `Uri` is canonical, so every spelling of one URI hashes alike —
-            // the same form the identity registry and exchange allowlist use.
             let uri = Uri::try_from(resource.resource_uri.clone()).map_err(|e| {
                 RbacError::Serialization {
                     reason: format!("invalid resource URI '{}': {e}", resource.resource_uri),
@@ -2059,9 +1888,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             }
         }
 
-        // Mirror YAML exactly: a bundle of a resource dropped from YAML, or
-        // dropped from a still-listed resource, stops resolving. Removals
-        // first, so a failed write leaves fewer bundles, never more.
         let prefix = keys::resource_scope_realm_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
         for entry in self.store.scan(realm_id, &prefix, &end)? {
@@ -2089,8 +1915,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             match self.load_group_id_by_slug(realm_id, slug)? {
                 Some(gid) => {
                     if let Some(mut existing) = self.load_group(realm_id, &gid)? {
-                        // A missing marker is drift too: a group created at
-                        // runtime and then declared in YAML becomes YAML-managed.
                         let drift = existing.name != group.name
                             || existing.description != group.description
                             || !existing.yaml_managed;
@@ -2129,8 +1953,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             }
         }
 
-        // A group the YAML no longer declares goes back to runtime
-        // management, so an admin can edit or delete it.
         let prefix = keys::group_slug_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
         for entry in self.store.scan(realm_id, &prefix, &end)? {
@@ -2194,9 +2016,6 @@ impl RbacEngine for EmbeddedRbacEngine {
         let end = keys::prefix_end(&prefix);
         self.store
             .visit_entries(realm_id, &prefix, &end, &mut |key, value| {
-                // The forward value holds the member; the owning group lives
-                // only in the key (see `decode_gm_forward_group`, which is
-                // asserted to invert `encode_gm_forward`).
                 let (Some(group_id), Ok(member)) = (
                     keys::decode_gm_forward_group(key),
                     Self::de::<GroupMember>(value),
@@ -2307,12 +2126,6 @@ impl RbacEngine for EmbeddedRbacEngine {
             )?;
         Ok(())
     }
-
-    // -------------------- Backup import helpers (HEA-2160) --------------------
-    //
-    // Each writes the primary record plus every secondary index the matching
-    // `create_*` path writes, preserving the record's own ID and all fields so
-    // a backup round-trip is faithful and referentially intact.
 
     fn import_role(
         &self,
@@ -2454,10 +2267,6 @@ impl RbacEngine for EmbeddedRbacEngine {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2471,7 +2280,7 @@ mod tests {
                 .expect("storage"),
         ) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1))) as Arc<dyn Clock>;
-        let _ = tmp.keep(); // not mem::forget: LeakSanitizer reports the path
+        let _ = tmp.keep();
         (EmbeddedRbacEngine::new(storage, clock), RealmId::generate())
     }
 
@@ -2479,7 +2288,6 @@ mod tests {
         Permission::new(s).expect("valid perm")
     }
 
-    /// The backup export walks every role assignment of the realm (#866).
     #[test]
     fn visit_all_assignments_visits_every_assignment() {
         let (engine, realm) = mk_engine();
@@ -2517,7 +2325,6 @@ mod tests {
         }
     }
 
-    /// The backup export walks every group membership of the realm (#866).
     #[test]
     fn export_all_group_memberships_visits_every_membership() {
         let (engine, realm) = mk_engine();
@@ -2559,8 +2366,6 @@ mod tests {
         }
     }
 
-    /// A read view reads the RBAC rows of the storage that it is given (the
-    /// follower-read path of a cluster node).
     #[test]
     fn a_read_view_reads_the_rows_of_its_storage() {
         let tmp = tempfile::tempdir().expect("tmp");
@@ -2593,10 +2398,6 @@ mod tests {
         );
     }
 
-    /// A [`StorageEngine`] decorator that counts read operations (`get`,
-    /// `scan`) so tests can prove the resolution decision cache actually
-    /// avoids re-hitting storage on a hit. All writes and defaults delegate to
-    /// the inner engine.
     struct CountingStorage {
         inner: Arc<dyn StorageEngine>,
         reads: std::sync::atomic::AtomicUsize,
@@ -2655,7 +2456,7 @@ mod tests {
             EmbeddedStorageEngine::open(StorageConfig::dev(tmp.path().to_path_buf()))
                 .expect("storage"),
         ) as Arc<dyn StorageEngine>;
-        let _ = tmp.keep(); // not mem::forget: LeakSanitizer reports the path
+        let _ = tmp.keep();
         let counting = Arc::new(CountingStorage {
             inner,
             reads: std::sync::atomic::AtomicUsize::new(0),
@@ -2699,10 +2500,6 @@ mod tests {
             .id
     }
 
-    // HEA-1770: the decision cache must (1) memoize repeated identical
-    // resolutions so a hit performs zero storage reads, and (2) invalidate on
-    // mutation so a re-issued token never carries a stale (pre-mutation)
-    // permission set — a stale read here is a privilege-escalation bug.
     #[test]
     fn resolution_cache_memoizes_and_invalidates_on_mutation() {
         let (engine, storage, realm) = mk_counting_engine();
@@ -2711,7 +2508,6 @@ mod tests {
         let role1 = mk_role(&engine, &realm, "viewer", "docs.view");
         assign(&engine, &realm, &user, &role1);
 
-        // First resolution is a cache miss → touches storage.
         let r1 = engine
             .resolve_permissions(&user, &realm, None, None)
             .expect("resolve");
@@ -2719,7 +2515,6 @@ mod tests {
         let after_first = storage.reads();
         assert!(after_first > 0, "first resolve must read storage");
 
-        // Second identical resolution is a hit → zero additional reads.
         let r2 = engine
             .resolve_permissions(&user, &realm, None, None)
             .expect("resolve");
@@ -2730,7 +2525,6 @@ mod tests {
             "cache hit must not touch storage"
         );
 
-        // Mutation must invalidate: grant a second permission via a new role.
         let role2 = mk_role(&engine, &realm, "editor", "docs.edit");
         assign(&engine, &realm, &user, &role2);
 
@@ -2749,8 +2543,6 @@ mod tests {
         assert!(r3.permissions.contains(&perm("docs.view")));
     }
 
-    // Guards the invalidation path specifically for direct user-permission
-    // revocation (a different mutation family than role assignment).
     #[test]
     fn resolution_cache_invalidates_on_permission_revoke() {
         let (engine, _storage, realm) = mk_counting_engine();
@@ -2784,13 +2576,6 @@ mod tests {
         );
     }
 
-    // HEA-1906 (concurrency regression): the resolution decision cache is now
-    // sharded and lock-free. Many threads resolving the same subject concurrently
-    // with a writer that grants-then-revokes must (1) never panic/deadlock/error
-    // and (2) never lose an invalidation — once the writer settles on a final
-    // state, every subsequent resolve must reflect it (no stale hit). A lost
-    // invalidation here is privilege escalation, so this pins the security
-    // invariant the sharding must preserve.
     #[test]
     fn concurrent_resolves_under_mutation_never_go_stale() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2815,20 +2600,15 @@ mod tests {
                 std::thread::spawn(move || {
                     barrier.wait();
                     while !stop.load(Ordering::Relaxed) {
-                        // Every resolve must succeed and be internally consistent;
-                        // a torn read from the sharded cache would surface here.
                         let r = engine
                             .resolve_permissions(&user, &realm, None, None)
                             .expect("concurrent resolve must not error");
-                        // The set is always well-formed regardless of the racing
-                        // grant/revoke: it either contains the permission or not.
                         let _ = r.permissions.contains(&perm("live.edit"));
                     }
                 })
             })
             .collect();
 
-        // Writer: repeatedly grant then revoke while readers hammer the cache.
         barrier.wait();
         let grant = UserPermissionGrant {
             realm_id: realm.clone(),
@@ -2849,8 +2629,6 @@ mod tests {
             h.join().expect("reader thread panicked");
         }
 
-        // Settle on a known final state: grant, and assert every resolve now sees
-        // it (invalidation on the grant reached the sharded cache).
         engine.grant_user_permission(&realm, &grant).expect("grant");
         let settled = engine
             .resolve_permissions(&user, &realm, None, None)
@@ -2860,7 +2638,6 @@ mod tests {
             "post-settle grant must be visible (no lost invalidation)"
         );
 
-        // Now revoke and assert the cache does not serve the stale grant.
         engine
             .revoke_user_permission(&realm, &user, &perm("live.edit"), &Scope::Realm)
             .expect("revoke");
@@ -2873,17 +2650,12 @@ mod tests {
         );
     }
 
-    // HEA-1777 (Critical): removing a user from a group must invalidate the
-    // resolution cache. Group membership is a primary grant mechanism and
-    // removal reduces privilege — a stale cache here re-issues tokens carrying
-    // the removed group's permissions, a silent deprovisioning failure.
     #[test]
     fn resolution_cache_invalidates_on_group_member_removal() {
         let (engine, _storage, realm) = mk_counting_engine();
         engine.seed_realm(&realm).expect("seed");
         let user = UserId::generate();
 
-        // Role granting docs.view, bound to a group the user belongs to.
         let role = mk_role(&engine, &realm, "viewer", "docs.view");
         let group = engine
             .create_group(
@@ -2911,13 +2683,11 @@ mod tests {
             .add_group_member(&realm, &group.id, &member)
             .expect("add group member");
 
-        // Resolve caches the full set including the group-granted permission.
         let r1 = engine
             .resolve_permissions(&user, &realm, None, None)
             .expect("resolve");
         assert!(r1.permissions.contains(&perm("docs.view")));
 
-        // Remove the user from the group — the group's grant must disappear.
         engine
             .remove_group_member(&realm, &group.id, &member)
             .expect("remove group member");
@@ -2931,16 +2701,12 @@ mod tests {
         );
     }
 
-    // HEA-1777 (Medium): a direct user-permission grant must invalidate the
-    // resolution cache so the new grant appears in freshly issued tokens
-    // (fail-closed today, but a real correctness defect).
     #[test]
     fn resolution_cache_invalidates_on_direct_grant() {
         let (engine, _storage, realm) = mk_counting_engine();
         engine.seed_realm(&realm).expect("seed");
         let user = UserId::generate();
 
-        // Prime the cache with the empty set.
         let r1 = engine
             .resolve_permissions(&user, &realm, None, None)
             .expect("resolve");
@@ -3061,8 +2827,6 @@ mod tests {
 
     #[test]
     fn reserved_namespace_rejected_for_operator_role() {
-        // Per openspec/specs/custom-permissions/spec.md the global namespace is `hearth.*` —
-        // operator-created roles may not include it directly.
         let (engine, realm) = mk_engine();
         let result = engine.create_role(
             &realm,
@@ -3157,11 +2921,9 @@ mod tests {
                 },
             )
             .expect("b");
-        // A contains B.
         engine
             .add_group_member(&realm, &a.id, &GroupMember::Group(b.id.clone()))
             .expect("add b to a");
-        // Adding A to B would create a cycle.
         let result = engine.add_group_member(&realm, &b.id, &GroupMember::Group(a.id.clone()));
         match result {
             Err(RbacError::CycleDetected {
@@ -3199,7 +2961,6 @@ mod tests {
                 },
             )
             .expect("b with parent a");
-        // Now attempt to make A a child of B → cycle.
         let result = engine.update_role(
             &realm,
             &a.id,
@@ -3324,7 +3085,6 @@ mod tests {
             )
             .expect("assign");
 
-        // Resolve in OTHER realm — must be empty.
         let resolved = engine
             .resolve_permissions(&user, &realm_b, None, None)
             .expect("resolve b");
@@ -3502,9 +3262,6 @@ mod tests {
         );
     }
 
-    /// `list_additional_role_holders` finds a role's extra-role holders in
-    /// every organization, once each, matches the role name exactly, and
-    /// honours its limit (GA sweep 4: the role-change ceiling reads it).
     #[test]
     fn list_additional_role_holders_spans_orgs_and_dedups() {
         let (e, realm) = mk_engine();
@@ -3550,8 +3307,6 @@ mod tests {
         );
     }
 
-    /// `list_permission_grantees` finds direct grants of the named
-    /// permissions at every scope, once per user, and nothing else.
     #[test]
     fn list_permission_grantees_spans_scopes_and_filters_permissions() {
         let (e, realm) = mk_engine();
@@ -3603,8 +3358,6 @@ mod tests {
         );
     }
 
-    /// An [`SvBumper`] that holds the RBAC engine it is given to, as the
-    /// identity engine does in the server.
     struct HoldsTheRbacEngine {
         _engine: Arc<EmbeddedRbacEngine>,
     }
