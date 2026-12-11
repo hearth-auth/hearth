@@ -320,12 +320,9 @@ async fn test_restore_preserves_signing_keys() {
         nonce: None,
         azp: None,
         cnf: None,
-        // AUDIT: justified-empty-fixture: JWT fixture exercises signing-key continuity only; authz state round-trip is verified by roundtrip_restores_full_authorization_model (HEA-2160)
-        roles: Vec::new(),
-        // AUDIT: justified-empty-fixture: JWT fixture exercises signing-key continuity only; authz state round-trip is verified by roundtrip_restores_full_authorization_model (HEA-2160)
-        groups: Vec::new(),
-        // AUDIT: justified-empty-fixture: JWT fixture exercises signing-key continuity only; authz state round-trip is verified by roundtrip_restores_full_authorization_model (HEA-2160)
-        org_groups: Vec::new(),
+        roles: vec!["realm.viewer".to_string()],
+        groups: vec!["operators".to_string()],
+        org_groups: vec!["platform".to_string()],
         permissions: Vec::new(),
         custom: BTreeMap::new(),
         act: None,
@@ -2694,12 +2691,9 @@ async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window()
         nonce: None,
         azp: None,
         cnf: None,
-        // AUDIT: justified-empty-fixture: this fixture exercises retiring-key continuity only; authz state round-trip is verified by roundtrip_restores_full_authorization_model (OpenSpec 26.40)
-        roles: Vec::new(),
-        // AUDIT: justified-empty-fixture: retiring-key continuity fixture (OpenSpec 26.40)
-        groups: Vec::new(),
-        // AUDIT: justified-empty-fixture: retiring-key continuity fixture (OpenSpec 26.40)
-        org_groups: Vec::new(),
+        roles: vec!["realm.viewer".to_string()],
+        groups: vec!["operators".to_string()],
+        org_groups: vec!["platform".to_string()],
         permissions: Vec::new(),
         custom: BTreeMap::new(),
         act: None,
@@ -3298,7 +3292,6 @@ async fn export_releases_the_write_barrier_before_writing_the_archive() {
         .recv_timeout(Duration::from_secs(60))
         .expect("the export never started writing the archive");
     // Lets the export fill the pipe and stall in its archive write.
-    // AUDIT: justified-sleep: the assertion below does not depend on its length
     std::thread::sleep(Duration::from_millis(300));
 
     let (wrote_tx, wrote_rx) = mpsc::channel();

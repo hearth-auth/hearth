@@ -9,6 +9,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::sync::Arc;
 
@@ -571,14 +573,17 @@ async fn realm_delete_purges_retiring_keys_background_path() {
     engine.delete_realm(&realm).unwrap();
 
     // The cascade runs on a spawned task; poll for completion.
-    for _ in 0..200 {
-        if retiring_key_blobs(&storage, &realm).is_empty() {
-            return;
+    poll::eventually(std::time::Duration::from_secs(5), async || {
+        let left = retiring_key_blobs(&storage, &realm).len();
+        if left == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "background cascade left {left} retiring signing keys in storage"
+            ))
         }
-        // AUDIT: justified-sleep: backoff in a bounded poll for a spawned cascade task with no completion handle — no timer for tokio::time::advance to drive.
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    panic!("background cascade left retiring signing keys in storage");
+    })
+    .await;
 }
 
 // ── B9 (audit 2026-08-28): rotation is the remedy for a leaked key ────────────

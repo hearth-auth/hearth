@@ -42,6 +42,8 @@ use hearth::cluster::{HearthLogStore, HearthNode, HearthRaftConfig, HearthStateM
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
+use super::poll;
+
 // ── Shared registry types ──────────────────────────────────────────────────────
 
 type NodeRegistry = Arc<Mutex<HashMap<u64, openraft::Raft<HearthRaftConfig>>>>;
@@ -289,20 +291,17 @@ impl ChaosCluster {
             .expect("initialize");
 
         // Wait up to 5 s for a leader to emerge.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        poll::eventually(Duration::from_secs(5), async || {
             if nodes
                 .iter()
                 .any(|n| n.raft().metrics().borrow().current_leader.is_some())
             {
-                break;
+                Ok(())
+            } else {
+                Err("no leader during setup")
             }
-            assert!(
-                Instant::now() < deadline,
-                "no leader within 5 s during setup"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
-        }
+        })
+        .await;
 
         let realm = RealmId::new(Uuid::new_v4());
         ChaosCluster {
@@ -365,7 +364,7 @@ impl ChaosCluster {
             if Instant::now() >= deadline {
                 return None;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -408,21 +407,41 @@ impl ChaosCluster {
     }
 
     async fn wait_applied_on(&self, indices: &[usize], min_index: u64, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let all_ok = indices.iter().all(|&i| {
-                let m = self.nodes[i].raft().metrics().borrow().clone();
-                m.last_applied.as_ref().map(|id| id.index).unwrap_or(0) >= min_index
-            });
-            if all_ok {
-                break;
+        poll::eventually(timeout, async || {
+            let applied: Vec<u64> = indices.iter().map(|&i| self.applied(i)).collect();
+            if applied.iter().all(|&a| a >= min_index) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "nodes did not reach applied index {min_index}: applied {applied:?}"
+                ))
             }
-            assert!(
-                Instant::now() < deadline,
-                "nodes did not reach applied index {min_index} within timeout"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-        }
+        })
+        .await;
+    }
+
+    async fn wait_converged_on(&self, indices: &[usize], timeout: Duration) {
+        poll::eventually(timeout, async || {
+            let logged = indices
+                .iter()
+                .filter_map(|&i| self.nodes[i].raft().metrics().borrow().last_log_index)
+                .max()
+                .unwrap_or(0);
+            let applied: Vec<u64> = indices.iter().map(|&i| self.applied(i)).collect();
+            if applied.iter().all(|&a| a >= logged) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "nodes did not apply their logs up to index {logged}: applied {applied:?}"
+                ))
+            }
+        })
+        .await;
+    }
+
+    fn applied(&self, node_idx: usize) -> u64 {
+        let m = self.nodes[node_idx].raft().metrics().borrow().clone();
+        m.last_applied.as_ref().map(|id| id.index).unwrap_or(0)
     }
 }
 
@@ -466,7 +485,7 @@ async fn simulation_leader_kill_mid_write_sequence() {
     // Let writes get in-flight, then kill the leader at an unpredictable point.
     // 30 ms is long enough for some writes to commit but short enough for most
     // to still be in-flight or queued when the leader dies.
-    tokio::time::sleep(Duration::from_millis(30)).await; // AUDIT: justified-sleep: deliberate chaos window — kill leader while writes are in-flight
+    tokio::time::sleep(Duration::from_millis(30)).await;
 
     let killed_id = cluster
         .leader_idx()
@@ -499,8 +518,9 @@ async fn simulation_leader_kill_mid_write_sequence() {
         cluster
             .wait_applied_on(&survivor_indices, max_idx, Duration::from_secs(10))
             .await;
-        // Small propagation buffer: storage apply is async after Raft commit.
-        tokio::time::sleep(Duration::from_millis(200)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
+        cluster
+            .wait_converged_on(&survivor_indices, Duration::from_secs(10))
+            .await;
     }
 
     let survivor_indices: Vec<usize> = cluster
@@ -629,20 +649,19 @@ async fn simulation_wal_replay_after_crash() {
     cluster.register(crash_id, restarted.clone());
 
     // AC-6: the restarted node must reach `last_idx` within 15 s.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
+    poll::eventually(Duration::from_secs(15), async || {
         let m = restarted.metrics().borrow().clone();
         let applied = m.last_applied.as_ref().map(|id| id.index).unwrap_or(0);
         if applied >= last_idx {
-            break;
+            Ok(())
+        } else {
+            Err(format!(
+                "AC-6 FAIL: restarted node {crash_id} did not reach applied index {last_idx} \
+                 after WAL replay (current applied = {applied})"
+            ))
         }
-        assert!(
-            Instant::now() < deadline,
-            "AC-6 FAIL: restarted node {crash_id} did not reach applied index {last_idx} \
-             within 15 s after WAL replay (current applied = {applied})"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-    }
+    })
+    .await;
 
     // Read back through the same engine the restarted state machine writes to — `sm` was
     // constructed from `Arc::clone(&storage)`, so this *is* the post-replay state. (Opening
@@ -711,17 +730,12 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
         killed_ids.push(leader_id);
 
         // Wait for a new leader on the remaining nodes.
-        let election_deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if cluster.leader_idx_excluding(&killed_ids).is_some() {
-                break;
-            }
-            assert!(
-                Instant::now() < election_deadline,
-                "AC-7 FAIL (round {round}): no new leader within 10 s"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-        }
+        poll::eventually(Duration::from_secs(10), async || {
+            cluster
+                .leader_idx_excluding(&killed_ids)
+                .ok_or_else(|| format!("AC-7 FAIL (round {round}): no new leader"))
+        })
+        .await;
     }
 
     // Wait for all surviving nodes to converge.
@@ -733,19 +747,21 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
         .map(|(i, _)| i)
         .collect();
 
-    tokio::time::sleep(Duration::from_millis(500)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-
     // AC-7: every key that received a committed response must be on all survivors.
-    for (&key, &val) in &committed_keys {
-        for &sidx in &survivor_indices {
-            let got = cluster.read_from(sidx, &[key]);
-            assert_eq!(
-                got,
-                Some(vec![val]),
-                "AC-7 FAIL: committed key={key} (val={val}) missing on survivor node {} \
-                 after 2 leadership changes",
-                cluster.nodes[sidx].id
-            );
+    poll::eventually(Duration::from_millis(500), async || {
+        for (&key, &val) in &committed_keys {
+            for &sidx in &survivor_indices {
+                let got = cluster.read_from(sidx, &[key]);
+                if got != Some(vec![val]) {
+                    return Err(format!(
+                        "AC-7 FAIL: committed key={key} (val={val}) missing on survivor node {} \
+                         after 2 leadership changes: {got:?}",
+                        cluster.nodes[sidx].id
+                    ));
+                }
+            }
         }
-    }
+        Ok(())
+    })
+    .await;
 }

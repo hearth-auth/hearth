@@ -11,6 +11,8 @@
 //!   address — an unauthenticated relay.
 
 mod common;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::sync::{Arc, Mutex};
 
@@ -435,13 +437,15 @@ async fn magic_link_is_not_mailed_to_an_address_that_cannot_sign_in() {
         StatusCode::ACCEPTED
     );
     // Delivery runs off the request path; wait for the known address's link.
-    for _ in 0..200 {
-        if sender.recipients().iter().any(|r| r == known.email()) {
-            break;
+    poll::eventually(std::time::Duration::from_secs(1), async || {
+        let recipients = sender.recipients();
+        if recipients.iter().any(|r| r == known.email()) {
+            Ok(())
+        } else {
+            Err(recipients)
         }
-        tokio::task::yield_now().await;
-        std::thread::sleep(std::time::Duration::from_millis(5)); // AUDIT: justified-sleep: delivery runs on the blocking pool; poll for it with a bounded wait
-    }
+    })
+    .await;
     let recipients = sender.recipients();
     assert!(
         recipients.iter().any(|r| r == known.email()),

@@ -133,11 +133,12 @@ async fn login_form_is_shed_when_kdf_gate_is_saturated() {
     // Hold the sole permit. The signal fires from inside the gated closure —
     // after the permit is acquired — so once received the gate is saturated.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
         let _ = hearth::identity::gate()
             .run(move || {
                 let _ = tx.send(());
-                std::thread::sleep(Duration::from_millis(1500)); // AUDIT: justified-sleep: holds the only KDF permit so the test can verify shedding while it is occupied
+                let _ = released.recv();
             })
             .await;
     });
@@ -160,6 +161,7 @@ async fn login_form_is_shed_when_kdf_gate_is_saturated() {
 
     // Release the permit; the same submission must no longer 503 — proving the
     // shed came from the gate, not an unrelated failure.
+    drop(release);
     holder.await.expect("holder task joins");
     let (status_free, _) = post_login(&app, body).await;
     assert_ne!(

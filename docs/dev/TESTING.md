@@ -460,7 +460,7 @@ Coverage reports are generated on every merge to main and published as CI artifa
 
 The following anti-patterns produce tests that compile and pass without actually verifying the behavior they claim to test — a phenomenon called *false confidence*. Each entry states a MUST NOT rule, shows a concrete counter-example, and gives the recommended alternative. The taxonomy was defined in the [HEA-565 audit plan](/HEA/issues/HEA-565#document-plan).
 
-> **CI enforcement**: `scripts/check-test-quality.sh` (wired into `make check`, `make ci-fast`, and the GitHub Actions `check` job) fails the build on new occurrences of the most mechanical anti-patterns. See the [CI enforcement](#ci-enforcement-scriptscheck-test-qualitysh) subsection at the bottom of this section for the exact rules and the per-line escape hatch.
+> **CI enforcement**: `scripts/check-test-quality.sh` (wired into `make check`, `make ci-fast`, and the GitHub Actions `check` job) fails the build on new occurrences of the most mechanical anti-patterns. See the [CI enforcement](#ci-enforcement-scriptscheck-test-qualitysh) subsection at the bottom of this section for the exact rules; they take no per-line exception.
 
 ---
 
@@ -539,7 +539,7 @@ fn validate_token(&self, t: &str) -> Result<Claims> {
 
 ### E — Time, Ordering, and Determinism
 
-**MUST NOT** use `std::thread::sleep` or `tokio::time::sleep` with a fixed duration to wait for asynchronous state changes. Use `tokio::time::pause()` + `advance()`, or the injected `MockClock`, for deterministic time control.
+**MUST NOT** use `std::thread::sleep` or `tokio::time::sleep` with a fixed duration to wait for asynchronous state changes. Use `tokio::time::pause()` + `advance()`, or the injected `MockClock`, for deterministic time control. A wait for a condition that real threads or processes bring about goes through `tests/common/poll.rs` (see [CI enforcement](#ci-enforcement-scriptscheck-test-qualitysh)).
 
 ```rust
 // Wrong: flaky under load; the sleep may not be long enough
@@ -643,12 +643,7 @@ assert_eq!(verified_claims.roles, vec!["docs.publisher".to_string()],
            "roles must survive backup/restore");
 ```
 
-When a test genuinely does not need non-empty authz fields — for example, a signing-key continuity test that exercises the JWT signature path only — annotate each empty field with the escape hatch:
-
-```rust
-// AUDIT: justified-empty-fixture: JWT fixture for signing-key continuity test; RBAC state is covered by roundtrip_restores_full_authorization_model (HEA-2160)
-roles: Vec::new(),
-```
+There is no exception. A test that does not exercise authz state, such as a signing-key continuity test that checks the JWT signature only, still populates the fields: a value costs it nothing, and the fixture stays meaningful if an assertion on those fields is added later.
 
 Root cause of incident C-1 ([HEA-2150](/HEA/issues/HEA-2150)): the backup round-trip test used empty `roles`, `groups`, and `org_groups` fixtures, so the test suite remained green while the importer silently dropped every authorization entity on restore.
 
@@ -663,7 +658,7 @@ A grep-based linter prevents re-introduction of the mechanical anti-patterns doc
 | ID | Pattern | Scope | Audit cleanup |
 |----|---------|-------|---------------|
 | A | `assert!(<expr>.is_ok())` or `assert!(<expr>.is_err())` | `tests/`, `simulation/` | HEA-567 |
-| E | `std::thread::sleep(…)` or `tokio::time::sleep(…)`       | `tests/`, `simulation/` | HEA-569 |
+| E | A raw `thread::sleep(…)` or `time::sleep(…)` (or `sleep_until`) outside `tests/common/poll.rs` and the baseline | `tests/`, `simulation/` | HEA-569, #1017 |
 | I | `#[ignore = "…"]` whose message lacks an `HEA-####` tracking issue | `tests/`, `simulation/`, `src/`, `benches/` | HEA-568 |
 | K | `roles:`, `groups:`, or `org_groups:` field initialized to `Vec::new()` or `vec![]` in a test struct literal | `tests/`, `simulation/` | HEA-2158 |
 
@@ -671,18 +666,26 @@ A grep-based linter prevents re-introduction of the mechanical anti-patterns doc
 
 - `#[ignore]` whose message contains `not yet implemented` — these tend to rot. Update the message with the current blocker or remove the marker.
 
-**Escape hatch** — when a pattern is genuinely justified (e.g. a TCP-probe poll loop that legitimately needs `thread::sleep`), suppress the finding with a magic comment on the same line or the immediately preceding line. The reason after the colon MUST be non-empty:
+**No per-line exception** ([#1017](https://github.com/hearth-auth/hearth/issues/1017)). Rules A, E and K accept no marker comment: a comment is not structure. A test that needs one of these patterns is rewritten.
+
+**Waiting for a condition (rule E).** `tests/common/poll.rs` is the one place a test sleeps, and it chooses the poll interval. A test binary includes it with `#[path = "common/poll.rs"] mod poll;`; `simulation/src/tests/mod.rs` includes the same file.
+
+| Function | Use |
+|----------|-----|
+| `poll::eventually(within, async \|\| …) -> T` | Waits until the probe returns `Ok(value)` and returns the value. After `within`, fails the test with the probe's last `Err`. |
+| `poll::throughout(window, async \|\| …)` | Checks that the probe returns `Ok(())` for the whole window. Fails the test on the first `Err`. |
+| `poll::blocking::eventually(within, \|\| …) -> T` | `eventually` for a synchronous test or thread. |
+
+The probe returns `Err(why_not)`, any `Debug` value, while the condition does not hold, so a timeout names what was last seen:
 
 ```rust
-// AUDIT: justified-sleep: bounded by outer TCP-probe poll loop (HEA-571).
-std::thread::sleep(Duration::from_millis(50));
+let leader = poll::eventually(Duration::from_secs(20), async || {
+    engine.raft_metrics().and_then(|m| m.current_leader).ok_or("no leader yet")
+})
+.await;
 ```
 
-| Marker | Suppresses |
-|--------|-----------|
-| `// AUDIT: justified-weak-assert: <reason>` | A — weak `is_ok()` / `is_err()` |
-| `// AUDIT: justified-sleep: <reason>`        | E — wall-clock sleep            |
-| `// AUDIT: justified-empty-fixture: <reason>` | K — empty authz-field fixture   |
+**Baseline.** A sleep that code cannot remove yet (a fixed measurement window, an injected I/O delay) is listed in `structure/test-sleeps.baseline`, one entry per line: `<path> <function> <reason>`. The lint allows a raw sleep in that function of that file. It fails on an entry whose function holds no raw sleep (stale) or that has no reason, so the list only shrinks. A wait for a condition never goes in the baseline.
 
 **Scope note** — `src/` `#[cfg(test)]` inline modules are intentionally NOT scanned for A/E. They were outside the [HEA-565](/HEA/issues/HEA-565) audit scope; broaden the lint after a follow-up audit, otherwise CI would fail on unaudited pre-existing patterns. Category I is scanned everywhere, and no allow-list is maintained: every `#[ignore]` must carry an `HEA-####` in its message.
 

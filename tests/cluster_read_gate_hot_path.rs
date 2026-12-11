@@ -10,6 +10,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -17,7 +19,7 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode};
@@ -121,16 +123,13 @@ async fn one_node_cluster(dir: &std::path::Path) -> (Arc<ClusterEngine>, Arc<dyn
         },
     )]);
     cluster.initialize_cluster(members).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while cluster.not_ready_reason().is_some() {
-        assert!(
-            Instant::now() < deadline,
-            "the node was not ready in 20 s: {:?}",
-            cluster.not_ready_reason()
-        );
-        // AUDIT: justified-sleep: poll interval for the node's election and read gate, bounded by the 20 s deadline
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(Duration::from_secs(20), async || {
+        match cluster.not_ready_reason() {
+            None => Ok(()),
+            Some(reason) => Err(format!("the node was not ready: {reason:?}")),
+        }
+    })
+    .await;
     let storage: Arc<dyn StorageEngine> =
         Arc::new(ClusterStorageAdapter::new(Arc::clone(&cluster)));
     (cluster, storage)

@@ -958,11 +958,12 @@ async fn an_operator_step_up_runs_on_the_admin_kdf_gate() {
     // Hold the shared gate's only permit; the signal fires from inside the
     // gated closure, so once it arrives the gate is provably full.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
         let _ = hearth::identity::gate()
             .run(move || {
                 let _ = tx.send(());
-                std::thread::sleep(std::time::Duration::from_millis(1500)); // AUDIT: justified-sleep: holds the shared gate's only KDF permit while the step-up runs
+                let _ = released.recv();
             })
             .await;
     });
@@ -976,6 +977,7 @@ async fn an_operator_step_up_runs_on_the_admin_kdf_gate() {
         page.body
     );
     assert!(shown_token(&page).is_some());
+    drop(release);
     holder.await.expect("holder");
 }
 
@@ -997,7 +999,7 @@ async fn post_form_to(rig: &Rig, cookie: String, path: &str, fields: &[(&str, &s
 
 /// Installs a one-permit shared KDF gate and holds its only permit until
 /// the returned handle finishes: a tenant-login flood that fills the gate.
-async fn hold_the_shared_kdf_gate() -> tokio::task::JoinHandle<()> {
+async fn hold_the_shared_kdf_gate() -> (tokio::task::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: std::time::Duration::from_millis(40),
@@ -1005,16 +1007,17 @@ async fn hold_the_shared_kdf_gate() -> tokio::task::JoinHandle<()> {
     });
     assert!(installed, "no earlier gate() call in this process");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
         let _ = hearth::identity::gate()
             .run(move || {
                 let _ = tx.send(());
-                std::thread::sleep(std::time::Duration::from_millis(1500)); // AUDIT: justified-sleep: holds the shared gate's only KDF permit while the operator's request runs
+                let _ = released.recv();
             })
             .await;
     });
     rx.await.expect("holder acquired the only permit");
-    holder
+    (holder, release)
 }
 
 /// GA sweep 4 round 2: an operator's password change on the account page
@@ -1022,7 +1025,7 @@ async fn hold_the_shared_kdf_gate() -> tokio::task::JoinHandle<()> {
 /// login and the token mint's step-up; a full shared gate must not shed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
-    let holder = hold_the_shared_kdf_gate().await;
+    let (holder, release) = hold_the_shared_kdf_gate().await;
     let rig = build_rig();
     let op = totp_operator(&rig, "ops@hearth.example");
     let fresh = "a-fresh-0perator-passphrase!";
@@ -1056,13 +1059,14 @@ async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
         ),
         "the password was changed"
     );
+    drop(release);
     holder.await.expect("holder");
 }
 
 /// The same for the password step-up that activates a TOTP factor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operators_totp_activation_runs_on_the_admin_kdf_gate() {
-    let holder = hold_the_shared_kdf_gate().await;
+    let (holder, release) = hold_the_shared_kdf_gate().await;
     let rig = build_rig();
     let id = create_system_user(&rig, "totp-ops@hearth.example", true);
     let session = console_session(&rig, &id);
@@ -1091,5 +1095,6 @@ async fn an_operators_totp_activation_runs_on_the_admin_kdf_gate() {
             .expect("mfa state"),
         "the factor was activated"
     );
+    drop(release);
     holder.await.expect("holder");
 }

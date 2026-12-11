@@ -10,6 +10,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -43,18 +45,13 @@ where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<MembershipChange, ClusterError>>,
 {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        match change().await {
-            Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(
-                NotReady::NotCaughtUp,
-            ))) if tokio::time::Instant::now() < deadline => {
-                // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            other => return other,
+    poll::eventually(WAIT, async || match change().await {
+        Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(NotReady::NotCaughtUp))) => {
+            Err("the learner is not caught up")
         }
-    }
+        other => Ok(other),
+    })
+    .await
 }
 
 fn is_kek_mismatch(got: &Result<MembershipChange, ClusterError>) -> bool {

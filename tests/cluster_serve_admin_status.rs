@@ -12,6 +12,9 @@
 //! one store, and an operator token from `hearth admin token` minted into that
 //! store before the copy (the documented rebuild).
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::hash::{BuildHasher, RandomState};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -370,19 +373,31 @@ async fn change_until_ready(
     url: &str,
     token: &str,
     body: Option<serde_json::Value>,
+    logs: impl Fn() -> String,
 ) -> (u16, serde_json::Value) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    let logs = &logs;
+    poll::eventually(Duration::from_secs(60), async || {
         let answer = admin_json(client, reqwest::Method::POST, url, token, body.clone()).await;
         let retry = (answer.0 == 409
             && answer.1["error_code"] == "HEARTH_CLUSTER_LEARNER_NOT_READY")
             || answer.0 == 503
             || answer.0 == 0;
-        if !retry || Instant::now() >= deadline {
-            return answer;
+        if retry {
+            Err(Diagnosis(move || {
+                format!("POST {url} still refused: {answer:?}\n{}", logs())
+            }))
+        } else {
+            Ok(answer)
         }
-        // AUDIT: justified-sleep: retry interval while a learner catches up on a child process, bounded by the 60 s deadline
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    })
+    .await
+}
+
+struct Diagnosis<F>(F);
+
+impl<F: Fn() -> String> std::fmt::Debug for Diagnosis<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&(self.0)())
     }
 }
 
@@ -407,26 +422,26 @@ async fn await_readyz(
     secs: u64,
     logs: impl Fn() -> String,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    let mut last = None;
-    loop {
+    let logs = &logs;
+    let last = std::cell::Cell::new(None);
+    poll::eventually(Duration::from_secs(secs), async || {
         let answer = readyz_of(client, port).await;
         if answer
             .as_ref()
             .is_some_and(|(s, body)| *s == status && body.contains(needle))
         {
-            return;
+            return Ok(());
         }
-        last = answer.or(last);
-        assert!(
-            Instant::now() < deadline,
-            "/readyz on port {port} did not answer {status} {needle} in {secs} s (last: \
-             {last:?}):\n{}",
-            logs()
-        );
-        // AUDIT: justified-sleep: poll interval for /readyz on a child process, bounded by the caller's deadline
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+        let seen = answer.or(last.take());
+        last.set(seen.clone());
+        Err(Diagnosis(move || {
+            format!(
+                "/readyz on port {port} did not answer {status} {needle} (last: {seen:?}):\n{}",
+                logs()
+            )
+        }))
+    })
+    .await;
 }
 
 /// Mints a 10-minute system-realm token into the stopped store `seed` with
@@ -534,23 +549,22 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
     for node in &cluster {
         let url = format!("https://localhost:{}/admin/cluster/status", node.port);
         // Ready means serving, and a node serves once the cluster has a leader.
-        let (status, body) = loop {
-            let ready = client
-                .get(format!("https://localhost:{}/readyz", node.port))
-                .send()
-                .await;
-            if ready.is_ok_and(|r| r.status().is_success()) {
-                break cluster_admin(&client, reqwest::Method::GET, &url, &token).await;
+        let within = deadline.saturating_duration_since(Instant::now());
+        poll::eventually(within, async || {
+            let ready = readyz_of(&client, node.port).await;
+            if ready.is_some_and(|(status, _)| (200..300).contains(&status)) {
+                return Ok(());
             }
-            assert!(
-                Instant::now() < deadline,
-                "node {} did not become ready in 40 s:\n{}",
-                node.id,
-                server_logs()
-            );
-            // AUDIT: justified-sleep: poll interval for /readyz on a child process, bounded by the 40 s deadline
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        };
+            Err(Diagnosis(move || {
+                format!(
+                    "node {} did not become ready in 40 s:\n{}",
+                    node.id,
+                    server_logs()
+                )
+            }))
+        })
+        .await;
+        let (status, body) = cluster_admin(&client, reqwest::Method::GET, &url, &token).await;
         assert_eq!(
             status, 200,
             "node {}: GET /admin/cluster/status: {body}",
@@ -652,20 +666,15 @@ async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
         let id = node.id;
         let node = node.clone();
         async move {
-            let deadline = Instant::now() + Duration::from_secs(40);
-            loop {
-                if let Some((200, body)) = probe(&node).await {
-                    assert!(body.contains("\"ready\""), "node {id} ready body: {body}");
-                    return;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "node {id} was not ready in 40 s:\n{}",
-                    log_of(id)
-                );
-                // AUDIT: justified-sleep: poll interval for /readyz on a child process, bounded by the 40 s deadline
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
+            let body =
+                poll::eventually(Duration::from_secs(40), async || match probe(&node).await {
+                    Some((200, body)) => Ok(body),
+                    _ => Err(Diagnosis(move || {
+                        format!("node {id} was not ready in 40 s:\n{}", log_of(id))
+                    })),
+                })
+                .await;
+            assert!(body.contains("\"ready\""), "node {id} ready body: {body}");
         }
     };
 
@@ -679,47 +688,32 @@ async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
     // Node 1 alone: nothing to write, so HTTP comes up; one of three is no
     // quorum, so no leader.
     let (_first, _) = spawn_node(dir.path(), &cluster[0], &configs[0]);
-    let deadline = Instant::now() + Duration::from_secs(40);
-    loop {
-        if probe(&cluster[0]).await.is_some() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "node 1 did not serve HTTP in 40 s:\n{}",
-            log_of(1)
-        );
-        // AUDIT: justified-sleep: poll interval for node 1's HTTP listener, bounded by the 40 s deadline
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    poll::eventually(Duration::from_secs(40), async || {
+        probe(&cluster[0]).await.map(drop).ok_or(Diagnosis(move || {
+            format!("node 1 did not serve HTTP in 40 s:\n{}", log_of(1))
+        }))
+    })
+    .await;
     // A follower keeps a dead leader until its election timeout (at most
     // 3 s) passes; after that, and for longer than another election
     // timeout, node 1 must not be ready. If node 1 led the first run, it
     // resumes as leader with no quorum and is `no_quorum` from the start.
-    // AUDIT: justified-sleep: node 1 must stay not ready past a real election timeout (3 s) of separate processes
     tokio::time::sleep(Duration::from_millis(3500)).await;
-    let mut answer = probe(&cluster[0]).await.expect("node 1 still serves HTTP");
-    let watch_until = Instant::now() + Duration::from_secs(4);
-    loop {
-        assert_eq!(
-            answer.0,
-            503,
-            "a node with no leader or no quorum must not be ready: {}\n{}",
-            answer.1,
-            log_of(1)
-        );
-        assert!(
-            answer.1.contains("no_leader") || answer.1.contains("no_quorum"),
-            "the body names the reason: {}",
-            answer.1
-        );
-        if Instant::now() >= watch_until {
-            break;
+    poll::throughout(Duration::from_secs(4), async || {
+        let (status, body) = probe(&cluster[0]).await.expect("node 1 still serves HTTP");
+        if status == 503 && (body.contains("no_leader") || body.contains("no_quorum")) {
+            Ok(())
+        } else {
+            Err(Diagnosis(move || {
+                format!(
+                    "a node with no leader or no quorum must not be ready, and the body names \
+                     the reason: {status} {body}\n{}",
+                    log_of(1)
+                )
+            }))
         }
-        // AUDIT: justified-sleep: probe interval while watching node 1 stay not ready for a span of real time
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        answer = probe(&cluster[0]).await.expect("node 1 still serves HTTP");
-    }
+    })
+    .await;
 
     // The other two come back; a leader is elected, and node 1 is ready.
     let _rest: Vec<_> = cluster[1..]
@@ -779,16 +773,19 @@ async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut leader = None;
     for (i, node) in cluster.iter().enumerate() {
-        while !matches!(readyz(node).await, Some((200, _))) {
-            assert!(
-                Instant::now() < deadline,
-                "node {} was not ready in 40 s:\n{}",
-                node.id,
-                server_logs()
-            );
-            // AUDIT: justified-sleep: poll interval for /readyz on a child process, bounded by the 40 s deadline
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        poll::eventually(
+            deadline.saturating_duration_since(Instant::now()),
+            async || {
+                if matches!(readyz(node).await, Some((200, _))) {
+                    Ok(())
+                } else {
+                    Err(Diagnosis(move || {
+                        format!("node {} was not ready in 40 s:\n{}", node.id, server_logs())
+                    }))
+                }
+            },
+        )
+        .await;
         let url = format!("https://localhost:{}/admin/cluster/status", node.port);
         let (status, body) = cluster_admin(&client, reqwest::Method::GET, &url, &token).await;
         assert_eq!(status, 200, "node {}: cluster status: {body}", node.id);
@@ -805,23 +802,29 @@ async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
     // the lost contact.
     let killed_at = Instant::now();
     drop(servers.remove(leader));
-    let mut answers = Vec::new();
-    while killed_at.elapsed() < Duration::from_millis(1_400) {
+    let window = Duration::from_millis(1_400);
+    let answers = std::cell::RefCell::new(Vec::new());
+    poll::eventually(window.saturating_sub(killed_at.elapsed()), async || {
+        let asked_at = killed_at.elapsed();
         if let Some((status, body)) = readyz(follower).await {
-            if status == 503 && body.contains("not_in_contact") {
-                return;
+            if asked_at < window && status == 503 && body.contains("not_in_contact") {
+                return Ok(());
             }
-            answers.push(format!("{:?} {status} {body}", killed_at.elapsed()));
+            answers
+                .borrow_mut()
+                .push(format!("{asked_at:?} {status} {body}"));
         }
-        // AUDIT: justified-sleep: probe interval while the follower's read gate closes, bounded by the 1.4 s window
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!(
-        "node {} never answered /readyz 503 not_in_contact within 1.4 s of losing its leader:\n{}\n{}",
-        follower.id,
-        answers.join("\n"),
-        server_logs()
-    );
+        let history = answers.borrow().join("\n");
+        Err(Diagnosis(move || {
+            format!(
+                "node {} never answered /readyz 503 not_in_contact within 1.4 s of losing its \
+                 leader:\n{history}\n{}",
+                follower.id,
+                server_logs()
+            )
+        }))
+    })
+    .await;
 }
 
 /// Four nodes' ports and certificates, a seeded store holding the operator,
@@ -890,6 +893,7 @@ impl FourNodes {
                 "node_id": node.id,
                 "address": format!("127.0.0.1:{}", node.peer_port),
             })),
+            || self.logs(),
         )
         .await;
         assert_eq!(status, 202, "add node {}: {body}\n{}", node.id, self.logs());
@@ -916,21 +920,23 @@ async fn watch_unadded(
     started: Instant,
     wait_past: Duration,
 ) {
-    while started.elapsed() < wait_past {
-        assert!(
-            joining.0.try_wait().expect("try_wait").is_none(),
-            "the joining node exited while it waited to be added:\n{}",
-            fixture.logs()
-        );
-        if let Some((status, body)) = readyz_of(&fixture.client, port).await {
-            assert!(
-                status == 503 && body.contains("learner"),
-                "an unadded joining node is a learner: {status} {body}"
-            );
+    poll::throughout(wait_past.saturating_sub(started.elapsed()), || {
+        let exited = joining.0.try_wait().expect("try_wait").is_some();
+        async move {
+            let why = if exited {
+                "the joining node exited while it waited to be added".to_string()
+            } else {
+                match readyz_of(&fixture.client, port).await {
+                    Some((status, body)) if !(status == 503 && body.contains("learner")) => {
+                        format!("an unadded joining node is a learner: {status} {body}")
+                    }
+                    _ => return Ok(()),
+                }
+            };
+            Err(Diagnosis(move || format!("{why}:\n{}", fixture.logs())))
         }
-        // AUDIT: justified-sleep: watch the joining node stay unadded for a span of real time (past the 120 s deadline)
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    })
+    .await;
 }
 
 /// cluster-membership-changes 3.5 (design decision 4): node 1 has the lowest
@@ -997,7 +1003,7 @@ async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promo
 
     // Promoted: ready.
     let promote = f.url(&voters[0], "/admin/cluster/members/1/promote");
-    let (status, body) = change_until_ready(&f.client, &promote, &token, None).await;
+    let (status, body) = change_until_ready(&f.client, &promote, &token, None, logs).await;
     assert_eq!(status, 200, "promote node 1: {body}\n{}", logs());
     await_readyz(&f.client, joiner.port, (200, "\"ready\""), 30, logs).await;
 }
@@ -1041,6 +1047,7 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
         &replace,
         &token,
         Some(serde_json::json!({"new_node_id": 4})),
+        logs,
     )
     .await;
     assert_eq!(status, 200, "replace node 3 by node 4: {body}\n{}", logs());
@@ -1057,16 +1064,16 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
     drop(servers.remove(1));
     let _restarted = spawn_node(f.path(), &first[1], &configs[1]);
     await_readyz(&f.client, first[1].port, (200, "\"ready\""), 40, logs).await;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !f.drift_of(&first[1], "/admin/cluster/status", &token).await {
-        assert!(
-            Instant::now() < deadline,
-            "node 2 reported no drift in 20 s:\n{}",
-            logs()
-        );
-        // AUDIT: justified-sleep: poll interval for the drift check on a child process, bounded by the 20 s deadline
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    poll::eventually(Duration::from_secs(20), async || {
+        if f.drift_of(&first[1], "/admin/cluster/status", &token).await {
+            Ok(())
+        } else {
+            Err(Diagnosis(move || {
+                format!("node 2 reported no drift in 20 s:\n{}", logs())
+            }))
+        }
+    })
+    .await;
     assert!(
         f.drift_of(&first[1], "/admin/cluster/members", &token)
             .await,

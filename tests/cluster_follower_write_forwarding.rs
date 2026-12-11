@@ -17,11 +17,13 @@
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cluster_fixture::{
     blocking, counter, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
@@ -708,22 +710,22 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
     // Let a steady stream of forwarded writes build up, then kill the leader
     // with writes in flight: stop its Raft core and its peer server, and cut
     // the survivors off from it as a dead host would be.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while claims
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, r)| *r == Ok(true))
-        .count()
-        < 20
-    {
-        assert!(
-            Instant::now() < deadline,
-            "forwarded writes never got going"
-        );
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded condition loop on the workers' progress
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    poll::eventually(Duration::from_secs(20), async || {
+        let won = claims
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| *r == Ok(true))
+            .count();
+        if won >= 20 {
+            Ok(())
+        } else {
+            Err(format!(
+                "forwarded writes never got going: {won} claims won"
+            ))
+        }
+    })
+    .await;
     let leader = cluster.leader();
     leader.server.abort();
     leader.cluster.shutdown().await;
@@ -738,15 +740,17 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
         .collect();
     let new_leader = wait_for_leader(&survivors, &[dead], Duration::from_secs(30)).await;
     assert_ne!(new_leader, dead);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while wins_after_kill.load(Ordering::SeqCst) < 5 {
-        assert!(
-            Instant::now() < deadline,
-            "forwarded writes never resumed on the new leader (node {new_leader})"
-        );
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded condition loop on the workers' progress
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(Duration::from_secs(30), async || {
+        let wins = wins_after_kill.load(Ordering::SeqCst);
+        if wins >= 5 {
+            Ok(())
+        } else {
+            Err(format!(
+                "forwarded writes never resumed on the new leader (node {new_leader}): {wins} wins"
+            ))
+        }
+    })
+    .await;
     stop.store(true, Ordering::SeqCst);
     for w in workers {
         w.await.unwrap();
@@ -929,19 +933,15 @@ async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     let (leader, _) = nodes.pop().unwrap();
     leader.initialize_cluster(members).await.unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
+    poll::eventually(Duration::from_secs(20), async || {
         let m = follower.raft_metrics().unwrap();
         if m.current_leader == Some(1) && m.membership_config.membership().get_node(&1).is_some() {
-            break;
+            Ok(())
+        } else {
+            Err(format!("node 2 never learnt its leader: {m:?}"))
         }
-        assert!(
-            Instant::now() < deadline,
-            "node 2 never learnt its leader: {m:?}"
-        );
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for Raft metrics, which have no notification hook here
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await;
     assert_eq!(follower.cluster_id(), None, "node 2 adopted the cluster ID");
     HeldNewFollower {
         leader,
@@ -1018,28 +1018,28 @@ async fn a_new_follower_whose_first_adoption_fails_adopts_the_cluster_id_later()
 
     // Node 2's first adoption has failed, and it holds the leader's log but
     // no cluster ID; later adoptions are held until the release.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while nodes.follower_dispatch.fail_first.load(Ordering::SeqCst) {
-        assert!(
-            Instant::now() < deadline,
-            "node 2 never tried to adopt the cluster ID"
-        );
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for the first adoption, which has no notification hook here
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    poll::eventually(Duration::from_secs(10), async || {
+        if nodes.follower_dispatch.fail_first.load(Ordering::SeqCst) {
+            Err("node 2 never tried to adopt the cluster ID")
+        } else {
+            Ok(())
+        }
+    })
+    .await;
     assert_eq!(nodes.follower.cluster_id(), None);
 
     nodes.release.send(true).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while nodes.follower.cluster_id().is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "node 2 holds a membership but never adopted the cluster ID after its first \
-             adoption failed"
-        );
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded wait for the adoption, which has no notification hook here
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    poll::eventually(Duration::from_secs(10), async || {
+        if nodes.follower.cluster_id().is_some() {
+            Ok(())
+        } else {
+            Err(
+                "node 2 holds a membership but never adopted the cluster ID after its first \
+                 adoption failed",
+            )
+        }
+    })
+    .await;
     assert_eq!(nodes.follower.cluster_id(), Some(cluster_id));
 
     let engine = Arc::clone(&nodes.follower);

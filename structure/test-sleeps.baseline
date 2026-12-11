@@ -1,0 +1,8 @@
+simulation/src/lib.rs sleep_with_jitter FaultFs injects I/O latency: the sleep is the fault being simulated
+simulation/src/tests/cluster_chaos.rs simulation_leader_kill_mid_write_sequence a deliberate 30 ms chaos window lets writes get in flight before the leader is killed
+simulation/src/tests/cluster_chaos.rs write_with_retry a write that has not committed by its deadline is an outcome the chaos tests record (None), not a failure
+simulation/src/tests/wal_group_commit.rs measure_looping_leader_inter_fsync_gap the fixed wall-clock window is the measurement (fsync rate over RUN_MS)
+simulation/src/tests/write_stall_threads.rs wait_until the stall window ends when enough writes wait or 3 s pass, whichever is first, and the test asserts only after it stops the load
+tests/backup.rs export_releases_the_write_barrier_before_writing_the_archive lets the export stall writing a named pipe; BackupArchive writes only to a path, so the stall gives no signal a test can wait on
+tests/cluster_serve_admin_status.rs readyz_is_not_ready_while_the_node_cannot_commit_a_write waits out a real election timeout (3 s) of separate hearth serve processes before it watches node 1 stay not ready
+tests/connection_memory.rs an_open_connection_does_not_copy_the_router measures live heap after settle windows; nothing public signals that the server's connection tasks have freed their buffers

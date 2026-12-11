@@ -13,6 +13,9 @@
 //! `127.0.0.2` (Linux routes all of `127.0.0.0/8` to loopback) so the per-address
 //! cap can tell them apart.
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -107,6 +110,13 @@ async fn get_health(sock: &mut TcpStream) -> String {
         .to_string()
 }
 
+fn closed_by_server(sock: &TcpStream) -> bool {
+    match sock.try_read(&mut [0_u8; 1]) {
+        Ok(read) => read == 0,
+        Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+    }
+}
+
 /// Waits until the server closes `sock` and returns how long that took, or
 /// `None` if it was still open after `ceiling`.
 async fn time_until_closed(sock: &mut TcpStream, ceiling: Duration) -> Option<Duration> {
@@ -138,8 +148,21 @@ async fn unfinished_requests_from_one_address_cannot_starve_another_client() {
         let _ = sock.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n").await;
         attacker.push(sock);
     }
-    // AUDIT: justified-sleep: no observable signal that the accept loop has admitted every socket (B6).
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let refused = attacker.len() - usize::try_from(PER_IP_CAP).expect("small");
+    poll::eventually(HEADER_READ_TIMEOUT, async || {
+        let closed = attacker
+            .iter()
+            .filter(|sock| closed_by_server(sock))
+            .count();
+        if closed >= refused {
+            Ok(())
+        } else {
+            Err(format!(
+                "the server closed {closed} of the {refused} attacker sockets over the cap"
+            ))
+        }
+    })
+    .await;
 
     let started = Instant::now();
     let status = tokio::time::timeout(HEADER_READ_TIMEOUT * 3, async {

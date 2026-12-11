@@ -11,10 +11,13 @@
 
 #![cfg(unix)]
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 /// The marker a production start leaves in its data directory.
 const MARKER: &str = ".hearth-production";
@@ -49,16 +52,40 @@ fn production_config(dir: &Path, data_dir: &Path, port: u16) -> PathBuf {
     path
 }
 
-fn wait_for_port(port: u16, timeout: Duration) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return true;
-        }
-        // AUDIT: justified-sleep: bounded poll for a child process to bind (OPS-13).
-        std::thread::sleep(Duration::from_millis(50));
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
-    false
+}
+
+impl Server {
+    fn output(&mut self) -> String {
+        use std::io::Read as _;
+
+        let mut stdout = Vec::new();
+        if let Some(mut pipe) = self.0.stdout.take() {
+            pipe.read_to_end(&mut stdout).expect("collect stdout");
+        }
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = self.0.stderr.take() {
+            pipe.read_to_end(&mut stderr).expect("collect stderr");
+        }
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        )
+    }
+}
+
+#[track_caller]
+fn wait_for_port(port: u16, timeout: Duration) {
+    poll::blocking::eventually(timeout, || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).map(drop)
+    });
 }
 
 /// A production start marks its data directory.
@@ -69,21 +96,21 @@ fn a_production_start_marks_its_data_directory() {
     let port = free_port();
     let config = production_config(dir.path(), &data_dir, port);
 
-    let mut child = Command::new(hearth_bin())
-        .args(["serve", "-c"])
-        .arg(&config)
-        .env("HEARTH_MASTER_KEY", "22".repeat(32))
-        .env("HEARTH_KEK", "33".repeat(32))
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn production server");
-    let up = wait_for_port(port, Duration::from_secs(30));
-    let _ = child.kill();
-    let _ = child.wait();
+    let server = Server(
+        Command::new(hearth_bin())
+            .args(["serve", "-c"])
+            .arg(&config)
+            .env("HEARTH_MASTER_KEY", "22".repeat(32))
+            .env("HEARTH_KEK", "33".repeat(32))
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn production server"),
+    );
+    wait_for_port(port, Duration::from_secs(30));
+    drop(server);
 
-    assert!(up, "the production server should start with this config");
     assert!(
         data_dir.join(MARKER).exists(),
         "a production start must leave {MARKER} in its data directory"
@@ -100,39 +127,28 @@ fn dev_mode_refuses_a_production_data_directory() {
     let port = free_port();
     let config = production_config(dir.path(), &data_dir, port);
 
-    let mut child = Command::new(hearth_bin())
-        .args(["serve", "--dev", "--port", &port.to_string(), "-c"])
-        .arg(&config)
-        .env_remove("HEARTH_DEV_DATA_DIR")
-        .env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run hearth");
-    let started = Instant::now();
-    let exited = loop {
-        if child.try_wait().expect("try_wait").is_some() {
-            break true;
-        }
-        if started.elapsed() > Duration::from_secs(20) {
-            let _ = child.kill();
-            break false;
-        }
-        // AUDIT: justified-sleep: bounded poll for the child to exit (OPS-13).
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let output = child.wait_with_output().expect("collect output");
+    let mut server = Server(
+        Command::new(hearth_bin())
+            .args(["serve", "--dev", "--port", &port.to_string(), "-c"])
+            .arg(&config)
+            .env_remove("HEARTH_DEV_DATA_DIR")
+            .env("RUST_LOG", "warn")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run hearth"),
+    );
+    let status = poll::blocking::eventually(Duration::from_secs(20), || {
+        server.0.try_wait().expect("try_wait").ok_or(
+            "--dev must refuse a data directory a production server has used; it is still running",
+        )
+    });
+    let text = server.output();
 
     assert!(
-        exited && !output.status.success(),
-        "--dev must refuse (exit non-zero) a data directory a production server has used; \
-         it was still running after 20 s"
-    );
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        !status.success(),
+        "--dev must refuse (exit non-zero) a data directory a production server has used"
     );
     assert!(
         text.contains(MARKER),
@@ -161,22 +177,19 @@ fn dev_mode_still_uses_an_unmarked_config_data_directory() {
     )
     .expect("write config");
 
-    let mut child = Command::new(hearth_bin())
-        .args(["serve", "--dev", "--port", &port.to_string(), "-c"])
-        .arg(&config)
-        .env_remove("HEARTH_DEV_DATA_DIR")
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn dev server");
-    let up = wait_for_port(port, Duration::from_secs(30));
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(
-        up,
-        "--dev with an unmarked config data_dir must still start"
+    let server = Server(
+        Command::new(hearth_bin())
+            .args(["serve", "--dev", "--port", &port.to_string(), "-c"])
+            .arg(&config)
+            .env_remove("HEARTH_DEV_DATA_DIR")
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dev server"),
     );
+    wait_for_port(port, Duration::from_secs(30));
+    drop(server);
     assert!(
         !data_dir.join(MARKER).exists(),
         "a dev start must not mark its data directory as production"
