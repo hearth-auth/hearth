@@ -1,13 +1,3 @@
-//! Bootstrap seeding for new realms.
-//!
-//! Implements openspec/specs/rbac-admin-api/spec.md–§ 9.3: registers the default
-//! permission set, installs the five seed roles, and establishes the
-//! default OAuth scope-to-permission mapping.
-//!
-//! All operations are idempotent. Re-running seed on a realm that has
-//! any or all of the seed data already present is a safe no-op — we
-//! check existing records before writing.
-
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -19,12 +9,6 @@ use super::keys;
 use super::store::RbacStore;
 use super::types::{Permission, PermissionRecord, PermissionStatus, Role, RoleId, RoleScopeKind};
 
-/// Seed permission identifiers and human-readable descriptions (§ 9.1).
-///
-/// Tuples are `(name, description)`. Descriptions are surfaced through the
-/// admin UI when no override is declared in the realm's YAML `permissions:`
-/// block; the storage record itself remains a bare `Permission` newtype so
-/// the on-disk format is unchanged.
 pub(crate) const SEED_PERMISSIONS: &[(&str, &str)] = &[
     (
         "hearth.admin",
@@ -96,10 +80,6 @@ pub(crate) const SEED_PERMISSIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Returns the canonical description for a seed permission, or `None` if
-/// `name` is not one of the built-in permissions defined in
-/// [`SEED_PERMISSIONS`]. Used by the admin UI as a fallback when no override
-/// is supplied via YAML.
 #[must_use]
 pub fn seed_permission_description(name: &str) -> Option<&'static str> {
     SEED_PERMISSIONS
@@ -108,36 +88,13 @@ pub fn seed_permission_description(name: &str) -> Option<&'static str> {
         .map(|(_, d)| *d)
 }
 
-/// Seed role specification. We store IDs resolved at first-seed time so
-/// subsequent runs can find existing roles and reconcile drift.
 struct SeedRoleSpec {
     name: &'static str,
-    /// Permissions granted directly by this role.
     permissions: &'static [&'static str],
-    /// Parent role names (resolved after first pass).
     parent_names: &'static [&'static str],
-    /// Canonical scope for this role. `org.*` roles are organization-scoped;
-    /// `realm.*` roles are realm-scoped. Stored explicitly (not derived from
-    /// the name) so seed-time intent is unambiguous, and reconciled on every
-    /// `seed_realm` call to repair legacy records that defaulted to
-    /// `RoleScopeKind::Realm` on deserialization.
     scope_kind: RoleScopeKind,
 }
 
-/// The seed roles (§ 9.2).
-///
-/// Order matters: parents must be created before children. `realm.admin`
-/// and `realm.member` are standalone; `org.member` is parent of
-/// `org.admin`, which is parent of `org.owner`.
-///
-/// Four sub-admin roles (`hearth.users.admin`, `hearth.clients.admin`,
-/// `hearth.realm.admin`, `hearth.agents.admin`) allow Keycloak-style
-/// delegation without granting full superuser access. Assign one of these
-/// instead of `realm.admin` to restrict a service account or operator to only
-/// the endpoints they need. `hearth.export` adds export rights to a sub-admin:
-/// alone it grants nothing, because every export endpoint also requires an
-/// admin permission. Custom roles never hold a `hearth.*` permission, so these
-/// seed roles are the only way to grant one.
 const SEED_ROLES: &[SeedRoleSpec] = &[
     SeedRoleSpec {
         name: "realm.admin",
@@ -219,10 +176,6 @@ const SEED_ROLES: &[SeedRoleSpec] = &[
     },
 ];
 
-/// Default scope-to-permission mapping (§ 9.3).
-///
-/// `None` means "no narrowing" (identifier-only scope).
-/// `Some(vec)` is a literal list of permissions the scope maps to.
 fn seed_scope_map() -> Vec<(&'static str, Option<Vec<&'static str>>)> {
     vec![
         ("openid", None),
@@ -247,19 +200,12 @@ fn seed_scope_map() -> Vec<(&'static str, Option<Vec<&'static str>>)> {
     ]
 }
 
-/// Persisted representation of a scope mapping (so `resolve.rs` can read it back).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct StoredScope {
-    /// Scope name (e.g. `"docs"`, `"admin"`).
     pub(crate) name: String,
-    /// `None` → no narrowing; `Some(list)` → intersect permissions with this list.
     pub(crate) permissions: Option<Vec<Permission>>,
 }
 
-/// Installs the seed permissions, roles, and scope map for `realm_id`.
-///
-/// Idempotent — a second call is a near-no-op (records already present
-/// are left untouched).
 pub(crate) fn seed_realm(
     store: &RbacStore,
     clock: &Arc<dyn Clock>,
@@ -295,7 +241,6 @@ fn seed_roles(
     clock: &Arc<dyn Clock>,
     realm_id: &RealmId,
 ) -> Result<(), RbacError> {
-    // Helper: find an existing role ID by name, or None.
     let find_role_id = |name: &str| -> Result<Option<RoleId>, RbacError> {
         let name_key = keys::encode_role_name(realm_id, name);
         let Some(raw) = store.get(realm_id, &name_key)? else {
@@ -310,10 +255,6 @@ fn seed_roles(
     let now: Timestamp = clock.now();
 
     for spec in SEED_ROLES {
-        // Reconcile if already seeded: load the stored Role and rewrite its
-        // scope_kind if it disagrees with the spec. This repairs legacy
-        // records written before scope_kind existed (which deserialize to
-        // RoleScopeKind::Realm by default).
         if let Some(existing_id) = find_role_id(spec.name)? {
             let role_key = keys::encode_role(&existing_id);
             let Some(raw) = store.get(realm_id, &role_key)? else {
@@ -335,13 +276,11 @@ fn seed_roles(
             continue;
         }
 
-        // Resolve parent names → IDs (must already exist since we seed in order).
         let mut parent_roles = Vec::with_capacity(spec.parent_names.len());
         for pname in spec.parent_names {
             if let Some(pid) = find_role_id(pname)? {
                 parent_roles.push(pid);
             } else {
-                // Should not happen given ordering above, but guard defensively.
                 return Err(RbacError::Serialization {
                     reason: format!(
                         "seed role '{}' references missing parent '{pname}'",
@@ -430,8 +369,7 @@ mod tests {
         ) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1))) as Arc<dyn Clock>;
         let realm_id = RealmId::generate();
-        // Leak tmp so it outlives the test since storage holds a file handle.
-        let _ = tmp.keep(); // not mem::forget: LeakSanitizer reports the path
+        let _ = tmp.keep();
         (RbacStore::new(storage), clock, realm_id)
     }
 
@@ -466,7 +404,6 @@ mod tests {
     fn seed_is_idempotent() {
         let (storage, clock, realm) = setup();
         seed_realm(&storage, &clock, &realm).expect("seed #1");
-        // Capture role IDs after first seed.
         let mut ids1 = Vec::new();
         for spec in SEED_ROLES {
             let k = keys::encode_role_name(&realm, spec.name);
@@ -505,7 +442,6 @@ mod tests {
         let role_bytes = storage.get(&realm, &role_key).expect("get").expect("some");
         let role: Role = serde_json::from_slice(&role_bytes).expect("decode role");
 
-        // Should include hearth.admin (reserved) and all seed perms directly.
         let names: Vec<&str> = role.permissions.iter().map(Permission::as_str).collect();
         for (p, _desc) in SEED_PERMISSIONS {
             assert!(
@@ -536,13 +472,11 @@ mod tests {
             );
         }
 
-        // openid/profile/email → None permissions (no narrowing).
         let k = keys::encode_scope(&realm, "openid");
         let v = storage.get(&realm, &k).expect("get").expect("some");
         let s: StoredScope = serde_json::from_slice(&v).expect("decode");
         assert!(s.permissions.is_none());
 
-        // admin → Some with hearth.admin and realm.* etc.
         let k = keys::encode_scope(&realm, "admin");
         let v = storage.get(&realm, &k).expect("get").expect("some");
         let s: StoredScope = serde_json::from_slice(&v).expect("decode");
@@ -552,8 +486,6 @@ mod tests {
         assert!(names.contains(&"realm.admin"));
     }
 
-    /// An operator gives a sub-admin export rights through a seed role, not a
-    /// custom role: custom roles never hold a `hearth.*` permission.
     #[test]
     fn seed_hearth_export_role_holds_only_the_export_permission() {
         let (storage, clock, realm) = setup();
