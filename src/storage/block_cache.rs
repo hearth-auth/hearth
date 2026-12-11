@@ -1,31 +1,3 @@
-//! Bounded, sharded cache of decrypted SST blocks (HEA-1914, #445).
-//!
-//! An SST reader decrypts individual ~4 KiB data blocks on demand, and a v4
-//! reader also its index and filter blocks. Without a bound on decrypted-block
-//! residency the working set would still grow with the corpus, so decrypted
-//! blocks live here behind a fixed byte budget shared by every reader in the
-//! process.
-//!
-//! ## Concurrency
-//!
-//! Cold-tier reads are **not** the hot path, but the cache still must not
-//! serialize every read through a single lock (CLAUDE.md). Lookups are
-//! therefore lock-free: each shard's map is an [`EpochCell`], so a cache **hit**
-//! only loads the map pointer, clones an `Arc`, and sets a relaxed atomic
-//! reference bit — no mutex. A per-shard `Mutex` is taken only on a **miss**
-//! insert / eviction, which already pays for a decrypt and is off the hot path.
-//!
-//! Eviction is CLOCK: each cached block carries a count of chances, reset on
-//! every hit and lowered by the eviction sweep, which evicts a block with no
-//! chance left. This approximates LRU without touching the shard lock on
-//! reads. An index or filter block gets [`METADATA_CHANCES`] chances and a data
-//! block one: every lookup in a partition's range reads its index and filter
-//! blocks, so a stream of data blocks read once must not push them out.
-//!
-//! Each insert copies its shard's map, so the shard count grows with the
-//! budget: a shard holds about [`SHARD_TARGET_BYTES`] of blocks, a few hundred
-//! of them, and an insert copies only those.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,67 +5,38 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::core::EpochCell;
 use crate::storage::sst::Block;
 
-/// The fewest shards a cache has, whatever its budget.
 const MIN_SHARDS: usize = 16;
 
-/// The most shards a cache has.
 const MAX_SHARDS: usize = 256;
 
-/// The budget of one shard that the shard count aims at.
 const SHARD_TARGET_BYTES: usize = 1 << 20;
 
-/// The chances an index or filter block gets before eviction; a data block
-/// gets one.
 const METADATA_CHANCES: u8 = 3;
 
-/// Identifies one decrypted block: the owning reader's unique open id plus the
-/// block's ordinal position within that file.
-///
-/// The key is the per-open `reader_id`, **not** the SST file number, because
-/// partial compaction reuses a run's file number for its rewritten output
-/// (HEA-1885). Keying by file number would let a freshly compacted file read a
-/// stale, differently-laid-out block from the pre-compaction file. Each
-/// physical open gets a fresh monotonic `reader_id`, so no such collision is
-/// possible; orphaned blocks from a replaced reader simply age out via CLOCK.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct BlockId {
-    /// Unique id assigned when the owning `SstReader` was opened.
     pub reader_id: u64,
-    /// Zero-based index of the block within the SST's data section.
     pub block_index: u32,
 }
 
-/// A decrypted SST block held in the cache.
 pub(crate) struct CachedBlock {
-    /// The decoded block.
     pub block: Block,
-    /// The heap this block holds while it is cached, charged against the
-    /// budget: its buffers plus [`ENTRY_OVERHEAD`].
     pub weight: usize,
-    /// The chances this block gets after a hit: [`METADATA_CHANCES`] for an
-    /// index or filter block, 1 for a data block.
     max_chances: u8,
-    /// CLOCK chances left — reset on every cache hit (lock-free) and lowered
-    /// by the eviction sweep. Lets hits avoid taking the shard lock.
     chances: AtomicU8,
 }
 
-/// The heap the cache holds for each block besides the block's buffers: the
-/// `Arc` allocation of the [`CachedBlock`], its slot in the shard map, and its
-/// place in the CLOCK queue.
 const ENTRY_OVERHEAD: usize = 2 * std::mem::size_of::<usize>()
     + std::mem::size_of::<CachedBlock>()
     + std::mem::size_of::<(BlockId, Arc<CachedBlock>)>()
     + std::mem::size_of::<BlockId>();
 
 impl CachedBlock {
-    /// Builds a cache entry, weighted by the heap the block holds (#445).
     pub(crate) fn new(block: Block) -> Self {
         let weight = block.heap_bytes() + ENTRY_OVERHEAD;
         Self::with_weight(block, weight)
     }
 
-    /// Builds a cache entry with a chosen weight.
     fn with_weight(block: Block, weight: usize) -> Self {
         let max_chances = if block.is_metadata() {
             METADATA_CHANCES
@@ -108,44 +51,29 @@ impl CachedBlock {
         }
     }
 
-    /// Records a hit on this block (lock-free; resets its CLOCK chances).
     fn mark_referenced(&self) {
         self.chances.store(self.max_chances, Ordering::Relaxed);
     }
 }
 
-/// One shard of the block cache.
 struct Shard {
-    /// Lock-free read map. Rebuilt-and-swapped on every insert/eviction.
     map: EpochCell<HashMap<BlockId, Arc<CachedBlock>>>,
-    /// Eviction bookkeeping — touched only on miss-insert, never on a hit.
     inner: Mutex<ShardInner>,
 }
 
-/// Per-shard eviction state, guarded by the shard mutex.
 struct ShardInner {
-    /// CLOCK hand order of resident block ids.
     clock: VecDeque<BlockId>,
-    /// Current resident weight (the sum of the cached blocks' weights).
     bytes: usize,
 }
 
-/// A process-wide, byte-bounded cache of decrypted SST blocks.
 pub(crate) struct BlockCache {
-    /// A power of two in `[MIN_SHARDS, MAX_SHARDS]`.
     shards: Vec<Shard>,
-    /// Per-shard byte budget (`total_budget / shards.len()`, at least 1).
     shard_cap_bytes: usize,
 }
 
 impl BlockCache {
-    /// Creates a cache with the given total byte budget, split evenly across
-    /// shards. A budget of zero still admits at least a minimal per-shard cap so
-    /// point lookups make progress (blocks are inserted then immediately
-    /// eligible for eviction).
     pub(crate) fn new(total_budget_bytes: usize) -> Self {
         let wanted = (total_budget_bytes / SHARD_TARGET_BYTES).clamp(MIN_SHARDS, MAX_SHARDS);
-        // The largest power of two at or below `wanted`.
         let shard_count = 1usize << wanted.ilog2();
         let shard_cap_bytes = (total_budget_bytes / shard_count).max(1);
         let shards = (0..shard_count)
@@ -163,9 +91,7 @@ impl BlockCache {
         }
     }
 
-    /// Selects the shard for a block id via a cheap integer mix.
     fn shard_idx(&self, id: BlockId) -> usize {
-        // Mix the reader id and block index; the shard count is a power of two.
         let h = id
             .reader_id
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -173,7 +99,6 @@ impl BlockCache {
         (h as usize) & (self.shards.len() - 1)
     }
 
-    /// Looks up a cached block. Lock-free; sets the CLOCK reference bit on a hit.
     pub(crate) fn get(&self, id: BlockId) -> Option<Arc<CachedBlock>> {
         let shard = &self.shards[self.shard_idx(id)];
         let map = shard.map.load();
@@ -183,14 +108,9 @@ impl BlockCache {
         })
     }
 
-    /// Inserts a freshly decrypted block, evicting via CLOCK to stay within the
-    /// per-shard byte budget. A concurrent insert of the same id is a no-op.
     pub(crate) fn insert(&self, id: BlockId, block: Arc<CachedBlock>) {
         let shard = &self.shards[self.shard_idx(id)];
         let Ok(mut inner) = shard.inner.lock() else {
-            // A poisoned shard lock only disables caching for that shard; the
-            // caller already holds the decrypted block, so correctness is
-            // unaffected. Skip the insert rather than panic on the read path.
             return;
         };
 
@@ -201,9 +121,6 @@ impl BlockCache {
         let mut new_map = HashMap::clone(&current);
         let bytes_before = inner.bytes;
 
-        // CLOCK eviction. Bound the scan so a storm of concurrent hits
-        // continually resetting chances cannot spin forever; on the bound we
-        // simply admit the block slightly over budget.
         let mut scans = 0usize;
         let scan_limit = inner
             .clock
@@ -219,12 +136,12 @@ impl BlockCache {
                 break;
             };
             let Some(victim_block) = new_map.get(&victim) else {
-                continue; // already gone
+                continue;
             };
             let chances = victim_block.chances.load(Ordering::Relaxed);
             if chances > 0 {
                 victim_block.chances.store(chances - 1, Ordering::Relaxed);
-                inner.clock.push_back(victim); // another chance
+                inner.clock.push_back(victim);
                 continue;
             }
             let freed = victim_block.weight;
@@ -239,7 +156,6 @@ impl BlockCache {
         shard.map.store(Arc::new(new_map));
     }
 
-    /// Total resident decrypted-block bytes across all shards (test/metrics).
     pub(crate) fn resident_bytes(&self) -> usize {
         self.shards
             .iter()
@@ -249,7 +165,6 @@ impl BlockCache {
 }
 
 impl Drop for BlockCache {
-    /// Takes this cache's bytes out of `hearth_storage_block_cache_bytes`.
     fn drop(&mut self) {
         for shard in &mut self.shards {
             let inner = shard
@@ -261,13 +176,8 @@ impl Drop for BlockCache {
     }
 }
 
-/// Adds the change in one shard's charged bytes to
-/// `hearth_storage_block_cache_bytes` (#445). Called under the shard lock, so
-/// updates are ordered with the inserts and evictions that cause them, and the
-/// gauge is the exact sum over shards (and over caches, when a process holds
-/// several). Never called on a cache hit.
 fn publish_bytes(before: usize, after: usize) {
-    #[allow(clippy::cast_precision_loss)] // exact below 2^53
+    #[allow(clippy::cast_precision_loss)]
     let delta = after as f64 - before as f64;
     if delta != 0.0 {
         crate::metrics::metrics()
@@ -297,7 +207,6 @@ mod tests {
         Arc::new(CachedBlock::with_weight(data_block(realm, key), weight))
     }
 
-    /// Ids of `count` blocks of reader `reader_id` that all land in one shard.
     fn ids_in_one_shard(cache: &BlockCache, reader_id: u64, count: usize) -> Vec<BlockId> {
         let target = cache.shard_idx(BlockId {
             reader_id,
@@ -313,22 +222,15 @@ mod tests {
             .collect()
     }
 
-    /// Every lookup in a partition's range reads its index and filter blocks,
-    /// while a scan or a spread of cold lookups reads each data block once. An
-    /// index or filter block must outlive data blocks that arrive after it,
-    /// even if neither is read again (#445).
     #[test]
     fn a_metadata_block_outlives_data_blocks_inserted_after_it() {
         const WEIGHT: usize = 64;
-        // Room for four blocks in each shard.
         let cache = BlockCache::new(MIN_SHARDS * WEIGHT * 4);
         let realm = RealmId::generate();
         let ids = ids_in_one_shard(&cache, 3, 7);
         let filter = Block::Filter(crate::storage::sst::BloomFilter::for_test());
         cache.insert(ids[0], Arc::new(CachedBlock::with_weight(filter, WEIGHT)));
         cache.insert(ids[1], block(&realm, b"first data", WEIGHT));
-        // Five more data blocks: a one-chance CLOCK evicts the oldest block, the
-        // filter block, at the fourth of them.
         for id in &ids[2..] {
             cache.insert(*id, block(&realm, b"later data", WEIGHT));
         }
@@ -391,7 +293,6 @@ mod tests {
 
     #[test]
     fn eviction_keeps_resident_bytes_bounded() {
-        // Small budget; insert far more block-bytes than fit.
         let budget = MIN_SHARDS * 4096;
         let cache = BlockCache::new(budget);
         let realm = RealmId::generate();
@@ -402,8 +303,6 @@ mod tests {
             };
             cache.insert(id, block(&realm, format!("k{i}").as_bytes(), 512));
         }
-        // Resident must never blow past the budget by more than one block per
-        // shard of slack (the over-admit bound).
         let slack = MIN_SHARDS * 512;
         assert!(
             cache.resident_bytes() <= budget + slack,
@@ -414,22 +313,12 @@ mod tests {
         );
     }
 
-    /// A hit loads its shard's map with no lock while inserts rebuild and
-    /// replace it (an `ArcSwap` until task 26.5, an `EpochCell` now). Readers
-    /// racing evicting inserts on one shard must only ever get back the block
-    /// cached under the id they asked for. Run several copies at once with
-    /// glibc's heap checking on (`MALLOC_CHECK_=3` with `libc_malloc_debug.so`
-    /// preloaded, plus `MALLOC_PERTURB_=165`) and a use-after-free in the cell
-    /// aborts (task 26.1). `make heap-check` runs it that way (CI: the
-    /// `quality` job).
     #[test]
     fn concurrent_hits_only_return_the_block_cached_under_their_id() {
         const IDS: usize = 24;
         const ROUNDS: usize = 150;
         const WEIGHT: usize = 64;
 
-        // Room for four blocks per shard, and every id below lands in the same
-        // shard, so nearly every insert evicts another id's block.
         let cache = Arc::new(BlockCache::new(MIN_SHARDS * WEIGHT * 4));
         let target = cache.shard_idx(BlockId {
             reader_id: 9,
@@ -499,7 +388,6 @@ mod tests {
             .sum();
         assert!(hits > 0, "the readers never hit: nothing was checked");
 
-        // Settled: an insert of an evicted id publishes again.
         let last = ids[IDS - 1];
         cache.insert(last, block(&realm, &key_of(last), WEIGHT));
         assert_eq!(
@@ -528,21 +416,15 @@ mod tests {
                 block(&realm, b"k", 128),
             );
         }
-        // With a ~1-byte-per-shard cap every insert evicts almost immediately;
-        // residency stays minuscule regardless of how many blocks pass through.
         assert!(cache.resident_bytes() <= MIN_SHARDS * 128);
     }
 
-    /// `hearth_storage_block_cache_bytes` is the bytes the cache charges
-    /// against its budget. It follows inserts and evictions, and a dropped
-    /// cache takes its bytes out of it (#445).
     #[test]
-    #[allow(clippy::cast_precision_loss)] // test sizes are far below 2^52
+    #[allow(clippy::cast_precision_loss)]
     fn the_bytes_gauge_follows_inserts_and_evictions() {
         const WEIGHT: usize = 100;
         let gauge = || crate::metrics::metrics().storage_block_cache_bytes.get();
         let base = gauge();
-        // Room for four blocks in each shard.
         let cache = BlockCache::new(MIN_SHARDS * WEIGHT * 4);
         let realm = RealmId::generate();
         let ids = ids_in_one_shard(&cache, 5, 10);

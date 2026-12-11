@@ -1,19 +1,8 @@
-//! Prefix counting and offset paging on top of [`StorageEngine::visit_keys`].
-//!
-//! The `StorageEngine` defaults for `count_prefix` and `scan_prefix_paged`
-//! delegate here. Both walk the keys under the prefix one at a time and keep
-//! none of them, so a count costs memory for one key and a page costs memory
-//! for the page: `GET /admin/users` used to collect every user key in the
-//! realm to report `total` — about 100 MB per page at 1,000,000 users (#447).
-
 use std::ops::ControlFlow;
 
 use crate::core::RealmId;
 use crate::storage::{prefix_scan_end, ScanEntry, StorageEngine, StorageError};
 
-/// The `visit_keys` default for engines without a streaming key walk:
-/// collects the range with `scan_keys`, then visits it. Memory grows with the
-/// range; [`crate::storage::EmbeddedStorageEngine`] overrides it.
 pub(super) fn visit_collected_keys<E: StorageEngine + ?Sized>(
     engine: &E,
     realm_id: &RealmId,
@@ -29,8 +18,6 @@ pub(super) fn visit_collected_keys<E: StorageEngine + ?Sized>(
     Ok(())
 }
 
-/// The `count_prefix` default: walks the prefix and counts, stopping at a
-/// non-zero `cap`.
 pub(super) fn count_prefix<E: StorageEngine + ?Sized>(
     engine: &E,
     realm_id: &RealmId,
@@ -53,12 +40,6 @@ pub(super) fn count_prefix<E: StorageEngine + ?Sized>(
     Ok(if cap == 0 { n } else { n.min(cap) })
 }
 
-/// The `scan_prefix_paged` default.
-///
-/// One key walk counts the prefix and remembers only two keys: the one at
-/// `offset` (the page's first) and the one at `offset + limit` (the first
-/// after the page). A value scan then reads exactly that window. The walk
-/// stops early only when a non-zero `cap` is reached and the window is known.
 pub(super) fn scan_prefix_paged<E: StorageEngine + ?Sized>(
     engine: &E,
     realm_id: &RealmId,
@@ -99,7 +80,6 @@ pub(super) fn scan_prefix_paged<E: StorageEngine + ?Sized>(
     };
     let window_end = window_end.as_deref().unwrap_or(&prefix_end);
     let mut window = engine.scan(realm_id, &window_start, window_end)?;
-    // Keys written inside the window after the walk would lengthen it.
     window.truncate(limit as usize);
     Ok((window, total))
 }
@@ -113,9 +93,6 @@ mod tests {
     use crate::core::RealmId;
     use crate::storage::{ScanEntry, StorageEngine, StorageError};
 
-    /// A read-only store that walks keys only through `visit_keys`. It panics
-    /// if anything collects every key in a range (`scan_keys`), and records
-    /// the largest value scan it served and how many keys were walked.
     struct WalkOnlyStore {
         rows: BTreeMap<Vec<u8>, Vec<u8>>,
         largest_scan: AtomicUsize,
@@ -127,7 +104,6 @@ mod tests {
         fn with_keys(n: u32) -> Self {
             let rows = (0..n)
                 .map(|i| (format!("usr:{i:08}").into_bytes(), i.to_le_bytes().to_vec()))
-                // A neighbouring prefix that no `usr:` page may count.
                 .chain((0..10).map(|i| (format!("usx:{i}").into_bytes(), Vec::new())))
                 .collect();
             Self {
@@ -216,7 +192,6 @@ mod tests {
         window.iter().map(|e| e.key.clone()).collect()
     }
 
-    // #447: a 200-row page over 100,000 keys collected all 100,000 to count them.
     #[test]
     fn a_page_counts_the_total_without_collecting_the_keys() {
         let store = WalkOnlyStore::with_keys(100_000);

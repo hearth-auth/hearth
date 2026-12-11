@@ -1,9 +1,3 @@
-//! A read-only view of the storage engine at one point in time (#643).
-//!
-//! [`EmbeddedStorageEngine::read_snapshot`](crate::storage::StorageEngine::read_snapshot)
-//! flushes the memtable and keeps the SST list of that moment. A backup reads
-//! that list while writes continue against the live engine.
-
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -13,36 +7,21 @@ use crate::storage::memtable::MemtableValue;
 use crate::storage::sst::SstReader;
 use crate::storage::{EntryVisitor, ScanEntry, StorageEngine, StorageError};
 
-/// A read-only storage engine over a fixed list of SSTs.
-///
-/// An SST file is memory-mapped, so its reader stays valid after compaction
-/// replaces or removes the file. The snapshot therefore holds the disk space
-/// and the memory of those files until it is dropped.
-///
-/// Reads skip the hot tier and the shared block cache: a backup reads each
-/// block once, and cached blocks would only push out the working set of the
-/// live engine. Every write fails with [`StorageError::ReadOnlySnapshot`].
 pub(crate) struct SnapshotStorage {
-    /// The SST readers, newest first, as the engine keeps them.
     readers: Arc<Vec<Arc<SstReader>>>,
 }
 
 impl SnapshotStorage {
-    /// A snapshot over `readers`, which MUST be ordered newest first.
     pub(crate) fn new(readers: Arc<Vec<Arc<SstReader>>>) -> Self {
         Self { readers }
     }
 
-    /// One uncached cursor per SST over a realm's `[start, end)` window,
-    /// newest first.
     fn cursors(
         &self,
         realm_id: &RealmId,
         start: &[u8],
         end: &[u8],
     ) -> Result<Vec<Box<dyn KeyCursor + '_>>, StorageError> {
-        // A reversed window is refused at the boundary, as the engine does
-        // (audit §4.9#7).
         if start > end {
             return Err(StorageError::InvalidRange);
         }
@@ -142,7 +121,6 @@ impl StorageEngine for SnapshotStorage {
 
     fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
         let mut realms = std::collections::BTreeSet::new();
-        // About one data block per realm in each file, not every record (#888).
         for reader in self.readers.iter() {
             realms.extend(reader.realm_ids()?);
         }
@@ -157,7 +135,6 @@ impl StorageEngine for SnapshotStorage {
         Err(StorageError::ReadOnlySnapshot)
     }
 
-    /// A snapshot does not change, so it is its own snapshot.
     fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, StorageError> {
         Ok(Some(Arc::new(Self::new(Arc::clone(&self.readers)))))
     }

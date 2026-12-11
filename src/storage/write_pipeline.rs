@@ -1,28 +1,8 @@
-//! Writes of many independent records that share WAL fsyncs (#896).
-//!
-//! A backup restore writes millions of records, each one its own small
-//! atomic batch. One by one, each record waits for its own fsync: on a cloud
-//! disk that is about 175–300 records/s, and 10M role assignments take 10–16
-//! hours. A [`WritePipeline`] enqueues the batches of many records with
-//! [`StorageEngine::enqueue_batch`] before it waits for them, so one
-//! group-commit fsync covers many records. Each record is still one atomic WAL
-//! record with its own result.
-
 use super::{StorageDurabilityHandle, StorageEngine, StorageError};
 use crate::core::RealmId;
 
-/// Most records a pipeline enqueues before it waits for their fsync.
-///
-/// One fsync covers every record of the pipeline, so the depth sets the
-/// records per fsync: at 64, a restore still spent most of its time in
-/// fsyncs (12,000 records/s locally); at 512, about 50,000. An enqueue can
-/// make the writing thread the group-commit leader, and the other writers wait
-/// for it until it waits too (#536): staging 512 records takes about 10 ms,
-/// which bounds that wait.
 pub(crate) const WRITE_PIPELINE_DEPTH: usize = 512;
 
-/// One record of a pipeline: its result, or its write that is not yet
-/// known to be durable.
 enum Slot<T, E> {
     Done(Result<T, E>),
     Pending(StorageDurabilityHandle, T),
@@ -34,29 +14,16 @@ impl<T, E> Slot<T, E> {
     }
 }
 
-/// Writes the records of one realm, each as one atomic batch, and returns one
-/// result per record, in order.
-///
-/// A record's result is `Ok` only once its write is durable. The writer calls
-/// [`settle`](Self::settle) before anything that can itself wait for a commit
-/// (a durable write, or a lock whose holder may be waiting for one): this
-/// thread can lead the group commit, and no other write commits until it
-/// waits. Dropping a pipeline settles it too.
 pub(crate) struct WritePipeline<'s, T, E> {
     storage: &'s dyn StorageEngine,
     realm_id: &'s RealmId,
     map_err: fn(StorageError) -> E,
-    /// The records since the last settle, in order.
     slots: Vec<Slot<T, E>>,
-    /// Records of `slots` whose write is not yet known to be durable.
     pending: usize,
-    /// The results of the records before `slots`, in order.
     results: Vec<Result<T, E>>,
 }
 
 impl<'s, T, E> WritePipeline<'s, T, E> {
-    /// A pipeline that writes into `realm_id` of `storage` and reports a
-    /// storage error as `map_err` makes it.
     pub(crate) fn new(
         storage: &'s dyn StorageEngine,
         realm_id: &'s RealmId,
@@ -72,7 +39,6 @@ impl<'s, T, E> WritePipeline<'s, T, E> {
         }
     }
 
-    /// Adds the result of a record that writes nothing: skipped or refused.
     pub(crate) fn push_result(&mut self, result: Result<T, E>) {
         if self.slots.is_empty() {
             self.results.push(result);
@@ -81,8 +47,6 @@ impl<'s, T, E> WritePipeline<'s, T, E> {
         }
     }
 
-    /// Enqueues the rows of one record as one atomic batch. Its result is
-    /// `value` once the batch is durable.
     pub(crate) fn push_rows(&mut self, rows: &[(Vec<u8>, Vec<u8>)], value: T) {
         match self.storage.enqueue_batch(self.realm_id, rows) {
             Ok(handle) => self.push_pending(handle, value),
@@ -90,9 +54,6 @@ impl<'s, T, E> WritePipeline<'s, T, E> {
         }
     }
 
-    /// Enqueues `key` = `value` when `key` is absent. The record's result is
-    /// `written` once that write is durable, or `present` when `key` was
-    /// already there and nothing was written.
     pub(crate) fn push_if_absent(&mut self, key: &[u8], value: &[u8], written: T, present: T) {
         match self
             .storage
@@ -109,19 +70,10 @@ impl<'s, T, E> WritePipeline<'s, T, E> {
         self.pending += 1;
     }
 
-    /// Whether [`WRITE_PIPELINE_DEPTH`] records wait for their fsync: the
-    /// writer then settles before it adds more.
     pub(crate) fn is_full(&self) -> bool {
         self.pending >= WRITE_PIPELINE_DEPTH
     }
 
-    /// Waits until every enqueued record is durable.
-    ///
-    /// The record whose enqueue made this thread the group-commit leader is
-    /// awaited first: its wait commits the others. A leader steps down after
-    /// a number of batches, and this thread can lead from a later record
-    /// while an earlier one is still queued; a wait for that earlier record
-    /// first would never end, and every other write would wait too (#536).
     pub(crate) fn settle(&mut self) {
         let slots = std::mem::take(&mut self.slots);
         self.pending = 0;
@@ -155,7 +107,6 @@ impl<'s, T, E> WritePipeline<'s, T, E> {
         }
     }
 
-    /// Settles the pipeline and returns one result per record, in order.
     pub(crate) fn finish(mut self) -> Vec<Result<T, E>> {
         self.settle();
         std::mem::take(&mut self.results)
@@ -163,9 +114,6 @@ impl<'s, T, E> WritePipeline<'s, T, E> {
 }
 
 impl<T, E> Drop for WritePipeline<'_, T, E> {
-    /// A pipeline dropped with records still queued (a panic in its writer)
-    /// waits for them: this thread may lead the group commit, and no other
-    /// write commits until it waits.
     fn drop(&mut self) {
         if self.pending > 0 {
             self.settle();
@@ -191,8 +139,6 @@ mod tests {
         (format!("k{i:05}").into_bytes(), i.to_le_bytes().to_vec())
     }
 
-    /// Many records share each fsync, every record is stored, and the
-    /// results come back in record order.
     #[test]
     fn records_share_fsyncs_and_keep_their_order() {
         let (_dir, store) = durable_store();
@@ -222,8 +168,6 @@ mod tests {
         assert!(syncs <= 30, "{syncs} fsyncs for 270 records");
     }
 
-    /// A key that is already there is not written again, and its record
-    /// gets the `present` result.
     #[test]
     fn if_absent_writes_only_an_absent_key() {
         let (_dir, store) = durable_store();
@@ -251,8 +195,6 @@ mod tests {
         );
     }
 
-    /// A pipeline dropped without `finish` still waits for its records, so
-    /// the next write of the store is not stuck behind them.
     #[test]
     fn a_dropped_pipeline_waits_for_its_records() {
         let (_dir, store) = durable_store();
