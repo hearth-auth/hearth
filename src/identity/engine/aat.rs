@@ -81,7 +81,7 @@ impl EmbeddedIdentityEngine {
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let aat = signing_key.sign_jwt(&claims, AAT_TYP)?;
 
-        let _ = self.record_audit(realm_id, None, AuditAction::AatIssued, "aat", &jti);
+        self.record_audit(realm_id, None, AuditAction::AatIssued, "aat", &jti)?;
 
         Ok(AatResponse {
             aat,
@@ -151,7 +151,7 @@ impl EmbeddedIdentityEngine {
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let aat = signing_key.sign_jwt(&claims, AAT_TYP)?;
 
-        let _ = self.record_audit(realm_id, None, AuditAction::AatIssued, "aat", &jti);
+        self.record_audit(realm_id, None, AuditAction::AatIssued, "aat", &jti)?;
 
         Ok(AatResponse {
             aat,

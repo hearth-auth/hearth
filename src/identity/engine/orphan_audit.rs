@@ -14,7 +14,7 @@ use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{RealmId, Timestamp};
 use crate::rbac::{OrphanKind, OrphanRef};
 
-use super::EmbeddedIdentityEngine;
+use super::{AuditGap, EmbeddedIdentityEngine};
 
 /// One event per `(realm, reference)` per hour.
 const ORPHAN_AUDIT_WINDOW_MICROS: i64 = 3_600 * 1_000_000;
@@ -69,11 +69,14 @@ fn kind_label(kind: OrphanKind) -> &'static str {
 
 impl EmbeddedIdentityEngine {
     /// Writes `OrphanedReferenceSkipped` for each skipped reference, at most
-    /// once per realm and reference per hour on this node. An audit failure
-    /// never fails the issuance that found the orphan.
-    pub(super) fn audit_orphans(&self, realm_id: &RealmId, orphans: &[OrphanRef]) {
+    /// once per realm and reference per hour on this node.
+    pub(super) fn audit_orphans(
+        &self,
+        realm_id: &RealmId,
+        orphans: &[OrphanRef],
+    ) -> Result<(), AuditGap> {
         if orphans.is_empty() {
-            return;
+            return Ok(());
         }
         let now = self.clock.now();
         for orphan in orphans {
@@ -94,16 +97,15 @@ impl EmbeddedIdentityEngine {
                     "reference": orphan.reference,
                 })),
             };
-            if let Err(e) = self.record_audit(
+            self.record_audit(
                 realm_id,
                 Some(&ctx),
                 AuditAction::OrphanedReferenceSkipped,
                 "rbac_reference",
                 &orphan.reference,
-            ) {
-                tracing::warn!(error = %e, "OrphanedReferenceSkipped audit not written");
-            }
+            )?;
         }
+        Ok(())
     }
 }
 

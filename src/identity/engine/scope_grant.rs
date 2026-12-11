@@ -93,7 +93,7 @@ impl EmbeddedIdentityEngine {
                     reason: format!("rbac resolve failed: {e}"),
                 },
             })?;
-        self.audit_orphans(realm_id, &resolved.orphans);
+        self.audit_orphans(realm_id, &resolved.orphans)?;
         if grant.issuing {
             crate::rbac::enforce_token_caps(
                 &resolved.permissions,

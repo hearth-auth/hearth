@@ -53,13 +53,13 @@ impl EmbeddedIdentityEngine {
             )
             .map_err(Self::storage_err)?;
 
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::CrossRealmTrustCreated,
             "cross_realm_policy",
             &policy_id,
-        );
+        )?;
 
         Ok(policy)
     }

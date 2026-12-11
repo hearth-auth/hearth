@@ -75,13 +75,13 @@ impl EmbeddedIdentityEngine {
             )
             .map_err(Self::storage_err)?;
 
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::SpiffeIdMapped,
             "spiffe_mapping",
             &request.spiffe_id,
-        );
+        )?;
 
         Ok(mapping)
     }
@@ -164,13 +164,13 @@ impl EmbeddedIdentityEngine {
             .lookup_agent_by_spiffe_id_inner(realm_id, &spiffe_id)?
             .ok_or(IdentityError::SpiffeMappingNotFound)?;
 
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::SpiffeAuthSuccess,
             "spiffe_auth",
             &spiffe_id,
-        );
+        )?;
 
         Ok(agent_id)
     }
