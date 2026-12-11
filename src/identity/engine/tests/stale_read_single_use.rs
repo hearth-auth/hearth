@@ -1,19 +1,3 @@
-//! G4 — every redeem-once artifact is decided by a replicated claim, not by a
-//! local read.
-//!
-//! In cluster mode a node's `get` is a local, possibly stale read, while a
-//! `put_if_absent` is a Raft command decided at apply time against the
-//! replicated state. A redemption whose single use is "read the row / the
-//! replay marker, then write" is therefore only as good as the freshest read,
-//! and a node that has not applied another node's redemption yet (or read
-//! before it, and writes after a leader change) spends the artifact again.
-//!
-//! `StickyReads` reproduces that on one node, deterministically: for an armed
-//! key prefix every `get` after the first returns what the first returned —
-//! a node that never applied the redemption. `put_if_absent` still goes to the
-//! real store, as the Raft state machine would. Each test redeems one artifact
-//! twice; the second must be refused.
-
 use super::*;
 
 use std::collections::HashMap;
@@ -21,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
-/// Serves every read under an armed prefix from the first read of that key.
 struct StickyReads {
     inner: Arc<dyn StorageEngine>,
     prefixes: Mutex<Vec<Vec<u8>>>,
@@ -44,7 +27,6 @@ impl StickyReads {
             .push(prefix.as_bytes().to_vec());
     }
 
-    /// Stops serving stale reads: every later read sees the real store.
     fn disarm(&self) {
         self.prefixes.lock().expect("prefixes").clear();
         self.seen.lock().expect("seen").clear();
@@ -151,8 +133,6 @@ struct Fixture {
     realm: RealmId,
 }
 
-/// An identity engine over `storage` — a second one over the same store
-/// stands in for a second node (its in-process state is its own).
 fn engine_over(storage: &Arc<StickyReads>, clock: &Arc<FakeClock>) -> EmbeddedIdentityEngine {
     let dyn_storage = Arc::clone(storage) as Arc<dyn StorageEngine>;
     let audit = Arc::new(crate::audit::EmbeddedAuditEngine::new(
@@ -556,8 +536,6 @@ fn an_email_otp_is_redeemed_once_despite_a_stale_read() {
     );
 }
 
-// ── G6: MFA factors, OTP guess budgets, email change, device decisions ──────
-
 fn make_user(f: &Fixture, email: &str) -> UserId {
     f.engine
         .create_user(
@@ -573,14 +551,11 @@ fn make_user(f: &Fixture, email: &str) -> UserId {
         .clone()
 }
 
-#[allow(clippy::cast_sign_loss)] // Test timestamps are always positive
+#[allow(clippy::cast_sign_loss)]
 fn current_totp(f: &Fixture, secret: &[u8]) -> String {
     crate::identity::totp::compute_totp(secret, now_secs(f) as u64 / 30)
 }
 
-/// Enrols and activates TOTP for `user`; returns the secret and the recovery
-/// codes. The clock is then moved one step on, so the activation code's step
-/// is behind it.
 fn enrol_totp(f: &Fixture, user: &UserId) -> (Vec<u8>, Vec<String>) {
     let enrollment = f.engine.enroll_totp(&f.realm, user).expect("enroll");
     let secret = data_encoding::BASE32_NOPAD
@@ -640,16 +615,13 @@ fn a_stale_totp_verify_cannot_bring_back_a_spent_recovery_code() {
     let user = make_user(&f, "recovery-resurrect@example.com");
     let (secret, recovery) = enrol_totp(&f, &user);
     let code = current_totp(&f, &secret);
-    // This node reads the MFA state before the recovery code is spent...
     f.storage.arm(&mfa_key(&user));
     f.storage
         .get(&f.realm, &keys::encode_mfa_totp_key(&user))
         .expect("stale read");
-    // ...the code is spent (its write reaches the real store)...
     f.engine
         .verify_recovery_code(&f.realm, &user, &recovery[0])
         .expect("spend the recovery code");
-    // ...and a TOTP verify from the stale copy writes the whole record back.
     f.engine
         .verify_totp(&f.realm, &user, &code)
         .expect("the TOTP code itself is good");
@@ -687,7 +659,6 @@ fn the_totp_guess_budget_is_shared_by_every_node() {
     );
 }
 
-/// A six-digit guess that is not `code`.
 fn wrong_guess(code: &str) -> &'static str {
     if code == "000000" {
         "111111"
@@ -765,7 +736,6 @@ fn an_email_change_is_confirmed_once_despite_a_stale_read() {
     );
 }
 
-/// A pending device authorization for a fresh device client: its user code.
 fn pending_device_code(f: &Fixture) -> (ClientId, String, String) {
     let client = f
         .engine

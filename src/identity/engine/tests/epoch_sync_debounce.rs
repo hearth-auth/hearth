@@ -1,28 +1,3 @@
-//! Epoch reconciliation on the token-validation hot path.
-//!
-//! `validate_token` reconciles two cluster epochs before it consults the
-//! token-claims cache: the control epoch (realm suspend, token revocation, DPoP
-//! blocklist) and the realm signing-key epoch. Task 24.6 put both there
-//! deliberately. A warm cache hit returns without ever reaching signature
-//! verification, so a control asserted on another node would otherwise go
-//! unobserved exactly when the token is most likely to be one an operator has
-//! just revoked.
-//!
-//! Each reconciliation reads a row from storage, and each read allocates: the
-//! encoded key, plus the `Vec<u8>` the value returns in. Running them per call
-//! therefore broke two hot-path rules at once — the zero-allocation budget that
-//! `benches/validate_token.rs` gates at `MAX_ALLOCS_PER_CALL = 0`, and the ban
-//! on storage reads from the read path.
-//!
-//! The reconciliation is debounced rather than removed. Inside a window the hot
-//! path reads the clock and one atomic and returns; once per
-//! `EPOCH_SYNC_INTERVAL_MICROS` it pays for the two rows. Staleness becomes
-//! bounded instead of zero — and it was *unbounded* before task 24.6, because a
-//! warm hit consulted nothing at all.
-//!
-//! The cache-miss path keeps reconciling unconditionally: it is already paying
-//! for an Ed25519 verify, so the rows cost it nothing in relative terms.
-
 use super::*;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,17 +5,10 @@ use std::sync::Arc;
 
 use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
-
-/// True for the two rows the hot-path epoch reconciliation reads.
 fn is_epoch_row(key: &[u8]) -> bool {
     key == keys::encode_control_epoch().as_slice() || key.starts_with(b"realm:keygen:")
 }
 
-/// Storage double that counts reads of the epoch rows. Everything else — every
-/// method, and every other key — passes straight through to the real engine.
 struct EpochReadCountingStorage {
     inner: Arc<dyn StorageEngine>,
     epoch_reads: AtomicUsize,
@@ -121,8 +89,6 @@ impl StorageEngine for EpochReadCountingStorage {
     }
 }
 
-/// Builds an engine over storage and a clock the caller owns, so two engines
-/// can share both and stand in for two nodes of one cluster.
 fn engine_over(storage: &Arc<dyn StorageEngine>, clock: &Arc<FakeClock>) -> EmbeddedIdentityEngine {
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(storage),
@@ -141,7 +107,6 @@ fn engine_over(storage: &Arc<dyn StorageEngine>, clock: &Arc<FakeClock>) -> Embe
     .with_hibp_transport(Arc::new(NeverPwnedStub))
 }
 
-/// Creates a realm, a user and a session, and returns a live access token.
 fn seed_token(engine: &EmbeddedIdentityEngine) -> (RealmId, String) {
     let realm = engine
         .create_realm(&CreateRealmRequest {
@@ -176,15 +141,6 @@ fn seed_token(engine: &EmbeddedIdentityEngine) -> (RealmId, String) {
     (realm, pair.access_token().to_string())
 }
 
-// ---------------------------------------------------------------------------
-// tests
-// ---------------------------------------------------------------------------
-
-/// The hot path must not read the epoch rows on every call.
-///
-/// This is the storage-read half of the budget `benches/validate_token.rs`
-/// gates. The benchmark counts allocations; this counts the reads that cause
-/// them, which is the property that actually has to hold.
 #[test]
 fn the_epoch_rows_are_not_read_on_every_validation() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -198,7 +154,6 @@ fn the_epoch_rows_are_not_read_on_every_validation() {
 
     let (realm, token) = seed_token(&engine);
 
-    // Warm every cache, and let this first call claim the debounce window.
     engine
         .validate_token(&realm, &token)
         .expect("warm validate");
@@ -217,12 +172,6 @@ fn the_epoch_rows_are_not_read_on_every_validation() {
     );
 }
 
-/// A control asserted on another node still binds, within one window.
-///
-/// Two engines share one storage and one clock, which is the two-node case task
-/// 24.6 exists for. The suspend is invisible to the validator until the window
-/// closes, and unmissable afterwards. Both halves are asserted: without the
-/// first the debounce is untested, without the second the security property is.
 #[test]
 fn a_control_asserted_on_another_node_binds_within_one_debounce_window() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -249,7 +198,6 @@ fn a_control_asserted_on_another_node_binds_within_one_debounce_window() {
         )
         .expect("suspend the realm from the other node");
 
-    // Inside the window the validator is deliberately, boundedly stale.
     let stale = validator
         .validate_token(&realm, &token)
         .expect("inside the debounce window the suspend is not yet observed");
@@ -261,9 +209,6 @@ fn a_control_asserted_on_another_node_binds_within_one_debounce_window() {
 
     clock.advance(EPOCH_SYNC_INTERVAL_MICROS + 1);
 
-    // Past the window the validator observes the moved epoch and signals its
-    // background reloader; the reload does not run on the validating thread,
-    // so the suspension binds a moment later rather than on this very call.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut bound = false;
     while std::time::Instant::now() < deadline {
@@ -283,9 +228,6 @@ fn a_control_asserted_on_another_node_binds_within_one_debounce_window() {
     );
 }
 
-/// Sets up two "nodes" over one storage and clock, two realms with a warm
-/// token each, and a revoking rotation of realm B's signing key made on the
-/// other node. Returns the validator, the clock and both (realm, token) pairs.
 #[allow(clippy::type_complexity)]
 fn two_realms_and_a_rotation_elsewhere() -> (
     tempfile::TempDir,
@@ -303,8 +245,6 @@ fn two_realms_and_a_rotation_elsewhere() -> (
     let other_node = engine_over(&storage, &clock);
 
     let busy = seed_token(&validator);
-    // Two realms hashed into one debounce window share it by design; pick a
-    // quiet realm with a window of its own so the test is deterministic.
     let quiet = std::iter::repeat_with(|| seed_token(&validator))
         .take(16)
         .find(|q| realm_epoch_window(&q.0) != realm_epoch_window(&busy.0))
@@ -314,25 +254,17 @@ fn two_realms_and_a_rotation_elsewhere() -> (
         .validate_token(&quiet.0, &quiet.1)
         .expect("warm B");
 
-    // A revoking rotation (no grace) of the quiet realm's key, elsewhere: the
-    // remedy for a leaked key. Every token B signed before it must die.
     other_node
         .rotate_realm_signing_key(&quiet.0, 0)
         .expect("rotate B's key on the other node");
     (dir, validator, clock, busy, quiet)
 }
 
-/// Audit GA 2026-09-28 M5: one global debounce slot reconciled only the realm
-/// of the request that won it. While realm A's traffic kept winning the slot,
-/// a quiet realm B whose key another node had revoked stayed trusted from the
-/// warm claims cache indefinitely — not for one window. Each realm must get
-/// its own window.
 #[test]
 fn a_busy_realm_does_not_starve_a_quiet_realms_key_epoch_reconciliation() {
     let (_dir, validator, clock, busy, quiet) = two_realms_and_a_rotation_elsewhere();
 
     clock.advance(EPOCH_SYNC_INTERVAL_MICROS + 1);
-    // Realm A's request arrives first and claims the window.
     validator
         .validate_token(&busy.0, &busy.1)
         .expect("A is unaffected by B's rotation");
@@ -347,10 +279,6 @@ fn a_busy_realm_does_not_starve_a_quiet_realms_key_epoch_reconciliation() {
     );
 }
 
-/// Audit GA 2026-09-28 M5, cluster half: the signing-key epoch had no
-/// replicated-write observer, so a follower learned of a rotation only from
-/// the debounced read. The replicated `realm:keygen:` row must invalidate the
-/// realm's keys directly, inside the window.
 #[test]
 fn a_replicated_key_epoch_row_invalidates_the_realms_keys_at_once() {
     use crate::cluster::ReplicatedWriteObserver as _;

@@ -1,10 +1,3 @@
-//! AAT validation checks every link of the chain against the record Hearth
-//! wrote when it minted the link (`delegation-chain-integrity` design §3).
-//!
-//! Scenario "Validation checks every chain link" of `delegated-authorization`
-//! "An AAT is validated along its whole chain". Every token below is signed
-//! with the realm key, so only the chain checks can refuse it.
-
 use super::*;
 
 use crate::identity::types::{AatClaims, AatToolPermission, DeriveAatRequest, IssueAatRequest};
@@ -29,8 +22,6 @@ struct Chain {
     child_token: String,
 }
 
-/// A root AAT (`search`: invoke + list; scope `a b`) and a child derived from
-/// it (`search`: invoke; scope `a`).
 fn chain() -> Chain {
     let (dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
@@ -91,7 +82,6 @@ fn chain() -> Chain {
     }
 }
 
-/// Signs `claims` with the realm key, as an AAT.
 fn sign(c: &Chain, claims: &AatClaims) -> String {
     c.engine
         .get_or_load_realm_signing_key(&c.realm)

@@ -1,14 +1,3 @@
-//! `grant_type=client_credentials` authenticates the client before it says
-//! anything about the client.
-//!
-//! The grant used to answer an unknown `client_id` with `InvalidClient` and a
-//! client lacking the grant with `UnsupportedGrantType`, both BEFORE the secret
-//! was checked — so anyone could learn, without a secret, whether a client id
-//! exists and which grants it has. Every arm now performs the same work (one
-//! verification of the presented secret) and a caller that has not proved the
-//! secret gets one answer; only an authenticated client learns that it lacks
-//! the grant.
-
 use super::*;
 
 use crate::identity::oidc::ClientCredentialsRequest;
@@ -29,7 +18,6 @@ fn cc_request(client_id: &ClientId, secret: &str) -> ClientCredentialsRequest {
 fn client_credentials_reveals_nothing_before_the_secret_is_proved() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
-    // A real client that lacks the client_credentials grant.
     let (no_grant, secret) = register_generated_client(&engine, &realm);
     let unknown = ClientId::generate();
 
@@ -53,7 +41,6 @@ fn client_credentials_reveals_nothing_before_the_secret_is_proved() {
         "each arm must verify the presented secret exactly once"
     );
 
-    // With the secret proved, the client may learn it lacks the grant.
     let proved =
         engine.client_credentials_token(&realm, &cc_request(no_grant.client_id(), secret.expose()));
     assert!(

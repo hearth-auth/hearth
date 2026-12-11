@@ -1,7 +1,3 @@
-//! Login abuse resistance in the engine (GA audit 2026-09-28, findings L14
-//! and L15). L18's required-action token flow was removed outright; see
-//! `tests/link_token_out_of_url.rs`.
-
 use super::*;
 
 use crate::identity::hibp::{HibpError, HibpTransport};
@@ -19,12 +15,9 @@ fn realm_with(engine: &EmbeddedIdentityEngine, config: RealmConfig) -> RealmId {
         .clone()
 }
 
-// ─── L15: the breach check runs before the account exists ───────────────────
-
 struct AlwaysPwned;
 impl HibpTransport for AlwaysPwned {
     fn get_range(&self, prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
-        // Reports `PASSWORD` as breached, and nothing else.
         let (pw_prefix, pw_suffix) = crate::identity::hibp::sha1_prefix_suffix(PASSWORD.as_bytes());
         if pw_prefix.eq_ignore_ascii_case(prefix) {
             Ok(format!("{pw_suffix}:42"))
@@ -34,10 +27,6 @@ impl HibpTransport for AlwaysPwned {
     }
 }
 
-/// With `breach_check` on, a breached password used to be checked only after
-/// the account was created: the request failed, the PendingVerification
-/// account stayed (squatting the address), and the two arms answered
-/// differently — an enumeration oracle.
 #[test]
 fn registration_checks_the_breach_list_before_creating_the_account() {
     let (_dir, engine, _clock) = setup_engine();
@@ -80,7 +69,6 @@ fn registration_checks_the_breach_list_before_creating_the_account() {
         "no account may be left behind for the refused registration"
     );
 
-    // A registered address answers the same way, so the refusal is no oracle.
     let existing = engine
         .create_user(
             &realm,

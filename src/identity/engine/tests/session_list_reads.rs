@@ -1,13 +1,3 @@
-//! The realm session list and the session-timeout sweep read the live
-//! sessions, not every session record of the realm (#644).
-//!
-//! A revoked session record stays in storage until the cleanup sweep deletes
-//! it after it expires. Before, the realm list read every record and dropped
-//! the revoked ones in memory, and the session-timeout sweep called that list
-//! once per page. Each write of a session now also keeps one `ses:live:` key
-//! for each session that is not revoked, and the storage engine keeps the
-//! count of those keys.
-
 use super::*;
 
 use std::collections::BTreeSet;
@@ -20,12 +10,8 @@ use crate::storage::{EntryVisitor, ScanEntry, StorageError};
 
 const SESSION_RECORD_PREFIX: &[u8] = b"ses:id:";
 const LIVE_SESSION_PREFIX: &[u8] = b"ses:live:";
-/// The prefix of both created-time session indexes (#847).
 const CREATED_INDEX_PREFIX: &[u8] = b"ses:ct:";
 
-/// Counts the session records (`ses:id:` keys) that reads walk or return,
-/// and the created-time index keys that writes put or delete. Every call
-/// goes through to the real engine.
 pub(super) struct SessionReadCountingStorage {
     inner: Arc<dyn StorageEngine>,
     pub(super) session_reads: AtomicUsize,
@@ -160,7 +146,6 @@ impl StorageEngine for SessionReadCountingStorage {
     }
 }
 
-/// An engine on a real store, with every session record read counted.
 pub(super) fn counting_engine() -> (
     tempfile::TempDir,
     Arc<SessionReadCountingStorage>,
@@ -210,7 +195,6 @@ fn realm_with_absolute_timeout(engine: &EmbeddedIdentityEngine, secs: u32) -> Re
         .clone()
 }
 
-/// The session ids after `prefix` in the keys under it.
 fn ids_under(storage: &dyn StorageEngine, realm: &RealmId, prefix: &[u8]) -> BTreeSet<Vec<u8>> {
     storage
         .scan_keys(realm, prefix, &keys::prefix_end(prefix))
@@ -220,8 +204,6 @@ fn ids_under(storage: &dyn StorageEngine, realm: &RealmId, prefix: &[u8]) -> BTr
         .collect()
 }
 
-/// The live index holds exactly the session records that are not revoked,
-/// and the kept count matches it.
 fn assert_live_index_matches_records(storage: &dyn StorageEngine, realm: &RealmId, step: &str) {
     let live: BTreeSet<Vec<u8>> = storage
         .scan(
@@ -243,8 +225,6 @@ fn assert_live_index_matches_records(storage: &dyn StorageEngine, realm: &RealmI
         indexed, live,
         "{step}: the live index must hold the sessions that are not revoked"
     );
-    // Both created-time indexes hold the same sessions as the live index
-    // (#847).
     for dir in [SortDir::Asc, SortDir::Desc] {
         let prefix = keys::session_created_scan_prefix(dir);
         let created: BTreeSet<Vec<u8>> = storage
@@ -378,8 +358,6 @@ fn every_session_write_path_keeps_the_live_index() {
     assert_live_index_matches_records(storage, &realm, "cleanup sweep");
 }
 
-/// The session-timeout sweep reads each session record a bounded number of
-/// times, not once per page for every page.
 #[test]
 fn the_timeout_sweep_reads_each_session_record_a_bounded_number_of_times() {
     const SESSIONS: usize = 1_000;

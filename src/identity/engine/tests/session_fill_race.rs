@@ -1,15 +1,3 @@
-//! A session-cache fill must never resurrect a session revoked while it ran.
-//!
-//! `get_session_arc` answers a cache miss by reading the session row and
-//! inserting it into the cache. A revocation that lands between that read and
-//! that insert writes the revoked row and evicts the key — which is not in the
-//! cache yet — and then the fill inserts the live session it read. Every later
-//! validation hits the cache and accepts the token: `/revoke` answered 200 and
-//! the token stays active until the process restarts or the cache is flushed.
-//!
-//! The race is driven deterministically: a storage double parks the fill's
-//! read of the session row until the revocation has completed.
-
 use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,8 +7,6 @@ use std::time::Duration;
 
 use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
-/// Parks the first `get` of an armed key, after it has read the row, until
-/// released.
 struct PausingStorage {
     inner: Arc<dyn StorageEngine>,
     armed: Mutex<Option<Vec<u8>>>,
@@ -181,8 +167,6 @@ fn a_revocation_racing_a_session_cache_fill_is_not_undone() {
         .to_string();
     engine.validate_token(&realm, &token).expect("warm");
 
-    // Cold session cache, so the next validation fills it from storage; park
-    // that fill's read of the session row.
     engine.session_cache.store(Arc::new(HashMap::new()));
     let (loaded_tx, loaded_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -200,12 +184,10 @@ fn a_revocation_racing_a_session_cache_fill_is_not_undone() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the validation never read the session row");
 
-    // The fill has read the live row and not yet inserted it.
     engine
         .revoke_session(&realm, session.id())
         .expect("revoke the session");
     release_tx.send(()).expect("release the fill");
-    // Linearised before the revocation, so this one validation may pass.
     let _ = filler.join().expect("filler thread");
 
     let after = engine.validate_token(&realm, &token);

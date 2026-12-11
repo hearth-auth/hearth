@@ -1,15 +1,8 @@
-//! Input validation and normalization for identity fields.
-//!
-//! All validation functions return `Result<String, IdentityError>` where
-//! the `Ok` value is the normalized form of the input.
-
 use unicode_normalization::UnicodeNormalization;
 
 use crate::identity::error::IdentityError;
 use crate::identity::types::PasswordPolicy;
 
-/// Returns `true` if `scheme` looks like a reverse-DNS custom scheme
-/// (e.g. `com.example.myapp`). Used to warn on OAUTH-04.
 fn is_reverse_dns_scheme(scheme: &str) -> bool {
     let parts: Vec<&str> = scheme.split('.').collect();
     if parts.len() < 2 {
@@ -19,41 +12,18 @@ fn is_reverse_dns_scheme(scheme: &str) -> bool {
     tld.len() >= 2 && tld.len() <= 6 && tld.chars().all(|c| c.is_ascii_lowercase())
 }
 
-/// Maximum length for an email address (RFC 5321).
 const MAX_EMAIL_LENGTH: usize = 254;
 
-/// Maximum length for a display name.
 const MAX_DISPLAY_NAME_LENGTH: usize = 256;
 
-/// Maximum length for a password in bytes.
-///
-/// Prevents CPU-based denial-of-service via extremely large inputs to Argon2id.
-/// 1 KiB is generous for any reasonable password while capping cost.
 const MAX_PASSWORD_LENGTH: usize = 1024;
 
-/// Minimum password length enforced unconditionally (HSEC-003 hard floor).
-///
-/// Raised to 12 per NIST SP 800-63B §5.1.1.1.
-/// Realm `password_policy.min_length` may raise this higher but cannot lower it.
-/// The floor applies even when no `PasswordPolicy` is configured for the realm.
 pub(crate) const MIN_PASSWORD_LENGTH_FLOOR: usize = 12;
 
-/// Maximum length for an OAuth client name.
 const MAX_CLIENT_NAME_LENGTH: usize = 256;
 
-/// Maximum length for a redirect URI.
 const MAX_REDIRECT_URI_LENGTH: usize = 2048;
 
-/// Validates and normalizes an email address.
-///
-/// Normalization: trim whitespace, lowercase, NFC normalize.
-///
-/// Validation rules:
-/// - Non-empty after trimming
-/// - Contains exactly one `@` with non-empty local and domain parts
-/// - Domain contains at least one `.`
-/// - No null bytes or control characters
-/// - Maximum 254 characters (after normalization)
 pub(crate) fn validate_email(email: &str) -> Result<String, IdentityError> {
     let normalized: String = email.trim().nfc().collect::<String>().to_lowercase();
 
@@ -69,7 +39,6 @@ pub(crate) fn validate_email(email: &str) -> Result<String, IdentityError> {
         });
     }
 
-    // `:` is the storage key delimiter; reject it to prevent key-injection.
     if normalized.contains(':') {
         return Err(IdentityError::InvalidInput {
             reason: "email must not contain ':'".to_string(),
@@ -109,7 +78,6 @@ pub(crate) fn validate_email(email: &str) -> Result<String, IdentityError> {
         });
     }
 
-    // Check for multiple @ signs
     if normalized.matches('@').count() > 1 {
         return Err(IdentityError::InvalidInput {
             reason: "email must contain exactly one '@'".to_string(),
@@ -119,14 +87,6 @@ pub(crate) fn validate_email(email: &str) -> Result<String, IdentityError> {
     Ok(normalized)
 }
 
-/// Validates and normalizes a display name.
-///
-/// Normalization: trim whitespace, NFC normalize.
-///
-/// Validation rules:
-/// - Non-empty after trimming
-/// - No null bytes
-/// - Maximum 256 characters (after normalization)
 pub(crate) fn validate_display_name(name: &str) -> Result<String, IdentityError> {
     let normalized: String = name.trim().nfc().collect();
 
@@ -153,10 +113,6 @@ pub(crate) fn validate_display_name(name: &str) -> Result<String, IdentityError>
     Ok(normalized)
 }
 
-/// Normalizes a name component (first or last name) for storage.
-///
-/// Unlike `validate_display_name`, empty values are accepted — callers may
-/// lack name data for a user. Only null bytes and length bounds are enforced.
 pub(crate) fn validate_name_part(name: &str, field: &str) -> Result<String, IdentityError> {
     let normalized: String = name.trim().nfc().collect();
 
@@ -177,11 +133,6 @@ pub(crate) fn validate_name_part(name: &str, field: &str) -> Result<String, Iden
     Ok(normalized)
 }
 
-/// Enforces the built-in minimum password length (HSEC-003 hard floor).
-///
-/// Called unconditionally at every password-setting site regardless of whether
-/// a realm `PasswordPolicy` is configured. The floor is [`MIN_PASSWORD_LENGTH_FLOOR`]
-/// characters and cannot be overridden downward by operator configuration.
 pub(crate) fn validate_password_floor(password_bytes: &[u8]) -> Result<(), IdentityError> {
     if password_bytes.len() < MIN_PASSWORD_LENGTH_FLOOR {
         return Err(IdentityError::InvalidInput {
@@ -191,23 +142,12 @@ pub(crate) fn validate_password_floor(password_bytes: &[u8]) -> Result<(), Ident
     Ok(())
 }
 
-/// Enforces a realm's [`PasswordPolicy`] against a candidate password.
-///
-/// The `username` and `email` parameters are used for `not_username` /
-/// `not_email` checks. Pass `None` when the caller does not have that
-/// context (e.g., admin `set_password` without a user object loaded).
-///
-/// Complements `validate_password_length` (which only guards against the
-/// hashing DoS bound) and `validate_password_floor` (which is called
-/// unconditionally before this function).
 pub(crate) fn validate_password_against_policy(
     password_bytes: &[u8],
     policy: &PasswordPolicy,
     username: Option<&str>,
     email: Option<&str>,
 ) -> Result<(), IdentityError> {
-    // HSEC-003: The effective minimum is the greater of the realm-configured
-    // length and the built-in floor. Operators cannot configure below the floor.
     let effective_min = policy
         .min_length
         .unwrap_or(0)
@@ -254,7 +194,6 @@ pub(crate) fn validate_password_against_policy(
     }
     if matches!(policy.not_email, Some(true)) {
         if let Some(addr) = email {
-            // Compare against the full address and against just the local part.
             let addr_lower = addr.to_lowercase();
             let local_lower = addr_lower
                 .split('@')
@@ -275,10 +214,6 @@ pub(crate) fn validate_password_against_policy(
     Ok(())
 }
 
-/// Validates a password length.
-///
-/// Passwords must be between 1 and 1024 bytes. The upper bound prevents
-/// CPU-based denial-of-service via expensive Argon2id hashing on extremely large inputs.
 pub(crate) fn validate_password_length(password_bytes: &[u8]) -> Result<(), IdentityError> {
     if password_bytes.is_empty() {
         return Err(IdentityError::InvalidInput {
@@ -293,7 +228,6 @@ pub(crate) fn validate_password_length(password_bytes: &[u8]) -> Result<(), Iden
     Ok(())
 }
 
-/// Validates an OAuth client name.
 pub(crate) fn validate_client_name(name: &str) -> Result<String, IdentityError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -311,11 +245,8 @@ pub(crate) fn validate_client_name(name: &str) -> Result<String, IdentityError> 
     Ok(trimmed.to_string())
 }
 
-/// Maximum length of an agent endpoint URL.
 const MAX_AGENT_ENDPOINT_URL_LENGTH: usize = 2048;
 
-/// The endpoint an agent request sets (#632): `None` for no value or an empty
-/// string, else the validated URL (see [`validate_agent_endpoint_url`]).
 pub(crate) fn agent_endpoint_url(url: Option<&str>) -> Result<Option<String>, IdentityError> {
     match url {
         None | Some("") => Ok(None),
@@ -326,10 +257,6 @@ pub(crate) fn agent_endpoint_url(url: Option<&str>) -> Result<Option<String>, Id
     }
 }
 
-/// Validates an agent's `endpoint_url` (#632), which the Agent Card serves as
-/// `url` for other agents to call. It must be an absolute `https` URL with a
-/// host, at most 2048 characters, with no whitespace, control character, user
-/// information or fragment.
 fn validate_agent_endpoint_url(url: &str) -> Result<(), IdentityError> {
     let invalid = |reason: &str| IdentityError::InvalidInput {
         reason: format!("endpoint_url {reason}"),
@@ -357,7 +284,6 @@ fn validate_agent_endpoint_url(url: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Validates a redirect URI.
 pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     if uri.is_empty() {
         return Err(IdentityError::InvalidInput {
@@ -371,19 +297,16 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
             ),
         });
     }
-    // RFC 6749 §3.1.2 — fragment components are prohibited
     if uri.contains('#') {
         return Err(IdentityError::InvalidInput {
             reason: "redirect URI must not contain a fragment component".to_string(),
         });
     }
-    // Wildcards are not valid in OAuth redirect URIs
     if uri.contains('*') {
         return Err(IdentityError::InvalidInput {
             reason: "redirect URI must not contain wildcards".to_string(),
         });
     }
-    // Extract and validate the scheme
     let scheme_end = uri.find("://").ok_or_else(|| IdentityError::InvalidInput {
         reason: "redirect URI must contain a scheme (e.g. https://)".to_string(),
     })?;
@@ -391,7 +314,6 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     match scheme.as_str() {
         "https" => {}
         "http" => {
-            // RFC 8252 §8.3 — http only permitted for loopback addresses
             let host_start = scheme_end + 3;
             let host_end = uri[host_start..]
                 .find(['/', ':', '?', '#'])
@@ -406,14 +328,11 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
                 });
             }
         }
-        // Reject dangerous schemes
         "javascript" | "data" | "vbscript" => {
             return Err(IdentityError::InvalidInput {
                 reason: format!("redirect URI scheme '{scheme}' is not permitted"),
             });
         }
-        // Custom/private schemes allowed for native app deep links (RFC 8252).
-        // OAUTH-04: warn when the scheme does not follow reverse-DNS convention.
         _ => {
             if !is_reverse_dns_scheme(&scheme) {
                 tracing::warn!(
@@ -428,29 +347,6 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Validates a client logout URI (`frontchannel_logout_uri` or
-/// `backchannel_logout_uri`).
-///
-/// These two fields are stricter than a redirect URI. A redirect URI is only
-/// ever handed back to the browser as a `Location`, so RFC 8252 native-app
-/// deep links are permitted there. A logout URI is different on both counts:
-///
-/// * the front-channel URI is rendered into an `<iframe src>` **on the Hearth
-///   origin**, so a `javascript:` or `data:` scheme executes script as the
-///   identity provider;
-/// * the back-channel URI is dereferenced by the server itself.
-///
-/// Only `https://` is accepted, except that the front-channel URI also allows
-/// `http://` to a loopback host so a locally-run relying party still works in
-/// development. The back-channel URI has no such exemption: Hearth fetches it
-/// itself, and the SSRF guard refuses loopback at delivery time anyway, so
-/// accepting one at write time would only store a URI that can never be used.
-///
-/// # Errors
-///
-/// Returns [`IdentityError::InvalidInput`] naming `field` when the URI is
-/// empty, over-long, carries a fragment or wildcard, or uses a scheme the
-/// field does not allow.
 pub(crate) fn validate_logout_uri(
     field: &str,
     uri: &str,
@@ -507,31 +403,16 @@ pub(crate) fn validate_logout_uri(
     }
 }
 
-/// Returns `true` when a stored front-channel logout URI is safe to render.
-///
-/// Write-time validation is the primary guard ([`validate_logout_uri`]); this
-/// is the read-side backstop for a client row written before that guard
-/// existed, or by any future path that forgets it.
 #[must_use]
 pub(crate) fn is_allowed_frontchannel_logout_uri(uri: &str) -> bool {
     validate_logout_uri("frontchannel_logout_uri", uri, true).is_ok()
 }
 
-/// Returns `true` when a stored back-channel logout URI is safe to dereference.
-///
-/// Stricter than [`is_allowed_frontchannel_logout_uri`]: no loopback `http`.
-/// The SSRF guard at delivery time is the authority on the destination host;
-/// this only keeps an unusable scheme out of the fan-out.
 #[must_use]
 pub(crate) fn is_allowed_backchannel_logout_uri(uri: &str) -> bool {
     validate_logout_uri("backchannel_logout_uri", uri, false).is_ok()
 }
 
-/// Validates OAuth scope tokens per RFC 6749 §3.3.
-///
-/// Each whitespace-separated token must consist of printable ASCII
-/// characters (U+0021–U+007E) excluding the double-quote (`"`) and
-/// backslash (`\`) characters.
 pub(crate) fn validate_scope_tokens(scope: &str) -> Result<(), IdentityError> {
     for token in scope.split_whitespace() {
         if token.is_empty() {
@@ -551,21 +432,10 @@ pub(crate) fn validate_scope_tokens(scope: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Minimum length for an organization slug.
 const MIN_SLUG_LENGTH: usize = 3;
 
-/// Maximum length for an organization slug.
 const MAX_SLUG_LENGTH: usize = 63;
 
-/// Validates an organization slug.
-///
-/// Slugs are URL-safe identifiers used in URLs and API paths.
-///
-/// Validation rules:
-/// - 3-63 characters
-/// - Lowercase ASCII alphanumeric and hyphens only
-/// - Must start and end with an alphanumeric character
-/// - No consecutive hyphens
 pub(crate) fn validate_slug(slug: &str) -> Result<String, IdentityError> {
     if slug.len() < MIN_SLUG_LENGTH {
         return Err(IdentityError::InvalidInput {
@@ -603,12 +473,6 @@ pub(crate) fn validate_slug(slug: &str) -> Result<String, IdentityError> {
     Ok(slug.to_string())
 }
 
-/// Sub-resource path keywords reserved under `/ui/admin/realms/{name}/...`.
-///
-/// A realm name MUST NOT match any of these because they would shadow a
-/// route segment, making the realm unaddressable. See `openspec/specs/ui-routing/spec.md`
-/// rule R-4. Adding a new sub-resource keyword to the route map MUST also
-/// add it here.
 const RESERVED_REALM_NAMES: &[&str] = &[
     "abuse",
     "admins",
@@ -633,22 +497,8 @@ const RESERVED_REALM_NAMES: &[&str] = &[
     "webhooks",
 ];
 
-/// Maximum length for a realm name.
 const MAX_REALM_NAME_LENGTH: usize = 63;
 
-/// Validates a realm name. Realm names ride in URL paths, so they must
-/// be URL-safe AND must not collide with any admin sub-resource keyword
-/// (R-4 of `openspec/specs/ui-routing/spec.md`).
-///
-/// Allowed characters: ASCII alphanumeric, hyphen, and underscore. This
-/// is intentionally looser than `validate_slug` (which forbids
-/// underscores and uppercase) — realm names predate slugs in the
-/// codebase and many tenants use snake_case. The constraints are exactly
-/// those needed for unambiguous URL routing.
-///
-/// The system realm name (`system`) is rejected by `create_realm`
-/// directly with a distinct error variant; this validator does not
-/// reject it again.
 pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
     if name.is_empty() {
         return Err(IdentityError::InvalidInput {
@@ -679,48 +529,25 @@ pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
     Ok(name.to_string())
 }
 
-/// Returns `true` if the string contains null bytes or ASCII control characters.
 fn contains_null_or_control(s: &str) -> bool {
     s.chars()
         .any(|c| c == '\0' || (c.is_control() && c != '\t'))
 }
 
-/// Exercises the redirect URI validation pipeline on arbitrary bytes.
-///
-/// Intended for fuzz testing: converts bytes to a lossy UTF-8 string and
-/// feeds it through `validate_redirect_uri`. Must never panic — always
-/// returns `Ok` or `Err`.
 pub fn fuzz_validate_redirect_uri(data: &[u8]) {
     let input = String::from_utf8_lossy(data);
     let _ = validate_redirect_uri(&input);
     let _ = validate_scope_tokens(&input);
 }
 
-/// Maximum number of custom attribute key-value pairs per record.
 const MAX_ATTRIBUTE_COUNT: usize = 50;
 
-/// Maximum byte length for an attribute key.
 const MAX_ATTRIBUTE_KEY_LENGTH: usize = 64;
 
-/// Maximum byte length for an attribute value.
 const MAX_ATTRIBUTE_VALUE_LENGTH: usize = 1024;
 
-/// Maximum total byte size (keys + values) for the entire attribute map.
 const MAX_ATTRIBUTE_TOTAL_BYTES: usize = 16 * 1024;
 
-/// Validates a custom attribute map against optional realm-level definitions.
-///
-/// Two modes:
-/// - **Schema-defined** (`definitions` is `Some`): only keys declared in the
-///   definition list are accepted; unknown keys are rejected with
-///   [`IdentityError::InvalidAttribute`]. Required keys must be present.
-/// - **Free-form** (`definitions` is `None`): any non-empty key is accepted;
-///   only size and character limits are enforced.
-///
-/// In both modes the map must not exceed [`MAX_ATTRIBUTE_COUNT`] entries,
-/// keys must not exceed [`MAX_ATTRIBUTE_KEY_LENGTH`] bytes, contain only ASCII
-/// alphanumeric or `._-` characters, and values must not exceed
-/// [`MAX_ATTRIBUTE_VALUE_LENGTH`] bytes.
 pub(crate) fn validate_attributes(
     attrs: &std::collections::BTreeMap<String, String>,
     definitions: Option<&[crate::identity::types::AttributeDefinition]>,
@@ -794,7 +621,6 @@ pub(crate) fn validate_attributes(
         }
     }
 
-    // Check required fields when definitions are present.
     if let Some(defs) = definitions {
         for def in defs.iter().filter(|d| d.required) {
             if !attrs.contains_key(&def.key) {
@@ -811,8 +637,6 @@ pub(crate) fn validate_attributes(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ===== Email validation =====
 
     #[test]
     fn valid_email_passes() {
@@ -896,15 +720,12 @@ mod tests {
 
     #[test]
     fn email_unicode_normalized() {
-        // é as decomposed (e + combining accent) vs composed
-        let decomposed = "caf\u{0065}\u{0301}@example.com"; // e + combining acute
-        let composed = "caf\u{00E9}@example.com"; // precomposed é
+        let decomposed = "caf\u{0065}\u{0301}@example.com";
+        let composed = "caf\u{00E9}@example.com";
         let result1 = validate_email(decomposed).expect("valid");
         let result2 = validate_email(composed).expect("valid");
         assert_eq!(result1, result2, "NFC normalization should make them equal");
     }
-
-    // ===== Display name validation =====
 
     #[test]
     fn valid_display_name_passes() {
@@ -964,8 +785,6 @@ mod tests {
         let result = validate_display_name("Alice McSmith").expect("valid");
         assert_eq!(result, "Alice McSmith");
     }
-
-    // ===== Slug validation =====
 
     #[test]
     fn valid_slug_passes() {
@@ -1046,8 +865,6 @@ mod tests {
         let err = validate_slug("acme_corp").expect_err("should fail");
         assert!(matches!(err, IdentityError::InvalidInput { .. }));
     }
-
-    // ===== Attribute validation =====
 
     use crate::identity::error::IdentityError;
     use crate::identity::types::{AttributeDefinition, AttributeType};

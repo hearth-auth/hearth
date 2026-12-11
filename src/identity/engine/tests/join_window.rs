@@ -1,13 +1,3 @@
-//! The start-up windows of a cluster node.
-//!
-//! A node that joins a running cluster (`cluster.join_existing`) waits in
-//! its start-up window with no deadline, and logs the command that adds it
-//! every 30 s (`cluster-membership-changes` design decision 4). A node that
-//! leads while it still applies its log backlog has its reads fenced, so it
-//! waits in either window until they are served (#983). A start-up read
-//! fenced after the window opened does not end start-up either: the node
-//! waits in the window again and reads again (#991).
-
 use super::*;
 
 use std::collections::VecDeque;
@@ -19,18 +9,10 @@ use crate::identity::StartUpWindow;
 
 use crate::storage::{ClusterUnavailableCause, ScanEntry, StorageDurabilityHandle, StorageError};
 
-/// Reads are served.
 const SERVED: u8 = 0;
-/// Reads are fenced: the node applies a log backlog (replication lag).
 const LAG_FENCED: u8 = 1;
-/// Reads fail with an I/O error.
 const FAILING: u8 = 2;
 
-/// A cluster node's storage. `leads` says whether it proposes writes
-/// itself (the Raft leader); `reads` says how it answers a read, and
-/// `row_reads` how the next reads of the system-realm row answer, one entry
-/// per read, before `reads` applies to them again. Writes always pass
-/// through; `written` records the system-realm keys written through it.
 struct NodeStorage {
     inner: Arc<dyn StorageEngine>,
     leads: AtomicBool,
@@ -48,7 +30,6 @@ impl NodeStorage {
         self.reads.store(reads, Ordering::SeqCst);
     }
 
-    /// Queues how the next reads of the system-realm row answer.
     fn script_row_reads(&self, reads: &[u8]) {
         self.row_reads
             .lock()
@@ -56,7 +37,6 @@ impl NodeStorage {
             .extend(reads);
     }
 
-    /// How many writes through this node wrote `key` in the system realm.
     fn writes_of(&self, key: &[u8]) -> usize {
         self.written
             .lock()
@@ -66,7 +46,6 @@ impl NodeStorage {
             .count()
     }
 
-    /// Records the keys of a write, when it writes the system realm.
     fn record<'k>(&self, realm_id: &RealmId, keys: impl IntoIterator<Item = &'k [u8]>) {
         if keys::is_system_realm(realm_id) {
             self.written
@@ -76,12 +55,10 @@ impl NodeStorage {
         }
     }
 
-    /// The error a read returns now, if any.
     fn read_error(&self) -> Option<StorageError> {
         Self::error_of(self.reads.load(Ordering::SeqCst))
     }
 
-    /// The error a read answered as `reads` returns, if any.
     fn error_of(reads: u8) -> Option<StorageError> {
         match reads {
             LAG_FENCED => Some(StorageError::ClusterUnavailable {
@@ -193,7 +170,6 @@ impl StorageEngine for NodeStorage {
     }
 }
 
-/// Collects what the subscriber writes, for the test to read.
 #[derive(Clone, Default)]
 struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -202,7 +178,6 @@ impl Capture {
         String::from_utf8_lossy(&self.0.lock().expect("capture mutex")).into_owned()
     }
 
-    /// The number of lines the start-up windows logged so far.
     fn lines(&self) -> usize {
         self.text()
             .lines()
@@ -228,11 +203,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
     }
 }
 
-/// The command the window logs in this test.
 const ADD_COMMAND: &str = "hearth cluster members add --node-id 4 --address 10.0.0.4:8421";
 
-/// What [`node`] returns: the log capture and its subscriber guard, the
-/// store's directory, the store itself, and the node's storage over it.
 struct Node {
     capture: Capture,
     _guard: tracing::subscriber::DefaultGuard,
@@ -242,15 +214,11 @@ struct Node {
 }
 
 impl Node {
-    /// The node's storage, as the windows take it.
     fn storage(&self) -> Arc<dyn StorageEngine> {
         Arc::clone(&self.stub) as Arc<dyn StorageEngine>
     }
 }
 
-/// A tracing subscriber that writes into a [`Capture`] at `INFO`, and an
-/// empty store behind a [`NodeStorage`] that does not lead and serves
-/// reads, as on a learner.
 fn node() -> Node {
     let capture = Capture::default();
     let subscriber = tracing_subscriber::fmt()
@@ -279,8 +247,6 @@ fn node() -> Node {
     }
 }
 
-/// Writes the system-realm row into `store`, as replication or a copied
-/// store would.
 fn hold_the_system_realm(store: &Arc<dyn StorageEngine>) {
     let system = keys::system_realm_id();
     store
@@ -288,9 +254,6 @@ fn hold_the_system_realm(store: &Arc<dyn StorageEngine>) {
         .expect("put");
 }
 
-/// The identity engine's start-up over `storage`, as `serve` runs it once
-/// the window opens: it reads the start-up write set, and writes it when it
-/// is absent.
 fn start_identity(
     storage: &Arc<dyn StorageEngine>,
 ) -> Result<EmbeddedIdentityEngine, IdentityError> {
@@ -310,16 +273,10 @@ fn start_identity(
     )
 }
 
-/// Runs the whole start-up write set into `store`, as the cluster's first
-/// leader did; the system-realm row is its last write.
 fn run_the_start_up_set(store: &Arc<dyn StorageEngine>) {
     drop(start_identity(store).expect("start-up write set"));
 }
 
-/// Design decision 4: a joining node waits past the 120 s start-up deadline
-/// of a cold cluster, logging the command that adds it at once and then
-/// every 30 s until it is added. Once added it stops logging the command,
-/// and goes on once the system realm has replicated to it.
 #[tokio::test(start_paused = true)]
 async fn a_joining_node_waits_with_no_deadline_and_logs_the_add_command() {
     let n = node();
@@ -362,9 +319,6 @@ async fn a_joining_node_waits_with_no_deadline_and_logs_the_add_command() {
         .expect("the window opens once the system realm has replicated");
 }
 
-/// A joining node started on a copy of the seeded store the members started
-/// from holds the system realm before it is added. No leader takes its start-up writes until it
-/// is, so the window stays closed until then.
 #[tokio::test(start_paused = true)]
 async fn a_joining_node_on_a_copied_store_waits_until_it_is_added() {
     let n = node();
@@ -389,17 +343,10 @@ async fn a_joining_node_on_a_copied_store_waits_until_it_is_added() {
         .expect("the window opens once the node is added");
 }
 
-/// #983: a replace makes the joining node a voter, and it wins an election
-/// while it still applies its log backlog. It leads, so it accepts writes,
-/// but its reads are fenced (replication lag): the identity engine's first
-/// read failed and the process exited with code 1. The window stays closed
-/// until its reads are served, and logs at most one line per 30 s.
 #[tokio::test(start_paused = true)]
 async fn a_joining_node_that_leads_while_it_applies_its_backlog_waits_for_its_reads() {
     let n = node();
     let storage = n.storage();
-    // The installed snapshot holds the start-up write set; the backlog after
-    // it is not applied yet.
     run_the_start_up_set(&n.inner);
     n.stub.set_leads(true);
     n.stub.set_reads(LAG_FENCED);
@@ -436,10 +383,6 @@ async fn a_joining_node_that_leads_while_it_applies_its_backlog_waits_for_its_re
     start_identity(&storage).expect("start-up completes");
 }
 
-/// A joining node never runs the start-up write set: the cluster it joins
-/// ran it. One that leads before the system realm has been applied here
-/// waits for it, rather than writing a second set (a new global signing
-/// key) over the cluster's.
 #[tokio::test(start_paused = true)]
 async fn a_joining_node_that_leads_waits_for_the_system_realm() {
     let n = node();
@@ -463,9 +406,6 @@ async fn a_joining_node_that_leads_waits_for_the_system_realm() {
         .expect("the window opens once the system realm has been applied here");
 }
 
-/// A read error other than the replication-lag fence is not waited out: a
-/// leading node goes on, and the identity engine's start-up reads report
-/// the error, which stops start-up.
 #[tokio::test(start_paused = true)]
 async fn a_joining_leader_whose_reads_fail_goes_on_and_start_up_reports_it() {
     let n = node();
@@ -487,10 +427,6 @@ async fn a_joining_leader_whose_reads_fail_goes_on_and_start_up_reports_it() {
     );
 }
 
-/// #983, the cold-start window: a restarted voter that wins an election
-/// while it still applies entries it had not seen committed leads, but its
-/// reads are fenced. The window stays closed until they are served, and
-/// logs at most one line per 30 s.
 #[tokio::test(start_paused = true)]
 async fn a_cold_start_leader_that_applies_its_backlog_waits_for_its_reads() {
     let n = node();
@@ -528,9 +464,6 @@ async fn a_cold_start_leader_that_applies_its_backlog_waits_for_its_reads() {
     start_identity(&storage).expect("start-up completes");
 }
 
-/// The cold-start window keeps its deadline. A leader still fenced at the
-/// deadline fails start-up with an error that names the backlog, not a
-/// missing leader.
 #[tokio::test(start_paused = true)]
 async fn a_cold_start_leader_still_fenced_at_the_deadline_names_its_backlog() {
     let n = node();
@@ -552,8 +485,6 @@ async fn a_cold_start_leader_still_fenced_at_the_deadline_names_its_backlog() {
     );
 }
 
-/// The cold-start window, a read error other than the replication-lag
-/// fence: a leader goes on, and start-up reports the error.
 #[tokio::test(start_paused = true)]
 async fn a_cold_start_leader_whose_reads_fail_goes_on_and_start_up_reports_it() {
     let n = node();
@@ -574,7 +505,6 @@ async fn a_cold_start_leader_whose_reads_fail_goes_on_and_start_up_reports_it() 
     );
 }
 
-/// Whether `err` is the replication-lag fence refusing a read.
 fn is_lag_fence(err: &IdentityError) -> bool {
     matches!(
         err,
@@ -588,12 +518,6 @@ fn is_lag_fence(err: &IdentityError) -> bool {
     )
 }
 
-/// #991, as Jepsen found it: a learner that catches up holds the installed
-/// start-up set. Its window opens on one served read of the system-realm
-/// row, and the identity engine's next read is fenced (replication lag):
-/// the backlog grows and shrinks as entries arrive. Start-up exited with
-/// code 1. It now waits in the window again and loads once its reads are
-/// served. A start-up read after the load waits the same way.
 #[tokio::test(start_paused = true)]
 async fn a_learner_whose_read_is_fenced_after_its_window_opened_waits_and_loads() {
     let n = node();
@@ -621,8 +545,6 @@ async fn a_learner_whose_read_is_fenced_after_its_window_opened_waits_and_loads(
         n.capture.text()
     );
 
-    // The start-up reads after the load (`serve` checks the system realm's
-    // MFA policy and `server.default_realm`) wait the same way.
     n.stub.script_row_reads(&[SERVED, LAG_FENCED, LAG_FENCED]);
     let system = keys::system_realm_id();
     let realm = tokio::time::timeout(
@@ -636,10 +558,6 @@ async fn a_learner_whose_read_is_fenced_after_its_window_opened_waits_and_loads(
     assert!(n.capture.lines() <= 1, "{}", n.capture.text());
 }
 
-/// #991, the cold-start window: a restarted follower that is far behind
-/// holds the system realm, so its window opens on the first served read,
-/// and the identity engine's next read can be fenced. It waits and loads
-/// within the start-up window.
 #[tokio::test(start_paused = true)]
 async fn a_restarted_follower_whose_read_is_fenced_after_its_window_opened_waits_and_loads() {
     let n = node();
@@ -658,9 +576,6 @@ async fn a_restarted_follower_whose_read_is_fenced_after_its_window_opened_waits
     .expect("a fenced read does not end start-up");
 }
 
-/// A learner whose reads stay fenced after its window opened waits with no
-/// deadline, and logs at most one line per 30 s in all, however often it
-/// waits in the window again.
 #[tokio::test(start_paused = true)]
 async fn a_learner_fenced_for_long_after_its_window_opened_logs_at_most_every_30_s() {
     let n = node();
@@ -698,9 +613,6 @@ async fn a_learner_fenced_for_long_after_its_window_opened_logs_at_most_every_30
         .expect("the engine loads");
 }
 
-/// The cold start keeps its deadline: a follower whose reads stay fenced
-/// after its window opened waits until 120 s after start-up began, then
-/// fails with an error that names its backlog, not a missing leader.
 #[tokio::test(start_paused = true)]
 async fn a_restarted_follower_fenced_until_the_deadline_names_its_backlog() {
     let n = node();
@@ -733,8 +645,6 @@ async fn a_restarted_follower_fenced_until_the_deadline_names_its_backlog() {
     );
 }
 
-/// Only the replication-lag fence is waited out: another read error after
-/// the window opened ends start-up at once.
 #[tokio::test(start_paused = true)]
 async fn a_read_that_fails_for_another_reason_after_the_window_opened_ends_start_up() {
     let n = node();
@@ -758,16 +668,11 @@ async fn a_read_that_fails_for_another_reason_after_the_window_opened_ends_start
     );
 }
 
-/// A cold-start leader runs the start-up write set. When the fence cuts the
-/// set after the global signing key was written, the leader waits in the
-/// window and runs the set again: it reads the key back and writes no
-/// second one, then writes the system realm once.
 #[tokio::test(start_paused = true)]
 async fn a_leader_whose_start_up_set_is_cut_by_the_fence_writes_each_row_once() {
     let n = node();
     let storage = n.storage();
     n.stub.set_leads(true);
-    // The window reads no set; the constructor's read of the row is fenced.
     n.stub.script_row_reads(&[SERVED, LAG_FENCED, LAG_FENCED]);
     let mut attempts = 0;
 
@@ -801,10 +706,6 @@ async fn a_leader_whose_start_up_set_is_cut_by_the_fence_writes_each_row_once() 
     );
 }
 
-/// The start-up write set runs on the leader only. When the fence cuts it
-/// and the node loses the leadership while it waits, the new leader
-/// completes the set. The node waits in the window again until the system
-/// realm has been applied here, and then writes nothing.
 #[tokio::test(start_paused = true)]
 async fn a_leader_that_loses_the_leadership_while_it_waits_writes_no_more_of_the_set() {
     let n = node();
@@ -824,8 +725,6 @@ async fn a_leader_that_loses_the_leadership_while_it_waits_writes_no_more_of_the
                     outcome.as_ref().err().is_some_and(is_lag_fence),
                     "the fence cut the first run"
                 );
-                // Another node wins the election and completes the set,
-                // which replicates here.
                 n.stub.set_leads(false);
                 run_the_start_up_set(&n.inner);
             }

@@ -1,9 +1,3 @@
-//! The daily audit prune of one realm: A-25 `retention_days` and `max_rows`,
-//! and the A-24 quotas `max_audit_rows` and `max_disk_bytes`.
-//!
-//! The server runs [`run_audit_pruner`], which calls [`prune_realm_audit`] for
-//! every realm on the [`PruneSchedule`].
-
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,30 +9,17 @@ use crate::core::{Clock, PageRequest, Timestamp, MAX_PAGE_LIMIT};
 use crate::identity::{IdentityEngine, Realm};
 use crate::storage::StorageEngine;
 
-/// When the audit pruner runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PruneSchedule {
-    /// The time from the start of the pruner to its first sweep.
     pub first_delay: Duration,
-    /// The time between two sweeps.
     pub interval: Duration,
 }
 
-/// The time from server startup to the first sweep (#645).
-///
-/// Before, the first sweep ran 24 h after startup, so a server that restarted
-/// more often than once a day never pruned. A sweep is cheap when there is
-/// nothing to delete (it counts keys), and it deletes in bounded batches that
-/// each hold the realm's chain lock only briefly (#735). So each restart can
-/// sweep once. The delay keeps the sweep out of the startup work.
 pub const FIRST_SWEEP_DELAY: Duration = Duration::from_secs(60);
 
-/// The time between two sweeps.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Default for PruneSchedule {
-    /// The server schedule: the first sweep [`FIRST_SWEEP_DELAY`] after
-    /// startup, then every [`SWEEP_INTERVAL`].
     fn default() -> Self {
         Self {
             first_delay: FIRST_SWEEP_DELAY,
@@ -47,10 +28,6 @@ impl Default for PruneSchedule {
     }
 }
 
-/// Runs the audit prune sweep of every realm on `schedule`, for ever.
-///
-/// Each sweep reads the realm list page by page and calls
-/// [`prune_realm_audit`] for each realm at `clock.now()`.
 pub async fn run_audit_pruner(
     audit: Arc<dyn AuditEngine>,
     identity: Arc<dyn IdentityEngine>,
@@ -71,8 +48,6 @@ pub async fn run_audit_pruner(
     }
 }
 
-/// Runs [`prune_realm_audit`] for every realm at `now`. Returns the number of
-/// realms swept.
 pub fn prune_all_realms(
     audit: &dyn AuditEngine,
     identity: &dyn IdentityEngine,
@@ -101,31 +76,14 @@ pub fn prune_all_realms(
     }
 }
 
-/// What one realm's daily audit prune did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuditPruneReport {
-    /// Events deleted because they were older than `retention_days`.
     pub deleted_by_age: u64,
-    /// Events deleted because the realm held more than `row_limit` events.
     pub deleted_by_rows: u64,
-    /// The row limit applied: the lower of the audit `max_rows` and the realm
-    /// quota `max_audit_rows`. `None` when neither is set.
     pub row_limit: Option<u64>,
-    /// The realm's storage use in bytes (keys plus values). `None` when
-    /// `max_disk_bytes` is not set or the sample failed.
     pub usage_bytes: Option<u64>,
 }
 
-/// Runs the daily audit prune for `realm` at `now`:
-///
-/// 1. Deletes the events older than the audit `retention_days` (`0` = off).
-/// 2. Deletes the oldest events above the row limit, the lower of the audit
-///    `max_rows` and the quota `max_audit_rows` (#630).
-/// 3. When the quota `max_disk_bytes` is set, measures the realm's storage
-///    and warns at or above it. It never blocks a write.
-///
-/// A failed step is logged at `warn`, and the later steps still run. Counting
-/// and measuring read no more than one entry at a time.
 pub fn prune_realm_audit(
     audit: &dyn AuditEngine,
     storage: &dyn StorageEngine,
@@ -191,8 +149,6 @@ pub fn prune_realm_audit(
     }
 
     if let Some(limit) = quotas.and_then(|q| q.max_disk_bytes) {
-        // Walk every entry of the realm one at a time (#630): a value scan of
-        // the whole realm held all of it in memory at once.
         let mut usage: u64 = 0;
         let walk = storage.visit_entries(realm.id(), b"", &[0xFF; 256], &mut |key, value| {
             usage = usage.saturating_add((key.len() + value.len()) as u64);

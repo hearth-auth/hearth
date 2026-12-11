@@ -1,15 +1,3 @@
-//! `GithubConnector` — OAuth2 (not OIDC) relying-party for GitHub.
-//!
-//! GitHub speaks OAuth 2.0 only; there's no ID token, no JWKS, no
-//! discovery. Identity extraction goes through `GET /user` plus (for
-//! private emails) `GET /user/emails`. Both endpoints require the
-//! `User-Agent` header — GitHub rejects requests without one.
-//!
-//! `email_verified` is asserted as `true` only for an address GitHub
-//! reports as verified in `/user/emails`. The public profile email
-//! (`/user.email`) is never trusted on its own — it is accepted only when
-//! it also appears as a verified row (S5 / HEA-1751).
-
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -20,7 +8,6 @@ use crate::identity::federation::state::pkce_s256_challenge;
 use crate::identity::federation::types::{ExternalIdentity, IdpConfig, IdpKind, StateBag};
 use crate::identity::IdentityError;
 
-/// GitHub OAuth2 connector.
 pub struct GithubConnector {
     config: IdpConfig,
     http: Arc<dyn FederationHttpTransport>,
@@ -28,7 +15,6 @@ pub struct GithubConnector {
 }
 
 impl GithubConnector {
-    /// Creates a new GitHub connector.
     pub fn new(
         config: IdpConfig,
         http: Arc<dyn FederationHttpTransport>,
@@ -75,7 +61,6 @@ impl IdpConnector for GithubConnector {
     }
 
     fn exchange(&self, code: &str, state: &StateBag) -> Result<ExternalIdentity, IdentityError> {
-        // 1. Exchange code for an access token.
         let body = form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "authorization_code")
             .append_pair("code", code)
@@ -111,7 +96,6 @@ impl IdpConnector for GithubConnector {
             }
         })?;
 
-        // 2. GET /user with the access token.
         let userinfo_url = self
             .config
             .userinfo_endpoint
@@ -142,7 +126,7 @@ impl IdpConnector for GithubConnector {
         }
         #[derive(Deserialize)]
         struct UserResp {
-            id: serde_json::Value, // numeric; stringify for external_sub
+            id: serde_json::Value,
             login: String,
             #[serde(default)]
             name: Option<String>,
@@ -158,18 +142,9 @@ impl IdpConnector for GithubConnector {
             }
         })?;
 
-        // 3. GitHub's `/user.email` is the account's *public profile* email,
-        //    which GitHub does NOT guarantee has been verified. Trusting it
-        //    as verified is an account-takeover vector (S5 / HEA-1751): a
-        //    user can set an arbitrary unverified address there and, if we
-        //    auto-link on verified email, take over a matching local
-        //    account. We therefore always confirm against `/user/emails`
-        //    and only accept an address that appears as a verified row.
         let verified = fetch_verified_emails(&*self.http, &token.access_token);
         let (email, email_verified) = resolve_verified_email(user.email.as_deref(), &verified);
 
-        // GitHub doesn't split names; leave first/last empty so the engine
-        // can synthesize display_name from the existing `display_name` field.
         Ok(ExternalIdentity {
             idp_id: self.config.id.clone(),
             external_sub: user
@@ -188,12 +163,6 @@ impl IdpConnector for GithubConnector {
     }
 }
 
-/// Fetches the caller's GitHub email addresses and returns only the
-/// verified rows as `(email, primary)` pairs.
-///
-/// Unverified rows are dropped. Returns an empty vec when the call fails,
-/// the token lacks the `user:email` scope, or the body cannot be parsed —
-/// callers treat "no verified rows" as "no trusted email".
 fn fetch_verified_emails(
     http: &dyn FederationHttpTransport,
     access_token: &str,
@@ -233,13 +202,6 @@ fn fetch_verified_emails(
         .collect()
 }
 
-/// Chooses a trusted email from GitHub's *verified* address list.
-///
-/// The public profile email (`/user.email`) is only accepted when it also
-/// appears among the verified rows. Otherwise we fall back to the verified
-/// primary, then any verified address. When nothing is verified we return
-/// an empty, unverified result so downstream auto-linking is disabled (a
-/// caller must never auto-link on an unverified address — see S5).
 fn resolve_verified_email(
     public_email: Option<&str>,
     verified: &[(String, bool)],
@@ -321,7 +283,6 @@ mod tests {
             url.contains("scope=read%3Auser+user%3Aemail")
                 || url.contains("scope=read%3Auser%20user%3Aemail")
         );
-        // No OIDC nonce for GitHub.
         assert!(!url.contains("nonce="));
     }
 
@@ -341,8 +302,6 @@ mod tests {
             200,
             r#"{"id":42,"login":"alice","name":"Alice","email":"alice@example.com","avatar_url":"https://a/"}"#,
         );
-        // The public profile email is only trusted because it also appears
-        // as a verified row in /user/emails.
         stub.stub(
             "GET",
             "https://api.github.com/user/emails",
@@ -360,9 +319,6 @@ mod tests {
 
     #[test]
     fn github_exchange_does_not_trust_unconfirmed_public_email() {
-        // S5 regression: /user.email is present but /user/emails reports it
-        // as UNVERIFIED. The public profile address must NOT be trusted or
-        // marked verified — otherwise it becomes an account-takeover vector.
         let cfg = gh_config();
         let stub = Arc::new(StubFederationTransport::new());
         stub.stub(

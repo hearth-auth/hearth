@@ -1,22 +1,3 @@
-//! The merger of the trigram search index (#644): it applies the outbox
-//! entries of a realm to the posting blocks. See `identity/search_index.rs`.
-//!
-//! One merge reads up to `max_entries` outbox keys, reads the current record
-//! and forward entry of each user that they name, and writes the changed
-//! posting blocks, forward entries, docid map entries and the next docid in
-//! one batch, with a delete of each outbox key that it read. A write that
-//! lands after the merge read a record also put a new outbox key, so a later
-//! merge indexes that user again. Only one merge runs at a time.
-//!
-//! A merge reads the outbox from the last key that the previous merge of
-//! the realm applied (its cursor), not from the prefix start (#870). The
-//! keys that earlier merges deleted stay as tombstones until a compaction
-//! removes them, and a read from the prefix start passes all of them, so
-//! each batch was slower than the batch before it. At the end of the prefix
-//! the read goes back to the prefix start, so a key that sorts before the
-//! cursor is read in the next pass. The cursor is in memory only: after a
-//! restart the first read starts at the prefix start.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
@@ -27,19 +8,14 @@ use crate::identity::search_index::{self as si, PostingBlock, Trigram};
 
 use super::EmbeddedIdentityEngine;
 
-/// One change of a posting block: add or remove the docid with this offset.
 type BlockChange = (u16, bool);
 
 impl EmbeddedIdentityEngine {
-    /// Applies up to `max_entries` outbox entries of `realm_id` to the search
-    /// index, and returns the number of entries it applied.
     pub(crate) fn merge_search_outbox(
         &self,
         realm_id: &RealmId,
         max_entries: usize,
     ) -> Result<usize, IdentityError> {
-        // The lock guards no data: a panic in a merge leaves nothing
-        // half-written, so a poisoned lock is safe to take.
         let mut cursors = self
             .search_merge_lock
             .lock()
@@ -135,14 +111,10 @@ impl EmbeddedIdentityEngine {
         self.storage
             .write_batch(realm_id, &puts, &deletes)
             .map_err(Self::storage_err)?;
-        // Only after the write: a failed merge reads the same keys again.
         cursors.insert(realm_id.clone(), last);
         Ok(outbox.len())
     }
 
-    /// Up to `max` outbox keys of `realm_id`: first the keys from `cursor` to
-    /// the end of the prefix, then the keys from the prefix start to `cursor`.
-    /// Without a cursor, the read starts at the prefix start.
     fn read_outbox(
         &self,
         realm_id: &RealmId,
@@ -161,8 +133,6 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    /// Adds the outbox keys in `[start, end)` to `out`, until `out` holds
-    /// `max` keys.
     fn visit_outbox(
         &self,
         realm_id: &RealmId,
@@ -183,7 +153,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// The next free docid of `realm_id`.
     fn read_next_docid(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
         let bytes = self
             .storage

@@ -1,46 +1,14 @@
-//! Sort indexes of user records (#644).
-//!
-//! A sorted user list walks one index in key order and reads one page of user
-//! records, instead of a load and sort of every user. There is one index per
-//! sort column and direction. Email ascending uses the email index
-//! (`usr:email:{email}` → user id), so this module adds seven:
-//!
-//! | Index | Key |
-//! |-------|-----|
-//! | email, descending | `usr:sort:email:d:` + `!email` + `0xFF` + `!uuid` |
-//! | name, ascending | `usr:sort:name:a:` + `lower(name)` + `0x00` + `uuid` |
-//! | name, descending | `usr:sort:name:d:` + `!lower(name)` + `0xFF` + `!uuid` |
-//! | status, ascending | `usr:sort:status:a:` + `rank` + `uuid` |
-//! | status, descending | `usr:sort:status:d:` + `!rank` + `!uuid` |
-//! | created, ascending | `usr:sort:created:a:` + `be(created)` + `uuid` |
-//! | created, descending | `usr:sort:created:d:` + `!be(created)` + `!uuid` |
-//!
-//! `!` is the bitwise complement of each byte, so a descending index walks in
-//! exactly the reverse order of the ascending one. The terminator after a
-//! string (`0x00` ascending, `0xFF` descending) keeps a shorter string in its
-//! place: UTF-8 text never holds either byte. The last 16 bytes of every key
-//! give the user id. Values are empty.
-//!
-//! Each write of a user record writes all seven entries of the new value in
-//! the same batch, and deletes only the old entries that differ. A race of
-//! two writes can then leave a stale entry but never drop a needed one, and a
-//! reader skips an entry whose record no longer matches it.
-
 use crate::core::UserId;
 use crate::identity::keys;
 use crate::identity::search::{SortDir, UserSortField};
 use crate::identity::types::{User, UserStatus};
 
-/// One put of a write batch.
 pub(crate) type IndexPut = (Vec<u8>, Vec<u8>);
 
-/// The first bytes of every sort index key except email ascending.
 const SORT_PREFIX: &str = "usr:sort:";
 
-/// The length of the raw user id at the end of every sort index key.
 const ID_LEN: usize = 16;
 
-/// The sort indexes this module keeps: every pair but email ascending.
 const KEPT: [(UserSortField, SortDir); 7] = [
     (UserSortField::Email, SortDir::Desc),
     (UserSortField::Name, SortDir::Asc),
@@ -60,8 +28,6 @@ fn column_name(field: UserSortField) -> &'static str {
     }
 }
 
-/// The status rank of the sort order: Active, then PendingVerification,
-/// then Disabled.
 fn status_rank(status: UserStatus) -> u8 {
     match status {
         UserStatus::Active => 0,
@@ -70,7 +36,6 @@ fn status_rank(status: UserStatus) -> u8 {
     }
 }
 
-/// The scan prefix of the index for `field` and `dir`.
 pub(crate) fn index_prefix(field: UserSortField, dir: SortDir) -> Vec<u8> {
     if (field, dir) == (UserSortField::Email, SortDir::Asc) {
         return keys::user_email_scan_prefix();
@@ -82,7 +47,6 @@ pub(crate) fn index_prefix(field: UserSortField, dir: SortDir) -> Vec<u8> {
     format!("{SORT_PREFIX}{}:{dir}:", column_name(field)).into_bytes()
 }
 
-/// The key of `user` in the index for `field` and `dir`.
 pub(crate) fn index_key(user: &User, field: UserSortField, dir: SortDir) -> Vec<u8> {
     if (field, dir) == (UserSortField::Email, SortDir::Asc) {
         return keys::encode_user_email(user.email());
@@ -91,7 +55,6 @@ pub(crate) fn index_key(user: &User, field: UserSortField, dir: SortDir) -> Vec<
         UserSortField::Email => user.email().as_bytes().to_vec(),
         UserSortField::Name => user.display_name().to_lowercase().into_bytes(),
         UserSortField::Status => vec![status_rank(user.status())],
-        // The sign bit flipped: a signed time sorts as unsigned bytes.
         #[allow(clippy::cast_sign_loss)]
         UserSortField::Created => ((user.created_at().as_micros() as u64) ^ (1 << 63))
             .to_be_bytes()
@@ -114,23 +77,18 @@ pub(crate) fn index_key(user: &User, field: UserSortField, dir: SortDir) -> Vec<
     key
 }
 
-/// The scan prefix of the users with `status` in the status ascending
-/// index. In it, the users of one status are in user-id order.
 pub(crate) fn status_walk_prefix(status: UserStatus) -> Vec<u8> {
     let mut prefix = index_prefix(UserSortField::Status, SortDir::Asc);
     prefix.push(status_rank(status));
     prefix
 }
 
-/// The key of `user_id` in the status ascending index, for a user with
-/// `status`.
 pub(crate) fn status_walk_key(status: UserStatus, user_id: &UserId) -> Vec<u8> {
     let mut key = status_walk_prefix(status);
     key.extend_from_slice(user_id.as_uuid().as_bytes());
     key
 }
 
-/// The user id that an index entry points at.
 pub(crate) fn entry_user_id(
     field: UserSortField,
     dir: SortDir,
@@ -151,13 +109,6 @@ pub(crate) fn entry_user_id(
     Some(UserId::new(uuid::Uuid::from_bytes(id)))
 }
 
-/// The index writes for a change of a user record from `old` to `new`
-/// (`None`: the record does not exist): `(puts, deletes)`. The email
-/// ascending index is the email index, which its own writers keep.
-///
-/// The puts also hold the search outbox entry when the change touches the
-/// indexed text (see [`crate::identity::search_index`]), so a caller must
-/// write the puts also when the record goes.
 pub(crate) fn index_writes(
     old: Option<&User>,
     new: Option<&User>,
@@ -178,8 +129,6 @@ pub(crate) fn index_writes(
     (puts, deletes)
 }
 
-/// Decodes a stored user record, for a writer that copies raw records and
-/// must still write their index entries (the cross-realm move).
 pub(crate) fn decode_record(bytes: &[u8]) -> Option<User> {
     crate::codec::decode::<crate::identity::types::user::UserStorageRecord>(bytes)
         .ok()
@@ -220,7 +169,6 @@ mod tests {
         }
     }
 
-    /// The order a sorted list promises: the column, then the user id.
     fn expected_order(users: &[User], field: UserSortField, dir: SortDir) -> Vec<UserId> {
         let mut sorted: Vec<&User> = users.iter().collect();
         sorted.sort_by(|a, b| {
@@ -303,7 +251,6 @@ mod tests {
 
     #[test]
     fn a_new_record_puts_seven_entries_and_a_removed_one_deletes_them() {
-        // Each side also puts one search outbox entry (#644).
         let u = user("a@x.io", "A", UserStatus::Active, 1);
         let (puts, deletes) = index_writes(None, Some(&u));
         assert_eq!((puts.len(), deletes.len()), (7 + 1, 0));
@@ -321,7 +268,6 @@ mod tests {
         let mut new = old.clone();
         new.set_display_name("B".to_string());
         let (puts, deletes) = index_writes(Some(&old), Some(&new));
-        // The name change also puts one search outbox entry (#644).
         assert_eq!(puts.len(), 7 + 1);
         let mut expected = vec![
             index_key(&old, UserSortField::Name, SortDir::Asc),

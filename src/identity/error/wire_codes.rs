@@ -1,14 +1,6 @@
-//! Wire error codes for `IdentityError`.
-
 use super::IdentityError;
 
 impl IdentityError {
-    /// Returns the stable wire error code for this variant, or `None` for
-    /// server-side (5xx) errors where leaking detail would be inappropriate.
-    ///
-    /// This keeps the cross-layer variant match inside the identity crate so
-    /// the protocol layer can call `err.wire_error_code()` without pattern-
-    /// matching on identity internals.
     #[allow(clippy::too_many_lines)]
     pub fn wire_error_code(&self) -> Option<&'static str> {
         match self {
@@ -103,8 +95,6 @@ impl IdentityError {
             Self::PasswordResetTokenInvalid => Some("HEARTH_PASSWORD_RESET_TOKEN_INVALID"),
             Self::EmailChangeTokenInvalid => Some("HEARTH_EMAIL_CHANGE_TOKEN_INVALID"),
             Self::SilentAuthRateLimited => Some("HEARTH_SILENT_AUTH_RATE_LIMITED"),
-            // Load shedding, reported with the rate-limit code clients already
-            // back off on; the response also carries `Retry-After`.
             Self::KdfOverloaded { .. } => Some("HEARTH_RATE_LIMITED"),
 
             Self::ConsentRequired | Self::RefreshConsentRequired => Some("HEARTH_CONSENT_REQUIRED"),
@@ -156,7 +146,6 @@ impl IdentityError {
 
             Self::Saml(e) => e.wire_error_code(),
 
-            // M2: protected resource + token exchange
             Self::ProtectedResourceNotFound => Some("protected_resource_not_found"),
             Self::DuplicateResourceUri => Some("duplicate_resource_uri"),
             Self::TokenExchangeRejected { oauth_error, .. } => Some(oauth_error),
@@ -164,13 +153,11 @@ impl IdentityError {
             Self::DelegationDepthExceeded { .. } => Some("invalid_grant"),
             Self::EmptyScopeIntersection | Self::InvalidScope { .. } => Some("invalid_scope"),
             Self::ActorTokenReplayed => Some("invalid_grant"),
-            // Phase C
             Self::ToolAccessDenied { .. } => Some("HEARTH_TOOL_ACCESS_DENIED"),
             Self::ToolApprovalRequired { .. } => Some("HEARTH_TOOL_APPROVAL_REQUIRED"),
             Self::ApprovalRequestNotFound => Some("HEARTH_APPROVAL_REQUEST_NOT_FOUND"),
             Self::ApprovalRequestNotPending { .. } => Some("HEARTH_APPROVAL_REQUEST_NOT_PENDING"),
             Self::ApprovalRequestExpired => Some("HEARTH_APPROVAL_REQUEST_EXPIRED"),
-            // Phase D
             Self::AatScopeEscalation => Some("HEARTH_AAT_SCOPE_ESCALATION"),
             Self::AatChainBroken { .. } => Some("HEARTH_AAT_CHAIN_BROKEN"),
             Self::AatRevoked => Some("HEARTH_AAT_REVOKED"),
@@ -188,7 +175,6 @@ impl IdentityError {
             Self::SpiffeCertInvalid { .. } => Some("HEARTH_SPIFFE_CERT_INVALID"),
             Self::SpiffeCertExpired => Some("HEARTH_SPIFFE_CERT_EXPIRED"),
 
-            // 503 — a transient cluster failure has a stable code of its own.
             Self::Storage(e) => match crate::storage::StorageError::retry_class_of(&**e) {
                 Some(crate::storage::RetryClass::Unavailable) => Some("HEARTH_CLUSTER_UNAVAILABLE"),
                 Some(crate::storage::RetryClass::OutcomeUnknown) => {
@@ -197,7 +183,6 @@ impl IdentityError {
                 _ => None,
             },
 
-            // 5xx — do not leak internal detail
             Self::SigningError { .. }
             | Self::Serialization { .. }
             | Self::Internal { .. }

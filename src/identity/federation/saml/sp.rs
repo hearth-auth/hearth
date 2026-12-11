@@ -1,8 +1,3 @@
-//! SP-side orchestration: consume a `<samlp:Response>` at the ACS.
-//!
-//! Pure logic — no storage, no HTTP. Callers (engine, web handlers)
-//! combine these primitives with their own state-stores.
-
 use super::response::{extract_and_validate_assertion, parse_response, Assertion, ValidateParams};
 use super::signature::verify_signed_element_with_any;
 use super::types::{AttributeMap, SamlIdpConfig};
@@ -12,32 +7,20 @@ use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 use crate::identity::federation::types::ExternalIdentity;
 
-/// Outcome of a completed SP login round-trip.
 pub enum SamlSpOutcome {
-    /// A valid assertion was accepted. The caller should proceed to
-    /// federation's normal linking / JIT provisioning path.
     Accepted {
-        /// Assertion metadata translated to the federation
-        /// `ExternalIdentity` shape.
         identity: ExternalIdentity,
-        /// Session index from the assertion's AuthnStatement (for SLO).
         session_index: Option<String>,
-        /// The raw assertion (for audit / debugging).
         assertion: Assertion,
     },
-    /// The response was rejected. `reason` is one of the SAML error
-    /// variants; the engine maps this to a `SamlLoginFailed` audit event.
-    Rejected { error: IdentityError },
+    Rejected {
+        error: IdentityError,
+    },
 }
 
-/// Top-level SP service.
 pub struct SamlSpService;
 
 impl SamlSpService {
-    /// Completes an SP-initiated login by validating a POSTed
-    /// `SAMLResponse`.
-    ///
-    /// `xml` is the parsed+base64-decoded Response bytes.
     pub fn complete(
         idp: &SamlIdpConfig,
         sp_entity_id: &str,
@@ -71,49 +54,23 @@ impl SamlSpService {
         now: Timestamp,
         xml: &[u8],
     ) -> Result<(ExternalIdentity, Option<String>, Assertion), IdentityError> {
-        // Every configured certificate is trusted: during a key rollover the
-        // connector lists the outgoing and the incoming one, and an assertion
-        // signed by either must verify (GA audit 3, round 2 — only the first
-        // used to be tried).
         let certs = idp.idp_certificates_pem.as_slice();
         if certs.is_empty() {
             return Err(IdentityError::Saml(SamlError::Signature));
         }
 
-        // XML Signature Wrapping defence, part 1 (audit 2026-08-28 B5).
-        //
-        // The document must carry exactly one `<saml:Assertion>`. A wrapped
-        // response hides a second one where the signature cannot see it —
-        // inside the `<ds:Signature>` element, which the enveloped-signature
-        // transform strips before the digest is computed. Signature
-        // verification then passes on the IdP's assertion while the response
-        // parser, which collects every `<saml:Assertion>` at any depth,
-        // consumes the attacker's. Counting the whole document closes every
-        // placement, not just the one that was reproduced.
-        //
-        // This SP consumes a single assertion (`extract_and_validate_assertion`
-        // refuses more than one), so requiring exactly one here removes no
-        // supported case.
         if count_elements(xml, ns::SAML, "Assertion")? != 1 {
             return Err(IdentityError::Saml(SamlError::Signature));
         }
 
-        // Strict SP profile (scope-trim-trusted-core): a `<ds:Signature>` may
-        // sit only directly under the root `<samlp:Response>` or under the
-        // assertion, one each. Anything else is refused before any signature
-        // is verified — an unverified signature region is removed, not
-        // skipped.
         check_signature_placement(xml)?;
 
-        // Signature verification: prefer Assertion-level signature if
-        // want_assertions_signed, else accept Response-level signature.
         let verified_assertion_id = match verify_signed_element_with_any(xml, "Assertion", certs) {
             Ok(verified) => Some(verified.id),
             Err(_) => {
                 if idp.want_assertions_signed {
                     return Err(IdentityError::Saml(SamlError::Signature));
                 }
-                // Fall back to Response-level signature.
                 verify_signed_element_with_any(xml, "Response", certs)?;
                 None
             }
@@ -132,8 +89,6 @@ impl SamlSpService {
             },
         )?;
 
-        // XML Signature Wrapping defence, part 2: the element whose
-        // signature was verified must be the element that is consumed.
         if let Some(verified_id) = verified_assertion_id {
             if assertion.id != verified_id {
                 return Err(IdentityError::Saml(SamlError::Signature));
@@ -151,16 +106,12 @@ impl SamlSpService {
     }
 }
 
-/// Translates a parsed `<Assertion>` into an `ExternalIdentity` using the
-/// configured attribute map.
 fn assertion_to_external_identity(
     idp_id: crate::core::IdpId,
     a: &Assertion,
     map: &AttributeMap,
     trust_asserted_email: bool,
 ) -> Result<ExternalIdentity, IdentityError> {
-    // The subject is what an account is linked, provisioned and signed in
-    // by: an assertion without a cleartext `<NameID>` names nobody.
     let no_subject = || {
         IdentityError::Saml(SamlError::Parse {
             reason: "assertion has no subject NameID".to_string(),
@@ -186,17 +137,6 @@ fn assertion_to_external_identity(
         idp_id,
         external_sub,
         email,
-        // SAML carries no `email_verified` signal, so the operator opts in
-        // per connector with `trust_asserted_email` (task 25.27). The doc
-        // comment here used to promise that opt-in while hard-coding `false`,
-        // and the consequence was not merely "auto-link is off": with this
-        // false, `is_linkable_by_email` is false for EVERY SAML identity, so
-        // `Confirm` and `Auto` alike are unreachable and a SAML login for an
-        // existing local user silently provisions a second account under a
-        // synthetic address.
-        //
-        // It stays `false` by default because turning it on lets the upstream
-        // IdP claim any address in the realm.
         email_verified: trust_asserted_email,
         display_name,
         first_name,
@@ -216,7 +156,6 @@ fn resolve(map: &AttributeMap, field: &str, a: &Assertion, nameid: &str) -> Opti
         .map(|v| v.clone())
 }
 
-// Prevent unused-import warning on debug-only ns path.
 #[allow(dead_code)]
 const _SAML_NS: &str = ns::SAML;
 
@@ -249,8 +188,6 @@ mod tests {
         assert_eq!(ext.email, "alice@example.com");
     }
 
-    /// An assertion without a usable subject identifier maps to no identity:
-    /// nothing may be linked, provisioned or signed in for an empty subject.
     #[test]
     fn assertion_without_subject_name_id_rejected() {
         use crate::core::IdpId;
@@ -271,8 +208,6 @@ mod tests {
             bearer_confirmations: Vec::new(),
         };
 
-        // `external_sub` mapped to an attribute the assertion does not carry
-        // falls back to the NameID, so this case also covers an empty mapping.
         let mut mapped = BTreeMap::new();
         mapped.insert("external_sub".to_string(), "uid".to_string());
 
@@ -291,7 +226,6 @@ mod tests {
         }
     }
 
-    /// Test-only PEM wrapper for a DER cert (mirrors `signature::tests`).
     fn cert_der_to_pem(der: &[u8]) -> String {
         use base64::engine::general_purpose::STANDARD as B64;
         use base64::Engine as _;
@@ -305,8 +239,6 @@ mod tests {
         out
     }
 
-    /// Builds a valid `<Response>` whose outer envelope is signed but whose
-    /// inner `<Assertion>` is NOT individually signed. Returns `(xml, pem)`.
     fn response_signed_but_assertion_unsigned() -> (Vec<u8>, String) {
         use super::super::response::{build_response_xml, ResponseBuilder};
         use super::super::signature::sign_element;
@@ -334,8 +266,6 @@ mod tests {
             attributes: &attrs,
         });
 
-        // Sign the outer Response element only — the inner Assertion carries
-        // no <Signature> of its own.
         let signed = sign_element(unsigned.as_bytes(), "_r1", &key).expect("sign response");
         (signed, cert_pem)
     }
@@ -357,15 +287,10 @@ mod tests {
         }
     }
 
-    /// S4 (HEA-1751): with `want_assertions_signed = true`, a Response whose
-    /// envelope is signed but whose Assertion is NOT individually signed MUST
-    /// be rejected — a Response-level signature is not a substitute. This
-    /// guards against re-introducing the hardcoded `want_assertions_signed =
-    /// false` that let unsigned assertions through.
     #[test]
     fn want_assertions_signed_rejects_response_only_signature() {
         let (xml, cert_pem) = response_signed_but_assertion_unsigned();
-        let idp = idp_config(cert_pem, /* want_assertions_signed */ true);
+        let idp = idp_config(cert_pem, true);
         let now = Timestamp::from_micros(1_700_000_100 * 1_000_000);
 
         let outcome = SamlSpService::complete(
@@ -387,14 +312,10 @@ mod tests {
         }
     }
 
-    /// Companion to the above: the SAME Response-level-only signature is
-    /// ACCEPTED when `want_assertions_signed = false`. Pairing the two proves
-    /// the flag — not some unrelated validation error — is what gates the
-    /// signature requirement.
     #[test]
     fn response_level_signature_accepted_when_assertions_not_required() {
         let (xml, cert_pem) = response_signed_but_assertion_unsigned();
-        let idp = idp_config(cert_pem, /* want_assertions_signed */ false);
+        let idp = idp_config(cert_pem, false);
         let now = Timestamp::from_micros(1_700_000_100 * 1_000_000);
 
         let outcome = SamlSpService::complete(

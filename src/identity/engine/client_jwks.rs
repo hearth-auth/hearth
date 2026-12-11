@@ -1,53 +1,17 @@
-//! Verifying a JWS a client signed with a key from its registered JWKS.
-//!
-//! Two inputs are signed by the client with the keys it registered as `jwks`:
-//! request objects (JAR, RFC 9101) and `private_key_jwt` client assertions
-//! (RFC 7523 §2.2). Both select the key the same way and verify the signature
-//! with the same code; they differ only in which algorithms they accept.
-
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
 use crate::identity::federation::oidc as fed_oidc;
 
-/// Algorithms a request object may be signed with.
 pub(super) const JAR_ALGS: &[&str] = &["EdDSA", "RS256", "PS256", "ES256"];
 
-/// Algorithms a `private_key_jwt` assertion verified against the client's
-/// JWKS may be signed with: PS256, ES256 and EdDSA. RS256 (PKCS#1 v1.5) is not accepted for client
-/// authentication.
 pub(super) const CLIENT_ASSERTION_ALGS: &[&str] = &["PS256", "ES256", "EdDSA"];
 
-/// Most keys a client JWKS may hold.
 pub(crate) const MAX_CLIENT_JWKS_KEYS: usize = 8;
-/// Largest client JWKS accepted, in bytes of JSON.
 pub(crate) const MAX_CLIENT_JWKS_BYTES: usize = 16 * 1024;
 
-/// JWK members that carry private or symmetric key material (RFC 7518
-/// §6.2.2, §6.3.2, §6.4). A client registers PUBLIC keys only.
 const PRIVATE_JWK_MEMBERS: &[&str] = &["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
-/// Validates a client's inline JWKS — at registration, on update, in
-/// `hearth config validate`, and before every signature verification (so a
-/// JWKS stored before these rules fails closed too).
-///
-/// A client JWKS holds PUBLIC SIGNING keys only:
-///
-/// - at most [`MAX_CLIENT_JWKS_BYTES`] of JSON and [`MAX_CLIENT_JWKS_KEYS`]
-///   keys, at least one;
-/// - no private or symmetric material ([`PRIVATE_JWK_MEMBERS`]; `kty: oct`);
-/// - `use`, when present, is `sig`; `key_ops`, when present, includes
-///   `verify` — an encryption-only key is refused;
-/// - `kty` and `crv` agree with what can verify a supported algorithm:
-///   `OKP`/`Ed25519` (EdDSA), `EC`/`P-256` (ES256), `RSA` with `n` and `e`
-///   (RS256 for request objects, PS256); a key's `alg`, when present, is one
-///   its `kty` supports;
-/// - `kid`s are unique, and present on every key when there is more than one
-///   (a key without one could never be selected).
-///
-/// # Errors
-///
-/// A human-readable reason, free of key material.
 pub(crate) fn validate_client_jwks(jwks_json: &str) -> Result<(), String> {
     use serde_json::Value;
     if jwks_json.len() > MAX_CLIENT_JWKS_BYTES {
@@ -94,7 +58,6 @@ pub(crate) fn validate_client_jwks(jwks_json: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One key of [`validate_client_jwks`]: a public key usable for signatures.
 fn check_public_signing_jwk(
     jwk: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
@@ -136,16 +99,6 @@ fn check_public_signing_jwk(
     }
 }
 
-/// Verifies the signature of the compact JWS `header.payload.signature`
-/// (already split into `parts`) with the key `kid` selects from `jwks_json`.
-///
-/// `alg` is the JWS header's algorithm; it must be one of `allowed`. The key
-/// is the one whose `kid` equals the header's, or the only key when the header
-/// has no `kid`. A key whose own `alg` names a different algorithm is refused.
-///
-/// # Errors
-///
-/// A human-readable reason, free of key material, for every refusal.
 pub(super) fn verify_with_client_jwks(
     parts: [&str; 3],
     alg: &str,
@@ -160,9 +113,6 @@ pub(super) fn verify_with_client_jwks(
         ));
     }
 
-    // The stored set must satisfy the registration rules too: a JWKS stored
-    // before they existed (private material, an encryption key, a
-    // duplicated kid) fails closed here rather than being partly trusted.
     validate_client_jwks(jwks_json)?;
 
     #[derive(serde::Deserialize)]
@@ -237,7 +187,6 @@ pub(super) fn verify_with_client_jwks(
             }
             let x = b64(selected.x.as_deref(), "x")?;
             let y = b64(selected.y.as_deref(), "y")?;
-            // ring expects the uncompressed point: 0x04 || x || y.
             let mut pk_bytes = Vec::with_capacity(1 + x.len() + y.len());
             pk_bytes.push(0x04);
             pk_bytes.extend_from_slice(&x);
@@ -255,11 +204,6 @@ pub(super) fn verify_with_client_jwks(
 
 #[cfg(test)]
 mod tests {
-    //! Registration-time JWKS validation and the verify-time key rules
-    //! (security review L-FAPI-2): a client JWKS holds public signing keys only,
-    //! each consistent in `kty`/`crv`/`alg`, with unique `kid`s, bounded in
-    //! size; the verifier refuses an encryption-only key, an EdDSA key that is
-    //! not `kty: OKP`, and an ambiguous `kid`.
     #![allow(clippy::unwrap_used)]
 
     use super::*;
@@ -281,7 +225,6 @@ mod tests {
         serde_json::json!({ "keys": keys }).to_string()
     }
 
-    /// A compact EdDSA JWS over a fixed payload, split into its parts.
     fn signed(key: &Ed25519KeyPair, kid: &str) -> (String, String, String) {
         let h = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"EdDSA","kid":"{kid}"}}"#));
         let p = URL_SAFE_NO_PAD.encode(r#"{"iss":"x"}"#);
@@ -427,8 +370,6 @@ mod tests {
             "EdDSA on kty EC"
         );
 
-        // Two keys under one kid: the right key second. `find` used to pick
-        // the first; an ambiguous kid is now refused outright.
         let other = ed_key();
         let dup = jwks(&[ed_jwk(&other, "a"), ed_jwk(&k, "a")]);
         let err = verify(&k, "a", &dup).unwrap_err();

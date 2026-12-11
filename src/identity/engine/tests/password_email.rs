@@ -1,7 +1,3 @@
-//! The password email an administrator sends a user (OpenSpec change
-//! `admin-password-email`): a set-password link for a user with no
-//! password, a reset link for a user with one.
-
 use super::*;
 
 use crate::identity::PasswordEmailKind;
@@ -42,7 +38,6 @@ fn a_user_without_a_password_gets_a_set_password_link() {
         "the page can tell a set-password link without spending it"
     );
 
-    // A set-password link outlives a reset link: it still works a day later.
     clock.advance(24 * HOUR);
     engine
         .reset_password_with_token(&realm, &mail.token, &password("FirstPassword1!"))
@@ -119,7 +114,6 @@ fn a_user_with_a_password_gets_a_reset_link_with_the_reset_lifetime() {
         Some(PasswordEmailKind::Reset)
     );
 
-    // The reset default is 30 minutes.
     clock.advance(HOUR);
     assert!(engine
         .reset_password_with_token(&realm, &mail.token, &password("NewPassword1!"))
@@ -154,8 +148,6 @@ fn a_newer_link_supersedes_a_set_password_link() {
     let first = engine
         .request_password_email(&realm, user.id())
         .expect("first email");
-    // The watermark supersedes links issued before it, so the second link
-    // needs a later timestamp.
     clock.advance(1);
     let _second = engine
         .request_password_email(&realm, user.id())

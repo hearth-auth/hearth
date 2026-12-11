@@ -1,12 +1,3 @@
-//! A signing-key rotation lands in ONE atomic storage batch.
-//!
-//! A rotation writes the new key, the old key's retiring row, the purge of
-//! closed (or, revoking, all) retiring rows, the record of every kid it
-//! retires, the RSA ID-token half and the key-epoch bump. Written one by one,
-//! a crash between them left a new key whose predecessor was not recorded
-//! retired — and the record is what a backup restore consults to refuse an
-//! archived key the realm rotated away from.
-
 use super::*;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,7 +5,6 @@ use std::sync::Arc;
 
 use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
-/// Counts the system-realm writes that are NOT part of one atomic batch.
 struct CountingStorage {
     inner: Arc<dyn StorageEngine>,
     single_writes: AtomicUsize,

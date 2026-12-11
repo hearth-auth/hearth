@@ -1,15 +1,5 @@
-//! A bulk import shares each fsync among many users (#536).
-//!
-//! `POST /admin/users/import` imported its users one by one, and each user
-//! waited for two fsyncs: one for its rows, then one for its audit event. On a
-//! cloud disk a 10,000-user request, the documented maximum, ran past the
-//! 30-second request timeout. The client got a 504 while the server went on
-//! importing, and a retry then failed with "email exists" for every user.
-
 use super::*;
 
-/// An engine on storage that fsyncs every write, as in production. The
-/// storage handle reads back the WAL sync count: the number of durable writes.
 fn durable_engine() -> (
     tempfile::TempDir,
     EmbeddedIdentityEngine,
@@ -60,7 +50,6 @@ fn a_bulk_import_commits_many_users_with_each_fsync() {
     let mut requests: Vec<ImportUserRequest> = (0..n)
         .map(|i| import_request(&format!("bulk{i:05}@example.com")))
         .collect();
-    // A repeat of an earlier email in the same request still fails alone.
     requests.push(import_request("bulk00010@example.com"));
     let before = storage.wal_sync_count();
 
@@ -95,22 +84,12 @@ fn a_bulk_import_commits_many_users_with_each_fsync() {
         n,
         "one UserCreated event per imported user"
     );
-    // One by one, the import made two durable writes per user.
     assert!(
         syncs <= n as u64 / 10,
         "{syncs} durable writes to import {n} users"
     );
 }
 
-/// Imports that run at the same time all finish.
-///
-/// A group-commit leader steps down after a number of batches, with writers
-/// still in the queue. An import that then enqueues its next user becomes the
-/// leader, while an earlier user of its chunk is still queued. In v4.2.3 the
-/// import waited for its users in enqueue order: it waited for that earlier
-/// user, which only its own commit makes durable, so it waited for ever, and
-/// so did every other write. Eight 10,000-user requests stopped a server in
-/// less than 30 seconds.
 #[test]
 fn concurrent_bulk_imports_all_finish() {
     let (_dir, engine, _storage, _audit) = durable_engine();
@@ -133,7 +112,6 @@ fn concurrent_bulk_imports_all_finish() {
         });
     }
     drop(done_tx);
-    // A thread that waits for itself never sends: the bound makes that a failure.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     for _ in 0..threads {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -144,10 +122,6 @@ fn concurrent_bulk_imports_all_finish() {
     }
 }
 
-/// A restore shares each fsync among as many users as it shares among the
-/// records of the other members, and keeps the import's results and
-/// validation. The live import API keeps its smaller depth: a call holds the
-/// group commit while it stages its users (#903).
 #[test]
 fn a_restore_commits_more_users_with_each_fsync_than_a_live_import() {
     let (_dir, engine, storage, _audit) = durable_engine();
@@ -191,9 +165,6 @@ fn a_restore_commits_more_users_with_each_fsync_than_a_live_import() {
     );
 }
 
-/// Restores and live imports that run at the same time all finish: a
-/// restore's deeper chunks keep the #536 rule, the write that made the
-/// thread the group-commit leader is awaited first.
 #[test]
 fn concurrent_restores_and_live_imports_all_finish() {
     let (_dir, engine, _storage, _audit) = durable_engine();
@@ -230,8 +201,6 @@ fn concurrent_restores_and_live_imports_all_finish() {
     }
 }
 
-/// The embedded audit engine, except that it refuses the merged write of
-/// every third event, as an audit engine without one does.
 struct SometimesUnmerged {
     inner: Arc<EmbeddedAuditEngine>,
     merged_calls: std::sync::atomic::AtomicUsize,
@@ -342,10 +311,6 @@ impl AuditEngine for SometimesUnmerged {
     }
 }
 
-/// A user whose rows and event cannot go in one write is imported one by one.
-/// Its own write waits for a group commit, and the writes this thread already
-/// enqueued may have made it the leader of that commit: they are settled
-/// first, or the import waits for itself for ever.
 #[test]
 fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
     let dir = tempfile::tempdir().expect("tempdir");

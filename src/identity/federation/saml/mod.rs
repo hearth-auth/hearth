@@ -1,35 +1,3 @@
-//! SAML 2.0 support.
-//!
-//! Hearth acts both as a SAML **Service Provider** (consuming assertions
-//! from external IdPs such as Okta, AD FS, PingFederate) and as a SAML
-//! **Identity Provider** (issuing assertions to external SPs). Phase 1
-//! ships:
-//!
-//! - SP-initiated SSO (SP and IdP sides).
-//! - IdP-initiated SSO.
-//! - Single Logout (SLO) for both roles.
-//! - Metadata generation + parsing.
-//!
-//! The implementation intentionally locks the algorithm suite to
-//! **exclusive C14N 1.0 + SHA-256 digests + RSA-SHA256 signatures**.
-//! SHA-1 digests and RSA-SHA1 signatures are rejected — algorithm
-//! downgrade is a common SAML attack vector, and every IdP that matters
-//! in 2026 supports RSA-SHA256.
-//!
-//! Each submodule is narrow and independently testable:
-//!
-//! - [`xml`] — minimal quick-xml helpers shared by parse/build paths.
-//! - [`c14n`] — exclusive XML canonicalization (subset).
-//! - [`signature`] — XML-DSIG sign + verify over canonicalized input.
-//! - [`metadata`] — `<EntityDescriptor>` generation + parsing.
-//! - [`authn_request`] — `<AuthnRequest>` build + parse.
-//! - [`response`] — `<Response>` + `<Assertion>` build, parse, validate.
-//! - [`logout`] — `<LogoutRequest>` + `<LogoutResponse>`.
-//! - [`binding`] — HTTP-Redirect and HTTP-POST helpers.
-//! - [`sp`] — SP-side orchestration (begin login, ACS, SLO).
-//! - [`idp`] — IdP-side orchestration (receive issue
-//!   Response, IdP-initiated SSO, SLO).
-
 pub mod authn_request;
 pub mod binding;
 pub mod c14n;

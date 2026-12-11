@@ -1,34 +1,19 @@
-//! `Mailgun` email adapter.
-//!
-//! Delivers email via the `Mailgun` API:
-//! `POST https://api.mailgun.net/v3/<domain>/messages`
-//!
-//! Supports EU region via <https://api.eu.mailgun.net>.
-
 use base64::Engine;
 
 use super::http::{HttpRequest, HttpTransport};
 use super::{reject_crlf, ApiKey, EmailError, EmailMessage, EmailSender};
 
-/// `Mailgun` API base URL (US region).
 const MAILGUN_US_BASE: &str = "https://api.mailgun.net";
 
-/// `Mailgun` API base URL (EU region).
 const MAILGUN_EU_BASE: &str = "https://api.eu.mailgun.net";
 
-/// `Mailgun` region selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MailgunRegion {
-    /// US region (default).
     #[default]
     Us,
-    /// EU region.
     Eu,
 }
 
-/// An [`EmailSender`] that delivers via the `Mailgun` API.
-///
-/// Generic over [`HttpTransport`] for testability.
 pub struct MailgunEmailSender<H: HttpTransport> {
     transport: H,
     api_key: ApiKey,
@@ -38,7 +23,6 @@ pub struct MailgunEmailSender<H: HttpTransport> {
 }
 
 impl<H: HttpTransport> MailgunEmailSender<H> {
-    /// Creates a new `Mailgun` sender.
     pub fn new(
         transport: H,
         api_key: ApiKey,
@@ -55,7 +39,6 @@ impl<H: HttpTransport> MailgunEmailSender<H> {
         }
     }
 
-    /// Returns the API URL for this sender's region and domain.
     fn api_url(&self) -> String {
         let base = match self.region {
             MailgunRegion::Us => MAILGUN_US_BASE,
@@ -80,7 +63,6 @@ impl<H: HttpTransport> EmailSender for MailgunEmailSender<H> {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         reject_crlf("recipient", &message.to)?;
 
-        // Mailgun uses form-encoded body
         let form_body = form_encode(&[
             ("from", &self.from),
             ("to", &message.to),
@@ -89,7 +71,6 @@ impl<H: HttpTransport> EmailSender for MailgunEmailSender<H> {
             ("html", &message.html_body),
         ]);
 
-        // Mailgun uses HTTP Basic auth: "api:<key>"
         let credentials = format!("api:{}", self.api_key.expose_secret());
         let encoded = base64::engine::general_purpose::STANDARD.encode(credentials.as_bytes());
 
@@ -121,7 +102,6 @@ impl<H: HttpTransport> EmailSender for MailgunEmailSender<H> {
     }
 }
 
-/// Simple URL form encoding for key-value pairs.
 fn form_encode(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
@@ -130,7 +110,6 @@ fn form_encode(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// Percent-encodes a string for use in URL form encoding.
 fn url_encode(s: &str) -> String {
     use std::fmt::Write;
 
@@ -150,12 +129,7 @@ fn url_encode(s: &str) -> String {
     result
 }
 
-/// Truncates a response body for error messages.
 fn truncate_body(body: &str) -> &str {
-    // `&body[..200]` panics when byte 200 lands inside a multi-byte UTF-8
-    // character, and this runs on a provider's own error body — a remote
-    // party's bytes decide whether the process survives. Walk back to the
-    // nearest character boundary instead.
     if body.len() <= 200 {
         return body;
     }
@@ -172,13 +146,8 @@ mod tests {
 
     use crate::identity::email::http::StubHttpTransport;
 
-    // 23.12: `truncate_body` byte-sliced the provider's error body at 200,
-    // which panics when byte 200 falls inside a multi-byte UTF-8 character.
-    // The body belongs to the remote party, so the remote party chose
-    // whether this call panicked.
     #[test]
     fn truncate_body_does_not_panic_on_a_multibyte_boundary() {
-        // 199 ASCII bytes, then a 3-byte character occupying bytes 199..202.
         let body = format!("{}\u{20ac}tail", "a".repeat(199));
         assert!(
             !body.is_char_boundary(200),
@@ -246,7 +215,6 @@ mod tests {
             .expect("auth header present");
         assert!(auth.1.starts_with("Basic "), "got: {}", auth.1);
 
-        // Decode and verify
         let encoded = auth.1.strip_prefix("Basic ").expect("prefix");
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(encoded)

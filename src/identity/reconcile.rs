@@ -1,18 +1,3 @@
-//! Realm reconciliation: syncs YAML-declared realms with storage.
-//!
-//! Called once at startup. Compares the `realms:` map in `hearth.yaml`
-//! against the realm records in storage and creates, updates, or
-//! archives realms to match the declared state.
-//!
-//! # Rules
-//!
-//! 1. `config.realms == None` AND no realms in storage → create "default"
-//! 2. `config.realms == None` AND realms exist → skip (backward compat)
-//! 3. `config.realms == Some(map)` →
-//!    - YAML entry not in storage → create
-//!    - YAML entry in storage → update config if changed, un-archive if Archived
-//!    - Storage realm not in YAML → set status to Archived
-
 use std::collections::HashMap;
 
 use tracing::{error, info, trace, warn};
@@ -42,39 +27,23 @@ use crate::rbac::{
 };
 use crate::storage::{StorageEngine, StorageError};
 
-/// Metadata about an archived realm that has live users but no declared
-/// migration destination or `archive_drop` resolution.
-///
-/// Serialised to JSON and written under `config:orphan:{slug}` in the system
-/// realm.  Deleted when the orphan condition is resolved (users drained,
-/// `migrate_from` added to a destination realm, or `archive_drop: true` added
-/// to the slug's YAML entry).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OrphanRecord {
-    /// Slug (name) of the archived realm.
     pub realm_slug: String,
-    /// RFC 3339 timestamp when this orphan was first detected.
     pub detected_at: String,
-    /// Number of users in the archived realm at detection time.
     pub user_count: u64,
-    /// Number of organizations in the archived realm at detection time.
     pub org_count: u64,
 }
 
-/// Outcome status of a recorded cross-realm migration.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationHistoryStatus {
-    /// All users moved or copied without conflicts.
     Completed,
-    /// Completed but some users were skipped due to email conflicts.
     CompletedWithSkips,
-    /// Aborted due to email conflicts (on_conflict: error policy).
     Failed,
 }
 
 impl MigrationHistoryStatus {
-    /// Human-readable label for the status badge.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
@@ -84,7 +53,6 @@ impl MigrationHistoryStatus {
         }
     }
 
-    /// CSS colour token class for the status badge.
     #[must_use]
     pub fn badge_class(&self) -> &'static str {
         match self {
@@ -95,38 +63,19 @@ impl MigrationHistoryStatus {
     }
 }
 
-/// Durable record of a completed or failed cross-realm migration run.
-///
-/// Serialised to JSON and written under `config:migration:hist:{source_slug}`
-/// in the system realm. Overwritten on each run so the record reflects the
-/// most recent attempt.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MigrationHistoryRecord {
-    /// Slug (name) of the source realm.
     pub source_slug: String,
-    /// Slug (name) of the destination realm.
     pub destination_slug: String,
-    /// `true` = move semantics (source data deleted after copy).
     pub move_semantics: bool,
-    /// Number of users successfully moved/copied.
     pub users_migrated: u64,
-    /// Number of users skipped due to email conflicts.
     pub users_skipped: u64,
-    /// Number of RBAC role assignments translated.
     pub role_assignments_translated: u64,
-    /// RFC 3339 timestamp when the run finished.
     pub completed_at: String,
-    /// Final status of the migration.
     pub status: MigrationHistoryStatus,
-    /// Conflict emails (non-empty only when status = `Failed`).
     pub conflict_emails: Vec<String>,
 }
 
-/// Formats a Unix timestamp (seconds since epoch) as an RFC 3339 UTC string.
-///
-/// Public so that binary crates (`main.rs`) can timestamp migration history
-/// records without depending on `chrono` or accessing the private
-/// `config::diff` helper.
 #[must_use]
 #[allow(clippy::many_single_char_names, clippy::similar_names)]
 pub fn format_unix_secs_rfc3339(secs: u64) -> String {
@@ -148,10 +97,6 @@ pub fn format_unix_secs_rfc3339(secs: u64) -> String {
     format!("{y:04}-{mo:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-/// Writes a migration history record to the system realm.
-///
-/// Silently swallows serialisation/storage errors — history is best-effort;
-/// it MUST NOT block startup.
 pub fn write_migration_history(storage: &dyn StorageEngine, record: &MigrationHistoryRecord) {
     let Ok(json) = serde_json::to_vec(record) else {
         return;
@@ -161,10 +106,6 @@ pub fn write_migration_history(storage: &dyn StorageEngine, record: &MigrationHi
     let _ = storage.put(&sys, &key, &json);
 }
 
-/// Loads all migration history records from the system realm.
-///
-/// Returns an empty `Vec` on any error. Records are sorted newest-first by
-/// `completed_at` (lexicographic on RFC 3339 strings, which is chronological).
 #[must_use]
 pub fn load_migration_records(storage: &dyn StorageEngine) -> Vec<MigrationHistoryRecord> {
     let sys = crate::identity::keys::system_realm_id();
@@ -178,98 +119,52 @@ pub fn load_migration_records(storage: &dyn StorageEngine) -> Vec<MigrationHisto
         .iter()
         .filter_map(|e| serde_json::from_slice(&e.value).ok())
         .collect();
-    // Sort newest-first.
     records.sort_by(|a, b| b.completed_at.cmp(&a.completed_at));
     records
 }
 
-/// Report of what realm reconciliation did.
 #[derive(Debug, Default)]
 pub struct ReconcileReport {
-    /// Names of realms created from YAML.
     pub created: Vec<String>,
-    /// Names of realms whose config was updated from YAML.
     pub updated: Vec<String>,
-    /// Names of realms archived (removed from YAML).
     pub archived: Vec<String>,
-    /// Names of realms un-archived (reappeared in YAML).
     pub unarchived: Vec<String>,
-    /// Names of declared realms skipped because they are wedged mid-delete.
-    ///
-    /// A realm stamped `DeletingInProgress` had a cascade start and not
-    /// finish. Every mutating call refuses it, so reconciliation skips it
-    /// rather than aborting startup (audit 2026-08-28 §4.20#3). Converge it
-    /// with `DELETE /admin/realms/{id}` as a system-realm admin; the next
-    /// startup recreates it from its YAML block.
     pub wedged: Vec<String>,
-    /// Application reconciliation results per realm.
     pub applications: Vec<AppReconcileEntry>,
-    /// Organization reconciliation results per realm.
     pub organizations: Vec<OrgReconcileEntry>,
 }
 
-/// Reconciliation result for a single application.
 #[derive(Debug)]
 pub struct AppReconcileEntry {
-    /// Realm name.
     pub realm: String,
-    /// Application YAML key.
     pub app_key: String,
-    /// What happened.
     pub action: AppReconcileAction,
 }
 
-/// What happened to a reconciled application.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppReconcileAction {
-    /// Application was created.
     Created,
-    /// Application config was updated.
     Updated,
-    /// Application was archived (removed from YAML); soft-delete, not hard.
     Archived,
-    /// Application was restored (reappeared in YAML after being archived).
     Restored,
-    /// The YAML change was refused and the application left unchanged,
-    /// because applying it would have made the client weaker than it is
-    /// (e.g. removed its last credential, turning it into a public client).
-    Refused {
-        /// Why the change was refused.
-        reason: String,
-    },
+    Refused { reason: String },
 }
 
-/// Reconciliation result for a single organization.
 #[derive(Debug)]
 pub struct OrgReconcileEntry {
-    /// Realm name.
     pub realm: String,
-    /// Organization slug (YAML key).
     pub slug: String,
-    /// What happened.
     pub action: OrgReconcileAction,
 }
 
-/// What happened to a reconciled organization.
 #[derive(Debug, PartialEq, Eq)]
 pub enum OrgReconcileAction {
-    /// Organization was created.
     Created,
-    /// Organization config was updated.
     Updated,
-    /// Organization was archived (slug removed from YAML); soft-delete.
     Archived,
-    /// Organization was restored (slug reappeared in YAML after archiving).
     Restored,
 }
 
-/// Reconciles YAML-declared realms with storage.
-///
-/// # Errors
-///
-/// Returns `Err` if any storage operation fails. Partial reconciliation
-/// (some realms created before a failure) is not rolled back — the
-/// caller should retry on next startup.
 pub fn reconcile_realms(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
@@ -279,10 +174,8 @@ pub fn reconcile_realms(
 
     match &config.realms {
         None => {
-            // Check if any realms exist
             let page = engine.list_realms(&crate::core::PageRequest::new(0, 1))?;
             if page.items.is_empty() {
-                // No realms and no YAML config → create "default"
                 let realm_config = default_realm_config(&config.auth, config);
                 let realm = engine.create_realm(&CreateRealmRequest {
                     name: "default".to_string(),
@@ -291,7 +184,6 @@ pub fn reconcile_realms(
                 seed_realm_or_log(rbac, realm.id(), "default");
                 report.created.push("default".to_string());
             }
-            // If realms exist, skip reconciliation (backward compat)
         }
         Some(yaml_realms) => {
             reconcile_declared_realms(engine, rbac, yaml_realms, config, &mut report)?;
@@ -301,12 +193,6 @@ pub fn reconcile_realms(
     Ok(report)
 }
 
-/// Scans every realm in storage and re-seeds RBAC defaults for any that are
-/// missing them (e.g. API-created realms whose original seed failed).
-///
-/// Runs once at startup after `reconcile_realms`. `seed_realm` is idempotent,
-/// so re-running it on healthy realms is safe. Errors are logged but do not
-/// abort startup — one broken realm must not prevent others from serving.
 pub fn reconcile_rbac_seeds(engine: &dyn IdentityEngine, rbac: &dyn RbacEngine) {
     let batch = crate::core::MAX_PAGE_LIMIT;
     let mut offset = 0u64;
@@ -329,10 +215,6 @@ pub fn reconcile_rbac_seeds(engine: &dyn IdentityEngine, rbac: &dyn RbacEngine) 
     }
 }
 
-/// Seeds default roles, permissions, and scopes on a freshly created realm,
-/// logging (but not failing) if the seed errors. The realm record is already
-/// durable at this point; a missing seed is recoverable (seed_realm is
-/// idempotent), so we prefer a log over aborting reconciliation mid-run.
 fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str) {
     if let Err(e) = rbac.seed_realm(realm_id) {
         tracing::warn!(
@@ -343,12 +225,7 @@ fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str
     }
 }
 
-/// Persists YAML-declared permissions, roles, and scope bundles into the
-/// realm's RBAC storage. Idempotent: each underlying engine method upserts
-/// by name. Logs (does not raise) on individual failures so one bad block
-/// doesn't abort reconciliation of subsequent realms or other concerns
-/// (organizations, federation, etc.).
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 fn reconcile_rbac_for_realm(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
@@ -366,7 +243,6 @@ fn reconcile_rbac_for_realm(
         "reconciling YAML RBAC"
     );
 
-    // --- Permissions: upsert declared, then archive removed ---
     let yaml_perm_names: std::collections::HashSet<String> = yaml_cfg
         .permissions
         .as_deref()
@@ -386,8 +262,6 @@ fn reconcile_rbac_for_realm(
         }
     }
 
-    // Only run the archive sweep when the YAML has an explicit `permissions:` block.
-    // When the block is absent, we treat all permissions as unmanaged.
     if yaml_cfg.permissions.is_some() {
         if let Err(e) = rbac.archive_removed_permissions(realm_id, &yaml_perm_names) {
             tracing::warn!(
@@ -398,7 +272,6 @@ fn reconcile_rbac_for_realm(
         }
     }
 
-    // --- Roles: upsert declared, then archive removed ---
     let yaml_role_names: std::collections::HashSet<String> = yaml_cfg
         .roles
         .as_deref()
@@ -434,7 +307,6 @@ fn reconcile_rbac_for_realm(
         }
     }
 
-    // Only run the archive sweep when the YAML has an explicit `roles:` block.
     if yaml_cfg.roles.is_some() {
         if let Err(e) = rbac.archive_removed_roles(realm_id, &yaml_role_names) {
             tracing::warn!(
@@ -445,8 +317,6 @@ fn reconcile_rbac_for_realm(
         }
     }
 
-    // Scope bundles mirror YAML exactly: an absent or empty `scopes:` block
-    // removes every bundle, so a bundle the operator deleted never applies.
     let specs: Vec<crate::rbac::ScopeSpec> = yaml_cfg
         .scopes
         .as_deref()
@@ -465,8 +335,6 @@ fn reconcile_rbac_for_realm(
         );
     }
 
-    // Protected-resource scope bundles mirror YAML exactly, like the identity
-    // registry: an absent or empty `protected_resources` removes them all.
     let domain_resources: Vec<ProtectedResource> = yaml_cfg
         .protected_resources
         .as_deref()
@@ -527,21 +395,6 @@ fn reconcile_rbac_for_realm(
     }
 }
 
-/// Makes the realm's identity protected-resource registry equal its YAML
-/// `protected_resources` (openspec/specs/dpop/spec.md).
-///
-/// The YAML block is the registry's only source of truth — there is no admin
-/// write API — so an absent block means an empty registry, and an entry
-/// removed from YAML is deleted here (which stops its tokens). Each entry's
-/// canonical `resource_uri` is the key and what RFC 8693 `audience` /
-/// `resource` values are canonicalized and matched against; its scope
-/// bundle names become the record's `scopes`. The same entries feed the RBAC
-/// scope bundles in [`reconcile_rbac_for_realm`].
-///
-/// # Errors
-///
-/// Propagates the engine's error. The registry is an allowlist, so a failed
-/// reconcile is surfaced rather than logged and skipped.
 fn reconcile_protected_resources_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -558,8 +411,6 @@ fn reconcile_protected_resources_for_realm(
             display_name: r.display_name.clone(),
             scopes: r.scopes.iter().map(|b| b.name.clone()).collect(),
             required_claims: Vec::new(),
-            // The application key names a YAML-managed client, whose id is
-            // derived from (realm, key) — config load checked it exists.
             introspection_client_id: r
                 .introspection_client
                 .as_deref()
@@ -579,11 +430,6 @@ fn reconcile_protected_resources_for_realm(
     Ok(())
 }
 
-/// Creates seed users declared under `realms.<name>.seed_users`.
-///
-/// Each user is created-if-missing (idempotent by email). Existing users are
-/// never updated or deleted. Per-user errors are `warn!`-logged and do not
-/// abort startup.
 #[allow(clippy::too_many_lines)]
 fn reconcile_seed_users(
     engine: &dyn IdentityEngine,
@@ -593,7 +439,6 @@ fn reconcile_seed_users(
     seed_users: &[SeedUserYamlConfig],
 ) {
     for user_cfg in seed_users {
-        // 1. Skip if the user already exists (idempotent).
         match engine.get_user_by_email(realm_id, &user_cfg.email) {
             Ok(Some(_)) => {
                 tracing::trace!(
@@ -615,7 +460,6 @@ fn reconcile_seed_users(
             Ok(None) => {}
         }
 
-        // 2. Create the user.
         let user = match engine.create_user(
             realm_id,
             &CreateUserRequest {
@@ -638,8 +482,6 @@ fn reconcile_seed_users(
             }
         };
 
-        // 3. Activate the user. When email_verified, also clear required actions
-        //    so the account does not demand email verification on first login.
         let required_actions = if user_cfg.email_verified {
             Some(Vec::new())
         } else {
@@ -662,7 +504,6 @@ fn reconcile_seed_users(
             );
         }
 
-        // 4. Set password.
         if let Err(e) = engine.set_password(
             realm_id,
             user.id(),
@@ -676,7 +517,6 @@ fn reconcile_seed_users(
             );
         }
 
-        // 5. Assign declared roles.
         for role_name in &user_cfg.roles {
             match rbac.get_role_by_name(realm_id, role_name) {
                 Ok(Some(role)) => {
@@ -726,18 +566,6 @@ fn reconcile_seed_users(
     }
 }
 
-/// Runs the large-scale demo seeder for every realm that declares a `seeding:`
-/// block.
-///
-/// This is a **no-op unless `demo.enabled` is `true`** — the production guard: a
-/// config without `demo.enabled` never reaches the mass seeder, so it cannot run
-/// against real data. The realms must already exist (call this *after*
-/// [`reconcile_realms`]); each realm is resolved by name and seeded via
-/// [`IdentityEngine::seed_demo_users`], which is idempotent and resumable.
-///
-/// Designed to run in a background task *after* the HTTP listener binds, so the
-/// server is reachable while millions of users stream in. Per-realm errors are
-/// `warn!`-logged and never propagate.
 pub fn seed_demo_realms(engine: &dyn IdentityEngine, config: &Config) {
     let demo = &config.demo;
     if !demo.enabled {
@@ -779,14 +607,6 @@ pub fn seed_demo_realms(engine: &dyn IdentityEngine, config: &Config) {
     info!("demo seeding finished (all realms)");
 }
 
-/// Runs the large-scale demo seeder for a realm's `seeding:` block.
-///
-/// Only invoked when the top-level `demo.enabled` is `true` (the production
-/// guard is enforced by the caller). Delegates to
-/// [`IdentityEngine::seed_demo_users`], which is idempotent and resumable. The
-/// shared password comes from `demo.password` (or the built-in default); the
-/// email domain defaults to `"<realm-name>.demo"`. Errors are `warn!`-logged
-/// and never abort startup, matching the other reconcile steps.
 fn reconcile_demo_seeding(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -832,19 +652,6 @@ fn reconcile_demo_seeding(
     }
 }
 
-/// Reconciles a declared `realms:` map.
-/// Reports a realm wedged mid-delete and tells the caller to skip it.
-///
-/// A realm stamped `DeletingInProgress` had a delete cascade start and not
-/// finish — the process died between the `204` and the end of the sweep. Every
-/// mutating call refuses that status, so reconciling the realm would fail and
-/// abort the whole startup: one wedged realm and the server never boots
-/// (audit 2026-08-28 §4.20#3).
-///
-/// Skipping it loudly lets the other declared realms reconcile. The operator
-/// converges it with `DELETE /admin/realms/{id}` as a system-realm admin — the
-/// realm's own admins hold no token that still authenticates — and the next
-/// startup recreates it from the same YAML block.
 fn report_wedged_realm(
     status: RealmStatus,
     name: &str,
@@ -866,11 +673,6 @@ fn report_wedged_realm(
     true
 }
 
-/// Applies a YAML realm block to a realm that already exists.
-///
-/// Writes only when the stored config drifted from YAML or the realm is
-/// archived and has reappeared in YAML, and records which of the two happened
-/// in `report`.
 fn update_existing_realm(
     engine: &dyn IdentityEngine,
     existing: &Realm,
@@ -906,27 +708,16 @@ fn reconcile_declared_realms(
     config: &Config,
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
-    // Defense in depth: the YAML parser rejects `realms.system` before
-    // we get here, but guarding again ensures the reconciler can never
-    // accidentally touch the admin realm if the parse-time check is
-    // ever bypassed (e.g. a future alternate config loader).
     if yaml_realms.contains_key("system") {
         return Err(IdentityError::SystemRealmProtected {
             operation: "reconcile_realms",
         });
     }
 
-    // Build a set of YAML realm names for archive detection
     let yaml_names: std::collections::HashSet<&str> =
         yaml_realms.keys().map(String::as_str).collect();
 
-    // Process each YAML entry
     for (name, yaml_cfg) in yaml_realms {
-        // `archive_drop: true` is a tombstone marker — the operator is
-        // intentionally discarding the archived realm.  Skip all
-        // reconciliation for this entry so it stays archived (or stays
-        // non-existent if it was never created).  The orphan-detection
-        // pass treats this slug as resolved.
         if yaml_cfg.archive_drop.unwrap_or(false) {
             trace!(
                 realm = name,
@@ -944,7 +735,6 @@ fn reconcile_declared_realms(
 
         let realm_id = match engine.get_realm_by_name(name)? {
             None => {
-                // Create new realm
                 let realm = engine.create_realm(&CreateRealmRequest {
                     name: name.clone(),
                     config: Some(realm_config),
@@ -959,39 +749,19 @@ fn reconcile_declared_realms(
                 }
 
                 update_existing_realm(engine, &existing, name, realm_config, report)?;
-                // Re-run seed on existing realms too. `seed_realm` is
-                // idempotent: it skips already-correct records and rewrites
-                // only roles whose `scope_kind` drifted from the spec (e.g.
-                // legacy `org.*` roles seeded before the field existed, which
-                // deserialize as `Realm` by default).
                 seed_realm_or_log(rbac, existing.id(), name);
                 existing.id().clone()
             }
         };
 
-        // Reconcile YAML-declared RBAC: permissions before roles before
-        // scopes, mirroring the seed order so name references resolve.
-        // Errors are logged (not fatal) so a bad RBAC block doesn't abort
-        // reconciliation of other realms.
         reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg);
 
-        // Mirror the same YAML `protected_resources` into the identity
-        // registry that RFC 8693 token exchange checks targets against.
         reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg)?;
 
-        // Reconcile seed users declared under this realm. Runs after RBAC
-        // so that role names from the YAML `roles:` block are resolvable.
         if let Some(seed_users) = yaml_cfg.seed_users.as_deref() {
             reconcile_seed_users(engine, rbac, &realm_id, name, seed_users);
         }
 
-        // NOTE: large-scale demo seeding (`seeding:` blocks) is intentionally
-        // NOT run here. It can insert millions of rows and would block startup
-        // (and the HTTP listener) for minutes. The caller runs it AFTER the
-        // server is listening via `seed_demo_realms`, so the instance is
-        // reachable while it fills.
-
-        // Reconcile managed OAuth clients declared under this realm.
         if let Some(apps) = yaml_cfg
             .oauth_clients
             .as_ref()
@@ -1000,18 +770,15 @@ fn reconcile_declared_realms(
             reconcile_applications(engine, &realm_id, name, apps, report)?;
         }
 
-        // Reconcile organizations declared under this realm
         if let Some(orgs) = &yaml_cfg.organizations {
             reconcile_organizations(engine, &realm_id, name, orgs, report)?;
         }
 
-        // Reconcile federation connectors declared under this realm.
         if let Some(fed) = &yaml_cfg.federation {
             reconcile_federation_for_realm(engine, &realm_id, name, fed, report)?;
         }
     }
 
-    // Archive storage realms not in YAML
     {
         let batch = crate::core::MAX_PAGE_LIMIT;
         let mut offset = 0u64;
@@ -1040,31 +807,16 @@ fn reconcile_declared_realms(
     Ok(())
 }
 
-/// Builds a `RealmConfig` from global auth defaults (used for the auto-created "default" realm).
-///
-/// Uses a default (empty) `RealmYamlConfig`, so validation always succeeds.
 fn default_realm_config(auth: &AuthConfig, config: &Config) -> RealmConfig {
     let yaml = RealmYamlConfig::default();
     yaml.to_realm_config("default", auth, config.email.branding.as_ref())
         .expect("default RealmYamlConfig must always pass validation")
 }
 
-/// UUID v5 namespace for deterministic application client IDs.
-///
-/// Generated once from `uuid::Uuid::new_v5(NAMESPACE_URL, b"hearth-app")`.
-/// This is a stable constant — changing it would break all existing
-/// deterministic client IDs.
 const APP_NAMESPACE: Uuid = Uuid::from_bytes([
     0x8b, 0x07, 0x4e, 0x8c, 0x3e, 0x6a, 0x5a, 0x8e, 0x96, 0x1d, 0x8f, 0x2b, 0xaa, 0xe7, 0x1b, 0xf4,
 ]);
 
-/// Generates a deterministic `ClientId` from realm name and application key.
-///
-/// Uses UUID v5 (SHA-1 + namespace) so the same `(realm, app)` pair always
-/// produces the same ID across server restarts.
-/// The client ID of the managed client declared under `app_key` in realm
-/// `realm_name`: a UUID v5, so it is stable across restarts and never equal
-/// to a dynamically registered (v4) client's ID.
 #[must_use]
 pub fn deterministic_client_id(realm_name: &str, app_key: &str) -> ClientId {
     let input = format!("{realm_name}/{app_key}");
@@ -1072,19 +824,10 @@ pub fn deterministic_client_id(realm_name: &str, app_key: &str) -> ClientId {
     ClientId::new(id)
 }
 
-/// Returns `true` if the `ClientId` looks like it was generated by
-/// [`deterministic_client_id`] (UUID version 5).
-///
-/// All reconciliation-managed clients have v5 UUIDs, while manually-
-/// registered clients use v4 (random). This heuristic prevents
-/// reconciliation from deleting legacy hand-created clients.
 fn is_deterministic_id(_realm_name: &str, client_id: &ClientId) -> bool {
     client_id.as_uuid().get_version_num() == 5
 }
 
-/// Reconciles application declarations for a single realm.
-///
-/// Called after the realm itself has been reconciled (so `realm_id` is valid).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn reconcile_applications(
     engine: &dyn IdentityEngine,
@@ -1093,7 +836,6 @@ pub(crate) fn reconcile_applications(
     apps: &HashMap<String, ApplicationYamlConfig>,
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
-    // Process each YAML application
     for (app_key, app_cfg) in apps {
         let client_id = deterministic_client_id(realm_name, app_key);
         let grant_types = app_cfg
@@ -1108,9 +850,6 @@ pub(crate) fn reconcile_applications(
             .post_logout_redirect_uris
             .clone()
             .unwrap_or_default();
-        // YAML is authoritative for the ID-token algorithm, like every other
-        // managed field: absent means EdDSA (task 26.55). An unparseable value
-        // is compared as-is and refused by the engine on write.
         let cfg_id_token_alg = app_cfg
             .id_token_signed_response_alg
             .clone()
@@ -1119,19 +858,13 @@ pub(crate) fn reconcile_applications(
                     .as_str()
                     .to_string()
             });
-        // YAML is authoritative for the inline JWKS too: absent clears it.
         let cfg_jwks = app_cfg.jwks_json();
         let cfg_dpop = app_cfg.dpop_bound_access_tokens.unwrap_or(false);
-        // YAML owns the PKCE setting too: absent means `true` (#780).
         let cfg_require_pkce = app_cfg.require_pkce.unwrap_or(true);
-        // YAML owns the access-token authorization mode, like the DPoP flag:
-        // absent means `embedded`, so removing the key also removes the
-        // client's right to introspect the realm's user tokens.
         let cfg_mode = app_cfg.access_token_authorization.unwrap_or_default();
 
         match engine.get_client(realm_id, &client_id) {
             Ok(Some(existing)) => {
-                // Client exists — restore if archived, then update if changed.
                 let was_archived = existing.status() == ApplicationStatus::Archived;
                 let name_changed = existing.client_name() != app_cfg.name;
                 let uris_changed = existing.redirect_uris() != redirect_uris;
@@ -1146,11 +879,6 @@ pub(crate) fn reconcile_applications(
                 let id_token_alg_changed =
                     existing.id_token_signed_response_alg().as_str() != cfg_id_token_alg;
 
-                // Reconcile never makes a client weaker than it is: a YAML
-                // change that would remove the last credential of a client
-                // that holds one (dropping the `jwks` of a secretless client) would turn it into a PUBLIC client that
-                // anyone knowing its client_id can act as. Refuse it, report
-                // it, and leave the client unchanged.
                 let jwks_after = if jwks_changed {
                     cfg_jwks.as_deref()
                 } else {
@@ -1235,7 +963,6 @@ pub(crate) fn reconcile_applications(
                             trust_level: app_cfg.trust_level,
                             declared_scopes: app_cfg.declared_scopes.clone(),
                             consent_spans_orgs: app_cfg.consent_spans_orgs,
-                            // Restore to Active if previously archived.
                             status: if was_archived {
                                 Some(ApplicationStatus::Active)
                             } else {
@@ -1270,17 +997,12 @@ pub(crate) fn reconcile_applications(
                 }
             }
             Ok(None) => {
-                // Client does not exist — create via import (deterministic ID)
                 let secret = if app_cfg.confidential.unwrap_or(false) {
                     app_cfg.client_secret.clone()
                 } else {
                     None
                 };
 
-                // One write carrying the final DPoP, JWKS and consent
-                // settings. Creating a public client first and applying the
-                // JWKS in a second write left a public client behind whenever
-                // that second write failed.
                 let needs_consent_override = !cfg_require_consent
                     || cfg_logo.is_some()
                     || cfg_dpop
@@ -1301,10 +1023,6 @@ pub(crate) fn reconcile_applications(
                         declared_scopes: app_cfg.declared_scopes.clone().unwrap_or_default(),
                         consent_spans_orgs: app_cfg.consent_spans_orgs.unwrap_or(false),
                         id_token_signed_response_alg: Some(cfg_id_token_alg.clone()),
-                        // The consent flag the former two-write creation ended
-                        // with: derived from the trust level, except that the
-                        // follow-up write applied `require_consent` when the
-                        // YAML declared no trust level.
                         require_consent: (needs_consent_override && app_cfg.trust_level.is_none())
                             .then_some(cfg_require_consent),
                         client_logo_url: cfg_logo.clone(),
@@ -1331,11 +1049,6 @@ pub(crate) fn reconcile_applications(
         }
     }
 
-    // Delete applications that exist in storage but are no longer declared in
-    // Soft-archive applications that were removed from YAML. Only acts on
-    // clients whose ID matches the deterministic UUID v5 pattern (i.e., was
-    // created by reconciliation). Manually-created clients with random UUIDs
-    // are left untouched. Already-archived clients are skipped.
     let yaml_client_ids: std::collections::HashSet<ClientId> = apps
         .keys()
         .map(|k| deterministic_client_id(realm_name, k))
@@ -1386,12 +1099,7 @@ pub(crate) fn reconcile_applications(
     Ok(())
 }
 
-/// Reconciles organization declarations for a single realm.
-///
-/// The YAML key is used as the slug. Organizations are created if missing or
-/// updated if their name, description, or config have changed. Members and
-/// invitations are runtime-only and not managed by reconciliation.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub(crate) fn reconcile_organizations(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -1412,7 +1120,6 @@ pub(crate) fn reconcile_organizations(
         let description = org_cfg.description.clone().unwrap_or_default();
 
         if let Some(existing) = engine.get_organization_by_slug(realm_id, slug)? {
-            // Restore if previously archived; update if config drifted.
             let was_archived = existing.status() == OrganizationStatus::Archived;
             let name_changed = existing.name() != org_cfg.name;
             let desc_changed = existing.description() != description;
@@ -1471,7 +1178,6 @@ pub(crate) fn reconcile_organizations(
                 }
             }
         } else {
-            // Create new organization
             engine.create_organization(
                 realm_id,
                 &CreateOrganizationRequest {
@@ -1495,8 +1201,6 @@ pub(crate) fn reconcile_organizations(
         }
     }
 
-    // Archive organizations whose slugs are no longer declared in YAML.
-    // Scan all active orgs and archive those absent from the current YAML set.
     let yaml_slugs: std::collections::HashSet<&str> = orgs.keys().map(String::as_str).collect();
     {
         let batch = crate::core::MAX_PAGE_LIMIT;
@@ -1540,16 +1244,6 @@ pub(crate) fn reconcile_organizations(
     Ok(())
 }
 
-/// Reconciles the `realms.{name}.federation.providers` block against
-/// storage. Idempotent:
-///
-/// - YAML connector absent in storage → create via `register_idp`.
-/// - YAML connector present → upsert (`register_idp` replaces fields).
-/// - Storage connector not in YAML → remove (`delete_idp` severs links).
-///
-/// The connector's stable `IdpId` is derived deterministically from
-/// `(realm_name, idp_name)` so config edits don't orphan existing
-/// external-identity links.
 pub(crate) fn reconcile_federation_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -1559,9 +1253,6 @@ pub(crate) fn reconcile_federation_for_realm(
 ) -> Result<(), IdentityError> {
     use crate::core::IdpId;
 
-    // Deterministic UUID namespace for federation connector IDs —
-    // ensures `realms.acme.federation.providers.google` always resolves
-    // to the same `IdpId` across restarts and reconciles.
     let ns = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"hearth.federation.connector.id");
     let mut yaml_ids: std::collections::HashSet<IdpId> = std::collections::HashSet::new();
 
@@ -1575,7 +1266,6 @@ pub(crate) fn reconcile_federation_for_realm(
         info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
     }
 
-    // Remove storage connectors not in YAML.
     let storage_idps = engine.list_idps(realm_id)?;
     for cfg in &storage_idps {
         if !yaml_ids.contains(&cfg.id) {
@@ -1587,15 +1277,10 @@ pub(crate) fn reconcile_federation_for_realm(
     Ok(())
 }
 
-/// Resolves the effective JWT clock-skew leeway for a federation connector.
-///
-/// A requested value is capped at 300 s (the documented ceiling in the config
-/// reference); when unset, the standard OIDC RP default is used
-/// ([`IdpConfig::default_leeway_seconds`], 60 s).
 #[must_use]
 pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
     requested
-        .map(|s| s.min(300)) // cap at 300 s per config docs
+        .map(|s| s.min(300))
         .unwrap_or_else(crate::identity::federation::IdpConfig::default_leeway_seconds)
 }
 
@@ -1608,22 +1293,11 @@ fn build_idp_config(
     use crate::core::Timestamp;
     use crate::identity::federation::{preset_lookup, FederationSecret, IdpConfig, IdpKind};
 
-    // SAML is stored through the same IdpConfig shape but with fields
-    // re-mapped: entity_id→issuer, sso_url→authorization_endpoint,
-    // slo_url→userinfo_endpoint, idp_certificate_pem→client_secret.
     if provider.kind == "saml" {
         return build_saml_idp_config(realm_id, idp_id, idp_name, provider);
     }
 
-    // Resolve the preset (if any) and derive defaults, letting explicit
-    // YAML fields override.
     let preset = preset_lookup(&provider.kind);
-    // 22.22 (audit 2026-08-28 §4.22#3): the kind comes from the preset when
-    // there is one. This used to hard-code `apple => IdpKind::Oidc`, which
-    // silently downgraded the Apple preset to `GenericOidcConnector` — no
-    // `private_key_jwt` client assertion, no `response_mode=form_post`, so
-    // Sign In with Apple could never complete. `presets.rs` already declared
-    // `kind: IdpKind::Apple`; only this mapping disagreed.
     let kind = match (preset, provider.kind.as_str()) {
         (Some(p), _) => p.kind,
         (None, "oidc") => IdpKind::Oidc,
@@ -1693,7 +1367,7 @@ fn build_idp_config(
         None
     };
 
-    let now = Timestamp::from_micros(0); // engine persists as-is; reconcile uses epoch
+    let now = Timestamp::from_micros(0);
 
     Ok(IdpConfig {
         id: idp_id.clone(),
@@ -1711,7 +1385,6 @@ fn build_idp_config(
         client_secret: FederationSecret::new(provider.client_secret.clone().unwrap_or_default()),
         claim_mappings: provider.claim_mappings.clone().unwrap_or_default(),
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
-        // Non-SAML connectors don't consume this flag.
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: apple_cfg,
@@ -1720,12 +1393,6 @@ fn build_idp_config(
     })
 }
 
-/// Builds the Apple-specific half of an [`IdpConfig`] for `type: apple`.
-///
-/// Returns `Ok(None)` for every other connector kind. `AppleConnector::new`
-/// refuses an `IdpConfig` whose `apple` is `None`, so all three fields are
-/// required here rather than silently producing a connector that fails at the
-/// first token exchange (22.22).
 fn build_apple_config(
     idp_name: &str,
     provider: &FederationProviderYaml,
@@ -1819,8 +1486,6 @@ fn build_saml_idp_config(
         client_id: String::new(),
         client_secret: FederationSecret::new(cert),
         claim_mappings: attribute_map,
-        // SAML uses XML timestamps, not JWT; leeway is OIDC-specific but the
-        // field is required in the shared struct — use the default value.
         leeway_seconds: crate::identity::federation::IdpConfig::default_leeway_seconds(),
         want_assertions_signed: provider.want_assertions_signed.unwrap_or(false),
         trust_asserted_email: provider.trust_asserted_email.unwrap_or(false),
@@ -1830,18 +1495,6 @@ fn build_saml_idp_config(
     })
 }
 
-// ── Config snapshot I/O ────────────────────────────────────────────────────────
-
-/// Loads the configuration snapshot from the system realm, if one exists.
-///
-/// Returns `None` on first startup (no snapshot written yet). A deserialization
-/// failure is treated as a missing snapshot — it is logged as a warning and the
-/// caller should proceed as if it were a first startup.
-///
-/// # Errors
-///
-/// Returns `Err` only on hard storage I/O failures (not on missing or corrupt
-/// snapshot bytes — those are logged and return `Ok(None)`).
 pub fn load_snapshot(storage: &dyn StorageEngine) -> Result<Option<ConfigSnapshot>, StorageError> {
     let sys = crate::identity::keys::system_realm_id();
     let key = config_snapshot_key();
@@ -1857,14 +1510,6 @@ pub fn load_snapshot(storage: &dyn StorageEngine) -> Result<Option<ConfigSnapsho
     }
 }
 
-/// Persists the configuration snapshot to the system realm via `put_batch`.
-///
-/// The write is atomic (WAL CRC framing): a crash mid-write leaves the
-/// previous snapshot intact.
-///
-/// # Errors
-///
-/// Returns `Err` on serialisation failure or storage I/O error.
 pub fn save_snapshot(
     storage: &dyn StorageEngine,
     snapshot: &ConfigSnapshot,
@@ -1879,34 +1524,7 @@ pub fn save_snapshot(
     storage.put_batch(&sys, &[(key, bytes)])
 }
 
-// ── Diff application ───────────────────────────────────────────────────────────
-
-/// Applies a slice of [`ConfigDiff`] entries against the running identity
-/// and RBAC engines.
-///
-/// The match arm is exhaustive — adding a new [`ConfigDiff`] variant without
-/// a handler here is a compile error.
-///
-/// **Config-only variants** (email transport, token issuer/audience, OIDC issuer)
-/// require no data-layer action; they are enforced at login time and logged here.
-///
-/// **Data variants** (org, application, role, group membership changes) call the
-/// targeted reconcile function for the affected realm. Both add and remove are
-/// idempotent: re-running produces the same result.
-///
-/// `reconcile_realms` is called after this function as a catch-all; any diff that
-/// `apply_diff` successfully handles will simply be a no-op in that subsequent pass.
-///
-/// # Errors
-///
-/// Returns `Err` on storage I/O failures from data-action handlers.
-/// Returns a list of realm names whose `rotate_signing_key` flag was consumed.
-///
-/// `audit` receives one event per config-driven signing-key rotation, matching
-/// what the HTTP rotation route records (audit 2026-08-28 §4.14#9).
-/// The caller should clear those flags in the config snapshot before saving so
-/// subsequent restarts with the flag still in YAML do not re-rotate.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub fn apply_diff(
     diffs: &[ConfigDiff],
     config: &Config,
@@ -1917,7 +1535,6 @@ pub fn apply_diff(
     let mut consumed_rotations: Vec<String> = Vec::new();
     for diff in diffs {
         match diff {
-            // ── Realm lifecycle (handled by reconcile_realms) ──────────────────
             ConfigDiff::RealmAdded(name) => {
                 info!(realm = %name, "config diff: realm added; reconcile_realms will create it");
             }
@@ -1925,7 +1542,6 @@ pub fn apply_diff(
                 info!(realm = %name, "config diff: realm removed; reconcile_realms will archive it");
             }
 
-            // ── Config-only: no data action required ───────────────────────────
             ConfigDiff::EmailTransportChanged { old, new } => {
                 info!(
                     old,
@@ -1965,7 +1581,6 @@ pub fn apply_diff(
                 );
             }
 
-            // ── Realm settings: reconcile_realms calls update_realm ────────────
             ConfigDiff::RealmSettingsChanged { realm } => {
                 info!(
                     realm,
@@ -1974,7 +1589,6 @@ pub fn apply_diff(
                 );
             }
 
-            // ── Org changes: reconcile the full org set for the realm ──────────
             ConfigDiff::OrgAdded { realm, slug } => {
                 info!(
                     realm,
@@ -1990,7 +1604,6 @@ pub fn apply_diff(
                 apply_org_changes(config, engine, realm);
             }
 
-            // ── Application changes: reconcile the full app set for the realm ──
             ConfigDiff::ApplicationAdded { realm, key } => {
                 info!(
                     realm,
@@ -2006,7 +1619,6 @@ pub fn apply_diff(
                 apply_app_changes(config, engine, realm)?;
             }
 
-            // ── Role changes: reconcile RBAC for the realm ────────────────────
             ConfigDiff::RoleAdded { realm, name } => {
                 info!(realm, name, "config diff: role added; reconciling RBAC");
                 apply_rbac_changes(config, engine, rbac, realm);
@@ -2019,7 +1631,6 @@ pub fn apply_diff(
                 apply_rbac_changes(config, engine, rbac, realm);
             }
 
-            // ── Group changes: reconcile RBAC (groups) for the realm ──────────
             ConfigDiff::GroupAdded { realm, name } => {
                 info!(realm, name, "config diff: group added; reconciling groups");
                 apply_rbac_changes(config, engine, rbac, realm);
@@ -2032,7 +1643,6 @@ pub fn apply_diff(
                 apply_rbac_changes(config, engine, rbac, realm);
             }
 
-            // ── Signing key rotation ──────────────────────────────────────────
             ConfigDiff::RealmSigningKeyRotationRequested { realm } => {
                 info!(realm, "config diff: signing key rotation requested");
                 match apply_signing_key_rotation(config, engine, audit, realm) {
@@ -2049,26 +1659,13 @@ pub fn apply_diff(
     Ok(consumed_rotations)
 }
 
-/// Compiled-in default refresh-token lifetime, in seconds (7 days).
-///
-/// Mirrors `TokenConfig::default().refresh_token_ttl`; kept here so
-/// [`config_refresh_ttl_secs`] can answer for a config that leaves the key
-/// unset.
 const DEFAULT_REFRESH_TOKEN_TTL_SECS: u64 = 7 * 86_400;
 
-/// Parses a duration string into whole seconds, discarding a malformed value.
 fn duration_secs(raw: Option<&str>) -> Option<u64> {
     let micros = crate::config::parse_duration_to_micros(raw?).ok()?;
     u64::try_from(micros / 1_000_000).ok()
 }
 
-/// Returns the longest refresh-token lifetime this config can issue, in
-/// seconds — the maximum of `token.refresh_token_ttl` and every
-/// `realms.<name>.auth.token.refresh_token_ttl` override.
-///
-/// A signing-key rotation that retires the old key sooner than this cuts off
-/// refresh tokens that are still inside their own validity window (audit
-/// 2026-08-28 §4.15#3).
 #[must_use]
 pub fn config_refresh_ttl_secs(config: &Config) -> u64 {
     let global = duration_secs(config.token.refresh_token_ttl.as_deref())
@@ -2092,18 +1689,6 @@ pub fn config_refresh_ttl_secs(config: &Config) -> u64 {
         .unwrap_or(global)
 }
 
-/// Returns the grace window, in seconds, that a **config-driven** rotation
-/// (`rotate_signing_key: true` on a realm) gives the outgoing key.
-///
-/// An explicit `token.signing_key_rotation_grace_period` is honoured verbatim
-/// — an operator who names a window owns the consequence. When the key is
-/// absent the default is the longest refresh-token lifetime the config can
-/// issue rather than a fixed 24 hours, so a *planned* rotation does not
-/// silently invalidate refresh tokens that still have days left to run.
-///
-/// This does not touch `POST /admin/realms/{id}/rotate-signing-key`, whose
-/// default is still `0` — a revoking rotation, the remedy for a leaked key
-/// (audit 2026-08-28 B9).
 #[must_use]
 pub fn config_rotation_grace_secs(config: &Config) -> u64 {
     let refresh_ttl = config_refresh_ttl_secs(config);
@@ -2124,17 +1709,6 @@ pub fn config_rotation_grace_secs(config: &Config) -> u64 {
     }
 }
 
-/// Looks up a realm by name, rotates its Ed25519 signing key, and records the
-/// rotation in the realm's audit log.
-///
-/// Returns `Ok(())` on success. The caller is responsible for recording the
-/// consumed realm name so the snapshot's `rotate_signing_key` flag can be
-/// cleared before it is saved.
-///
-/// The audit event mirrors the one the HTTP rotation route writes, with
-/// [`Actor::System`](crate::audit::Actor) in place of an admin user: without it
-/// a config-driven re-key left no trace in the log at all (audit 2026-08-28
-/// §4.14#9).
 fn apply_signing_key_rotation(
     config: &Config,
     engine: &dyn IdentityEngine,
@@ -2167,16 +1741,11 @@ fn apply_signing_key_rotation(
             "source": "config",
         })),
     }) {
-        // The key is already rotated; a failed audit write must not undo it.
         warn!(realm = realm_name, error = %e, "config-driven signing key rotation: audit append failed");
     }
     Ok(())
 }
 
-/// Looks up a realm by name and reconciles its organization set from config.
-///
-/// Logs a warning and returns if the realm is not found (it may not yet exist
-/// if the realm itself is being created in this same startup).
 fn apply_org_changes(config: &Config, engine: &dyn IdentityEngine, realm_name: &str) {
     let realm_yaml = match config.realms.as_ref().and_then(|r| r.get(realm_name)) {
         Some(y) => y,
@@ -2210,11 +1779,6 @@ fn apply_org_changes(config: &Config, engine: &dyn IdentityEngine, realm_name: &
     }
 }
 
-/// Looks up a realm by name and reconciles its application set from config.
-///
-/// # Errors
-///
-/// Returns `Err` on storage I/O failures from the underlying reconcile call.
 fn apply_app_changes(
     config: &Config,
     engine: &dyn IdentityEngine,
@@ -2240,7 +1804,6 @@ fn apply_app_changes(
             return Ok(());
         }
     };
-    // Merge `applications` and `oauth_clients` aliases.
     let apps = realm_yaml
         .applications
         .as_ref()
@@ -2252,10 +1815,6 @@ fn apply_app_changes(
     Ok(())
 }
 
-/// Looks up a realm by name and reconciles RBAC (roles + groups) from config.
-///
-/// Failures are logged rather than propagated so one bad RBAC block does not
-/// block other diff handlers.
 fn apply_rbac_changes(
     config: &Config,
     engine: &dyn IdentityEngine,
@@ -2289,24 +1848,7 @@ fn apply_rbac_changes(
     reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml);
 }
 
-// ── Orphaned-realm detection ───────────────────────────────────────────────
-
-/// Scans for archived realms that still contain users but have no declared
-/// resolution (`migrate_from` on a destination realm, or `archive_drop: true`
-/// on the slug's own YAML entry).
-///
-/// For each newly detected orphan:
-/// - emits a structured `warn!` with slug, user count, and org count
-/// - writes a `config:orphan:{slug}` record to the system realm in storage
-///
-/// For each previously detected orphan that is now resolved:
-/// - deletes the `config:orphan:{slug}` key from storage
-///
-/// Returns the full current set of orphan records (empty when all resolved).
-///
-/// Non-fatal: all I/O errors are logged rather than returned so startup
-/// continues even when the check encounters storage problems.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub fn detect_orphaned_realms(
     engine: &dyn IdentityEngine,
     config: &Config,
@@ -2315,9 +1857,6 @@ pub fn detect_orphaned_realms(
     use std::collections::{HashMap, HashSet};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    // Build the set of slugs that are considered resolved:
-    //   - a destination realm with `migrate_from: slug` resolves `slug`
-    //   - a YAML entry with `archive_drop: true` resolves its own slug
     let mut resolved_slugs: HashSet<String> = HashSet::new();
     if let Some(yaml_realms) = config.realms.as_ref() {
         for (slug, yaml_cfg) in yaml_realms {
@@ -2332,8 +1871,6 @@ pub fn detect_orphaned_realms(
 
     let sys = crate::identity::keys::system_realm_id();
 
-    // Load existing orphan records so we can preserve `detected_at` and
-    // detect newly resolved orphans.
     let orphan_prefix = config_orphan_scan_prefix();
     let orphan_end = prefix_end(&orphan_prefix);
     let existing: HashMap<String, OrphanRecord> = storage
@@ -2349,7 +1886,6 @@ pub fn detect_orphaned_realms(
         })
         .collect();
 
-    // Walk all realms in storage; collect orphan candidates.
     let mut current: HashMap<String, OrphanRecord> = HashMap::new();
     {
         let batch = crate::core::MAX_PAGE_LIMIT;
@@ -2372,22 +1908,19 @@ pub fn detect_orphaned_realms(
                     continue;
                 }
 
-                // Count users in the archived realm using total from a probe call.
                 let user_count: u64 = engine
                     .list_users(realm.id(), &crate::core::PageRequest::new(0, 1))
                     .map(|p| p.total)
                     .unwrap_or(0);
                 if user_count == 0 {
-                    continue; // Empty archived realm is not an orphan risk.
+                    continue;
                 }
 
-                // Count organizations.
                 let org_count: u64 = engine
                     .list_organizations(realm.id(), &crate::core::PageRequest::new(0, 1))
                     .map(|p| p.total)
                     .unwrap_or(0);
 
-                // Preserve the original `detected_at` if this orphan was already known.
                 let detected_at = existing
                     .get(&slug)
                     .map(|r| r.detected_at.clone())
@@ -2416,7 +1949,6 @@ pub fn detect_orphaned_realms(
         }
     }
 
-    // Emit warnings and persist new orphan records.
     for (slug, record) in &current {
         if !existing.contains_key(slug) {
             warn!(
@@ -2441,7 +1973,6 @@ pub fn detect_orphaned_realms(
         }
     }
 
-    // Clear resolved orphan records.
     for slug in existing.keys() {
         if !current.contains_key(slug) {
             if let Err(e) = storage.delete(&sys, &config_orphan_key(slug)) {
@@ -2458,10 +1989,6 @@ pub fn detect_orphaned_realms(
     current.into_values().collect()
 }
 
-/// Loads the current set of orphan records from storage without running
-/// detection.  Used by the web layer to populate the admin dashboard banner.
-///
-/// Returns an empty `Vec` on any storage error (non-fatal).
 pub fn load_orphaned_realms(storage: &dyn StorageEngine) -> Vec<OrphanRecord> {
     let sys = crate::identity::keys::system_realm_id();
     let prefix = config_orphan_scan_prefix();
@@ -2506,12 +2033,6 @@ mod apple_connector_tests {
         )
     }
 
-    /// 22.22 (§4.22#3): `type: apple` must reach `AppleConnector`.
-    ///
-    /// The kind mapping hard-coded `"apple" => IdpKind::Oidc`, so the preset's
-    /// own `kind: IdpKind::Apple` was overruled and every Apple connector was
-    /// built as a generic OIDC one — no ES256 `private_key_jwt` assertion, no
-    /// `response_mode=form_post`, so the login could never complete.
     #[test]
     fn apple_type_yields_the_apple_kind() {
         let cfg = build(&apple_yaml()).expect("apple config");
@@ -2522,8 +2043,6 @@ mod apple_connector_tests {
         );
     }
 
-    /// The Apple credentials reach the stored config; `AppleConnector::new`
-    /// refuses an `IdpConfig` whose `apple` is `None`.
     #[test]
     fn apple_signing_key_reaches_the_config() {
         let cfg = build(&apple_yaml()).expect("apple config");
@@ -2536,7 +2055,6 @@ mod apple_connector_tests {
             .contains("BEGIN PRIVATE KEY"));
     }
 
-    /// The connector the service will actually build accepts this config.
     #[test]
     fn apple_config_constructs_an_apple_connector() {
         use crate::identity::federation::{AppleConnector, StubFederationTransport};
@@ -2551,8 +2069,6 @@ mod apple_connector_tests {
         .expect("AppleConnector must accept a reconciled apple IdpConfig");
     }
 
-    /// Each missing credential is refused by name at start-up rather than
-    /// producing a connector that fails at the first token exchange.
     #[test]
     fn missing_apple_credentials_are_named() {
         for (field, mutate) in [
@@ -2572,8 +2088,6 @@ mod apple_connector_tests {
         }
     }
 
-    /// A non-PEM value is refused too — it would only fail later, inside the
-    /// first ES256 assertion.
     #[test]
     fn non_pem_apple_key_is_refused() {
         let mut y = apple_yaml();
@@ -2582,7 +2096,6 @@ mod apple_connector_tests {
         assert!(err.to_string().contains("PEM"), "got: {err}");
     }
 
-    /// Non-Apple presets are untouched by the new mapping.
     #[test]
     fn other_presets_keep_their_kinds() {
         for (kind, expected) in [
@@ -2601,7 +2114,6 @@ mod apple_connector_tests {
         }
     }
 
-    /// An unknown type is still refused with the documented message.
     #[test]
     fn unknown_type_is_still_refused() {
         let y = FederationProviderYaml {

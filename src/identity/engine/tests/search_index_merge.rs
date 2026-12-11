@@ -1,7 +1,3 @@
-//! The trigram search index (#644): each user write puts an outbox entry in
-//! its batch, and the merger turns the outbox into posting blocks that equal
-//! a rebuild from the user records.
-
 use super::*;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +5,6 @@ use std::ops::ControlFlow;
 
 use crate::identity::search_index::{self as si, PostingBlock, Trigram};
 
-/// All keys and values under `prefix` in `realm`.
 fn entries_under(
     engine: &EmbeddedIdentityEngine,
     realm: &RealmId,
@@ -34,7 +29,6 @@ fn outbox_users(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<UserId>
         .collect()
 }
 
-/// Runs the merger until the outbox is empty.
 fn merge_all(engine: &EmbeddedIdentityEngine, realm: &RealmId, step: usize) {
     for _ in 0..10_000 {
         if engine.merge_search_outbox(realm, step).expect("merge") == 0 {
@@ -44,8 +38,6 @@ fn merge_all(engine: &EmbeddedIdentityEngine, realm: &RealmId, step: usize) {
     panic!("the merge does not end");
 }
 
-/// Asserts that the search index of `realm` is exactly the index that a
-/// rebuild from its user records gives (docids aside).
 fn assert_index_matches_records(engine: &EmbeddedIdentityEngine, realm: &RealmId) {
     let users: Vec<User> = entries_under(engine, realm, &keys::user_id_scan_prefix())
         .iter()
@@ -178,7 +170,6 @@ fn the_merge_builds_the_index_of_the_records_and_empties_the_outbox() {
     assert_eq!(outbox_users(&engine, &realm), Vec::<UserId>::new());
     assert_index_matches_records(&engine, &realm);
 
-    // Renames add and remove trigrams; deletes remove a user's postings.
     for user in users.iter().take(20) {
         rename(&engine, &realm, user, "Zed Quux");
     }
@@ -208,7 +199,6 @@ fn a_merge_in_small_steps_gives_the_same_index() {
         rename(&engine, &realm, user, "Renamed Once");
         rename(&engine, &realm, user, "Renamed Twice");
     }
-    // Steps of 1 and 2 split the outbox entries of one user over merges.
     merge_all(&engine, &realm, 1);
     assert_index_matches_records(&engine, &realm);
 
@@ -241,7 +231,6 @@ fn a_deleted_user_leaves_no_index_entry() {
     assert_eq!(entries_under(&engine, &realm, si::DOC_PREFIX), Vec::new());
 }
 
-/// One step of the property test below.
 #[derive(Debug, Clone)]
 enum Op {
     Create(usize),
@@ -251,7 +240,6 @@ enum Op {
     Merge(usize),
 }
 
-/// Display names with case, accents, non-Latin text and short words.
 const NAMES: &[&str] = &[
     "Ann",
     "ANN LEE",
@@ -276,8 +264,6 @@ fn op_strategy() -> impl proptest::strategy::Strategy<Value = Op> {
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
 
-    /// Any order of user writes and partial merges ends in the index that a
-    /// rebuild from the user records gives.
     #[test]
     fn any_writes_and_partial_merges_give_the_rebuilt_index(
         ops in proptest::collection::vec(op_strategy(), 1..60)
@@ -325,12 +311,8 @@ proptest::proptest! {
     }
 }
 
-/// One outbox read of the merger: the start key of the range, and the keys
-/// that the read visited.
 type OutboxRead = (Vec<u8>, Vec<Vec<u8>>);
 
-/// Records each outbox read of the merger. Every call goes through to the
-/// real engine.
 struct OutboxReadRecorder {
     inner: Arc<dyn StorageEngine>,
     reads: std::sync::Mutex<Vec<OutboxRead>>,
@@ -456,7 +438,6 @@ impl StorageEngine for OutboxReadRecorder {
     }
 }
 
-/// An engine on a real store, with each outbox read of the merger recorded.
 fn recording_engine() -> (
     tempfile::TempDir,
     Arc<OutboxReadRecorder>,
@@ -490,7 +471,6 @@ fn recording_engine() -> (
     (dir, recorder, engine)
 }
 
-/// The outbox keys that the merger read, in read order, from read `from` on.
 fn keys_read(recorder: &OutboxReadRecorder, from: usize) -> Vec<Vec<u8>> {
     recorder.reads()[from..]
         .iter()
@@ -500,9 +480,6 @@ fn keys_read(recorder: &OutboxReadRecorder, from: usize) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_merge_reads_the_outbox_from_where_the_previous_merge_stopped() {
-    // A read from the prefix start passes the tombstones of every key that
-    // the earlier merges deleted, so each batch was slower than the one
-    // before it (#870).
     let (_dir, recorder, engine) = recording_engine();
     let realm = create_test_realm(&engine);
     for i in 0..50 {
@@ -553,8 +530,6 @@ fn an_outbox_key_before_the_cursor_is_merged_after_the_read_wraps() {
         .expect("the merge read keys")
         .clone();
 
-    // New users until one outbox key sorts before the cursor. A user id is
-    // random, so about half of the new keys do.
     let mut early = None;
     for i in 0..200 {
         let user = create(

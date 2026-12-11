@@ -1,39 +1,15 @@
-//! Errors for migration from external identity providers.
-//!
-//! The migration layer can fail for reasons distinct from the identity or
-//! RBAC engines (malformed export files, unsupported KDF parameters, etc.).
-//! Callers observe a single unified error type that transparently wraps
-//! lower-layer failures via `From`.
-
 use std::fmt;
 
 use crate::identity::error::IdentityError;
 use crate::rbac::RbacError;
 
-/// Error produced by any migration operation.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MigrationError {
-    /// The export file could not be parsed (malformed JSON, missing
-    /// required fields, or structurally invalid data).
-    ParseError {
-        /// Human-readable explanation of what failed to parse.
-        reason: String,
-    },
-    /// A credential in the export used a KDF algorithm this importer does
-    /// not support (e.g. `pbkdf2-sha512`). The owning user is imported
-    /// without a credential and the algorithm is echoed in the returned
-    /// `MigrationReport.warnings`.
-    UnsupportedAlgorithm {
-        /// Algorithm name as reported by the source system.
-        algorithm: String,
-    },
-    /// Underlying identity-engine error while writing a realm, user, or
-    /// client.
+    ParseError { reason: String },
+    UnsupportedAlgorithm { algorithm: String },
     Identity(IdentityError),
-    /// Underlying RBAC-engine error while creating roles or assignments.
     Rbac(RbacError),
-    /// Filesystem error while reading an export file.
     Io(std::io::Error),
 }
 

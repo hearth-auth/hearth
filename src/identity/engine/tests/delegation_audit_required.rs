@@ -1,17 +1,8 @@
-//! A delegated token is issued only when its `AgentDelegation` audit record is
-//! written (spec `delegated-authorization`, "Every delegation is audited with
-//! its chain"; #621).
-//!
-//! The exchange discarded the result of that write, and `AgentDelegation` was
-//! `LogOnly`, so a failed write still handed out the token: a delegated token
-//! with no record of the delegation.
-
 use super::*;
 
 use crate::audit::{AuditAction, AuditError};
 use crate::identity::Rfc8693Request;
 
-/// Fails every `AgentDelegation` append and forwards everything else.
 struct FailsDelegationAudit {
     inner: Arc<EmbeddedAuditEngine>,
 }

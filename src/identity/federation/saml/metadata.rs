@@ -1,27 +1,17 @@
-//! SAML metadata `<EntityDescriptor>` generation and parsing.
-
 use super::xml::{escape_attr, ns, parse_err, walk_outside_signatures, XmlStep};
 use crate::identity::error::IdentityError;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
-/// SP metadata parameters.
 pub struct SpMetadataParams<'a> {
-    /// SP's own entity ID (typically the realm's base URL).
     pub entity_id: &'a str,
-    /// Hearth ACS URL where signed Responses are delivered.
     pub acs_url: &'a str,
-    /// Hearth SLO URL (optional).
     pub slo_url: Option<&'a str>,
-    /// Whether outbound AuthnRequests will be signed.
     pub sign_authn_requests: bool,
-    /// Whether Hearth requires signed assertions from the IdP.
     pub want_assertions_signed: bool,
-    /// Optional signing certificate DER to embed for signing requests.
     pub signing_cert_der: Option<&'a [u8]>,
 }
 
-/// Builds an `<EntityDescriptor>` XML document for an SP.
 #[must_use]
 pub fn build_sp_metadata(p: &SpMetadataParams<'_>) -> String {
     let key_desc = p
@@ -59,33 +49,25 @@ pub fn build_sp_metadata(p: &SpMetadataParams<'_>) -> String {
     )
 }
 
-/// Parsed IdP metadata relevant for SP-side configuration.
 #[derive(Debug, Clone)]
 pub struct ParsedIdpMetadata {
     pub entity_id: String,
     pub sso_redirect_url: Option<String>,
     pub sso_post_url: Option<String>,
     pub slo_url: Option<String>,
-    /// Signing certificate(s) in PEM format.
     pub signing_certs_pem: Vec<String>,
 }
 
-/// Parses an `<EntityDescriptor>` containing an `<IDPSSODescriptor>`.
 pub fn parse_idp_metadata(xml: &[u8]) -> Result<ParsedIdpMetadata, IdentityError> {
     let mut entity_id: Option<String> = None;
     let mut sso_redirect: Option<String> = None;
     let mut sso_post: Option<String> = None;
     let mut slo_url: Option<String> = None;
     let mut certs: Vec<String> = Vec::new();
-    // Depth of the open `<md:IDPSSODescriptor>`, and of the open
-    // `<ds:X509Certificate>` whose text is being collected.
     let mut idp_depth: Option<usize> = None;
     let mut cert_depth: Option<usize> = None;
     let mut cert_text = String::new();
 
-    // Read through the signature-blind walker, matching elements by namespace
-    // URI: a certificate inside the metadata's own `<ds:Signature>` (its
-    // `KeyInfo`) is not an IdP signing certificate (GA audit 3, round 2).
     walk_outside_signatures(xml, |step| {
         match step {
             XmlStep::Open { element: e, depth } => {
@@ -154,10 +136,6 @@ fn wrap_cert_pem(b64: &str) -> String {
 mod tests {
     use super::*;
 
-    /// GA audit 3 round 2: a certificate inside a `<ds:Signature>` (the
-    /// metadata's own signature `KeyInfo`) is not an IdP signing
-    /// certificate — only the `KeyDescriptor`'s is — and `ds:` is matched by
-    /// the namespace it is bound to on the root.
     #[test]
     fn parse_idp_metadata_ignores_certificates_inside_a_signature() {
         let xml = concat!(
@@ -195,7 +173,6 @@ mod tests {
         assert!(xml.contains("https://hearth.example/ui/realms/acme/federation/saml/acs"));
     }
 
-    /// An upstream IdP's metadata, as Okta / Entra / Shibboleth publish it.
     #[test]
     fn parses_upstream_idp_metadata() {
         let xml = br#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="https://idp.example"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>AQIDBA==</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>"#;

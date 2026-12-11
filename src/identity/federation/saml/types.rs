@@ -1,36 +1,20 @@
-//! Domain types for SAML SP and IdP operation.
-//!
-//! All types are plain-data — no I/O, no crypto. Storage codecs live
-//! alongside in their respective submodules.
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::core::{IdpId, Timestamp};
 
-/// Attribute name mapping for SAML claim translation.
-///
-/// Keys are Hearth field names (e.g., `"email"`, `"display_name"`,
-/// `"external_sub"`). Values are SAML `<Attribute Name="..."/>` URIs
-/// (or the sentinel `"NameID"` to pull from `<NameID>` directly).
 pub type AttributeMap = BTreeMap<String, String>;
 
-/// SAML `<NameID>` format.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SamlNameIdFormat {
-    /// `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`
     #[default]
     EmailAddress,
-    /// `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent`
     Persistent,
-    /// `urn:oasis:names:tc:SAML:2.0:nameid-format:transient`
     Transient,
-    /// `urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified`
     Unspecified,
 }
 
 impl SamlNameIdFormat {
-    /// Returns the SAML-defined URI for this format.
     pub fn as_uri(&self) -> &'static str {
         match self {
             Self::EmailAddress => "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
@@ -40,8 +24,6 @@ impl SamlNameIdFormat {
         }
     }
 
-    /// Parses a `Format` URI into a known variant, defaulting to
-    /// `Unspecified` for unknown URIs.
     pub fn from_uri(uri: &str) -> Self {
         match uri {
             "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress" => Self::EmailAddress,
@@ -52,84 +34,33 @@ impl SamlNameIdFormat {
     }
 }
 
-/// Configuration for an upstream SAML IdP that this realm consumes from.
-///
-/// This is the SP-side view: everything needed for Hearth to initiate a
-/// SAML login with the IdP and validate the returned `<Response>`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SamlIdpConfig {
-    /// Deterministic ID derived from (realm, idp_name).
     pub idp_id: IdpId,
-    /// Human-readable name, matches the YAML key (e.g., `"corp-okta"`).
     pub name: String,
-    /// The upstream IdP's entity ID (SAML issuer).
     pub entity_id: String,
-    /// The upstream IdP's SingleSignOnService URL (HTTP-Redirect binding).
     pub sso_url: String,
-    /// The upstream IdP's SingleLogoutService URL (optional).
     pub slo_url: Option<String>,
-    /// IdP's signing certificate(s) PEM. A signature is accepted when it
-    /// verifies under any entry, so a rollover lists the outgoing and the
-    /// incoming certificate side by side.
     pub idp_certificates_pem: Vec<String>,
-    /// If true, Hearth signs outbound `<AuthnRequest>`s with the realm's
-    /// SAML key. Many IdPs don't require signed AuthnRequests; when
-    /// required (enterprise deployments), flip this on.
     pub sign_authn_requests: bool,
-    /// If true, reject assertions whose `<Assertion>` element is not
-    /// individually signed. Recommended on.
     pub want_assertions_signed: bool,
-    /// If true, an email this IdP asserts counts as **verified**, which is
-    /// what makes email-based account linking reachable for SAML at all.
-    /// Defaults to false; see the `trust_asserted_email` YAML field.
     pub trust_asserted_email: bool,
-    /// Attribute map: Hearth field → SAML attribute URI.
     pub attribute_map: AttributeMap,
 }
 
-/// How long an SP-side SAML request-state bag stays valid, in seconds.
-///
-/// A browser round-trip to the IdP and back; ten minutes is generous. The
-/// read path refuses an older bag and the periodic cleanup sweeper deletes it
-/// (audit 2026-08-28 §4.10#9).
 pub const SAML_STATE_TTL_SECS: i64 = 600;
 
-/// Hard cap on live `saml:state:` rows in one realm.
-///
-/// `GET …/federation/saml/begin` is unauthenticated, so without a ceiling the
-/// key space is an anonymous write amplifier: one row per request, reclaimed
-/// only by a matching ACS POST that an attacker never sends. Writes past this
-/// cap are refused with [`crate::identity::IdentityError::RateLimited`] once
-/// the expired rows have been purged.
-///
-/// Ten thousand concurrent in-flight logins per realm is far above any real
-/// browser-driven rate and far below anything that threatens the store.
 pub const SAML_STATE_MAX_PER_REALM: usize = 10_000;
 
-/// Extra seconds a SAML assertion replay sentinel outlives the assertion's own
-/// `NotOnOrAfter`.
-///
-/// The sentinel only has to cover the window in which the assertion would
-/// still validate. Matching the SP's clock-skew tolerance keeps it correct
-/// without keeping it forever (audit 2026-08-28 §4.10#9).
 pub const SAML_ASSERTION_SENTINEL_SKEW_SECS: i64 = 300;
 
-/// Short-lived state bag persisted while an SP-initiated login is in
-/// flight. Echoed as `RelayState` on the callback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SamlStateBag {
-    /// Opaque echo token (also the storage key suffix).
     pub token: String,
-    /// The AuthnRequest ID we issued upstream (matched in
-    /// `<Response InResponseTo="…"/>`).
     pub request_id: String,
-    /// Realm this login belongs to.
     pub realm_id: crate::core::RealmId,
-    /// IdP connector id.
     pub idp_id: IdpId,
-    /// Optional post-login destination (e.g., `/ui/account`).
     pub return_to: Option<String>,
-    /// Issued-at — used to enforce the 10-minute TTL.
     pub created_at: Timestamp,
 }
 

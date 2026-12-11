@@ -1,17 +1,3 @@
-//! Outbound email delivery.
-//!
-//! Defines the [`EmailSender`] trait with concrete implementations:
-//!
-//! - [`LoggingEmailSender`] — writes verification URLs to the `tracing`
-//!   log at WARN level. The default for local development.
-//! - [`SmtpEmailSender`] — delivers via SMTP (with or without TLS /
-//!   STARTTLS) using the `lettre` crate. Production transport.
-//! - [`SendgridEmailSender`], [`PostmarkEmailSender`], [`MailgunEmailSender`],
-//!   [`MailtrapEmailSender`] — HTTP API adapters for cloud email providers.
-//!
-//! Off the hot path. Senders are invoked from onboarding and (later)
-//! password-reset flows, never from authentication.
-
 mod branding;
 pub mod http;
 mod log;
@@ -46,27 +32,12 @@ pub use placeholder::{
 };
 pub use stored_templates::{EmailTemplateBody, LocalizedEmailTemplate};
 
-/// Errors returned from an email send attempt.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum EmailError {
-    /// The configured transport failed to deliver the message (network,
-    /// auth, rejection). Contains a human-readable reason without secrets.
-    Transport {
-        /// Sanitized description of the failure.
-        reason: String,
-    },
-    /// The caller passed an invalid recipient or body — e.g. an address
-    /// containing CR/LF that would enable header injection.
-    InvalidInput {
-        /// What was wrong with the input.
-        reason: String,
-    },
-    /// A template rendering error occurred.
-    Template {
-        /// Description of the template error.
-        reason: String,
-    },
+    Transport { reason: String },
+    InvalidInput { reason: String },
+    Template { reason: String },
 }
 
 impl fmt::Display for EmailError {
@@ -81,37 +52,18 @@ impl fmt::Display for EmailError {
 
 impl std::error::Error for EmailError {}
 
-/// A fully-rendered email message ready for delivery.
-///
-/// Transport adapters only need to deliver this — they are not
-/// responsible for content decisions (branding, templates, etc.).
 #[derive(Clone, Debug)]
 pub struct EmailMessage {
-    /// Recipient email address.
     pub to: String,
-    /// Email subject line.
     pub subject: String,
-    /// Plain text body (for clients that do not render HTML).
     pub text_body: String,
-    /// HTML body (primary content).
     pub html_body: String,
 }
 
-/// Trait for outbound email delivery.
-///
-/// Implementations MUST be `Send + Sync` so the sender can be held in an
-/// `Arc` and called from any task. The single `send` method delivers a
-/// fully-rendered [`EmailMessage`].
 pub trait EmailSender: Send + Sync {
-    /// Sends a fully-rendered email message.
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError>;
 }
 
-/// Validates that an input string contains no CR/LF characters.
-///
-/// Email headers use CR/LF as separators; allowing untrusted input to
-/// contain these characters enables header injection (e.g. adding a
-/// `Bcc:` to exfiltrate mail to an attacker).
 pub(crate) fn reject_crlf(field: &str, value: &str) -> Result<(), EmailError> {
     if value.contains('\r') || value.contains('\n') {
         return Err(EmailError::InvalidInput {
@@ -121,12 +73,6 @@ pub(crate) fn reject_crlf(field: &str, value: &str) -> Result<(), EmailError> {
     Ok(())
 }
 
-/// Masks an email address for logs and display: the first character of the
-/// local part, then `***`, then the domain — `alice@example.com` becomes
-/// `a***@example.com`. Anything that is not `local@domain` becomes `***`.
-///
-/// Logs MUST NOT carry PII (CLAUDE.md), so every transport logs the recipient
-/// through this.
 pub(crate) fn mask_email_address(email: &str) -> String {
     match email.split_once('@') {
         Some((local, domain)) => {
@@ -137,14 +83,8 @@ pub(crate) fn mask_email_address(email: &str) -> String {
     }
 }
 
-/// Convenience alias for a shared dynamic [`EmailSender`].
 pub type SharedEmailSender = Arc<dyn EmailSender>;
 
-/// A zeroize-on-drop wrapper for API keys.
-///
-/// Prevents accidental leakage via `Debug` or `Display`. API keys for
-/// email providers (`SendGrid`, `Postmark`, `Mailgun`) MUST be wrapped in
-/// this type.
 #[derive(Clone, Zeroize)]
 #[zeroize(drop)]
 pub struct ApiKey {
@@ -152,12 +92,10 @@ pub struct ApiKey {
 }
 
 impl ApiKey {
-    /// Creates a new API key from a string.
     pub fn new(key: String) -> Self {
         Self { inner: key }
     }
 
-    /// Returns the key value. Callers MUST NOT log the return value.
     pub(crate) fn expose_secret(&self) -> &str {
         &self.inner
     }

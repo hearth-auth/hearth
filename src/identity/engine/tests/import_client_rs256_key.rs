@@ -1,10 +1,3 @@
-//! An overwrite restore validates a client, deletes the live one, then
-//! re-imports the archived record. `import_client` still loaded the realm's
-//! RS256 ID-token key after the delete — and a stored key that will not
-//! unwrap or decode fails there, not only on storage — so an RS256 client
-//! could be deleted and never restored. `validate_import_client` now loads
-//! the key too, so the record is refused before anything is deleted.
-
 use super::*;
 
 fn rs256_request(id: &ClientId) -> ImportClientRequest {
@@ -38,7 +31,6 @@ fn validate_import_client_refuses_an_rs256_client_whose_realm_key_will_not_load(
         .validate_import_client(&realm, &rs256_request(&ClientId::generate()))
         .expect("control: with a usable key the record validates");
 
-    // The stored key no longer unwraps (corruption, or a KEK mismatch).
     engine
         .storage
         .put(

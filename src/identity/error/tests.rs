@@ -1,5 +1,3 @@
-//! Tests for `IdentityError`.
-
 use std::error::Error;
 
 use super::IdentityError;

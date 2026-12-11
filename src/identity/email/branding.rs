@@ -1,38 +1,13 @@
-//! Per-realm email branding configuration.
-//!
-//! Each realm can override the accent color, support email, and footer
-//! text. The [`EmailBranding::merge`] function produces a resolved
-//! branding by overlaying realm overrides on global defaults.
-//!
-//! `product_name` and `logo_url` are **global** branding concerns
-//! (shared by the web UI and emails) and live in
-//! [`BrandingConfig`](crate::config::BrandingConfig).
-
 use serde::{Deserialize, Serialize};
 
-/// Per-realm email branding configuration.
-///
-/// All fields are optional. When `None`, [`ResolvedBranding`] uses
-/// built-in defaults (accent color `#E85D04`, etc.).
-///
-/// `product_name` and `logo_url` are sourced from the global
-/// [`BrandingConfig`](crate::config::BrandingConfig) and injected by
-/// [`EmailService`](super::service::EmailService).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailBranding {
-    /// Hex color code for accent elements. Defaults to `#E85D04`.
     pub accent_color: Option<String>,
-    /// Support email address shown in the email footer.
     pub support_email: Option<String>,
-    /// Additional text appended to the email footer.
     pub custom_footer_text: Option<String>,
 }
 
 impl EmailBranding {
-    /// Merges global defaults with realm overrides.
-    ///
-    /// Realm `Some` fields take precedence over global `Some` fields.
-    /// Returns a new `EmailBranding` with all overrides applied.
     pub fn merge(global: &Self, realm: &Self) -> Self {
         Self {
             accent_color: realm
@@ -50,44 +25,24 @@ impl EmailBranding {
         }
     }
 
-    /// Returns the accent color, falling back to the default brand color.
     pub fn accent_color_or_default(&self) -> &str {
         self.accent_color.as_deref().unwrap_or(DEFAULT_ACCENT_COLOR)
     }
 }
 
-/// Default accent color (warm orange).
 const DEFAULT_ACCENT_COLOR: &str = "#E85D04";
 
-/// Fully-resolved branding values with no `Option`s — ready for template
-/// rendering. Constructed by [`EmailService::resolve_branding`].
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedBranding {
-    /// Product name (always set).
     pub product_name: String,
-    /// Optional logo URL (used with `<img src>`).
     pub logo_url: Option<String>,
-    /// Raw SVG markup to inline directly in the email HTML.
-    /// When set, `logo_url` should be `None` — templates use one or the other.
     pub logo_svg_inline: Option<String>,
-    /// Accent color hex (always set).
     pub accent_color: String,
-    /// Optional support email.
     pub support_email: Option<String>,
-    /// Optional custom footer text.
     pub custom_footer_text: Option<String>,
 }
 
 impl ResolvedBranding {
-    /// Converts raw [`EmailBranding`] into resolved fields with defaults.
-    ///
-    /// `product_name` and `logo_url` are supplied by the caller (sourced
-    /// from global [`BrandingConfig`](crate::config::BrandingConfig))
-    /// rather than from `EmailBranding`.
-    ///
-    /// This does **not** handle logo inlining or local-path cleanup —
-    /// callers outside this module must use [`EmailService::resolve_branding`]
-    /// instead to get a fully resolved result.
     pub(super) fn from_branding(
         branding: &EmailBranding,
         product_name: &str,
@@ -134,7 +89,6 @@ mod tests {
 
         let merged = EmailBranding::merge(&global, &realm);
         assert_eq!(merged.accent_color.as_deref(), Some("#222222"));
-        // support_email falls through to global
         assert_eq!(merged.support_email.as_deref(), Some("global@example.com"));
     }
 

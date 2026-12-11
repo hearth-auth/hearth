@@ -1,13 +1,3 @@
-//! Email orchestration service.
-//!
-//! [`EmailService`] is the public API for sending branded, templated
-//! emails. Callers use high-level methods like `send_verification_email`
-//! rather than constructing messages manually.
-//!
-//! The service resolves per-realm branding, renders templates (compiled
-//! Askama or disk-based Tera), and dispatches to the underlying
-//! [`EmailSender`] transport.
-
 use std::path::Path;
 
 use crate::abuse::sanitize::sanitize_svg;
@@ -18,36 +8,16 @@ use super::stored_templates::{EmailTemplateBody, LocalizedEmailTemplate};
 use super::templates;
 use super::{EmailError, EmailMessage, SharedEmailSender};
 
-/// Orchestration layer for sending branded, templated emails.
-///
-/// Wraps a [`SharedEmailSender`] (transport) and adds branding +
-/// template rendering on top. Callers interact with this service
-/// rather than the raw transport.
 pub struct EmailService {
     sender: SharedEmailSender,
-    /// Global product name (from [`BrandingConfig`](crate::config::BrandingConfig)).
     product_name: String,
-    /// Global logo URL (from [`BrandingConfig`](crate::config::BrandingConfig)).
     logo_url: Option<String>,
     default_branding: EmailBranding,
     custom_templates: Option<tera::Tera>,
-    /// Built-in SVG markup for the default Hearth logo. Inlined directly
-    /// in emails when no custom logo URL is configured, avoiding broken
-    /// images from `localhost` or firewalled servers.
     default_logo_svg: String,
 }
 
 impl EmailService {
-    /// Creates a new email service.
-    ///
-    /// `product_name` and `logo_url` come from the global
-    /// [`BrandingConfig`](crate::config::BrandingConfig) and apply to
-    /// all outbound emails. `default_branding` provides email-specific
-    /// defaults (accent color, support email, footer) that can be
-    /// overridden per-realm. `default_logo_svg` is the raw SVG markup
-    /// for the built-in logo, inlined when no custom logo URL is set.
-    /// If `templates_dir` is set, Tera templates are loaded from disk;
-    /// missing templates fall back to the compiled defaults.
     pub fn new(
         sender: SharedEmailSender,
         product_name: String,
@@ -74,12 +44,6 @@ impl EmailService {
         })
     }
 
-    /// Sends a verification email with per-realm branding.
-    ///
-    /// Resolves branding (global defaults + realm overrides), renders
-    /// the verification template, and dispatches to the transport.
-    /// When `stored` is `Some`, the stored template is tried first (with
-    /// locale fallback); compiled/disk templates are the fallback.
     pub fn send_verification_email(
         &self,
         to: &str,
@@ -118,9 +82,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Sends a first-run setup notification email.
-    ///
-    /// Uses global branding only (no realm exists yet during setup).
     pub fn send_setup_notification(&self, to: &str, url: &str) -> Result<(), EmailError> {
         let branding = self.resolve_branding(None);
         let mut msg = templates::render_setup(url, &branding, self.custom_templates.as_ref())
@@ -129,11 +90,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Sends a 6-digit Email OTP code to the given address.
-    ///
-    /// The `code` is the plaintext 6-digit string. Callers MUST zeroize it
-    /// after this call returns. Subject line and body are branded with the
-    /// resolved per-realm branding; no external template files are needed.
     pub fn send_otp_email(
         &self,
         to: &str,
@@ -166,11 +122,6 @@ impl EmailService {
         })
     }
 
-    /// Sends a passwordless sign-in ("magic link") email with per-realm
-    /// branding.
-    ///
-    /// The magic-link endpoint used to mint a token and never deliver it, so
-    /// the flow could not complete (audit 2026-08-28 §4.24#6).
     pub fn send_magic_link_email(
         &self,
         to: &str,
@@ -209,11 +160,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Sends a password reset email with per-realm branding.
-    ///
-    /// Resolves branding (global defaults + realm overrides), renders
-    /// the password reset template, and dispatches to the transport.
-    /// When `stored` is `Some`, the stored template is tried first.
     pub fn send_password_reset_email(
         &self,
         to: &str,
@@ -252,8 +198,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Sends the `welcome` email: the account is ready, set a password at
-    /// `url`. When `stored` is `Some`, the stored template is tried first.
     pub fn send_welcome_email(
         &self,
         to: &str,
@@ -293,10 +237,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Sends an organization invitation email.
-    ///
-    /// Contains an acceptance URL and context about who sent the invitation.
-    /// When `stored` is `Some`, the stored template is tried first.
     pub fn send_invitation_email(
         &self,
         to: &str,
@@ -363,9 +303,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Sends a test email (admin transport verification).
-    ///
-    /// Uses the resolved branding to confirm transport configuration works.
     pub fn send_test_email(
         &self,
         to: &str,
@@ -378,16 +315,6 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    /// Resolves branding by merging global defaults with realm overrides.
-    ///
-    /// Computes `logo_svg_inline` based on the resolved `logo_url`:
-    /// - No logo URL → inline the built-in Hearth SVG.
-    /// - Remote URL (`http://` or `https://`) → use `<img src>` (keep `logo_url`).
-    /// - Local `.svg` path → read and inline from disk; fall back to default on I/O error.
-    /// - Local non-SVG path → fall back to default Hearth SVG (can't inline raster).
-    ///
-    /// Local file paths are **always** cleared from `logo_url` — they are never valid
-    /// as `<img src>` in emails.
     fn resolve_branding(&self, realm: Option<&EmailBranding>) -> ResolvedBranding {
         let merged = match realm {
             Some(t) => EmailBranding::merge(&self.default_branding, t),
@@ -414,10 +341,6 @@ impl EmailService {
             _ => None,
         };
 
-        // Local paths are never valid as email <img src> — always clear them.
-        // If inlining failed (I/O error or non-SVG), fall back to the default logo.
-        // A-45: every inlined SVG passes the sanitizer before it reaches the
-        // template, which renders it unescaped.
         if is_local_path {
             resolved.logo_url = None;
             resolved.logo_svg_inline = logo_svg_inline
@@ -431,19 +354,11 @@ impl EmailService {
         resolved
     }
 
-    /// Returns a reference to the underlying sender (for setup token flows
-    /// that need the raw transport).
     pub fn sender(&self) -> &SharedEmailSender {
         &self.sender
     }
 }
 
-/// Renders using a stored template body when any field is set; falls back
-/// to the provided Tera/Askama render functions otherwise.
-///
-/// Only the fields (`subject`, `html_body`, `text_body`) that are `Some`
-/// in the stored body are replaced; `None` fields inherit from the fallback
-/// compiled render. This allows partial overrides (e.g. subject only).
 fn render_stored_or_fallback<F1, F2>(
     body: &EmailTemplateBody,
     vars: &[(&str, &str)],
@@ -455,7 +370,6 @@ where
     F1: FnOnce() -> Result<EmailMessage, EmailError>,
     F2: FnOnce() -> Result<EmailMessage, EmailError>,
 {
-    // Get the fallback-rendered message for fields not overridden by stored.
     let fallback = try_custom().or_else(|_| compiled())?;
 
     if body.is_empty() {
@@ -486,27 +400,13 @@ where
     })
 }
 
-/// Prepares raw SVG markup for inline rendering in email HTML.
-///
-/// SVGs authored in Inkscape or similar tools typically use absolute units
-/// (`width="500mm"`) which render at full physical size in email clients,
-/// ignoring any CSS constraints on wrapper elements.  This function:
-///
-/// 1. Strips the XML processing instruction (`<?xml ... ?>`) — unnecessary
-///    when the SVG is inlined inside an HTML document.
-/// 2. Removes `width` and `height` attributes from the root `<svg>` element
-///    (they may specify mm/cm/in/pt/px values that resist CSS overrides).
-/// 3. Injects `height="48"` (pixels) so the logo fits a standard email
-///    header. The `viewBox` preserves the aspect ratio.
 fn prepare_svg_for_email(svg: &str) -> String {
     let mut s = svg.to_string();
 
-    // 1. Strip XML processing instruction
     if let Some(pi_end) = s.find("?>") {
         s = s[pi_end + 2..].trim_start().to_string();
     }
 
-    // 2. Strip HTML/XML comments (e.g. Inkscape "Created with" comment)
     while let Some(start) = s.find("<!--") {
         if let Some(end) = s[start..].find("-->") {
             let before = &s[..start];
@@ -517,7 +417,6 @@ fn prepare_svg_for_email(svg: &str) -> String {
         }
     }
 
-    // 3. Remove width="..." and height="..." from the opening <svg> tag
     let Some(svg_tag_end) = s.find('>') else {
         return s;
     };
@@ -526,7 +425,6 @@ fn prepare_svg_for_email(svg: &str) -> String {
 
     let cleaned = remove_svg_attr(&remove_svg_attr(&tag, "width"), "height");
 
-    // 4. Inject constrained pixel height (viewBox provides aspect ratio)
     let new_tag = cleaned.replacen(
         "<svg",
         r#"<svg height="48" style="display:block;margin:0 auto""#,
@@ -536,24 +434,18 @@ fn prepare_svg_for_email(svg: &str) -> String {
     format!("{new_tag}{rest}")
 }
 
-/// Removes a named attribute from an SVG tag string.
-///
-/// Handles both `attr="val"` on the same line as `<svg` and on separate
-/// lines with leading whitespace (common in Inkscape exports).
 fn remove_svg_attr(tag: &str, attr_name: &str) -> String {
     let needle = format!("{attr_name}=\"");
     let Some(needle_pos) = tag.find(&needle) else {
         return tag.to_string();
     };
 
-    // Find the closing quote after the value
     let value_start = needle_pos + needle.len();
     let Some(close_offset) = tag[value_start..].find('"') else {
         return tag.to_string();
     };
     let attr_end = value_start + close_offset + 1;
 
-    // Eat preceding whitespace (handles multi-line SVG tags)
     let mut attr_start = needle_pos;
     while attr_start > 0 && tag.as_bytes()[attr_start - 1].is_ascii_whitespace() {
         attr_start -= 1;
@@ -671,9 +563,7 @@ mod tests {
             ..Default::default()
         };
         let resolved = service.resolve_branding(Some(&realm));
-        // product_name comes from global BrandingConfig, not realm EmailBranding
         assert_eq!(resolved.product_name, "Global Corp");
-        // accent_color overridden by realm
         assert_eq!(resolved.accent_color, "#AABBCC");
     }
 

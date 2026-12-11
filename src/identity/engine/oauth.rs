@@ -1,9 +1,3 @@
-//! OAuth 2.0 / OIDC method implementations for [`EmbeddedIdentityEngine`].
-//!
-//! Extracted from `mod.rs` for navigability. Public API is unchanged —
-//! `mod.rs` delegates to these `pub(super)` methods via thin wrappers in
-//! `impl IdentityEngine for EmbeddedIdentityEngine`.
-
 use std::collections::BTreeSet;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -40,11 +34,6 @@ use super::CLIENT_TOKEN_CUTOFF_PREFIX;
 use super::CLOCK_SKEW_SECS;
 use super::{audience_cutoff_hash_hex, AUDIENCE_CUTOFF_HASH_HEX_LEN, AUDIENCE_TOKEN_CUTOFF_PREFIX};
 
-/// The client an introspected access token was issued to, in its issued
-/// form (RFC 7662 §2.2 `client_id`): the token's `client_id` claim, else — for
-/// a sessionless client token (`client_credentials`, JWT-bearer) — the client
-/// its `sub` names in Hearth's `client_<uuid>` subject form. `None` for a
-/// first-party session token.
 fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
     if let Some(raw) = claims.client_id() {
         return parse_issued_client_id(raw).map(|c| issued_client_id(&c));
@@ -60,21 +49,6 @@ fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
 }
 
 impl EmbeddedIdentityEngine {
-    // ===== Legacy OIDC RSA key material =====
-
-    /// Deletes every `sys:oidc:rsa:*` row left by an older build.
-    ///
-    /// That family held a server-wide RSA-2048 keypair serialised as plain
-    /// JSON — PKCS#8 **private** key included, with no HKEY envelope, while
-    /// every other key family was wrapped (audit 2026-08-28 §4.15#4). Its only
-    /// consumer was the `RS256` entry in the global JWKS, and Hearth never
-    /// signed anything with it, so the JWKS now publishes Ed25519 only
-    /// (§4.2#4, §4.15#5).
-    ///
-    /// Wrapping a key nothing uses would keep an unnecessary private key at
-    /// rest; the row is removed instead. Called once per process from the
-    /// constructor. Best-effort: a storage failure here is logged, never
-    /// fatal, and the sweep retries on the next start.
     pub(super) fn purge_legacy_oidc_rsa_keys(&self) {
         let sys = keys::system_realm_id();
         let prefix = keys::legacy_oidc_rsa_scan_prefix();
@@ -106,18 +80,6 @@ impl EmbeddedIdentityEngine {
 
 #[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
-    // ===== OAuth / OIDC trait method implementations =====
-
-    /// Narrows a caller-supplied org context to `None` unless the
-    /// organisation exists and is `Active`.
-    ///
-    /// Suspension is a kill switch, not a label: a frozen organisation must
-    /// stop granting its org-scoped assignments and extra roles through the
-    /// live-RBAC paths (`/introspect`, `POST /oauth/authorize`), exactly as
-    /// it stops minting org-context tokens. Realm-scoped authority is
-    /// untouched — the control kills the organisation, not the member's
-    /// account. Fails closed on an unknown org or a storage error
-    /// (subsystem audit 2026-09-21, finding O-2).
     pub(crate) fn active_org_context(
         &self,
         realm_id: &RealmId,
@@ -132,22 +94,16 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    // ===== OIDC / OAuth 2.0 =====
-
     pub(super) fn register_client_inner(
         &self,
         realm_id: &RealmId,
         request: &RegisterClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
-        // OAuth clients never target the admin realm. This is the
-        // strongest structural guarantee that the admin surface and
-        // application auth surfaces cannot be conflated.
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "register_client",
             });
         }
-        // A-24: enforce per-realm client quota before writing.
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_clients {
@@ -156,12 +112,9 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
-        // Validate client name (non-empty, length limit)
         let client_name = validation::validate_client_name(&request.client_name)?;
         refuse_password_grant(&request.grant_types)?;
 
-        // Redirect URIs are optional for M2M grants (client_credentials, device_code,
-        // jwt-bearer). For all other grant types, at least one is required.
         let has_client_credentials = request
             .grant_types
             .contains(&"client_credentials".to_string());
@@ -205,12 +158,10 @@ impl EmbeddedIdentityEngine {
                         .to_string(),
                 });
             }
-            // A caller-chosen secret has unknown entropy: Argon2id.
             (Some(secret), None) => Some(credentials::hash_raw_secret(
                 secret.as_bytes(),
                 &self.config.credential,
             )?),
-            // A Hearth-generated secret carries 256 CSPRNG bits: fast SHA-256.
             (None, Some(generated)) => Some(credentials::hash_generated_client_secret(generated)),
             (None, None) => None,
         };
@@ -230,12 +181,10 @@ impl EmbeddedIdentityEngine {
                 request.redirect_uris.clone(),
                 now,
             );
-            // Override grant_types from request
             c.set_grant_types(grant_types);
             c
         };
 
-        // Consent is trust-level-driven under the expanded authz model.
         client.set_require_consent(
             request.trust_level == crate::identity::ClientTrustLevel::ThirdParty,
         );
@@ -265,17 +214,11 @@ impl EmbeddedIdentityEngine {
         client.set_require_pkce(request.require_pkce);
         Self::check_require_pkce(&client)?;
 
-        // ID-token signing algorithm (task 26.55). `None` is the administrative
-        // default, EdDSA; both Dynamic Client Registration handlers resolve an
-        // omitted value to RS256 (OIDC Registration §2) before reaching here.
-        // Resolved last among the validations and persisted explicitly; RS256
-        // provisions the realm's RSA key before the client exists.
         client.set_id_token_signed_response_alg(self.resolve_client_id_token_alg(
             realm_id,
             request.id_token_signed_response_alg.as_deref(),
         )?);
 
-        // Serialize and persist
         let client_bytes =
             serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -296,14 +239,6 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    /// Ties a non-interactive authorization request to the caller's bearer
-    /// token (GA audit 3 B-1) and returns the token's session.
-    ///
-    /// The token must belong to the requesting user and name a session. A
-    /// token issued to a client (RFC 9068 `client_id`) may authorize that
-    /// client only; a token that names no client is a first-party session
-    /// token, and [`Self::authorize_inner`] allows it a first-party client
-    /// only, once the client is loaded. An unparseable claim fails closed.
     fn bearer_session_for(
         claims: &TokenClaims,
         request: &AuthorizationRequest,
@@ -322,22 +257,6 @@ impl EmbeddedIdentityEngine {
             .map_err(|_| IdentityError::InvalidToken)
     }
 
-    /// Issues an authorization code.
-    ///
-    /// `bearer` is set by the non-interactive surfaces (JSON `POST /authorize`
-    /// and its realm twin) to the validated claims of the caller's bearer token.
-    /// They cannot show a consent screen or a factor challenge, so they may
-    /// issue only for the client the token was issued to — or, for a
-    /// first-party session token, a first-party client (GA audit 3 B-1) —
-    /// only when the client has no consent step or a stored consent covers
-    /// what the grant discloses (GA audit B2), and — for a client or role
-    /// that demands a second factor — only when the token's session proved
-    /// one (GA audit B5). The browser flow passes `None`: its gates
-    /// (`authorize_gate::mfa_use_gate`, `consent_gate`) have already run.
-    ///
-    /// `browser_session` is the browser session behind a browser request.
-    /// The code records it, or the bearer token's session, as the session
-    /// that authorized it (`rp-initiated-logout`).
     #[allow(clippy::too_many_lines)]
     pub(super) fn authorize_inner(
         &self,
@@ -349,26 +268,13 @@ impl EmbeddedIdentityEngine {
     ) -> Result<AuthorizationResponse, IdentityError> {
         use crate::identity::oidc::CodeChallengeMethod as CCM;
 
-        // 0a. The bearer token of a non-interactive request (GA audit 3 B-1):
-        //     it must be the requesting user's, and a token issued to a client
-        //     may mint a code for that client only. Without this a third-party
-        //     app's token minted a code for any first-party public client —
-        //     no consent needed — and redeemed it for that client's tokens
-        //     carrying the user's full permissions. Checked before JAR, the
-        //     nonce sentinel or any other side effect.
         let bearer_session = bearer
             .map(|claims| Self::bearer_session_for(claims, request))
             .transpose()?;
 
-        // 0. JAR (RFC 9101): if a signed request object is present, verify it
-        //    and use its claims to override the outer query parameters. This must
-        //    happen before any other validation so that JAR-supplied values
-        //    (state, redirect_uri, scope, …) are used for subsequent checks.
         let jar_override;
         let request = if let Some(ref jar_jwt) = request.request {
             let jar = self.verify_jar(realm_id, &request.client_id, jar_jwt)?;
-
-            // `verify_jar` checked the JAR's `iss` and `client_id` (RFC 9101 §4).
 
             let ccm = jar.code_challenge_method.as_deref().and_then(|m| {
                 if m == "S256" {
@@ -397,9 +303,6 @@ impl EmbeddedIdentityEngine {
                 code_challenge_method: ccm.or_else(|| request.code_challenge_method.clone()),
                 nonce: jar.nonce.or_else(|| request.nonce.clone()),
                 amr_values: request.amr_values.clone(),
-                // The JAR's `response_mode` wins over the outer one (RFC 9101
-                // §4), as on the browser path; an unsupported value is
-                // refused there too (#628).
                 response_mode: match jar.response_mode.as_deref() {
                     None => request.response_mode.clone(),
                     Some(mode) => Some(mode.parse::<ResponseMode>().map_err(|()| {
@@ -408,28 +311,25 @@ impl EmbeddedIdentityEngine {
                         }
                     })?),
                 },
-                request: None, // consumed — prevent re-entry
+                request: None,
             };
             &jar_override
         } else {
             request
         };
 
-        // 1. Validate response_type
         if request.response_type != "code" {
             return Err(IdentityError::InvalidInput {
                 reason: "response_type must be 'code'".to_string(),
             });
         }
 
-        // 2. Validate state is non-empty (CSRF protection)
         if request.state.is_empty() {
             return Err(IdentityError::InvalidGrant {
                 reason: "state parameter is required for CSRF protection".to_string(),
             });
         }
 
-        // 2a. Realm lifecycle guard — suspended/archived realms must not issue codes.
         let realm = self
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
@@ -437,7 +337,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::RealmSuspended);
         }
 
-        // 3. Load and validate client
         let client_key = keys::encode_oauth_client(&request.client_id);
         let client_bytes = self
             .storage
@@ -451,58 +350,19 @@ impl EmbeddedIdentityEngine {
         if client.status() != ApplicationStatus::Active {
             return Err(IdentityError::InvalidClient);
         }
-        // 3a. The client must be registered for the grant (GA audit M7).
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
-        // 3a'. A first-party session token names no client; it may authorize a
-        //      first-party client only (GA audit 3 B-1). A code for a
-        //      third-party client comes from that client's own token or the
-        //      browser consent flow, never from whichever token leaked.
         if bearer.is_some_and(|claims| claims.client_id().is_none())
             && client.trust_level() != crate::identity::oidc::ClientTrustLevel::FirstParty
         {
             return Err(IdentityError::ClientMismatch);
         }
 
-        // 4. Validate redirect_uri matches a registered URI
         if !client.redirect_uris().contains(&request.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
 
-        // 4a. Nonce replay protection (OIDC Core §3.1.2.1 — unconditional)
-        //
-        // O3 (HEA-1757): detection is scoped to a single client within a single
-        // realm. A global key would let one client's nonce usage collide with —
-        // and spuriously reject — an identical nonce chosen independently by a
-        // client in another realm, which is a cross-tenant availability leak.
-        //
-        // 22.21 (audit 2026-08-28 §4.22#14) — this used to be a process-local
-        // `Mutex<HashMap>`, which was wrong twice over:
-        //
-        //  * **It did not replicate.** A nonce burned on one node was unknown
-        //    to every other node and to the same node after a restart, so the
-        //    replay guard was defeated by simply retrying against a different
-        //    node. The sentinel now goes through `self.storage`, which `serve`
-        //    always wraps in a `ClusterStorageAdapter`, so the write is a Raft
-        //    command and every node sees it.
-        //  * **It swept the entire set on every `/authorize`.** A `retain` over
-        //    the whole map, holding one global `std::sync::Mutex`, ran on every
-        //    authorization request in the process — O(n) work and a hard
-        //    serialisation point on a request path. Reclamation is now the
-        //    periodic cleanup sweep's job (`sweep_oidc_nonces`), exactly like
-        //    the JAR/DPoP JTI and SAML assertion sentinels.
-        //
-        // `put_if_absent` is atomic through the cluster adapter, so the
-        // check-and-burn has no TOCTOU window between nodes either.
-        //
-        // Placed *after* the client and redirect_uri checks rather than
-        // before them (where the in-memory version sat): the sentinel is now
-        // a durable, fsynced write, so burning one for a request that is
-        // about to be rejected for an unknown client or an unregistered
-        // redirect_uri would turn a doomed request into storage traffic. A
-        // replayed nonce on an otherwise-invalid request now reports the
-        // invalid request, which is also one oracle fewer.
         if let Some(ref nonce) = request.nonce {
             let now = self.clock.now();
             let expires_at_secs =
@@ -513,13 +373,6 @@ impl EmbeddedIdentityEngine {
                 .put_if_absent(realm_id, &key, &expires_at_secs.to_le_bytes())
                 .map_err(Self::storage_err)?;
             if !fresh {
-                // Lazy expiry on the read path. Reclamation is the periodic
-                // sweep's job, but a sentinel must not outlive the
-                // authorization code it guards: between the code expiring and
-                // the next sweep tick, the nonce would still be refused even
-                // though replaying it can no longer buy the attacker anything.
-                // The JAR and DPoP JTI sentinels expire lazily for the same
-                // reason. A malformed or unreadable value fails CLOSED.
                 let stored_expiry = self
                     .storage
                     .get(realm_id, &key)
@@ -538,9 +391,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 4b'. The `organization` parameter (`scope-consent-integrity` design
-        //      §1): resolved before the scopes, so they are granted in that
-        //      organization; one refusal for every reason it is unusable.
         let org_id = request
             .organization
             .as_deref()
@@ -549,14 +399,6 @@ impl EmbeddedIdentityEngine {
 
         self.validate_client_scope_request(&client, &request.scope)?;
 
-        // 4a'. Factor USE on the non-interactive surfaces (GA audit B5, the
-        //      browser `mfa_use_gate`'s rule): a client or role that demands a
-        //      second factor needs a bearer session that proved one. There is
-        //      no challenge to offer here, so an unproved session is refused.
-        //      The code records what the authorizing session proved — the
-        //      bearer token's session here, the browser session otherwise —
-        //      and the exchange opens a session that proved exactly that
-        //      (GA audit round 3, D-7).
         let code_proof = if let Some(session_id) = bearer_session.as_ref() {
             let proof = self
                 .get_session(realm_id, session_id)?
@@ -576,19 +418,12 @@ impl EmbeddedIdentityEngine {
             browser_proof
         };
 
-        // The RFC 8707 resource is resolved first: it must be a registered
-        // protected resource (else `invalid_target`), and its canonical form
-        // keys the consent row and becomes the code's audience, so every
-        // spelling of one resource is the same resource here (G6).
         let resource = request
             .resource
             .as_deref()
             .map(|r| self.resolve_authorization_resource(realm_id, r))
             .transpose()?;
 
-        // 4c. Scope resolution (scope-consent-integrity design §2): only
-        //     scopes legal for the audience and grantable to the user reach
-        //     the code, which stores the granted set.
         let requested_scopes = super::scope_grant::scope_list(Some(&request.scope));
         let granted = self.grant_scopes(
             realm_id,
@@ -605,9 +440,6 @@ impl EmbeddedIdentityEngine {
         )?;
         let granted_scope = granted.granted_scopes.join(" ");
 
-        // 4d. Consent on the non-interactive surfaces (GA audit B2): the same
-        //     rule as the browser `consent_gate` — issue only when the client
-        //     has no consent ceremony or a stored consent covers the grant.
         if bearer_session.is_some()
             && self.consent_state(
                 realm_id,
@@ -624,14 +456,11 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::ConsentRequired);
         }
 
-        // 5. PKCE enforcement (RFC 9700 §2.1.1): every public client, and
-        //    every confidential client with `require_pkce` (the default, #780).
         if request.code_challenge.is_none() && client.pkce_required() {
             return Err(IdentityError::InvalidInput {
                 reason: "PKCE is required (code_challenge with S256 must be supplied)".to_string(),
             });
         }
-        // When a challenge is present, only S256 is permitted (plain is rejected per RFC 9700).
         if request.code_challenge.is_some()
             && !matches!(
                 request.code_challenge_method,
@@ -642,14 +471,12 @@ impl EmbeddedIdentityEngine {
                 reason: "code_challenge requires code_challenge_method=S256".to_string(),
             });
         }
-        // code_challenge_method without a challenge is an error
         if request.code_challenge.is_none() && request.code_challenge_method.is_some() {
             return Err(IdentityError::InvalidInput {
                 reason: "code_challenge_method requires code_challenge to be present".to_string(),
             });
         }
 
-        // 6. Generate cryptographically random authorization code (32 bytes)
         let rng = ring::rand::SystemRandom::new();
         let mut code_bytes = [0u8; 32];
         rng.fill(&mut code_bytes)
@@ -658,21 +485,12 @@ impl EmbeddedIdentityEngine {
             })?;
         let raw_code = URL_SAFE_NO_PAD.encode(code_bytes);
 
-        // 7. Hash the code for storage
         let code_hash = Self::sha256_hex(raw_code.as_bytes());
 
-        // 8. Build stored authorization code
         let now = self.clock.now();
         let ttl_micros = self.config.oidc.authorization_code_ttl_secs * 1_000_000;
         let expires_at = now.add_micros(ttl_micros);
 
-        // The session that authorized this code: the bearer token's on the
-        // non-interactive surfaces, the browser session otherwise. A browser
-        // session that is gone or is not the requesting user's is not
-        // recorded: logout must never end another user's session.
-        // The browser session also gives the code its `auth_time`: the time
-        // its interactive sign-in completed (#782). A bearer token's session
-        // is not a sign-in, so its code has none.
         let (authorizing_session_id, auth_time) = match (bearer_session, browser_session) {
             (Some(sid), _) => (Some(sid), None),
             (None, Some(sid)) => self
@@ -705,7 +523,6 @@ impl EmbeddedIdentityEngine {
             auth_time,
         };
 
-        // 9. Persist the code
         let code_key = keys::encode_oauth_code(&code_hash);
         let code_bytes =
             serde_json::to_vec(&stored_code).map_err(|e| IdentityError::Serialization {
@@ -715,20 +532,13 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &code_key, &code_bytes)
             .map_err(Self::storage_err)?;
 
-        // The realm's issuer identifier — its discovery document's `issuer`
-        // and the RFC 9207 `iss` parameter (GA audit 3 round 6).
         let issuer = self.realm_issuer_url(realm_id);
         let response_mode = ResponseMode::effective(request.response_mode.as_ref());
 
-        // `fragment` is advertised in discovery, but the response used to be
-        // built as `query` regardless, so the code always travelled in the
-        // query string.
         Ok(AuthorizationResponse::new(
             raw_code,
             request.state.clone(),
             issuer,
-            // 22.3: the JAR-effective, registration-validated URI — never the
-            // caller's outer `redirect_uri`, which a JAR may have overridden.
             request.redirect_uri.clone(),
         )
         .with_response_mode(response_mode))
@@ -749,19 +559,9 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &TokenExchangeRequest,
     ) -> Result<OidcTokenResponse, IdentityError> {
-        // 1. Hash the incoming code to find it in storage
         let code_hash = Self::sha256_hex(request.code.as_bytes());
         let code_key = keys::encode_oauth_code(&code_hash);
 
-        // 2. Acquire per-code advisory lock and load+consume under it.
-        //
-        // TOCTOU fix (OAUTH-06 / HEA-SEC-22): two concurrent requests with the same
-        // code would both see the key present if we only relied on an unconditional
-        // delete. The per-code lock serializes the get → delete window so the second
-        // request finds the key absent after the first has consumed it.
-        //
-        // INVARIANT: outer map guard is released inside `code_exchange_lock()`;
-        // the inner per-code guard is held only across this sync block (no .await).
         let stored_code: StoredAuthorizationCode = {
             let lock = self.code_exchange_lock(&code_hash);
             let _guard = lock.lock().expect("code_exchange_lock poisoned");
@@ -777,17 +577,6 @@ impl EmbeddedIdentityEngine {
                     reason: e.to_string(),
                 })?;
 
-            // The single use is decided HERE, as the first write: one
-            // replicated put-if-absent the Raft state machine evaluates (G4).
-            // A delete of the code row cannot decide it across nodes — a
-            // delete of an absent key succeeds, so a redemption that read the
-            // code before another node spent it, and wrote after leadership
-            // moved to its own node, used to be served too. The lock above
-            // still queues same-node racers so they do not each propose a
-            // Raft write.
-            //
-            // The code row stays until its sweep: the exchange records in it
-            // the grant it issues, so a second use can end that grant (#783).
             if code.issued_session_id.is_some()
                 || !self.claim_single_use(
                     realm_id,
@@ -800,41 +589,27 @@ impl EmbeddedIdentityEngine {
             }
 
             code
-        }; // inner per-code lock released here
+        };
 
-        // 4. Check expiration
         let now = self.clock.now();
         if now >= stored_code.expires_at {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
 
-        // 5. Verify client_id matches
         if stored_code.client_id != request.client_id {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
 
-        // 6. Verify redirect_uri matches
         if stored_code.redirect_uri != request.redirect_uri {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
 
-        // 6b. Authenticate the client if a private_key_jwt assertion was provided.
-        // A request carrying EITHER assertion field attempted private_key_jwt: a
-        // wrong or missing type, or a type with no assertion, is refused here
-        // rather than read as "no assertion" (which let a secret-holding client
-        // redeem its code with a junk assertion and no secret). If no assertion
-        // is supplied, we must still block private_key_jwt-only clients
-        // (those with an assertion_public_key but no client_secret_hash) from
-        // silently bypassing client authentication.
         if let Some(assertion) = crate::identity::client_auth::presented_client_assertion(
             request.client_assertion_type.as_deref(),
             request.client_assertion.as_deref(),
         )? {
             self.verify_client_assertion(realm_id, &request.client_id, assertion)?;
         } else {
-            // No assertion presented — reject if the client is registered for private_key_jwt
-            // (has an assertion_public_key but no client_secret_hash). Such clients have no
-            // other authentication channel and must present an assertion on every request.
             let client_key = keys::encode_oauth_client(&request.client_id);
             if let Some(client_bytes) = self
                 .storage
@@ -852,9 +627,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 7. Validate PKCE if code_challenge was present. A verifier for a
-        //    code issued without a challenge is a PKCE downgrade (RFC 9700
-        //    §4.8.2, #780).
         if stored_code.code_challenge.is_none() && request.code_verifier.is_some() {
             return Err(IdentityError::InvalidGrant {
                 reason: "code_verifier was sent, but the code was issued without code_challenge"
@@ -869,8 +641,6 @@ impl EmbeddedIdentityEngine {
                     reason: "code_verifier is required when code_challenge was used".to_string(),
                 })?;
 
-            // Compute S256: BASE64URL(SHA256(code_verifier)) and compare in
-            // constant time.
             if !Self::pkce_s256_verifier_matches(verifier, challenge) {
                 return Err(IdentityError::InvalidGrant {
                     reason: "PKCE code_verifier does not match code_challenge".to_string(),
@@ -878,27 +648,19 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 8. Resolve claims and validate size caps before consuming side effects.
         let user = self
             .get_user(realm_id, &stored_code.user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         let client = self
             .get_client(realm_id, &request.client_id)?
             .ok_or(IdentityError::ClientNotFound)?;
-        // B9: a code minted before the client was archived is not redeemable.
         Self::refuse_inactive_client(&client)?;
-        // 8a. The grant may have been withdrawn since the code was issued
-        //     (GA audit M7).
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
 
-        // 8b. A client registered with `dpop_bound_access_tokens` gets tokens
-        //     only against a DPoP proof (RFC 9449 §5.2).
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
 
-        // 8c. The token request's `resource` (RFC 8707 §2.2) may only restate
-        //     the code's resource; it never switches or adds one.
         let resource_uri = stored_code
             .resource
             .as_ref()
@@ -910,8 +672,6 @@ impl EmbeddedIdentityEngine {
             .transpose()?;
         self.require_grant_resource(realm_id, request.resource.as_deref(), resource_uri.as_ref())?;
 
-        // 8c'. The organization the user signed in to must still hold
-        //      (`scope-consent-integrity` design §1).
         if let Some(ref org_id) = stored_code.org_id {
             if !self.org_context_holds(realm_id, org_id, &stored_code.user_id)? {
                 return Err(IdentityError::InvalidGrant {
@@ -921,10 +681,6 @@ impl EmbeddedIdentityEngine {
         }
         let oid = stored_code.org_id.as_ref().map(|o| o.as_uuid().to_string());
 
-        // 8d. Re-resolve the code's granted scopes against the current
-        //     registry (scope-consent-integrity design §2): a scope the user
-        //     no longer fully holds drops out; one the registry no longer knows
-        //     fails the exchange.
         let grant_scopes = super::scope_grant::scope_list(Some(&stored_code.scope));
         let resolved = self.grant_scopes(
             realm_id,
@@ -942,7 +698,6 @@ impl EmbeddedIdentityEngine {
         let scope_value = resolved.granted_scopes.join(" ");
         let granted_scopes: BTreeSet<String> = resolved.granted_scopes.iter().cloned().collect();
 
-        // For non-Embedded modes, strip RBAC claims from the access token.
         use crate::identity::oidc::AccessTokenAuthorization;
         let authz_mode = client.access_token_authorization();
         let empty_resolved = crate::rbac::ResolvedPermissions::default();
@@ -978,10 +733,6 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::IdToken,
         );
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
-        // OIDC Core §2: `auth_time` is the time of the end-user's sign-in, in
-        // seconds. It is REQUIRED for a request with `max_age`; Hearth sends
-        // it whenever a browser sign-in is behind the code (#782). A claim
-        // profile cannot set it: it is a reserved claim.
         if let Some(auth_time) = stored_code.auth_time {
             id_custom.insert(
                 "auth_time".to_string(),
@@ -989,15 +740,13 @@ impl EmbeddedIdentityEngine {
             );
         }
 
-        // 8c. Pre-token enrichment webhook: fire before signing, merge extra claims
-        //     into the access token's custom map.
         let webhook_extra = self.fire_pre_token_webhook(
             realm_id,
             &stored_code.user_id.to_string(),
             &issued_client_id(&request.client_id),
             "authorization_code",
             (!scope_value.is_empty()).then_some(scope_value.as_str()),
-            None, // session created below — not yet available
+            None,
             &access_roles,
             &access_groups,
             &access_permissions,
@@ -1005,47 +754,22 @@ impl EmbeddedIdentityEngine {
         )?;
         let mut access_custom =
             crate::identity::pre_token_webhook::merge_extra_claims(access_custom, webhook_extra);
-        // RFC 9068 §2.2: name the client this token is issued to, so a
-        // resource (the admin API, userinfo) can tell a third-party client's
-        // token from a first-party one (GA audit B1).
         TokenClaims::insert_client_id(&mut access_custom, &request.client_id);
 
-        // 9. (Code already consumed atomically in step 3 — no further write needed.)
-
-        // 9b. Resolve the key this client's ID token is signed with — Ed25519,
-        //     or the realm's RSA key for a client that registered RS256 (task
-        //     26.55) — before any side effect, so a key failure refuses the
-        //     grant rather than leaving a session behind it.
         let signing_key = self.get_signing_key_or_default(realm_id);
         let id_token_signer =
             self.id_token_signer(realm_id, Some(&client), std::sync::Arc::clone(&signing_key))?;
 
-        // 10. Create a session for the user (OAuth code exchange — no browser context).
-        //     A derived session: an authorization code is minted only for a
-        //     principal holding a live session — the browser `/authorize`
-        //     requires a UI session, and the non-interactive JSON surfaces
-        //     (`POST /authorize` and its realm twin) require a bearer token that `validate_token`
-        //     accepts only while its session is still active — and that
-        //     session cleared the realm's second-factor gates when it was
-        //     created (GA audit B2), so a realm that turns `mfa_required` on is
-        //     enforced from each session's next sign-in. The token session
-        //     records the proof the authorizing session made, which the code
-        //     carries; it used to record `Inherited`, which every later gate
-        //     read as a proved factor (GA audit round 3, D-7).
         let session =
             self.create_derived_session(realm_id, &stored_code.user_id, stored_code.mfa_proof)?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
             self.link_token_session(realm_id, session.id(), authorizing)?;
         }
 
-        // 11. Create grant family for refresh token rotation
         let family_id = uuid::Uuid::new_v4().to_string();
 
-        // 12. Issue tokens with family ID. Access and refresh tokens are always
-        //     Ed25519, whatever the client's ID-token algorithm.
         let iat = now.as_micros() / 1_000_000;
 
-        // Apply per-realm token TTL overrides.
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
 
         let aud = match &resource_uri {
@@ -1053,7 +777,6 @@ impl EmbeddedIdentityEngine {
             None => Audience::single(self.config.token.audience.clone()),
         };
 
-        // Organization-scoped group paths, as on the other issuance paths.
         let org_groups: Vec<String> = match stored_code.org_id.as_ref() {
             Some(org_id) if !access_groups.is_empty() => self
                 .get_organization(realm_id, org_id)?
@@ -1133,7 +856,6 @@ impl EmbeddedIdentityEngine {
             permissions: access_claims.permissions.clone(),
             act: None,
             amr: Vec::new(),
-            // M1 (RFC 9449 §5): bind refresh token to the DPoP key presented at exchange.
             cnf: request
                 .dpop_jkt
                 .as_deref()
@@ -1157,7 +879,6 @@ impl EmbeddedIdentityEngine {
                     reason: format!("failed to issue refresh token: {e}"),
                 })?;
 
-        // 12. Store grant family with refresh token hash
         let refresh_hash = Self::sha256_hex(refresh_token.as_bytes());
         let family = StoredGrantFamily {
             family_id: family_id.clone(),
@@ -1172,8 +893,6 @@ impl EmbeddedIdentityEngine {
             client_id: Some(request.client_id.clone()),
             resources: resource_uri.iter().cloned().collect(),
             amr_values: stored_code.amr_values.clone(),
-            // UA/ASN binding context (A-49) recorded on first refresh exchange.
-            // M1 (RFC 9449 §5): persist the DPoP key thumbprint for sender-constraint enforcement.
             bound_jkt: request.dpop_jkt.clone(),
             scope_narrowed: resolved.scope_narrowed,
         };
@@ -1185,17 +904,11 @@ impl EmbeddedIdentityEngine {
         self.storage
             .put(realm_id, &family_key, &family_bytes)
             .map_err(Self::storage_err)?;
-        // Index session → family for cascade revocation on session termination.
         let sfam_key = keys::encode_session_grant_family(&family.session_id, &family_id);
         self.storage
             .put(realm_id, &sfam_key, &[])
             .map_err(Self::storage_err)?;
 
-        // 12b. Record the grant in the code row, so a second use of the code
-        //      can end it (RFC 6749 §4.1.2, RFC 9700 §4.5; #783). Then look
-        //      for a reuse mark: a reuse that lost the claim while this
-        //      exchange was issuing found no grant to revoke, so this exchange
-        //      ends its own grant and refuses.
         let spent_code = StoredAuthorizationCode {
             issued_session_id: Some(session.id().clone()),
             ..stored_code.clone()
@@ -1217,11 +930,8 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
 
-        // 13. Issue ID token (OIDC-specific, nonce echoed per OIDC Core §2)
-        // iss MUST match the discovery document's issuer (OIDC Core §2)
         let id_token_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
-            // OIDC Core §3.1.3.7 step 2: the realm discovery document's issuer.
             iss: self.realm_issuer_url(realm_id),
             aud: Audience::single(issued_client_id(&request.client_id)),
             exp: iat + access_ttl_secs,
@@ -1261,10 +971,6 @@ impl EmbeddedIdentityEngine {
             &request.code,
         )?;
 
-        // A client not registered for the refresh-token grant receives no
-        // refresh token (GA audit M7). The grant family is still written: it
-        // records who owns the access token for revocation and session
-        // cascade, and the hash it stores matches a token nobody holds.
         let refresh_token = if client.allows_refresh_token() {
             refresh_token
         } else {
@@ -1280,15 +986,6 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// Handles a second use of an authorization code (RFC 6749 §4.1.2,
-    /// RFC 9700 §4.5; #783): ends the grant that the first exchange issued.
-    ///
-    /// When the code row does not name that grant yet, the first exchange is
-    /// still in progress (on this node or another) or it failed. This call
-    /// then writes the reuse mark, which an exchange in progress reads after
-    /// it records its grant, and reads the code row again, in case the
-    /// exchange recorded its grant after the first read. Best effort: a
-    /// failure is logged, and the caller refuses the code in all cases.
     fn end_reused_code_grant(
         &self,
         realm_id: &RealmId,
@@ -1320,14 +1017,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Revokes the session that an authorization-code exchange opened, and
-    /// with it every token of that exchange: the access and ID tokens name
-    /// the session as `sid`, and the session revocation cascades into its
-    /// refresh-token families (#783). The revocation is the normal replicated
-    /// session revocation, so every node sees it.
-    ///
-    /// A session that is no longer live is left as it is, so a code that is
-    /// used again and again costs reads, not writes.
     fn revoke_code_grant(&self, realm_id: &RealmId, client_id: &ClientId, session_id: &SessionId) {
         match self.get_session(realm_id, session_id) {
             Ok(Some(_)) => {}
@@ -1362,8 +1051,6 @@ impl EmbeddedIdentityEngine {
         Ok(self.build_discovery_document(&issuer))
     }
 
-    // ===== OAuth 2.0 Extended (Step 22) =====
-
     #[tracing::instrument(
         level = "info",
         skip(self, request),
@@ -1378,7 +1065,6 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::ClientCredentialsRequest,
     ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
-        // 1. Load the client — absence is not reported yet.
         let client_key = keys::encode_oauth_client(&request.client_id);
         let existing: Option<OAuthClient> = self
             .storage
@@ -1393,16 +1079,6 @@ impl EmbeddedIdentityEngine {
             })
             .transpose()?;
 
-        // 2. Authenticate the client BEFORE saying anything about it. An
-        // unknown client and a client without this grant used to be refused
-        // (`InvalidClient`, `UnsupportedGrantType`) before any secret check,
-        // which told an unauthenticated caller whether a client id exists and
-        // which grants it has. Every arm now does the same work — one
-        // verification of the presented secret, against a dummy when there is
-        // no stored hash (22.25) — and gets one answer until it proves the
-        // secret. A presented assertion field means private_key_jwt: it is
-        // verified — or, malformed, refused — and never falls through to the
-        // secret check.
         if let Some(assertion) = crate::identity::client_auth::presented_client_assertion(
             request.client_assertion_type.as_deref(),
             request.client_assertion.as_deref(),
@@ -1418,18 +1094,13 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::InvalidClientSecret);
             }
         }
-        // A verified assertion or secret implies the client exists; the check
-        // stays for the type system and costs nothing.
         let Some(client) = existing else {
             return Err(IdentityError::InvalidClientSecret);
         };
-        // B9: an archived client's credentials authenticate nothing; refused
-        // with the same answer as a wrong secret.
         if Self::refuse_inactive_client(&client).is_err() {
             return Err(IdentityError::InvalidClientSecret);
         }
 
-        // 3. Only an authenticated client learns that it lacks the grant.
         if !client
             .grant_types()
             .contains(&"client_credentials".to_string())
@@ -1438,8 +1109,6 @@ impl EmbeddedIdentityEngine {
         }
 
         self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
-        // 3a. RFC 8707: a named resource must be a registered protected
-        //     resource; it selects the scope registry and joins the audience.
         let cc_resource = request
             .resource
             .as_deref()
@@ -1460,16 +1129,12 @@ impl EmbeddedIdentityEngine {
             },
         )?;
 
-        // 3b. A `dpop_bound_access_tokens` client needs a DPoP proof (A-38).
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
 
-        // 4. Issue access token (no session, no refresh token per RFC 6749 §4.4.3)
         let now = self.clock.now();
         let iat = now.as_micros() / 1_000_000;
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
 
-        // A request that named a scope, even an empty one, keeps a `scope`
-        // claim: token exchange reads a missing actor scope as "no limit".
         let scope = request
             .scope
             .as_ref()
@@ -1484,7 +1149,7 @@ impl EmbeddedIdentityEngine {
             exp: iat + self.config.token.access_token_ttl_secs,
             iat,
             nbf: None,
-            sid: "none".to_string(), // No session for client credentials
+            sid: "none".to_string(),
             tid: realm_id.to_string(),
             oid: None,
             token_type: "access".to_string(),
@@ -1506,7 +1171,7 @@ impl EmbeddedIdentityEngine {
                     jkt: jkt.to_string(),
                 }),
             custom: std::collections::BTreeMap::new(),
-            sv: None, // sessionless — no sv
+            sv: None,
         };
 
         let access_token =
@@ -1538,7 +1203,6 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::JwtBearerRequest,
     ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
-        // 1. Load client
         let client_key = keys::encode_oauth_client(&request.client_id);
         let client_bytes = self
             .storage
@@ -1551,7 +1215,6 @@ impl EmbeddedIdentityEngine {
             })?;
         Self::refuse_inactive_client(&client)?;
 
-        // 2. Verify grant type is allowed for this client
         if !client
             .grant_types()
             .contains(&"urn:ietf:params:oauth:grant-type:jwt-bearer".to_string())
@@ -1559,7 +1222,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::UnsupportedGrantType);
         }
 
-        // 3. Resolve the registered assertion public key (base64url raw 32-byte Ed25519)
         let pk_b64 = client.assertion_public_key().ok_or_else(|| {
             IdentityError::JwtBearerAssertionInvalid {
                 reason: "no assertion public key registered for this client".to_string(),
@@ -1571,39 +1233,32 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
-        // 4. Verify assertion JWT signature (EdDSA only, rejects alg:none, HMAC, etc.)
         let assertion_claims = tokens::verify_assertion_signature(&request.assertion, &pk_bytes)
             .map_err(|_| IdentityError::JwtBearerAssertionInvalid {
                 reason: "assertion signature verification failed".to_string(),
             })?;
 
-        // 5. Validate RFC 7523 §3 required claims
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
 
-        // iss MUST equal the client_id (RFC 7523 §3 requirement)
         if assertion_claims.iss != issued_client_id(&request.client_id) {
             return Err(IdentityError::JwtBearerAssertionInvalid {
                 reason: "iss claim must equal the client_id".to_string(),
             });
         }
 
-        // sub MUST equal client_id (RFC 7523 §3 / OIDC Core §9)
         if assertion_claims.sub != issued_client_id(&request.client_id) {
             return Err(IdentityError::JwtBearerAssertionInvalid {
                 reason: "sub claim must equal the client_id".to_string(),
             });
         }
 
-        // exp MUST be in the future
         if now_secs >= assertion_claims.exp {
             return Err(IdentityError::JwtBearerAssertionInvalid {
                 reason: "assertion has expired".to_string(),
             });
         }
 
-        // exp MUST NOT be more than 10 minutes in the future.
-        // Unbounded lifetimes defeat replay protection when jti recycling windows are large.
         const MAX_ASSERTION_LIFETIME_SECS: i64 = 600;
         if assertion_claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {
             return Err(IdentityError::JwtBearerAssertionInvalid {
@@ -1611,7 +1266,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // aud MUST contain this realm's issuer URL (the token endpoint base)
         let expected_aud = self.realm_issuer_url(realm_id);
         if !assertion_claims.aud.contains(&expected_aud) {
             return Err(IdentityError::JwtBearerAssertionInvalid {
@@ -1619,24 +1273,16 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // 5b. A `dpop_bound_access_tokens` client needs a DPoP proof, as on
-        //     every other grant
-        //     (GA audit 3 B-6). Before the jti is consumed, so a client that
-        //     omitted the proof can retry with the same assertion.
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
 
-        // 6. jti is mandatory — without it any intercepted assertion is replayable
-        // for its full validity window.
         let jti = assertion_claims.jti.as_ref().ok_or_else(|| {
             IdentityError::JwtBearerAssertionInvalid {
                 reason: "jti claim is required".to_string(),
             }
         })?;
 
-        // 6b. Atomic JTI check-and-consume with exp-bounded lazy expiry (HIGH-1/CRIT-2)
         self.check_and_consume_jwt_bearer_jti(realm_id, jti, assertion_claims.exp)?;
 
-        // 7. Validate requested scope against the client's declared scopes
         self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         let granted = self.grant_scopes(
@@ -1653,19 +1299,13 @@ impl EmbeddedIdentityEngine {
             },
         )?;
 
-        // 8. Issue sessionless access token (same pattern as client_credentials)
         let iat = now_secs;
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
-        // A request that named a scope, even an empty one, keeps a `scope`
-        // claim: token exchange reads a missing actor scope as "no limit".
         let scope = request
             .scope
             .as_ref()
             .map(|_| granted.granted_scopes.join(" "));
         let access_claims = TokenClaims {
-            // Hearth's own subject form for a client, as client_credentials
-            // mints it — not the assertion's `sub`, which is the issued
-            // client_id (the bare UUID).
             sub: crate::core::TokenSubject::Client(request.client_id.clone()).to_string(),
             iss: self.realm_issuer_url(realm_id),
             aud: Audience::single(self.config.token.audience.clone()),
@@ -1694,7 +1334,7 @@ impl EmbeddedIdentityEngine {
                     jkt: jkt.to_string(),
                 }),
             custom: std::collections::BTreeMap::new(),
-            sv: None, // JWT bearer — sessionless
+            sv: None,
         };
 
         let access_token =
@@ -1712,19 +1352,12 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// Verifies a `private_key_jwt` client assertion per RFC 7523 §2.2.
-    ///
-    /// Validates signature, `iss == client_id`, `sub == client_id`, `exp`, `aud`,
-    /// and JTI replay protection. Returns `Ok(())` on success; returns
-    /// `InvalidClientAssertion` on any failure so callers cannot distinguish
-    /// individual check failures (enumeration resistance).
     pub(super) fn verify_client_assertion_inner(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
         assertion: &str,
     ) -> Result<(), IdentityError> {
-        // Load client to retrieve the registered public key.
         let client_key = keys::encode_oauth_client(client_id);
         let client_bytes = self
             .storage
@@ -1739,21 +1372,18 @@ impl EmbeddedIdentityEngine {
 
         let claims = Self::verify_client_assertion_signature(&client, assertion)?;
 
-        // iss MUST equal client_id (RFC 7523 §3)
         if claims.iss != issued_client_id(client_id) {
             return Err(IdentityError::InvalidClientAssertion {
                 reason: "iss claim must equal the client_id".to_string(),
             });
         }
 
-        // sub MUST equal client_id (RFC 7523 §3 / OIDC Core §9)
         if claims.sub != issued_client_id(client_id) {
             return Err(IdentityError::InvalidClientAssertion {
                 reason: "sub claim must equal the client_id".to_string(),
             });
         }
 
-        // exp MUST be in the future
         let now_secs = self.clock.now().as_micros() / 1_000_000;
         if now_secs >= claims.exp {
             return Err(IdentityError::InvalidClientAssertion {
@@ -1761,8 +1391,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // exp MUST NOT be more than 5 minutes in the future (RFC 7523 best practice).
-        // Unbounded lifetimes defeat replay protection when jti is absent.
         const MAX_ASSERTION_LIFETIME_SECS: i64 = 300;
         if claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {
             return Err(IdentityError::InvalidClientAssertion {
@@ -1770,8 +1398,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // aud MUST name this realm's issuer: the issuer itself, or one value
-        // of an array that contains it (RFC 7523 §3).
         let expected_aud = self.realm_issuer_url(realm_id);
         let aud_ok = match &claims.aud {
             crate::identity::tokens::Audience::Single(aud) => *aud == expected_aud,
@@ -1783,9 +1409,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // jti MUST be present — RFC 7523 §3 SHOULD, upgraded to MUST here for replay
-        // prevention. Without jti, any intercepted assertion is replayable for its full
-        // validity window.
         let jti = claims
             .jti
             .as_ref()
@@ -1793,23 +1416,6 @@ impl EmbeddedIdentityEngine {
                 reason: "jti claim is required for private_key_jwt assertions".to_string(),
             })?;
 
-        // JTI replay protection — each JTI may only be used once per realm.
-        //
-        // The marker stores the instant after which the assertion can no
-        // longer verify anywhere (`exp` + clock skew, 8-byte LE i64 Unix
-        // seconds) so `cleanup::sweep_client_assertion_jtis` can reclaim it,
-        // exactly like the JAR, DPoP and nonce sentinels. This runs once per
-        // assertion-authenticated request at `/token`, `/introspect` and
-        // `/revoke`; a marker with no expiry leaked one row per request for
-        // the life of the realm. `exp` is already capped at
-        // `MAX_ASSERTION_LIFETIME_SECS` above, so no marker outlives
-        // now + 5 min + skew.
-        //
-        // `put_if_absent` is atomic (Raft-routed in cluster mode), so two
-        // concurrent presentations of one assertion cannot both pass. Any
-        // existing marker refuses — including one past its expiry that the
-        // sweep has not reached yet, which only ever refuses a *new*
-        // assertion reusing an old `jti`.
         let jti_key = keys::encode_client_assertion_jti(jti);
         let marker_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
         let fresh = self
@@ -1825,18 +1431,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Verifies a `private_key_jwt` assertion's signature with the keys the
-    /// client registered and returns its claims (not yet validated).
-    ///
-    /// Two key sources, tried in order:
-    ///
-    /// 1. the dedicated `assertion_public_key` (raw Ed25519, `alg` EdDSA);
-    /// 2. the client's registered `jwks`, with the key chosen by the JWS `kid`
-    ///    (or the only key) and `alg` one of PS256, ES256, EdDSA.
-    ///
-    /// A client registered with only a `jwks_uri` cannot be verified: Hearth
-    /// does not fetch client key sets, so such a client must register its keys
-    /// inline.
     fn verify_client_assertion_signature(
         client: &OAuthClient,
         assertion: &str,
@@ -1857,7 +1451,6 @@ impl EmbeddedIdentityEngine {
             let pk_bytes = URL_SAFE_NO_PAD
                 .decode(pk_b64)
                 .map_err(|_| refused("client has an invalid assertion public key"))?;
-            // EdDSA only — rejects alg:none, HMAC, RSA, etc.
             if let Ok(claims) = tokens::verify_assertion_signature(assertion, &pk_bytes) {
                 return Ok(claims);
             }
@@ -1914,7 +1507,6 @@ impl EmbeddedIdentityEngine {
             kid: Option<String>,
         }
 
-        // 1. Parse JWT structure
         let parts: Vec<&str> = request_jwt.split('.').collect();
         if parts.len() != 3 {
             return Err(IdentityError::InvalidJar {
@@ -1922,7 +1514,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // 2. Decode and parse header — reject alg:none immediately.
         let header_bytes =
             URL_SAFE_NO_PAD
                 .decode(parts[0])
@@ -1947,7 +1538,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // 3. Load client and resolve registered JWKS.
         let client_key = keys::encode_oauth_client(client_id);
         let client_bytes = self
             .storage
@@ -1963,8 +1553,6 @@ impl EmbeddedIdentityEngine {
             reason: "client has no registered jwks for JAR verification".to_string(),
         })?;
 
-        // 4–5. Select the key by `kid` and verify the signature (shared with
-        // `private_key_jwt` assertions verified against the client's JWKS).
         super::client_jwks::verify_with_client_jwks(
             [parts[0], parts[1], parts[2]],
             alg,
@@ -1974,7 +1562,6 @@ impl EmbeddedIdentityEngine {
         )
         .map_err(|reason| IdentityError::InvalidJar { reason })?;
 
-        // 6. Decode claims.
         let claims_bytes =
             URL_SAFE_NO_PAD
                 .decode(parts[1])
@@ -1986,10 +1573,6 @@ impl EmbeddedIdentityEngine {
                 reason: "invalid claims payload".to_string(),
             })?;
 
-        // 7. Validate iss == client_id, and a `client_id` claim, when present,
-        //    names the same client (RFC 9101 §4). Both in the issued form.
-        //    Every consumer of a request object (authorize, PAR, the browser
-        //    /authorize) relies on this one check.
         let issued = issued_client_id(client_id);
         if claims.iss != issued {
             return Err(IdentityError::InvalidJar {
@@ -2002,7 +1585,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // 8. Validate aud contains the realm issuer URL — exact match required (RFC 9101 §4).
         let expected_aud = self.realm_issuer_url(realm_id);
         let aud_ok = match &claims.aud {
             crate::identity::tokens::Audience::Single(s) => s == &expected_aud,
@@ -2014,7 +1596,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // 9. Validate exp is in the future.
         let now_secs = self.clock.now().as_micros() / 1_000_000;
         if now_secs >= claims.exp {
             return Err(IdentityError::InvalidJar {
@@ -2022,7 +1603,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // 10. Validate nbf is not in the future if present (RFC 7519 §4.1.5).
         if let Some(nbf) = claims.nbf {
             if now_secs < nbf {
                 return Err(IdentityError::InvalidJar {
@@ -2031,7 +1611,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 11. JTI replay prevention — RFC 9101 §4 requires jti.
         let jti = claims
             .jti
             .as_deref()
@@ -2039,13 +1618,6 @@ impl EmbeddedIdentityEngine {
                 reason: "jti claim is required in signed request objects".to_string(),
             })?;
         let jti_key = keys::encode_jar_jti(jti);
-        // Store expiry as 8-byte little-endian i64 (Unix seconds) so the
-        // background sweeper in cleanup::sweep_jar_jtis() can purge entries
-        // once they can no longer represent a valid JWT (exp + clock skew).
-        //
-        // One atomic step (GA audit L9): the old read-then-write let
-        // concurrent requests carrying the same request object all pass.
-        // `put_if_absent` is atomic here and Raft-routed in cluster mode.
         let jar_jti_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
         let fresh = self
             .storage
@@ -2067,7 +1639,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::DeviceAuthorizationResponse, IdentityError> {
         use crate::identity::oidc::{DeviceCodeStatus, StoredDeviceCode};
 
-        // 1. Verify client exists
         let client_key = keys::encode_oauth_client(&request.client_id);
         let client_bytes = self
             .storage
@@ -2080,17 +1651,11 @@ impl EmbeddedIdentityEngine {
             })?;
         Self::refuse_inactive_client(&client)?;
 
-        // 1b. Only a client registered for the device grant may start one
-        //     (GA audit M7): otherwise any client — a third-party app — could
-        //     phish a user code for its own flow.
         if !client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
 
         self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
-        // 1c. Every scope must be legal for the client before a user code is
-        //     shown. Grantability is decided at the token request, once the
-        //     approving user is known.
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         self.grant_scopes(
             realm_id,
@@ -2106,7 +1671,6 @@ impl EmbeddedIdentityEngine {
             },
         )?;
 
-        // 2. Generate device code (32 random bytes → base64url)
         let rng = ring::rand::SystemRandom::new();
         let mut device_code_bytes = [0u8; 32];
         rng.fill(&mut device_code_bytes)
@@ -2115,11 +1679,9 @@ impl EmbeddedIdentityEngine {
             })?;
         let device_code = URL_SAFE_NO_PAD.encode(device_code_bytes);
 
-        // 3. Generate user code (8 chars from unambiguous alphabet)
         let user_code = Self::generate_user_code(&rng)?;
 
         let now = self.clock.now();
-        // HSEC-008: prefer per-realm TTL from config; fall back to 600 s (10 min).
         let expires_in = self
             .get_realm(realm_id)?
             .and_then(|r| r.config().device_code_ttl_secs)
@@ -2127,7 +1689,6 @@ impl EmbeddedIdentityEngine {
         let interval = 5_i64;
         let device_code_hash = Self::sha256_hex(device_code.as_bytes());
 
-        // 4. Store device code
         let stored = StoredDeviceCode {
             device_code_hash: device_code_hash.clone(),
             user_code: user_code.clone(),
@@ -2153,7 +1714,6 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &dc_key, &stored_bytes)
             .map_err(Self::storage_err)?;
 
-        // 5. Store user code → device code hash mapping
         let uc_key = keys::encode_user_code(&user_code);
         self.storage
             .put(realm_id, &uc_key, device_code_hash.as_bytes())
@@ -2162,12 +1722,6 @@ impl EmbeddedIdentityEngine {
         Ok(crate::identity::oidc::DeviceAuthorizationResponse {
             device_code,
             user_code,
-            // The end-user verification page is `handlers::device_approve_form`,
-            // registered on the web router, which `router_with` mounts under the
-            // `/ui` nest. Advertising `{issuer}/device` therefore handed every
-            // RFC 8628 client a URL that answers 404 — the user-facing half of
-            // the device grant was unreachable at the URI the server itself
-            // printed (audit re-run 23.7).
             verification_uri: format!("{}/ui/device", self.config.oidc.issuer),
             expires_in,
             interval,
@@ -2183,7 +1737,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
-        // 1. Look up user code → device code hash
         let uc_key = keys::encode_user_code(user_code);
         let dc_hash_bytes = self
             .storage
@@ -2193,14 +1746,10 @@ impl EmbeddedIdentityEngine {
         let dc_hash = String::from_utf8(dc_hash_bytes)
             .map_err(|_| IdentityError::InvalidAuthorizationCode)?;
 
-        // The poll takes this lock across its read-modify-write of the row;
-        // without it a poll on this node could write back the `Pending` it
-        // read over this approval.
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
         let _decision_guard = lock.lock().expect("code_exchange_lock poisoned");
 
-        // 2. Load device code
         let dc_key = keys::encode_device_code(&dc_hash);
         let dc_bytes = self
             .storage
@@ -2212,29 +1761,20 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // 3. Check expiration
         let now = self.clock.now();
         if now >= stored.expires_at {
             return Err(IdentityError::DeviceCodeExpired);
         }
 
-        // 4. Must be pending
         if stored.status != DeviceCodeStatus::Pending {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
 
-        // 4a. The client must still be active (B9, #764): the user must not
-        //     approve a client archived (or deleted) since it started the
-        //     flow. The poll refuses it too; this stops the approval itself.
         let client = self
             .get_client(realm_id, &stored.client_id)?
             .ok_or(IdentityError::InvalidClient)?;
         Self::refuse_inactive_client(&client)?;
 
-        // 5. Claim the decision, then approve (G6). The status check above is
-        //    a local read: an approval on a node that had not applied another
-        //    node's denial (or approval) overwrote it. Approve and deny claim
-        //    the same replicated marker, so exactly one decides.
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_device_decision(&dc_hash),
@@ -2268,8 +1808,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// The device-code hash and row key `user_code` points at, without
-    /// loading the row. `Ok(None)` when no device code carries that user code.
     fn device_code_key_for_user_code(
         &self,
         realm_id: &RealmId,
@@ -2289,10 +1827,6 @@ impl EmbeddedIdentityEngine {
         Ok(Some((dc_hash, dc_key)))
     }
 
-    /// Loads the still-pending device code `user_code` names, with its
-    /// storage key. `Ok(None)` when no device code carries that user code;
-    /// `DeviceCodeExpired` when it has expired; `InvalidAuthorizationCode`
-    /// when it was already approved or denied.
     fn load_pending_device_code(
         &self,
         realm_id: &RealmId,
@@ -2323,8 +1857,6 @@ impl EmbeddedIdentityEngine {
         Ok(Some((dc_key, stored)))
     }
 
-    /// Returns which client a pending user code belongs to and the scope it
-    /// requested, so the approval page can show them (GA audit B3).
     pub(super) fn pending_device_authorization_inner(
         &self,
         realm_id: &RealmId,
@@ -2340,9 +1872,6 @@ impl EmbeddedIdentityEngine {
             ))
     }
 
-    /// Records the user's refusal of a pending device code, so the polling
-    /// device receives `access_denied` (RFC 8628 §3.5) instead of waiting
-    /// out the code's lifetime.
     pub(super) fn deny_device_inner(
         &self,
         realm_id: &RealmId,
@@ -2354,7 +1883,6 @@ impl EmbeddedIdentityEngine {
         let (dc_hash, dc_key) = self
             .device_code_key_for_user_code(realm_id, user_code)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
-        // Same lock and the same decision marker as `approve_device_inner`.
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
         let _decision_guard = lock.lock().expect("code_exchange_lock poisoned");
@@ -2362,7 +1890,6 @@ impl EmbeddedIdentityEngine {
             .load_pending_device_code(realm_id, user_code)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
         if dc_key_loaded != dc_key {
-            // The user code was re-pointed between the two reads.
             return Err(IdentityError::DeviceCodeExpired);
         }
         if !self.claim_single_use(
@@ -2402,24 +1929,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<OidcTokenResponse, IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
-        // 1. Look up device code by hash, under the same per-code advisory lock
-        //    the authorization-code exchange uses (task 26.44).
-        //
-        // Device-code redemption was the one single-use path with no lock at
-        // all. `exchange_authorization_code` takes `code_exchange_lock` and
-        // deletes as its FIRST write, so a second concurrent caller finds the
-        // key gone; refresh-token redemption takes `token_redemption_lock`.
-        // This path read the code, checked its status, created a session,
-        // issued a token pair, and only then deleted — so two concurrent polls
-        // of an approved code could both pass the status check and both be
-        // served, each with its own session.
-        //
-        // The lock is held across the read, the poll-rate update and, on the
-        // approved arm, the delete. Everything expensive — session creation and
-        // token issuance — happens after it is released.
-        //
-        // INVARIANT: outer map guard is released inside `code_exchange_lock()`;
-        // the inner per-code guard is held only across this sync block (no .await).
         let dc_hash = Self::sha256_hex(device_code.as_bytes());
         let dc_key = keys::encode_device_code(&dc_hash);
         let lock = self.code_exchange_lock(&dc_hash);
@@ -2434,13 +1943,9 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // 2. Verify client matches
         if stored.client_id != *client_id {
             return Err(IdentityError::InvalidClient);
         }
-        // B9: a client archived (or deleted) since it started the flow gets no
-        // tokens. Checked before the code is consumed, so a restore lets a
-        // still-live code complete.
         let polling_client = match self.get_client(realm_id, client_id)? {
             Some(c) => {
                 Self::refuse_inactive_client(&c)?;
@@ -2451,12 +1956,10 @@ impl EmbeddedIdentityEngine {
 
         let now = self.clock.now();
 
-        // 3. Check expiration
         if now >= stored.expires_at {
             return Err(IdentityError::DeviceCodeExpired);
         }
 
-        // 4. Rate limit polling
         if let Some(last_polled) = stored.last_polled_at {
             let elapsed_secs = (now.as_micros() - last_polled.as_micros()) / 1_000_000;
             if elapsed_secs < stored.interval {
@@ -2464,17 +1967,7 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 5. Update last_polled_at — except on the approved arm, which
-        //    consumes the code below. Writing the row back there bought
-        //    nothing (it is deleted next) and, for a poll that read the code
-        //    before another node redeemed it, re-created a row that node had
-        //    already deleted (G4).
         if !matches!(stored.status, DeviceCodeStatus::Approved { .. }) {
-            // A row read as `Pending` after the user decided (on another
-            // node, not yet applied here) must not be written back: that
-            // would put `Pending` over the decision, and the decision marker
-            // then refuses a second one, stranding the device until expiry
-            // (G6). The next poll reads the decision.
             if stored.status == DeviceCodeStatus::Pending
                 && self
                     .storage
@@ -2494,35 +1987,13 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 6. Check status
         match &stored.status {
             DeviceCodeStatus::Pending => Err(IdentityError::AuthorizationPending),
             DeviceCodeStatus::Denied => Err(IdentityError::DeviceCodeDenied),
             DeviceCodeStatus::Expired => Err(IdentityError::DeviceCodeExpired),
             DeviceCodeStatus::Approved { user_id } => {
-                // A `dpop_bound_access_tokens` client gets tokens only against
-                // a DPoP proof, on this grant as on every other (GA audit 3
-                // B-6). Checked BEFORE the code is consumed, so a device that
-                // polled without a proof can retry with one.
                 Self::require_dpop_for_bound_client(Some(&polling_client), dpop_jkt)?;
 
-                // Consume as the FIRST write, exactly as the authorization-code
-                // exchange does, and still under the lock — a second concurrent
-                // poll then finds nothing (task 26.44).
-                //
-                // The delete is PROPAGATED, not discarded. It used to be
-                // `let _ = self.storage.delete(..)` after the tokens had
-                // already been minted, so a failed delete returned a live token
-                // pair over a device code that stayed redeemable: the caller
-                // was told the flow completed, and the code could be redeemed
-                // again, and again.
-                //
-                // The consume that DECIDES the single use is the claim, not
-                // the delete (G4): a delete of an absent key succeeds, so a
-                // poll that read the approved code before another node
-                // redeemed it, and wrote after leadership moved to its own
-                // node, used to be served too. The claim is one replicated
-                // put-if-absent the Raft state machine evaluates.
                 if !self.claim_single_use(
                     realm_id,
                     &keys::encode_consumed_device_code(&dc_hash),
@@ -2534,10 +2005,6 @@ impl EmbeddedIdentityEngine {
                     .delete(realm_id, &dc_key)
                     .map_err(Self::storage_err)?;
                 let uc_key = keys::encode_user_code(&stored.user_code);
-                // The user-code index is a secondary pointer to the device code
-                // that has just gone. A stale entry resolves to nothing, so it
-                // cannot grant anything; log rather than fail a completed
-                // authorization over it.
                 if let Err(e) = self.storage.delete(realm_id, &uc_key) {
                     tracing::warn!(
                         error = %e,
@@ -2546,68 +2013,38 @@ impl EmbeddedIdentityEngine {
                 }
                 drop(poll_guard);
 
-                // A client deleted since it started the flow gets nothing: its
-                // claim profile could no longer be evaluated, and the
-                // clientless fallback is the first-party sentinel, which would
-                // release the user's permissions to it (GA audit B1). A client
-                // whose device grant was withdrawn gets nothing either (M7).
                 let device_client = self
                     .get_client(realm_id, client_id)?
                     .ok_or(IdentityError::InvalidClient)?;
                 if !device_client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
                     return Err(IdentityError::UnsupportedGrantType);
                 }
-                // Resolve the client's ID-token signer (task 26.55) before the
-                // session exists, so a key failure leaves nothing behind.
                 let id_token_signer = self.id_token_signer(
                     realm_id,
                     Some(&device_client),
                     self.get_or_load_realm_signing_key(realm_id)?,
                 )?;
 
-                // Issue tokens like exchange_authorization_code (device flow — no browser context).
-                // A derived session: the device code reached `Approved` only
-                // because a browser user approved it from a live session, and
-                // that session passed the same second-factor gates at login.
-                // It records the proof that approving session made (GA audit
-                // round 3, D-7).
                 let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
-                // The grant is issued TO the polling client: record it on the
-                // grant family, as the authorization-code grant does. Minting
-                // with the default (clientless) context left the family with
-                // no owner, so RFC 7009 ownership resolved to no client and
-                // the device client's own `/revoke` answered 200 while its
-                // refresh token and session stayed live. It also skipped the
-                // client's claim profile and the refresh-time client binding.
                 let token_pair = self.issue_tokens_with_context(
                     realm_id,
                     user_id,
                     session.id(),
                     &super::TokenIssuanceContext {
                         client_id: Some(client_id.clone()),
-                        // The scope the device requested and the user approved:
-                        // it narrows the permissions and is carried as the
-                        // token's `scope` (GA audit 3 B-4; B-6's scope half).
                         granted_scopes: stored
                             .scope
                             .as_deref()
                             .map(|s| s.split_whitespace().map(str::to_string).collect())
                             .unwrap_or_default(),
-                        // RFC 9449: a proof presented on the poll binds the
-                        // access token, the refresh token and the grant
-                        // family to its key, exactly as on the code grant
-                        // (GA audit 3 B-6).
                         dpop_jkt: dpop_jkt.map(str::to_string),
                         ..Default::default()
                     },
                 )?;
 
-                // Issue ID token
-                // iss MUST match the discovery document's issuer (OIDC Core §2)
                 let iat = now.as_micros() / 1_000_000;
                 let id_token_claims = TokenClaims {
                     sub: user_id.to_string(),
-                    // OIDC Core §3.1.3.7 step 2: the realm discovery issuer.
                     iss: self.realm_issuer_url(realm_id),
                     aud: Audience::single(issued_client_id(client_id)),
                     exp: iat + self.config.token.access_token_ttl_secs,
@@ -2638,8 +2075,6 @@ impl EmbeddedIdentityEngine {
                     }
                 })?;
 
-                // No refresh token for a client without the refresh-token
-                // grant (GA audit M7); see the authorization-code exchange.
                 let refresh_token = if device_client.allows_refresh_token() {
                     token_pair.refresh_token().to_string()
                 } else {
@@ -2648,7 +2083,6 @@ impl EmbeddedIdentityEngine {
                 Ok(OidcTokenResponse::new(
                     token_pair.access_token().to_string(),
                     id_token,
-                    // RFC 9449 §5: a DPoP-bound access token is typed `DPoP`.
                     if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
                     self.config.token.access_token_ttl_secs,
                     refresh_token,
@@ -2672,8 +2106,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::RealmSuspended);
         }
 
-        // JAR (RFC 9101): if a signed request object is present, verify it and
-        // use its claims to override the plain-text request parameters.
         let (
             effective_redirect_uri,
             effective_scope,
@@ -2688,8 +2120,6 @@ impl EmbeddedIdentityEngine {
             effective_organization,
         ) = if let Some(ref jar_jwt) = request.request {
             let jar = self.verify_jar(realm_id, &request.client_id, jar_jwt)?;
-            // JAR client_id claim must match the outer client_id.
-            // `verify_jar` checked the JAR's `iss` and `client_id` (RFC 9101 §4).
             let ccm = jar.code_challenge_method.as_deref().and_then(|m| {
                 if m == "S256" {
                     Some(CodeChallengeMethod::S256)
@@ -2709,10 +2139,7 @@ impl EmbeddedIdentityEngine {
                     .or_else(|| request.code_challenge.clone()),
                 ccm.or_else(|| request.code_challenge_method.clone()),
                 jar.nonce.or_else(|| request.nonce.clone()),
-                // JAR response_mode takes precedence over the outer param (RFC 9101 §4).
                 jar.response_mode.or_else(|| request.response_mode.clone()),
-                // So does its `prompt`. Dropping the claim here left a pushed
-                // request object's `prompt=none` showing the consent page.
                 jar.prompt.or_else(|| request.prompt.clone()),
                 jar.organization.or_else(|| request.organization.clone()),
             )
@@ -2752,8 +2179,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidRedirectUri);
         }
 
-        // PKCE (RFC 9700 §2.1.1): every public client, and every
-        // confidential client with `require_pkce` (the default, #780).
         if effective_code_challenge.is_none() && client.pkce_required() {
             return Err(IdentityError::InvalidInput {
                 reason: "PKCE is required (code_challenge with S256 must be supplied)".to_string(),
@@ -2770,8 +2195,6 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // RFC 8707: the resource must be a registered protected resource; it
-        // is stored in canonical form (G6).
         let effective_resource = effective_resource
             .as_deref()
             .map(|r| self.resolve_authorization_resource(realm_id, r))
@@ -2781,8 +2204,6 @@ impl EmbeddedIdentityEngine {
         let now = self.clock.now();
         let ttl_secs: i64 = 90;
         let expires_at = now.add_micros(ttl_secs * 1_000_000);
-        // 22.27 (audit 2026-08-28 §4.25#5): RFC 9126 §7.1 makes 128 bits the
-        // normative floor for a `request_uri`. A UUID v4 carries only 122.
         let request_uri_id = crate::core::random_secret_hex();
 
         let stored = StoredPushedAuthorizationRequest {
@@ -2830,15 +2251,6 @@ impl EmbeddedIdentityEngine {
             .ok_or(IdentityError::InvalidPushedAuthorizationRequest)?;
 
         let key = keys::encode_par_request(request_uri_id);
-        // GA audit L9 made read → check `used` → write back one step on this
-        // node with the per-key advisory lock; it still is, so same-node
-        // racers queue here instead of each proposing a Raft write. The lock
-        // is node-local, though, and the flag was a read-then-write: a
-        // redemption that read the entry before another node consumed it and
-        // wrote after leadership moved to its own node consumed it again (G4).
-        // The single use is now decided by `claim_single_use` — one replicated
-        // put-if-absent the Raft state machine evaluates — and the entry
-        // itself is never rewritten; the PAR sweep reclaims it at expiry.
         let lock = self.code_exchange_lock(&format!("par:{request_uri_id}"));
         // INVARIANT: guard held only across the sync read-check-claim below; no .await in scope.
         let _consume_guard = lock.lock().expect("code_exchange_lock poisoned");
@@ -2853,7 +2265,6 @@ impl EmbeddedIdentityEngine {
                 reason: format!("failed to deserialize PAR request: {e}"),
             })?;
 
-        // Expiry first: an expired `request_uri` is refused without a write.
         let now = self.clock.now();
         if now >= stored.expires_at {
             return Err(IdentityError::InvalidPushedAuthorizationRequest);
@@ -2869,48 +2280,15 @@ impl EmbeddedIdentityEngine {
         Ok(stored)
     }
 
-    /// Builds a non-reversible audit reference for a revoked token.
-    ///
-    /// The audit log is durable, CSV-exportable from the admin console, and
-    /// readable by every realm admin, so it MUST NOT carry credential
-    /// material (audit 2026-08-28 §4.16#9). Prefers the token's own `jti` —
-    /// a public identifier that is already recorded in the JTI blocklist —
-    /// and otherwise falls back to a truncated SHA-256 digest of the token,
-    /// which correlates repeated revocations of the same token without being
-    /// reversible. The raw token is never returned.
     fn audit_token_reference(claims: &TokenClaims, token: &str) -> String {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
             return format!("jti:{jti}");
         }
         use sha2::{Digest, Sha256};
         let digest = hex::encode(Sha256::digest(token.as_bytes()));
-        // A hex SHA-256 is always 64 chars; `get` keeps this panic-free.
         format!("sha256:{}", digest.get(..16).unwrap_or(digest.as_str()))
     }
 
-    /// Whether `claims` belong to a token issued to `client` (RFC 7009 §2.1).
-    ///
-    /// The issuing client is, in order:
-    /// 1. the outermost `act.sub` — an RFC 8693 exchanged (delegated) token is
-    ///    issued to the client that performed the exchange, which Hearth
-    ///    records as the current actor (RFC 8693 §4.1; the exchange enforces
-    ///    `act.sub` == the authenticated client). It inherits the subject
-    ///    token's `fid`, `sid` and `sub`, so reading those would hand it to
-    ///    the SUBJECT's client. `act.sub` is either `client_<uuid>` (from an
-    ///    `actor_token`) or the bare UUID; both parse as a `ClientId`, and
-    ///    anything else owns nothing;
-    /// 2. `azp` — set on ID tokens and any token bound to an authorized party;
-    /// 3. the grant family's `client_id` — every user access and refresh token
-    ///    minted by a grant carries its family id in `fid`;
-    /// 4. `sub` — for a sessionless `client_credentials` token, whose subject
-    ///    is the client itself.
-    ///
-    /// Audience membership deliberately does NOT count: a resource server
-    /// named in `aud` received the token, it was not issued it, and it must
-    /// not be able to end the user's session. A token no client was issued —
-    /// a Hearth first-party session token, or a family whose owning client is
-    /// unrecorded or already swept — belongs to no client and yields `false`
-    /// (fail closed).
     fn token_issued_to_client(
         &self,
         realm_id: &RealmId,
@@ -2939,8 +2317,6 @@ impl EmbeddedIdentityEngine {
             return Ok(family.client_id.as_ref() == Some(client));
         }
         if claims.sid == "none" {
-            // A sessionless client token's `sub` is Hearth's `client_<uuid>`
-            // subject form.
             return Ok(crate::core::TokenSubject::parse(&claims.sub)
                 == Some(crate::core::TokenSubject::Client(client.clone())));
         }
@@ -2952,29 +2328,14 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
     ) -> Result<(), IdentityError> {
-        // RFC 7009: invalid tokens → 200 OK (no error). Signature
-        // verification prevents forged tokens from targeting real sessions
-        // or grant families for revocation.
-        //
-        // An RS256 ID token (task 26.55) is verified too, so a client that
-        // selected RS256 can still end a session with its ID token, exactly as
-        // an EdDSA client can. The RS256 path yields only `id_token` claims.
         let Ok(claims) = self.verify_realm_issued_id_token(realm_id, &request.token) else {
             return Ok(());
         };
 
-        // Verify realm matches
         if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
-            return Ok(()); // Silent success per RFC 7009
+            return Ok(());
         }
 
-        // RFC 7009 §2.1: the server "verifies whether the token was issued to
-        // the client making the revocation request". Without this, any
-        // authenticated client — and a public client authenticates on its
-        // `client_id` alone — could end the session or grant family behind
-        // any token it held: a resource server that legitimately received a
-        // user's token, or anyone holding a leaked one. A foreign token is a
-        // silent no-op (RFC 7009 §2.2), exactly like an invalid one.
         if let Some(revoking) = request.revoking_client_id.as_ref() {
             if !self.token_issued_to_client(realm_id, &claims, revoking)? {
                 tracing::debug!(
@@ -2986,25 +2347,8 @@ impl EmbeddedIdentityEngine {
         }
 
         match claims.token_type.as_str() {
-            // A delegated (RFC 8693 exchanged) token carries the subject
-            // token's `sid`, but it was issued to the exchanging client, not
-            // to the subject's. Ending that shared session would revoke the
-            // subject client's own tokens — the cross-client revocation the
-            // ownership check above exists to prevent — so it falls through
-            // to the JTI blocklist arm below and dies alone.
             "access" | "id_token" => {
                 if claims.sid != "none" && claims.act.is_none() {
-                    // Session-bound token: revoke via session.
-                    //
-                    // The outcome is PROPAGATED, not discarded. RFC 7009 §2.2
-                    // lets a client read `200 OK` as "the token is now
-                    // invalid", so answering 200 after a failed revoke tells
-                    // the client a live credential is dead — the same
-                    // "reports success it never achieved" class as the failed
-                    // session write in `update_user` (audit §4.16#10) and the
-                    // reset mails that were minted and dropped (§4.24#10).
-                    // An ALREADY-absent session is not a failure: RFC 7009
-                    // requires 200 for a token that is already invalid.
                     let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
                     if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
                         let session_id = SessionId::new(uuid);
@@ -3014,13 +2358,6 @@ impl EmbeddedIdentityEngine {
                         }
                     }
                 } else if let Some(ref jti) = claims.jti {
-                    // Sessionless token (e.g., client_credentials) or a
-                    // delegated token: revoke via JTI blocklist.
-                    // Store the token's exp so the hot-path projection can self-evict expired entries.
-                    // Propagated for the same reason as the session arm above:
-                    // the cache insert below would otherwise mask a failed
-                    // durable write, so the blocklist entry would vanish on
-                    // restart while the client believed the token was dead.
                     let jti_key = keys::encode_revoked_jti(jti);
                     self.storage
                         .put(realm_id, &jti_key, &claims.exp.to_le_bytes())
@@ -3029,20 +2366,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
             "refresh" => {
-                // Revoke via grant family.
-                //
-                // The load → set revoked → write sequence must hold the same
-                // per-family advisory lock `rotate_grant_family` holds, or it
-                // is a lost update: a rotation that has already read the family
-                // and is working through RBAC resolution and the pre-token
-                // webhook writes it back un-revoked afterwards. RFC 7009 §2.2
-                // lets the client read the resulting `200 OK` as "the token is
-                // now invalid" while the grant is still live
-                // (audit 2026-08-28 §4.16#7).
-                //
-                // The guard is scoped to this block: `revoke_session` below
-                // re-takes the same lock for its own cascade, and
-                // `std::sync::Mutex` is not reentrant.
                 if let Some(ref fid) = claims.fid {
                     let family_key = keys::encode_grant_family(fid);
                     let lock = self.grant_family_lock(realm_id, fid);
@@ -3073,15 +2396,6 @@ impl EmbeddedIdentityEngine {
                             .map_err(Self::storage_err)?;
                     }
                 }
-                // Also revoke the session if present.
-                //
-                // Task 24.1: this used to discard the result, so `POST /revoke`
-                // answered 200 while the session behind the refresh token
-                // stayed live. It is the same defect the access-token arm above
-                // carried, and RFC 7009's "silent success" applies to an
-                // *unknown* token, not to a revocation the server failed to
-                // perform. `SessionNotFound` is still success — the session is
-                // gone, which is what the caller asked for.
                 if claims.sid != "none" {
                     let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
                     if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
@@ -3093,11 +2407,9 @@ impl EmbeddedIdentityEngine {
                     }
                 }
             }
-            _ => {} // Unknown token type → silent success
+            _ => {}
         }
 
-        // Never persist the presented bearer token: `resource_id` is written
-        // verbatim to the append-only log (audit 2026-08-28 §4.16#9).
         let token_ref = Self::audit_token_reference(&claims, &request.token);
         self.record_audit(
             realm_id,
@@ -3117,72 +2429,38 @@ impl EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::IntrospectionResponse, IdentityError> {
         use crate::identity::oidc::IntrospectionResponse;
 
-        // 1. Verify the Ed25519 signature against the realm's own key (and any
-        // in-grace retiring key). There is no global-key fallback — a realm
-        // with no key of its own fails closed. Forged or tampered tokens are
-        // cryptographically rejected; RFC 7662 semantics: return inactive.
         let Ok(claims) = self.verify_token_signature_for_realm(realm_id, &request.token) else {
             return Ok(IntrospectionResponse::inactive());
         };
 
-        // 2. Verify realm matches
         if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
             return Ok(IntrospectionResponse::inactive());
         }
 
-        // 2a. Token-type guard: introspection is defined for access tokens only
-        // (RFC 7662 §2.1). Returning `active: true` for ID tokens or refresh tokens
-        // would allow token substitution — a resource server accepting any valid
-        // Hearth-signed token as an access token (OAUTH-08 / HEA-SEC-22).
         if claims.token_type != "access" {
             return Ok(IntrospectionResponse::inactive());
         }
 
-        // The protected resource(s) in `aud` whose resource server introspects
-        // as the calling client (`introspection_client_id`). Such a caller is
-        // an audience member for every rule below (G6).
         let caller_is_resource_server = match request.introspecting_client_id {
             Some(ref cid) => self.is_resource_server_for_audience(realm_id, cid, &claims)?,
             None => false,
         };
 
-        // 2b. RFC 7519 §4.1.3 — audience must include the configured value,
-        // unless the caller is the resource server a token exchanged with
-        // `audience=` only was minted for: it carries no Hearth audience, and
-        // introspection is how that server learns the token is still live
-        // (openspec/specs/mcp-authorization/spec.md).
         if !claims.aud.contains(&self.config.token.audience) && !caller_is_resource_server {
             return Ok(IntrospectionResponse::inactive());
         }
 
-        // 2c. L7: RFC 7662 §2 — restrict introspection to the token's intended
-        // audience. A client may only inspect a token that is explicitly bound
-        // to it via `azp` or `aud`. This prevents resource server A from
-        // introspecting a token issued exclusively for resource server B.
-        //
-        // Three cases:
-        // - `azp` set (delegated/bound token): only azp-match or aud-match allowed.
-        // - `azp` absent, `sid == "none"` (M2M/client_credentials): only the
-        //   owning client (`sub == cid`) or an audience member may self-introspect.
-        // - `azp` absent, `sid != "none"` (unbound user session token): an
-        //   audience member, the client the token's grant family was issued
-        //   to, or a declared resource server (GA audit L11 — it used to be
-        //   any authenticated client, which then received live RBAC data).
         if let Some(cid) = request
             .introspecting_client_id
             .as_ref()
             .filter(|_| !caller_is_resource_server)
         {
-            // `azp` and `aud` name a client by its issued client_id; an M2M
-            // token's `sub` is Hearth's `client_<uuid>` subject form.
             let issued = issued_client_id(cid);
             if let Some(token_azp) = claims.azp.as_deref() {
                 if token_azp != issued && !claims.aud.contains(issued.as_str()) {
                     return Ok(IntrospectionResponse::inactive());
                 }
             } else if claims.sid == "none" {
-                // M2M token: only the issuing client or an explicit audience member
-                // may introspect it.
                 let own = crate::core::TokenSubject::parse(&claims.sub)
                     == Some(crate::core::TokenSubject::Client(cid.clone()));
                 if !own && !claims.aud.contains(issued.as_str()) {
@@ -3195,7 +2473,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 3. Check expiration and iat sanity
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
         if now_secs >= claims.exp {
@@ -3207,25 +2484,15 @@ impl EmbeddedIdentityEngine {
         if claims.iat > claims.exp {
             return Ok(IntrospectionResponse::inactive());
         }
-        // RFC 7519 §4.1.5 — a token that is not yet valid is not active
-        // (audit 2026-08-28 §4.2#6, §4.19#10).
         if let Some(nbf) = claims.nbf {
             if now_secs < nbf - CLOCK_SKEW_SECS {
                 return Ok(IntrospectionResponse::inactive());
             }
         }
 
-        // 4. Consult the JTI revocation blocklist on BOTH branches. A
-        // session-bound OBO/delegation token carries a `jti` that delegation
-        // revocation projects into the blocklist; checking it only in the
-        // `sid == "none"` branch left a revoked delegation `active: true` with
-        // live permissions (audit 2026-08-28 §4.19#5). Mirrors the same guard
-        // in `validate_token` (G1).
         if self.is_token_jti_revoked(realm_id, &claims) {
             return Ok(IntrospectionResponse::inactive());
         }
-        // A token for a protected resource removed since it was minted is
-        // inactive (openspec/specs/mcp-authorization/spec.md), as in `validate_token`.
         if self.is_audience_cut_off(realm_id, &claims) {
             return Ok(IntrospectionResponse::inactive());
         }
@@ -3239,9 +2506,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // 5. Look up the introspecting client's authorization mode and, for
-        // Introspection/Decision clients, emit live RBAC data so resource
-        // servers have a single authoritative source for permissions.
         use crate::identity::oidc::AccessTokenAuthorization;
         let authz_mode = request
             .introspecting_client_id
@@ -3250,13 +2514,6 @@ impl EmbeddedIdentityEngine {
             .map(|c| c.access_token_authorization())
             .unwrap_or(AccessTokenAuthorization::Embedded);
 
-        // The live data is the TOKEN's authority, not the user's (GA audit 3
-        // B-2 / C-8): the claim profile of the client the token was issued
-        // to (a third-party client's token gets no roles, groups or
-        // permissions by default), narrowed by every permission-bearing scope
-        // and, for a delegated token, capped at what was delegated. A
-        // client-credentials token has no user and gets nothing; a resolution
-        // error releases nothing.
         let live = if authz_mode == AccessTokenAuthorization::Embedded {
             crate::identity::oidc::LiveTokenAuthority::default()
         } else {
@@ -3272,8 +2529,6 @@ impl EmbeddedIdentityEngine {
                 .unwrap_or_default()
         };
 
-        // 6. Active — return metadata. RFC 7662 §2.2 `client_id`: the client
-        //    the token was issued to, in its issued form.
         let introspected_client = token_client_for_introspection(&claims);
         Ok(IntrospectionResponse {
             active: true,
@@ -3293,21 +2548,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Whether `caller` may introspect a session-bound access token that
-    /// carries no `azp` (GA audit L11): only the client the token's grant
-    /// family was issued to, the client that obtained it by token exchange
-    /// (its `act.sub`), or a declared resource server — a client whose
-    /// `access_token_authorization` is `Introspection` or `Decision`, which
-    /// only an administrator (admin API) or the operator (`hearth.yaml`) can
-    /// set (dynamic registration always yields `Embedded`). An unknown or
-    /// archived caller is neither.
-    /// Whether `caller` is the client the resource server of a protected
-    /// resource named in the token's `aud` introspects as
-    /// ([`ProtectedResource::introspection_client_id`]). Hearth's own
-    /// audience is skipped; every other value is looked up by its canonical
-    /// form in the realm's registry.
-    ///
-    /// [`ProtectedResource::introspection_client_id`]: crate::identity::ProtectedResource
     fn is_resource_server_for_audience(
         &self,
         realm_id: &RealmId,
@@ -3353,7 +2593,6 @@ impl EmbeddedIdentityEngine {
                     reason: e.to_string(),
                 })?;
             if resource.introspection_client_id.as_ref() == Some(caller) {
-                // The resource server must still be a live client.
                 return Ok(self
                     .get_client(realm_id, caller)?
                     .is_some_and(|c| Self::refuse_inactive_client(&c).is_ok()));
@@ -3378,8 +2617,6 @@ impl EmbeddedIdentityEngine {
         if client.access_token_authorization() != AccessTokenAuthorization::Embedded {
             return Ok(true);
         }
-        // An RFC 8693 exchanged token was issued to the exchanging client,
-        // which its outermost `act.sub` records by its issued client_id.
         if let Some(act) = claims.act.as_ref() {
             if parse_issued_client_id(&act.sub).as_ref() == Some(caller) {
                 return Ok(true);
@@ -3410,20 +2647,10 @@ impl EmbeddedIdentityEngine {
         use crate::identity::oidc::DecidePermissionResponse;
         const DENY: DecidePermissionResponse = DecidePermissionResponse { allowed: false };
 
-        // The token must pass everything `validate_token` checks — signature,
-        // realm, audience, species, expiry and `nbf`, JTI revocation, session
-        // and its owner — including the two it used to skip here: the
-        // audience cutoff of a removed protected resource and the DPoP key
-        // blocklist (GA audit 3 C-9). A decision is an acceptance of the
-        // token; it must never accept one that `validate_token` refuses.
         let Ok(claims) = self.validate_token(realm_id, &request.token) else {
             return Ok(DENY);
         };
 
-        // RFC 8707 audience check (openspec/specs/rbac-token-claims/spec.md): a resource
-        // server that names itself is answered only for a token minted for
-        // it. Dropping `resource` let a token for server A be replayed at
-        // server B (GA audit 3 C-8).
         if let Some(resource) = request.resource.as_deref() {
             let Ok(resource) = Uri::try_from(resource.to_string()) else {
                 return Ok(DENY);
@@ -3433,16 +2660,10 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Validate requested permission string.
         let Ok(permission) = crate::rbac::Permission::new(&request.permission) else {
             return Ok(DENY);
         };
 
-        // The organisation context is the token's own `oid`, never the
-        // caller's choice: a token minted in organisation A was answered with
-        // the user's authority in B, and a realm-level token with any
-        // organisation's. `organization_id` may only restate the token's
-        // organisation; anything else is denied (GA audit 3, round 2).
         let parse_org = |o: &str| {
             uuid::Uuid::parse_str(o.strip_prefix("org_").unwrap_or(o))
                 .ok()
@@ -3457,10 +2678,6 @@ impl EmbeddedIdentityEngine {
         }
         let org_id = self.active_org_context(realm_id, token_org);
 
-        // The TOKEN's live authority, not the user's (GA audit 3 B-2 / C-8):
-        // the token client's claim profile, every permission-bearing scope,
-        // and the delegated cap of an `act` token. A client-credentials token
-        // has no user and resolves to nothing. Any resolution error denies.
         let Ok(authority) =
             self.live_token_authority_inner(realm_id, &claims, org_id.as_ref(), None)
         else {
@@ -3474,9 +2691,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Engine half of [`IdentityEngine::live_token_authority`] (GA audit 3
-    /// B-2 / C-8): what an `Embedded` token issued to the same client for the
-    /// same grant would carry, resolved now. `claims` are already validated.
     pub(super) fn live_token_authority_inner(
         &self,
         realm_id: &RealmId,
@@ -3501,9 +2715,6 @@ impl EmbeddedIdentityEngine {
             },
         };
 
-        // A token whose subject is not a user of this realm — a
-        // client-credentials token, or a user deleted since — holds no user
-        // authority.
         let Ok(user_id) = Self::parse_user_id_claim(claims) else {
             return Ok(LiveTokenAuthority::default());
         };
@@ -3511,10 +2722,6 @@ impl EmbeddedIdentityEngine {
             return Ok(LiveTokenAuthority::default());
         };
 
-        // The client the token was issued to selects the claim profile, as it
-        // did at issuance. A token that names none is a first-party session
-        // token, judged as the issuing path's first-party sentinel. A claim
-        // naming an unparseable or unknown client fails closed.
         let issued_to = match claims.client_id() {
             None => None,
             Some(raw) => {
@@ -3535,10 +2742,6 @@ impl EmbeddedIdentityEngine {
         );
         let client = issued_to.as_ref().unwrap_or(&sentinel);
 
-        // The token's granted scopes, re-resolved now with the re-issue rules
-        // (scope-consent-integrity design §2); the caller's own filter
-        // (`/v1/me/permissions?scope=`) can only narrow further. A grant the
-        // registry can no longer honour carries no authority.
         let token_scopes = super::scope_grant::scope_list(claims.scope.as_deref());
         let token_resource = claims
             .aud
@@ -3583,10 +2786,6 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::AccessToken,
         );
 
-        // A delegated token (RFC 8693 `act`) carries the intersection fixed
-        // at exchange (openspec/specs/rbac-token-claims/spec.md): the actor never gains more than
-        // it was delegated, and roles/groups describe the subject, not the
-        // delegation — exactly as the exchanged token itself is minted.
         if claims.act.is_some() {
             permissions.retain(|p| claims.permissions.contains(p));
             roles.clear();
@@ -3600,10 +2799,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Whether one of `user_id`'s roles is listed in the realm's
-    /// `mfa_required_roles` — the role input of
-    /// [`IdentityEngine::effective_mfa_requirement`]. A lookup failure is
-    /// returned, so the caller refuses.
     pub(super) fn role_requires_mfa(
         &self,
         realm_id: &RealmId,
@@ -3633,16 +2828,6 @@ impl EmbeddedIdentityEngine {
         Ok(false)
     }
 
-    // ===== UserInfo (OIDC Core §5.3) =====
-
-    /// Resolves the client an access token was issued to, for claim-release
-    /// gate evaluation on `/userinfo` (GA audit M10).
-    ///
-    /// Reads the RFC 9068 `client_id` claim, falling back to the grant
-    /// family's owner for a token minted before that claim existed. `None`
-    /// means no client was issued the token — a first-party session token.
-    /// A token naming a client that no longer exists is judged as a
-    /// third-party client, never as first-party.
     fn userinfo_client(
         &self,
         realm_id: &RealmId,
@@ -3680,18 +2865,14 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         access_token: &str,
     ) -> Result<crate::identity::oidc::UserInfoResponse, IdentityError> {
-        // 1. Validate the access token
         let claims = self.validate_token(realm_id, access_token)?;
 
-        // 2. Ensure it's an access token
         if claims.token_type != "access" {
             return Err(IdentityError::InvalidToken);
         }
 
-        // 3. Parse user_id from sub claim
         let user_id = Self::parse_user_id_claim(&claims)?;
 
-        // 4. Look up the user
         let user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::UserNotFound)?;
@@ -3703,11 +2884,6 @@ impl EmbeddedIdentityEngine {
             .split_whitespace()
             .map(str::to_string)
             .collect();
-        // Evaluate the claim-release gates against the client the token was
-        // issued to (GA audit M10). The old lookup read `aud` with a `client_`
-        // prefix that access tokens never carry, so every caller was judged
-        // as the first-party sentinel and `first_party_only` claims reached
-        // third-party clients.
         let client = self.userinfo_client(realm_id, &claims)?;
         let empty_client = OAuthClient::new(
             ClientId::generate(),
@@ -3745,15 +2921,8 @@ impl EmbeddedIdentityEngine {
         let email = custom
             .get("email")
             .and_then(|value| value.as_str().map(str::to_string));
-        // The account's own verification state, released with the address it
-        // describes (AUTHZ_EXPANSION "Verification attestation": always
-        // sourced from canonical user state). This asserted `true` for every
-        // token carrying the `email` scope, so an operator-created, SCIM or
-        // federated account's unproven address reached relying parties as
-        // verified (GA audit round 3, B-8).
         let email_verified = email.as_ref().map(|_| user.email_verified());
         Ok(crate::identity::oidc::UserInfoResponse {
-            // `claims` is an `Arc<TokenClaims>` (HEA-1771); clone the owned field.
             sub: claims.sub.clone(),
             email,
             email_verified,
@@ -3767,46 +2936,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Verifies a **presented** client secret, doing the same amount of
-    /// work whether or not `stored_hash` exists (22.25).
-    ///
-    /// A stored hash is verified by its format
-    /// ([`credentials::verify_client_secret`]): a Hearth-generated secret is
-    /// one SHA-256, a caller-chosen or legacy one is Argon2id. When the client
-    /// is unknown, or is a public client with no stored secret, the presented
-    /// secret costs one FAST verification against a dummy — the cost of the
-    /// common, generated-secret arm — and the answer is `false`.
-    ///
-    /// The dummy is deliberately not Argon2id (26.43 follow-up). Every
-    /// server-issued secret is now on the fast format, so an Argon2id dummy
-    /// would make an unknown `client_id` measurably SLOWER than a real one
-    /// (the existence oracle 22.25 closed, inverted) and let anyone burn an
-    /// Argon2id run per request with random client ids. The residual: a
-    /// client still holding an Argon2id hash (caller-chosen via `hearth.yaml`
-    /// or a migration import, or created before this change) is
-    /// slower to verify than the other arms, which reveals that such a client
-    /// exists. Rotating its secret moves it onto the fast format.
-    ///
-    /// Callers must decide the outcome *after* this returns; returning early
-    /// on a missing client or missing hash is exactly the bug this closes.
-    ///
-    /// An Argon2id verification runs behind the process-wide KDF admission
-    /// gate: the client ids of `hearth.yaml` applications are UUID v5 values
-    /// anyone can compute, so without the gate an unauthenticated caller could
-    /// force one Argon2id run per request. The protocol layer reaches this
-    /// through the async entry points in [`crate::identity::client_auth`],
-    /// which verify the secret inside the gate (waiting for a permit
-    /// asynchronously) and run the engine call in a scope carrying the result:
-    /// here that result is used, and a hash the scope has no result for (a
-    /// secret rotated between the entry point's lookup and this call) is NOT
-    /// hashed on the caller's thread — the call fails and the entry point
-    /// re-dispatches it through the gate. A direct synchronous call outside any
-    /// scope (a test, a caller that bypassed the entry points) takes a permit
-    /// only if one is free right now and otherwise sheds — it never waits,
-    /// because waiting from synchronous code on a runtime is what deadlocked
-    /// the runtime. When the gate sheds, this returns
-    /// [`IdentityError::KdfOverloaded`] and the protocol layer answers `503`
-    /// with `Retry-After`. The fast format never touches the gate.
     pub(super) fn verify_presented_client_secret(
         stored_hash: Option<&str>,
         presented: &str,
@@ -3823,10 +2952,6 @@ impl EmbeddedIdentityEngine {
                     crate::identity::client_auth::ScopedArgon2::Verified(matched) => {
                         return Ok(matched)
                     }
-                    // Never hash on the entry point's (worker) thread: fail
-                    // the call; the entry point verifies against this hash
-                    // through the gate and runs the call again. The error is
-                    // discarded there.
                     crate::identity::client_auth::ScopedArgon2::Redispatch => {
                         return Err(IdentityError::KdfOverloaded {
                             retry_after: std::time::Duration::from_secs(1),
@@ -3906,14 +3031,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Refuses a client that is not [`ApplicationStatus::Active`] with
-    /// [`IdentityError::InvalidClient`].
-    ///
-    /// GA audit B9: a client archived by removal from `hearth.yaml` must stop
-    /// working on every grant, not only `/authorize`. Every path that loads a
-    /// client to act for it calls this (or refuses an archived client in its
-    /// own uniform error), so an archived client is indistinguishable from an
-    /// unknown one.
     pub(super) fn refuse_inactive_client(client: &OAuthClient) -> Result<(), IdentityError> {
         if client.status() == ApplicationStatus::Active {
             Ok(())
@@ -3922,17 +3039,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// DPoP gate for the token endpoint (RFC 9449 §5.2).
-    ///
-    /// A client registered with `dpop_bound_access_tokens` obtains tokens only
-    /// against a DPoP proof. Every grant that mints tokens for a client calls
-    /// this, so a new grant cannot forget the rule (GA audit 3 B-6: the device
-    /// grant once did). `client` is `None` for a clientless grant, which has
-    /// no registration to require it.
-    ///
-    /// # Errors
-    /// [`IdentityError::InvalidDPopProof`] when the client requires DPoP and
-    /// `dpop_jkt` is `None`.
     pub(super) fn require_dpop_for_bound_client(
         client: Option<&OAuthClient>,
         dpop_jkt: Option<&str>,
@@ -3947,14 +3053,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// RFC 8693 per-client policy (GA audit M8): the exchanging client must be
-    /// a registered [`ApplicationStatus::Active`] client (else
-    /// `invalid_client`), must list the token-exchange grant in its
-    /// `grant_types`, and must be confidential (else `unauthorized_client`).
-    ///
-    /// A public client "authenticates" by its `client_id` alone, which is
-    /// public by construction, so letting one exchange let anyone holding a
-    /// subject token re-mint it under that client's name.
     pub(super) fn require_token_exchange_client(
         &self,
         realm_id: &RealmId,
@@ -3984,16 +3082,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Validates one protected-resource registration and returns its
-    /// canonical `resource_uri`: shared by the single register call and the
-    /// YAML reconcile so both accept, and store, the same thing.
-    ///
-    /// `resource_uri` must be a valid RFC 8707 resource indicator (see
-    /// [`Uri`]: absolute, scheme and host, no userinfo or fragment) with no
-    /// surrounding whitespace. The registry keys and stores the canonical
-    /// form, which is what exchange `audience` / `resource` values are
-    /// canonicalized to before the lookup. Every `mcp:`-prefixed scope must be
-    /// `{namespace}:{category}:{action}` (openspec/specs/mcp-authorization/spec.md, A-10).
     pub(super) fn validate_protected_resource_request(
         request: &crate::identity::types::RegisterProtectedResourceRequest,
     ) -> Result<Uri, IdentityError> {
@@ -4015,31 +3103,6 @@ impl EmbeddedIdentityEngine {
         Ok(canonical)
     }
 
-    /// Resolves one RFC 8693 `audience` or `resource` value to the audience
-    /// the exchanged token will carry (GA audit M8), or refuses it with RFC
-    /// 8693 §2.2.2 `invalid_target`:
-    ///
-    /// - a value the subject token already carries in `aud` is narrowing and
-    ///   is kept verbatim;
-    /// - otherwise it must parse as a resource indicator whose canonical form
-    ///   ([`Uri`]) is either already in the subject's `aud` or the
-    ///   `resource_uri` of a protected resource registered in the realm, and
-    ///   the canonical form is returned — every spelling of a registered URI
-    ///   is accepted and minted identically, matching RBAC's resource scope
-    ///   lookup.
-    /// Resolves an authorization request's RFC 8707 `resource` (at
-    /// `/authorize`, over JAR, or pushed with PAR) to the canonical URI of a
-    /// protected resource registered in the realm, or refuses it with
-    /// [`IdentityError::InvalidTarget`] (RFC 8707 §2 `invalid_target`).
-    ///
-    /// The resource becomes the `aud` of the code's access token, so an
-    /// undeclared value would let a client mint a Hearth-signed token for a
-    /// resource server the realm never declared. Every spelling of a
-    /// registered URI resolves to its one canonical form (G6).
-    /// Checks a token request's RFC 8707 `resource` against the grant's
-    /// resource: absent, or equal in canonical form, is accepted; anything
-    /// else is `invalid_target` (RFC 8707 §2.2). A grant's resource never
-    /// changes after `/authorize`.
     pub(super) fn require_grant_resource(
         &self,
         realm_id: &RealmId,
@@ -4123,40 +3186,14 @@ impl EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         client_secret: Option<&str>,
     ) -> Result<(), IdentityError> {
-        // Return InvalidClientSecret (not ClientNotFound) on any failure to
-        // prevent client enumeration via error differentiation.
-        //
-        // 22.25 (audit 2026-08-28 §4.25#3): error *shape* was already uniform,
-        // but the amount of work was not. An unknown `client_id` and a public
-        // client both returned without hashing, while a registered confidential
-        // client paid for one Argon2id verification — so response time revealed
-        // both existence and type. The rule below is that hashing work is a
-        // function of the caller's own input (did it present a secret?) and
-        // never of what the lookup found:
-        //
-        //   * a secret was presented  → exactly one verification on every arm,
-        //     against the stored hash when there is one and against a fast
-        //     dummy when there is not (see `verify_presented_client_secret`);
-        //   * no secret was presented → no verification on any arm.
-        //
-        // Costing the no-secret case nothing keeps the public-client token path
-        // — the common browser flow, which legitimately authenticates by
-        // `client_id` alone — off every hash entirely.
-
         let client = self.get_client(realm_id, client_id)?;
 
-        // B9: an archived client authenticates as nothing. The flag is read
-        // here but acted on only after the (input-determined) hashing work,
-        // so the refusal costs what any other refusal costs.
         let archived = client
             .as_ref()
             .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
 
         let Some(secret) = client_secret else {
             return match client.as_ref() {
-                // Public client: no secret needed, client_id alone suffices.
-                // A secretless client with an assertion key or a JWKS is not
-                // public — it authenticates with `private_key_jwt` only.
                 Some(c) if c.is_public() && !archived => Ok(()),
                 _ => Err(IdentityError::InvalidClientSecret),
             };
@@ -4169,7 +3206,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidClientSecret);
         }
         if is_public {
-            // A stray secret on a public client is ignored, as before.
             return Ok(());
         }
         if !matched {
@@ -4178,14 +3214,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Confidential-only twin of [`Self::authenticate_client_inner`] for the
-    /// introspection endpoint (RFC 7662 §2.1, task 26.43).
-    ///
-    /// Keeps the 22.25 cost rule — hashing work is a function of whether the
-    /// caller presented a secret, never of what the lookup found — and differs
-    /// only in the decision: a client with no stored hash (public, or
-    /// `private_key_jwt`-only) is refused rather than accepted, AFTER the one
-    /// verification a presented secret always costs.
     pub(super) fn authenticate_confidential_client_inner(
         &self,
         realm_id: &RealmId,
@@ -4193,16 +3221,11 @@ impl EmbeddedIdentityEngine {
         client_secret: Option<&str>,
     ) -> Result<(), IdentityError> {
         let client = self.get_client(realm_id, client_id)?;
-        // No secret: refuse on every arm without hashing. A public client has
-        // nothing else to prove, so it cannot pass here.
         let Some(secret) = client_secret else {
             return Err(IdentityError::InvalidClientSecret);
         };
         let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
         let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
-        // `matched` is false whenever there is no stored hash (the dummy never
-        // matches), so an unknown or public client is refused here too. An
-        // archived client (B9) is refused like an unknown one.
         let archived = client
             .as_ref()
             .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
@@ -4212,8 +3235,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Refuses a client JWKS that is not a bounded set of public signing keys
-    /// ([`super::client_jwks::validate_client_jwks`]).
     pub(super) fn check_client_jwks(jwks: &str) -> Result<(), IdentityError> {
         super::client_jwks::validate_client_jwks(jwks).map_err(|reason| {
             IdentityError::InvalidInput {
@@ -4222,11 +3243,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Refuses an assertion key that is not a base64url-encoded 32-byte
-    /// Ed25519 public key.
-    /// Refuses `require_pkce: false` on a public client (#780): only a
-    /// client that authenticates at the token endpoint (a client secret or
-    /// `private_key_jwt`) can drop the PKCE requirement.
     pub(super) fn check_require_pkce(client: &OAuthClient) -> Result<(), IdentityError> {
         if !client.require_pkce() && client.is_public() {
             return Err(IdentityError::InvalidInput {
@@ -4285,11 +3301,6 @@ impl EmbeddedIdentityEngine {
                     reason: "redirect_uris cannot be empty".to_string(),
                 });
             }
-            // Audit §4.3#3: re-run the register-time rules. `register_client_inner`
-            // routes every redirect URI through `validation::validate_redirect_uri`
-            // (no fragment, no wildcard, no dangerous scheme, http only for a
-            // loopback host). Applying them only at registration made all four
-            // bypassable by register-then-PATCH.
             for uri in uris {
                 if uri.trim().is_empty() {
                     return Err(IdentityError::InvalidInput {
@@ -4344,9 +3355,6 @@ impl EmbeddedIdentityEngine {
         if let Some(uris) = &request.post_logout_redirect_uris {
             client.set_post_logout_redirect_uris(uris.clone());
         }
-        // B9 / L5: the transition into `Archived` revokes what the client
-        // holds. Judged before the status is overwritten; acted on after the
-        // record is written, so a rotation racing this sees the new status.
         let archiving = request
             .status
             .is_some_and(|s| s != ApplicationStatus::Active)
@@ -4355,7 +3363,6 @@ impl EmbeddedIdentityEngine {
             client.set_status(status);
         }
         if let Some(pk) = &request.assertion_public_key {
-            // Validate base64url decodes to exactly 32 bytes (Ed25519 public key)
             if let Some(key_str) = pk {
                 Self::check_assertion_public_key(key_str)?;
             }
@@ -4382,11 +3389,7 @@ impl EmbeddedIdentityEngine {
         if let Some(require_pkce) = request.require_pkce {
             client.set_require_pkce(require_pkce);
         }
-        // Also after a credential change: a client that becomes public cannot
-        // keep `require_pkce: false` (#780).
         Self::check_require_pkce(&client)?;
-        // ID-token signing algorithm (task 26.55): validated, and the realm's
-        // RSA key provisioned, before the change is persisted.
         if let Some(alg) = request.id_token_signed_response_alg.as_deref() {
             client.set_id_token_signed_response_alg(
                 self.resolve_client_id_token_alg(realm_id, Some(alg))?,
@@ -4437,8 +3440,6 @@ impl EmbeddedIdentityEngine {
                 reason: "cannot regenerate secret for a public client".to_string(),
             });
         }
-        // A fresh 256-bit CSPRNG secret, stored in the fast format — rotation
-        // is also how a client with a legacy Argon2id hash moves onto it.
         let secret = crate::identity::oidc::GeneratedClientSecret::generate();
         client.set_client_secret_hash(credentials::hash_generated_client_secret(&secret));
 
@@ -4467,7 +3468,6 @@ impl EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_oauth_client(client_id);
-        // Verify the client exists first
         self.storage
             .get(realm_id, &key)
             .map_err(Self::storage_err)?
@@ -4477,14 +3477,6 @@ impl EmbeddedIdentityEngine {
             .delete(realm_id, &key)
             .map_err(Self::storage_err)?;
 
-        // Cascade: scrub every consent record referencing this client.
-        // A consent key is `oauth:consent:{user}:{client}` (legacy) or
-        // `oauth:consent:{user}:{client}:{org}:{resource}` (canonical). The
-        // client UUID is always the fourth colon-delimited field. The old
-        // scrub matched `ends_with(client_uuid)`, which caught only the legacy
-        // form — every extended-key consent survived and was handed to the
-        // deterministic YAML `ClientId`'s next occupant (audit 2026-08-28
-        // §4.20#1). Match the field, not the suffix.
         let consent_prefix = keys::oauth_consent_scan_prefix();
         let consent_end = keys::prefix_end(&consent_prefix);
         let consent_entries = self
@@ -4494,7 +3486,6 @@ impl EmbeddedIdentityEngine {
         let client_uuid_str = client_id.as_uuid().to_string();
         for entry in &consent_entries {
             if let Ok(key_str) = std::str::from_utf8(&entry.key) {
-                // Fields: ["oauth", "consent", "{user}", "{client}", ...].
                 if key_str.split(':').nth(3) == Some(client_uuid_str.as_str()) {
                     self.storage
                         .delete(realm_id, &entry.key)
@@ -4503,12 +3494,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Cascade: revoke every outstanding grant family issued to this
-        // client. Deleting only the client record left its families live
-        // while removing the record `rotate_grant_family` reads its
-        // confidential-client and DPoP gates from, so a deleted client's
-        // refresh tokens kept rotating with LESS authentication than before
-        // the deletion (audit 2026-08-28 §4.16#3).
         self.revoke_client_grants(realm_id, client_id)?;
         self.record_audit(
             realm_id,
@@ -4520,25 +3505,10 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// The revoked-JTI projection id under which a client's `client_credentials`
-    /// cutoff is stored (GA audit L5). Real `jti`s are UUIDs, so the prefix
-    /// cannot collide with one.
     pub(super) fn client_token_cutoff_id(client_id: &crate::core::ClientId) -> String {
         format!("{CLIENT_TOKEN_CUTOFF_PREFIX}{}", client_id.as_uuid())
     }
 
-    /// Kills everything a client holds when it is archived or deleted:
-    ///
-    /// 1. every grant family issued to it is marked revoked (its refresh
-    ///    tokens stop rotating — GA audit B9, audit 2026-08-28 §4.16#3);
-    /// 2. a client-wide cutoff is projected into the revoked-JTI cache, so
-    ///    every sessionless access token issued to it so far (the
-    ///    `client_credentials` and jwt-bearer grants, whose `sub` is the
-    ///    client) stops validating immediately instead of at expiry (GA audit
-    ///    L5). The cutoff's value is the latest `exp` any such token can
-    ///    carry; `validate_token` refuses a token whose `exp` is not after it,
-    ///    so a token issued after a restore is unaffected, and the row
-    ///    self-evicts once every covered token has expired.
     pub(super) fn revoke_client_grants(
         &self,
         realm_id: &RealmId,
@@ -4547,9 +3517,6 @@ impl EmbeddedIdentityEngine {
         let now_secs = self.clock.now().as_micros() / 1_000_000;
         let cutoff_exp = now_secs.saturating_add(self.config.token.access_token_ttl_secs);
         let cutoff_id = Self::client_token_cutoff_id(client_id);
-        // Durable first: the cache insert would otherwise mask a failed write
-        // (the cutoff would vanish on restart while the operator believed the
-        // tokens were dead). Same order as the sessionless revoke arm.
         self.storage
             .put(
                 realm_id,
@@ -4564,12 +3531,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Marks revoked every not-yet-revoked grant family in the realm that
-    /// `matches`, so its refresh tokens stop rotating.
-    ///
-    /// Each family is re-read and written under its rotation lock, so the
-    /// revocation neither clobbers a concurrent rotation's hash write nor is
-    /// clobbered by it.
     pub(super) fn revoke_grant_families_where(
         &self,
         realm_id: &RealmId,
@@ -4619,13 +3580,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// The revoked-JTI projection id of the audience cutoff for `aud`:
-    /// `aud-cutoff:` followed by the first 16 bytes of SHA-256(`aud`) in hex.
-    ///
-    /// Hashed so the id has a fixed length (80 bytes with the realm prefix)
-    /// that always fits `StackKeyBuf` — `validate_token` derives it for every
-    /// `aud` entry without allocating. Real `jti`s are UUIDs, so the prefix
-    /// cannot collide with one.
     pub(super) fn audience_token_cutoff_id(aud: &str) -> String {
         let mut hex = [0u8; AUDIENCE_CUTOFF_HASH_HEX_LEN];
         audience_cutoff_hash_hex(aud, &mut hex);
@@ -4636,35 +3590,16 @@ impl EmbeddedIdentityEngine {
         id
     }
 
-    /// Stops every token bound to a protected resource that is being removed
-    /// (openspec/specs/mcp-authorization/spec.md):
-    ///
-    /// 1. an audience cutoff for `resource_uri` (canonical) is projected into
-    ///    the revoked-JTI cache. Its value is the latest `exp` any token minted
-    ///    for the resource so far can carry; `validate_token` and introspection
-    ///    refuse a token that names the resource in `aud` and whose `exp` is
-    ///    not after it. A token minted after the resource is re-registered is
-    ///    unaffected, and the row self-evicts once every covered token has
-    ///    expired;
-    /// 2. every grant family bound to the resource is revoked, so its refresh
-    ///    tokens cannot mint fresh (post-cutoff) tokens for it.
-    ///
-    /// Tokens whose `aud` does not include Hearth's own audience are never
-    /// validated by Hearth; a resource server that verifies them offline keeps
-    /// accepting them until they expire.
     pub(super) fn revoke_resource_tokens(
         &self,
         realm_id: &RealmId,
         resource_uri: &Uri,
     ) -> Result<(), IdentityError> {
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        // Exchange tokens are capped by the global TTL, code/refresh tokens by
-        // the realm's effective TTL: cover the longer of the two.
         let (realm_access_ttl, _) = self.effective_token_ttl_secs(realm_id);
         let ttl = realm_access_ttl.max(self.config.token.access_token_ttl_secs);
         let cutoff_exp = now_secs.saturating_add(ttl);
         let cutoff_id = Self::audience_token_cutoff_id(resource_uri.as_str());
-        // Durable first, as for the client cutoff.
         self.storage
             .put(
                 realm_id,
@@ -4683,8 +3618,6 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &PendingAuthorizationRequest,
     ) -> Result<String, IdentityError> {
-        // 22.27 (audit 2026-08-28 §4.25#5): 128-bit consent ticket; a UUID v4
-        // spends six bits on the version/variant and carries only 122.
         let ticket = crate::core::random_secret_hex();
         let key = keys::encode_pending_auth_key(&ticket);
         let bytes = serde_json::to_vec(request).map_err(|e| IdentityError::Serialization {
@@ -4724,8 +3657,6 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         ticket: &str,
     ) -> Result<PendingAuthorizationRequest, IdentityError> {
-        // Single-use: claimed (G4) and deleted before we even validate expiry
-        // so callers can never replay the same ticket twice, on any node.
         let pending: PendingAuthorizationRequest = self.take_single_use_row(
             realm_id,
             &keys::encode_pending_auth_key(ticket),
@@ -4841,9 +3772,6 @@ impl EmbeddedIdentityEngine {
         Ok(results)
     }
 
-    /// The client an `id_token_hint` names (OIDC RP-Initiated Logout 1.0
-    /// §3): its `azp`, or else its `aud` when that holds exactly one value.
-    /// A hint with several audiences and no `azp` names no client.
     fn logout_hint_client(claims: &TokenClaims) -> Option<ClientId> {
         let raw = match (&claims.azp, &claims.aud) {
             (Some(azp), _) => azp.as_str(),
@@ -4854,11 +3782,6 @@ impl EmbeddedIdentityEngine {
         parse_issued_client_id(raw)
     }
 
-    /// Links `token_session` to the session that authorized its code, so
-    /// RP-initiated logout ends both. When `authorizing` is itself linked
-    /// (a code minted with a token session's bearer token), the link points
-    /// at that session's target: every link names the session the user
-    /// signed in with, and logout follows one hop.
     fn link_token_session(
         &self,
         realm_id: &RealmId,
@@ -4877,8 +3800,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// The session that `token_session` is linked to, if any. A link value
-    /// that does not parse is treated as no link.
     fn session_parent(
         &self,
         realm_id: &RealmId,
@@ -4900,22 +3821,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &RpLogoutRequest,
     ) -> Result<RpLogoutResult, IdentityError> {
-        // Resolve the session, the user and the client the hint names from
-        // id_token_hint, or the session and user from an explicit session_id.
         let (session_id, user_id, hint_client) = if let Some(hint) = &request.id_token_hint {
-            // Verify the hint's signature against this realm's keys (retiring
-            // keys included) BEFORE acting on any claim: Ed25519, or — for a
-            // client that registered RS256 — the realm's RSA ID-token key
-            // (task 26.55), which only ever verifies an `id_token`. Expiry is
-            // deliberately not enforced — OIDC RP-Initiated Logout §2 allows an
-            // expired hint — but an unsigned or forged hint must revoke no
-            // session and mint no logout token: otherwise an unauthenticated
-            // caller sets `sub`/`sid` freely and gets a realm-signed logout
-            // token for a victim (audit 2026-08-28 §4.2#3, §4.19#1).
             let claims = self.verify_realm_issued_id_token(realm_id, hint)?;
-            // OIDC RP-Initiated Logout §2: with both parameters, the hint must
-            // have been issued to `client_id` — its `aud` names the client by
-            // its issued client_id. Checked before anything is revoked.
             if let Some(ref client_id) = request.client_id {
                 if !claims.aud.contains(issued_client_id(client_id).as_str()) {
                     return Err(IdentityError::ClientMismatch);
@@ -4933,15 +3840,10 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         };
 
-        // Revoke the session (and cascade to grant families).
         match self.revoke_session(realm_id, &session_id) {
             Ok(()) | Err(IdentityError::SessionNotFound) => {}
             Err(e) => return Err(e),
         }
-        // Then the session that authorized it: the browser session the user
-        // signed in with, which would otherwise sign them in again on the
-        // next `/authorize`. The link goes with it, so a repeated logout
-        // revokes nothing twice.
         if let Some(parent) = self.session_parent(realm_id, &session_id)? {
             match self.revoke_session(realm_id, &parent) {
                 Ok(()) | Err(IdentityError::SessionNotFound) => {}
@@ -4952,7 +3854,6 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // Collect all OAuth clients that received tokens under this session.
         let sfam_prefix = keys::encode_session_grant_family_prefix(&session_id);
         let sfam_end = keys::prefix_end(&sfam_prefix);
 
@@ -4961,8 +3862,6 @@ impl EmbeddedIdentityEngine {
 
         if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
             let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
-            // BCL §2.4: the logout token's `iss` is the issuer of the ID
-            // tokens it ends — the realm issuer.
             let issuer = self.realm_issuer_url(realm_id);
             let now = self.clock.now();
             let iat = now.as_micros() / 1_000_000;
@@ -4990,7 +3889,7 @@ impl EmbeddedIdentityEngine {
                 };
 
                 if !seen_client_ids.insert(client_id.clone()) {
-                    continue; // Already processed this client for this session.
+                    continue;
                 }
 
                 let client_key = keys::encode_oauth_client(&client_id);
@@ -5002,16 +3901,11 @@ impl EmbeddedIdentityEngine {
                     _ => continue,
                 };
 
-                // Read-side backstop: a row written before the scheme
-                // allowlist existed must not be framed or fetched now.
                 if let Some(bcl_uri) = client
                     .backchannel_logout_uri()
                     .filter(|u| validation::is_allowed_backchannel_logout_uri(u))
                 {
                     let jti = uuid::Uuid::new_v4().to_string();
-                    // BCL §2.6: `sub` and `sid` are compared with the ID
-                    // tokens the RP holds for this session, so they are the
-                    // same strings the ID token carries.
                     let logout_claims = LogoutTokenClaims::new(
                         issuer.clone(),
                         user_id.to_string(),
@@ -5040,10 +3934,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Validate post_logout_redirect_uri against the client's registered
-        // list. The client is `client_id`, else the one the verified hint
-        // names (OIDC RP-Initiated Logout 1.0 §3). With no client the URI
-        // cannot be validated, so it is dropped: no open redirect.
         let post_logout_redirect_uri = request.post_logout_redirect_uri.as_ref().and_then(|uri| {
             let Some(cid) = request.client_id.as_ref().or(hint_client.as_ref()) else {
                 tracing::debug!("end_session: no client named; post-logout redirect dropped");
@@ -5071,8 +3961,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Stores a delegation grant with its user index row and, when it has a
-    /// parent token, its parent index row, in one batch.
     pub(super) fn store_delegation_grant_inner(
         &self,
         realm_id: &RealmId,
@@ -5167,15 +4055,6 @@ impl EmbeddedIdentityEngine {
         self.revoke_delegation_tree(realm_id, grant, "self")
     }
 
-    /// Revokes `root` and every grant exchanged onward from its token, down
-    /// the whole tree (`delegation-chain-integrity` design §2).
-    ///
-    /// Each grant's token `jti` is written to the revoked-`jti` blocklist
-    /// before its children are scanned. An exchange stores its child grant
-    /// before it re-reads its parent's blocklist row, so a child the scan
-    /// misses is one whose exchange sees the parent revoked and revokes the
-    /// child itself. The walk is a work list, not recursion, and visits each
-    /// grant once: a child that is already revoked is skipped.
     pub(super) fn revoke_delegation_tree(
         &self,
         realm_id: &RealmId,
@@ -5217,7 +4096,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Reads one delegation grant record.
     fn load_delegation_grant(
         &self,
         realm_id: &RealmId,
@@ -5237,8 +4115,6 @@ impl EmbeddedIdentityEngine {
             })
     }
 
-    /// Marks one grant revoked, blocklists its token `jti` and records
-    /// `AgentTokenRevoked`.
     fn revoke_one_delegation_grant(
         &self,
         realm_id: &RealmId,
@@ -5283,10 +4159,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Whether `jti` has a row in the revoked-`jti` blocklist.
-    ///
-    /// Reads storage, not the in-process cache: a revoke on another node
-    /// reaches this node's storage before it reaches this node's cache.
     pub(super) fn jti_revoked_in_storage(
         &self,
         realm_id: &RealmId,
@@ -5300,12 +4172,6 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-/// Refuses the ROPC `password` grant in a client's `grant_types`.
-///
-/// No token endpoint serves it, so a client registered for it could never
-/// use it; registration says so instead of storing a grant that does
-/// nothing. Every surface that writes `grant_types` — dynamic registration,
-/// the admin API, the console — reaches the engine through here.
 fn refuse_password_grant(grant_types: &[String]) -> Result<(), IdentityError> {
     if grant_types.iter().any(|g| g == "password") {
         return Err(IdentityError::InvalidInput {
@@ -5319,7 +4185,6 @@ fn refuse_password_grant(grant_types: &[String]) -> Result<(), IdentityError> {
 mod logout_hint_tests {
     use super::*;
 
-    /// The claims of an `id_token_hint` with this `aud` and `azp`.
     fn hint(aud: serde_json::Value, azp: Option<&str>) -> TokenClaims {
         let mut claims = serde_json::json!({
             "sub": "user", "iss": "https://hearth.test", "aud": aud, "exp": 0, "iat": 0,

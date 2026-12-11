@@ -1,33 +1,11 @@
-//! Placeholder validation and substitution for stored email templates.
-//!
-//! Stored templates use `{{token}}` syntax for variable interpolation.
-//! Before persisting a template body, callers MUST call [`validate`] to
-//! ensure only approved tokens appear. This prevents template injection
-//! and operator confusion about unsupported variables.
-//!
-//! ## Allowed placeholders by template kind
-//!
-//! | Template kind      | Extra tokens beyond the common set                 |
-//! |--------------------|-----------------------------------------------------|
-//! | `verification`     | `{{verification_url}}`                              |
-//! | `password_reset`   | `{{reset_url}}`                                     |
-//! | `welcome`          | `{{user_email}}`, `{{set_password_url}}`            |
-//! | `invitation`       | `{{accept_url}}`, `{{org_name}}`, `{{inviter_email}}`|
-//!
-//! Common to all: `{{product_name}}`, `{{support_email}}`, `{{custom_footer_text}}`
-
 use super::EmailError;
 
-/// Placeholders available in every template kind.
 const COMMON_PLACEHOLDERS: &[&str] = &[
     "{{product_name}}",
     "{{support_email}}",
     "{{custom_footer_text}}",
 ];
 
-/// Returns the full set of allowed placeholders for a given template kind.
-///
-/// Returns `None` when `kind` is not a recognized template kind.
 pub fn allowed_placeholders(kind: &str) -> Option<Vec<&'static str>> {
     let extra: &[&str] = match kind {
         "verification" => &["{{verification_url}}"],
@@ -42,11 +20,6 @@ pub fn allowed_placeholders(kind: &str) -> Option<Vec<&'static str>> {
     Some(all)
 }
 
-/// Validates that `text` contains only approved `{{placeholder}}` tokens
-/// for the given `kind`.
-///
-/// Returns `Err(EmailError::Template)` with the first disallowed token found.
-/// Returns `Ok(())` when all tokens are in the allowlist (or there are none).
 pub fn validate(kind: &str, text: &str) -> Result<(), EmailError> {
     let allowed = allowed_placeholders(kind).ok_or_else(|| EmailError::Template {
         reason: format!(
@@ -76,10 +49,6 @@ pub fn validate(kind: &str, text: &str) -> Result<(), EmailError> {
     Ok(())
 }
 
-/// Performs `{{placeholder}}` substitution using the provided key-value map.
-///
-/// Unrecognised tokens are left unchanged (callers should call [`validate`]
-/// first so this situation only arises in tests or with pre-validated data).
 pub fn render(template: &str, vars: &[(&str, &str)]) -> String {
     let mut out = template.to_string();
     for (key, val) in vars {
@@ -92,8 +61,6 @@ pub fn render(template: &str, vars: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ===== allowed_placeholders =====
 
     #[test]
     fn known_kind_returns_some() {
@@ -123,8 +90,6 @@ mod tests {
         assert!(allowed.contains(&"{{org_name}}"));
         assert!(allowed.contains(&"{{inviter_email}}"));
     }
-
-    // ===== validate =====
 
     #[test]
     fn validate_clean_text_ok() {
@@ -174,14 +139,11 @@ mod tests {
 
     #[test]
     fn validate_cross_kind_placeholder_rejected() {
-        // verification_url is not allowed in password_reset
         let err = validate("password_reset", "{{verification_url}}")
             .expect_err("expected validation error");
         let msg = format!("{err}");
         assert!(msg.contains("disallowed"), "got: {msg}");
     }
-
-    // ===== render =====
 
     #[test]
     fn render_substitutes_known_vars() {

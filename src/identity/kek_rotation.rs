@@ -1,16 +1,3 @@
-//! Rotation of the key-encryption key (`HEARTH_KEK`) at a restart (#649).
-//!
-//! The KEK wraps every stored key (signing keys, SAML and ID-token keys, the
-//! MFA data key, the DPoP nonce secret and the audit chain key) in the HKEY
-//! envelope. To rotate it, an operator stops the server and starts it with
-//! the new value in `HEARTH_KEK` and the old value in `HEARTH_PREVIOUS_KEK`.
-//! Before any engine opens the store, [`rotate_key_encryption_key`] wraps
-//! again under the new KEK every stored key that does not open under it.
-//!
-//! The rotation is idempotent: a key that opens under the new KEK is left as
-//! it is. A crash part way through leaves some keys under each KEK, and the
-//! next start with both values finishes the work.
-
 use std::sync::Arc;
 
 use crate::core::RealmId;
@@ -18,29 +5,14 @@ use crate::identity::key_encryption::{is_enveloped, unwrap_key, wrap_key, Storag
 use crate::identity::{keys, IdentityError};
 use crate::storage::{StorageEngine, StorageError};
 
-/// The environment variable that holds the previous KEK during a rotation.
 pub const PREVIOUS_KEK_ENV: &str = "HEARTH_PREVIOUS_KEK";
 
-/// One stored key that the KEK wraps: where it lives and its stored bytes.
 pub(crate) struct StoredKey {
-    /// The realm namespace of the storage key.
     pub(crate) realm: RealmId,
-    /// The storage key.
     pub(crate) key: Vec<u8>,
-    /// The stored bytes (HKEY envelope, or plaintext before enrollment).
     pub(crate) value: Vec<u8>,
 }
 
-/// Every stored key of every family that the KEK wraps.
-///
-/// - System-realm keys: `sys:global:key`, `realm:key:*`, `realm:retiring:*`,
-///   `realm:saml_key:*`, `realm:idtoken_rsa:*` and
-///   `realm:idtoken_rsa_retiring:*`.
-/// - Per-realm keys, in each realm's own namespace: the DPoP nonce secret,
-///   the MFA data key and the audit chain key. Three point reads per realm.
-///
-/// The KEK enrollment pass and the rotation both use this list, so a new
-/// family of stored key goes here once.
 pub(crate) fn stored_keys(storage: &dyn StorageEngine) -> Result<Vec<StoredKey>, StorageError> {
     let sys_realm = keys::system_realm_id();
     let mut found = Vec::new();
@@ -89,19 +61,6 @@ pub(crate) fn stored_keys(storage: &dyn StorageEngine) -> Result<Vec<StoredKey>,
     Ok(found)
 }
 
-/// Wraps every stored key again under `kek`, when it opens only under
-/// `previous`. Returns the number of keys written.
-///
-/// It decrypts every key that needs it before it writes one, so a refusal
-/// writes nothing. Plaintext keys (a store not yet enrolled) are left to the
-/// enrollment pass of the identity engine.
-///
-/// # Errors
-///
-/// Returns [`IdentityError::Internal`], which names [`PREVIOUS_KEK_ENV`],
-/// when a stored key does not open under `kek` and `previous` is `None` or
-/// does not open it either. Returns [`IdentityError::Storage`] on a storage
-/// error.
 pub fn rotate_key_encryption_key(
     storage: &Arc<dyn StorageEngine>,
     kek: &StorageKek,

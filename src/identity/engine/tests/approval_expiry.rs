@@ -1,17 +1,9 @@
-//! #632 part 2 (OpenSpec `fix-spec-drift-defects` task 4.1): an approval
-//! request whose `expires_at` has passed without a decision reads `Expired`
-//! (`agent-approvals`, "Regression — an expired request still reads Pending").
-//!
-//! Nothing wrote `ApprovalRequestStatus::Expired`, so such a request stayed
-//! `Pending` in get and list, and `?status=expired` found nothing.
-
 use super::*;
 
 use crate::identity::{
     AgentOwner, ApprovalRequestStatus, CreateAgentRequest, CreateApprovalRequestInput,
 };
 
-/// Queues a request for `agent` that expires after `expires_in_secs`.
 fn request(
     engine: &EmbeddedIdentityEngine,
     realm: &RealmId,

@@ -1,12 +1,3 @@
-//! Restores the records of a backup member in batches (#896).
-//!
-//! Each record is validated and turned into the rows it writes by one
-//! `stage_*` function, the same for one record (`import_consent`, ...) and
-//! for a batch ([`IdentityEngine::import_records`]). A
-//! [`WritePipeline`] then writes each record as one atomic batch, and many
-//! records share each fsync: one by one, a restore wrote 175–300 records/s on
-//! a cloud disk, and 10M records took 10–16 hours.
-
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
@@ -24,30 +15,23 @@ use crate::storage::write_pipeline::WritePipeline;
 use super::control::{self, ControlOp};
 use super::EmbeddedIdentityEngine;
 
-/// The pipeline the records of a batch are written through.
 type ImportPipeline<'s> = WritePipeline<'s, ImportOutcome, IdentityError>;
 
-/// What one validated record writes.
 enum Staged {
-    /// Nothing: the record is skipped.
     Skipped,
-    /// `rows`, as one atomic batch. The record's outcome is `outcome` once
-    /// the batch is durable, and `control` is then applied to the control
-    /// caches.
     Rows {
         rows: Vec<(Vec<u8>, Vec<u8>)>,
         outcome: ImportOutcome,
         control: Option<ControlOp>,
     },
-    /// `key` = `value` when `key` is absent: `Created`, or `Skipped` when it
-    /// is there.
-    IfAbsent { key: Vec<u8>, value: Vec<u8> },
-    /// The stage function enqueued the record itself.
+    IfAbsent {
+        key: Vec<u8>,
+        value: Vec<u8>,
+    },
     Enqueued,
 }
 
 impl Staged {
-    /// `rows` of a record that exists already (`exists`) or not.
     fn rows(rows: Vec<(Vec<u8>, Vec<u8>)>, exists: bool) -> Self {
         Staged::Rows {
             rows,
@@ -68,7 +52,6 @@ fn serialization(e: &serde_json::Error) -> IdentityError {
 }
 
 impl EmbeddedIdentityEngine {
-    /// [`IdentityEngine::import_records`](crate::identity::IdentityEngine::import_records).
     pub(super) fn import_records_batch(
         &self,
         realm_id: &RealmId,
@@ -120,7 +103,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Restores one record through [`Self::import_records_batch`].
     pub(super) fn import_one_record(
         &self,
         realm_id: &RealmId,
@@ -136,13 +118,6 @@ impl EmbeddedIdentityEngine {
             })
     }
 
-    /// Stages each of `records` with `stage` and writes them through one
-    /// pipeline. Returns one result per record, in order.
-    ///
-    /// `stage` gets the pipeline to settle it before anything that can wait
-    /// for a commit, or to enqueue its record itself under a lock
-    /// ([`Staged::Enqueued`]). The control changes of the records that are
-    /// durable are applied together, with one epoch bump.
     fn import_staged<T>(
         &self,
         realm_id: &RealmId,
@@ -187,9 +162,6 @@ impl EmbeddedIdentityEngine {
         results
     }
 
-    /// [`Self::publish_control`] for many controls, with ONE bump of the
-    /// persisted control epoch: a bump is a durable write, and one per
-    /// revocation made a restore one fsync per revoked token again.
     fn publish_controls(&self, ops: Vec<ControlOp>) {
         if ops.is_empty() {
             return;
@@ -201,14 +173,10 @@ impl EmbeddedIdentityEngine {
         }
         self.control.apply(None, epoch);
         if epoch.is_none() {
-            // Other nodes learn of the controls only through the epoch: the
-            // reloader retries the bump until it succeeds.
             self.control.owe_bump();
         }
     }
 
-    /// Whether this engine holds the MFA DEK of `realm_id` in memory, so
-    /// that [`Self::get_or_create_realm_mfa_dek`] writes nothing.
     fn mfa_dek_is_cached(&self, realm_id: &RealmId) -> bool {
         self.mfa_dek_cache
             .lock()
@@ -216,7 +184,6 @@ impl EmbeddedIdentityEngine {
             .contains_key(realm_id)
     }
 
-    /// Whether `key` is stored in `realm_id`.
     fn row_exists(&self, realm_id: &RealmId, key: &[u8]) -> Result<bool, IdentityError> {
         Ok(self
             .storage
@@ -225,8 +192,6 @@ impl EmbeddedIdentityEngine {
             .is_some())
     }
 
-    /// Refuses `operation` in the system realm: the live API never creates
-    /// these records there, so a restore must not either.
     fn refuse_system_realm(
         realm_id: &RealmId,
         operation: &'static str,
@@ -237,8 +202,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Mirrors `create_organization`'s persisted layout (primary record +
-    /// raw-UUID slug index) but preserves the org's own ID and every field.
     fn stage_organization(
         &self,
         realm_id: &RealmId,
@@ -262,9 +225,6 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// A TOTP state, re-encrypted under THIS realm's MFA DEK so the restore
-    /// does not depend on the source deployment's keys, or a passkey with its
-    /// discoverable index, as one write.
     fn stage_mfa_factor(
         &self,
         pipeline: &mut ImportPipeline<'_>,
@@ -282,7 +242,6 @@ impl EmbeddedIdentityEngine {
                 let state: StoredMfaState =
                     serde_json::from_value(state.clone()).map_err(|e| serialization(&e))?;
                 if !self.mfa_dek_is_cached(realm_id) {
-                    // The realm's first DEK is a durable write of its own.
                     pipeline.settle();
                 }
                 let dek = self.get_or_create_realm_mfa_dek(realm_id)?;
@@ -295,8 +254,6 @@ impl EmbeddedIdentityEngine {
             } => {
                 let stored: crate::identity::webauthn::StoredWebAuthnCredential =
                     serde_json::from_value(credential.clone()).map_err(|e| serialization(&e))?;
-                // The credential ID becomes part of a storage key — refuse
-                // anything that is not clean base64url (no separators).
                 if URL_SAFE_NO_PAD
                     .decode(stored.credential_id_b64.as_bytes())
                     .is_err()
@@ -323,8 +280,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Both index entries (org->user and user->org), as `add_member` writes
-    /// them.
     fn stage_organization_membership(
         &self,
         realm_id: &RealmId,
@@ -345,16 +300,12 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// The consent record at its original storage key, which must be inside
-    /// the consent key space.
     fn stage_consent(
         &self,
         realm_id: &RealmId,
         consent: &ConsentExport,
         overwrite: bool,
     ) -> Result<Staged, IdentityError> {
-        // A consent names a client, and the system realm refuses clients
-        // (`register_client`, `import_client`).
         Self::refuse_system_realm(realm_id, "import_consent")?;
         if !keys::is_oauth_consent_key(&consent.storage_key) {
             return Err(IdentityError::Serialization {
@@ -371,9 +322,6 @@ impl EmbeddedIdentityEngine {
         Ok(Staged::rows(vec![(key, bytes)], exists))
     }
 
-    /// The agent, its owner index and every credential, as one write: an
-    /// agent whose credentials did not come back has lost the only way to
-    /// exercise the authority it describes.
     fn stage_agent(
         &self,
         realm_id: &RealmId,
@@ -388,9 +336,6 @@ impl EmbeddedIdentityEngine {
             return Ok(Staged::Skipped);
         }
         let agent_bytes = serde_json::to_vec(agent).map_err(|e| serialization(&e))?;
-        // The owner index is what `list_agents` scans. An agent restored
-        // without it is invisible to every listing while still authenticating,
-        // which is the worst of both outcomes.
         let owner_index_key = keys::encode_agent_owner_index(
             agent.owner().storage_tag(),
             &agent.owner().uuid_str(),
@@ -405,10 +350,6 @@ impl EmbeddedIdentityEngine {
         Ok(Staged::rows(rows, exists))
     }
 
-    /// Both entries of a federation link: the reverse one every federated
-    /// login reads, and the forward one the account page and the delete
-    /// cascade read. One without the other yields a link that either cannot
-    /// log in or cannot be revoked.
     fn stage_federation_link(
         &self,
         realm_id: &RealmId,
@@ -431,15 +372,12 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// Both entries of a SCIM `externalId` mapping.
     fn stage_scim_mapping(
         &self,
         realm_id: &RealmId,
         mapping: &ScimMappingExport,
         overwrite: bool,
     ) -> Result<Staged, IdentityError> {
-        // SCIM provisions users and organizations, and the system realm
-        // refuses both (`create_user`, `create_organization`).
         Self::refuse_system_realm(realm_id, "import_scim_mapping")?;
         let (reverse_key, forward_key) = match mapping.kind {
             ScimMappingKind::User => (
@@ -464,9 +402,6 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// All four entries `create_invitation` writes. The token index is the
-    /// one an outstanding invitation LINK resolves through: without it the
-    /// record restores and the link 404s.
     fn stage_invitation(
         &self,
         realm_id: &RealmId,
@@ -495,9 +430,6 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    /// A revocation row, written exactly as the live revocation path writes
-    /// it, and applied to this node's control caches (and, through the
-    /// control epoch, every other node's) once it is durable.
     fn stage_revocation(
         &self,
         pipeline: &mut ImportPipeline<'_>,
@@ -505,7 +437,6 @@ impl EmbeddedIdentityEngine {
         revocation: &RevocationExport,
         overwrite: bool,
     ) -> Result<Staged, IdentityError> {
-        /// A JTI or thumbprint longer than this is not one Hearth wrote.
         const MAX_ID_LEN: usize = 512;
         let (key, id) = match revocation {
             RevocationExport::Jti { jti, .. } => (keys::encode_revoked_jti(jti), jti),
@@ -528,7 +459,6 @@ impl EmbeddedIdentityEngine {
         }
         if let RevocationExport::Jti { exp: Some(exp), .. } = revocation {
             if self.clock.now().as_micros() / 1_000_000 >= *exp {
-                // The token it names has expired; the row would be swept.
                 return Ok(Staged::Skipped);
             }
         }
@@ -547,9 +477,7 @@ impl EmbeddedIdentityEngine {
             RevocationExport::DpopJkt { jkt } => {
                 (Vec::new(), Some(ControlOp::BlockJkt(jkt.clone())))
             }
-            // AAT revocations are read from storage at validation time.
             RevocationExport::AatJti { .. } => (b"1".to_vec(), None),
-            // Staged above.
             RevocationExport::RaGeneration { .. } | RevocationExport::RaConsumed { .. } => {
                 return Err(IdentityError::Internal {
                     reason: "required-action revocation staged twice".to_string(),
@@ -567,14 +495,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// A spent required-action marker (GA sweep 4 round 2), so a flow — or a
-    /// token's forced password update — that ended before the backup cannot
-    /// end again on the restored store.
-    ///
-    /// Only the two required-action kinds are accepted and the hash must be
-    /// a SHA-256 hex digest, so an archive cannot use this member to write
-    /// any other key. An expired marker, or one already present, is skipped;
-    /// a present marker is the fact itself, so there is nothing to overwrite.
     fn stage_ra_consumed(
         &self,
         kind: &str,
@@ -599,15 +519,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// A user's required-action generation (GA sweep 4).
-    ///
-    /// The generation is a revocation counter, so the restore only ever
-    /// raises it: a node that has revoked the user's sessions since (a
-    /// second restore of the same archive) keeps its higher counter, in
-    /// either restore mode — lowering it would revive the RA tokens those
-    /// revocations ended. Serialised with [`Self::bump_ra_generation`]: the
-    /// record is enqueued under the user's lock, which a bump takes for its
-    /// read and its write.
     fn stage_ra_generation(
         &self,
         pipeline: &mut ImportPipeline<'_>,
@@ -629,8 +540,6 @@ impl EmbeddedIdentityEngine {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => {
-                // The holder's write may wait for a commit that this thread
-                // leads: settle before waiting for the lock.
                 pipeline.settle();
                 lock.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -638,7 +547,6 @@ impl EmbeddedIdentityEngine {
         };
         let key = keys::encode_ra_generation(&user_id);
         let exists = self.row_exists(realm_id, &key)?;
-        // Read through the same decoding the RA-token check uses.
         if self.ra_generation(realm_id, &user_id)? >= generation {
             return Ok(Staged::Skipped);
         }

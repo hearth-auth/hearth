@@ -1,12 +1,3 @@
-//! Magic Link / Passwordless authentication.
-//!
-//! Generates single-use, time-limited tokens bound to an email address.
-//! Hearth generates the token and returns it — the consuming application
-//! handles email delivery.
-//!
-//! Tokens are stored as SHA-256 hashes. The plaintext is returned exactly
-//! once via [`MagicLinkResponse`] and never persisted.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -17,82 +8,50 @@ use ring::rand::SecureRandom;
 
 use crate::identity::error::IdentityError;
 
-/// Magic link expiry: 15 minutes in microseconds.
 pub(crate) const MAGIC_LINK_EXPIRY_MICROS: i64 = 15 * 60 * 1_000_000;
 
-/// Password reset token expiry: 30 minutes in microseconds.
 pub(crate) const PASSWORD_RESET_EXPIRY_MICROS: i64 = 30 * 60 * 1_000_000;
 
-/// Set-password link expiry: 72 hours in microseconds (the `welcome` email an
-/// administrator sends a user with no password).
 pub(crate) const SET_PASSWORD_EXPIRY_MICROS: i64 = 72 * 3_600 * 1_000_000;
 
-/// Number of random bytes for a magic link token.
 pub(crate) const MAGIC_LINK_TOKEN_BYTES: usize = 32;
 
-/// Stored state for a pending magic link.
-///
-/// Persisted under `magic:link:{sha256_hex_of_token}` within the realm's
-/// key space. The plaintext token is never stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StoredMagicLink {
-    /// The email address this link was requested for.
     pub email: String,
-    /// The user ID if the email was already registered at request time.
-    /// `None` if the email was unknown (account will be created on validation).
     pub user_id: Option<String>,
-    /// When this link was created (Unix microseconds).
     pub created_at_micros: i64,
-    /// Whether this link has already been used.
     pub used: bool,
 }
 
-/// Stored state for a pending password reset token.
-///
-/// Persisted under `rst:token:{sha256_hex_of_token}` within the realm's
-/// key space. The plaintext token is never stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StoredPasswordReset {
-    /// The email address this reset was requested for.
     pub email: String,
-    /// The user ID whose password will be reset.
     pub user_id: String,
-    /// When this token was created (Unix microseconds).
     pub created_at_micros: i64,
-    /// Whether this token has already been used.
     pub used: bool,
-    /// Why the link exists. Records written before the field read as a reset.
     #[serde(default)]
     pub purpose: PasswordLinkPurpose,
 }
 
-/// Why a password link exists; it selects the link's lifetime.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PasswordLinkPurpose {
-    /// A reset of an existing password.
     #[default]
     Reset,
-    /// A first password for a user who has none.
     Setup,
 }
 
-/// Zeroize-on-drop wrapper for a magic link token plaintext.
-///
-/// **Security**: Intentionally does NOT implement `Display` or content-revealing
-/// `Debug`. The inner bytes are zeroed from memory on drop.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub(crate) struct MagicLinkToken {
     value: String,
 }
 
 impl MagicLinkToken {
-    /// Creates a new magic link token from a base64url-encoded string.
     pub(crate) fn new(value: String) -> Self {
         Self { value }
     }
 
-    /// Returns the token value (for one-time inclusion in the response).
     pub(crate) fn as_str(&self) -> &str {
         &self.value
     }
@@ -104,35 +63,21 @@ impl fmt::Debug for MagicLinkToken {
     }
 }
 
-/// Response returned when a magic link is requested.
-///
-/// Contains the opaque token string that should be sent to the user
-/// (e.g., embedded in an email link). The token is shown exactly once.
 #[derive(Debug)]
 pub struct MagicLinkResponse {
-    /// The plaintext token (base64url-encoded, 32 random bytes).
     token: String,
 }
 
 impl MagicLinkResponse {
-    /// Creates a new magic link response.
     pub(crate) fn new(token: String) -> Self {
         Self { token }
     }
 
-    /// Returns the magic link token.
-    ///
-    /// This value should be delivered to the user (e.g., as a URL parameter)
-    /// and is only available at request time.
     pub fn token(&self) -> &str {
         &self.token
     }
 }
 
-/// Generates a random magic link token.
-///
-/// Produces 32 random bytes and encodes them as a URL-safe base64 string
-/// (no padding). Uses `ring::rand::SystemRandom` for cryptographic randomness.
 pub(crate) fn generate_magic_link_token() -> Result<MagicLinkToken, IdentityError> {
     let rng = ring::rand::SystemRandom::new();
     let mut bytes = [0u8; MAGIC_LINK_TOKEN_BYTES];

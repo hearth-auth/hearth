@@ -1,20 +1,3 @@
-//! [`IdentityEngine::issue_operator_token`] for [`EmbeddedIdentityEngine`]
-//! (GA audit 3 DOC-2). The types and the two calling surfaces are described
-//! in [`crate::identity::operator_token`].
-//!
-//! The engine performs no interactive gate here (password, second factor,
-//! network policy, session quota): each surface proves the caller first. The
-//! console demands a fresh two-factor step-up
-//! ([`crate::identity::verify_operator_step_up`]); the CLI's caller already
-//! holds the data directory, `HEARTH_MASTER_KEY` and the key-encryption key.
-//! The engine still refuses an account whose token would not carry
-//! `hearth.admin`, bounds the lifetime, and audits the issuance before the
-//! token is returned.
-//!
-//! Every write goes through `self.storage` — the cluster adapter in `serve` —
-//! so in cluster mode the session and the audit record are Raft proposals and
-//! reach every node.
-
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -36,8 +19,7 @@ use crate::identity::IdentityEngine;
 use super::{validate_claim_payload, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    /// Implements [`IdentityEngine::issue_operator_token`].
-    #[allow(clippy::too_many_lines)] // one linear issuance; splitting hides the order
+    #[allow(clippy::too_many_lines)]
     pub(super) fn issue_operator_token_impl(
         &self,
         user_id: &UserId,
@@ -53,7 +35,6 @@ impl EmbeddedIdentityEngine {
                 ),
             });
         }
-        // Bounded by OPERATOR_TOKEN_MAX_TTL above, so this cannot truncate.
         let ttl_secs = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
 
         let realm_id = keys::system_realm_id();
@@ -74,8 +55,6 @@ impl EmbeddedIdentityEngine {
             .map_err(|e| IdentityError::Internal {
                 reason: format!("rbac resolve failed: {e}"),
             })?;
-        // The same first-party sentinel `issue_tokens` uses, so the claims have
-        // exactly the shape a console session's token has.
         let sentinel_client =
             OAuthClient::new(ClientId::generate(), "session".to_string(), Vec::new(), now);
         let (roles, groups, permissions, custom) = self.apply_claim_profile(
@@ -88,9 +67,6 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::AccessToken,
         );
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
-        // Checked on the claims the token will carry, not on the resolved set:
-        // a claim profile may withhold a permission, and a token without
-        // `hearth.admin` is refused by every admin route it exists for.
         if !permissions.iter().any(|p| p == "hearth.admin") {
             return Err(IdentityError::Unauthorized);
         }
@@ -110,9 +86,6 @@ impl EmbeddedIdentityEngine {
             None,
         );
 
-        // Sign before anything is written: a signing failure leaves no trace.
-        // The pair's refresh token is dropped unused — it names no grant
-        // family, so `refresh_tokens` refuses it anyway.
         let token_config = TokenConfig {
             access_token_ttl_secs: ttl_secs,
             refresh_token_ttl_secs: ttl_secs,
@@ -148,7 +121,6 @@ impl EmbeddedIdentityEngine {
             })?;
         let access_token = Zeroizing::new(pair.access_token().to_string());
         drop(pair);
-        // Our own token, signed a moment ago: reading its jti needs no check.
         let jti = crate::identity::tokens::decode_claims_unverified(&access_token)?.jti;
 
         let user_session_key = keys::encode_user_session(user_id, &session_id);
@@ -156,9 +128,6 @@ impl EmbeddedIdentityEngine {
         index.extend(Self::session_created_index_puts(&session));
         self.persist_session_with(&realm_id, &session, index)?;
 
-        // The audit record is a precondition, not a best effort: an operator
-        // token nobody can trace is worse than no token. `record_audit` treats
-        // `TokenIssued` as log-only, so append directly and undo on failure.
         let (actor, mut metadata) = match issuer {
             OperatorTokenIssuer::HostCli => (Actor::System.label(), serde_json::json!({})),
             OperatorTokenIssuer::Console { console_session_id } => (

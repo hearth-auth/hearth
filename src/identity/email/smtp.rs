@@ -1,10 +1,3 @@
-//! SMTP email sender — delivers messages via an external mail server.
-//!
-//! Generic over the underlying `lettre::Transport` so tests can drive
-//! the sender with `lettre::transport::stub::StubTransport`, bypassing
-//! any network I/O. Production code uses [`smtp_sender_from_config`]
-//! which pins `T = SmtpTransport`.
-
 use std::fmt;
 
 use lettre::{
@@ -17,18 +10,6 @@ use crate::config::{EmailConfig, SmtpEncryption};
 
 use super::{reject_crlf, EmailError, EmailMessage, EmailSender};
 
-/// An [`EmailSender`] that delivers messages via SMTP.
-///
-/// Generic over the underlying `lettre::Transport` so tests can drive
-/// the sender with `lettre::transport::stub::StubTransport`, bypassing
-/// any network I/O.
-///
-/// # Blocking behavior
-///
-/// `lettre::SmtpTransport::send` is a blocking call. Because [`EmailSender`]
-/// is a sync trait called from async handlers, `send` guards the underlying
-/// transport with `tokio::task::block_in_place` when a multi-threaded Tokio
-/// runtime is detected. On current-thread runtimes the send runs directly.
 pub struct SmtpEmailSender<T>
 where
     T: Transport + Send + Sync,
@@ -43,11 +24,6 @@ where
     T: Transport + Send + Sync,
     T::Error: fmt::Display,
 {
-    /// Constructs a new `SmtpEmailSender` from an already-built transport.
-    ///
-    /// Prefer [`smtp_sender_from_config`] for production use; this
-    /// constructor exists for test code that wants to plug in a
-    /// `StubTransport`.
     pub fn new(transport: T, from: Mailbox) -> Self {
         Self { transport, from }
     }
@@ -105,9 +81,6 @@ where
                 reason: e.to_string(),
             })?;
 
-        // Sync `send` on lettre's SmtpTransport is blocking (TCP + TLS +
-        // SMTP dialogue). Guard with `block_in_place` on the multi-thread
-        // runtime so we don't starve the tokio worker.
         let send_sync = || self.transport.send(&msg);
         let result = match tokio::runtime::Handle::try_current() {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
@@ -129,11 +102,6 @@ where
     }
 }
 
-/// Builds a production [`SmtpEmailSender`] from an [`EmailConfig`].
-///
-/// The caller is responsible for passing a config whose `transport` is
-/// [`crate::config::EmailTransport::Smtp`]; validation has already
-/// confirmed that `from` and `smtp` are both present and well-formed.
 pub fn smtp_sender_from_config(
     cfg: &EmailConfig,
 ) -> Result<SmtpEmailSender<SmtpTransport>, EmailError> {

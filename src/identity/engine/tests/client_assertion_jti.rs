@@ -1,20 +1,3 @@
-//! `private_key_jwt` assertion-JTI replay markers: bounded lifetime.
-//!
-//! `verify_client_assertion` burns every assertion's `jti` into
-//! `oauth:ca-jti:{jti}` so the assertion cannot be replayed. It serves the
-//! token endpoint, `/introspect` and `/revoke`, so it runs once per
-//! authenticated request on some of the busiest endpoints the server has.
-//!
-//! The marker used to be a bare `b"1"` with no expiry, and no cleanup sweep
-//! knew the prefix — every authenticated request leaked one row for the life
-//! of the realm. The marker now records the instant after which the assertion
-//! it guards can no longer be accepted (`exp` + clock skew), exactly like the
-//! JAR, DPoP and nonce sentinels, and the periodic sweep reclaims it past that
-//! instant.
-//!
-//! What must still hold: a replay inside the assertion's lifetime is refused,
-//! and the sweep never deletes a marker whose assertion could still verify.
-
 use super::*;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -24,8 +7,6 @@ use crate::identity::tokens::{Audience, JwtAssertionClaims};
 
 const ONE_SEC_MICROS: i64 = 1_000_000;
 
-/// Registers a secretless client whose only credential is an Ed25519
-/// assertion key, and returns it with the matching private key.
 fn register_pkjwt(
     engine: &EmbeddedIdentityEngine,
     realm: &RealmId,
@@ -61,7 +42,6 @@ fn now_secs(clock: &FakeClock) -> i64 {
     clock.now().as_micros() / ONE_SEC_MICROS
 }
 
-/// Signs an assertion for `client_id` expiring `ttl_secs` from the fake clock.
 fn sign(
     engine: &EmbeddedIdentityEngine,
     clock: &FakeClock,
@@ -119,7 +99,6 @@ fn replayed_assertion_is_refused_within_its_lifetime() {
         "immediate replay",
     );
 
-    // Still refused late in the assertion's lifetime, after a sweep has run.
     clock.advance(59 * ONE_SEC_MICROS);
     engine.sweep_expired(&realm).expect("sweep");
     assert_replay_refused(
@@ -159,7 +138,6 @@ fn sweep_reclaims_marker_once_the_assertion_can_no_longer_verify() {
         .expect("authenticate");
     assert!(marker(&engine, &realm, "jti-swept").is_some());
 
-    // Move to exactly exp + skew: the assertion is dead on its own exp check.
     let target = (exp + CLOCK_SKEW_SECS) * ONE_SEC_MICROS;
     clock.advance(target - clock.now().as_micros());
 
@@ -170,7 +148,6 @@ fn sweep_reclaims_marker_once_the_assertion_can_no_longer_verify() {
     );
     assert_eq!(stats.client_assertion_jtis_deleted, 1, "stats: {stats:?}");
 
-    // Reclaiming the marker must not reopen the assertion.
     match engine.verify_client_assertion(&realm, &client_id, &jwt) {
         Err(IdentityError::InvalidClientAssertion { reason }) => assert!(
             reason.contains("expired"),
@@ -186,8 +163,6 @@ fn sweep_keeps_marker_inside_the_skew_window() {
     let realm = create_test_realm(&engine);
     let (client_id, key) = register_pkjwt(&engine, &realm);
     let (jwt, exp) = sign(&engine, &clock, &realm, &client_id, &key, "jti-kept", 60);
-    // An unrelated, still-live marker must survive a sweep that reclaims
-    // nothing — the control for the deletion test above.
     let (other, _) = sign(&engine, &clock, &realm, &client_id, &key, "jti-other", 300);
 
     engine
@@ -197,8 +172,6 @@ fn sweep_keeps_marker_inside_the_skew_window() {
         .verify_client_assertion(&realm, &client_id, &other)
         .expect("authenticate other");
 
-    // Past exp, but one second short of exp + skew: a node whose clock lags
-    // by up to the skew could still accept the assertion, so keep the marker.
     let target = (exp + CLOCK_SKEW_SECS - 1) * ONE_SEC_MICROS;
     clock.advance(target - clock.now().as_micros());
 

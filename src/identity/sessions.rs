@@ -1,18 +1,3 @@
-//! `SessionStore` pluggable trait (P-7) and its embedded reference adapter.
-//!
-//! Defines the interface for session persistence so multi-node deployments
-//! can swap the embedded WAL store for an external backend (Redis, Postgres, …)
-//! without modifying the identity engine core.
-//!
-//! The embedded adapter delegates to the WAL-backed storage engine that the
-//! identity engine already uses. External adapters implement `SessionStore`
-//! and are passed to the engine at construction time.
-//!
-//! | Component            | Purpose                                      |
-//! |----------------------|----------------------------------------------|
-//! | [`SessionStore`]     | Trait: load, save, and list sessions         |
-//! | [`EmbeddedSessionStore`] | Reference adapter backed by the WAL storage engine |
-
 use std::sync::Arc;
 
 use crate::core::{RealmId, SessionId, UserId};
@@ -21,45 +6,15 @@ use crate::identity::keys;
 use crate::identity::types::{Page, Session};
 use crate::storage::StorageEngine;
 
-/// Pluggable session-storage backend (P-7).
-///
-/// Implementations must be `Send + Sync + 'static` so the engine can hold
-/// them as `Arc<dyn SessionStore>` and share them across threads.
-///
-/// All methods are **synchronous** (blocking) to match the embedded WAL
-/// engine's design contract. Async adapters must wrap calls in
-/// `tokio::task::spawn_blocking`.
-///
-/// ## Fail-open contract
-///
-/// Per §6.1 of the abuse-prevention plan, a `SessionStore` that cannot reach
-/// its backing store SHOULD return an appropriate `IdentityError` variant so
-/// callers can decide whether to fail-open or fail-closed. Callers in the hot
-/// path (`get_session`) treat storage errors as "session not found" to avoid
-/// locking out users during transient outages.
 pub trait SessionStore: Send + Sync + 'static {
-    /// Returns the raw session record (possibly revoked / expired), or `None`
-    /// if not present in the store.
-    ///
-    /// Callers apply validity checks (`Session::is_valid`, `Session::is_policy_expired`)
-    /// after loading. The store itself does not filter on validity.
     fn load_session(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError>;
 
-    /// Persists a session record (new or mutated).
-    ///
-    /// Called after `create_session` (new) and after `revoke_session` /
-    /// `refresh_session` (mutation). Implementations must be idempotent:
-    /// re-saving an identical session is a no-op with no observable effect.
     fn save_session(&self, realm_id: &RealmId, session: &Session) -> Result<(), IdentityError>;
 
-    /// Returns a page of sessions belonging to a single user.
-    ///
-    /// Results are ordered by creation time (newest first). The `cursor` is
-    /// an opaque continuation token from a previous call's `Page::next_cursor`.
     fn list_by_user(
         &self,
         realm_id: &RealmId,
@@ -68,10 +23,6 @@ pub trait SessionStore: Send + Sync + 'static {
         limit: usize,
     ) -> Result<Page<Session>, IdentityError>;
 
-    /// Returns a page of all sessions in a realm.
-    ///
-    /// Ordered by session ID. Used by the session reaper to sweep expired
-    /// sessions proactively (A-18).
     fn list_by_realm(
         &self,
         realm_id: &RealmId,
@@ -80,21 +31,11 @@ pub trait SessionStore: Send + Sync + 'static {
     ) -> Result<Page<Session>, IdentityError>;
 }
 
-/// Reference `SessionStore` adapter backed by the embedded WAL storage engine.
-///
-/// This is the default adapter for single-node deployments. It delegates
-/// directly to `StorageEngine::get` / `put` / `scan`, matching what
-/// `EmbeddedIdentityEngine` already does internally.
-///
-/// Multi-node deployments that need cluster-wide session visibility (e.g. for
-/// concurrent-session enforcement across nodes) should implement `SessionStore`
-/// against Redis or a shared database instead.
 pub struct EmbeddedSessionStore {
     storage: Arc<dyn StorageEngine>,
 }
 
 impl EmbeddedSessionStore {
-    /// Creates a new `EmbeddedSessionStore` sharing the given storage engine.
     pub fn new(storage: Arc<dyn StorageEngine>) -> Self {
         Self { storage }
     }
@@ -123,9 +64,6 @@ impl SessionStore for EmbeddedSessionStore {
         let key = keys::encode_session_id(session.id());
         let bytes = crate::codec::encode(&session.to_storage_record())
             .map_err(|reason| IdentityError::Serialization { reason })?;
-        // The live-session index entry exists exactly while the record is not
-        // revoked (#644), so both go in one atomic write.
-        // The created-time index entries follow the live entry (#847).
         let live_key = keys::encode_live_session(session.id());
         let [ascending, descending] =
             keys::session_created_keys(session.id(), session.created_at());
@@ -280,8 +218,6 @@ mod tests {
     use crate::identity::types::SessionContext;
     use crate::storage::{EmbeddedStorageEngine, StorageConfig};
 
-    /// A saved session loads back with the same record; an unknown session
-    /// loads as `None`.
     #[test]
     fn embedded_session_store_round_trips_a_session() {
         let dir = tempfile::tempdir().expect("tempdir");
