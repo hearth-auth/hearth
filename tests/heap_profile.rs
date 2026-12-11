@@ -10,10 +10,13 @@
     not(any(target_env = "msvc", hearth_system_allocator))
 ))]
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Kills the server when the test ends, whatever the outcome.
 struct Server(Child);
@@ -72,18 +75,17 @@ fn a_profiling_server_writes_a_heap_profile_each_interval() {
     );
 
     // Below nextest's 60 s kill, so a failure reports its own message.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut profiles = heap_profiles(dir.path());
-    while profiles.len() < 2 && Instant::now() < deadline {
-        // AUDIT: justified-sleep: polls for files that the server process writes; bounded by the deadline (#445).
-        std::thread::sleep(Duration::from_millis(200));
-        profiles = heap_profiles(dir.path());
-    }
-    assert!(
-        profiles.len() >= 2,
-        "{} heap profiles in 20 s at a 1 s interval: {profiles:?}",
-        profiles.len()
-    );
+    let profiles = poll::blocking::eventually(Duration::from_secs(20), || {
+        let profiles = heap_profiles(dir.path());
+        if profiles.len() >= 2 {
+            Ok(profiles)
+        } else {
+            Err(format!(
+                "{} heap profiles at a 1 s interval: {profiles:?}",
+                profiles.len()
+            ))
+        }
+    });
     // jemalloc finished the first file before it started the second.
     let first = std::fs::read_to_string(&profiles[0]).expect("read the first profile");
     assert!(

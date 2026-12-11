@@ -145,11 +145,12 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
     // *inside* the gated closure, i.e. after the permit is already acquired, so
     // once we receive it the gate is provably saturated.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
         let _ = hearth::identity::gate()
             .run(move || {
                 let _ = tx.send(());
-                std::thread::sleep(Duration::from_millis(1500)); // AUDIT: justified-sleep: holds the only KDF permit so the test can verify shedding while the permit is occupied
+                let _ = released.recv();
             })
             .await;
     });
@@ -199,6 +200,7 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
 
     // Release the permit and confirm the shed was gate-specific: the *same*
     // registration submission is no longer a 503 once capacity is available.
+    drop(release);
     holder.await.expect("holder task joins");
     let (reg_status_free, _) = post_form(&app, "/ui/register", reg_body).await;
     assert_ne!(

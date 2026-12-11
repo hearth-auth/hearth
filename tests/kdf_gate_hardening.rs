@@ -132,7 +132,7 @@ async fn post_form(app: &axum::Router, path: &str, body: &str) -> (StatusCode, H
 /// holder task. Once this returns, the shared gate is provably saturated: any
 /// further `gate().run(..)` must shed. The signal fires from *inside* the gated
 /// closure, so receiving it proves the permit was acquired.
-async fn saturate_shared_gate() -> tokio::task::JoinHandle<()> {
+async fn saturate_shared_gate() -> (tokio::task::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
@@ -144,16 +144,17 @@ async fn saturate_shared_gate() -> tokio::task::JoinHandle<()> {
     );
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
         let _ = hearth::identity::gate()
             .run(move || {
                 let _ = tx.send(());
-                std::thread::sleep(Duration::from_millis(1500)); // AUDIT: justified-sleep: holds the only admin KDF permit so the test can verify admin shed while the permit is occupied
+                let _ = released.recv();
             })
             .await;
     });
     rx.await.expect("holder acquired the only permit");
-    holder
+    (holder, release)
 }
 
 /// F1: a bad-CSRF login submission is rejected with `422` *before* it can
@@ -166,7 +167,7 @@ async fn bad_csrf_login_rejected_before_consuming_a_kdf_permit() {
     // dev_mode=false → CSRF double-submit is fail-closed. No `hearth_ui_csrf`
     // cookie is sent, so the check must reject.
     let app = build_rig(false);
-    let holder = saturate_shared_gate().await;
+    let (holder, release) = saturate_shared_gate().await;
 
     let body = "email=victim@example.test&password=correcthorsebattery&_csrf=forged-token";
     let (status, headers) = post_form(&app, "/ui/login", body).await;
@@ -184,6 +185,7 @@ async fn bad_csrf_login_rejected_before_consuming_a_kdf_permit() {
 
     // Control: even after the permit frees, the same request is still a 422 —
     // confirming the 422 comes from CSRF, independent of gate state.
+    drop(release);
     holder.await.expect("holder task joins");
     let (status_free, _) = post_form(&app, "/ui/login", body).await;
     assert_eq!(
@@ -201,7 +203,7 @@ async fn admin_login_survives_a_saturated_shared_realm_gate() {
     // dev_mode=true → CSRF bypassed, so both probes reach their respective
     // gate stages instead of being rejected at the CSRF check.
     let app = build_rig(true);
-    let holder = saturate_shared_gate().await;
+    let (holder, release) = saturate_shared_gate().await;
 
     // A realm login draws from the saturated shared gate → shed with 503.
     let realm_body = "email=nobody@example.test&password=correcthorsebattery";
@@ -229,6 +231,7 @@ async fn admin_login_survives_a_saturated_shared_realm_gate() {
          admin pool (HEA-1892 / F2)"
     );
 
+    drop(release);
     holder.await.expect("holder task joins");
 }
 
@@ -240,7 +243,7 @@ async fn admin_login_survives_a_saturated_shared_realm_gate() {
 async fn bad_csrf_register_rejected_before_consuming_a_kdf_permit() {
     // dev_mode=false → CSRF double-submit is fail-closed.
     let app = build_rig(false);
-    let holder = saturate_shared_gate().await;
+    let (holder, release) = saturate_shared_gate().await;
 
     let body =
         "email=victim@example.test&password=secret123456&password_confirm=secret123456&_csrf=forged-token";
@@ -258,6 +261,7 @@ async fn bad_csrf_register_rejected_before_consuming_a_kdf_permit() {
     );
 
     // Control: still 422 when the gate is free — gate-independent.
+    drop(release);
     holder.await.expect("holder task joins");
     let (status_free, _) = post_form(&app, "/ui/register", body).await;
     assert_eq!(
@@ -274,7 +278,7 @@ async fn bad_csrf_register_rejected_before_consuming_a_kdf_permit() {
 async fn password_mismatch_reset_rejected_before_consuming_a_kdf_permit() {
     // dev_mode=true → CSRF bypassed (reset-password form carries no CSRF field).
     let app = build_rig(true);
-    let holder = saturate_shared_gate().await;
+    let (holder, release) = saturate_shared_gate().await;
 
     // The token rides in the link-token cookie and the form carries its
     // binding (GA audit L18). Both are valid here, so the request reaches the
@@ -315,5 +319,6 @@ async fn password_mismatch_reset_rejected_before_consuming_a_kdf_permit() {
         "a pre-gate password-mismatch reject must not carry Retry-After"
     );
 
+    drop(release);
     holder.await.expect("holder task joins");
 }

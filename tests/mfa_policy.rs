@@ -7,6 +7,8 @@
 //! MFA is off is listed for the startup warning.
 
 mod common;
+#[path = "common/poll.rs"]
+mod poll;
 
 use hearth::config::{AuthConfig, RealmAuthYaml, RealmYamlConfig};
 use hearth::identity::{CreateRealmRequest, RealmConfig};
@@ -598,7 +600,7 @@ fn mfa_off_warnings(log: &std::path::Path) -> Vec<serde_json::Value> {
 #[test]
 fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -633,13 +635,17 @@ fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
     );
 
     // Below nextest's 60 s kill, so a failure reports its own message.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut warnings = mfa_off_warnings(&log);
-    while warnings.is_empty() && Instant::now() < deadline {
-        // AUDIT: justified-sleep: polls a log file that the server process writes; bounded by the deadline (#637).
-        std::thread::sleep(Duration::from_millis(200));
-        warnings = mfa_off_warnings(&log);
-    }
+    let warnings = poll::blocking::eventually(Duration::from_secs(30), || {
+        let warnings = mfa_off_warnings(&log);
+        if warnings.is_empty() {
+            Err(format!(
+                "no MFA-off startup warning; log:\n{}",
+                std::fs::read_to_string(&log).unwrap_or_default()
+            ))
+        } else {
+            Ok(warnings)
+        }
+    });
     assert_eq!(
         warnings.len(),
         1,

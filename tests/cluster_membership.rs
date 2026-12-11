@@ -12,6 +12,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -87,15 +89,15 @@ async fn wait_caught_up(leader: &ClusterEngine, engine: &ClusterEngine) {
 }
 
 async fn wait_converged_to(engine: &ClusterEngine, target: u64) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while cluster_fixture::applied(engine) < target {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "node did not apply index {target} within {WAIT:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the node's applied index; openraft has no apply notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(WAIT, async || {
+        let applied = cluster_fixture::applied(engine);
+        if applied >= target {
+            Ok(())
+        } else {
+            Err(format!("node applied index {applied}, not {target}"))
+        }
+    })
+    .await;
 }
 
 /// Runs a promote or replace `call`, again while the leader does not yet
@@ -106,20 +108,18 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<MembershipChange, ClusterError>>,
 {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        match call().await {
-            Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(reason))) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the learner was not ready within {WAIT:?}: {reason:?}"
-                );
-                // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
-                tokio::time::sleep(Duration::from_millis(200)).await;
+    poll::eventually(WAIT, || {
+        let answer = call();
+        async move {
+            match answer.await {
+                Err(ClusterError::MembershipRefused(Refusal::LearnerNotReady(reason))) => {
+                    Err(format!("the learner was not ready: {reason:?}"))
+                }
+                other => Ok(other),
             }
-            other => return other,
         }
-    }
+    })
+    .await
 }
 
 /// Promotes `id` once the leader sees it caught up.
@@ -154,28 +154,26 @@ fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
 /// Waits until the leader's newest membership is `what`, as `holds` reads
 /// it.
 async fn wait_appended(leader: &ClusterEngine, what: &str, holds: impl Fn(&ClusterEngine) -> bool) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !holds(leader) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the leader did not append {what} within {WAIT:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the leader's membership; openraft has no append notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(WAIT, async || {
+        if holds(leader) {
+            Ok(())
+        } else {
+            Err(format!("the leader did not append {what}"))
+        }
+    })
+    .await;
 }
 
 /// Waits until every node of `nodes` holds a joint configuration.
 async fn wait_joint(cluster: &ThreeNodes, nodes: &[u64]) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !nodes.iter().all(|id| is_joint(&cluster.node(*id).cluster)) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "nodes {nodes:?} did not all hold the joint entry within {WAIT:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the nodes' membership; openraft has no append notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(WAIT, async || {
+        if nodes.iter().all(|id| is_joint(&cluster.node(*id).cluster)) {
+            Ok(())
+        } else {
+            Err(format!("nodes {nodes:?} did not all hold the joint entry"))
+        }
+    })
+    .await;
 }
 
 /// Waits until the leader has appended the uniform configuration with
@@ -189,11 +187,13 @@ async fn wait_uniform_appended(leader: &ClusterEngine, voters: &BTreeSet<u64>) {
 /// Waits until every node of `nodes` has applied the uniform configuration
 /// with `voters`.
 async fn wait_applied_uniform(cluster: &ThreeNodes, nodes: &[u64], voters: &BTreeSet<u64>) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !nodes
-        .iter()
-        .all(|id| has_applied_uniform(&cluster.node(*id).cluster, voters))
-    {
+    poll::eventually(WAIT, async || {
+        if nodes
+            .iter()
+            .all(|id| has_applied_uniform(&cluster.node(*id).cluster, voters))
+        {
+            return Ok(());
+        }
         let seen: Vec<_> = nodes
             .iter()
             .map(|id| {
@@ -204,32 +204,26 @@ async fn wait_applied_uniform(cluster: &ThreeNodes, nodes: &[u64], voters: &BTre
                 )
             })
             .collect();
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "nodes {nodes:?} did not commit the voter set {voters:?} within {WAIT:?}: {seen:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the nodes' applied membership; openraft has no apply notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        Err(format!(
+            "nodes {nodes:?} did not commit the voter set {voters:?}: {seen:?}"
+        ))
+    })
+    .await;
 }
 
 /// The engine of the node of `among` that leads, once one does.
 async fn leader_among(cluster: &ThreeNodes, among: &BTreeSet<u64>) -> Arc<ClusterEngine> {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        if let Some(id) = among.iter().find(|id| {
-            let m = cluster.node(**id).cluster.raft_metrics().unwrap();
-            m.state.is_leader()
-        }) {
-            return Arc::clone(&cluster.node(*id).cluster);
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "none of {among:?} led within {WAIT:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for an election; openraft has no leadership notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(WAIT, async || {
+        among
+            .iter()
+            .find(|id| {
+                let m = cluster.node(**id).cluster.raft_metrics().unwrap();
+                m.state.is_leader()
+            })
+            .map(|id| Arc::clone(&cluster.node(*id).cluster))
+            .ok_or_else(|| format!("none of {among:?} led"))
+    })
+    .await
 }
 
 /// Adds spare node `id` as a learner and promotes it once it is caught up:
@@ -512,15 +506,14 @@ async fn a_removed_learner_leaves_the_membership_and_its_id_is_retired() {
 /// Waits until `engine` reports that its `cluster.peers` drifted from its
 /// Raft membership.
 async fn wait_drift(engine: &ClusterEngine, id: u64) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !engine.peers_drift() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "node {id} did not report peers_drift within {WAIT:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the drift check, which runs in a task on the node's Raft metrics
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(WAIT, async || {
+        if engine.peers_drift() {
+            Ok(())
+        } else {
+            Err(format!("node {id} did not report peers_drift"))
+        }
+    })
+    .await;
 }
 
 /// `cluster.peers` naming each of `ids` at its address in `cluster`.
@@ -916,16 +909,13 @@ const INERT_WATCH: Duration = Duration::from_secs(7);
 /// Waits until `engine` reports itself removed (`/readyz` `"cluster":
 /// "removed"`).
 async fn wait_removed(engine: &ClusterEngine, id: u64) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while engine.not_ready_reason() != Some("removed") {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "node {id} did not report itself removed within {WAIT:?}: {:?}",
-            engine.not_ready_reason()
-        );
-        // AUDIT: justified-sleep: poll interval for the removed node's state; it learns it was removed from a peer's answer
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(WAIT, async || match engine.not_ready_reason() {
+        Some("removed") => Ok(()),
+        other => Err(format!(
+            "node {id} did not report itself removed: {other:?}"
+        )),
+    })
+    .await;
 }
 
 /// Asserts the removed node `engine` campaigns for no term during
@@ -933,23 +923,24 @@ async fn wait_removed(engine: &ClusterEngine, id: u64) {
 /// (a restarted node reports term 0 until it has loaded its vote). It keeps
 /// reporting itself removed.
 async fn assert_inert(engine: &ClusterEngine, id: u64, term: u64) {
-    let deadline = tokio::time::Instant::now() + INERT_WATCH;
-    loop {
+    poll::throughout(INERT_WATCH, async || {
         let m = engine.raft_metrics().unwrap();
-        assert!(
-            m.current_term <= term,
-            "removed node {id} campaigned: its term went from {term} to {} ({:?})",
-            m.current_term,
-            m.state
-        );
-        assert_eq!(engine.not_ready_reason(), Some("removed"), "node {id}");
-        if tokio::time::Instant::now() >= deadline {
-            assert_eq!(m.current_term, term, "node {id} holds its term");
-            return;
+        if m.current_term > term {
+            return Err(format!(
+                "removed node {id} campaigned: its term went from {term} to {} ({:?})",
+                m.current_term, m.state
+            ));
         }
-        // AUDIT: justified-sleep: the test watches for a campaign that must not come; there is no event to wait on
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+        match engine.not_ready_reason() {
+            Some("removed") => Ok(()),
+            other => Err(format!(
+                "node {id} no longer reports itself removed: {other:?}"
+            )),
+        }
+    })
+    .await;
+    let m = engine.raft_metrics().unwrap();
+    assert_eq!(m.current_term, term, "node {id} holds its term");
 }
 
 /// 3.10: a learner removed while it keeps running learns it was removed. The

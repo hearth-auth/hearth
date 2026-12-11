@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use openraft::{
     error::{InstallSnapshotError, NetworkError, RPCError, RaftError, RemoteError},
@@ -31,6 +31,8 @@ use hearth::cluster::types::{HearthLogResponse, RaftCommand};
 use hearth::cluster::{HearthLogStore, HearthNode, HearthRaftConfig, HearthStateMachine};
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+
+use super::poll;
 
 // ── In-memory network ─────────────────────────────────────────────────────────
 
@@ -198,17 +200,17 @@ async fn build_cluster(n: usize) -> (Vec<TestNode>, RealmId) {
     nodes[0].raft.initialize(members).await.unwrap();
 
     // Wait for a leader to emerge.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    poll::eventually(Duration::from_secs(5), async || {
         if nodes.iter().any(|n| {
             let m = n.raft.metrics().borrow().clone();
             m.current_leader == Some(n.id)
         }) {
-            break;
+            Ok(())
+        } else {
+            Err("no leader")
         }
-        assert!(Instant::now() < deadline, "no leader within 5 s");
-        tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
-    }
+    })
+    .await;
 
     let realm = RealmId::new(Uuid::new_v4());
     (nodes, realm)

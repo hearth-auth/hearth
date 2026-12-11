@@ -18,6 +18,8 @@
 
 mod cluster_fixture;
 mod common;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -691,18 +693,21 @@ impl NodeApi {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let deadline = tokio::time::Instant::now() + CATCH_UP;
-        loop {
-            let (status, json) = self.call(method, path, body.clone()).await;
-            let not_caught_up = status == StatusCode::CONFLICT
-                && json["error_code"] == "HEARTH_CLUSTER_LEARNER_NOT_READY"
-                && json["reason"] == "not_caught_up";
-            if !not_caught_up || tokio::time::Instant::now() >= deadline {
-                return (status, json);
+        poll::eventually(CATCH_UP, || {
+            let answer = self.call(method, path, body.clone());
+            async move {
+                let (status, json) = answer.await;
+                let not_caught_up = status == StatusCode::CONFLICT
+                    && json["error_code"] == "HEARTH_CLUSTER_LEARNER_NOT_READY"
+                    && json["reason"] == "not_caught_up";
+                if not_caught_up {
+                    Err(json)
+                } else {
+                    Ok((status, json))
+                }
             }
-            // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+        })
+        .await
     }
 }
 
@@ -1067,31 +1072,31 @@ fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
 /// with `voters`: openraft proposes it once the joint entry has committed,
 /// so the change is then between its two entries.
 async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
-    let deadline = tokio::time::Instant::now() + CATCH_UP;
-    while voter_sets(engine) != [voters.clone()] {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the leader did not append the uniform configuration {voters:?} within {CATCH_UP:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the leader's membership; openraft has no append notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(CATCH_UP, async || {
+        if voter_sets(engine) == [voters.clone()] {
+            Ok(())
+        } else {
+            Err(format!(
+                "the leader did not append the uniform configuration {voters:?}"
+            ))
+        }
+    })
+    .await;
 }
 
 /// Waits until every node of `nodes` holds a joint configuration.
 async fn wait_joint(cluster: &ThreeNodes, nodes: &[u64]) {
-    let deadline = tokio::time::Instant::now() + CATCH_UP;
-    while !nodes
-        .iter()
-        .all(|id| voter_sets(&cluster.node(*id).cluster).len() == 2)
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "nodes {nodes:?} did not all hold the joint entry within {CATCH_UP:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the nodes' membership; openraft has no append notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(CATCH_UP, async || {
+        if nodes
+            .iter()
+            .all(|id| voter_sets(&cluster.node(*id).cluster).len() == 2)
+        {
+            Ok(())
+        } else {
+            Err(format!("nodes {nodes:?} did not all hold the joint entry"))
+        }
+    })
+    .await;
 }
 
 /// Owner decision 2026-11-30 (design decision 8): the leader is cut off once
@@ -1153,18 +1158,14 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
     cluster.partition(&[old], &followers);
 
     // The next leader finishes the change.
-    let deadline = tokio::time::Instant::now() + CATCH_UP;
-    while ![kept, 4]
-        .iter()
-        .all(|id| has_applied_uniform(&cluster.node(*id).cluster, &voters))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "nodes {kept} and 4 did not commit the voter set {voters:?} within {CATCH_UP:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the nodes' applied membership; openraft has no apply notification for a test
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(CATCH_UP, async || {
+        [kept, 4]
+            .iter()
+            .all(|id| has_applied_uniform(&cluster.node(*id).cluster, &voters))
+            .then_some(())
+            .ok_or_else(|| format!("nodes {kept} and 4 did not commit the voter set {voters:?}"))
+    })
+    .await;
     cluster.heal();
     let (status, answer) = call.await.expect("the replace call");
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
@@ -1181,12 +1182,15 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
             .flat_map(|(id, api)| api.cluster_events().into_iter().map(|e| (*id, e)))
             .collect()
     };
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while events().len() < 2 && tokio::time::Instant::now() < deadline {
-        // AUDIT: justified-sleep: poll interval for the finisher's audit write on the blocking pool
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let events = events();
+    let events = poll::eventually(Duration::from_secs(10), async || {
+        let got = events();
+        if got.len() >= 2 {
+            Ok(got)
+        } else {
+            Err(got)
+        }
+    })
+    .await;
     let summary: Vec<(u64, &str, &str)> = events
         .iter()
         .map(|(id, e)| (*id, e.action.as_str(), e.actor.as_str()))

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{
@@ -33,6 +33,8 @@ use hearth::identity::{CredentialConfig, EmbeddedIdentityEngine, IdentityConfig}
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tempfile::TempDir;
 use uuid::Uuid;
+
+use crate::poll;
 
 // ── Throwaway mTLS bundle ────────────────────────────────────────────────────
 
@@ -153,28 +155,20 @@ async fn start_node(
         join_existing: false,
     };
     let faults = PeerFaults::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let cluster = loop {
-        let opened = match EmbeddedStorageEngine::open(storage_cfg.clone()) {
-            Ok(inner) => ClusterEngine::build_clustered_with_peer_faults(
-                Arc::new(inner),
-                &cfg,
-                &storage_cfg,
-                Arc::clone(&faults),
-            )
-            .await
-            .map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        match opened {
-            Ok(engine) => break Arc::new(engine),
-            Err(e) => {
-                assert!(Instant::now() < deadline, "node {id} did not open: {e}");
-                // AUDIT: justified-sleep: retry while the previous process of a restarted node releases its storage lock
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
-    };
+    let cluster = poll::eventually(Duration::from_secs(10), async || {
+        let inner = EmbeddedStorageEngine::open(storage_cfg.clone())
+            .map_err(|e| format!("node {id} did not open: {e}"))?;
+        ClusterEngine::build_clustered_with_peer_faults(
+            Arc::new(inner),
+            &cfg,
+            &storage_cfg,
+            Arc::clone(&faults),
+        )
+        .await
+        .map(Arc::new)
+        .map_err(|e| format!("node {id} did not open: {e}"))
+    })
+    .await;
     // As `hearth serve` does once it knows its KEK.
     cluster.set_signing_key_probe(Arc::new(GlobalSigningKeyProbe::new(
         kek.map(StorageKek::new),
@@ -278,8 +272,9 @@ impl ThreeNodes {
             nodes.push(node);
         }
 
-        // AUDIT: justified-sleep: gRPC listeners need OS scheduling time to bind before the bootstrap RPC attempts connections
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        for node in &nodes {
+            listening(&node.addr).await;
+        }
         nodes[0].cluster.initialize_cluster(members).await.unwrap();
         let engines: Vec<Arc<ClusterEngine>> =
             nodes.iter().map(|n| Arc::clone(&n.cluster)).collect();
@@ -330,8 +325,7 @@ impl ThreeNodes {
             vec![],
         )
         .await;
-        // AUDIT: justified-sleep: the spare's gRPC listener needs OS scheduling time to bind before a leader dials it
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        listening(&node.addr).await;
         self.nodes.push(node);
         self.node(id)
     }
@@ -408,26 +402,19 @@ impl ThreeNodes {
             panic!("node {id}'s peer server did not drain within 10 s");
         }
         drop(storage);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut cluster = cluster;
-        loop {
-            match Arc::try_unwrap(cluster) {
-                Ok(engine) => {
-                    drop(engine);
-                    break;
-                }
-                Err(held) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "node {id}'s engine is still held ({} handles)",
-                        Arc::strong_count(&held)
-                    );
-                    cluster = held;
-                    // AUDIT: justified-sleep: poll interval while the stopped node's tasks drop their engine handles
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-        }
+        let mut cluster = Some(cluster);
+        let engine = poll::eventually(Duration::from_secs(10), || {
+            let shared = cluster
+                .take()
+                .expect("the engine is put back while it is held");
+            std::future::ready(Arc::try_unwrap(shared).map_err(|held| {
+                let handles = Arc::strong_count(&held);
+                cluster = Some(held);
+                format!("node {id}'s engine is still held ({handles} handles)")
+            }))
+        })
+        .await;
+        drop(engine);
         let port = addr.rsplit(':').next().unwrap().parse().unwrap();
         let node = start_node(
             self.tempdir.path(),
@@ -476,25 +463,28 @@ pub async fn wait_for_leader(
     dead: &[u64],
     timeout: Duration,
 ) -> u64 {
-    let deadline = Instant::now() + timeout;
-    loop {
+    poll::eventually(timeout, async || {
         let live: Vec<_> = engines
             .iter()
             .filter_map(|e| e.raft_metrics())
             .filter(|m| !dead.contains(&m.id))
             .collect();
-        if let Some(leader) = live[0].current_leader {
-            if !dead.contains(&leader) && live.iter().all(|m| m.current_leader == Some(leader)) {
-                return leader;
+        match live[0].current_leader {
+            Some(leader)
+                if !dead.contains(&leader)
+                    && live.iter().all(|m| m.current_leader == Some(leader)) =>
+            {
+                Ok(leader)
             }
+            _ => Err(format!(
+                "no leader elected; leaders seen: {:?}",
+                live.iter()
+                    .map(|m| (m.id, m.current_leader))
+                    .collect::<Vec<_>>()
+            )),
         }
-        assert!(
-            Instant::now() <= deadline,
-            "no leader elected in {timeout:?}"
-        );
-        // AUDIT: justified-sleep: poll interval inside leader-election loop; openraft exposes no ready-signal channel
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
 }
 
 /// Blocks until every node reports ready (`not_ready_reason` is `None`): it
@@ -503,19 +493,15 @@ pub async fn wait_for_leader(
 /// none. A new leader's first heartbeats carry no quorum acknowledgement, so
 /// its followers are out of contact for a moment after the election.
 pub async fn wait_ready(engines: &[Arc<ClusterEngine>], timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    loop {
+    poll::eventually(timeout, async || {
         let reasons: Vec<_> = engines.iter().map(|e| e.not_ready_reason()).collect();
         if reasons.iter().all(Option::is_none) {
-            return;
+            Ok(())
+        } else {
+            Err(format!("not every node was ready: {reasons:?}"))
         }
-        assert!(
-            Instant::now() <= deadline,
-            "not every node was ready within {timeout:?}: {reasons:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the nodes' read gates; a gate opens on a heartbeat, with no notification hook
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
 }
 
 pub fn applied(engine: &ClusterEngine) -> u64 {
@@ -527,23 +513,29 @@ pub fn applied(engine: &ClusterEngine) -> u64 {
 
 /// Waits until every engine has applied every entry any of them has logged.
 pub async fn wait_converged(engines: &[Arc<ClusterEngine>], timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    loop {
+    poll::eventually(timeout, async || {
         let target = engines
             .iter()
             .filter_map(|e| e.raft_metrics().and_then(|m| m.last_log_index))
             .max()
             .unwrap_or(0);
         if target > 0 && engines.iter().all(|e| applied(e) >= target) {
-            return;
+            Ok(())
+        } else {
+            Err(format!(
+                "replication did not converge to index {target}: applied {:?}",
+                engines.iter().map(|e| applied(e)).collect::<Vec<_>>()
+            ))
         }
-        assert!(
-            Instant::now() <= deadline,
-            "replication did not converge within {timeout:?}"
-        );
-        // AUDIT: justified-sleep: poll interval inside replication-convergence loop; log commit is async with no notification hook
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
+}
+
+async fn listening(addr: &str) {
+    poll::eventually(Duration::from_secs(10), async || {
+        tokio::net::TcpStream::connect(addr).await.map(drop)
+    })
+    .await;
 }
 
 pub fn realm() -> RealmId {

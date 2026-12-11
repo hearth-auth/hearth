@@ -15,7 +15,12 @@
 mod server_output;
 
 #[cfg(unix)]
+#[path = "common/poll.rs"]
+mod poll;
+
+#[cfg(unix)]
 mod sigterm {
+    use super::poll;
     #[cfg(feature = "dev-endpoints")]
     use super::server_output::ServerOutput;
     #[cfg(feature = "dev-endpoints")]
@@ -88,16 +93,11 @@ mod sigterm {
     }
 
     /// Polls until the server accepts a TCP connection or the timeout expires.
-    fn wait_for_server(port: u16, timeout: Duration) -> bool {
-        let start = std::time::Instant::now();
-        while start.elapsed() < timeout {
-            if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-                return true;
-            }
-            // AUDIT: justified-sleep: bounded by outer TCP-probe poll loop (HEA-2161).
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
+    #[track_caller]
+    fn wait_for_server(port: u16, timeout: Duration) {
+        poll::blocking::eventually(timeout, || {
+            std::net::TcpStream::connect(format!("127.0.0.1:{port}")).map(drop)
+        });
     }
 
     /// Sends SIGTERM to the given PID via `kill(1)` (no libc dependency).
@@ -108,26 +108,26 @@ mod sigterm {
             .expect("send SIGTERM");
     }
 
+    struct KillOnDrop<'a>(&'a mut Child);
+
+    impl Drop for KillOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
     /// Waits for `child` to exit, polling up to `deadline`.
     /// Kills the child and panics if it does not exit in time.
+    #[track_caller]
     fn wait_for_exit(child: &mut Child, deadline: Duration) -> std::process::ExitStatus {
-        let start = std::time::Instant::now();
-        loop {
-            match child.try_wait().expect("try_wait") {
-                Some(status) => return status,
-                None if start.elapsed() < deadline => {
-                    // AUDIT: justified-sleep: bounded 100 ms poll tick; cannot use tokio::time::advance in a cross-process test (HEA-2161).
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                None => {
-                    let _ = child.kill();
-                    panic!(
-                        "server did not exit within {}s after SIGTERM",
-                        deadline.as_secs()
-                    );
-                }
-            }
-        }
+        let child = KillOnDrop(child);
+        poll::blocking::eventually(deadline, || {
+            child
+                .0
+                .try_wait()
+                .expect("try_wait")
+                .ok_or("server has not exited after SIGTERM")
+        })
     }
 
     // === TEST_SCENARIOS: SIGTERM triggers graceful shutdown (exit code 0) ===
@@ -143,10 +143,7 @@ mod sigterm {
         let port = find_available_port();
         let mut child = start_server_dev(port);
 
-        assert!(
-            wait_for_server(port, Duration::from_secs(20)),
-            "server should accept TCP connections within 20 s"
-        );
+        wait_for_server(port, Duration::from_secs(20));
 
         send_sigterm(child.id());
 
@@ -199,10 +196,7 @@ mod sigterm {
         let output = ServerOutput::default();
         let request_started = watch_for_request_start(&mut child, &output);
 
-        assert!(
-            wait_for_server(port, Duration::from_secs(20)),
-            "server should accept TCP connections within 20 s"
-        );
+        wait_for_server(port, Duration::from_secs(20));
 
         let pid = child.id();
 

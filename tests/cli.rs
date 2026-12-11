@@ -5,7 +5,11 @@
 //!
 //! Covers TEST\_SCENARIOS: CLI Tool (Integration)
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::net::TcpListener;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
 
@@ -27,6 +31,48 @@ impl Drop for ServerGuard {
     }
 }
 
+impl ServerGuard {
+    fn stop(&mut self) -> String {
+        use std::io::Read as _;
+
+        let _ = self.child.kill();
+        let mut stdout = Vec::new();
+        if let Some(mut pipe) = self.child.stdout.take() {
+            pipe.read_to_end(&mut stdout)
+                .expect("collect server stdout");
+        }
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = self.child.stderr.take() {
+            pipe.read_to_end(&mut stderr)
+                .expect("collect server stderr");
+        }
+        let _ = self.child.wait();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        )
+    }
+}
+
+struct StillRunning<'a>(&'a Path);
+
+impl std::fmt::Debug for StillRunning<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (_, tail) = logged_output(self.0);
+        write!(f, "serve is still running; output ends: {tail}")
+    }
+}
+
+fn logged_output(dir: &Path) -> (String, String) {
+    let output = ["out.log", "err.log"]
+        .map(|f| std::fs::read_to_string(dir.join(f)).unwrap_or_default())
+        .concat();
+    let skip = output.chars().count().saturating_sub(4000);
+    let tail: String = output.chars().skip(skip).collect();
+    (output, tail)
+}
+
 /// Returns the path to the compiled `hearth` binary.
 fn hearth_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
@@ -45,20 +91,11 @@ fn start_server_dev(port: u16) -> ServerGuard {
 }
 
 /// Waits for the server to accept TCP connections, polling up to `timeout`.
-fn wait_for_server(port: u16, timeout: Duration) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
-        if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-            return true;
-        }
-        // Short backoff between TCP probe attempts. The only way to detect
-        // server readiness here is to probe the socket; tokio::time::advance
-        // would not help because server startup is real OS-process I/O, not
-        // timer-gated. This sleep is conditional on the poll loop continuing.
-        // AUDIT: justified-sleep: bounded by outer TCP-probe poll loop (HEA-571).
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    false
+#[track_caller]
+fn wait_for_server(port: u16, timeout: Duration) {
+    poll::blocking::eventually(timeout, || {
+        std::net::TcpStream::connect(format!("127.0.0.1:{port}")).map(drop)
+    });
 }
 
 // === TEST_SCENARIOS: hearth serve --dev starts server and accepts connections ===
@@ -68,10 +105,7 @@ async fn serve_dev_starts_and_accepts_connections() {
     let port = find_available_port();
     let _guard = start_server_dev(port);
 
-    assert!(
-        wait_for_server(port, Duration::from_secs(10)),
-        "server should accept TCP connections within 10s"
-    );
+    wait_for_server(port, Duration::from_secs(10));
 
     // Verify a health endpoint responds
     let client = reqwest::Client::new();
@@ -90,10 +124,7 @@ async fn serve_dev_exposes_oidc_discovery() {
     let port = find_available_port();
     let _guard = start_server_dev(port);
 
-    assert!(
-        wait_for_server(port, Duration::from_secs(10)),
-        "server should accept TCP connections within 10s"
-    );
+    wait_for_server(port, Duration::from_secs(10));
 
     let client = reqwest::Client::new();
     let resp = client
@@ -119,10 +150,7 @@ async fn serve_dev_exposes_jwks() {
     let port = find_available_port();
     let _guard = start_server_dev(port);
 
-    assert!(
-        wait_for_server(port, Duration::from_secs(10)),
-        "server should accept TCP connections within 10s"
-    );
+    wait_for_server(port, Duration::from_secs(10));
 
     let client = reqwest::Client::new();
     // /jwks blocks until the dev-mode signing keys (RSA/EC) are minted, which
@@ -166,10 +194,7 @@ async fn serve_dev_exports_the_allocator_memory_on_metrics() {
         .expect("spawn hearth server");
     let _guard = ServerGuard { child };
 
-    assert!(
-        wait_for_server(port, Duration::from_secs(10)),
-        "server should accept TCP connections within 10s"
-    );
+    wait_for_server(port, Duration::from_secs(10));
 
     let resp = reqwest::Client::new()
         .get(format!("http://127.0.0.1:{port}/metrics"))
@@ -364,44 +389,29 @@ fn serve_exits_when_the_peer_server_cannot_bind() {
     )
     .expect("write config");
 
-    let mut child = Command::new(hearth_bin())
-        .args([
-            "serve",
-            "--dev",
-            "--config",
-            cfg_path.to_str().expect("path"),
-        ])
-        .stdout(std::fs::File::create(dir.path().join("out.log")).expect("stdout file"))
-        .stderr(std::fs::File::create(dir.path().join("err.log")).expect("stderr file"))
-        .spawn()
-        .expect("spawn hearth serve");
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
-            break Some(status);
-        }
-        if std::time::Instant::now() >= deadline {
-            break None;
-        }
-        // AUDIT: justified-sleep: poll interval for a child process's exit, bounded by the 30 s deadline
-        std::thread::sleep(Duration::from_millis(100));
+    let mut server = ServerGuard {
+        child: Command::new(hearth_bin())
+            .args([
+                "serve",
+                "--dev",
+                "--config",
+                cfg_path.to_str().expect("path"),
+            ])
+            .stdout(std::fs::File::create(dir.path().join("out.log")).expect("stdout file"))
+            .stderr(std::fs::File::create(dir.path().join("err.log")).expect("stderr file"))
+            .spawn()
+            .expect("spawn hearth serve"),
     };
-    if status.is_none() {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
+    let status = poll::blocking::eventually(Duration::from_secs(30), || {
+        server
+            .child
+            .try_wait()
+            .expect("try_wait")
+            .ok_or(StillRunning(dir.path()))
+    });
     drop(taken);
     // Logs go to stdout, the start-up fatal report to stderr: read both.
-    let output = ["out.log", "err.log"]
-        .map(|f| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default())
-        .concat();
-    // A debug-level log of 30 s is long: keep its end for the failure message.
-    let skip = output.chars().count().saturating_sub(4000);
-    let tail: String = output.chars().skip(skip).collect();
-
-    let status = status.unwrap_or_else(|| {
-        panic!("serve kept running for 30 s without its peer server; output ends: {tail}")
-    });
+    let (output, tail) = logged_output(dir.path());
     assert!(
         !status.success(),
         "serve must exit non-zero; output ends: {tail}"
@@ -438,41 +448,27 @@ fn serve_refuses_cluster_mode_without_the_experimental_opt_in() {
     )
     .expect("write config");
 
-    let mut child = Command::new(hearth_bin())
-        .args([
-            "serve",
-            "--dev",
-            "--config",
-            cfg_path.to_str().expect("path"),
-        ])
-        .stdout(std::fs::File::create(dir.path().join("out.log")).expect("stdout file"))
-        .stderr(std::fs::File::create(dir.path().join("err.log")).expect("stderr file"))
-        .spawn()
-        .expect("spawn hearth serve");
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
-            break Some(status);
-        }
-        if std::time::Instant::now() >= deadline {
-            break None;
-        }
-        // AUDIT: justified-sleep: poll interval for a child process's exit, bounded by the 20 s deadline
-        std::thread::sleep(Duration::from_millis(100));
+    let mut server = ServerGuard {
+        child: Command::new(hearth_bin())
+            .args([
+                "serve",
+                "--dev",
+                "--config",
+                cfg_path.to_str().expect("path"),
+            ])
+            .stdout(std::fs::File::create(dir.path().join("out.log")).expect("stdout file"))
+            .stderr(std::fs::File::create(dir.path().join("err.log")).expect("stderr file"))
+            .spawn()
+            .expect("spawn hearth serve"),
     };
-    if status.is_none() {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-    let output = ["out.log", "err.log"]
-        .map(|f| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default())
-        .concat();
-    let skip = output.chars().count().saturating_sub(4000);
-    let tail: String = output.chars().skip(skip).collect();
-
-    let status = status.unwrap_or_else(|| {
-        panic!("serve started cluster mode without the opt-in; output ends: {tail}")
+    let status = poll::blocking::eventually(Duration::from_secs(20), || {
+        server
+            .child
+            .try_wait()
+            .expect("try_wait")
+            .ok_or(StillRunning(dir.path()))
     });
+    let (output, tail) = logged_output(dir.path());
     assert!(
         !status.success(),
         "serve must exit non-zero; output ends: {tail}"
@@ -519,23 +515,17 @@ fn cli_realm_create_generates_uuid() {
 #[test]
 fn serve_dev_without_dev_endpoints_feature_says_bootstrap_is_unavailable() {
     let port = find_available_port();
-    let mut child = Command::new(hearth_bin())
-        .args(["serve", "--dev", "--port", &port.to_string()])
-        .env("RUST_LOG", "info")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn hearth server");
-    let up = wait_for_server(port, Duration::from_secs(20));
-    // Kill before asserting so a failed assertion never leaks the server.
-    let _ = child.kill();
-    let output = child.wait_with_output().expect("collect server output");
-    assert!(up, "server should accept TCP connections within 20s");
-    let logs = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let mut server = ServerGuard {
+        child: Command::new(hearth_bin())
+            .args(["serve", "--dev", "--port", &port.to_string()])
+            .env("RUST_LOG", "info")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn hearth server"),
+    };
+    wait_for_server(port, Duration::from_secs(20));
+    let logs = server.stop();
     assert!(
         logs.contains("WITHOUT the `dev-endpoints` cargo feature")
             && logs.contains("--features dev-endpoints"),
@@ -549,10 +539,7 @@ async fn cli_app_create_against_running_server() {
     let port = find_available_port();
     let _guard = start_server_dev(port);
 
-    assert!(
-        wait_for_server(port, Duration::from_secs(10)),
-        "server should accept TCP connections within 10s"
-    );
+    wait_for_server(port, Duration::from_secs(10));
 
     // Client registration is a privileged operation (HEA-1750): mint an admin
     // token + realm via the dev-only bootstrap endpoint. The target realm is
@@ -869,27 +856,18 @@ security:
     )
     .expect("write config");
 
-    let mut child = Command::new(hearth_bin())
-        .args(["serve", "--dev", "-c"])
-        .arg(&config_path)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn hearth server");
+    let mut server = ServerGuard {
+        child: Command::new(hearth_bin())
+            .args(["serve", "--dev", "-c"])
+            .arg(&config_path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn hearth server"),
+    };
 
-    let up = wait_for_server(port, Duration::from_secs(30));
-    let _ = child.kill();
-    let out = child.wait_with_output().expect("collect server output");
-
-    assert!(
-        up,
-        "the server must start with a backup verify key configured"
-    );
-    let logs = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    wait_for_server(port, Duration::from_secs(30));
+    let logs = server.stop();
     assert!(
         logs.contains("backup restore signature verification ENABLED"),
         "the configured verify key must reach the server; logs: {logs}"

@@ -21,6 +21,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -283,8 +286,9 @@ impl LeaderOnly {
             configs.push(cluster_cfg);
         }
 
-        // AUDIT: justified-sleep: gRPC listeners need OS scheduling time to bind before the bootstrap RPC attempts connections
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        for cfg in &configs {
+            listening(&cfg.peer_address).await;
+        }
 
         let mut members = BTreeMap::new();
         for cfg in &configs {
@@ -377,9 +381,15 @@ impl LeaderOnly {
     }
 }
 
+async fn listening(addr: &str) {
+    poll::eventually(Duration::from_secs(10), async || {
+        tokio::net::TcpStream::connect(addr).await.map(drop)
+    })
+    .await;
+}
+
 async fn wait_for_leader(engines: &[Arc<ClusterEngine>], timeout: Duration) -> u64 {
-    let start = Instant::now();
-    loop {
+    poll::eventually(timeout, async || {
         for engine in engines {
             let Some(metrics) = engine.raft_metrics() else {
                 continue;
@@ -392,17 +402,20 @@ async fn wait_for_leader(engines: &[Arc<ClusterEngine>], timeout: Duration) -> u
                 .find_map(|e| e.raft_metrics().filter(|m| m.id == leader));
             if let Some(m) = self_view {
                 if m.current_leader == Some(leader) {
-                    return leader;
+                    return Ok(leader);
                 }
             }
         }
-        assert!(
-            start.elapsed() <= timeout,
-            "no leader elected in {timeout:?}"
-        );
-        // AUDIT: justified-sleep: poll interval inside leader-election loop; openraft exposes no ready-signal channel
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+        Err(format!(
+            "no leader elected; leaders seen: {:?}",
+            engines
+                .iter()
+                .filter_map(|e| e.raft_metrics())
+                .map(|m| (m.id, m.current_leader))
+                .collect::<Vec<_>>()
+        ))
+    })
+    .await
 }
 
 fn applied(engine: &ClusterEngine) -> u64 {
@@ -428,19 +441,18 @@ fn last_log(engine: &ClusterEngine) -> u64 {
 /// immediately while the follower's storage is still stale. That mistake makes
 /// a coherence assertion measure nothing, so the convergence bar is the log.
 async fn wait_converged(engines: &[Arc<ClusterEngine>], timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    loop {
+    poll::eventually(timeout, async || {
         let target = engines.iter().map(|e| last_log(e)).max().unwrap_or(0);
         if target > 0 && engines.iter().all(|e| applied(e) >= target) {
-            return;
+            Ok(())
+        } else {
+            Err(format!(
+                "replication did not converge to index {target}: applied {:?}",
+                engines.iter().map(|e| applied(e)).collect::<Vec<_>>()
+            ))
         }
-        assert!(
-            Instant::now() <= deadline,
-            "replication did not converge within {timeout:?}"
-        );
-        // AUDIT: justified-sleep: poll interval inside replication-convergence loop; log commit is async with no notification hook
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
 }
 
 /// Blocks until every node reports ready (`not_ready_reason` is `None`): it
@@ -449,19 +461,15 @@ async fn wait_converged(engines: &[Arc<ClusterEngine>], timeout: Duration) {
 /// none. A new leader's first heartbeats carry no quorum acknowledgement, so
 /// its followers are out of contact for a moment after the election.
 async fn wait_ready(engines: &[Arc<ClusterEngine>], timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    loop {
+    poll::eventually(timeout, async || {
         let reasons: Vec<_> = engines.iter().map(|e| e.not_ready_reason()).collect();
         if reasons.iter().all(Option::is_none) {
-            return;
+            Ok(())
+        } else {
+            Err(format!("not every node was ready: {reasons:?}"))
         }
-        assert!(
-            Instant::now() <= deadline,
-            "not every node was ready within {timeout:?}: {reasons:?}"
-        );
-        // AUDIT: justified-sleep: poll interval for the nodes' read gates; a gate opens on a heartbeat, with no notification hook
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
 }
 
 // ── Fixture helpers ──────────────────────────────────────────────────────────
@@ -617,11 +625,7 @@ async fn revoking_a_sessionless_token_on_the_leader_is_prompt_and_binds_on_both_
 
     cluster.converge().await;
     for node in cluster.followers() {
-        assert!(
-            eventual_rejection(node, &realm_id, &token).await.is_some(),
-            "node {} still accepts a token the leader revoked",
-            node.id()
-        );
+        eventual_rejection(node, &realm_id, &token).await;
     }
 
     cluster.shutdown();
@@ -703,13 +707,7 @@ async fn an_operator_token_minted_on_the_leader_validates_and_revokes_on_both_fo
     cluster.converge().await;
     clock.advance(1_000_000);
     for node in cluster.followers() {
-        assert!(
-            eventual_rejection(node, &sys, token.access_token())
-                .await
-                .is_some(),
-            "node {} still accepts an operator token whose session the leader revoked",
-            node.id()
-        );
+        eventual_rejection(node, &sys, token.access_token()).await;
     }
 
     cluster.shutdown();
@@ -727,33 +725,27 @@ async fn eventual_rejection(
     node: &Node,
     realm_id: &RealmId,
     token: &str,
-) -> Option<hearth::identity::IdentityError> {
+) -> hearth::identity::IdentityError {
     eventual_rejection_where(node, realm_id, token, |_| true).await
 }
 
 /// As [`eventual_rejection`], but keeps polling until the rejection is one
 /// `wanted` accepts — a follower can reject for an earlier reason (a missing
 /// session) before the reload that makes it reject for the asserted one.
-/// Returns the last rejection seen if none matched in time.
 async fn eventual_rejection_where(
     node: &Node,
     realm_id: &RealmId,
     token: &str,
     wanted: impl Fn(&hearth::identity::IdentityError) -> bool,
-) -> Option<hearth::identity::IdentityError> {
-    let deadline = Instant::now() + RELOAD_DEADLINE;
-    let mut last = None;
-    while Instant::now() < deadline {
-        if let Err(e) = node.identity.validate_token(realm_id, token) {
-            if wanted(&e) {
-                return Some(e);
-            }
-            last = Some(e);
+) -> hearth::identity::IdentityError {
+    poll::eventually(RELOAD_DEADLINE, async || {
+        match node.identity.validate_token(realm_id, token) {
+            Err(e) if wanted(&e) => Ok(e),
+            Err(e) => Err(format!("node {} rejected the token with {e:?}", node.id())),
+            Ok(_) => Err(format!("node {} still accepts the token", node.id())),
         }
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded condition loop; the follower's background control reload exposes no completion signal to integration tests
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    last
+    })
+    .await
 }
 
 /// A realm with one user, one live session and the access token bound to it.
@@ -838,14 +830,7 @@ async fn assert_session_revocation_binds(
     clock.advance(1_000_000);
 
     for node in cluster.followers() {
-        let err = eventual_rejection(node, &seeded.realm_id, &seeded.access_token)
-            .await
-            .unwrap_or_else(|| {
-                panic!(
-                    "node {} still accepts a token whose session the leader revoked",
-                    node.id()
-                )
-            });
+        let err = eventual_rejection(node, &seeded.realm_id, &seeded.access_token).await;
         // The follower validated this exact token a moment ago, which warmed
         // its `session_cache` with a live entry. `lookup_session` returns a
         // cached live session without consulting storage, so the only way the
@@ -914,13 +899,7 @@ async fn assert_realm_suspension_binds(
         let err = eventual_rejection_where(node, &seeded.realm_id, &fresh_token, |e| {
             matches!(e, hearth::identity::IdentityError::RealmSuspended)
         })
-        .await
-        .unwrap_or_else(|| {
-            panic!(
-                "node {} still validates tokens for a realm the leader suspended",
-                node.id()
-            )
-        });
+        .await;
         // Exactly `RealmSuspended`, not merely "some error". Suspension also
         // revokes the realm's sessions, so a follower that never reloaded
         // `realm_status_cache` still rejects the token — with `InvalidToken`,
@@ -1194,16 +1173,15 @@ async fn the_start_up_sequence_completes_on_a_leader_whose_read_gate_is_closed()
         faults[usize::try_from(leader_id).unwrap() - 1].isolate(other);
         faults[usize::try_from(other).unwrap() - 1].isolate(leader_id);
     }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while leader.not_ready_reason() != Some("no_quorum") {
-        assert!(
-            Instant::now() <= deadline,
-            "the cut-off leader never reported no_quorum: {:?}",
-            leader.not_ready_reason()
-        );
-        // AUDIT: justified-sleep: poll interval for the leader's quorum-ack age; openraft reports it in metrics only
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(Duration::from_secs(20), async || {
+        match leader.not_ready_reason() {
+            Some("no_quorum") => Ok(()),
+            other => Err(format!(
+                "the cut-off leader never reported no_quorum: {other:?}"
+            )),
+        }
+    })
+    .await;
     assert!(
         leader.accepts_writes(),
         "openraft 0.9 keeps a cut-off leader leader"
@@ -1551,15 +1529,14 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     let partial = LeaderOnly::start(&clock, &wrap, None).await;
     let old_leader_id = partial.leader_id;
     let probe = Arc::clone(&probes.lock().unwrap()[&old_leader_id]);
-    let deadline = Instant::now() + RELOAD_DEADLINE;
-    while probe.made.load(std::sync::atomic::Ordering::SeqCst) == 0 && Instant::now() < deadline {
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded condition loop; the leader's election bump is made on its own thread, which exposes no completion signal
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        probe.made.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-        "precondition: the leader made its election bump"
-    );
+    poll::eventually(RELOAD_DEADLINE, async || {
+        if probe.made.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
+            Ok(())
+        } else {
+            Err("precondition: the leader made its election bump")
+        }
+    })
+    .await;
     let seeded = seed_on_leader(partial.leader(), &clock, "owed-bump-leader-change");
     partial.converge().await;
     let bumps_before_followers = probe.made.load(std::sync::atomic::Ordering::SeqCst);
@@ -1627,7 +1604,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         })
         .await;
         assert!(
-            matches!(err, Some(hearth::identity::IdentityError::RealmSuspended)),
+            matches!(err, hearth::identity::IdentityError::RealmSuspended),
             "node {} (new leader: {}) never enforced a suspension whose bump the old \
              leader lost: {err:?}",
             node.id(),
@@ -1636,16 +1613,13 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     }
 
     // The old leader dropped the bumps it can no longer make.
-    let deadline = Instant::now() + RELOAD_DEADLINE;
-    while owed_gauge() > 0.0 && Instant::now() < deadline {
-        // AUDIT: justified-sleep: poll interval of a deadline-bounded condition loop on the owed-bumps gauge, which has no change notification
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        owed_gauge() < 0.5,
-        "the old leader still owes bumps it can never make: {}",
-        owed_gauge()
-    );
+    poll::eventually(RELOAD_DEADLINE, async || match owed_gauge() {
+        owed if owed < 0.5 => Ok(()),
+        owed => Err(format!(
+            "the old leader still owes bumps it can never make: {owed}"
+        )),
+    })
+    .await;
 
     cluster.shutdown();
 }

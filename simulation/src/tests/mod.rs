@@ -1,3 +1,6 @@
+#[path = "../../../tests/common/poll.rs"]
+mod poll;
+
 mod approval_cas;
 mod audit_crash;
 mod cluster_chaos;

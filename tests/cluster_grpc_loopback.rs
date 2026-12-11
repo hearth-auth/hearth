@@ -12,6 +12,9 @@
 //! (An earlier version of this comment pointed at `tests/cluster_smoke.rs`,
 //! which does not exist — see `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/cluster-ga-readiness-2026-09-21.md` D-5.)
 
+#[path = "common/poll.rs"]
+mod poll;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,6 +85,13 @@ fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
     }
     drop(listeners);
     ports
+}
+
+async fn listening(addr: &str) {
+    poll::eventually(Duration::from_secs(10), async || {
+        tokio::net::TcpStream::connect(addr).await.map(drop)
+    })
+    .await;
 }
 
 // ── Test fixture ─────────────────────────────────────────────────────────────
@@ -168,9 +178,9 @@ impl TestCluster {
             server_handles.push(handle);
         }
 
-        // Give every server a moment to bind its TCP listener before the
-        // bootstrap RPC tries to reach the peers.
-        tokio::time::sleep(Duration::from_millis(400)).await; // AUDIT: justified-sleep: gRPC listeners need OS scheduling time to bind before the bootstrap RPC attempts connections
+        for cfg in &configs {
+            listening(&cfg.peer_address).await;
+        }
 
         let mut members = BTreeMap::new();
         for cfg in &configs {
@@ -197,8 +207,7 @@ impl TestCluster {
     /// Polls every node's metrics until at least one node reports a stable
     /// leader (and the leader sees itself as the leader). Panics on timeout.
     async fn wait_for_leader(&self, timeout: Duration) -> u64 {
-        let start = Instant::now();
-        loop {
+        poll::eventually(timeout, async || {
             for engine in &self.engines {
                 let Some(metrics) = engine.raft_metrics() else {
                     continue;
@@ -214,23 +223,20 @@ impl TestCluster {
                     .find_map(|e| e.raft_metrics().filter(|m| m.id == leader));
                 if let Some(m) = self_view {
                     if m.current_leader == Some(leader) {
-                        return leader;
+                        return Ok(leader);
                     }
                 }
             }
-            if start.elapsed() > timeout {
-                for engine in &self.engines {
-                    if let Some(m) = engine.raft_metrics() {
-                        eprintln!(
-                            "node {} state={:?} current_leader={:?}",
-                            m.id, m.state, m.current_leader
-                        );
-                    }
-                }
-                panic!("no leader elected within {timeout:?}");
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: poll interval inside leader-election loop; openraft exposes no ready-signal channel
-        }
+            Err(format!(
+                "no leader elected; (node, state, current_leader): {:?}",
+                self.engines
+                    .iter()
+                    .filter_map(|e| e.raft_metrics())
+                    .map(|m| (m.id, m.state, m.current_leader))
+                    .collect::<Vec<_>>()
+            ))
+        })
+        .await
     }
 
     /// Index of `node_id` within `engines`/`faults`.
@@ -270,43 +276,28 @@ impl TestCluster {
             .current_term
     }
 
-    /// Polls until some node other than `excluded` reports *itself* as
-    /// leader. Returns that node's ID, or `None` on timeout.
-    async fn wait_for_leader_excluding(&self, excluded: u64, timeout: Duration) -> Option<u64> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            for engine in &self.engines {
-                if let Some(m) = engine.raft_metrics() {
-                    if m.id != excluded && m.current_leader == Some(m.id) {
-                        return Some(m.id);
-                    }
-                }
-            }
-            if Instant::now() > deadline {
-                return None;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: poll interval inside leader-election loop; openraft exposes no ready-signal channel
-        }
+    fn leader_excluding(&self, excluded: u64) -> Option<u64> {
+        self.engines
+            .iter()
+            .filter_map(|e| e.raft_metrics())
+            .find(|m| m.id != excluded && m.current_leader == Some(m.id))
+            .map(|m| m.id)
     }
 
-    /// Polls until every node in `positions` has applied at least `target`.
-    async fn wait_applied_on(&self, positions: &[usize], target: u64, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let ok = positions.iter().all(|&p| {
+    fn applied_on(&self, positions: &[usize], target: u64) -> Result<(), Vec<u64>> {
+        let applied: Vec<u64> = positions
+            .iter()
+            .map(|&p| {
                 self.engines[p]
                     .raft_metrics()
                     .and_then(|m| m.last_applied.map(|l| l.index))
                     .unwrap_or(0)
-                    >= target
-            });
-            if ok {
-                return true;
-            }
-            if Instant::now() > deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: poll interval inside replication-convergence loop; log commit is async with no notification hook
+            })
+            .collect();
+        if applied.iter().all(|&a| a >= target) {
+            Ok(())
+        } else {
+            Err(applied)
         }
     }
 
@@ -382,31 +373,27 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
     // index that excludes the final write(s); followers then pass the convergence
     // check prematurely and reads return None for the last key(s).
     let needed = initial_applied + 10;
-    let leader_target = {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let idx = leader
-                .raft_metrics()
-                .and_then(|m| m.last_applied.map(|l| l.index))
-                .unwrap_or(0);
-            if idx >= needed {
-                break idx;
-            }
-            assert!(
-                Instant::now() <= deadline,
+    let leader_target = poll::eventually(Duration::from_secs(5), async || {
+        let idx = leader
+            .raft_metrics()
+            .and_then(|m| m.last_applied.map(|l| l.index))
+            .unwrap_or(0);
+        if idx >= needed {
+            Ok(idx)
+        } else {
+            Err(format!(
                 "leader last_applied {idx} never reached {needed} \
-                 (initial={initial_applied} + 10 puts) within 5 s"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await; // AUDIT: justified-sleep: polling leader apply; openraft has no per-step completion signal
+                 (initial={initial_applied} + 10 puts)"
+            ))
         }
-    };
+    })
+    .await;
     assert!(
         leader_target >= needed,
         "leader last_applied {leader_target} < {needed} after 10 puts"
     );
 
-    let converge_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    poll::eventually(Duration::from_secs(10), async || {
         let all_caught_up = cluster.engines.iter().all(|engine| {
             engine
                 .raft_metrics()
@@ -415,23 +402,21 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
                 >= leader_target
         });
         if all_caught_up {
-            break;
+            Ok(())
+        } else {
+            Err(format!(
+                "replication did not converge to last_applied >= {leader_target}; \
+                 (node, last_applied, last_log_index): {:?}",
+                cluster
+                    .engines
+                    .iter()
+                    .filter_map(|e| e.raft_metrics())
+                    .map(|m| (m.id, m.last_applied.map(|l| l.index), m.last_log_index))
+                    .collect::<Vec<_>>()
+            ))
         }
-        if Instant::now() > converge_deadline {
-            for engine in &cluster.engines {
-                if let Some(m) = engine.raft_metrics() {
-                    eprintln!(
-                        "node {} last_applied={:?} last_log_index={:?}",
-                        m.id,
-                        m.last_applied.map(|l| l.index),
-                        m.last_log_index
-                    );
-                }
-            }
-            panic!("replication did not converge to last_applied >= {leader_target} within 10 s");
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: poll interval inside replication-convergence loop; log commit is async with no notification hook
-    }
+    })
+    .await;
 
     // Per-node read consistency: every key must be present and equal on each
     // node, regardless of leader/follower role.
@@ -486,12 +471,15 @@ async fn cluster_with_committed_baseline(
         .and_then(|m| m.last_applied.map(|l| l.index))
         .unwrap_or(0);
     let all: Vec<usize> = (0..cluster.engines.len()).collect();
-    assert!(
-        cluster
-            .wait_applied_on(&all, applied, Duration::from_secs(15))
-            .await,
-        "baseline did not converge on all three nodes before the fault was injected"
-    );
+    poll::eventually(Duration::from_secs(15), async || {
+        cluster.applied_on(&all, applied).map_err(|seen| {
+            format!(
+                "baseline did not converge on all three nodes before the fault was injected: \
+                 applied {seen:?}"
+            )
+        })
+    })
+    .await;
     (cluster, leader_id, applied)
 }
 
@@ -539,17 +527,17 @@ async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_s
     }
 
     // ── 1. The majority elects a replacement, at a higher term ───────────────
-    let new_leader_id = cluster
-        .wait_for_leader_excluding(old_leader_id, Duration::from_secs(25))
-        .await
-        .unwrap_or_else(|| {
-            panic!(
+    let new_leader_id = poll::eventually(Duration::from_secs(25), async || {
+        cluster.leader_excluding(old_leader_id).ok_or_else(|| {
+            format!(
                 "FAILOVER FAIL: node {old_leader_id} was isolated from both peers over the real \
                  gRPC transport, yet the remaining majority never elected a replacement within \
                  25 s. Either the partition is not being injected (check PeerFaults::plan) or \
                  election is not happening"
             )
-        });
+        })
+    })
+    .await;
     let new_term = cluster.current_term(new_leader_id);
     assert!(
         new_term > old_term,
@@ -595,13 +583,15 @@ async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_s
         .raft_metrics()
         .and_then(|m| m.last_applied.map(|l| l.index))
         .unwrap_or(0);
-    assert!(
-        cluster
-            .wait_applied_on(&[isolated_pos], target, Duration::from_secs(20))
-            .await,
-        "FAILOVER FAIL: deposed node {old_leader_id} never caught up to index {target} after \
-         the partition healed"
-    );
+    poll::eventually(Duration::from_secs(20), async || {
+        cluster.applied_on(&[isolated_pos], target).map_err(|seen| {
+            format!(
+                "FAILOVER FAIL: deposed node {old_leader_id} never caught up to index {target} \
+                 after the partition healed: applied {seen:?}"
+            )
+        })
+    })
+    .await;
     assert_eq!(
         cluster.engines[isolated_pos]
             .get(&realm, b"post-failover")
@@ -739,12 +729,15 @@ async fn transfer_leadership_moves_leadership_off_this_node() {
         .raft_metrics()
         .and_then(|m| m.last_applied.map(|l| l.index))
         .unwrap_or(0);
-    assert!(
-        cluster
-            .wait_applied_on(&all, target, Duration::from_secs(20))
-            .await,
-        "STEP-DOWN FAIL: the post-step-down write did not converge on all three nodes"
-    );
+    poll::eventually(Duration::from_secs(20), async || {
+        cluster.applied_on(&all, target).map_err(|seen| {
+            format!(
+                "STEP-DOWN FAIL: the post-step-down write did not converge on all three nodes: \
+                 applied {seen:?}"
+            )
+        })
+    })
+    .await;
 
     cluster.shutdown();
 }
@@ -815,18 +808,18 @@ async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
     let cluster_id = cluster.engines[0]
         .cluster_id()
         .expect("node 1 initialised the cluster under a cluster ID");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while cluster
-        .engines
-        .iter()
-        .any(|e| e.cluster_id() != Some(cluster_id))
-    {
-        assert!(
-            Instant::now() < deadline,
-            "a follower did not adopt the cluster ID"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: poll interval; a follower adopts the cluster ID on its first AppendEntries, which has no notification hook
-    }
+    poll::eventually(Duration::from_secs(15), async || {
+        if cluster
+            .engines
+            .iter()
+            .any(|e| e.cluster_id() != Some(cluster_id))
+        {
+            Err("a follower did not adopt the cluster ID")
+        } else {
+            Ok(())
+        }
+    })
+    .await;
 
     let addr = |node: u64| {
         cluster.engines[0]

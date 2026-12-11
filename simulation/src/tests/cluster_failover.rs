@@ -32,6 +32,8 @@ use hearth::cluster::{HearthLogStore, HearthNode, HearthRaftConfig, HearthStateM
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
+use super::poll;
+
 // ── Shared registry types ─────────────────────────────────────────────────────
 
 type NodeRegistry = Arc<Mutex<HashMap<u64, openraft::Raft<HearthRaftConfig>>>>;
@@ -284,20 +286,17 @@ impl TestCluster {
             .expect("initialize cluster");
 
         // Wait up to 5 s for a leader to emerge.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        poll::eventually(Duration::from_secs(5), async || {
             let has_leader = nodes
                 .iter()
                 .any(|n| n.raft().metrics().borrow().current_leader.is_some());
             if has_leader {
-                break;
+                Ok(())
+            } else {
+                Err("no leader elected during cluster setup")
             }
-            assert!(
-                Instant::now() < deadline,
-                "no leader elected within 5 s during cluster setup"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
-        }
+        })
+        .await;
 
         let realm = RealmId::new(Uuid::new_v4());
         TestCluster {
@@ -342,16 +341,18 @@ impl TestCluster {
             key: key.to_vec(),
             value: value.to_vec(),
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(idx) = self.leader_idx_excluding(exclude) {
-                if let Ok(resp) = self.nodes[idx].raft().client_write(cmd.clone()).await {
-                    return resp.log_id.index;
-                }
-            }
-            assert!(Instant::now() < deadline, "write_kv timed out after 5 s");
-            tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
-        }
+        poll::eventually(Duration::from_secs(5), async || {
+            let idx = self
+                .leader_idx_excluding(exclude)
+                .ok_or("write_kv: no leader")?;
+            self.nodes[idx]
+                .raft()
+                .client_write(cmd.clone())
+                .await
+                .map(|resp| resp.log_id.index)
+                .map_err(|_| "write_kv: the write did not commit")
+        })
+        .await
     }
 
     /// Read a key directly from a node's storage (bypasses Raft read path).
@@ -423,21 +424,23 @@ impl TestCluster {
 
     /// Wait until all listed node indices have applied at least `min_index`.
     async fn wait_applied_on(&self, indices: &[usize], min_index: u64, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let all_ok = indices.iter().all(|&i| {
-                let m = self.nodes[i].raft().metrics().borrow().clone();
-                m.last_applied.as_ref().map(|id| id.index).unwrap_or(0) >= min_index
-            });
-            if all_ok {
-                break;
+        poll::eventually(timeout, async || {
+            let applied: Vec<u64> = indices
+                .iter()
+                .map(|&i| {
+                    let m = self.nodes[i].raft().metrics().borrow().clone();
+                    m.last_applied.as_ref().map(|id| id.index).unwrap_or(0)
+                })
+                .collect();
+            if applied.iter().all(|&a| a >= min_index) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "nodes did not reach applied index {min_index}: applied {applied:?}"
+                ))
             }
-            assert!(
-                Instant::now() < deadline,
-                "nodes did not reach applied index {min_index} within timeout"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-        }
+        })
+        .await;
     }
 
     /// Wait until all nodes have applied at least `min_index`.
@@ -522,9 +525,6 @@ async fn simulation_partition_and_convergence() {
     cluster
         .wait_applied(last_idx, Duration::from_secs(10))
         .await;
-
-    // Small propagation buffer before asserting storage reads.
-    tokio::time::sleep(Duration::from_millis(200)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
 
     // Verify convergence on all applied indices.
     let applied: Vec<u64> = cluster
@@ -625,18 +625,13 @@ async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
     );
 
     // ── Property 2: the majority elects a new leader at a higher term ────────
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let new_leader_pos = loop {
-        if let Some(pos) = cluster.leader_idx_excluding(&[old_leader_id]) {
-            break pos;
-        }
-        assert!(
-            Instant::now() < deadline,
+    let new_leader_pos = poll::eventually(Duration::from_secs(10), async || {
+        cluster.leader_idx_excluding(&[old_leader_id]).ok_or(
             "SPLIT-BRAIN FAIL: the majority side never elected a replacement leader \
-             within 10 s after the leader was isolated"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
-    };
+             after the leader was isolated",
+        )
+    })
+    .await;
     let new_leader_id = cluster.nodes[new_leader_pos].id;
     let new_term = cluster.nodes[new_leader_pos]
         .raft()
@@ -722,17 +717,12 @@ async fn simulation_leader_kill_and_election() {
 
     // AC-2(a): new leader must emerge within 10 s.
     let election_start = Instant::now();
-    let deadline = election_start + Duration::from_secs(10);
-    loop {
-        if cluster.leader_idx_excluding(&[killed_id]).is_some() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "AC-2 FAIL: no new leader elected within 10 s after leader kill"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-    }
+    poll::eventually(Duration::from_secs(10), async || {
+        cluster
+            .leader_idx_excluding(&[killed_id])
+            .ok_or("AC-2 FAIL: no new leader elected after leader kill")
+    })
+    .await;
     let election_ms = election_start.elapsed().as_millis();
 
     // AC-2(b): write 3 more tokens on the new leader (retry path exercises
@@ -754,7 +744,6 @@ async fn simulation_leader_kill_and_election() {
     cluster
         .wait_applied_on(&survivors, last_idx, Duration::from_secs(5))
         .await;
-    tokio::time::sleep(Duration::from_millis(200)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
 
     // All 6 tokens must be readable on both surviving nodes.
     for &sidx in &survivors {
@@ -817,28 +806,29 @@ async fn simulation_rolling_restart_zero_errors() {
     }
     cluster.wait_applied(last_idx, Duration::from_secs(5)).await;
 
-    let mut read_errors: u64 = 0;
-
     for restart_pos in 0..3usize {
         // Shut down the node, remove it from routing, and release its storage engine so
         // the exclusive `data_dir` lock is free for the reopen below.
         let restart_id = cluster.crash_node(restart_pos).await;
 
         // While the node is down, verify the two peers serve reads without error.
-        for _ in 0..5 {
+        poll::throughout(Duration::from_millis(250), async || {
             for peer_pos in 0..3usize {
                 if peer_pos == restart_pos {
                     continue;
                 }
                 for i in 0u8..5 {
-                    match cluster.nodes[peer_pos].storage().get(&cluster.realm, &[i]) {
-                        Ok(_) => {}
-                        Err(_) => read_errors += 1,
+                    if let Err(e) = cluster.nodes[peer_pos].storage().get(&cluster.realm, &[i]) {
+                        return Err(format!(
+                            "AC-3 FAIL: read error on node {} while node {restart_id} was down: {e}",
+                            cluster.nodes[peer_pos].id
+                        ));
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft leader election, no event-driven alternative
-        }
+            Ok(())
+        })
+        .await;
 
         // Reopen the node from the same on-disk state (simulates process restart).
         let log_store =
@@ -868,24 +858,19 @@ async fn simulation_rolling_restart_zero_errors() {
         cluster.restore_node(restart_pos, restarted.clone(), Arc::clone(&storage));
 
         // Wait for the restarted node to catch up before continuing.
-        let catch_up_deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        poll::eventually(Duration::from_secs(10), async || {
             let m = restarted.metrics().borrow().clone();
             if m.last_applied.as_ref().map(|id| id.index).unwrap_or(0) >= last_idx {
-                break;
+                Ok(())
+            } else {
+                Err(format!(
+                    "AC-3 FAIL: restarted node {restart_id} did not rejoin: {:?}",
+                    m.last_applied
+                ))
             }
-            assert!(
-                Instant::now() < catch_up_deadline,
-                "AC-3 FAIL: restarted node {restart_id} did not rejoin within 10 s"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-        }
+        })
+        .await;
     }
-
-    assert_eq!(
-        read_errors, 0,
-        "AC-3 FAIL: {read_errors} read errors observed during rolling restart window"
-    );
 }
 
 // ── AC-4: Snapshot catch-up for a cold follower ───────────────────────────────
@@ -943,7 +928,17 @@ async fn simulation_snapshot_catchup_new_follower() {
         .expect("trigger snapshot");
 
     // Allow the snapshot to build and log purge to settle.
-    tokio::time::sleep(Duration::from_millis(500)).await; // AUDIT: justified-sleep: waiting for snapshot install completion, no event-driven alternative
+    poll::eventually(Duration::from_secs(10), async || {
+        let purged = cluster.nodes[leader_idx].raft().metrics().borrow().purged;
+        if purged.is_some_and(|p| p.index >= last_idx) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the leader did not purge its log up to {last_idx}: purged {purged:?}"
+            ))
+        }
+    })
+    .await;
 
     // Heal partition — cold node reconnects with empty log (no prior state).
     for &pid in &peer_ids {
@@ -951,20 +946,19 @@ async fn simulation_snapshot_catchup_new_follower() {
     }
 
     // AC-4 parity gate: cold node must catch up within 30 s via snapshot install.
-    let parity_deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    poll::eventually(Duration::from_secs(30), async || {
         let m = cluster.nodes[cold_idx].raft().metrics().borrow().clone();
         let applied = m.last_applied.as_ref().map(|id| id.index).unwrap_or(0);
         if applied >= last_idx {
-            break;
+            Ok(())
+        } else {
+            Err(format!(
+                "AC-4 FAIL: cold node {cold_id} has not reached applied index {last_idx} \
+                 (current applied = {applied})"
+            ))
         }
-        assert!(
-            Instant::now() < parity_deadline,
-            "AC-4 FAIL: cold node {cold_id} has not reached applied index {last_idx} \
-             within 30 s (current applied = {applied})"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await; // AUDIT: justified-sleep: polling Raft state convergence, no event-driven alternative
-    }
+    })
+    .await;
 
     // Verify data by reopening storage from disk: snapshot install atomically renames a
     // freshly-replayed directory over `data_dir`, so the cold node's original `Arc` still
@@ -1031,20 +1025,11 @@ async fn simulation_restart_after_log_purge() {
     let leader = cluster.leader_idx().expect("leader");
     let follower = (0..3).find(|&i| i != leader).expect("a follower");
     // The follower's own snapshot policy purges its log too.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while cluster.nodes[follower]
-        .raft()
-        .metrics()
-        .borrow()
-        .purged
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the follower never purged its log"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await; // AUDIT: justified-sleep: polling Raft metrics, no event-driven alternative
-    }
+    poll::eventually(Duration::from_secs(10), async || {
+        let purged = cluster.nodes[follower].raft().metrics().borrow().purged;
+        purged.ok_or("the follower never purged its log")
+    })
+    .await;
 
     let restart_id = cluster.crash_node(follower).await;
     let log_store = HearthLogStore::open(&cluster.nodes[follower].log_db_path).expect("reopen log");
@@ -1069,19 +1054,17 @@ async fn simulation_restart_after_log_purge() {
     .expect("a follower whose log was purged must restart in place");
     // Before it is reachable again (not yet registered), its applied index
     // can only come from its own disk.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !restarted
-        .metrics()
-        .borrow()
-        .last_applied
-        .is_some_and(|l| l.index >= last_idx)
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the restarted node resumes from its persisted applied index"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await; // AUDIT: justified-sleep: polling Raft metrics, no event-driven alternative
-    }
+    poll::eventually(Duration::from_secs(2), async || {
+        let applied = restarted.metrics().borrow().last_applied;
+        if applied.is_some_and(|l| l.index >= last_idx) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the restarted node resumes from its persisted applied index: {applied:?}"
+            ))
+        }
+    })
+    .await;
     cluster.register(restart_id, restarted.clone());
     cluster.restore_node(follower, restarted, Arc::clone(&storage));
 
@@ -1224,14 +1207,14 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
         )
         .await
         .expect("add learner");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !fs.config.killed() {
-        assert!(
-            Instant::now() < deadline,
-            "{kill:?}: the kill never landed in the install"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await; // AUDIT: justified-sleep: polling for the injected kill, no event-driven alternative
-    }
+    poll::eventually(Duration::from_secs(30), async || {
+        if fs.config.killed() {
+            Ok(())
+        } else {
+            Err(format!("{kill:?}: the kill never landed in the install"))
+        }
+    })
+    .await;
     // The process is gone.
     cluster.unregister(id);
     let _ = learner.shutdown().await;

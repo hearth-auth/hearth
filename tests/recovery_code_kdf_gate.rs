@@ -191,11 +191,12 @@ async fn recovery_codes_are_checked_inside_the_kdf_gate() {
 
     // Hold the only permit; the signal fires from inside the gated closure.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
         let _ = hearth::identity::gate()
             .run(move || {
                 let _ = tx.send(());
-                std::thread::sleep(Duration::from_millis(1500)); // AUDIT: justified-sleep: holds the only KDF permit so the test can verify shedding while it is occupied
+                let _ = released.recv();
             })
             .await;
     });
@@ -208,6 +209,7 @@ async fn recovery_codes_are_checked_inside_the_kdf_gate() {
         "a recovery-code check must wait for a KDF permit and be shed, not hash ungated"
     );
 
+    drop(release);
     holder.await.expect("holder joins");
     let status_free = submit_recovery_code(&app, &pending, "NOT-A-REAL-RECOVERY-CODE").await;
     assert_eq!(

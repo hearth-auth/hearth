@@ -19,6 +19,8 @@
 
 mod cluster_fixture;
 mod common;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -386,6 +388,13 @@ impl Fixture {
     /// Sends one request as `caller`, checks it against the spec, and
     /// returns the status and the response body (`null` when empty).
     async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let (status, value) = self.request(method, path, body.as_ref()).await;
+        self.spec
+            .exchange(method, path, body.as_ref(), status, &value, &mut self.errs);
+        (status, value)
+    }
+
+    async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
         let (realm, token) = self.caller.clone().expect("set a caller first");
         let req = Request::builder()
             .method(method)
@@ -393,17 +402,12 @@ impl Fixture {
             .header("content-type", "application/json")
             .header("x-realm-id", realm.as_uuid().to_string())
             .header("authorization", format!("Bearer {token}"))
-            .body(
-                body.as_ref()
-                    .map_or_else(Body::empty, |b| Body::from(b.to_string())),
-            )
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
             .expect("request");
         let resp = self.app.clone().oneshot(req).await.expect("oneshot");
         let status = resp.status().as_u16();
         let bytes = to_bytes(resp.into_body(), 1 << 22).await.expect("body");
         let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        self.spec
-            .exchange(method, path, body.as_ref(), status, &value, &mut self.errs);
         (status, value)
     }
 
@@ -416,16 +420,25 @@ impl Fixture {
         path: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            let (status, value) = self.send(method, path, body.clone()).await;
-            let not_caught_up = status == 409 && value["reason"] == "not_caught_up";
-            if !not_caught_up || tokio::time::Instant::now() >= deadline {
-                return (status, value);
+        let refusals = std::cell::RefCell::new(Vec::new());
+        let this = &*self;
+        let (status, value) = poll::eventually(Duration::from_secs(30), || async {
+            let (status, value) = this.request(method, path, body.as_ref()).await;
+            if status == 409 && value["reason"] == "not_caught_up" {
+                refusals.borrow_mut().push(value.clone());
+                Err(value)
+            } else {
+                Ok((status, value))
             }
-            // AUDIT: justified-sleep: retry interval while the learner catches up; readiness is read from metrics reports
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        })
+        .await;
+        for refusal in refusals.into_inner() {
+            self.spec
+                .exchange(method, path, body.as_ref(), 409, &refusal, &mut self.errs);
         }
+        self.spec
+            .exchange(method, path, body.as_ref(), status, &value, &mut self.errs);
+        (status, value)
     }
 
     async fn get(&mut self, path: &str) -> Value {

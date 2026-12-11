@@ -4,6 +4,8 @@
 //! through the public `IdentityEngine` trait.
 
 mod common;
+#[path = "common/poll.rs"]
+mod poll;
 #[cfg(feature = "dev-endpoints")]
 #[path = "support/server_output.rs"]
 mod server_output;
@@ -197,18 +199,17 @@ async fn oidc_authorization_code_flow_via_http() {
 
     // Wait for server to be ready
     let start = std::time::Instant::now();
-    let timeout = Duration::from_secs(10);
-    while start.elapsed() < timeout {
-        if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-            break;
-        }
-        // Short backoff between TCP probe attempts. The only way to detect
-        // server readiness is to probe the socket; tokio::time::advance
-        // would not help because server startup is real OS-process I/O, not
-        // timer-gated. This sleep is conditional on the poll loop continuing.
-        // AUDIT: justified-sleep: bounded by outer TCP-probe poll loop (HEA-571).
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    poll::eventually(Duration::from_secs(10), async || {
+        std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+            .map(drop)
+            .map_err(|e| {
+                format!(
+                    "{e}\n--- server output, last 80 lines ---\n{}",
+                    server_output.tail(80)
+                )
+            })
+    })
+    .await;
 
     let base = format!("http://127.0.0.1:{port}");
     let http_client = reqwest::Client::new();

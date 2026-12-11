@@ -725,7 +725,6 @@ fn measure_looping_leader_inter_fsync_gap() {
     // RUN_MS *is* the measurement window: this benchmark derives fsync rate and batch size
     // from ops observed over a fixed wall-clock interval, so there is no condition to poll
     // for — replacing the sleep would void the measurement.
-    // AUDIT: justified-sleep: fixed wall-clock measurement window; no condition to poll for.
     std::thread::sleep(Duration::from_millis(RUN_MS));
     stop.store(true, Ordering::Relaxed);
     for h in handles {

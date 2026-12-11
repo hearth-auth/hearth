@@ -84,7 +84,7 @@ fn wait_until(deadline: Duration, mut done: impl FnMut() -> bool) -> bool {
         if Instant::now() >= end {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(10)); // AUDIT: justified-sleep: polling a thread count and load counters, which give no event to wait on
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

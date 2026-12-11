@@ -16,6 +16,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
+#[path = "common/poll.rs"]
+mod poll;
 
 use std::sync::Arc;
 use std::time::Duration;
