@@ -1,12 +1,3 @@
-//! User creation has its own admission limit (#446).
-//!
-//! Creating a user hashes no password, so it takes no KDF permit (#439). That
-//! left creates with no concurrency limit: under overload they queued in the
-//! blocking pool that logins share. Every REST and SCIM create route now takes
-//! a permit from the user-create gate first. With the gate full, the next
-//! create answers `503` with `Retry-After` once the queue wait passes, and
-//! the same create succeeds as soon as a permit is free again.
-
 mod common;
 
 use std::sync::Arc;
@@ -65,7 +56,6 @@ async fn admin_token(harness: &common::TestHarness, realm: &RealmId) -> String {
         .to_string()
 }
 
-/// One create request per entry point. `i` keeps the addresses unique.
 fn create_requests(realm: &RealmId, token: &str, i: usize) -> Vec<(&'static str, Request<Body>)> {
     let post = |uri: &str, content_type: &str, body: serde_json::Value| {
         Request::builder()
@@ -127,7 +117,6 @@ fn create_requests(realm: &RealmId, token: &str, i: usize) -> Vec<(&'static str,
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_user_create_limit_sheds_every_create_route_with_503_and_retry_after() {
-    // nextest runs this in its own process, so it wins the OnceLock.
     assert!(hearth::identity::init_user_create_gate(
         UserCreateGateConfig {
             max_in_flight: 1,
@@ -145,7 +134,6 @@ async fn a_full_user_create_limit_sheds_every_create_route_with_503_and_retry_af
         h.audit_arc(),
     )));
 
-    // Hold the gate's only permit, as an in-flight create would.
     let held = hearth::identity::user_create_gate()
         .admit()
         .await
@@ -176,8 +164,6 @@ async fn a_full_user_create_limit_sheds_every_create_route_with_503_and_retry_af
         );
     }
 
-    // Free the permit: the same routes now create, so the 503s came from the
-    // gate and not from an unrelated failure.
     drop(held);
     let mut served = Vec::new();
     for (route, req) in create_requests(&realm, &token, 1) {
@@ -192,8 +178,6 @@ async fn a_full_user_create_limit_sheds_every_create_route_with_503_and_retry_af
     );
 }
 
-/// A web router over one realm (`solo`) with open self-registration. The
-/// returned directory holds its storage.
 fn registration_rig() -> (axum::Router, tempfile::TempDir) {
     use hearth::core::{Clock, SystemClock};
     use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
@@ -272,8 +256,6 @@ fn registration_rig() -> (axum::Router, tempfile::TempDir) {
     (app, temp)
 }
 
-/// `POST /ui/register` for a fresh address. Dev mode skips the CSRF
-/// double-submit check.
 fn register(i: usize) -> Request<Body> {
     Request::builder()
         .method("POST")
@@ -287,11 +269,6 @@ fn register(i: usize) -> Request<Body> {
         .expect("request")
 }
 
-/// A self-registration creates a user too: with the user-create limit full,
-/// `POST /ui/register` is shed with the themed `503` page and `Retry-After`,
-/// and goes through once a permit is free. It takes the create permit only
-/// once it holds a KDF permit, so it does not wait for one: it is shed at
-/// once, not after the user-create queue wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_user_create_limit_sheds_self_registration_with_503_and_retry_after() {
     let create_queue_wait = Duration::from_secs(10);
@@ -333,12 +310,6 @@ async fn a_full_user_create_limit_sheds_self_registration_with_503_and_retry_aft
     );
 }
 
-/// A registration that waits for a KDF permit holds no user-create permit
-/// (#446 review). Holding one there would let a login surge, which fills the
-/// KDF queue, use up the create limit and shed admin and SCIM creates that
-/// hash nothing. The registration takes its create permit only once it holds
-/// a KDF permit, so one that the KDF gate sheds never touches the create gate:
-/// no permit taken and no queue wait recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_registration_waiting_for_a_kdf_permit_holds_no_user_create_permit() {
     const CREATE_PERMITS: usize = 4;
@@ -363,7 +334,6 @@ async fn a_registration_waiting_for_a_kdf_permit_holds_no_user_create_permit() {
             .get_sample_count()
     };
 
-    // Hold the only KDF permit until `release` is sent.
     let (release, held_until) = std::sync::mpsc::channel::<()>();
     let (entered, kdf_held) = tokio::sync::oneshot::channel::<()>();
     let holder = tokio::spawn(async move {

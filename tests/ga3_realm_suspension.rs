@@ -1,22 +1,3 @@
-//! GA audit round 3 — realm suspension, the incident-response freeze control.
-//!
-//! Once gRPC `UpdateRealm` was refused (realms are YAML-managed, G-7) nothing
-//! could suspend or reinstate a realm. Owner decision: dedicated operations,
-//! `POST /admin/realms/{id}/suspend` / `unsuspend` and the gRPC twins
-//! `SuspendRealm` / `UnsuspendRealm`:
-//!
-//! - only a system-realm admin (`hearth.realm.admin` or `hearth.admin`) may
-//!   call them, subject to the same realm scope as other cross-realm realm
-//!   operations;
-//! - the system realm itself cannot be suspended;
-//! - suspension reuses `RealmStatus::Suspended`: tokens issued before it stop
-//!   validating, sessions are revoked and no new session starts; unsuspend
-//!   restores service;
-//! - every transition is audited with the actor and the old and new status;
-//! - YAML reconciliation does not undo a runtime suspension.
-//!
-//! The gRPC twins are driven in `ga3_realm_suspension_grpc.rs`.
-
 mod common;
 
 use std::collections::HashMap;
@@ -35,8 +16,6 @@ use hearth::identity::{
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
-
-// ── fixture ──────────────────────────────────────────────────────────────────
 
 fn system_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
@@ -126,7 +105,6 @@ impl Fixture {
             .to_string())
     }
 
-    /// A system-realm `realm.admin` (holds `hearth.admin`): `(user, token)`.
     fn operator(&self) -> (UserId, String) {
         let id = self.user(&system_realm(), &["realm.admin"]);
         let token = self.token(&system_realm(), &id).expect("operator token");
@@ -183,10 +161,6 @@ impl Fixture {
     }
 }
 
-// ── REST ─────────────────────────────────────────────────────────────────────
-
-/// The freeze: a token issued before suspension is refused after it, no new
-/// session starts, and unsuspend restores service.
 #[tokio::test]
 async fn suspend_refuses_existing_tokens_and_unsuspend_restores() {
     let f = Fixture::new().await;
@@ -230,8 +204,6 @@ async fn suspend_refuses_existing_tokens_and_unsuspend_restores() {
         .expect("a fresh token validates after unsuspend");
 }
 
-/// Only a system-realm admin may suspend: a tenant's own superuser may not,
-/// nor may a system-realm sub-admin without `hearth.realm.admin`.
 #[tokio::test]
 async fn suspend_requires_a_system_realm_realm_admin() {
     let f = Fixture::new().await;
@@ -259,7 +231,6 @@ async fn suspend_requires_a_system_realm_realm_admin() {
     assert_eq!(f.status(&tenant), RealmStatus::Suspended);
 }
 
-/// The system realm is the operators' own home: it cannot be suspended.
 #[tokio::test]
 async fn system_realm_cannot_be_suspended() {
     let f = Fixture::new().await;
@@ -273,8 +244,6 @@ async fn system_realm_cannot_be_suspended() {
         .expect("the system realm keeps serving");
 }
 
-/// Archived realms belong to YAML reconciliation; suspend/unsuspend must not
-/// move them (unsuspend would otherwise revive a realm YAML removed).
 #[tokio::test]
 async fn archived_realm_cannot_be_suspended_or_unsuspended() {
     let f = Fixture::new().await;
@@ -298,8 +267,6 @@ async fn archived_realm_cannot_be_suspended_or_unsuspended() {
     assert_eq!(f.status(&tenant), RealmStatus::Archived);
 }
 
-/// Each transition is audited in the target realm with the actor and the old
-/// and new status.
 #[tokio::test]
 async fn suspension_transitions_are_audited() {
     let f = Fixture::new().await;
@@ -348,8 +315,6 @@ async fn suspension_transitions_are_audited() {
     );
 }
 
-/// A runtime suspension survives YAML reconciliation (startup or reload),
-/// even when the realm's YAML block changed and its config is rewritten.
 #[tokio::test]
 async fn reconcile_does_not_undo_a_runtime_suspension() {
     let f = Fixture::new().await;

@@ -1,18 +1,3 @@
-//! The ID token's `amr` claim names the sign-in methods the user proved
-//! (OIDC Core §2, values from RFC 8176) (#619).
-//!
-//! No flow filled `amr` after the SMS removal, so a relying party that needs
-//! MFA for a sensitive action could not check it from the token. The values:
-//!
-//! | Proved | `amr` |
-//! |--------|-------|
-//! | password | `pwd` |
-//! | TOTP or recovery code | `otp` |
-//! | passkey | `hwk`, `user` |
-//! | a second factor that the MFA policy accepts | `mfa` |
-//!
-//! An inbox (magic link, email OTP) has no RFC 8176 value and adds nothing.
-
 #[path = "support/browser.rs"]
 mod browser;
 
@@ -52,8 +37,6 @@ struct Rig {
     user: UserId,
 }
 
-/// A realm that offers TOTP and does not require MFA, one active user with a
-/// password, and a first-party client.
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -118,7 +101,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// The realm, its active user with a password, and a first-party client.
 fn seed_realm(identity: &dyn IdentityEngine) -> (RealmId, UserId, OAuthClient) {
     let realm = identity
         .create_realm(&CreateRealmRequest {
@@ -173,8 +155,6 @@ fn seed_realm(identity: &dyn IdentityEngine) -> (RealmId, UserId, OAuthClient) {
     (realm.id().clone(), user.id().clone(), client)
 }
 
-/// Enrols and confirms TOTP for the rig's user. Returns the secret and the
-/// time step the confirmation used, which replay protection now refuses.
 fn enrol_totp(rig: &Rig) -> (String, u64) {
     let enrollment = rig
         .identity
@@ -201,7 +181,6 @@ fn unix_secs() -> u64 {
         .as_secs()
 }
 
-/// RFC 6238 TOTP (SHA-1, 6 digits) for time step `step`.
 fn totp_code(secret_base32: &str, step: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -219,7 +198,6 @@ fn totp_code(secret_base32: &str, step: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Posts the real login form with the user's password.
 async fn post_password(browser: &mut Browser) -> Response {
     let page = body_text(browser.get("/ui/login").await).await;
     let mut fields = hidden_fields(&page, "/ui/login");
@@ -228,7 +206,6 @@ async fn post_password(browser: &mut Browser) -> Response {
     browser.post_form("/ui/login", &fields).await
 }
 
-/// Answers the TOTP form on `page` with the code for `step`.
 async fn answer_totp(browser: &mut Browser, page: &str, secret: &str, step: u64) {
     let mut fields = hidden_fields(page, "/ui/mfa-challenge");
     fields.push(("code".to_string(), totp_code(secret, step)));
@@ -240,8 +217,6 @@ async fn answer_totp(browser: &mut Browser, page: &str, secret: &str, step: u64)
     );
 }
 
-/// A browser with a session made directly with `proof`, as a sign-in path
-/// that proved it would leave.
 fn browser_with_session(rig: &Rig, proof: MfaProof) -> Browser {
     let session = rig
         .identity
@@ -266,8 +241,6 @@ fn browser_with_session(rig: &Rig, proof: MfaProof) -> Browser {
     browser
 }
 
-/// Runs the browser authorization, exchanges the code, and returns the ID
-/// token's `amr`, sorted. Empty when the token has no `amr`.
 async fn amr_after_authorize(rig: &Rig, browser: &mut Browser) -> Vec<String> {
     let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
         &ring::digest::SHA256,
@@ -349,7 +322,6 @@ async fn a_password_and_totp_sign_in_gives_amr_pwd_otp_mfa() {
     let (secret, used_step) = enrol_totp(&rig);
     let mut browser = Browser::new(rig.ui.clone());
     let resp = post_password(&mut browser).await;
-    // A user with TOTP gets the login page back with the TOTP form shown.
     assert_eq!(resp.status(), StatusCode::OK, "the TOTP form is shown");
     let page = body_text(resp).await;
     answer_totp(&mut browser, &page, &secret, used_step + 1).await;

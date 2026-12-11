@@ -1,13 +1,3 @@
-//! `admin_sv_bump_all` (realm-wide session invalidation) must require
-//! `hearth.admin`, as its own doc states.
-//!
-//! Before the fix the route checked only `hearth.realm.admin`. So a reduced
-//! realm sub-admin could force-log-out every session in the realm at once — a
-//! mass-revocation / denial-of-service lever. The single-session bump path
-//! already carries a per-session owner ceiling (`require_session_owner_ceiling`).
-//! The realm-wide path carries no per-session ceiling, because it hits every
-//! session, so the route is superuser-only instead.
-
 mod common;
 
 use std::sync::Arc;
@@ -33,8 +23,6 @@ impl Fixture {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         h.rbac().seed_realm(&realm).expect("seed realm");
-        // Session versioning must be on. Otherwise sv-bump-all answers 404
-        // before it can answer 200 for an authorized caller.
         let current = h
             .identity()
             .get_realm(&realm)
@@ -116,7 +104,6 @@ impl Fixture {
             .to_string()
     }
 
-    /// A token for a fresh admin that holds exactly `role`.
     fn admin(&self, role: &str) -> String {
         let id = self.user("admin");
         self.assign(&id, role);
@@ -141,8 +128,6 @@ impl Fixture {
     }
 }
 
-/// A reduced realm sub-admin (`hearth.realm.admin`, no `hearth.admin`) must not
-/// bump every session in the realm. The route is superuser-only.
 #[tokio::test]
 async fn realm_sub_admin_cannot_sv_bump_all() {
     let f = Fixture::new().await;
@@ -155,7 +140,6 @@ async fn realm_sub_admin_cannot_sv_bump_all() {
     );
 }
 
-/// A `hearth.admin` superuser (seeded `realm.admin`) may bump every session.
 #[tokio::test]
 async fn superuser_may_sv_bump_all() {
     let f = Fixture::new().await;

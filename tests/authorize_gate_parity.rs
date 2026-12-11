@@ -1,25 +1,3 @@
-//! Every browser authorization branch runs the same gates.
-//!
-//! `GET /ui/oauth/authorize` has four ways to reach code issuance: a plain
-//! request, a signed request object (JAR, RFC 9101), a pushed request
-//! (`request_uri`, RFC 9126) and the resume at the end of the required-action
-//! interstitial. Only the plain branch used to run the consent interstitial
-//! and honour `prompt`; the others issued a code straight away — a
-//! third-party client got a code without the user ever approving it. The PAR
-//! branch and the interstitial resumes also dropped the requested
-//! `response_mode`, so a `fragment` request got a plain query-string
-//! redirect. (The SMS-challenge interstitial these tests also drove was
-//! removed in Hearth 3.0.0; its resume tests now run through a required
-//! action.)
-//!
-//! And the required-action intercept read a user-lookup *error* as "no
-//! required actions", so a storage fault skipped a forced password change —
-//! one call deeper, a client or RBAC lookup error skipped the MFA enrolment a
-//! client or role mandates. A `prompt=none` request was redirected into the
-//! required-action interstitial instead of being refused.
-//!
-//! Each branch is driven through the public web router.
-
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,10 +45,6 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-// ---------------------------------------------------------------------------
-// Rig
-// ---------------------------------------------------------------------------
-
 fn null_email() -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
@@ -116,7 +90,6 @@ struct Rig {
     user_id: UserId,
 }
 
-/// A realm, an active user, and the web router.
 async fn rig() -> Rig {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity_arc();
@@ -126,7 +99,6 @@ async fn rig() -> Rig {
             config: Some(RealmConfig::default()),
         })
         .expect("realm");
-    // RFC 8707: a `resource` must name a protected resource of the realm.
     identity
         .register_protected_resource(
             realm.id(),
@@ -196,8 +168,6 @@ fn register(rig: &Rig, require_consent: bool, jwks: Option<String>) -> OAuthClie
                 redirect_uris: vec![REDIRECT.to_string()],
                 require_consent,
                 grant_types: vec!["authorization_code".to_string()],
-                // The consent gate is driven by the trust level (AUTHZ_EXPANSION):
-                // registration derives `require_consent` from it.
                 trust_level: if require_consent {
                     hearth::identity::ClientTrustLevel::ThirdParty
                 } else {
@@ -254,7 +224,6 @@ fn require_email_verification(rig: &Rig) {
         .expect("require email verification");
 }
 
-/// A signed UI session cookie (plus the CSRF cookie) for the rig's user.
 fn session_cookie(rig: &Rig) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -264,8 +233,6 @@ fn session_cookie(rig: &Rig) -> String {
             &rig.realm_id,
             &rig.user_id,
             &SessionContext {
-                // The user may hold a second factor, and a session must say it
-                // proved one (GA audit B4/B5): this stands for a completed login.
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
             },
@@ -314,8 +281,6 @@ async fn post_form(rig: &Rig, uri: &str, cookies: &str, body: String) -> Respons
         .expect("POST")
 }
 
-/// Where the browser goes next: `Location` of a redirect, or the target of a
-/// continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location(resp: &Response<Body>) -> String {
     let value = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION)
@@ -333,7 +298,6 @@ fn cookie_pair(resp: &Response<Body>, name: &str) -> Option<String> {
         .map(|v| v.split(';').next().unwrap_or("").to_string())
 }
 
-/// Parameters of a redirect `location`, from its query or its fragment.
 fn redirect_param(location: &str, name: &str, in_fragment: bool) -> Option<String> {
     let part = if in_fragment {
         location.split_once('#')?.1
@@ -345,7 +309,6 @@ fn redirect_param(location: &str, name: &str, in_fragment: bool) -> Option<Strin
         .map(|(_, v)| v.into_owned())
 }
 
-/// The response must be the consent interstitial, not a code.
 fn assert_consent_prompt(resp: &Response<Body>, what: &str) {
     assert_eq!(
         location(resp),
@@ -360,8 +323,6 @@ fn assert_consent_prompt(resp: &Response<Body>, what: &str) {
     );
 }
 
-/// Approves the pending consent ticket in `authorize_resp` and returns the
-/// consent POST's response.
 async fn approve_consent(
     rig: &Rig,
     cookies: &str,
@@ -370,7 +331,6 @@ async fn approve_consent(
     decide_consent(rig, cookies, authorize_resp, "approve").await
 }
 
-/// Submits `decision` for the pending consent ticket in `authorize_resp`.
 async fn decide_consent(
     rig: &Rig,
     cookies: &str,
@@ -393,8 +353,6 @@ async fn decide_consent(
     .await
 }
 
-/// A `private_key_jwt` assertion signed with the client's JWKS key: a
-/// client that registered a JWKS is confidential and authenticates with it.
 fn client_assertion(
     rig: &Rig,
     client: &OAuthClient,
@@ -429,9 +387,6 @@ fn client_assertion(
     )
 }
 
-/// Exchanges `code` and returns the access token's `aud`. A client that
-/// registered a JWKS (`pair`) authenticates with an assertion signed by it; a
-/// public client (`None`) authenticates by PKCE alone.
 fn exchanged_audience(
     rig: &Rig,
     client: &OAuthClient,
@@ -476,11 +431,6 @@ fn exchanged_audience(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Request builders, one per branch
-// ---------------------------------------------------------------------------
-
-/// A plain authorize URI with `extra` query parameters appended.
 fn plain_uri(client: &OAuthClient, extra: &str) -> String {
     format!(
         "/ui/oauth/authorize?client_id={}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb\
@@ -491,7 +441,6 @@ fn plain_uri(client: &OAuthClient, extra: &str) -> String {
     )
 }
 
-/// Registers a JWKS client and returns it with a signing key pair.
 fn jar_client(rig: &Rig, require_consent: bool) -> (OAuthClient, ring::signature::Ed25519KeyPair) {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -507,8 +456,6 @@ fn jar_client(rig: &Rig, require_consent: bool) -> (OAuthClient, ring::signature
     (register(rig, require_consent, Some(jwks)), pair)
 }
 
-/// A JAR authorize URI signed by `pair`, with `overrides` merged into the
-/// request object's claims and `outer` appended to the query string.
 fn jar_uri(
     rig: &Rig,
     client: &OAuthClient,
@@ -523,7 +470,6 @@ fn jar_uri(
     )
 }
 
-/// A request object signed by `pair`, with `overrides` merged into its claims.
 fn jar_jwt(
     rig: &Rig,
     client: &OAuthClient,
@@ -569,8 +515,6 @@ fn jar_jwt(
     format!("{input}.{sig}")
 }
 
-/// A pushed authorization request with the rig's defaults and no prompt,
-/// response mode, resource or request object.
 fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationRequest {
     hearth::identity::PushedAuthorizationRequest {
         organization: None,
@@ -589,7 +533,6 @@ fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationReq
     }
 }
 
-/// Pushes `request` and returns the `request_uri` authorize URI.
 fn push(rig: &Rig, request: &hearth::identity::PushedAuthorizationRequest) -> String {
     let pushed = rig
         .identity
@@ -602,7 +545,6 @@ fn push(rig: &Rig, request: &hearth::identity::PushedAuthorizationRequest) -> St
     )
 }
 
-/// Pushes an authorization request and returns the `request_uri` authorize URI.
 fn par_uri(
     rig: &Rig,
     client: &OAuthClient,
@@ -615,9 +557,6 @@ fn par_uri(
     push(rig, &request)
 }
 
-/// Completes the pending VERIFY_EMAIL action started by `authorize_resp`: the
-/// user follows the emailed link, then the action page sees the verified
-/// address, clears the action and resumes the authorization.
 async fn complete_email_verification(rig: &Rig, authorize_resp: &Response<Body>) -> Response<Body> {
     assert_eq!(location(authorize_resp), "/required-action/VERIFY_EMAIL");
     let ra = cookie_pair(authorize_resp, "hearth_ra_session").expect("RA cookie");
@@ -631,12 +570,9 @@ async fn complete_email_verification(rig: &Rig, authorize_resp: &Response<Body>)
     get(rig, "/required-action/VERIFY_EMAIL", &ra).await
 }
 
-/// Completes the pending UPDATE_PASSWORD action started by `authorize_resp`.
 async fn complete_password_update(rig: &Rig, authorize_resp: &Response<Body>) -> Response<Body> {
     let ra = cookie_pair(authorize_resp, "hearth_ra_session").expect("RA cookie");
     let new_password = ["a", "fresh", "gate", "parity", "phrase", "3"].join("-");
-    // The form token is bound to the RA session cookie; a `/ui` CSRF cookie
-    // never reaches `/required-action/*` in a browser.
     let ra_value = ra
         .strip_prefix("hearth_ra_session=")
         .expect("RA cookie pair");
@@ -657,10 +593,6 @@ async fn complete_password_update(rig: &Rig, authorize_resp: &Response<Body>) ->
     .await
 }
 
-// ===========================================================================
-// Control: the plain branch (the reference behaviour)
-// ===========================================================================
-
 #[tokio::test]
 async fn plain_authorize_for_a_consent_client_shows_the_consent_prompt() {
     let rig = rig().await;
@@ -668,10 +600,6 @@ async fn plain_authorize_for_a_consent_client_shows_the_consent_prompt() {
     let resp = get(&rig, &plain_uri(&client, ""), &session_cookie(&rig)).await;
     assert_consent_prompt(&resp, "plain");
 }
-
-// ===========================================================================
-// JAR branch
-// ===========================================================================
 
 #[tokio::test]
 async fn jar_authorize_for_a_consent_client_shows_the_consent_prompt() {
@@ -744,7 +672,6 @@ async fn jar_authorize_with_prompt_consent_reprompts_despite_a_recorded_consent(
     assert_consent_prompt(&resp, "JAR prompt=consent");
 }
 
-/// Control: a recorded consent covering the scopes lets the JAR through.
 #[tokio::test]
 async fn jar_authorize_with_a_recorded_consent_issues_the_code() {
     let rig = rig().await;
@@ -760,8 +687,6 @@ async fn jar_authorize_with_a_recorded_consent_issues_the_code() {
     );
 }
 
-/// Approving the JAR's consent prompt issues the code with every JAR value:
-/// its state, its `response_mode` and its RFC 8707 resource.
 #[tokio::test]
 async fn jar_consent_approval_keeps_the_jar_response_mode_and_resource() {
     let rig = rig().await;
@@ -788,7 +713,6 @@ async fn jar_consent_approval_keeps_the_jar_response_mode_and_resource() {
     assert!(aud.iter().any(|a| a == RESOURCE), "aud = {aud:?}");
 }
 
-/// The request object's own `response_mode` claim wins over the outer query.
 #[tokio::test]
 async fn jar_request_object_response_mode_is_honoured() {
     let rig = rig().await;
@@ -807,10 +731,6 @@ async fn jar_request_object_response_mode_is_honoured() {
         "the JAR's response_mode=fragment must deliver #code=; got {loc}"
     );
 }
-
-// ===========================================================================
-// PAR branch
-// ===========================================================================
 
 #[tokio::test]
 async fn par_authorize_for_a_consent_client_shows_the_consent_prompt() {
@@ -838,8 +758,6 @@ async fn par_stored_response_mode_is_honoured() {
     );
 }
 
-/// Consent approval for a pushed request keeps its resource, response mode
-/// and PAR origin.
 #[tokio::test]
 async fn par_consent_approval_keeps_the_pushed_response_mode_and_resource() {
     let rig = rig().await;
@@ -855,15 +773,6 @@ async fn par_consent_approval_keeps_the_pushed_response_mode_and_resource() {
     let aud = exchanged_audience(&rig, &client, None, code);
     assert!(aud.iter().any(|a| a == RESOURCE), "aud = {aud:?}");
 }
-
-// ---------------------------------------------------------------------------
-// PAR: `prompt` is pushed like every other parameter
-//
-// A pushed request had no way to carry `prompt`: the PAR endpoint had no
-// field for it, the stored entry had none, a JAR pushed through PAR lost its
-// `prompt` claim, and the authorize branch hard-coded it empty. A client that
-// sends every request through PAR could never make `prompt` take effect.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn par_authorize_with_prompt_none_and_no_consent_returns_consent_required() {
@@ -900,7 +809,6 @@ async fn par_authorize_with_prompt_consent_reprompts_despite_a_recorded_consent(
     assert_consent_prompt(&resp, "PAR prompt=consent");
 }
 
-/// Control: without a pushed prompt a recorded consent lets the request through.
 #[tokio::test]
 async fn par_authorize_with_a_recorded_consent_issues_the_code() {
     let rig = rig().await;
@@ -916,7 +824,6 @@ async fn par_authorize_with_a_recorded_consent_issues_the_code() {
     assert!(redirect_param(&loc, "code", false).is_some(), "got {loc}");
 }
 
-/// A request object pushed through PAR keeps its `prompt` claim.
 #[tokio::test]
 async fn par_pushed_request_object_prompt_none_is_honoured() {
     let rig = rig().await;
@@ -941,8 +848,6 @@ async fn par_pushed_request_object_prompt_none_is_honoured() {
     );
 }
 
-/// RFC 9101 §4: the request object's `prompt` claim wins over the pushed
-/// outer value.
 #[tokio::test]
 async fn par_pushed_request_object_prompt_wins_over_the_outer_prompt() {
     let rig = rig().await;
@@ -966,9 +871,6 @@ async fn par_pushed_request_object_prompt_wins_over_the_outer_prompt() {
     );
 }
 
-/// RFC 9126 §4: only the pushed values count — a `prompt` added to the
-/// authorize query next to `request_uri` is ignored, so it cannot strip a
-/// pushed `prompt=consent` or add a `prompt=none` the client never pushed.
 #[tokio::test]
 async fn par_authorize_ignores_a_prompt_on_the_authorize_query() {
     let rig = rig().await;
@@ -978,8 +880,6 @@ async fn par_authorize_ignores_a_prompt_on_the_authorize_query() {
     assert_consent_prompt(&resp, "PAR with an outer prompt=none");
 }
 
-/// The engine itself must honour a plain `fragment` response mode: discovery
-/// advertises it, but the code response always came back as `query`.
 #[tokio::test]
 async fn engine_authorize_honours_the_fragment_response_mode() {
     let rig = rig().await;
@@ -1012,17 +912,6 @@ async fn engine_authorize_honours_the_fragment_response_mode() {
     );
 }
 
-// ===========================================================================
-// Error responses use the request's response mode
-//
-// OAuth Multiple Response Types §2.1: the response mode governs the error
-// response too. Errors used to go to the query string, whatever mode was
-// asked for
-// — so a silent-auth SPA using `fragment` got its code in the fragment but
-// `consent_required` in the query.
-// ===========================================================================
-
-/// The error must be in the fragment, not the query, and carry the state.
 fn assert_fragment_error(loc: &str, error: &str, state: &str) {
     assert!(loc.starts_with(REDIRECT), "got {loc}");
     assert_eq!(
@@ -1084,8 +973,6 @@ async fn consent_denial_uses_the_fragment_response_mode() {
     assert_fragment_error(&location(&resp), "access_denied", "par-state");
 }
 
-/// A request validation error on the plain branch, once the redirect URI is
-/// confirmed, also goes where the request asked.
 #[tokio::test]
 async fn plain_request_error_uses_the_fragment_response_mode() {
     let rig = rig().await;
@@ -1101,12 +988,6 @@ async fn plain_request_error_uses_the_fragment_response_mode() {
     assert_fragment_error(&location(&resp), "invalid_request", "plain-state");
 }
 
-/// A confidential client's plain request without PKCE is refused at the front
-/// door with an `invalid_request` error redirect, before consent and code
-/// issuance (#639). PKCE is required for every client (`oidc-provider` spec).
-/// The front door used to check only public clients, so a confidential
-/// client's request went on to code issuance, which refused it with a server
-/// error page instead of an error redirect to the client.
 #[tokio::test]
 async fn plain_confidential_request_without_pkce_is_refused_with_an_error_redirect() {
     let rig = rig().await;
@@ -1133,9 +1014,6 @@ async fn plain_confidential_request_without_pkce_is_refused_with_an_error_redire
          &response_type=code&scope=openid&state=no-pkce-state&nonce=n-1",
         client.client_id().as_uuid(),
     );
-    // A first-party client: without the front-door check the request goes
-    // straight on to code issuance. A consent client would stop at the
-    // consent prompt first.
     let resp = get(&rig, &uri, &session_cookie(&rig)).await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let loc = location(&resp);
@@ -1159,9 +1037,6 @@ async fn plain_confidential_request_without_pkce_is_refused_with_an_error_redire
     );
 }
 
-/// #780: a confidential client with `require_pkce: false` gets a code from
-/// the browser path without `code_challenge`. A `code_challenge_method`
-/// without a challenge is still refused with an error redirect.
 #[tokio::test]
 async fn a_client_without_the_pkce_requirement_gets_a_code_without_pkce() {
     let rig = rig().await;
@@ -1217,8 +1092,6 @@ async fn a_client_without_the_pkce_requirement_gets_a_code_without_pkce() {
     );
 }
 
-/// The realm-scoped authorize URI for a plain request (the URI the realm's
-/// discovery document leads a browser to).
 fn scoped_plain_uri(rig: &Rig, client: &OAuthClient, extra: &str) -> String {
     let realm = rig
         .identity
@@ -1232,11 +1105,6 @@ fn scoped_plain_uri(rig: &Rig, client: &OAuthClient, extra: &str) -> String {
     )
 }
 
-/// `prompt=none` with no signed-in session is answered `login_required` at
-/// the client's redirect URI (OIDC Core §3.1.2.1, §3.1.2.6), never with the
-/// sign-in page (#639). The OIDF Basic OP plan found the endpoint sending a
-/// silent request to the sign-in page, where a signed-in user's answer would
-/// have been a code.
 #[tokio::test]
 async fn plain_prompt_none_without_a_session_returns_login_required() {
     let rig = rig().await;
@@ -1264,9 +1132,6 @@ async fn plain_prompt_none_without_a_session_returns_login_required() {
     );
 }
 
-/// The `login_required` answer goes only to a registered redirect URI
-/// (RFC 6749 §4.1.2.1); an unregistered one gets the error page. And an
-/// interactive request with no session still goes to the sign-in page.
 #[tokio::test]
 async fn request_without_a_session_redirects_only_where_it_may() {
     let rig = rig().await;
@@ -1288,14 +1153,10 @@ async fn request_without_a_session_redirects_only_where_it_may() {
     );
 }
 
-/// A response mode Hearth does not support — an unknown one, or a JARM mode
-/// (removed in 3.0.0) — is refused with an error redirect, never a code.
 #[tokio::test]
 async fn plain_unsupported_response_mode_is_refused() {
     let rig = rig().await;
     let client = register(&rig, false, None);
-    // The browser surface answers `error=invalid_request` and names the
-    // cause in `error_description`.
     for mode in ["unknown_mode", "query.jwt", "fragment.jwt", "jwt"] {
         let uri = plain_uri(&client, &format!("&response_mode={mode}"));
         let resp = get(&rig, &uri, &session_cookie(&rig)).await;
@@ -1319,7 +1180,6 @@ async fn plain_unsupported_response_mode_is_refused() {
     }
 }
 
-/// With no `response_mode`, the code travels in the query string.
 #[tokio::test]
 async fn plain_absent_response_mode_uses_the_query() {
     let rig = rig().await;
@@ -1336,10 +1196,6 @@ async fn plain_absent_response_mode_uses_the_query() {
         "no error; got {loc}"
     );
 }
-
-// ===========================================================================
-// Required-action resume
-// ===========================================================================
 
 #[tokio::test]
 async fn required_action_resume_for_a_consent_client_shows_the_consent_prompt() {
@@ -1403,10 +1259,6 @@ async fn required_action_resume_keeps_the_requested_response_mode() {
     );
 }
 
-/// JAR + required action + consent: the JAR's resource and response mode
-/// survive both interstitials, and the consent ticket carries them to the
-/// code. (VERIFY_EMAIL: `a_password_change_then_consent_delivers_the_code`
-/// covers UPDATE_PASSWORD, which also replaces the browser session.)
 #[tokio::test]
 async fn jar_through_a_required_action_and_consent_keeps_resource_and_response_mode() {
     let rig = rig().await;
@@ -1431,10 +1283,6 @@ async fn jar_through_a_required_action_and_consent_keeps_resource_and_response_m
     assert!(aud.iter().any(|a| a == RESOURCE), "aud = {aud:?}");
 }
 
-/// #627: UPDATE_PASSWORD, then consent. The password change revokes the
-/// browser session the consent approval is posted from, so the resumed flow
-/// must set a new session cookie. A browser keeps the cookies the response
-/// sets; with them, the approval delivers the code.
 #[tokio::test]
 async fn a_password_change_then_consent_delivers_the_code() {
     let rig = rig().await;
@@ -1474,17 +1322,6 @@ async fn a_password_change_then_consent_delivers_the_code() {
     );
 }
 
-// ===========================================================================
-// prompt=none never reaches an interstitial
-//
-// OIDC Core §3.1.2.1: with `prompt=none` the server MUST NOT display any
-// authentication or consent UI. The gate sequence honoured it only at the
-// consent gate; the required-action intercept ran first and suspended the
-// flow into an interactive page.
-// ===========================================================================
-
-/// A silent refusal: back to the client with `error`, no code, no
-/// interstitial cookie.
 fn assert_silent_refusal(resp: &Response<Body>, error: &str, state: &str, what: &str) {
     let loc = location(resp);
     assert!(
@@ -1554,8 +1391,6 @@ async fn par_prompt_none_with_a_pending_required_action_is_interaction_required(
     assert_silent_refusal(&resp, "interaction_required", "par-state", "PAR");
 }
 
-/// The silent refusal travels in the request's response mode like any other
-/// authorization error.
 #[tokio::test]
 async fn prompt_none_interstitial_refusal_uses_the_fragment_response_mode() {
     let rig = rig().await;
@@ -1570,8 +1405,6 @@ async fn prompt_none_interstitial_refusal_uses_the_fragment_response_mode() {
     assert_fragment_error(&location(&resp), "interaction_required", "plain-state");
 }
 
-/// Control: the same request without `prompt=none` is sent to the pending
-/// action, with a required-action session started.
 #[tokio::test]
 async fn interactive_request_with_a_pending_required_action_is_still_sent_to_the_action() {
     let rig = rig().await;
@@ -1585,32 +1418,15 @@ async fn interactive_request_with_a_pending_required_action_is_still_sent_to_the
     );
 }
 
-// ===========================================================================
-// Required-action lookup errors fail closed
-// ===========================================================================
-
-/// `usr:id:` — the user-record key family (crate-private, restated here).
 const USER_ID_PREFIX: &[u8] = b"usr:id:";
-/// `oauth:client:` — the OAuth client key family.
 const OAUTH_CLIENT_PREFIX: &[u8] = b"oauth:client:";
-/// `realm:id:` — the realm-record key family.
 const REALM_ID_PREFIX: &[u8] = b"realm:id:";
 
-/// Fails user-record reads while `armed`, and arms itself once the OAuth
-/// client record has been read (`arm_on_client_read`) — which on the
-/// authorize path happens after the session extractor loaded the user and
-/// before the required-action intercept does.
 struct UserReadFault {
     inner: Arc<EmbeddedStorageEngine>,
     armed: Arc<AtomicBool>,
     arm_on_client_read: Arc<AtomicBool>,
-    /// Fails realm-record reads instead, independently of `armed`.
     realm_armed: Arc<AtomicBool>,
-    /// A one-shot fault: once `one_shot` holds a key prefix, the first user
-    /// read after an OAuth client read (the required-action intercept's own
-    /// user lookup, after the authorize branch loaded the client) makes the
-    /// next `get` or `scan` under that prefix fail — exactly once, so a later
-    /// read of the same record (the consent gate's) succeeds.
     one_shot: Arc<Mutex<Option<Vec<u8>>>>,
     client_seen: AtomicBool,
     one_shot_live: AtomicBool,
@@ -1618,8 +1434,6 @@ struct UserReadFault {
 }
 
 impl UserReadFault {
-    /// Tracks the arming sequence and reports whether a read of `key`
-    /// must fail now.
     fn one_shot_fault(&self, key: &[u8]) -> bool {
         #[allow(clippy::unwrap_used)]
         let target = self.one_shot.lock().unwrap().clone();
@@ -1719,7 +1533,6 @@ fn fault_rig() -> FaultRig {
     fault_rig_with(None, vec![RequiredAction::UpdatePassword])
 }
 
-/// The fault rig with a realm `config` and the user's stored `pending` actions.
 fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> FaultRig {
     let temp = tempfile::tempdir().expect("tempdir");
     let inner = Arc::new(
@@ -1815,7 +1628,6 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
     }
 }
 
-/// A signed UI session cookie (plus the CSRF cookie) for the fault rig's user.
 fn fault_session_cookie(rig: &FaultRig) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -1825,8 +1637,6 @@ fn fault_session_cookie(rig: &FaultRig) -> String {
             &rig.realm_id,
             &rig.user_id,
             &SessionContext {
-                // The user may hold a second factor, and a session must say it
-                // proved one (GA audit B4/B5): this stands for a completed login.
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
             },
@@ -1858,7 +1668,6 @@ async fn fault_get(rig: &FaultRig, uri: &str, cookies: &str) -> Response<Body> {
         .expect("GET")
 }
 
-/// A first-party client (no consent), optionally requiring MFA.
 fn fault_client(rig: &FaultRig, mfa_required: bool) -> OAuthClient {
     rig.identity
         .register_client(
@@ -1876,19 +1685,8 @@ fn fault_client(rig: &FaultRig, mfa_required: bool) -> OAuthClient {
         .expect("client")
 }
 
-// ===========================================================================
-// The MFA-enrolment requirement fails closed too
-//
-// `inject_enroll_mfa_if_needed` read a client or RBAC lookup error as "MFA
-// not required": EnrollMfa was skipped and — with the consent gate's own
-// client read succeeding — the code was issued without the enrolment the
-// client or the user's role mandates.
-// ===========================================================================
-
 const RBAC_USER_ASSIGNMENT_PREFIX: &[u8] = b"rba:assign:user:";
 
-/// A realm whose `admin` role mandates MFA, and a user holding it with no
-/// enrolled factor.
 fn role_mfa_rig() -> FaultRig {
     let rig = fault_rig_with(
         Some(RealmConfig {
@@ -1924,8 +1722,6 @@ fn role_mfa_rig() -> FaultRig {
     rig
 }
 
-/// Control: a client with `mfa_required` routes an unenrolled user to
-/// enrolment.
 #[tokio::test]
 async fn client_mfa_requirement_routes_to_enrolment() {
     let rig = fault_rig_with(None, Vec::new());
@@ -1965,8 +1761,6 @@ async fn authorize_fails_closed_when_the_client_mfa_lookup_errors() {
     );
 }
 
-/// Control: a role in `mfa_required_roles` routes an unenrolled user to
-/// enrolment.
 #[tokio::test]
 async fn role_mfa_requirement_routes_to_enrolment() {
     let rig = role_mfa_rig();
@@ -2006,8 +1800,6 @@ async fn authorize_fails_closed_when_the_role_mfa_lookup_errors() {
     );
 }
 
-/// The OIDC intercept: a user-lookup error must not read as "no required
-/// actions" and issue the code past a pending forced password change.
 #[tokio::test]
 async fn authorize_fails_closed_when_the_required_action_lookup_errors() {
     let rig = fault_rig();
@@ -2032,8 +1824,6 @@ async fn authorize_fails_closed_when_the_required_action_lookup_errors() {
             &rig.realm_id,
             &rig.user_id,
             &SessionContext {
-                // The user may hold a second factor, and a session must say it
-                // proved one (GA audit B4/B5): this stands for a completed login.
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
             },
@@ -2079,7 +1869,6 @@ async fn authorize_fails_closed_when_the_required_action_lookup_errors() {
     );
 }
 
-/// The browser-login intercept: same rule.
 #[tokio::test]
 async fn browser_required_action_check_fails_closed_on_a_lookup_error() {
     let rig = fault_rig();
@@ -2098,9 +1887,6 @@ async fn browser_required_action_check_fails_closed_on_a_lookup_error() {
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-/// The realm-driven enrolment requirements (email OTP / passkey) are
-/// read from the realm record; a lookup error there must not read as "the
-/// realm requires nothing" either.
 #[tokio::test]
 async fn browser_required_action_check_fails_closed_on_a_realm_lookup_error() {
     let rig = fault_rig();
@@ -2130,7 +1916,6 @@ async fn browser_required_action_check_fails_closed_on_a_realm_lookup_error() {
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-/// Control: without the fault the same user is routed into the action.
 #[tokio::test]
 async fn browser_required_action_check_routes_a_pending_action() {
     let rig = fault_rig();
@@ -2153,9 +1938,6 @@ async fn browser_required_action_check_routes_a_pending_action() {
     );
 }
 
-/// "User not found" keeps its meaning — nothing is pending for a record that
-/// does not exist; the step that mints the session or code is what refuses a
-/// missing user (`create_session` / the code exchange return `UserNotFound`).
 #[tokio::test]
 async fn browser_required_action_check_treats_a_missing_user_as_nothing_pending() {
     let rig = fault_rig();
@@ -2184,14 +1966,8 @@ fn location_of(resp: &axum::response::Response) -> String {
         .to_string()
 }
 
-// ---------------------------------------------------------------------------
-// G6: `resource` must name a registered protected resource (RFC 8707)
-// ---------------------------------------------------------------------------
-
 const UNDECLARED: &str = "https%3A%2F%2Fundeclared.example.com%2Fv1";
 
-/// A plain request naming a resource the realm never declared is refused with
-/// `invalid_target` at the (registered) redirect URI — not issued a code.
 #[tokio::test]
 async fn plain_authorize_refuses_an_unregistered_resource() {
     let rig = rig().await;
@@ -2210,8 +1986,6 @@ async fn plain_authorize_refuses_an_unregistered_resource() {
     );
 }
 
-/// A plain request naming any spelling of a registered resource gets a code
-/// whose token carries the resource's canonical form in `aud`.
 #[tokio::test]
 async fn plain_authorize_carries_a_registered_resource_in_canonical_form() {
     let rig = rig().await;
@@ -2228,8 +2002,6 @@ async fn plain_authorize_carries_a_registered_resource_in_canonical_form() {
     assert!(aud.iter().any(|a| a == RESOURCE), "aud = {aud:?}");
 }
 
-/// A request object naming an undeclared resource is refused (400, as every
-/// JAR error on this entry point), not issued a code.
 #[tokio::test]
 async fn jar_authorize_refuses_an_unregistered_resource() {
     let rig = rig().await;

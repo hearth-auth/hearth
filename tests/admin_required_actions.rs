@@ -1,9 +1,3 @@
-//! Integration tests for the required-actions admin API (HEA-807).
-//!
-//! Covers AC-6, AC-7, AC-8:
-//! - PATCH /admin/realms/{realm}/users/{id}/required-actions — assign/remove
-//! - PATCH /admin/realms/{realm}/config — default_required_actions
-
 mod common;
 
 use std::sync::Arc;
@@ -16,8 +10,6 @@ use hearth::identity::{CreateUserRequest, DcrPolicy, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
-
-// ===== Helpers =====
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
     router(Arc::new(AppState::new(
@@ -132,8 +124,6 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("parse JSON body")
 }
 
-// ===== required-actions endpoint tests =====
-
 #[tokio::test]
 async fn assign_adds_action_to_user() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -181,7 +171,6 @@ async fn remove_removes_action_from_user() {
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
-    // First assign VERIFY_EMAIL.
     app.clone()
         .oneshot(
             Request::builder()
@@ -198,7 +187,6 @@ async fn remove_removes_action_from_user() {
         .await
         .expect("assign");
 
-    // Now remove it.
     let resp = app
         .oneshot(
             Request::builder()
@@ -217,7 +205,6 @@ async fn remove_removes_action_from_user() {
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
-    // required_actions omitted when empty (skip_serializing_if) or present as []
     let actions = body["required_actions"].as_array();
     let is_empty = actions.map_or(true, |v| v.is_empty());
     assert!(
@@ -300,8 +287,6 @@ async fn unknown_action_type_returns_400() {
     );
 }
 
-// ===== Realm config endpoint tests =====
-
 #[tokio::test]
 async fn patch_realm_config_sets_default_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -329,7 +314,6 @@ async fn patch_realm_config_sets_default_required_actions() {
 
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Verify it persisted in the identity engine.
     let updated_realm = h
         .identity()
         .get_realm(&realm)
@@ -369,10 +353,6 @@ async fn patch_realm_config_unknown_action_returns_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-// ===== AC-8: RequiredActionAssigned audit event =====
-
-/// PATCH /required-actions with `add` must emit a RequiredActionAssigned audit
-/// event for each added action with the correct action_type in the metadata.
 #[tokio::test]
 async fn assign_action_emits_required_action_assigned_audit_event() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -424,10 +404,6 @@ async fn assign_action_emits_required_action_assigned_audit_event() {
     );
 }
 
-// ===== BOLA regression tests (HEA-816) =====
-
-/// Admin of realm A must receive 403 when targeting a user in realm B.
-/// Regression for FINDING-2 from HEA-810: cross-realm BOLA in required-actions handler.
 #[tokio::test]
 #[allow(clippy::similar_names)]
 async fn cross_realm_patch_user_required_actions_is_forbidden() {
@@ -469,8 +445,6 @@ async fn cross_realm_patch_user_required_actions_is_forbidden() {
     );
 }
 
-/// Admin of realm A must receive 403 when patching realm B's config.
-/// Regression for FINDING-2 from HEA-810: cross-realm BOLA in realm-config handler.
 #[tokio::test]
 #[allow(clippy::similar_names)]
 async fn cross_realm_patch_realm_config_is_forbidden() {
@@ -512,12 +486,6 @@ async fn cross_realm_patch_realm_config_is_forbidden() {
     );
 }
 
-// ===== HEA-2003: dcr_policy via PATCH /config, and the issuance-plane path =====
-
-/// `PATCH /config` with `dcr_policy` must persist the new policy on the realm.
-/// This is the seeder's lever for the issuance plane: it flips the dev-realm to
-/// `authenticated` so it can register a confidential `client_credentials` client
-/// over `POST /register`, then flips it back to `disabled` (HEA-2003).
 #[tokio::test]
 async fn patch_realm_config_sets_dcr_policy() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -527,7 +495,6 @@ async fn patch_realm_config_sets_dcr_policy() {
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
-    // Default realm config leaves dcr_policy unset (treated as Disabled).
     assert!(
         h.identity()
             .get_realm(&realm)
@@ -565,7 +532,6 @@ async fn patch_realm_config_sets_dcr_policy() {
         "dcr_policy must persist as Authenticated after PATCH"
     );
 
-    // And flipping it back to disabled (the seeder's restore step) must work.
     let resp = app
         .oneshot(
             Request::builder()
@@ -592,7 +558,6 @@ async fn patch_realm_config_sets_dcr_policy() {
     );
 }
 
-/// An unknown `dcr_policy` value must be rejected with 400, not silently ignored.
 #[tokio::test]
 async fn patch_realm_config_unknown_dcr_policy_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -618,11 +583,6 @@ async fn patch_realm_config_unknown_dcr_policy_returns_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-/// End-to-end proof of the HEA-2003 issuance path: enable DCR → register a
-/// confidential `client_credentials` client via `POST /register` (the only
-/// server path that returns a secret) → mint over the **production**
-/// `POST /token` grant. This is exactly what the seeder provisions and the
-/// saturation harness exercises at run time — with no dev-only endpoint.
 #[tokio::test]
 async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -632,7 +592,6 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
-    // 1. Seeder: flip DCR to authenticated.
     let resp = app
         .clone()
         .oneshot(
@@ -649,7 +608,6 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
         .expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // 2. Seeder: register a confidential client_credentials client via DCR.
     let resp = app
         .clone()
         .oneshot(
@@ -675,13 +633,10 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
         .to_string();
     assert_ne!(cc_secret, "");
 
-    // 3. Harness (run time): mint over the production POST /token grant. No
-    //    /dev/* endpoint involved.
     let token_body = serde_json::json!({
         "grant_type": "client_credentials",
         "client_id": cc_client_id,
         "client_secret": cc_secret,
-        // DCR clients are ThirdParty and must request >=1 scope; openid is always legal.
         "scope": "openid",
     });
     let resp = app

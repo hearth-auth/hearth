@@ -1,8 +1,3 @@
-//! #735: the audit prune deletes in bounded batches. It streams the events it
-//! deletes instead of reading them all into memory, and no single atomic write
-//! removes the whole pruned range. The chain still verifies after the prune and
-//! after a later append.
-
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -12,15 +7,10 @@ use hearth::storage::{
     EmbeddedStorageEngine, EntryVisitor, ScanEntry, StorageConfig, StorageEngine, StorageError,
 };
 
-/// Events in the realm before the prune: more than two batches of 10 000.
 const EVENTS: u64 = 25_000;
 
-/// A pruned event is three keys (the event and its actor and action index
-/// entries), and a batch is at most 10 000 events.
 const MAX_KEYS_PER_BATCH: usize = 3 * 10_000;
 
-/// Storage that, once armed, refuses a value scan of the audit events and
-/// records the size of each atomic delete. Streaming walks pass through.
 struct PruneProbe {
     inner: Arc<EmbeddedStorageEngine>,
     armed: AtomicBool,
@@ -115,7 +105,6 @@ fn append_one(audit: &dyn AuditEngine, realm: &RealmId) {
         .expect("append");
 }
 
-/// An audit engine over a probe, with `EVENTS` events in a new realm.
 fn filled(temp: &tempfile::TempDir) -> (EmbeddedAuditEngine, Arc<PruneProbe>, RealmId) {
     let probe = Arc::new(PruneProbe {
         inner: Arc::new(
@@ -135,8 +124,6 @@ fn filled(temp: &tempfile::TempDir) -> (EmbeddedAuditEngine, Arc<PruneProbe>, Re
     (audit, probe, realm)
 }
 
-/// Checks the batches the armed probe saw, then that the chain verifies now
-/// and after one more append.
 fn assert_batched_and_verified(audit: &EmbeddedAuditEngine, probe: &PruneProbe, realm: &RealmId) {
     probe.armed.store(false, Ordering::SeqCst);
     let max = probe.max_batch_deletes.load(Ordering::SeqCst);
@@ -178,7 +165,6 @@ fn prune_oldest_deletes_in_bounded_batches_without_a_value_scan() {
 fn prune_before_deletes_in_bounded_batches_without_a_value_scan() {
     let temp = tempfile::tempdir().expect("tempdir");
     let (audit, probe, realm) = filled(&temp);
-    // One second after the newest event, so the prune covers every event.
     let cutoff = Timestamp::now().add_micros(1_000_000);
 
     probe.armed.store(true, Ordering::SeqCst);

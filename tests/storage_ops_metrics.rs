@@ -1,16 +1,8 @@
-//! #648: the storage metrics an operator alerts on — WAL fsync latency,
-//! compaction runs, and the free space of the data directory.
-//!
-//! The metrics registry is a process-global singleton, so each check compares
-//! the values before and after one storage operation.
-
 use hearth::core::RealmId;
 use hearth::metrics::metrics;
 use hearth::storage::wal::SyncMode;
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// The value of the first sample line that starts with `line_prefix`
-/// followed by a space. `None` when the series is absent.
 fn sample(render: &str, line_prefix: &str) -> Option<f64> {
     render.lines().find_map(|line| {
         line.strip_prefix(line_prefix)
@@ -23,8 +15,6 @@ fn value(line_prefix: &str) -> f64 {
     sample(&metrics().render(), line_prefix).unwrap_or(0.0)
 }
 
-/// An engine that fsyncs every write, flushes the memtable after a few
-/// writes, and compacts only when the test asks.
 fn engine(dir: &std::path::Path, sync_mode: SyncMode) -> EmbeddedStorageEngine {
     let mut config = StorageConfig::dev(dir.to_path_buf());
     config.wal_config.sync_mode = sync_mode;
@@ -108,7 +98,6 @@ fn a_compaction_is_counted_timed_and_stamped() {
         "the last-success time {last} must not be before the merge started at {started}"
     );
 
-    // A pass with nothing to merge is not a compaction.
     let ok_idle = value(OK);
     assert_eq!(engine.compact_ssts(1_000).expect("idle pass"), 0);
     assert!(
@@ -149,7 +138,6 @@ fn the_data_dir_free_space_is_read_at_each_scrape() {
         "a second install must fail, not export the gauges twice"
     );
 
-    // A failed read exports nothing: a 0 would read as a full disk.
     std::fs::remove_dir(&data_dir).expect("remove data dir");
     let rendered = metrics().render();
     assert!(
@@ -158,9 +146,6 @@ fn the_data_dir_free_space_is_read_at_each_scrape() {
     );
 }
 
-/// #648: `hearth_backup_last_success_timestamp_seconds{source}` reads the
-/// backup markers in the data directory at each scrape. A source with no
-/// backup reads 0, so a backup-age alert also fires when no backup ever ran.
 #[test]
 fn the_backup_time_gauge_reads_the_markers_at_each_scrape() {
     use hearth::backup::marker::{record_success, BackupSource};

@@ -1,11 +1,3 @@
-//! Web integration tests for pagination phase 3 (HEA-1618).
-//!
-//! Verifies:
-//! - `per_page` allowlist enforcement: out-of-set values clamp to 25.
-//! - Realm list with N > per_page renders prev/next states and correct range.
-//! - Page-size dropdown renders with the current size pre-selected.
-//! - Search query (`?q=`) is preserved in the page-size form's hidden inputs.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -23,10 +15,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
 const COOKIE_SECRET_BYTES: [u8; 32] = [99u8; 32];
-
-// ---------------------------------------------------------------------------
-// Minimal test rig (matches the web_ui_admin.rs pattern exactly)
-// ---------------------------------------------------------------------------
 
 struct TestRig {
     app: axum::Router,
@@ -180,12 +168,6 @@ fn admin_cookie(rig: &TestRig, csrf: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Handler-level per_page allowlist enforcement
-// ---------------------------------------------------------------------------
-
-/// Out-of-allowlist `per_page` must be clamped (not rejected) — 200 OK.
-/// Verifies there's no unbounded scan or 500 from an extreme value.
 #[tokio::test]
 async fn per_page_out_of_allowlist_clamped_to_default() {
     let rig = build_rig();
@@ -208,7 +190,6 @@ async fn per_page_out_of_allowlist_clamped_to_default() {
     assert_eq!(response.status(), StatusCode::OK, "should clamp not reject");
 }
 
-/// Every value in the allowlist is accepted.
 #[tokio::test]
 async fn per_page_in_allowlist_accepted() {
     let rig = build_rig();
@@ -236,12 +217,6 @@ async fn per_page_in_allowlist_accepted() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pagination bar renders correctly when N > per_page
-// ---------------------------------------------------------------------------
-
-/// Seeds 6 realms so that page 1 with per_page=5 shows a next-page link and
-/// page 2 shows a prev-page link.
 #[tokio::test]
 async fn realm_list_pagination_renders_for_multiple_pages() {
     let rig = build_rig();
@@ -257,7 +232,6 @@ async fn realm_list_pagination_renders_for_multiple_pages() {
 
     let cookie = admin_cookie(&rig, "csrf-pag1");
 
-    // Page 1 with per_page=5 — expect "1–5" range and Next link.
     let resp1 = rig
         .app
         .clone()
@@ -286,14 +260,11 @@ async fn realm_list_pagination_renders_for_multiple_pages() {
         body1.contains("page=2"),
         "should render a next-page (page=2) link"
     );
-    // Prev disabled on page 1 — rendered as <button type="button" disabled> (HEA-1621).
-    // aria-disabled on a non-interactive element is invalid; native disabled is correct.
     assert!(
         body1.contains("<button type=\"button\" disabled"),
         "Prev must be a disabled <button> on page 1"
     );
 
-    // Page 2 — Prev enabled, should show range "6–6".
     let resp2 = rig
         .app
         .clone()
@@ -324,12 +295,9 @@ async fn realm_list_pagination_renders_for_multiple_pages() {
     );
 }
 
-/// The page-size `<select>` renders with the active `per_page` pre-selected
-/// and a hidden `page=1` input so size changes reset to the first page.
 #[tokio::test]
 async fn realm_list_page_size_dropdown_present_and_selected() {
     let rig = build_rig();
-    // Need at least one realm so total > 0 (pagination bar is hidden when total == 0).
     rig.identity
         .create_realm(&CreateRealmRequest {
             name: "dropdown-realm".to_string(),
@@ -374,14 +342,11 @@ async fn realm_list_page_size_dropdown_present_and_selected() {
     );
 }
 
-/// A search query (`?q=`) must appear as a hidden input in the page-size
-/// form so it survives page-size changes (resets to page 1, filter preserved).
 #[tokio::test]
 async fn user_list_search_filter_preserved_in_page_size_form() {
     let rig = build_rig();
 
     let admin_realm_id = RealmId::new(uuid::Uuid::nil());
-    // Seed 6 admin users so the list overflows per_page=5.
     for i in 0..6 {
         let u = rig
             .identity
@@ -437,9 +402,6 @@ async fn user_list_search_filter_preserved_in_page_size_form() {
     );
 }
 
-/// The per-page `<select>` must NOT carry an `onchange=` inline handler —
-/// CSP `script-src 'self'` blocks inline event handlers (HEA-1621).
-/// The external listener in admin.js replaces it.
 #[tokio::test]
 async fn pagination_no_inline_onchange_handler() {
     let rig = build_rig();
@@ -499,9 +461,6 @@ async fn pagination_no_inline_onchange_handler() {
     );
 }
 
-/// Disabled prev/next pagination controls must use `<button type=\"button\" disabled>`,
-/// not `<span aria-disabled=\"true\">`. `aria-disabled` is invalid on non-interactive
-/// elements; the native `disabled` attribute on a button is the correct pattern (HEA-1621).
 #[tokio::test]
 async fn pagination_disabled_nav_uses_button_not_aria_disabled_span() {
     let rig = build_rig();
@@ -535,7 +494,6 @@ async fn pagination_disabled_nav_uses_button_not_aria_disabled_span() {
     }
 
     let cookie = admin_cookie(&rig, "csrf-disabnav");
-    // Page 1 of 2 — Previous nav control will be in the disabled state.
     let response = rig
         .app
         .clone()

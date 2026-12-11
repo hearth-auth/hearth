@@ -1,11 +1,3 @@
-//! `hearth admin token` — a short-lived system-realm operator token minted on
-//! the host, against a stopped node's data directory (GA audit 3 DOC-2).
-//!
-//! Every production runbook that needs `$SYSTEM_TOKEN` (upgrading, disaster
-//! recovery, clustering, the realm admin API) had no production source for it:
-//! the only minting path was `POST /admin/bootstrap`, which exists only in a
-//! `dev-endpoints` build running `--dev`.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -23,10 +15,7 @@ use hearth::identity::{
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Host key the production store is opened with, here and by the CLI.
 const MASTER_KEY: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
-/// Key-encryption key sealing the realm signing keys, given to the CLI through
-/// `security.key_encryption_key` in the config file.
 const KEK_HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const OPERATOR: &str = "ops@hearth.example";
 const NOT_AN_OPERATOR: &str = "viewer@hearth.example";
@@ -49,10 +38,7 @@ struct Engines {
     audit: Arc<EmbeddedAuditEngine>,
 }
 
-/// Opens the store the way `serve` and every one-shot command do: the
-/// production config, sealed under `HEARTH_MASTER_KEY`, keys under the KEK.
 fn open(data_dir: &Path) -> Engines {
-    // nextest runs each test in its own process, so this cannot leak.
     std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     std::env::remove_var("HEARTH_KEK");
     let storage: Arc<dyn StorageEngine> = Arc::new(
@@ -94,9 +80,6 @@ fn open(data_dir: &Path) -> Engines {
     }
 }
 
-/// A stopped node's data directory: the system realm holds one operator
-/// account (`realm.admin`, so `hearth.admin`) and one account without it.
-/// Every engine is dropped on return, which releases the data-dir lock.
 fn seed_store(data_dir: &Path) {
     let e = open(data_dir);
     let sys = system_realm();
@@ -168,8 +151,6 @@ fn os(s: &str) -> &std::ffi::OsStr {
     std::ffi::OsStr::new(s)
 }
 
-/// Sends `GET /admin/realms` to an in-process router over the same store, as
-/// the runbooks do with `$SYSTEM_TOKEN`.
 fn admin_realms_status(e: &Engines, token: &str) -> StatusCode {
     let state = Arc::new(hearth::protocol::http::AppState::new_dev(
         Arc::clone(&e.identity) as Arc<dyn IdentityEngine>,
@@ -198,10 +179,6 @@ fn admin_realms_status(e: &Engines, token: &str) -> StatusCode {
         .status()
 }
 
-/// The command prints one token, and nothing else, on stdout; the server
-/// accepts it as a system-realm admin on the realm admin API; it carries
-/// `hearth.admin`, lives exactly `--ttl`, and its issuance is in the system
-/// realm's audit trail — without the token itself anywhere but stdout.
 #[test]
 fn admin_token_mints_a_short_lived_system_admin_token_the_admin_api_accepts() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -302,8 +279,6 @@ fn admin_token_mints_a_short_lived_system_admin_token_the_admin_api_accepts() {
     );
 }
 
-/// The command opens the store directly, so it refuses while `hearth serve`
-/// holds the data directory — and says to stop the server.
 #[test]
 fn admin_token_refuses_a_data_directory_a_running_server_holds() {
     use fs2::FileExt;
@@ -338,11 +313,6 @@ fn admin_token_refuses_a_data_directory_a_running_server_holds() {
     );
 }
 
-/// A cluster node's store is refused: the session and audit record the command
-/// writes would exist on that node only, outside Raft, and fork the replicated
-/// system-realm audit chain. `--sole-cluster-node` accepts it for the one case
-/// where that cannot happen — the node restarts as its cluster's only member
-/// and every other node rejoins empty from its snapshot (disaster recovery).
 #[test]
 fn admin_token_refuses_a_cluster_node_data_directory_unless_it_will_run_alone() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -390,8 +360,6 @@ fn admin_token_refuses_a_cluster_node_data_directory_unless_it_will_run_alone() 
         .expect("the token minted for the sole node validates");
 }
 
-/// Only an operator account holding `hearth.admin` gets a token, and only a
-/// short-lived one.
 #[test]
 fn admin_token_refuses_a_non_operator_and_a_long_ttl() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -423,7 +391,6 @@ fn admin_token_refuses_a_non_operator_and_a_long_ttl() {
         );
     }
 
-    // Nothing above minted anything.
     let e = open(&data_dir);
     let issued = e
         .audit
@@ -438,11 +405,6 @@ fn admin_token_refuses_a_non_operator_and_a_long_ttl() {
     );
 }
 
-/// The token carries the issuer and audience `serve` signs with: `iss` is
-/// `<oidc.issuer>/realms/system`, and `aud` stays `hearth` when
-/// `token.audience` is not set. With the built-in issuer instead
-/// (`https://hearth.local`), no production server accepts it, because
-/// production config refuses a `.local` issuer.
 #[test]
 fn admin_token_signs_with_the_configured_issuer_and_audience() {
     const ISSUER: &str = "https://auth.hearth.example";
@@ -488,8 +450,6 @@ fn admin_token_signs_with_the_configured_issuer_and_audience() {
     );
 }
 
-/// The JSON claims of a compact JWT. No signature check: the claims are what
-/// the test is about.
 fn jwt_claims(token: &str) -> serde_json::Value {
     use base64::Engine as _;
     let payload = token

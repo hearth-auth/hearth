@@ -1,15 +1,3 @@
-//! A passkey sign-in returns to the page that sent the user to sign in.
-//!
-//! The login page carries `return_to` (for example the UI authorize URL of an
-//! OIDC request). The password form posts it, and the sign-in ends there. The
-//! passkey ceremony is a `fetch()` from the same page: it sends the same field,
-//! and the completion's JSON `redirect` — or the second factor or required
-//! action it still owes — ends at that URL too. An off-site value falls back
-//! to the account page, as for the password form (A-52).
-//!
-//! Every flow is driven through a cookie jar that honours `Path`
-//! (`support/browser.rs`), outside `--dev`.
-
 #[path = "support/browser.rs"]
 mod browser;
 #[path = "common/webauthn_helper.rs"]
@@ -35,7 +23,6 @@ use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 
 const COOKIE_SECRET: [u8; 32] = [53u8; 32];
-/// The origin and RP ID the server derives for a request with no `Host`.
 const ORIGIN: &str = "http://localhost";
 const RP_ID: &str = "localhost";
 
@@ -46,8 +33,6 @@ struct Rig {
     realm_name: String,
 }
 
-/// A production-mode (`dev_mode = false`) web router over plain HTTP, with
-/// one realm configured by `config`.
 fn build_rig(config: RealmConfig) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -117,13 +102,10 @@ fn build_rig(config: RealmConfig) -> Rig {
     }
 }
 
-/// A password assembled at runtime rather than written as a literal, so it
-/// does not trip CodeQL's `rust/hard-coded-cryptographic-value` rule.
 fn password() -> String {
     ["passkey", "return", "to", "1"].join("-")
 }
 
-/// An active user with a password and `actions` pending.
 fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
     let user = rig
         .identity
@@ -159,7 +141,6 @@ fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
     user.id().clone()
 }
 
-/// The RFC 6238 code for the 30-second step `offset` steps from now.
 fn totp_code(secret_base32: &str, offset: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.trim_end_matches('=').as_bytes())
@@ -178,9 +159,6 @@ fn totp_code(secret_base32: &str, offset: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Enrols TOTP (confirming with the current step's code) and returns the
-/// secret. The login then answers with the NEXT step's code: the current one
-/// is spent (replay protection).
 fn enrol_totp(rig: &Rig, user: &UserId) -> String {
     let enrolment = rig
         .identity
@@ -192,8 +170,6 @@ fn enrol_totp(rig: &Rig, user: &UserId) -> String {
     enrolment.secret_base32
 }
 
-/// Registers a passkey for `user` through the engine, as the account page
-/// would, and returns the authenticator holding it.
 fn enrol_passkey(
     rig: &Rig,
     user: &UserId,
@@ -230,7 +206,6 @@ fn enrol_passkey(
     authenticator
 }
 
-/// The UI authorize URL an OIDC request sends the user to sign in from.
 fn authorize_return_to(rig: &Rig) -> String {
     format!(
         "/ui/realms/{}/oauth/authorize?response_type=code&client_id=app&state=s1",
@@ -238,8 +213,6 @@ fn authorize_return_to(rig: &Rig) -> String {
     )
 }
 
-/// Runs the passkey ceremony from the realm's login page, as `passkey.js`
-/// does, sending `return_to` when given. Returns the completion's JSON.
 async fn passkey_sign_in(
     rig: &Rig,
     browser: &mut Browser,
@@ -294,8 +267,6 @@ async fn passkey_sign_in(
     serde_json::from_str(&text).expect("completion JSON")
 }
 
-/// The target of the continue page a sign-in form POST ends on
-/// (`form-action-safe-sign-in`).
 fn continue_target(resp: &axum::response::Response) -> String {
     assert_eq!(
         resp.status(),
@@ -310,8 +281,6 @@ fn continue_target(resp: &axum::response::Response) -> String {
     location(resp).expect("the continue page names its target")
 }
 
-/// A user-verified passkey on a realm that requires no second factor: the
-/// completion sends the browser back to the authorize URL, with a session.
 #[tokio::test]
 async fn a_passkey_sign_in_returns_to_the_authorize_url() {
     let rig = build_rig(RealmConfig {
@@ -340,8 +309,6 @@ async fn a_passkey_sign_in_returns_to_the_authorize_url() {
     );
 }
 
-/// A `return_to` off Hearth's UI is ignored, as for the password form (A-52):
-/// the completion falls back to the account page.
 #[tokio::test]
 async fn an_off_site_return_to_falls_back_to_the_account_page() {
     for bad in [
@@ -364,8 +331,6 @@ async fn an_off_site_return_to_falls_back_to_the_account_page() {
     }
 }
 
-/// A UV-less passkey on a realm that requires MFA still owes TOTP. The TOTP
-/// step ends on the continue page to the authorize URL, not the account page.
 #[tokio::test]
 async fn a_second_factor_after_a_passkey_keeps_return_to() {
     let rig = build_rig(RealmConfig {
@@ -403,8 +368,6 @@ async fn a_second_factor_after_a_passkey_keeps_return_to() {
     assert!(browser.has_cookie("hearth_ui_session"));
 }
 
-/// A pending required action after a passkey sign-in keeps `return_to`: the
-/// action's form ends on the continue page to the authorize URL.
 #[tokio::test]
 async fn a_required_action_after_a_passkey_keeps_return_to() {
     let rig = build_rig(RealmConfig {

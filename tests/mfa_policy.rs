@@ -1,11 +1,3 @@
-//! scope-trim-trusted-core, group 6: MFA is a plain policy, required by
-//! default (spec `mfa-policy`).
-//!
-//! The default lives where a server builds a realm: a realm declared in
-//! `hearth.yaml` with no `auth.mfa_required` (and no global value) records
-//! `mfa_required: true`. An explicit `false` is honoured, and every realm whose
-//! MFA is off is listed for the startup warning.
-
 mod common;
 #[path = "common/poll.rs"]
 mod poll;
@@ -73,8 +65,6 @@ fn an_explicit_opt_out_is_honoured() {
     );
 }
 
-/// The startup `WARN` names every realm whose effective MFA requirement is
-/// off; a realm that requires MFA is not named.
 #[tokio::test]
 async fn realms_with_mfa_off_are_listed_for_the_startup_warning() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -106,8 +96,6 @@ fn mfa_events(
         .expect("audit query")
 }
 
-/// Turning a realm's MFA off (reconcile writes through `update_realm`) is
-/// audited with the old and new values; an update that leaves it alone is not.
 #[tokio::test]
 async fn a_realm_mfa_change_is_audited() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -154,8 +142,6 @@ async fn a_realm_mfa_change_is_audited() {
     assert_eq!(events[0].resource_type, "realm");
 }
 
-/// Startup applies the configured policy to the system realm, which no
-/// other write path may touch; a change is audited, a no-op is not.
 #[tokio::test]
 async fn startup_applies_the_system_realm_policy() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -182,9 +168,6 @@ async fn startup_applies_the_system_realm_policy() {
     assert_eq!(mfa_events(&h, &system).len(), 1, "a no-op writes no event");
 }
 
-/// `POST /admin/bootstrap` under the production MFA default: the dev realm
-/// requires MFA, both dev admins hold a TOTP factor, each secret is returned
-/// once, and the minted tokens work (task 6.7).
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn bootstrap_enrols_totp_for_both_dev_admins() {
@@ -230,7 +213,6 @@ async fn bootstrap_enrols_totp_for_both_dev_admins() {
         .expect("users");
     assert_eq!(users.status(), 200, "the dev-realm token works");
 
-    // Re-bootstrap keeps the factor and returns no secret.
     let again: serde_json::Value = client
         .post(format!("{base}/admin/bootstrap"))
         .bearer_auth(token)
@@ -301,8 +283,6 @@ fn session_with(
     )
 }
 
-/// Only a passkey, a TOTP code or a recovery code satisfies MFA. An email
-/// OTP does not; a user-verified passkey alone does (spec `mfa-policy`).
 #[tokio::test]
 async fn only_strong_factors_satisfy_mfa() {
     use hearth::identity::{IdentityError, MfaProof};
@@ -338,8 +318,6 @@ async fn only_strong_factors_satisfy_mfa() {
     assert!(!MfaProof::EmailOtp.satisfies_webauthn_required());
 }
 
-/// On a realm that does not require MFA, an email OTP still opens a session
-/// for a user whose only factor is email OTP.
 #[tokio::test]
 async fn an_email_otp_completes_a_sign_in_where_mfa_is_optional() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -393,8 +371,6 @@ fn realm_with_mfa(h: &common::TestHarness, name: &str, mfa: bool) -> hearth::ide
         .expect("realm")
 }
 
-/// An organization that requires MFA tightens an optional realm for its
-/// members only (spec `mfa-policy`).
 #[tokio::test]
 async fn an_org_requires_mfa_for_its_members_in_an_optional_realm() {
     use hearth::identity::{IdentityError, MfaProof, OrganizationRole};
@@ -413,7 +389,6 @@ async fn an_org_requires_mfa_for_its_members_in_an_optional_realm() {
     session_with(&h, realm.id(), &outsider, MfaProof::None).expect("a non-member is not bound");
 }
 
-/// An organization cannot loosen a realm that requires MFA.
 #[tokio::test]
 async fn an_org_cannot_loosen_a_realm_that_requires_mfa() {
     use hearth::identity::{IdentityError, MfaProof, OrganizationRole};
@@ -428,9 +403,6 @@ async fn an_org_cannot_loosen_a_realm_that_requires_mfa() {
     assert!(matches!(err, IdentityError::MfaRequired), "{err:?}");
 }
 
-/// A change of an organization's MFA requirement is audited with the old
-/// and new values; an update that keeps it is not. An update that names
-/// only another setting keeps the requirement.
 #[tokio::test]
 async fn an_org_mfa_change_is_audited() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -467,7 +439,6 @@ async fn an_org_mfa_change_is_audited() {
     assert_eq!(mfa_events(&h, realm.id()).len(), 1, "unchanged, no event");
 }
 
-/// A SCIM-created organization does not require MFA.
 #[tokio::test]
 async fn a_scim_created_org_does_not_require_mfa() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -501,9 +472,6 @@ fn mfa_method_issues(yaml: &str) -> Vec<String> {
         .collect()
 }
 
-/// A realm that requires MFA must offer a method that satisfies it — a
-/// passkey (`webauthn`) or TOTP. Email OTP alone cannot (spec `mfa-policy`),
-/// so such a realm could never complete a sign-in.
 #[test]
 fn a_realm_requiring_mfa_must_offer_a_qualifying_method() {
     let only_email = "realms:\n  shop:\n    auth:\n      mfa_methods: [email_otp]\n";
@@ -534,7 +502,6 @@ fn a_realm_requiring_mfa_must_offer_a_qualifying_method() {
     }
 }
 
-/// Kills the server when the test ends, whatever the outcome.
 struct Server(std::process::Child);
 
 impl Drop for Server {
@@ -544,7 +511,6 @@ impl Drop for Server {
     }
 }
 
-/// The startup `WARN` lines that `hearth serve` wrote to `log`, as JSON.
 fn mfa_off_warnings(log: &std::path::Path) -> Vec<serde_json::Value> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
@@ -559,8 +525,6 @@ fn mfa_off_warnings(log: &std::path::Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// #637 (1.10): `hearth serve` warns once at startup about every realm whose
-/// MFA is off, and names only those realms.
 #[test]
 fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
     use std::process::{Command, Stdio};
@@ -598,7 +562,6 @@ fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
             .expect("spawn hearth serve"),
     );
 
-    // Below nextest's 60 s kill, so a failure reports its own message.
     let warnings = poll::blocking::eventually(Duration::from_secs(30), || {
         let warnings = mfa_off_warnings(&log);
         if warnings.is_empty() {

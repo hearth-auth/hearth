@@ -1,19 +1,7 @@
-//! The federation egress path is SSRF-guarded (audit 2026-08-28 §4.6#2).
-//!
-//! A federation connector's `jwks_uri`, `token_endpoint` and
-//! `userinfo_endpoint` come from realm configuration and are dereferenced
-//! server-side by Hearth, so they are SSRF sinks in exactly the way a webhook
-//! destination or a `backchannel_logout_uri` is. Every one of those fetches
-//! goes out through `UreqFederationTransport`, so these tests pin the guard at
-//! that single production egress point: a loopback, RFC 1918, link-local
-//! (cloud instance-metadata) or plaintext upstream must be refused *by the
-//! guard*, before any socket is opened — not merely fail to connect.
-
 use hearth::identity::federation::{
     FedHttpRequest, FederationHttpTransport, UreqFederationTransport,
 };
 
-/// Builds a GET request for `url`, the shape a JWKS or userinfo fetch takes.
 fn get(url: &str) -> FedHttpRequest {
     FedHttpRequest {
         method: "GET",
@@ -24,8 +12,6 @@ fn get(url: &str) -> FedHttpRequest {
     }
 }
 
-/// Asserts the transport refused `url` because of the SSRF guard, and says so
-/// in the error the caller logs.
 fn assert_refused(url: &str, request: &FedHttpRequest) {
     let err = UreqFederationTransport
         .send(request)
@@ -37,15 +23,12 @@ fn assert_refused(url: &str, request: &FedHttpRequest) {
     );
 }
 
-/// A loopback upstream must be refused by the guard, not left to the network.
 #[test]
 fn federation_fetch_refuses_a_loopback_upstream() {
     let url = "https://127.0.0.1:1/jwks";
     assert_refused(url, &get(url));
 }
 
-/// The cloud instance-metadata address is the canonical SSRF payoff; RFC 1918
-/// hosts are the same class of internal destination.
 #[test]
 fn federation_fetch_refuses_link_local_and_private_upstreams() {
     for url in [
@@ -57,7 +40,6 @@ fn federation_fetch_refuses_link_local_and_private_upstreams() {
     }
 }
 
-/// The token exchange is a POST and takes the same guard as a GET.
 #[test]
 fn federation_token_post_refuses_a_link_local_upstream() {
     let url = "https://169.254.169.254/token";
@@ -73,8 +55,6 @@ fn federation_token_post_refuses_a_link_local_upstream() {
     );
 }
 
-/// A plaintext upstream never reaches the network — a `http://` endpoint can
-/// be MITM'd and is refused for the same reason webhook egress refuses it.
 #[test]
 fn federation_fetch_refuses_a_non_https_upstream() {
     let url = "http://idp.example/jwks";

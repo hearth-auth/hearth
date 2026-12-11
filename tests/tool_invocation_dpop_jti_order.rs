@@ -1,15 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! A-11 / task 26.20 — `/v1/tools/invoke` must check the DPoP key binding
-//! **before** it burns the proof's JTI.
-//!
-//! `src/protocol/http/auth.rs` already gets this order right and
-//! `src/identity/engine/approval.rs` wrote the rule down for capability tokens
-//! ("this check MUST run before the JTI is burned. Spending the JTI on a failed
-//! caller-binding lets any actor grief the legitimate caller").
-//! `tool_invocation.rs` had the two statements inverted, so a proof that failed
-//! `cnf.jkt` binding still consumed its one-shot replay slot — and because the
-//! JTI store is durable and realm-wide, that slot was then spent for every
-//! endpoint in the realm.
 
 mod common;
 
@@ -25,7 +14,6 @@ use sha2::{Digest, Sha256};
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-/// An ES256 key pair plus the JWK it advertises in a DPoP proof header.
 struct DPopKey {
     key_pair: EcdsaKeyPair,
     pub_bytes: Vec<u8>,
@@ -57,9 +45,7 @@ impl DPopKey {
     }
 }
 
-/// Builds a DPoP proof for `POST {htu}` carrying `ath = base64url(SHA-256(token))`
-/// and the supplied `jti`.
-#[allow(clippy::similar_names)] // htm/htu are the canonical RFC 9449 claim names
+#[allow(clippy::similar_names)]
 fn make_proof(key: &DPopKey, htu: &str, access_token: &str, jti: &str) -> String {
     let header = serde_json::json!({
         "alg": "ES256",
@@ -85,13 +71,6 @@ fn make_proof(key: &DPopKey, htu: &str, access_token: &str, jti: &str) -> String
     format!("{msg}.{sig_b64}")
 }
 
-/// A DPoP proof rejected for key-binding mismatch must leave its JTI unspent.
-///
-/// The access token is bound to a thumbprint no real key can produce, so the
-/// proof below always fails the `cnf.jkt` comparison. Afterwards the JTI is
-/// offered to the realm's replay store directly: if the handler had already
-/// recorded it, the store answers `DPopProofReplay` and the legitimate holder
-/// of that proof has been griefed out of their own one-shot slot.
 #[tokio::test]
 async fn failed_dpop_binding_does_not_consume_the_proof_jti() {
     let h = common::TestHarness::server_with_agent_approval()
@@ -126,8 +105,6 @@ async fn failed_dpop_binding_does_not_consume_the_proof_jti() {
         )
         .expect("register client");
 
-    // Bind the token to a thumbprint the proof key can never match, so the
-    // request fails the binding check and nothing else.
     let cc = h
         .identity()
         .client_credentials_token(
@@ -167,7 +144,6 @@ async fn failed_dpop_binding_does_not_consume_the_proof_jti() {
         "a proof whose key does not match cnf.jkt must be rejected"
     );
 
-    // The load-bearing assertion: the JTI must still be spendable.
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -180,8 +156,6 @@ async fn failed_dpop_binding_does_not_consume_the_proof_jti() {
         "the rejected proof must not have burned its JTI; got {first_use:?}"
     );
 
-    // Sanity: the store really does detect a second use, so the assertion above
-    // is not vacuously true for every JTI.
     let second_use = h
         .identity()
         .check_and_record_dpop_jti(&realm, &jti, now_secs);

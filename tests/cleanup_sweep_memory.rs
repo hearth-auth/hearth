@@ -1,15 +1,3 @@
-//! A cleanup sweep costs memory in proportion to what it deletes, not to the
-//! rows it keeps (#445).
-//!
-//! Every five minutes the periodic sweep walks the single-use markers, grant
-//! families and other expiring rows of each realm. It collected every row
-//! under each prefix first: one `consumed:refresh:` marker per refresh-token
-//! rotation, kept for the refresh token's lifetime (7 days by default). At 78
-//! rotations a second that is 280,000 markers an hour, all copied into one
-//! `Vec` (and a `BTreeMap` before it) on every sweep. These tests measure the
-//! peak heap a sweep holds on the calling thread while it walks 100,000 live
-//! markers, with the markers in the memtable and in SSTs.
-
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -19,22 +7,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hearth::core::RealmId;
 use hearth::storage::StorageEngine;
 
-// ── Peak live heap, scoped to the measuring thread ───────────────────────────
-
 struct PeakAllocator;
 
 thread_local! {
-    /// Only the thread that sets this is measured. `const`-initialised with no
-    /// destructor, so reading these from inside the allocator cannot allocate.
     static MEASURING: Cell<bool> = const { Cell::new(false) };
-    /// Bytes this thread allocated and has not freed since measuring started.
     static LIVE: Cell<i64> = const { Cell::new(0) };
-    /// The highest `LIVE` reached since measuring started.
     static PEAK: Cell<i64> = const { Cell::new(0) };
 }
 
 fn note(delta: i64) {
-    // `try_with`: the allocator also runs during thread-local teardown.
     if MEASURING.try_with(Cell::get).unwrap_or(false) {
         let _ = LIVE.try_with(|live| {
             let now = live.get() + delta;
@@ -78,8 +59,6 @@ unsafe impl GlobalAlloc for PeakAllocator {
 #[global_allocator]
 static ALLOCATOR: PeakAllocator = PeakAllocator;
 
-/// Runs `f` and returns its result with the peak heap it held on this thread
-/// above what was live when it started.
 fn peak_heap_during<T>(f: impl FnOnce() -> T) -> (T, i64) {
     LIVE.with(|live| live.set(0));
     PEAK.with(|peak| peak.set(0));
@@ -89,23 +68,11 @@ fn peak_heap_during<T>(f: impl FnOnce() -> T) -> (T, i64) {
     (out, PEAK.with(Cell::get))
 }
 
-// ── Fixture ──────────────────────────────────────────────────────────────────
-
-/// Markers written: about 22 minutes of rotations at the 78 refreshes a
-/// second of the AWS soak (#445).
 const MARKERS: u32 = 102_500;
-/// One marker in this many has expired; the rest are live. The expired ones
-/// are spread through the key range, so the walk meets both throughout.
 const EXPIRED_EVERY: u32 = 41;
-/// `MARKERS / EXPIRED_EVERY`: the markers the sweep must delete.
 const EXPIRED_MARKERS: u32 = 2_500;
-/// The heap one sweep may hold. A sweep that collects the prefix holds about
-/// 38 MB here; a streaming one about 430 KiB (the rows it picks for deletion,
-/// 512 at a time, and one decoded block per SST).
 const SWEEP_BUDGET_BYTES: i64 = 1024 * 1024;
 
-/// A `consumed:refresh:` marker key, as `claim_single_use` writes it for a
-/// rotated refresh token (a SHA-256 hex digest).
 fn marker(i: u32) -> Vec<u8> {
     format!("consumed:refresh:{i:064x}").into_bytes()
 }
@@ -122,9 +89,6 @@ fn now_secs() -> i64 {
     i64::try_from(secs).expect("seconds fit in i64")
 }
 
-/// Writes markers `range`, each holding its expiry as an 8-byte little-endian
-/// Unix-seconds `i64`: an hour ago for the expired ones, in 7 days for the
-/// live ones.
 fn write_markers(storage: &dyn StorageEngine, realm: &RealmId, range: std::ops::Range<u32>) {
     let now = now_secs();
     let ids: Vec<u32> = range.collect();
@@ -170,8 +134,6 @@ fn assert_sweep_is_bounded(harness: &common::TestHarness, realm: &RealmId) {
     );
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn a_sweep_over_memtable_markers_holds_heap_for_what_it_deletes() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -187,13 +149,10 @@ async fn a_sweep_over_sst_markers_holds_heap_for_what_it_deletes() {
     let realm = RealmId::generate();
     let storage = harness.storage();
 
-    // Two SSTs and a memtable overlay: the sweep merges three sources.
     write_markers(storage, &realm, 0..MARKERS / 2);
     storage.flush_memtable().expect("flush");
     write_markers(storage, &realm, MARKERS / 2..MARKERS);
     storage.flush_memtable().expect("flush");
-    // The overlay rewrites a live marker (it stays live) and re-expires the
-    // first expired one (still expired: one deletion, not two).
     write_markers(storage, &realm, 0..2);
 
     assert_sweep_is_bounded(&harness, &realm);

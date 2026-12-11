@@ -1,25 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Task 26.43 — token introspection accepts CONFIDENTIAL clients only.
-//!
-//! `client_id` values are public by construction: they travel in every browser
-//! authorization request and dynamic registration hands them out. Before this
-//! change `/introspect` authenticated a public client on `client_id` alone, so
-//! anyone who had read a client identifier off a login URL could ask the
-//! server about any user-session token — RFC 7662 §4 calls the endpoint a
-//! token-information oracle for exactly this reason, and §2.1 requires it to
-//! demand authorization. A public client is now refused with
-//! `401 invalid_client` (RFC 6749 §5.2) on the header-form route and the
-//! realm-scoped twin.
-//!
-//! A `private_key_jwt` client has no stored secret either, so the old code
-//! treated it as public and let its `client_id` alone through. It is
-//! confidential, so it now authenticates at `/introspect` the way it does at
-//! `/token`: with a signed `client_assertion` (RFC 7523 §2.2).
-//!
-//! `/revoke` keeps accepting public clients: RFC 7009 §2.1 lets a public
-//! client revoke the tokens issued to it, and the regression guard below keeps
-//! that working. That a client can revoke ONLY its own tokens is covered by
-//! `tests/revoke_client_ownership.rs`.
 
 mod common;
 
@@ -64,7 +43,6 @@ async fn server_env() -> Env {
     }
 }
 
-/// Registers a client — confidential when `secret` is `Some`, public otherwise.
 fn register(h: &common::TestHarness, realm: &RealmId, secret: Option<&str>) -> ClientId {
     h.identity()
         .register_client(
@@ -78,9 +56,6 @@ fn register(h: &common::TestHarness, realm: &RealmId, secret: Option<&str>) -> C
                     "client_credentials".to_string(),
                 ],
                 trust_level: ClientTrustLevel::FirstParty,
-                // A declared resource server: since GA audit L11 only such a
-                // client (or the token's own client) may introspect a
-                // user-session token that carries no `azp`.
                 access_token_authorization:
                     hearth::identity::AccessTokenAuthorization::Introspection,
                 ..RegisterClientRequest::default()
@@ -91,9 +66,6 @@ fn register(h: &common::TestHarness, realm: &RealmId, secret: Option<&str>) -> C
         .clone()
 }
 
-/// Mints an ordinary user-session access token — the `azp`-absent,
-/// `sid != "none"` shape the audience gate lets a declared resource server
-/// read (GA audit L11).
 fn user_session_token(h: &common::TestHarness, realm: &RealmId) -> (String, String) {
     let user = h
         .identity()
@@ -124,7 +96,6 @@ fn basic(id: &str, secret: &str) -> String {
     format!("Basic {}", STANDARD.encode(format!("{id}:{secret}")))
 }
 
-/// POSTs to the header-form `/introspect`.
 async fn introspect_header_form(
     env: &Env,
     body: serde_json::Value,
@@ -143,7 +114,6 @@ async fn introspect_header_form(
     (status, json)
 }
 
-/// POSTs to the realm-scoped `/realms/{realm}/introspect`.
 async fn introspect_realm_form(env: &Env, body: serde_json::Value) -> (u16, serde_json::Value) {
     let resp = reqwest::Client::new()
         .post(format!("{}/realms/{}/introspect", env.base, env.realm_name))
@@ -167,8 +137,6 @@ fn assert_invalid_client(status: u16, body: &serde_json::Value, what: &str) {
         "{what}: a refused caller must learn nothing about the token, got {body}"
     );
 }
-
-// ===== Public clients are refused =====
 
 #[tokio::test]
 async fn header_form_introspect_refuses_a_public_client() {
@@ -203,8 +171,6 @@ async fn realm_introspect_refuses_a_public_client() {
     );
 }
 
-/// A public client that tacks on an arbitrary secret is still public: the
-/// secret authenticates nothing, because there is nothing stored to match.
 #[tokio::test]
 async fn introspect_refuses_a_public_client_presenting_a_made_up_secret() {
     let env = server_env().await;
@@ -228,8 +194,6 @@ async fn introspect_refuses_a_public_client_presenting_a_made_up_secret() {
     .await;
     assert_invalid_client(status, &body, "public client + Basic secret");
 }
-
-// ===== Confidential clients =====
 
 #[tokio::test]
 async fn introspect_refuses_a_confidential_client_with_a_wrong_secret() {
@@ -266,7 +230,6 @@ async fn introspect_serves_a_confidential_client_with_its_secret() {
     let (token, user_id) = user_session_token(&env.h, &env.realm_id);
     let id = conf.as_uuid().to_string();
 
-    // client_secret_post
     let (status, body) = introspect_header_form(
         &env,
         serde_json::json!({ "token": token, "client_id": id, "client_secret": SECRET }),
@@ -280,7 +243,6 @@ async fn introspect_serves_a_confidential_client_with_its_secret() {
         "an authenticated resource server gets the subject, got {body}"
     );
 
-    // client_secret_basic, realm-scoped route
     let resp = reqwest::Client::new()
         .post(format!("{}/realms/{}/introspect", env.base, env.realm_name))
         .header("Authorization", basic(&id, SECRET))
@@ -296,8 +258,6 @@ async fn introspect_serves_a_confidential_client_with_its_secret() {
     );
 }
 
-// ===== private_key_jwt =====
-
 fn now_secs() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
@@ -308,8 +268,6 @@ fn now_secs() -> i64 {
     .expect("secs")
 }
 
-/// Signs a `private_key_jwt` assertion. `iss`/`sub` carry the typed
-/// `client_<uuid>` form, as at the token endpoint.
 fn assertion(key: &SigningKey, client_id: &ClientId, audience: &str) -> String {
     let now = now_secs();
     key.issue_assertion_jwt(&JwtAssertionClaims {
@@ -323,7 +281,6 @@ fn assertion(key: &SigningKey, client_id: &ClientId, audience: &str) -> String {
     .expect("sign assertion")
 }
 
-/// Registers a secretless client that authenticates with `private_key_jwt`.
 fn register_pkjwt(h: &common::TestHarness, realm: &RealmId) -> (ClientId, SigningKey) {
     let key = SigningKey::generate().expect("key");
     let client_id = register(h, realm, None);
@@ -379,7 +336,6 @@ async fn introspect_serves_a_private_key_jwt_client_with_a_valid_assertion() {
     );
     assert_eq!(body["active"], true, "got {body}");
 
-    // An assertion signed by some other key is refused.
     let stranger = SigningKey::generate().expect("key");
     let (status, body) = introspect_realm_form(
         &env,
@@ -394,9 +350,6 @@ async fn introspect_serves_a_private_key_jwt_client_with_a_valid_assertion() {
     assert_invalid_client(status, &body, "assertion signed by the wrong key");
 }
 
-/// RFC 6749 §2.3: a client MUST NOT use more than one authentication method
-/// in a request, so an assertion alongside a secret is refused — with
-/// `invalid_request`, the code §5.2 assigns to that case.
 #[tokio::test]
 async fn introspect_refuses_an_assertion_combined_with_a_secret() {
     let env = server_env().await;
@@ -434,14 +387,10 @@ async fn introspect_refuses_an_assertion_combined_with_a_secret() {
     assert!(body.get("active").is_none(), "got {body}");
 }
 
-// ===== Revocation keeps accepting public clients (RFC 7009 §2.1) =====
-
 #[tokio::test]
 async fn revoke_still_accepts_a_public_client() {
     let env = server_env().await;
     let public = register(&env.h, &env.realm_id, None);
-    // A token issued TO the public client: RFC 7009 §2.1 lets a client revoke
-    // only its own tokens (tests/revoke_client_ownership.rs).
     let user = env
         .h
         .identity()
@@ -507,8 +456,6 @@ async fn revoke_still_accepts_a_public_client() {
     );
 }
 
-// ===== Discovery =====
-
 #[tokio::test]
 async fn discovery_does_not_advertise_none_for_introspection() {
     let env = server_env().await;
@@ -552,11 +499,6 @@ async fn discovery_does_not_advertise_none_for_introspection() {
     }
 }
 
-// ===== RFC 7662 audience gate =====
-
-/// Client A's machine token is readable by client A only: client B
-/// authenticates but is told the token is inactive. (The gRPC `Introspect`
-/// test that pinned this gate went with the public gRPC API.)
 #[tokio::test]
 async fn introspect_applies_the_audience_gate_to_a_machine_token() {
     let env = server_env().await;
@@ -588,7 +530,6 @@ async fn introspect_applies_the_audience_gate_to_a_machine_token() {
         })
     };
 
-    // Control: the owning client reads its own token.
     let (status, by_a) = introspect_header_form(&env, as_client(&a), None).await;
     assert_eq!(status, 200, "A authenticates; got {by_a}");
     assert_eq!(

@@ -1,25 +1,9 @@
-//! Adversarial tests for Phase-0 HTTP abuse-prevention primitives.
-//!
-//! Covers (D-4 taxonomy):
-//! - A-21 JSON parse-bomb guard (depth + array length)
-//! - A-22 Decompression-bomb cap
-//! - A-39 HTTP/2 rapid-reset defense (config smoke test)
-//! - A-40 COOP/COEP headers present on UI responses
-//! - A-52 `return_to` / federation open-redirect prevention
-//!
-//! Each test is a negative-scenario (adversarial) test as required by §3.41.
-
-// ─────────────────────────────────────────────────────────────────────────────
-// A-21 — JSON parse-bomb guard
-// ─────────────────────────────────────────────────────────────────────────────
-
 use hearth::abuse::guards::{
     check_decompressed_size, check_json_depth, BodyGuardError, MAX_DECOMPRESSED_SIZE,
     MAX_JSON_ARRAY_LEN, MAX_JSON_DEPTH,
 };
 use hearth::abuse::redirect::validate_return_to;
 
-/// Adversarial: deeply-nested JSON is rejected.
 #[test]
 fn a21_deeply_nested_json_rejected() {
     let mut s = String::new();
@@ -37,7 +21,6 @@ fn a21_deeply_nested_json_rejected() {
     );
 }
 
-/// Adversarial: a huge JSON array is rejected.
 #[test]
 fn a21_huge_json_array_rejected() {
     let elements: Vec<String> = (0..MAX_JSON_ARRAY_LEN).map(|i| i.to_string()).collect();
@@ -49,7 +32,6 @@ fn a21_huge_json_array_rejected() {
     );
 }
 
-/// Negative: valid JSON within limits is accepted.
 #[test]
 fn a21_valid_json_accepted() {
     let json = br#"{"realm": "test", "users": [1, 2, 3]}"#;
@@ -59,7 +41,6 @@ fn a21_valid_json_accepted() {
     );
 }
 
-/// Adversarial: JSON depth bomb mixed with arrays.
 #[test]
 fn a21_nested_arrays_rejected() {
     let mut s = String::new();
@@ -76,11 +57,6 @@ fn a21_nested_arrays_rejected() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-22 — Decompression-bomb cap
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Adversarial: gzip bomb exceeding cap is rejected.
 #[test]
 fn a22_decompression_bomb_rejected() {
     use flate2::write::GzEncoder;
@@ -88,7 +64,6 @@ fn a22_decompression_bomb_rejected() {
     use std::io::Write as _;
 
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-    // Compress MAX_DECOMPRESSED_SIZE + 1 bytes of zeros.
     let bomb = vec![0u8; MAX_DECOMPRESSED_SIZE + 1];
     encoder.write_all(&bomb).expect("encode bomb");
     let compressed = encoder.finish().expect("finish encoder");
@@ -100,7 +75,6 @@ fn a22_decompression_bomb_rejected() {
     );
 }
 
-/// Negative: small gzip body within cap is accepted.
 #[test]
 fn a22_small_gzip_accepted() {
     use flate2::write::GzEncoder;
@@ -117,7 +91,6 @@ fn a22_small_gzip_accepted() {
     assert_eq!(decompressed, b"hello world from hearth");
 }
 
-/// Adversarial: invalid gzip data returns DecompressError.
 #[test]
 fn a22_invalid_gzip_returns_error() {
     let garbage = b"this is not gzip data at all 12345";
@@ -128,11 +101,6 @@ fn a22_invalid_gzip_returns_error() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-40 — Security headers (COOP/COEP/Permissions-Policy)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Negative: security headers layer emits COOP and COEP when enabled.
 #[tokio::test]
 async fn a40_coop_coep_headers_present() {
     use std::convert::Infallible;
@@ -181,7 +149,6 @@ async fn a40_coop_coep_headers_present() {
         .expect("Permissions-Policy header missing")
         .to_str()
         .expect("header value");
-    // A-40: sensors and payment are denied by default.
     for feature in [
         "camera=()",
         "microphone=()",
@@ -191,8 +158,6 @@ async fn a40_coop_coep_headers_present() {
     ] {
         assert!(policy.contains(feature), "{feature} not denied: {policy}");
     }
-    // Chrome does not recognize these and logs a console error on every
-    // page that names them.
     for unknown in ["bluetooth", "interest-cohort"] {
         assert!(
             !policy.contains(unknown),
@@ -201,7 +166,6 @@ async fn a40_coop_coep_headers_present() {
     }
 }
 
-/// Adversarial: COOP/COEP absent when disabled.
 #[tokio::test]
 async fn a40_coop_coep_absent_when_disabled() {
     use std::convert::Infallible;
@@ -236,11 +200,6 @@ async fn a40_coop_coep_absent_when_disabled() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-52 — `return_to` open-redirect prevention
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Adversarial: scheme-relative redirect is rejected.
 #[test]
 fn a52_scheme_relative_rejected() {
     assert!(
@@ -249,7 +208,6 @@ fn a52_scheme_relative_rejected() {
     );
 }
 
-/// Adversarial: backslash redirect is rejected (Windows path traversal).
 #[test]
 fn a52_backslash_rejected() {
     assert!(
@@ -258,7 +216,6 @@ fn a52_backslash_rejected() {
     );
 }
 
-/// Adversarial: javascript: scheme is rejected.
 #[test]
 fn a52_javascript_scheme_rejected() {
     assert!(
@@ -267,7 +224,6 @@ fn a52_javascript_scheme_rejected() {
     );
 }
 
-/// Adversarial: data: URI is rejected.
 #[test]
 fn a52_data_uri_rejected() {
     assert!(
@@ -276,7 +232,6 @@ fn a52_data_uri_rejected() {
     );
 }
 
-/// Adversarial: absolute URL without origin allowlist is rejected.
 #[test]
 fn a52_absolute_url_without_allowlist_rejected() {
     assert!(
@@ -285,7 +240,6 @@ fn a52_absolute_url_without_allowlist_rejected() {
     );
 }
 
-/// Adversarial: newline injection in return_to is rejected.
 #[test]
 fn a52_newline_injection_rejected() {
     assert!(
@@ -294,7 +248,6 @@ fn a52_newline_injection_rejected() {
     );
 }
 
-/// Negative: relative path is accepted.
 #[test]
 fn a52_relative_path_accepted() {
     assert_eq!(
@@ -304,7 +257,6 @@ fn a52_relative_path_accepted() {
     );
 }
 
-/// Negative: absolute URL to whitelisted origin is accepted.
 #[test]
 fn a52_whitelisted_origin_accepted() {
     let allowed = vec!["https://app.corp.com".to_string()];
@@ -314,8 +266,6 @@ fn a52_whitelisted_origin_accepted() {
     );
 }
 
-/// Adversarial: absolute URL to different sub-origin is rejected even when
-/// a related origin is whitelisted (no prefix/suffix matching).
 #[test]
 fn a52_subdomain_of_allowlisted_origin_rejected() {
     let allowed = vec!["https://app.corp.com".to_string()];
@@ -325,12 +275,6 @@ fn a52_subdomain_of_allowlisted_origin_rejected() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HEA-SEC-33 — Minimal security headers on REST API responses
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// REST API responses include `X-Content-Type-Options: nosniff` and
-/// `Referrer-Policy: no-referrer` on every route (HEA-SEC-33).
 #[tokio::test]
 async fn sec33_rest_api_responses_include_minimal_security_headers() {
     use std::sync::Arc;

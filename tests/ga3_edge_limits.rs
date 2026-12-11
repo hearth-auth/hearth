@@ -1,15 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA sweep 3, review E — network-edge limiter findings.
-//!
-//! * E-1: the HTTP request shaper's "per-realm" bucket was one server-wide
-//!   bucket (`""`), so ~10 addresses at the per-IP cap starved every tenant.
-//! * E-2: every limiter map grew without bound. (Its gRPC realm-key half
-//!   went with the public gRPC API; the HTTP half is pinned by
-//!   `e1_admin_realm_bucket_is_keyed_by_a_uuid_x_realm_id`.)
-//! * E-3: every per-IP limiter keyed on the full IPv6 address, so one host
-//!   with a routed `/64` had 2^64 fresh budgets.
-//! * E-6: the raw request method was a Prometheus label, so every invented
-//!   method added a series for the life of the process.
 
 mod common;
 
@@ -22,8 +11,6 @@ use hearth::abuse::shaper::{RequestShaper, ShaperConfig};
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
-/// A `oneshot` request from an explicit peer, so the shaper sees a real
-/// `ConnectInfo` rather than the loopback fallback.
 fn request_from(method: &str, uri: &str, peer: &str, realm_header: Option<&str>) -> Request<Body> {
     let peer: SocketAddr = peer.parse().expect("peer");
     let mut builder = Request::builder().method(method).uri(uri);
@@ -52,11 +39,6 @@ async fn status_of(state: &Arc<AppState>, req: Request<Body>) -> StatusCode {
         .status()
 }
 
-// ── E-1: the realm dimension is keyed by the resolved realm, never shared ────
-
-/// Requests that name no realm (`/health`, discovery at the root) must not be
-/// counted in one shared bucket: with `realm_rps = 2`, a third caller from a
-/// different address was answered 429 by a bucket nobody could name.
 #[tokio::test]
 async fn e1_unknown_realm_requests_do_not_share_one_server_wide_bucket() {
     let state = state_with(ShaperConfig {
@@ -85,8 +67,6 @@ async fn e1_unknown_realm_requests_do_not_share_one_server_wide_bucket() {
     );
 }
 
-/// On a `/realms/{name}` route the bucket is that realm's, so one realm's
-/// budget is spent only by calls to that realm.
 #[tokio::test]
 async fn e1_realm_bucket_is_keyed_by_the_path_realm() {
     let state = state_with(ShaperConfig {
@@ -127,8 +107,6 @@ async fn e1_realm_bucket_is_keyed_by_the_path_realm() {
     );
 }
 
-/// On the admin API the realm is the `X-Realm-ID` header; a value that is not
-/// a UUID names no realm and opens no bucket.
 #[tokio::test]
 async fn e1_admin_realm_bucket_is_keyed_by_a_uuid_x_realm_id() {
     let state = state_with(ShaperConfig {
@@ -166,7 +144,6 @@ async fn e1_admin_realm_bucket_is_keyed_by_a_uuid_x_realm_id() {
         "realm B has its own budget"
     );
 
-    // A garbage header is not a realm: three calls, none shed, no bucket.
     for _ in 0..3 {
         let status = status_of(
             &state,
@@ -191,10 +168,6 @@ async fn e1_admin_realm_bucket_is_keyed_by_a_uuid_x_realm_id() {
     );
 }
 
-// ── E-3: IPv6 peers are bucketed per /64 ────────────────────────────────────
-
-/// Two addresses inside one `/64` are one host and share one per-IP bucket; an
-/// address in another `/64` does not.
 #[tokio::test]
 async fn e3_two_ipv6_peers_in_one_slash64_share_the_per_ip_bucket() {
     let state = state_with(ShaperConfig {
@@ -231,9 +204,6 @@ async fn e3_two_ipv6_peers_in_one_slash64_share_the_per_ip_bucket() {
     );
 }
 
-/// The per-IP login limit (hosted login, `/token` password grant, the
-/// magic-link request) keyed on the full address: fifty addresses in one `/64`
-/// were fifty budgets. They are one client.
 #[tokio::test]
 async fn e3_login_per_ip_limit_counts_an_ipv6_slash64_as_one_client() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -259,10 +229,6 @@ async fn e3_login_per_ip_limit_counts_an_ipv6_slash64_as_one_client() {
     );
 }
 
-// ── E-6: the method label is a closed set ───────────────────────────────────
-
-/// An invented method reaches the 405 fallback through the metrics
-/// `route_layer`, so the raw method became a label value and a new series.
 #[tokio::test]
 async fn e6_an_unknown_http_method_does_not_create_a_metric_series() {
     let state = state_with(ShaperConfig {
@@ -291,8 +257,6 @@ async fn e6_an_unknown_http_method_does_not_create_a_metric_series() {
     .await;
     assert_eq!(ok, StatusCode::OK);
 
-    // Render, never `get_metric_with_label_values` — that would create the
-    // series this test asserts is absent.
     let rendered = hearth::metrics::metrics().render();
     assert!(
         !rendered.contains("method=\"GA3PROBE"),

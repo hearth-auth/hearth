@@ -1,13 +1,3 @@
-//! Integration tests for Keycloak realm-export migration.
-//!
-//! These tests exercise the full pipeline end-to-end: JSON parse →
-//! `KeycloakImporter::import_realm` → verify migrated artifacts through
-//! the public `IdentityEngine` + `RbacEngine` APIs.
-//!
-//! Fixtures live under `tests/fixtures/keycloak/`; credentials in the
-//! fixtures are real (we generated them with `pbkdf2_hmac<Sha256>`) so
-//! the round-trip through `verify_password` is meaningful.
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -21,8 +11,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const REALM_FIXTURE: &str = include_str!("fixtures/keycloak/realm-export.json");
 
-/// Builds a fresh set of engines backed by a tempdir. Returned in `Arc`s
-/// because `KeycloakImporter::new` wants `Arc<dyn ...>`.
 fn build_engines() -> (
     Arc<dyn IdentityEngine>,
     Arc<dyn RbacEngine>,
@@ -61,11 +49,6 @@ fn build_engines() -> (
     (identity, authz, temp)
 }
 
-// ===== Scenario 1: Happy-path import =====
-//
-// Parse the fixture, import the realm, and assert the report reflects
-// every object we expect to land in storage.
-
 #[tokio::test]
 async fn imports_minimal_realm_and_reports_correct_counts() {
     let (identity, authz, _temp) = build_engines();
@@ -76,22 +59,17 @@ async fn imports_minimal_realm_and_reports_correct_counts() {
         .import_realm(&export, None, &ImportOptions::default())
         .expect("import_realm");
 
-    // Realm id is the Keycloak realm uuid (preserved verbatim).
     let realm_id = report.realm_id.clone().expect("realm_id in report");
     assert_eq!(
         realm_id.as_uuid().to_string(),
         "550e8400-e29b-41d4-a716-446655440000"
     );
 
-    // Both users imported (one with and one without a credential).
     assert_eq!(report.users_imported, 2);
-    // Bob's pbkdf2-sha512 credential was skipped.
     assert_eq!(report.users_with_skipped_credentials, 1);
     assert_eq!(report.clients_imported, 1);
-    // alice: admin + member; bob: member → 3 tuples.
     assert_eq!(report.role_assignments_written, 3);
 
-    // And at least one warning explains the skipped credential.
     assert!(
         report
             .warnings
@@ -101,12 +79,6 @@ async fn imports_minimal_realm_and_reports_correct_counts() {
         report.warnings,
     );
 }
-
-// ===== Scenario 2: Password round-trip =====
-//
-// The fixture embeds a real PBKDF2-SHA256 hash of "hunter2". After
-// migration, `verify_password` must accept that password and reject
-// any other.
 
 #[tokio::test]
 async fn migrated_pbkdf2_password_verifies_natively() {
@@ -142,12 +114,6 @@ async fn migrated_pbkdf2_password_verifies_natively() {
     assert!(!wrong, "wrong password must not verify");
 }
 
-// ===== Scenario 3: Role → RBAC assignment mapping =====
-//
-// Keycloak realm roles become RBAC role assignments scoped to the
-// imported realm. A `check()` for a user→role assignment must return
-// true; an unassigned user→role must return false.
-
 #[tokio::test]
 async fn realm_roles_become_rbac_assignments() {
     let (identity, authz, _temp) = build_engines();
@@ -167,7 +133,6 @@ async fn realm_roles_become_rbac_assignments() {
         .expect("lookup bob")
         .expect("bob exists");
 
-    // Alice has admin, bob doesn't. Use list_user_assignments + role lookup.
     let admin_role = authz
         .get_role_by_name(&realm_id, "admin")
         .expect("lookup")
@@ -202,12 +167,6 @@ async fn realm_roles_become_rbac_assignments() {
     );
 }
 
-// ===== Scenario 4: Skipped-credential user still imports =====
-//
-// Bob's pbkdf2-sha512 credential is not supported, but his *account*
-// should still land — migration proceeds with the user record and
-// records a warning, rather than dropping the whole user.
-
 #[tokio::test]
 async fn skipped_credential_user_is_still_imported_without_credential() {
     let (identity, authz, _temp) = build_engines();
@@ -223,8 +182,6 @@ async fn skipped_credential_user_is_still_imported_without_credential() {
         .expect("lookup bob")
         .expect("bob exists despite unsupported credential");
 
-    // verify_password should return IdentityError::CredentialNotFound
-    // (no credential stored) — Result::Err, not Ok(false).
     let result = identity.verify_password(
         &realm_id,
         bob.id(),
@@ -236,34 +193,20 @@ async fn skipped_credential_user_is_still_imported_without_credential() {
     );
 }
 
-// ===== Scenario 5: Idempotency =====
-//
-// Running the same import twice against the same engines must not
-// crash; the second run reports per-item warnings (duplicate realm /
-// duplicate emails / duplicate client IDs) but does not corrupt state.
-
 #[tokio::test]
 async fn re_running_import_is_safe_and_reports_duplicates() {
     let (identity, authz, _temp) = build_engines();
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
 
-    // First run: clean success.
     let first = importer
         .import_realm(&export, None, &ImportOptions::default())
         .expect("first import");
     assert_eq!(first.users_imported, 2);
     let realm_id = first.realm_id.clone().expect("realm_id");
 
-    // Second run: `import_realm` rejects the duplicate. We explicitly
-    // pass the same realm id so the error surfaces at the realm stage
-    // (matches the real-world re-run case).
     let second = importer.import_realm(&export, Some(realm_id.clone()), &ImportOptions::default());
 
-    // Either: the realm-level call errors out (expected), or the
-    // importer surfaces per-item warnings for every duplicate user.
-    // Both are acceptable; what matters is that the engines remain
-    // consistent and alice's password still verifies.
     let _ = second;
 
     let alice = identity
@@ -280,8 +223,6 @@ async fn re_running_import_is_safe_and_reports_duplicates() {
     assert!(ok, "alice's credential must survive a redundant re-import");
 }
 
-// ===== Scenario 6: Dry-run mutates nothing =====
-
 #[tokio::test]
 async fn dry_run_makes_no_changes_to_storage() {
     let (identity, authz, _temp) = build_engines();
@@ -297,24 +238,15 @@ async fn dry_run_makes_no_changes_to_storage() {
         .clone()
         .expect("dry-run still reports a hinted realm id");
 
-    // No realm was actually created — a get_user_by_email for the
-    // (non-existent) realm returns a RealmNotFound-style error or
-    // None; either way, Alice must not be findable.
     let alice = identity
         .get_user_by_email(&realm_id, "alice@acme.test")
         .ok()
         .flatten();
     assert!(alice.is_none(), "dry-run must not create users");
 
-    // And the report still surfaces what *would* have been imported.
     assert_eq!(report.users_imported, 2);
     assert!(report.warnings.iter().any(|w| w.contains("dry-run")));
 }
-
-// ===== Scenario 7: Custom realm id override =====
-//
-// Callers can supply their own `RealmId` (e.g. to match an existing
-// pre-provisioned realm shell) — the importer must honour it.
 
 #[tokio::test]
 async fn custom_realm_id_is_honoured() {
@@ -346,16 +278,6 @@ async fn custom_realm_id_is_honoured() {
     assert!(ok);
 }
 
-/// HEA-2143: an imported realm MUST be resolvable by name.
-///
-/// `create_realm` writes three entries atomically — the realm record, the
-/// signing key, and the `realm:name:{name} → uuid` index. `import_realm`
-/// wrote only the first two, so every migrated realm was invisible to
-/// `get_realm_by_name`. That index is what backs *all* public realm-name
-/// routing (`/realms/{name}/token`, `/realms/{name}/.well-known/*`,
-/// `/ui/realms/{name}/login`), so a migrated realm 404'd on every
-/// user-facing endpoint even though its record was in storage and
-/// `GET /admin/realms` happily listed it.
 #[tokio::test]
 async fn imported_realm_is_resolvable_by_name() {
     let (identity, authz, _temp) = build_engines();
@@ -379,10 +301,6 @@ async fn imported_realm_is_resolvable_by_name() {
     assert_eq!(found.name(), "acme");
 }
 
-/// HEA-2143: the name index an import writes must also make the name
-/// *taken*, so a later `create_realm` cannot silently produce a second
-/// realm sharing the migrated realm's name (which would make name-based
-/// routing ambiguous and let a tenant hijack a migrated realm's login URL).
 #[tokio::test]
 async fn imported_realm_name_is_reserved_against_create_realm() {
     let (identity, authz, _temp) = build_engines();
@@ -405,14 +323,6 @@ async fn imported_realm_name_is_reserved_against_create_realm() {
         "creating a realm named \"acme\" after importing one must be rejected, got {err:?}"
     );
 }
-
-// ===== Confidential clients never import as public =====
-//
-// A confidential Keycloak client (`publicClient: false`) whose export carries
-// no usable secret — none at all, or the `**********` mask a partial export
-// writes — was imported with no secret, i.e. as a PUBLIC client anyone could
-// act as by its client_id. It is now refused with a warning; a public client
-// and a confidential one with its secret still import.
 
 #[tokio::test]
 async fn a_confidential_client_without_a_usable_secret_is_refused_not_made_public() {

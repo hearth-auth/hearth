@@ -1,12 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for SCIM realm-scoped bearer token authentication.
-//!
-//! Verifies:
-//! 1. A realm-scoped SCIM bearer token (no admin JWT) can provision users.
-//! 2. An admin JWT is rejected with 401 when the realm has `scim_bearer_token_hash`
-//!    configured (realm-scoped token enforcement is active).
-//! 3. An incorrect SCIM bearer token is rejected with 401.
-//! 4. The fallback to admin JWT still works when no SCIM token is configured.
 
 mod common;
 
@@ -78,7 +70,6 @@ fn sha256_hex(input: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Create a realm with a `scim_bearer_token_hash` configured.
 fn setup_realm_with_scim_token(rig: &Rig, name: &str, token: &str) -> RealmId {
     let realm = rig
         .identity
@@ -104,7 +95,6 @@ fn setup_realm_with_scim_token(rig: &Rig, name: &str, token: &str) -> RealmId {
     realm.id().clone()
 }
 
-/// Create a realm without a SCIM token and provision an admin JWT.
 fn setup_realm_with_admin(rig: &Rig, name: &str) -> (RealmId, String) {
     let realm = rig
         .identity
@@ -117,9 +107,6 @@ fn setup_realm_with_admin(rig: &Rig, name: &str) -> (RealmId, String) {
     (realm.id().clone(), jwt)
 }
 
-/// Provision a `realm.admin` user in an *existing* realm and return an admin
-/// JWT for it. Lets tests obtain a same-realm admin token so a rejection can be
-/// attributed to the SCIM-token gate rather than a realm mismatch.
 fn provision_admin_in_realm(rig: &Rig, realm_id: &RealmId, name: &str) -> String {
     let user = rig
         .identity
@@ -192,7 +179,6 @@ async fn post_scim_user(
     (status, val)
 }
 
-/// A realm-scoped SCIM bearer token can provision users without an admin JWT.
 #[tokio::test]
 async fn scim_bearer_token_provisions_users() {
     const PLAINTEXT_TOKEN: &str = "super-secret-scim-service-account-token-32chars";
@@ -217,12 +203,6 @@ async fn scim_bearer_token_provisions_users() {
     );
 }
 
-/// Admin JWT is rejected with 401 when the realm has a `scim_bearer_token_hash`
-/// configured — realm-scoped token enforcement is active.
-///
-/// The admin JWT is minted for the *same* realm that enforces the SCIM token,
-/// so a 401 is attributable to the SCIM-token gate rather than a cross-realm
-/// mismatch (which `scim_jwt_fallback_rejects_cross_realm_jwt` covers).
 #[tokio::test]
 async fn admin_jwt_rejected_when_scim_token_enforced() {
     const PLAINTEXT_TOKEN: &str = "another-secret-scim-token-for-enforcement-test";
@@ -230,9 +210,6 @@ async fn admin_jwt_rejected_when_scim_token_enforced() {
     let rig = build_rig();
     let realm_id = setup_realm_with_scim_token(&rig, "scim-enforce-test", PLAINTEXT_TOKEN);
 
-    // Mint a valid admin JWT for THIS realm. Because the realm enforces a SCIM
-    // bearer token, even a legitimate same-realm admin JWT must be rejected —
-    // isolating the SCIM-token gate from any realm-mismatch rejection.
     let admin_jwt = provision_admin_in_realm(&rig, &realm_id, "scim-enforce-test");
 
     let admin_header = format!("Bearer {admin_jwt}");
@@ -251,7 +228,6 @@ async fn admin_jwt_rejected_when_scim_token_enforced() {
     );
 }
 
-/// An incorrect SCIM bearer token is rejected with 401.
 #[tokio::test]
 async fn wrong_scim_bearer_token_rejected() {
     const REAL_TOKEN: &str = "real-scim-service-token-correct-32chars-long";
@@ -276,21 +252,12 @@ async fn wrong_scim_bearer_token_rejected() {
     );
 }
 
-/// L13: A JWT issued for realm A must be rejected when the X-Realm-ID header
-/// identifies realm B (which has no SCIM bearer token configured and therefore
-/// falls through to the JWT fallback path). The realm mismatch guard in the
-/// JWT fallback branch must prevent cross-realm SCIM access.
-///
-/// In practice this is caught at JWT-signature validation (401), but the test
-/// exercises the security boundary regardless of which layer rejects first.
 #[tokio::test]
 async fn scim_jwt_fallback_rejects_cross_realm_jwt() {
     let rig = build_rig();
 
-    // Realm A: obtain a valid admin JWT.
     let (_, realm_a_jwt) = setup_realm_with_admin(&rig, "scim-crossrealm-a");
 
-    // Realm B: no SCIM bearer token configured → falls into JWT fallback.
     let realm_b = rig
         .identity
         .create_realm(&CreateRealmRequest {
@@ -299,7 +266,6 @@ async fn scim_jwt_fallback_rejects_cross_realm_jwt() {
         })
         .expect("create realm B");
 
-    // Send realm A's JWT to realm B's SCIM endpoint via X-Realm-ID: realm B.
     let auth_header = format!("Bearer {realm_a_jwt}");
     let (status, _) = post_scim_user(
         &rig.app,
@@ -319,7 +285,6 @@ async fn scim_jwt_fallback_rejects_cross_realm_jwt() {
     );
 }
 
-/// When no SCIM token is configured, admin JWT is still accepted as a fallback.
 #[tokio::test]
 async fn admin_jwt_accepted_as_fallback_without_scim_token() {
     let rig = build_rig();
@@ -335,21 +300,13 @@ async fn admin_jwt_accepted_as_fallback_without_scim_token() {
     );
 }
 
-/// JWT fallback path rejects a JWT issued for realm-A when `X-Realm-ID` is realm-B.
-///
-/// The SCIM auth layer must not permit cross-realm privilege escalation even on
-/// the JWT fallback path. Rejection may come from the `tid` claim check inside
-/// `validate_token` (401) or the explicit SCIM realm-mismatch guard (403) —
-/// either counts as a successful defence.
 #[tokio::test]
 async fn scim_jwt_fallback_rejects_mismatched_realm_header() {
     let rig = build_rig();
 
-    // realm_a has a valid admin JWT; realm_b has no SCIM token configured.
     let (realm_a, admin_jwt_a) = setup_realm_with_admin(&rig, "scim-mismatch-realm-a");
     let (realm_b, _) = setup_realm_with_admin(&rig, "scim-mismatch-realm-b");
 
-    // Sanity: JWT for realm_a works against realm_a.
     let (ok_status, _) = post_scim_user(
         &rig.app,
         &realm_a,
@@ -362,7 +319,6 @@ async fn scim_jwt_fallback_rejects_mismatched_realm_header() {
         "JWT for realm_a must work against realm_a (got {ok_status})"
     );
 
-    // Attack: send realm_a's JWT but claim to operate on realm_b via the header.
     let (bad_status, _) = post_scim_user(
         &rig.app,
         &realm_b,
@@ -378,7 +334,6 @@ async fn scim_jwt_fallback_rejects_mismatched_realm_header() {
     );
 }
 
-/// Send a SCIM PATCH with `op_count` operations to `/scim/v2/Users/{user_id}`.
 async fn patch_scim_user(
     app: &axum::Router,
     realm_id: &RealmId,
@@ -409,9 +364,6 @@ async fn patch_scim_user(
     (status, val)
 }
 
-/// A-35a: a SCIM PATCH whose `Operations` array exceeds `MAX_SCIM_OPERATIONS`
-/// is rejected with 413 *before* any operation is applied. Exercises the real
-/// handler-level cap, not just the exported constant.
 #[tokio::test]
 async fn scim_patch_over_operation_cap_rejected() {
     use hearth::abuse::MAX_SCIM_OPERATIONS;
@@ -422,7 +374,6 @@ async fn scim_patch_over_operation_cap_rejected() {
     let realm_id = setup_realm_with_scim_token(&rig, "scim-patch-cap", PLAINTEXT_TOKEN);
     let auth_header = format!("Bearer {PLAINTEXT_TOKEN}");
 
-    // Provision a user to PATCH.
     let (create_status, created) =
         post_scim_user(&rig.app, &realm_id, &auth_header, "patchee@example.com").await;
     assert_eq!(
@@ -435,7 +386,6 @@ async fn scim_patch_over_operation_cap_rejected() {
         .and_then(Value::as_str)
         .expect("created user must carry an id");
 
-    // Just under the cap: accepted (not a 413).
     let (ok_status, _) = patch_scim_user(
         &rig.app,
         &realm_id,
@@ -450,7 +400,6 @@ async fn scim_patch_over_operation_cap_rejected() {
         "a PATCH at exactly the cap must not be rejected as too large (got {ok_status})"
     );
 
-    // One over the cap: rejected with 413.
     let (over_status, over_body) = patch_scim_user(
         &rig.app,
         &realm_id,
@@ -467,7 +416,6 @@ async fn scim_patch_over_operation_cap_rejected() {
     );
 }
 
-/// GET the SCIM user directory for `realm_id`.
 async fn get_scim_users(
     app: &axum::Router,
     realm_id: &RealmId,
@@ -488,7 +436,6 @@ async fn get_scim_users(
     (status, val)
 }
 
-/// Move `realm_id` to `status` without touching its config.
 fn set_realm_status(rig: &Rig, realm_id: &RealmId, status: RealmStatus) {
     rig.identity
         .update_realm(
@@ -501,9 +448,6 @@ fn set_realm_status(rig: &Rig, realm_id: &RealmId, status: RealmStatus) {
         .expect("update realm status");
 }
 
-/// §4.1#5 — a suspended realm must not serve its user directory to the
-/// pre-shared SCIM bearer token. Realm status is an incident-response freeze
-/// control, so it has to hold on the SCIM plane too, not only on writes.
 #[tokio::test]
 async fn scim_bearer_token_refused_on_suspended_realm() {
     const PLAINTEXT_TOKEN: &str = "scim-token-for-suspended-realm-directory-read";
@@ -512,7 +456,6 @@ async fn scim_bearer_token_refused_on_suspended_realm() {
     let realm_id = setup_realm_with_scim_token(&rig, "scim-suspended", PLAINTEXT_TOKEN);
     let auth_header = format!("Bearer {PLAINTEXT_TOKEN}");
 
-    // Precondition: the token reads the directory while the realm is Active.
     let (active_status, active_body) = get_scim_users(&rig.app, &realm_id, &auth_header).await;
     assert_eq!(
         active_status,
@@ -530,7 +473,6 @@ async fn scim_bearer_token_refused_on_suspended_realm() {
     );
 }
 
-/// §4.1#5 — the same gate on an archived realm, and on the write path.
 #[tokio::test]
 async fn scim_bearer_token_refused_on_archived_realm() {
     const PLAINTEXT_TOKEN: &str = "scim-token-for-archived-realm-directory-read";
@@ -557,8 +499,6 @@ async fn scim_bearer_token_refused_on_archived_realm() {
     );
 }
 
-/// §4.1#5 — the admin-JWT fallback path carries the same gate, so a realm
-/// with no `scim_bearer_token_hash` is not a way around the freeze.
 #[tokio::test]
 async fn scim_admin_jwt_fallback_refused_on_suspended_realm() {
     let rig = build_rig();

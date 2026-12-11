@@ -1,27 +1,3 @@
-//! RFC 7009 §2.1 — the revocation endpoint revokes a token only for the
-//! client it was issued to.
-//!
-//! RFC 7009 §2.1: "The authorization server first validates the client
-//! credentials … and then verifies whether the token was issued to the client
-//! making the revocation request. If this validation fails, the request is
-//! refused". §2.2 lets the refusal be the ordinary `200`, so it reveals
-//! nothing about the token.
-//!
-//! Before this check `/revoke` and `/realms/{realm}/revoke` revoked any valid token for any authenticated caller — and a public client
-//! authenticates on its `client_id` alone. Anyone holding a user's token (a
-//! resource server that legitimately received it, or anyone who found a
-//! leaked one) could therefore end the user's whole session, or a refresh
-//! token's entire grant family, while presenting nothing but a public
-//! identifier.
-//!
-//! Ownership is the client the token was issued to: `act.sub` for an RFC
-//! 8693 exchanged token, `azp` when the token carries one, the grant family's
-//! client for a family-bound access or refresh token, and `sub` for a
-//! `client_credentials` token. A token no client was issued (a Hearth
-//! first-party session token) is not revocable through this endpoint by any
-//! client. In every refused case the response is still `200` and the token
-//! stays live.
-
 mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -65,7 +41,6 @@ async fn server_env() -> Env {
     }
 }
 
-/// Registers a client — confidential when `secret` is `Some`, public otherwise.
 fn register(h: &common::TestHarness, realm: &RealmId, secret: Option<&str>) -> ClientId {
     h.identity()
         .register_client(
@@ -89,8 +64,6 @@ fn register(h: &common::TestHarness, realm: &RealmId, secret: Option<&str>) -> C
         .clone()
 }
 
-/// Mints a user access/refresh pair. `client` is the OAuth client the grant
-/// is issued to; `None` is a Hearth first-party session token.
 fn user_pair(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -129,7 +102,6 @@ fn user_pair(
     )
 }
 
-/// Mints a `client_credentials` access token for a confidential client.
 fn machine_token(h: &common::TestHarness, realm: &RealmId, client: &ClientId) -> String {
     h.identity()
         .client_credentials_token(
@@ -149,8 +121,6 @@ fn machine_token(h: &common::TestHarness, realm: &RealmId, client: &ClientId) ->
         .to_string()
 }
 
-/// Whether an access token is still live, read from storage (introspection
-/// consults the session record and the JTI blocklist directly).
 fn is_active(h: &common::TestHarness, realm: &RealmId, access_token: &str) -> bool {
     h.identity()
         .introspect_token(
@@ -165,7 +135,6 @@ fn is_active(h: &common::TestHarness, realm: &RealmId, access_token: &str) -> bo
         .active
 }
 
-/// POSTs to `/realms/{realm}/revoke` as `client` (with its secret when given).
 async fn revoke_realm(env: &Env, token: &str, client: &ClientId, secret: Option<&str>) -> u16 {
     let mut body = serde_json::json!({
         "token": token,
@@ -184,7 +153,6 @@ async fn revoke_realm(env: &Env, token: &str, client: &ClientId, secret: Option<
         .as_u16()
 }
 
-/// POSTs to the header-form `/revoke` as `client`.
 async fn revoke_header_form(env: &Env, token: &str, client: &ClientId) -> u16 {
     reqwest::Client::new()
         .post(format!("{}/revoke", env.base))
@@ -199,8 +167,6 @@ async fn revoke_header_form(env: &Env, token: &str, client: &ClientId) -> u16 {
         .status()
         .as_u16()
 }
-
-// ===== A client revokes its own tokens =====
 
 #[tokio::test]
 async fn a_public_client_revokes_its_own_access_token() {
@@ -259,8 +225,6 @@ async fn a_confidential_client_revokes_its_own_user_refresh_token() {
     );
 }
 
-// ===== Confidential clients must authenticate =====
-
 #[tokio::test]
 async fn a_confidential_client_without_its_secret_cannot_revoke_even_its_own_token() {
     let env = server_env().await;
@@ -282,8 +246,6 @@ async fn a_confidential_client_without_its_secret_cannot_revoke_even_its_own_tok
         "an unauthenticated revocation must not revoke anything"
     );
 }
-
-// ===== A client cannot revoke another client's tokens =====
 
 #[tokio::test]
 async fn a_public_client_cannot_revoke_another_clients_access_token() {
@@ -348,15 +310,6 @@ async fn no_client_can_revoke_a_first_party_session_token() {
     );
 }
 
-// ===== Tokens minted by real grant flows carry their issuing client =====
-//
-// The cases above mint through `issue_tokens_with_context` directly. The ones
-// below go through the grant that really issues the token, because a grant
-// that forgets to record its client leaves the owning client unable to revoke
-// — a silent `200` over a token that stays live.
-
-/// Runs a full RFC 8628 device flow for `client` and returns the access and
-/// refresh tokens the poll mints.
 fn device_pair(h: &common::TestHarness, realm: &RealmId, client: &ClientId) -> (String, String) {
     let user = h
         .identity()
@@ -441,12 +394,6 @@ async fn another_client_cannot_revoke_a_device_grant_token() {
     );
 }
 
-// ===== RFC 8693 token exchange: the exchanged token belongs to the actor =====
-
-/// Registers a confidential client declaring `scope`, able to mint
-/// `client_credentials` tokens and to perform token exchange. The realm
-/// declares `scope` too, as the scope registry refuses a name it does not
-/// define.
 fn register_scoped(h: &common::TestHarness, realm: &RealmId, scope: &str) -> ClientId {
     h.declare_scopes(realm, &scope.split_whitespace().collect::<Vec<_>>());
     h.identity()
@@ -456,7 +403,6 @@ fn register_scoped(h: &common::TestHarness, realm: &RealmId, scope: &str) -> Cli
                 client_name: format!("scoped-{}", uuid::Uuid::new_v4()),
                 redirect_uris: vec!["https://app.example.com/cb".to_string()],
                 client_secret: Some(SECRET.to_string()),
-                // GA audit M8: an exchanging client must hold the grant.
                 grant_types: vec![
                     "client_credentials".to_string(),
                     "urn:ietf:params:oauth:grant-type:token-exchange".to_string(),
@@ -472,8 +418,6 @@ fn register_scoped(h: &common::TestHarness, realm: &RealmId, scope: &str) -> Cli
         .clone()
 }
 
-/// A user access token issued to `client` with a non-empty `scope`, so it can
-/// be exchanged (RFC 8693 §4.4 refuses an empty scope intersection).
 fn scoped_user_access(h: &common::TestHarness, realm: &RealmId, client: &ClientId) -> String {
     let user = h
         .identity()
@@ -506,7 +450,6 @@ fn scoped_user_access(h: &common::TestHarness, realm: &RealmId, client: &ClientI
         .to_string()
 }
 
-/// Exchanges `subject_token` at the token endpoint as `actor` (RFC 8693).
 fn exchange(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -612,8 +555,6 @@ async fn an_exchanged_machine_token_belongs_to_the_exchanging_client() {
     );
 }
 
-/// Whether `client` sees the access token as active when it introspects it
-/// (RFC 7662), i.e. with the endpoint's audience gate applied.
 fn introspects_active_as(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -633,13 +574,6 @@ fn introspects_active_as(
         .active
 }
 
-/// Recording who an exchanged token was issued to (for RFC 7009 ownership)
-/// must not narrow who may introspect it. A resource server that receives an
-/// agent's delegated user token and validates it by introspection is neither
-/// the exchanging client nor (with `resource=`) named in `aud` by client_id;
-/// the RFC 7662 audience gate lets a declared resource server (GA audit L11:
-/// `access_token_authorization` `introspection`/`decision`) introspect a
-/// user-session token that is bound to no `azp`, and exchange must keep it so.
 #[tokio::test]
 async fn a_resource_server_can_still_introspect_an_exchanged_user_token() {
     let env = server_env().await;
@@ -672,9 +606,6 @@ async fn a_resource_server_can_still_introspect_an_exchanged_user_token() {
     ));
 }
 
-/// The machine-subject case of the same rule: an exchanged `client_credentials`
-/// token keeps the subject's introspection audience (its own client, or an
-/// `aud` member), exactly as before ownership was recorded.
 #[tokio::test]
 async fn an_exchanged_machine_token_keeps_its_introspection_audience() {
     let env = server_env().await;
@@ -711,9 +642,6 @@ async fn an_exchanged_machine_token_keeps_its_introspection_audience() {
     );
 }
 
-/// With an `actor_token` the exchanged token's `act.sub` is the actor token's
-/// `sub` — the prefixed `client_<uuid>` form, not the bare UUID the
-/// actor-less path records. Ownership must resolve both spellings.
 #[tokio::test]
 async fn an_exchanged_token_with_an_actor_token_belongs_to_the_actor() {
     let env = server_env().await;
@@ -779,12 +707,8 @@ async fn an_exchanged_token_with_an_actor_token_belongs_to_the_actor() {
     );
 }
 
-// ===== private_key_jwt clients authenticate with their assertion =====
-
 const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-/// Registers a secretless client that authenticates with `private_key_jwt`
-/// (an assertion key and no `client_secret`).
 fn register_pkjwt(h: &common::TestHarness, realm: &RealmId) -> (ClientId, SigningKey) {
     let key = SigningKey::generate().expect("key");
     let client_id = register(h, realm, None);
@@ -801,7 +725,6 @@ fn register_pkjwt(h: &common::TestHarness, realm: &RealmId) -> (ClientId, Signin
     (client_id, key)
 }
 
-/// Signs a `private_key_jwt` assertion for the realm's issuer.
 fn assertion(env: &Env, key: &SigningKey, client_id: &ClientId) -> String {
     let now = i64::try_from(
         std::time::SystemTime::now()

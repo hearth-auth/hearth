@@ -1,14 +1,3 @@
-//! The UserInfo endpoint and the profile claims, as OIDC Core 1.0 states them
-//! (#639). The OpenID Foundation Basic OP plan found two defects:
-//!
-//! - §5.3.1: "The UserInfo Endpoint MUST support the use of the HTTP GET and
-//!   HTTP POST methods". `POST /userinfo` answered `405`
-//!   (`oidcc-userinfo-post-header`).
-//! - §5.3.2: a claim with no value is omitted, not sent as an empty string. A
-//!   user with no first or last name got `"given_name": ""` and
-//!   `"family_name": ""` in the ID token and the UserInfo response
-//!   (`oidcc-scope-profile`).
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -76,8 +65,6 @@ async fn rig() -> Rig {
     }
 }
 
-/// A user with a display name and no first or last name, as a seeded or
-/// self-registered user often is.
 fn user_without_names(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::core::UserId {
     engine
         .create_user(
@@ -95,8 +82,6 @@ fn user_without_names(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::c
         .clone()
 }
 
-/// An authorization-code + PKCE flow through the engine (the path `/token`
-/// takes) for `scope`.
 fn code_flow(rig: &Rig, scope: &str) -> OidcTokenResponse {
     let engine = rig.state.identity.as_ref();
     let user = user_without_names(engine, &rig.realm);
@@ -172,7 +157,6 @@ fn id_token_claims(tokens: &OidcTokenResponse) -> serde_json::Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
 }
 
-/// OIDC Core §5.3.1: GET and POST, on both UserInfo routes.
 #[tokio::test]
 async fn userinfo_answers_get_and_post_on_both_routes() {
     let rig = rig().await;
@@ -190,8 +174,6 @@ async fn userinfo_answers_get_and_post_on_both_routes() {
     }
 }
 
-/// OIDC Core §5.3.2: a profile claim with no value is left out of the ID
-/// token and the UserInfo response; one with a value is there.
 #[tokio::test]
 async fn empty_profile_claims_are_omitted() {
     let rig = rig().await;

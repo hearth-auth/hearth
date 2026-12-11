@@ -1,21 +1,3 @@
-//! Integration tests for `/admin/cluster/*` HTTP endpoints.
-//!
-//! Covers:
-//! - AC-4: 401 without auth
-//! - AC-5: 403 non-admin (no `hearth.admin` permission)
-//! - AC-6: 403 for tenant-realm admin token (HEA-763 — privilege escalation guard)
-//! - AC-7: 503 single-node responses with a valid system-realm admin token
-//! - `cluster-membership-changes` 3.1 and 3.2: the `/admin/cluster/members`
-//!   routes answer `403` to a tenant-realm token and `503` on a single node;
-//!   on a real three-node cluster (`tests/cluster_fixture/`) they answer
-//!   their documented bodies, and a follower forwards each call to the
-//!   leader. nextest runs the cluster tests (`on_a_cluster_*`) in the
-//!   `three-node-cluster` group.
-//! - Design decision 8 (owner decision 2026-11-30): the next leader that
-//!   finishes a joint change a cut-off leader left writes its audit event.
-//!
-//! AC-1/2/3 (multi-node Raft behaviour) are deferred to HEA-738.
-
 mod cluster_fixture;
 mod common;
 #[path = "common/poll.rs"]
@@ -99,16 +81,10 @@ async fn issue_token(
         .to_string()
 }
 
-/// Issue an admin token scoped to the **system realm** (nil UUID).
-///
-/// Cluster admin endpoints require a system-realm token (HEA-763). This
-/// helper creates an admin user in the system realm, assigns `realm.admin`,
-/// and returns a bearer token valid for that realm.
 async fn issue_system_token(harness: &common::TestHarness, email: &str) -> String {
     issue_system_admin(harness, email).await.0
 }
 
-/// As [`issue_system_token`], and also returns the admin's user ID.
 async fn issue_system_admin(harness: &common::TestHarness, email: &str) -> (String, String) {
     let system_realm = RealmId::new(Uuid::nil());
     harness
@@ -157,8 +133,6 @@ async fn issue_system_admin(harness: &common::TestHarness, email: &str) -> (Stri
         .to_string();
     (token, user.id().as_uuid().to_string())
 }
-
-// ── AC-4: 401 without Authorization header ────────────────────────────────────
 
 #[tokio::test]
 async fn bootstrap_returns_401_without_auth() {
@@ -219,8 +193,6 @@ async fn transfer_leadership_returns_401_without_auth() {
         .expect("resp");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
-
-// ── AC-5: 403 for non-admin token ─────────────────────────────────────────────
 
 #[tokio::test]
 async fn bootstrap_returns_403_for_non_admin() {
@@ -291,12 +263,6 @@ async fn transfer_leadership_returns_403_for_non_admin() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-// ── AC-6: 403 for tenant-realm admin token (HEA-763) ─────────────────────────
-//
-// A tenant admin with `hearth.admin` permission MUST NOT be able to invoke
-// cluster-level operations. The system-realm guard fires before the cluster
-// check, so all three endpoints return 403 regardless of single/multi-node.
-
 #[tokio::test]
 async fn bootstrap_returns_403_for_tenant_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -366,11 +332,6 @@ async fn transfer_leadership_returns_403_for_tenant_realm_admin() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-// ── AC-7: Single-node 503 for system-realm admin ──────────────────────────────
-//
-// A valid system-realm admin token passes the realm guard and reaches the
-// cluster check, which returns 503 because the test harness has no Raft engine.
-
 #[tokio::test]
 async fn bootstrap_returns_503_in_single_node_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -438,13 +399,6 @@ async fn transfer_leadership_returns_503_in_single_node_mode() {
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
-// ── Task 26.60: a targeted transfer is refused, not silently ignored ──────────
-//
-// openraft 0.9.25 cannot hand leadership to a chosen node, so a request that
-// names one must be refused before anything happens — never answered with a
-// step-down to whichever voter wins. The check is request validation, so it
-// fires in single-node mode too, and therefore before any Raft side effect.
-
 async fn post_transfer(app: axum::Router, token: &str, body: &'static str) -> (StatusCode, String) {
     let system_realm = RealmId::new(Uuid::nil());
     let resp = app
@@ -489,8 +443,6 @@ async fn transfer_leadership_rejects_target_node_id_with_422() {
 
 #[tokio::test]
 async fn transfer_leadership_without_target_is_not_refused() {
-    // `null`, an absent field and an empty body all mean "no target" and must
-    // not be refused — they reach the cluster check (503 here: no Raft engine).
     let h = common::TestHarness::in_process().await.expect("harness");
     let token = issue_system_token(&h, "admin@example.com").await;
 
@@ -507,10 +459,6 @@ async fn transfer_leadership_without_target_is_not_refused() {
 
 #[tokio::test]
 async fn transfer_leadership_rejects_misspelled_target_with_400() {
-    // A target sent under any spelling but `target_node_id` (the camelCase
-    // form generated JSON uses, or a guess) must be refused as an unknown
-    // field — not dropped, which would step the leader down and answer 200.
-    // The check is request parsing, so it fires before the cluster check.
     let h = common::TestHarness::in_process().await.expect("harness");
     let token = issue_system_token(&h, "admin@example.com").await;
 
@@ -534,9 +482,6 @@ async fn transfer_leadership_rejects_misspelled_target_with_400() {
     }
 }
 
-// ── /admin/cluster/members (cluster-membership-changes 3.1 to 3.3) ──────────
-
-/// Each `/admin/cluster/members` route, with a body that parses.
 const MEMBERS_ROUTES: [(&str, &str, Option<&str>); 5] = [
     ("GET", "/admin/cluster/members", None),
     (
@@ -553,8 +498,6 @@ const MEMBERS_ROUTES: [(&str, &str, Option<&str>); 5] = [
     ),
 ];
 
-/// Sends one request to `app` as the holder of `token` in `realm`, and
-/// returns the status and the JSON body (`null` when there is none).
 async fn send(
     app: &axum::Router,
     realm: &RealmId,
@@ -585,8 +528,6 @@ async fn send(
     )
 }
 
-/// 3.1: a tenant-realm admin cannot reach any membership route, cluster or
-/// not: the system-realm guard answers first.
 #[tokio::test]
 async fn members_routes_return_403_for_tenant_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -600,8 +541,6 @@ async fn members_routes_return_403_for_tenant_realm_admin() {
     }
 }
 
-/// 3.1: on a single node every membership route answers `503`, also a
-/// body that would not parse: the node has no cluster to change.
 #[tokio::test]
 async fn members_routes_return_503_in_single_node_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -628,17 +567,12 @@ async fn members_routes_return_503_in_single_node_mode() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
 }
 
-/// How long a cluster test waits for a learner to catch up.
 const CATCH_UP: Duration = Duration::from_secs(30);
 
-/// One node's admin API: an application stack of its own (an in-process
-/// harness: identity, RBAC and audit engines) on the node's Raft engine, as
-/// `hearth serve` builds it, and a system-realm admin to call it as.
 struct NodeApi {
     harness: common::TestHarness,
     app: axum::Router,
     token: String,
-    /// The admin's user ID: the actor of each audit event its calls write.
     caller: String,
 }
 
@@ -660,8 +594,6 @@ impl NodeApi {
         }
     }
 
-    /// The membership-change events in this node's system-realm audit log,
-    /// in log order (oldest first) (3.3).
     fn cluster_events(&self) -> Vec<AuditEvent> {
         self.harness
             .audit_arc()
@@ -685,8 +617,6 @@ impl NodeApi {
         .await
     }
 
-    /// Calls until the answer is not a refusal of a learner that is not
-    /// caught up yet, and returns the first other answer.
     async fn call_past_catch_up(
         &self,
         method: &str,
@@ -711,8 +641,6 @@ impl NodeApi {
     }
 }
 
-/// `body` without the fields that change from one call to the next: each
-/// member's matched index, lag and last contact.
 fn stable(body: &Value) -> Value {
     match body {
         Value::Object(map) => Value::Object(
@@ -726,7 +654,6 @@ fn stable(body: &Value) -> Value {
     }
 }
 
-/// The node IDs of `members` (a `voters` or `learners` array).
 fn ids(members: &Value) -> Vec<u64> {
     members
         .as_array()
@@ -736,7 +663,6 @@ fn ids(members: &Value) -> Vec<u64> {
         .collect()
 }
 
-/// Asserts `member` is a member record for `node_id` at `address` in `role`.
 fn assert_member(member: &Value, node_id: u64, address: &str, role: &str) {
     assert_eq!(member["node_id"], node_id, "{member}");
     assert_eq!(member["address"], address, "{member}");
@@ -752,8 +678,6 @@ fn assert_member(member: &Value, node_id: u64, address: &str, role: &str) {
     }
 }
 
-/// Asserts `body` is a membership view with `voters`, `learners` and
-/// `retired`, uniform (not joint), led by `leader`.
 fn assert_members(body: &Value, leader: u64, voters: &[u64], learners: &[u64], retired: &[u64]) {
     assert_eq!(body["leader_id"], leader, "{body}");
     assert_eq!(ids(&body["voters"]), voters, "{body}");
@@ -761,9 +685,6 @@ fn assert_members(body: &Value, leader: u64, voters: &[u64], learners: &[u64], r
     assert_eq!(body["joint"], false, "{body}");
     assert_eq!(body["voter_sets"], json!([voters]), "{body}");
     assert_eq!(body["retired"], json!(retired), "{body}");
-    // The fixture's nodes start with an empty `cluster.peers` and are
-    // initialised explicitly, so each voter reports drift. The value is
-    // checked on real processes (`tests/cluster_serve_admin_status.rs`).
     assert!(body["peers_drift"].is_boolean(), "{body}");
     for (role, list) in [("voter", &body["voters"]), ("learner", &body["learners"])] {
         for member in list.as_array().expect("a member array") {
@@ -778,9 +699,6 @@ fn assert_members(body: &Value, leader: u64, voters: &[u64], learners: &[u64], r
     }
 }
 
-/// Asserts `events` are one system-realm audit event per `expected`
-/// `(action, node ID)`, in order, each by `actor` and naming the node as its
-/// resource and in its metadata (3.3).
 fn assert_audited(events: &[AuditEvent], actor: &str, expected: &[(&str, u64)]) {
     let got: Vec<(&str, String)> = events
         .iter()
@@ -802,9 +720,6 @@ fn assert_audited(events: &[AuditEvent], actor: &str, expected: &[(&str, u64)]) 
     }
 }
 
-/// Asserts `node` answers `400` to an add body with a missing, mistyped or
-/// unknown field or an address without a port, and to a node ID that is not
-/// a number.
 async fn assert_bad_input_refused(node: &NodeApi, addr: &str) {
     for bad in [
         json!({"node_id": 4}),
@@ -823,16 +738,12 @@ async fn assert_bad_input_refused(node: &NodeApi, addr: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
 }
 
-/// Asserts `answer` is a `409` refusal with `code`.
 fn assert_refused(answer: &(StatusCode, Value), code: &str) {
     assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
     assert_eq!(answer.1["error_code"], code, "{}", answer.1);
     assert!(answer.1["error"].is_string(), "{}", answer.1);
 }
 
-/// 3.1, on the leader: each route answers its documented body, a repeated
-/// call answers the same and changes nothing, and each refusal answers `409`
-/// with its code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn on_a_cluster_each_members_route_answers_its_documented_body() {
     let mut cluster = ThreeNodes::start().await;
@@ -926,8 +837,6 @@ async fn on_a_cluster_each_members_route_answers_its_documented_body() {
         "HEARTH_CLUSTER_ADDRESS_IN_USE",
     );
 
-    // 3.3: the three committed changes, each once, naming node 4 and the
-    // caller; the repeated calls and the refusals wrote nothing.
     assert_audited(
         &leader.cluster_events(),
         &leader.caller,
@@ -941,8 +850,6 @@ async fn on_a_cluster_each_members_route_answers_its_documented_body() {
     cluster.shutdown();
 }
 
-/// 3.2: each route called on a follower gets the leader's answer (the leader
-/// answers the same call the same way).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
     let mut cluster = ThreeNodes::start().await;
@@ -954,9 +861,6 @@ async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
     let addr4 = cluster.start_spare(4).await.addr.clone();
     let addr5 = cluster.start_spare(5).await.addr.clone();
 
-    // Each call on the follower, then the same call on the leader: a
-    // repeated call changes nothing, so the leader answers what the follower
-    // got from it.
     let calls: Vec<(&str, String, Option<Value>, StatusCode)> = vec![
         (
             "POST",
@@ -1018,13 +922,10 @@ async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
     let mut retired = vec![replaced, 4];
     retired.sort_unstable();
     assert_members(&last, leader_id, &voters, &[], &retired);
-    // Only the leader knows how far each member has matched its log.
     for voter in last["voters"].as_array().expect("a voter array") {
         assert!(voter["matched_index"].is_u64(), "{voter}");
     }
 
-    // 3.3: the leader wrote one event per committed change; the follower
-    // that took the calls wrote none.
     let events = leader.cluster_events();
     assert_audited(
         &events,
@@ -1048,8 +949,6 @@ async fn on_a_cluster_a_follower_forwards_each_members_call_to_the_leader() {
     cluster.shutdown();
 }
 
-/// The voter sets of `engine`'s newest membership: one, or two while it is
-/// joint.
 fn voter_sets(engine: &ClusterEngine) -> Vec<BTreeSet<u64>> {
     engine
         .raft_metrics()
@@ -1060,17 +959,12 @@ fn voter_sets(engine: &ClusterEngine) -> Vec<BTreeSet<u64>> {
         .clone()
 }
 
-/// Whether `engine` has applied the uniform configuration with `voters`:
-/// only a committed entry is applied.
 fn has_applied_uniform(engine: &ClusterEngine, voters: &BTreeSet<u64>) -> bool {
     let m = engine.raft_metrics().expect("cluster metrics");
     let at = m.membership_config.log_id().map_or(0, |l| l.index);
     voter_sets(engine) == [voters.clone()] && cluster_fixture::applied(engine) >= at
 }
 
-/// Waits until the leader `engine` has appended the uniform configuration
-/// with `voters`: openraft proposes it once the joint entry has committed,
-/// so the change is then between its two entries.
 async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
     poll::eventually(CATCH_UP, async || {
         if voter_sets(engine) == [voters.clone()] {
@@ -1084,7 +978,6 @@ async fn wait_uniform_appended(engine: &ClusterEngine, voters: &BTreeSet<u64>) {
     .await;
 }
 
-/// Waits until every node of `nodes` holds a joint configuration.
 async fn wait_joint(cluster: &ThreeNodes, nodes: &[u64]) {
     poll::eventually(CATCH_UP, async || {
         if nodes
@@ -1099,15 +992,6 @@ async fn wait_joint(cluster: &ThreeNodes, nodes: &[u64]) {
     .await;
 }
 
-/// Owner decision 2026-11-30 (design decision 8): the leader is cut off once
-/// the joint entry of a replace has committed and before its uniform entry
-/// leaves it, so the operator's call answers outcome unknown and writes no
-/// event. The next leader's finisher commits the replace's voter set and
-/// writes the change's one audit event: `cluster_member_replaced`, with the
-/// system as the actor (no operator called that leader) and the voter set
-/// it committed. The leader withholds the uniform entry from every follower
-/// (`PeerFaults`), so the change stops between its two entries however slow
-/// the host is (#1001).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
     let mut cluster = ThreeNodes::start().await;
@@ -1126,15 +1010,11 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{added}");
-    // A live follower is replaced, so the others keep a majority of both
-    // voter sets once the leader is cut off.
     let replaced = cluster.followers()[0].id;
     let kept = cluster.followers()[1].id;
     let voters = BTreeSet::from([old, kept, 4]);
     let followers = [replaced, kept, 4];
 
-    // Every follower first holds the leader's whole log, so the next
-    // membership entry it is sent is the joint entry of the replace.
     let engines: Vec<_> = [old, replaced, kept, 4]
         .iter()
         .map(|id| Arc::clone(&cluster.node(*id).cluster))
@@ -1151,13 +1031,9 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
             .await
     });
     wait_uniform_appended(&cluster.leader().cluster, &voters).await;
-    // The joint entry has committed. The followers get it and nothing
-    // after it, and the leader's heartbeats keep them from an election, so
-    // they hold only the joint entry when the leader is cut off.
     wait_joint(&cluster, &followers).await;
     cluster.partition(&[old], &followers);
 
-    // The next leader finishes the change.
     poll::eventually(CATCH_UP, async || {
         [kept, 4]
             .iter()
@@ -1174,9 +1050,6 @@ async fn on_a_cluster_the_next_leader_audits_the_joint_change_it_finishes() {
         "the cut-off leader cannot know the outcome: {answer}"
     );
 
-    // One event for the add (the operator's call) and one for the replace
-    // (the finisher's), each once. The finisher's audit write follows its
-    // commit, so wait for it.
     let events = || -> Vec<(u64, AuditEvent)> {
         apis.iter()
             .flat_map(|(id, api)| api.cluster_events().into_iter().map(|e| (*id, e)))

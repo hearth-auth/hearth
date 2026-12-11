@@ -1,9 +1,3 @@
-//! Property tests for Attenuating Authorization Token (AAT) scope-narrowing invariants.
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` §"Agent Auth — AAT" — Property:
-//! - For any parent scope set P and attenuated scope set A where A ⊆ P, derive_aat succeeds.
-//! - For any P and A where A ⊄ P, derive_aat returns AatScopeEscalation.
-
 mod common;
 
 use common::TestHarness;
@@ -21,7 +15,6 @@ fn make_rt() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
-/// Returns the proptest case count from env, defaulting to 256.
 fn proptest_cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
@@ -29,19 +22,14 @@ fn proptest_cases() -> u32 {
         .unwrap_or(256)
 }
 
-// ── Strategies ───────────────────────────────────────────────────────────────
-
-/// Generate a non-empty vec of scope strings like "email:send".
 fn arb_scopes(min: usize, max: usize) -> BoxedStrategy<Vec<String>> {
     proptest::collection::vec("[a-z]{2,6}:[a-z]{2,8}", min..max).boxed()
 }
 
-/// Generate a (parent, subset) pair where `subset ⊆ parent`.
 fn arb_valid_scope_pair() -> BoxedStrategy<(Vec<String>, Vec<String>)> {
     arb_scopes(1, 7)
         .prop_flat_map(|parent| {
             let n = parent.len();
-            // Boolean mask: each entry decides whether to include the corresponding parent scope.
             proptest::collection::vec(any::<bool>(), n).prop_map(move |mask| {
                 let sub: Vec<String> = parent
                     .iter()
@@ -54,8 +42,6 @@ fn arb_valid_scope_pair() -> BoxedStrategy<(Vec<String>, Vec<String>)> {
         .boxed()
 }
 
-/// Generate a (parent, escalated) pair where `escalated ⊄ parent`.
-/// The escalated set is the parent plus one extra scope guaranteed not in it.
 fn arb_escalation_scope_pair() -> BoxedStrategy<(Vec<String>, Vec<String>)> {
     (arb_scopes(1, 6), "[a-z]{2,6}:[a-z]{2,8}")
         .prop_filter("extra scope must not be in parent", |(parent, extra)| {
@@ -64,15 +50,12 @@ fn arb_escalation_scope_pair() -> BoxedStrategy<(Vec<String>, Vec<String>)> {
         .prop_map(|(mut parent, extra)| {
             let mut escalated = parent.clone();
             escalated.push(extra);
-            // Give escalated a shuffled ordering independent of parent.
             escalated.sort();
             parent.sort();
             (parent, escalated)
         })
         .boxed()
 }
-
-// ── Setup helpers ─────────────────────────────────────────────────────────────
 
 fn setup_realm_and_agent(h: &TestHarness) -> (RealmId, hearth::core::AgentId) {
     let realm_id = h
@@ -128,8 +111,6 @@ fn root_tool() -> AatToolPermission {
     }
 }
 
-// ── Property 1: valid subset derive always succeeds ───────────────────────────
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: proptest_cases(), ..Default::default() })]
 
@@ -141,7 +122,6 @@ proptest! {
         let h = rt.block_on(TestHarness::in_process()).expect("harness init");
         let (realm_id, agent_id) = setup_realm_and_agent(&h);
 
-        // Issue root AAT with the full parent scope set.
         let root = h
             .identity()
             .issue_aat(
@@ -156,7 +136,6 @@ proptest! {
             )
             .expect("issue root AAT");
 
-        // Derive with a subset scope — must always succeed.
         let result = h.identity().derive_aat(
             &realm_id,
             &DeriveAatRequest {
@@ -174,8 +153,6 @@ proptest! {
         );
     }
 }
-
-// ── Property 2: scope escalation is always rejected ───────────────────────────
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: proptest_cases(), ..Default::default() })]
@@ -202,7 +179,6 @@ proptest! {
             )
             .expect("issue root AAT");
 
-        // Derive with escalated scope (superset) — must always fail.
         let err = h
             .identity()
             .derive_aat(

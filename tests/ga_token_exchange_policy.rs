@@ -1,16 +1,3 @@
-//! GA audit 2026-09-28 M8 — RFC 8693 token exchange had no per-client policy.
-//!
-//! - A public client exchanged tokens on its `client_id` alone.
-//! - Any client could exchange, whatever its registered `grant_types`.
-//! - The requested `audience` replaced `aud` verbatim (and `resource` was
-//!   appended verbatim), so a holder of a token for one resource server could
-//!   mint one accepted by another.
-//!
-//! The policy now: the exchanging client must be an Active, confidential
-//! client whose `grant_types` include the token-exchange grant, and
-//! `audience` / `resource` must name a protected resource registered in the
-//! realm (RFC 8693 §2.2.2 `invalid_target` otherwise).
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -52,7 +39,6 @@ fn client(h: &common::TestHarness, realm: &RealmId, secret: bool, grants: &[&str
 }
 
 fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    // The scope registry refuses a scope the realm does not define.
     h.declare_scopes(realm, &["read"]);
     let user = h
         .identity()
@@ -197,14 +183,11 @@ async fn audience_must_name_a_registered_protected_resource() {
     assert!(claims.aud.contains(RS), "aud names the registered resource");
 }
 
-/// Narrowing to an audience the subject token already carries widens nothing,
-/// so it needs no registration.
 #[tokio::test]
 async fn audience_already_in_the_subject_token_is_allowed() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = h.create_realm();
     let c = client(&h, &realm, true, &[TE]);
-    // The harness issues user tokens for the default Hearth audience.
     let subject_aud = "hearth";
     let subject =
         hearth::identity::tokens::decode_claims_unverified(&subject_token(&h, &realm)).unwrap();
@@ -224,8 +207,6 @@ async fn resource_must_name_a_registered_protected_resource() {
     exchange(&h, &realm, &c, None, Some(RS)).expect("a registered resource");
 }
 
-/// Black box: a public client at `POST /token` is refused before anything is
-/// minted.
 #[tokio::test]
 async fn public_client_token_exchange_over_http_is_refused() {
     let h = common::TestHarness::in_process().await.unwrap();

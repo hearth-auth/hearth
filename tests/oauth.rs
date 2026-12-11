@@ -1,9 +1,3 @@
-//! Integration tests for OAuth 2.0 Extended (Step 22).
-//!
-//! Black box tests via `TestHarness` — exercises client credentials,
-//! device authorization, and refresh token rotation through the public
-//! `IdentityEngine` trait.
-
 mod common;
 
 use std::sync::Arc;
@@ -17,7 +11,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Helper: creates a real realm with a signing key.
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -36,7 +29,6 @@ fn create_realm(harness: &common::TestHarness) -> RealmId {
     realm.id().clone()
 }
 
-/// Helper: creates a user with a unique email.
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness
         .identity()
@@ -53,21 +45,14 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-// ===== Scenario C1: Full client credentials flow =====
-//
-// Register confidential client → client_credentials_token → validate →
-// revoke → verify revoked.
-
 #[tokio::test]
 async fn client_credentials_full_flow() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
     let realm = create_realm(&harness);
-    // The scope registry refuses a scope the realm does not define.
     harness.declare_scopes(&realm, &["read", "write"]);
 
-    // 1. Register a confidential client with a secret
     let client = harness
         .identity()
         .register_client(
@@ -92,7 +77,6 @@ async fn client_credentials_full_flow() {
         "client should support client_credentials grant"
     );
 
-    // 2. Issue a token via client credentials
     let token_resp = harness
         .identity()
         .client_credentials_token(
@@ -113,7 +97,6 @@ async fn client_credentials_full_flow() {
     assert_eq!(token_resp.token_type(), "Bearer");
     assert!(token_resp.expires_in() > 0);
 
-    // 3. Validate the token — should be active
     let introspect = harness
         .identity()
         .introspect_token(
@@ -129,7 +112,6 @@ async fn client_credentials_full_flow() {
     assert!(introspect.active, "token should be active");
     assert_eq!(introspect.token_type.as_deref(), Some("access"));
 
-    // 4. Revoke the token
     harness
         .identity()
         .revoke_token(
@@ -142,7 +124,6 @@ async fn client_credentials_full_flow() {
         )
         .expect("revoke token");
 
-    // 5. Verify the token is now inactive
     let introspect_after = harness
         .identity()
         .introspect_token(
@@ -161,10 +142,6 @@ async fn client_credentials_full_flow() {
     );
 }
 
-// ===== Scenario C2: Full device authorization flow =====
-//
-// device_authorize → approve_device → poll_device_token → verify tokens.
-
 #[tokio::test]
 async fn device_authorization_full_flow() {
     let harness = common::TestHarness::in_process()
@@ -173,7 +150,6 @@ async fn device_authorization_full_flow() {
     let realm = create_realm(&harness);
     let user = create_user(&harness, &realm);
 
-    // 1. Register a public client that supports device_code grant
     let client = harness
         .identity()
         .register_client(
@@ -193,7 +169,6 @@ async fn device_authorization_full_flow() {
         )
         .expect("register device client");
 
-    // 2. Initiate device authorization
     let device_resp = harness
         .identity()
         .device_authorize(
@@ -219,15 +194,11 @@ async fn device_authorization_full_flow() {
         "verification URI should be present"
     );
 
-    // 3. User approves the device
-    // (Pre-approval polling is tested in unit tests; skipped here to avoid
-    // rate-limit interference with the happy-path flow.)
     harness
         .identity()
         .approve_device(&realm, &device_resp.user_code, user.id())
         .expect("approve device");
 
-    // 4. Polling after approval should return tokens
     let token_resp = harness
         .identity()
         .poll_device_token(&realm, &device_resp.device_code, client.client_id(), None)
@@ -239,7 +210,6 @@ async fn device_authorization_full_flow() {
     assert_eq!(token_resp.token_type(), "Bearer");
     assert!(token_resp.expires_in() > 0);
 
-    // 5. Access token should be valid
     let claims = harness
         .identity()
         .validate_token(&realm, token_resp.access_token())
@@ -248,13 +218,6 @@ async fn device_authorization_full_flow() {
     assert_eq!(claims.tid, realm.to_string());
 }
 
-// ===== Scenario C3: Refresh token rotation E2E =====
-//
-// Auth code flow → issue tokens → refresh → validate new →
-// old refresh rejected.
-
-/// Stores the user's consent to `client` for `openid`. A third-party client
-/// refreshes only under a stored consent that covers the grant.
 fn grant_openid_consent(
     harness: &common::TestHarness,
     realm: &RealmId,
@@ -289,7 +252,6 @@ async fn refresh_token_rotation_e2e() {
     let realm = create_realm(&harness);
     let user = create_user(&harness, &realm);
 
-    // 1. Register a public client
     let client = harness
         .identity()
         .register_client(
@@ -309,8 +271,6 @@ async fn refresh_token_rotation_e2e() {
         )
         .expect("register client");
 
-    // 2. Authorize and exchange for tokens. The client is third-party, so a
-    //    refresh needs a stored consent covering the grant.
     grant_openid_consent(&harness, &realm, &user, client.client_id());
     let auth_resp = harness
         .identity()
@@ -354,12 +314,6 @@ async fn refresh_token_rotation_e2e() {
 
     let original_refresh = token_resp.refresh_token().to_string();
 
-    // 3. Refresh tokens — the rotation updates the stored grant family hash.
-    //    Note: with a real-time clock at the same second, the JWT claims are
-    //    identical (Ed25519 is deterministic), so token strings may match.
-    //    The rotation is tracked by the stored hash, not the token string.
-    // O1 (HEA-1755): a confidential client must authenticate on refresh. Bind
-    // the refresh call to the client the grant family was issued to.
     let refresh_bind = hearth::identity::RefreshBindContext {
         authenticated_client_id: Some(client.client_id().clone()),
         dpop_jti: None,
@@ -369,30 +323,21 @@ async fn refresh_token_rotation_e2e() {
         .refresh_tokens(&realm, &original_refresh, None, Some(&refresh_bind))
         .expect("refresh tokens");
 
-    // 4. Validate new access token — should succeed
     let claims = harness
         .identity()
         .validate_token(&realm, refreshed.access_token())
         .expect("validate new access token");
     assert_eq!(claims.sub, user.id().to_string());
 
-    // 5. Use old refresh token — should fail (grant family hash was rotated)
     let reuse_result = harness
         .identity()
         .refresh_tokens(&realm, &original_refresh, None, None);
-    // Pin the reject: replaying a previously-rotated token is *theft*, and the
-    // engine responds by revoking the entire grant family and returning
-    // `TokenRevoked`. A bare `is_err()` would also pass on e.g. a plain
-    // `InvalidGrant`, hiding a regression where the family is NOT revoked and
-    // the still-current token below remains usable.
     let reuse_err = reuse_result.expect_err("reusing a rotated refresh token must fail");
     assert!(
         matches!(reuse_err, hearth::identity::IdentityError::TokenRevoked),
         "expected TokenRevoked (theft detection revokes the family), got {reuse_err:?}"
     );
 
-    // 6. After theft detection (step 5), the grant family is revoked,
-    // so even the current refresh token should also be invalid.
     let new_refresh = refreshed.refresh_token().to_string();
     let new_refresh_result = harness
         .identity()
@@ -409,9 +354,6 @@ async fn refresh_token_rotation_e2e() {
     );
 }
 
-// ===== HEA-2110: flow-issued tokens carry the per-realm discovery issuer =====
-
-/// Decodes a JWT's payload segment into a `serde_json::Value`.
 fn decode_jwt_claims(token: &str) -> serde_json::Value {
     use data_encoding::BASE64URL_NOPAD;
     let payload_b64 = token.split('.').nth(1).expect("jwt payload segment");
@@ -421,23 +363,6 @@ fn decode_jwt_claims(token: &str) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("parse jwt claims")
 }
 
-/// HEA-2110 regression: the access and refresh tokens minted by the
-/// authorization-code flow MUST carry `iss` equal to the realm's OIDC
-/// discovery-document issuer (`{oidc.issuer}/realms/{name}`), NOT the flat
-/// `token.issuer` sentinel (`"hearth"`).
-///
-/// Before the fix, `exchange_authorization_code` set `iss =
-/// self.config.token.issuer` (`"hearth"`) on the access + refresh tokens while
-/// the discovery document served on the same host advertised the per-realm URL,
-/// so a conformant RP that pins `iss` to the discovery issuer rejected every
-/// flow-issued access token. This test asserts the exact discovery issuer, so it
-/// fails on the literal `"hearth"` before the fix and passes after.
-///
-/// aud reading (OIDC Core §2 / RFC 9068): the *ID token* audience is the
-/// `client_id` (asserted below). The *access token* audience is the resource
-/// audience (`token.audience`), which is unchanged by this fix and validated
-/// separately by `validate_token`; only `iss` is corrected here, matching the
-/// bootstrap `issue_tokens` path which likewise overrides `iss` but not `aud`.
 #[tokio::test]
 async fn auth_code_flow_iss_matches_discovery_issuer() {
     use hearth::identity::{AuthorizationRequest, CodeChallengeMethod, TokenExchangeRequest};
@@ -448,7 +373,6 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
     let realm = create_realm(&harness);
     let user = create_user(&harness, &realm);
 
-    // The discovery issuer is the source of truth an RP pins `iss` against.
     let discovery = harness
         .identity()
         .realm_oidc_discovery(&realm)
@@ -518,7 +442,6 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
         )
         .expect("exchange code");
 
-    // Access-token `iss` MUST equal the realm discovery issuer (was `"hearth"`).
     let access_claims = decode_jwt_claims(token_resp.access_token());
     assert_eq!(
         access_claims["iss"].as_str(),
@@ -527,7 +450,6 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
         access_claims["iss"]
     );
 
-    // Refresh token issued in the same response MUST match — no split-brain iss.
     let refresh_claims = decode_jwt_claims(token_resp.refresh_token());
     assert_eq!(
         refresh_claims["iss"].as_str(),
@@ -536,7 +458,6 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
         refresh_claims["iss"]
     );
 
-    // OIDC Core §2: the ID token audience is the client_id.
     let id_claims = decode_jwt_claims(token_resp.id_token());
     assert_eq!(
         id_claims["aud"].as_str(),
@@ -545,8 +466,6 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
         id_claims["aud"]
     );
 
-    // And `validate_token` must accept the flow-issued access token: the fix
-    // must not break the existing hot-path issuer leniency.
     let validated = harness
         .identity()
         .validate_token(&realm, token_resp.access_token())
@@ -554,14 +473,6 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
     assert_eq!(validated.iss, expected_iss);
 }
 
-// ===== Conformance F1: RFC 7662 Token Introspection Response =====
-
-/// Validates that introspection responses conform to RFC 7662 §2.2.
-///
-/// - `active` MUST be a boolean (JSON primitive, not string "true")
-/// - Active response MUST include `token_type`
-/// - Active response SHOULD include `sub`, `exp`, `iat`, `iss`
-/// - Inactive response MUST be `{"active": false}` with optional fields omitted
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn conformance_rfc7662_introspection_response() {
@@ -634,7 +545,6 @@ async fn conformance_rfc7662_introspection_response() {
         )
         .expect("exchange");
 
-    // --- Active token introspection ---
     let active_resp = harness
         .identity()
         .introspect_token(
@@ -647,20 +557,16 @@ async fn conformance_rfc7662_introspection_response() {
         )
         .expect("introspect active token");
 
-    // RFC 7662 §2.2: "active" REQUIRED, MUST be boolean
     assert!(active_resp.active, "active token must have active=true");
 
-    // Serialize to JSON and verify structure
     let json = serde_json::to_value(&active_resp).expect("serialize introspection response");
 
-    // "active" must be a JSON boolean, not a string
     assert!(
         json["active"].is_boolean(),
         "RFC 7662 §2.2: 'active' MUST be a JSON boolean"
     );
     assert_eq!(json["active"].as_bool(), Some(true));
 
-    // Active response SHOULD include metadata fields
     assert!(
         json["sub"].is_string(),
         "RFC 7662 §2.2: active response SHOULD include 'sub'"
@@ -678,19 +584,16 @@ async fn conformance_rfc7662_introspection_response() {
         "RFC 7662 §2.2: active response SHOULD include 'token_type'"
     );
 
-    // sub should match the user
     assert_eq!(
         json["sub"].as_str(),
         Some(user.id().to_string().as_str()),
         "sub must match the token's subject"
     );
 
-    // exp must be in the future
     let exp = json["exp"].as_i64().expect("exp is numeric");
     let iat = json["iat"].as_i64().expect("iat is numeric");
     assert!(exp > iat, "exp must be greater than iat");
 
-    // --- Inactive token introspection ---
     let inactive_resp = harness
         .identity()
         .introspect_token(
@@ -708,13 +611,10 @@ async fn conformance_rfc7662_introspection_response() {
         "invalid token must have active=false"
     );
 
-    // Serialize inactive response
     let inactive_json = serde_json::to_value(&inactive_resp).expect("serialize inactive response");
 
-    // "active" must be false
     assert_eq!(inactive_json["active"].as_bool(), Some(false));
 
-    // Optional fields should be null/absent for inactive tokens
     assert!(
         inactive_json["sub"].is_null(),
         "inactive response should omit 'sub'"
@@ -725,14 +625,6 @@ async fn conformance_rfc7662_introspection_response() {
     );
 }
 
-// ===== Conformance F2: RFC 8628 Device Authorization Grant =====
-
-/// Validates that the device authorization flow conforms to RFC 8628.
-///
-/// - §3.2: Device Authorization Response format
-/// - §3.3: User code format (unambiguous characters)
-/// - §3.4: Polling semantics (`authorization_pending`, `slow_down`)
-/// - §3.5: Token issuance after approval
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn conformance_rfc8628_device_authorization() {
@@ -761,7 +653,6 @@ async fn conformance_rfc8628_device_authorization() {
         )
         .expect("register device client");
 
-    // --- §3.2: Device Authorization Response ---
     let device_resp = harness
         .identity()
         .device_authorize(
@@ -773,28 +664,21 @@ async fn conformance_rfc8628_device_authorization() {
         )
         .expect("device authorize");
 
-    // device_code: REQUIRED
     assert!(
         !device_resp.device_code.is_empty(),
         "RFC 8628 §3.2: device_code REQUIRED"
     );
 
-    // user_code: REQUIRED
     assert!(
         !device_resp.user_code.is_empty(),
         "RFC 8628 §3.2: user_code REQUIRED"
     );
 
-    // verification_uri: REQUIRED
     assert!(
         !device_resp.verification_uri.is_empty(),
         "RFC 8628 §3.2: verification_uri REQUIRED"
     );
 
-    // ...and it must point at a page this server actually serves. The approval
-    // page is registered on the web router, which is mounted under the `/ui`
-    // nest, so `{issuer}/device` is a 404 and the end-user half of the device
-    // grant is unreachable at the URI the server prints (audit re-run 23.7).
     assert!(
         device_resp.verification_uri.ends_with("/ui/device"),
         "verification_uri must name the routed approval page (`/ui/device`), \
@@ -802,21 +686,16 @@ async fn conformance_rfc8628_device_authorization() {
         device_resp.verification_uri
     );
 
-    // expires_in: REQUIRED, positive
     assert!(
         device_resp.expires_in > 0,
         "RFC 8628 §3.2: expires_in REQUIRED and must be positive"
     );
 
-    // interval: OPTIONAL but present, must be positive
     assert!(
         device_resp.interval > 0,
         "interval should be a positive integer"
     );
 
-    // --- §6.1: User Code format ---
-    // "characters in the range of easily typeable characters"
-    // Our implementation uses BCDFGHJKMNPQRSTVWXYZ23456789 (28 unambiguous chars)
     let unambiguous_chars = "BCDFGHJKMNPQRSTVWXYZ23456789";
     for ch in device_resp.user_code.chars() {
         assert!(
@@ -830,8 +709,6 @@ async fn conformance_rfc8628_device_authorization() {
         "user_code should be 8 characters"
     );
 
-    // --- §3.3: Authorization Pending ---
-    // First poll before approval should return authorization_pending
     let pending = harness.identity().poll_device_token(
         &realm,
         &device_resp.device_code,
@@ -843,14 +720,11 @@ async fn conformance_rfc8628_device_authorization() {
         "RFC 8628 §3.3: unapproved device should return error"
     );
 
-    // --- §3.5: Successful Token Response ---
     harness
         .identity()
         .approve_device(&realm, &device_resp.user_code, user.id())
         .expect("approve device");
 
-    // Wait for rate limit interval (polling immediately after pending would SlowDown)
-    // Use a new device flow to avoid rate limit
     let device_resp2 = harness
         .identity()
         .device_authorize(
@@ -872,7 +746,6 @@ async fn conformance_rfc8628_device_authorization() {
         .poll_device_token(&realm, &device_resp2.device_code, client.client_id(), None)
         .expect("poll approved device");
 
-    // RFC 8628 §3.5: response follows RFC 6749 §5.1
     assert!(
         !token_resp.access_token().is_empty(),
         "RFC 6749 §5.1: access_token REQUIRED"
@@ -888,9 +761,6 @@ async fn conformance_rfc8628_device_authorization() {
     );
 }
 
-// ===== HEA-537: Application soft-delete + restore =====
-
-/// Archiving a client blocks new OAuth flows; restoring it allows them again.
 #[tokio::test]
 async fn archived_client_blocks_and_restore_allows_authorize() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -916,7 +786,6 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
         )
         .expect("register client");
 
-    // Archive the client.
     harness
         .identity()
         .update_client(
@@ -931,7 +800,6 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
 
     let challenge = pkce_challenge(TEST_PKCE_VERIFIER);
 
-    // OAuth authorize must be rejected while archived.
     let err = harness
         .identity()
         .authorize(
@@ -959,7 +827,6 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
         "expected InvalidClient for archived client, got {err}"
     );
 
-    // Restore to Active.
     harness
         .identity()
         .update_client(
@@ -972,7 +839,6 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
         )
         .expect("restore client");
 
-    // After restore, authorize must succeed.
     harness
         .identity()
         .authorize(
@@ -996,8 +862,6 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
         )
         .expect("authorize on restored client must succeed");
 }
-
-// ===== Per-IP rate limit =====
 
 fn build_engine_with_ip_rl(ip_max: u32) -> (impl IdentityEngine, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1047,7 +911,6 @@ fn per_ip_rate_limit_blocks_after_threshold() {
 
     let ip = "10.0.0.1";
 
-    // 3 failed attempts
     for _ in 0..3 {
         engine.record_ip_login_attempt(&realm, ip);
     }
@@ -1070,12 +933,10 @@ fn per_ip_rate_limit_different_ips_independent() {
         .id()
         .clone();
 
-    // Exhaust the limit for ip_a
     for _ in 0..3 {
         engine.record_ip_login_attempt(&realm, "192.168.1.1");
     }
 
-    // ip_b should still be allowed
     assert!(
         engine
             .check_ip_login_rate_limit(&realm, "192.168.1.2")
@@ -1084,19 +945,12 @@ fn per_ip_rate_limit_different_ips_independent() {
     );
 }
 
-// ===== L7: Introspection audience scoping =====
-
-/// A client may not introspect a token that was not issued to it.
-///
-/// Token is issued via client-credentials for client_a. Client_b
-/// has no relationship with that token and must receive `active: false`.
 #[tokio::test]
 async fn introspection_scoped_to_intended_audience() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
     let realm = create_realm(&harness);
-    // The scope registry refuses a scope the realm does not define.
     harness.declare_scopes(&realm, &["read"]);
 
     let register_confidential = |name: &str| {
@@ -1120,7 +974,6 @@ async fn introspection_scoped_to_intended_audience() {
     let client_a = register_confidential("ClientA");
     let client_b = register_confidential("ClientB");
 
-    // Issue token for client_a (scope required for third-party clients).
     let token_resp = harness
         .identity()
         .client_credentials_token(
@@ -1137,7 +990,6 @@ async fn introspection_scoped_to_intended_audience() {
         )
         .expect("token for client_a");
 
-    // client_b introspects client_a's token — must get inactive (L7).
     let scoped_inactive = harness
         .identity()
         .introspect_token(
@@ -1155,7 +1007,6 @@ async fn introspection_scoped_to_intended_audience() {
         "client_b must not see client_a's token as active"
     );
 
-    // client_a introspects its OWN M2M token — must return active (sub == client_id).
     let self_introspect = harness
         .identity()
         .introspect_token(
@@ -1173,7 +1024,6 @@ async fn introspection_scoped_to_intended_audience() {
         "client_a must be able to introspect its own M2M token"
     );
 
-    // No introspecting_client_id (privileged / server-side) still returns active.
     let unscoped_active = harness
         .identity()
         .introspect_token(
@@ -1192,16 +1042,6 @@ async fn introspection_scoped_to_intended_audience() {
     );
 }
 
-// ===== Every refresh token belongs to a family (audit 2026-08-28 §4.19#3, §4.16#6) =====
-
-/// A session refresh token (the `issue_tokens` path every non-code grant
-/// shares) must carry an `fid` and rotate.
-///
-/// The password, step-up-MFA, device and password-reset grants minted refresh
-/// tokens with no `fid`, so `refresh_tokens` took the legacy branch that has
-/// neither rotation, nor reuse detection, nor the confidential-client and
-/// FAPI DPoP gates — the token replayed forever and theft detection could
-/// never fire (production-readiness audit 2026-08-28 §4.19#3, §4.16#6).
 #[tokio::test]
 async fn session_refresh_token_carries_fid_and_rotates() {
     use hearth::identity::decode_claims_unverified;
@@ -1218,7 +1058,6 @@ async fn session_refresh_token_carries_fid_and_rotates() {
         "a session refresh token must carry a grant-family identifier (fid), got none"
     );
 
-    // Rotation: redeeming the token succeeds once…
     let rotated = harness
         .identity()
         .refresh_tokens(&realm, &refresh, None, None)
@@ -1231,7 +1070,6 @@ async fn session_refresh_token_carries_fid_and_rotates() {
         "the rotated refresh token must keep its fid"
     );
 
-    // …and replaying the pre-rotation token is refused as reuse.
     let replay = harness
         .identity()
         .refresh_tokens(&realm, &refresh, None, None);
@@ -1242,7 +1080,6 @@ async fn session_refresh_token_carries_fid_and_rotates() {
     );
 }
 
-/// A device-grant refresh token must carry an `fid` (same defect class).
 #[tokio::test]
 async fn device_grant_refresh_token_carries_fid() {
     use hearth::identity::decode_claims_unverified;

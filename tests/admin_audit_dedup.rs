@@ -1,14 +1,3 @@
-//! Integration tests: admin-API user mutations emit exactly one audit event each.
-//!
-//! Regression guard for HEA-1950: admin_create_user / admin_update_user /
-//! admin_delete_user previously emitted two events per mutation — one from the
-//! identity layer with actor="system" and a second from the handler with
-//! actor=<admin_user_id>.  After the fix each mutation emits exactly one event
-//! carrying the real admin actor.
-//!
-//! Also confirms the admin `POST /users` path (HEA-2023) emits exactly one
-//! UserCreated event attributed to the admin actor.
-
 mod common;
 
 use std::sync::Arc;
@@ -21,8 +10,6 @@ use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
-
-// ===== helpers =====
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
     router(Arc::new(AppState::new(
@@ -39,8 +26,6 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("parse JSON body")
 }
 
-/// Creates an admin user directly via the identity engine (not HTTP) and
-/// returns (bearer_token, admin_user_id_string).
 async fn setup_admin(h: &common::TestHarness, realm: &RealmId) -> (String, String) {
     let admin = h
         .identity()
@@ -89,13 +74,6 @@ async fn setup_admin(h: &common::TestHarness, realm: &RealmId) -> (String, Strin
     (token, admin_id)
 }
 
-// ===== UserCreated =====
-
-/// Admin POST /admin/users must emit exactly one UserCreated event for the new
-/// user, and that event's actor must be the admin's user ID — not "system".
-///
-/// Before the HEA-1950 fix this produces two UserCreated events: one from the
-/// identity engine (actor="system") and one from the handler (actor=admin_id).
 #[tokio::test]
 async fn admin_create_user_emits_exactly_one_user_created_with_actor() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -125,7 +103,6 @@ async fn admin_create_user_emits_exactly_one_user_created_with_actor() {
     let body = body_json(resp).await;
     let new_user_id = body["id"].as_str().expect("response contains user id");
 
-    // Query UserCreated events for only the newly created user.
     let all_created = h
         .audit()
         .query(&AuditQuery {
@@ -150,7 +127,6 @@ async fn admin_create_user_emits_exactly_one_user_created_with_actor() {
         for_new_user[0].actor, admin_id,
         "UserCreated actor must be the admin's user ID, not 'system'"
     );
-    // Confirm the metadata carries via=admin_api for auditability.
     let meta = for_new_user[0]
         .metadata
         .as_ref()
@@ -162,10 +138,6 @@ async fn admin_create_user_emits_exactly_one_user_created_with_actor() {
     );
 }
 
-// ===== UserUpdated =====
-
-/// Admin PATCH /admin/users/{id} must emit exactly one UserUpdated event with
-/// the real admin actor — not "system".
 #[tokio::test]
 async fn admin_update_user_emits_exactly_one_user_updated_with_actor() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -174,7 +146,6 @@ async fn admin_update_user_emits_exactly_one_user_updated_with_actor() {
     let (token, admin_id) = setup_admin(&h, &realm).await;
     let realm_uuid = realm.as_uuid().to_string();
 
-    // Create the target user directly via the engine (no audit confusion).
     let target = h
         .identity()
         .create_user(
@@ -233,10 +204,6 @@ async fn admin_update_user_emits_exactly_one_user_updated_with_actor() {
     );
 }
 
-// ===== UserDeleted =====
-
-/// Admin DELETE /admin/users/{id} must emit exactly one UserDeleted event with
-/// the real admin actor — not "system".
 #[tokio::test]
 async fn admin_delete_user_emits_exactly_one_user_deleted_with_actor() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -302,11 +269,6 @@ async fn admin_delete_user_emits_exactly_one_user_deleted_with_actor() {
     );
 }
 
-// ===== POST /users (admin path) coverage (must emit exactly one UserCreated) =====
-
-/// `POST /users` is the admin creation path (HEA-2023 closed the unauthenticated
-/// hole). Like `POST /admin/users` it must emit exactly one UserCreated event
-/// attributed to the admin actor with `metadata.via = "user_api"`.
 #[tokio::test]
 async fn post_users_admin_emits_exactly_one_user_created() {
     let h = common::TestHarness::in_process().await.expect("harness");

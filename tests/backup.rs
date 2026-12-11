@@ -1,8 +1,3 @@
-//! Integration tests for the backup and restore engine (HEA-624).
-//!
-//! Exercises [`BackupExporter`], [`BackupImporter`], [`BackupArchive`], and the
-//! passphrase encryption layer end-to-end using in-process harnesses.
-
 mod common;
 
 use base64::Engine as _;
@@ -16,9 +11,6 @@ use hearth::backup::{
 };
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-/// Builds an exporter over one storage snapshot of a harness.
 fn make_exporter(h: &common::TestHarness) -> SnapshotExporter {
     BackupExporter::new(
         h.identity_arc(),
@@ -30,7 +22,6 @@ fn make_exporter(h: &common::TestHarness) -> SnapshotExporter {
     .expect("snapshot")
 }
 
-/// Builds a `BackupImporter` from a harness.
 fn make_importer(h: &common::TestHarness) -> BackupImporter {
     BackupImporter::new(
         h.identity_arc(),
@@ -40,8 +31,6 @@ fn make_importer(h: &common::TestHarness) -> BackupImporter {
     )
 }
 
-/// Creates a realm, one user with a password, seeds RBAC, and returns the realm
-/// id, user email, and cleartext password.
 fn seeded_realm(h: &common::TestHarness) -> (hearth::core::RealmId, String, CleartextPassword) {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed rbac");
@@ -66,12 +55,10 @@ fn seeded_realm(h: &common::TestHarness) -> (hearth::core::RealmId, String, Clea
     (realm, email, password)
 }
 
-/// Returns the shared test passphrase used by all test archives.
 fn test_passphrase() -> SecretString {
     SecretString::new("hearth-test-backup-passphrase".into())
 }
 
-/// Returns `ImportOptions` with the test passphrase pre-filled.
 fn import_opts_with_passphrase() -> ImportOptions {
     ImportOptions {
         dek_passphrase: Some(test_passphrase()),
@@ -79,11 +66,6 @@ fn import_opts_with_passphrase() -> ImportOptions {
     }
 }
 
-/// Exports a single realm to a temp file and returns the temp file.
-/// Rewrites `src` as a new archive with one member removed, leaving every
-/// other entry — `manifest.json` included — byte-for-byte identical.
-///
-/// This is what an attacker stripping a file out of an archive would do.
 fn strip_member(src: &std::path::Path, drop_path: &str) -> NamedTempFile {
     use std::io::Read as _;
 
@@ -150,7 +132,6 @@ fn export_realm_to_file(
     tmp
 }
 
-/// Gets the slugified archive name for a realm (mirrors `BackupExporter::slugify` logic).
 fn realm_slug(h: &common::TestHarness, realm: &hearth::core::RealmId) -> String {
     let r = h.identity().get_realm(realm).expect("get").expect("exists");
     let name = r.name();
@@ -168,23 +149,13 @@ fn realm_slug(h: &common::TestHarness, realm: &hearth::core::RealmId) -> String 
     slug.trim_end_matches('-').to_string()
 }
 
-// ── 1. full_roundtrip ─────────────────────────────────────────────────────────
-
-/// Exports a realm (with user + password) to an archive, restores it into a
-/// fresh harness, then verifies:
-/// - the user exists by email
-/// - password verification succeeds
-/// - token issuance works (JWT path green)
-/// - RBAC role assignment survives the restore
 #[tokio::test]
 async fn full_roundtrip() {
-    // Source harness — realm A
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
     let (realm_a, email, password) = seeded_realm(&src);
 
-    // Assign admin role to the user so we can verify RBAC survives.
     let user_a = src
         .identity()
         .get_user_by_email(&realm_a, &email)
@@ -210,7 +181,6 @@ async fn full_roundtrip() {
     let tmp = export_realm_to_file(&src, &realm_a, &ExportOptions::default());
     let slug = realm_slug(&src, &realm_a);
 
-    // Destination harness — fresh engine
     let dst = common::TestHarness::in_process()
         .await
         .expect("dst harness");
@@ -224,7 +194,6 @@ async fn full_roundtrip() {
     assert_eq!(report.users.created, 1, "user must be created");
     assert_eq!(report.users.errored, 0, "no user errors");
 
-    // Verify user exists and password works.
     let restored_realm_id: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
 
@@ -240,7 +209,6 @@ async fn full_roundtrip() {
         .expect("verify password call");
     assert!(verified, "password must verify after restore");
 
-    // Issue tokens — JWT path must work.
     let session = dst
         .identity()
         .create_session(&restored_realm_id, user_b.id(), &SessionContext::default())
@@ -255,32 +223,6 @@ async fn full_roundtrip() {
     );
 }
 
-// ── 1b. restore_preserves_signing_keys (HEA-745) ──────────────────────────────
-
-/// Restore must preserve the realm's Ed25519 signing key so every JWT issued
-/// under the per-realm key (OIDC flows: `client_credentials`,
-/// `authorization_code`, ID tokens, logout tokens, RP-initiated logout) keeps
-/// validating after restore. Regression: prior to HEA-745, `import_realm`
-/// silently generated a fresh key, breaking JWKS continuity for every
-/// downstream RP and invalidating every per-realm-signed JWT.
-///
-/// Three layered assertions:
-/// 1. **Raw key material identity** — the PKCS#8 bytes returned by
-///    `export_realm_signing_key_pkcs8` are byte-equal before and after
-///    restore. This is the airtight low-level invariant.
-/// 2. **JWKS continuity** — `realm_jwks` reports the same `kid` (which is a
-///    SHA-256 hash of the public key) and the same `x` coordinate. RPs that
-///    cached the JWKS would still verify against the same key after restore.
-/// 3. **End-to-end JWT round-trip** — a JWT signed *under the source realm's
-///    per-realm key* before backup verifies cryptographically against the
-///    destination realm's public key after restore.
-///
-/// Note on `issue_tokens` vs OIDC flows: Hearth's legacy session-based
-/// `issue_tokens` path signs with the global `sys:global:key` (Phase 0
-/// fallback), so those tokens would survive restore even without this fix.
-/// The OIDC paths — which are the public-facing token surface in
-/// production — sign with the per-realm key and are the user-visible victim
-/// of the bug. The test therefore exercises the per-realm key directly.
 #[tokio::test]
 async fn test_restore_preserves_signing_keys() {
     use std::collections::BTreeMap;
@@ -288,26 +230,20 @@ async fn test_restore_preserves_signing_keys() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hearth::identity::tokens::{verify_token_signature, Audience, SigningKey, TokenClaims};
 
-    // ── Source harness: realm + user + per-realm-signed JWT ────────────
     let src = common::TestHarness::in_process().await.expect("src");
     let (realm_src, _email, _password) = seeded_realm(&src);
 
-    // Snapshot the source realm's per-realm signing key (PKCS#8 bytes).
     let src_pkcs8 = src
         .identity()
         .export_realm_signing_key_pkcs8(&realm_src)
         .expect("export src signing key");
 
-    // Sign a JWT directly with the per-realm key (mirrors what OIDC flows
-    // do internally — see `EmbeddedIdentityEngine::client_credentials`).
     let src_signing_key = SigningKey::from_pkcs8(&src_pkcs8).expect("parse src key");
     let claims = TokenClaims {
         sub: "client_test-rp".to_string(),
         iss: "hearth".to_string(),
         aud: Audience::single("hearth-api".to_string()),
-        // Far-future exp so verify_token_signature (signature-only) is
-        // deterministic regardless of wall-clock skew.
-        exp: 4_102_444_800, // 2100-01-01
+        exp: 4_102_444_800,
         iat: 1_700_000_000,
         nbf: None,
         sid: "none".to_string(),
@@ -331,7 +267,6 @@ async fn test_restore_preserves_signing_keys() {
     };
     let pre_restore_jwt = src_signing_key.issue_token(&claims).expect("issue jwt");
 
-    // Snapshot JWKS for the kid/public-key continuity assertion.
     let src_realm_jwks = src.identity().realm_jwks(&realm_src).expect("src jwks");
     let src_ed25519_jwk = src_realm_jwks
         .keys
@@ -341,15 +276,12 @@ async fn test_restore_preserves_signing_keys() {
     let src_kid = src_ed25519_jwk.kid.clone();
     let src_pubkey_x = src_ed25519_jwk.x.clone().expect("Ed25519 jwk must have x");
 
-    // Pre-flight sanity check: the JWT verifies under its own source key.
     verify_token_signature(&pre_restore_jwt, src_signing_key.public_key_bytes())
         .expect("pre-flight: src JWT must verify under src key");
 
-    // ── Export the realm ───────────────────────────────────────────────
     let tmp = export_realm_to_file(&src, &realm_src, &ExportOptions::default());
     let slug = realm_slug(&src, &realm_src);
 
-    // ── Destination harness: restore into a fresh data dir ─────────────
     let dst = common::TestHarness::in_process().await.expect("dst");
     let reader = BackupArchive::open(tmp.path()).expect("open archive");
     let importer = make_importer(&dst);
@@ -363,7 +295,6 @@ async fn test_restore_preserves_signing_keys() {
     let restored_realm_id: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
 
-    // ── Assertion 1: raw key material is byte-identical ────────────────
     let dst_pkcs8 = dst
         .identity()
         .export_realm_signing_key_pkcs8(&restored_realm_id)
@@ -374,7 +305,6 @@ async fn test_restore_preserves_signing_keys() {
          mismatch means `import_realm` regenerated the key (HEA-745 regression)"
     );
 
-    // ── Assertion 2: JWKS continuity (kid + public coordinate) ─────────
     let dst_realm_jwks = dst
         .identity()
         .realm_jwks(&restored_realm_id)
@@ -395,12 +325,6 @@ async fn test_restore_preserves_signing_keys() {
         "restored realm's Ed25519 public coordinate must equal the source's"
     );
 
-    // ── Assertion 3: pre-restore JWT verifies under dst's public key ───
-    //
-    // Decode the destination's public key from its published JWK and
-    // verify the pre-backup JWT against it. This is the cryptographic
-    // proof that tokens issued before the backup survive restore — the
-    // exact regression HEA-745 fixes.
     let dst_pubkey_bytes = URL_SAFE_NO_PAD
         .decode(dst_ed25519_jwk.x.as_ref().expect("dst jwk x"))
         .expect("decode dst Ed25519 x");
@@ -412,10 +336,6 @@ async fn test_restore_preserves_signing_keys() {
     assert_eq!(verified_claims.tid, realm_src.to_string());
 }
 
-// ── 2. realm_scoped_backup ────────────────────────────────────────────────────
-
-/// Exports only `realm_a` from a two-realm harness, restores into a fresh
-/// harness that already has `realm_b` seeded — `realm_b` must be untouched.
 #[tokio::test]
 async fn realm_scoped_backup() {
     let src = common::TestHarness::in_process()
@@ -427,21 +347,18 @@ async fn realm_scoped_backup() {
     let tmp = export_realm_to_file(&src, &realm_a, &ExportOptions::default());
     let slug_a = realm_slug(&src, &realm_a);
 
-    // Build a fresh harness that already holds realm_b's users.
     let dst = common::TestHarness::in_process()
         .await
         .expect("dst harness");
     let (realm_b_dst, email_b_dst, _) = seeded_realm(&dst);
-    let _ = (realm_b, email_b); // realm_b is source only
+    let _ = (realm_b, email_b);
 
-    // Restore only realm_a.
     let reader = BackupArchive::open(tmp.path()).expect("open");
     let importer = make_importer(&dst);
     importer
         .import_realm(&slug_a, &reader, &import_opts_with_passphrase())
         .expect("import realm_a");
 
-    // realm_a user must now exist.
     let restored_realm_id: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
     assert!(
@@ -452,7 +369,6 @@ async fn realm_scoped_backup() {
         "realm_a user must exist"
     );
 
-    // realm_b_dst user must remain intact.
     assert!(
         dst.identity()
             .get_user_by_email(&realm_b_dst, &email_b_dst)
@@ -462,23 +378,12 @@ async fn realm_scoped_backup() {
     );
 }
 
-// ── 3. integrity_check_detects_corruption ─────────────────────────────────────
-
-/// Writes an archive, flips one byte inside the compressed payload, then
-/// verifies that `verify_checksums` detects the corruption.
 #[tokio::test]
 async fn integrity_check_detects_corruption() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (realm, _, _) = seeded_realm(&h);
     let tmp = export_realm_to_file(&h, &realm, &ExportOptions::default());
 
-    // Read raw bytes and flip a 256-byte span across the middle of the
-    // payload. A single-byte flip is flaky: it can land in zstd frame
-    // padding or tar trailer bytes that are not part of any tracked
-    // checksum, so verify_checksums would return Ok and the test would
-    // spuriously fail (~5% of runs locally). A wide span virtually
-    // guarantees we corrupt content the decompressor will reproduce
-    // differently or a manifest hash string.
     let mut raw = std::fs::read(tmp.path()).expect("read archive");
     let midpoint = raw.len() / 2;
     let end = (midpoint + 256).min(raw.len());
@@ -489,8 +394,6 @@ async fn integrity_check_detects_corruption() {
     let corrupted_tmp = NamedTempFile::new().expect("tempfile");
     std::fs::write(corrupted_tmp.path(), &raw).expect("write corrupted");
 
-    // Archive open may succeed (manifest is at the end) but checksum
-    // verification must fail.
     let result =
         BackupArchive::open(corrupted_tmp.path()).and_then(|reader| reader.verify_checksums());
     assert!(
@@ -499,10 +402,6 @@ async fn integrity_check_detects_corruption() {
     );
 }
 
-// ── 4. skip_mode_idempotency ──────────────────────────────────────────────────
-
-/// Restores the same archive twice with `RestoreMode::Skip` — the second run
-/// must produce no duplicates and report a skipped realm (not errored).
 #[tokio::test]
 async fn skip_mode_idempotency() {
     let src = common::TestHarness::in_process()
@@ -532,7 +431,6 @@ async fn skip_mode_idempotency() {
     let report2 = importer
         .import_realm(&slug, &reader, &opts)
         .expect("second import");
-    // On second pass the realm already exists → skipped; user → skipped.
     assert_eq!(
         report2.realms.errored, 0,
         "no realm errors on second import"
@@ -543,7 +441,6 @@ async fn skip_mode_idempotency() {
         "realm must be skipped or already present"
     );
 
-    // Exactly one user record must exist (no duplicates).
     let restored_realm_id: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
     let page = dst
@@ -557,10 +454,6 @@ async fn skip_mode_idempotency() {
     );
 }
 
-// ── 5. dry_run_no_writes ──────────────────────────────────────────────────────
-
-/// Restores with `dry_run = true` — storage must remain empty (no realms, no
-/// users) but the report must reflect what *would* have been written.
 #[tokio::test]
 async fn dry_run_no_writes() {
     let src = common::TestHarness::in_process()
@@ -584,11 +477,9 @@ async fn dry_run_no_writes() {
         .import_realm(&slug, &reader, &opts)
         .expect("dry import");
 
-    // Report must say something was seen.
     assert_eq!(report.realms.created, 1, "dry run must count realm");
     assert_eq!(report.users.created, 1, "dry run must count user");
 
-    // But no realm must actually exist in dst storage.
     let restored_realm_id: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
     let realm_in_dst = dst
@@ -601,11 +492,6 @@ async fn dry_run_no_writes() {
     );
 }
 
-// ── 6. encrypted_roundtrip ────────────────────────────────────────────────────
-
-/// Exports an archive, envelope-encrypts it with a passphrase, decrypts with
-/// the correct passphrase, then restores — user must be present and login must
-/// work.
 #[tokio::test]
 async fn encrypted_roundtrip() {
     let src = common::TestHarness::in_process()
@@ -619,7 +505,6 @@ async fn encrypted_roundtrip() {
     let raw = std::fs::read(tmp.path()).expect("read archive");
     let encrypted = encrypt_archive(&passphrase, &raw).expect("encrypt");
 
-    // Decrypt and restore.
     let decrypted = decrypt_archive(&passphrase, &encrypted).expect("decrypt");
     let restored_tmp = NamedTempFile::new().expect("tempfile");
     std::fs::write(restored_tmp.path(), &decrypted).expect("write decrypted");
@@ -651,10 +536,6 @@ async fn encrypted_roundtrip() {
     );
 }
 
-// ── 7. encrypted_wrong_passphrase ─────────────────────────────────────────────
-
-/// Attempting to decrypt with the wrong passphrase must return a clear error
-/// and leave the destination storage untouched.
 #[tokio::test]
 async fn encrypted_wrong_passphrase() {
     let src = common::TestHarness::in_process()
@@ -675,7 +556,6 @@ async fn encrypted_wrong_passphrase() {
         "decryption with wrong passphrase must fail"
     );
 
-    // The error message must mention decryption / passphrase (not a panic).
     let err_msg = result
         .expect_err("decryption with wrong passphrase must fail")
         .to_string()
@@ -686,19 +566,6 @@ async fn encrypted_wrong_passphrase() {
     );
 }
 
-// ── 8. overwrite_mode ─────────────────────────────────────────────────────────
-
-/// B3 (audit 2026-08-28 §3 B3, §4.9#2): `RestoreMode::Overwrite` over a realm
-/// that is already present must be refused, and the realm left untouched.
-///
-/// This test previously asserted the opposite — that a second restore reverted
-/// a mutation — which locked in the delete-then-recreate behaviour that
-/// destroyed the realm. `delete_realm` backgrounds its cascade for a realm
-/// above `cascade_background_threshold` and returns `Ok` while it is still
-/// running, so the re-import raced its own deletion. Of 1,160 recorded CLI
-/// runs none completed and 975 left the realm destroyed or truncated. The old
-/// test passed only because its realm is small enough for the synchronous
-/// cascade path.
 #[tokio::test]
 async fn overwrite_mode_refuses_over_a_live_realm() {
     let src = common::TestHarness::in_process()
@@ -714,7 +581,6 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
     let reader = BackupArchive::open(tmp.path()).expect("open");
     let importer = make_importer(&dst);
 
-    // First restore (creates the user with display_name "Backup User").
     importer
         .import_realm(&slug, &reader, &import_opts_with_passphrase())
         .expect("first import");
@@ -722,7 +588,6 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
     let restored_realm_id: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
 
-    // Mutate the user in dst.
     let user = dst
         .identity()
         .get_user_by_email(&restored_realm_id, &email)
@@ -746,7 +611,6 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
         .expect("exists");
     assert_eq!(mutated.display_name(), "Mutated Name");
 
-    // Second restore with Overwrite — refused, with nothing deleted.
     let opts = ImportOptions {
         mode: RestoreMode::Overwrite,
         ..import_opts_with_passphrase()
@@ -759,9 +623,6 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
         "expected RealmExists, got: {err:?}"
     );
 
-    // Left untouched: the realm, the user, and the mutation all survive. The
-    // refusal is not a partial restore — it reverts nothing because it does
-    // nothing.
     assert!(
         dst.identity()
             .get_realm(&restored_realm_id)
@@ -781,18 +642,12 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
     );
 }
 
-// ── 9. audit_included_flag ────────────────────────────────────────────────────
-
-/// Without `include_audit`, no `audit.ndjson` entry exists in the archive.
-/// With `include_audit`, the entry is present and the record count in the
-/// manifest matches the events found in that file.
 #[tokio::test]
 async fn audit_included_flag() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (realm, _, _) = seeded_realm(&h);
     let slug = realm_slug(&h, &realm);
 
-    // Without audit.
     let tmp_no_audit = export_realm_to_file(
         &h,
         &realm,
@@ -809,15 +664,12 @@ async fn audit_included_flag() {
         "audit.ndjson must be absent when include_audit=false"
     );
 
-    // Create an audit event so the "with audit" run has something to export.
-    // Trigger at least one event (realm creation was already audited during seeded_realm).
     let events = h
         .audit()
         .query(&AuditQuery::for_realm(realm.clone()))
         .expect("query audit");
     let event_count = events.len() as u64;
 
-    // With audit.
     let tmp_with_audit = export_realm_to_file(
         &h,
         &realm,
@@ -830,9 +682,6 @@ async fn audit_included_flag() {
     let audit_bytes_with = reader_with.read_file(&audit_key).expect("read_file");
 
     if event_count > 0 {
-        // The file is AES-256-GCM encrypted — just verify it is present and
-        // that the manifest record count matches (the decrypted content is
-        // tested by the full_roundtrip test which restores and queries).
         assert!(
             audit_bytes_with.is_some(),
             "audit.ndjson must be present when events exist"
@@ -850,19 +699,6 @@ async fn audit_included_flag() {
     }
 }
 
-// ── 10. full authorization model round-trip (HEA-2160 / C-1) ──────────────────
-
-/// The single highest-blast-radius restore defect: prior to HEA-2160 the
-/// importer read only 5 of the 12 exported archive members. Roles,
-/// permissions, groups, assignments, scopes, and organizations were dropped
-/// **silently** while restore reported success — an operator recovering from an
-/// incident got a server that authenticated users but had lost its entire
-/// authorization model.
-///
-/// This test seeds a realm with a NON-EMPTY set of every authorization entity
-/// type, exports it, restores into a fresh engine, and asserts the destination
-/// engine holds each entity member-by-member. It fails RED against `af4edb59`
-/// because none of these entities are restored there.
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn roundtrip_restores_full_authorization_model() {
@@ -871,7 +707,6 @@ async fn roundtrip_restores_full_authorization_model() {
         Subject,
     };
 
-    // ── Source: realm seeded with custom authz entities ────────────────
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
@@ -882,12 +717,10 @@ async fn roundtrip_restores_full_authorization_model() {
         .expect("lookup")
         .expect("exists");
 
-    // Custom permission (registered in the realm's permission registry).
     src.rbac()
         .reconcile_permissions(&realm, &["docs.publish".to_string()])
         .expect("reconcile permission");
 
-    // Custom role carrying the custom permission.
     let role = src
         .rbac()
         .create_role(
@@ -901,7 +734,6 @@ async fn roundtrip_restores_full_authorization_model() {
         )
         .expect("create role");
 
-    // Custom group.
     let group = src
         .rbac()
         .create_group(
@@ -914,7 +746,6 @@ async fn roundtrip_restores_full_authorization_model() {
         )
         .expect("create group");
 
-    // Assignment binding the custom role to the user.
     let assignment = src
         .rbac()
         .assign_role(
@@ -928,7 +759,6 @@ async fn roundtrip_restores_full_authorization_model() {
         )
         .expect("assign role");
 
-    // Custom scope.
     src.rbac()
         .reconcile_scopes(
             &realm,
@@ -939,7 +769,6 @@ async fn roundtrip_restores_full_authorization_model() {
         )
         .expect("reconcile scope");
 
-    // Organization.
     let org = src
         .identity()
         .create_organization(
@@ -954,7 +783,6 @@ async fn roundtrip_restores_full_authorization_model() {
         )
         .expect("create org");
 
-    // Snapshot the full source authorization model.
     let src_roles = collect_roles(src.rbac(), &realm);
     let src_perms = sorted_perms(src.rbac(), &realm);
     let src_groups = collect_groups(src.rbac(), &realm);
@@ -962,9 +790,6 @@ async fn roundtrip_restores_full_authorization_model() {
     let src_scopes = sorted_scopes(src.rbac(), &realm);
     let src_orgs = collect_orgs(src.identity(), &realm);
 
-    // Sanity: the source really is non-empty for every entity type — otherwise
-    // this test would be vacuous (the W0-T2 lesson: empty fixtures can't catch
-    // a silent drop).
     assert!(!src_roles.is_empty(), "source must have roles");
     assert!(!src_perms.is_empty(), "source must have permissions");
     assert!(!src_groups.is_empty(), "source must have groups");
@@ -972,7 +797,6 @@ async fn roundtrip_restores_full_authorization_model() {
     assert!(!src_scopes.is_empty(), "source must have scopes");
     assert!(!src_orgs.is_empty(), "source must have organizations");
 
-    // ── Export → restore into a fresh engine ───────────────────────────
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
     let slug = realm_slug(&src, &realm);
 
@@ -988,7 +812,6 @@ async fn roundtrip_restores_full_authorization_model() {
     let restored_realm: hearth::core::RealmId =
         reader.realms()[0].realm_id.parse().expect("parse realm_id");
 
-    // ── Assert: destination holds the full authorization model ─────────
     let dst_roles = collect_roles(dst.rbac(), &restored_realm);
     let dst_perms = sorted_perms(dst.rbac(), &restored_realm);
     let dst_groups = collect_groups(dst.rbac(), &restored_realm);
@@ -1027,7 +850,6 @@ async fn roundtrip_restores_full_authorization_model() {
         org.slug()
     );
 
-    // Per-member ImportReport counts must be populated (not a boolean).
     assert_eq!(report.roles.created, src_roles.len() as u64, "role count");
     assert_eq!(
         report.permissions.created,
@@ -1056,11 +878,6 @@ async fn roundtrip_restores_full_authorization_model() {
     );
 }
 
-// ── 11. audit events restored when included (HEA-2160) ────────────────────────
-
-/// With `include_audit`, the `audit.ndjson` member must be restored: every
-/// source event lands in the destination realm (by ID) and the re-chained log
-/// verifies under the destination realm's HMAC key.
 #[tokio::test]
 async fn audit_events_restored_when_included() {
     use std::collections::HashSet;
@@ -1068,7 +885,6 @@ async fn audit_events_restored_when_included() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
-    // seeded_realm creates a realm + user, which emit audit events.
     let (realm, _email, _password) = seeded_realm(&src);
 
     let src_events = src
@@ -1115,14 +931,11 @@ async fn audit_events_restored_when_included() {
         .expect("query dst audit");
     let dst_ids: HashSet<uuid::Uuid> = dst_events.iter().map(|e| *e.id.as_uuid()).collect();
 
-    // Every source event ID must be present in the destination (restore may add
-    // its own events, so this is a subset check rather than an equality).
     assert!(
         src_ids.is_subset(&dst_ids),
         "all source audit event IDs must survive restore"
     );
 
-    // The re-chained log must verify under the destination realm's HMAC key.
     assert!(
         dst.audit()
             .verify_integrity(&restored_realm, None, None)
@@ -1130,9 +943,6 @@ async fn audit_events_restored_when_included() {
         "restored audit chain must verify under the destination realm key"
     );
 
-    // §4.14#5: re-chaining discards the source hashes, so the restore must
-    // have checked them against the archive's own chain material first —
-    // otherwise the destination chain attests only to the restore.
     assert!(
         reader.realms()[0].audit_chain_included,
         "an export with audit events must carry its chain material"
@@ -1143,10 +953,6 @@ async fn audit_events_restored_when_included() {
     );
 }
 
-/// §4.14#5 downgrade guard: the manifest is checksum-covered and optionally
-/// signed, so it — not the presence of the file — decides whether the chain
-/// material was written. Deleting `audit_chain.json` to reach the unverified
-/// path must fail the restore.
 #[tokio::test]
 async fn restore_refuses_an_archive_whose_declared_chain_material_is_missing() {
     let src = common::TestHarness::in_process()
@@ -1163,8 +969,6 @@ async fn restore_refuses_an_archive_whose_declared_chain_material_is_missing() {
     );
     let slug = realm_slug(&src, &realm);
 
-    // Rebuild the archive without `audit_chain.json`, keeping the manifest —
-    // which still declares it — byte-for-byte.
     let reader = BackupArchive::open(tmp.path()).expect("open");
     let stripped = strip_member(tmp.path(), &format!("realms/{slug}/audit_chain.json"));
 
@@ -1185,7 +989,6 @@ async fn restore_refuses_an_archive_whose_declared_chain_material_is_missing() {
     );
 }
 
-/// Exports permissions sorted by name for stable member-by-member comparison.
 fn sorted_perms(
     rbac: &dyn hearth::rbac::RbacEngine,
     realm: &hearth::core::RealmId,
@@ -1195,7 +998,6 @@ fn sorted_perms(
     v
 }
 
-/// Exports assignments sorted by ID for stable member-by-member comparison.
 fn sorted_assignments(
     rbac: &dyn hearth::rbac::RbacEngine,
     realm: &hearth::core::RealmId,
@@ -1205,7 +1007,6 @@ fn sorted_assignments(
     v
 }
 
-/// Exports scopes sorted by name for stable member-by-member comparison.
 fn sorted_scopes(
     rbac: &dyn hearth::rbac::RbacEngine,
     realm: &hearth::core::RealmId,
@@ -1215,7 +1016,6 @@ fn sorted_scopes(
     v
 }
 
-/// Collects every role in a realm, sorted by ID for stable comparison.
 fn collect_roles(
     rbac: &dyn hearth::rbac::RbacEngine,
     realm: &hearth::core::RealmId,
@@ -1236,7 +1036,6 @@ fn collect_roles(
     all
 }
 
-/// Collects every group in a realm, sorted by ID for stable comparison.
 fn collect_groups(
     rbac: &dyn hearth::rbac::RbacEngine,
     realm: &hearth::core::RealmId,
@@ -1258,7 +1057,6 @@ fn collect_groups(
     all
 }
 
-/// Collects every organization in a realm, sorted by ID for stable comparison.
 fn collect_orgs(
     identity: &dyn hearth::identity::IdentityEngine,
     realm: &hearth::core::RealmId,
@@ -1280,13 +1078,10 @@ fn collect_orgs(
     all
 }
 
-// ── property tests ────────────────────────────────────────────────────────────
-
 mod proptests {
     use super::*;
     use proptest::prelude::*;
 
-    /// Returns a harness constructed synchronously inside a proptest body.
     fn sync_harness() -> common::TestHarness {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1297,14 +1092,8 @@ mod proptests {
     }
 
     proptest! {
-        // 8 cases: each case creates a full TestHarness::in_process() (tokio runtime + WAL init),
-        // which is expensive. 32 cases exceeded the 60s nextest terminate-after on CI runners.
         #![proptest_config(ProptestConfig::with_cases(8))]
 
-        /// Property: manifest checksums cover every non-manifest file in the archive.
-        ///
-        /// For any number of users (0-5) the exporter must record a checksum for
-        /// every data file it writes, and the checksum map must be non-empty.
         #[test]
         fn manifest_checksums_cover_all_files(user_count in 0usize..=5) {
             let h = sync_harness();
@@ -1329,7 +1118,6 @@ mod proptests {
             let tmp = export_realm_to_file(&h, &realm, &ExportOptions::default());
             let reader = BackupArchive::open(tmp.path()).expect("open");
 
-            // Every checksummed key must start with "realms/".
             for key in reader.manifest.checksums.keys() {
                 prop_assert!(
                     key.starts_with("realms/"),
@@ -1337,17 +1125,11 @@ mod proptests {
                 );
             }
 
-            // Checksums must be non-empty (at minimum signing_key.json is always exported).
             prop_assert!(!reader.manifest.checksums.is_empty(), "checksums must be non-empty");
 
-            // Verify all checksums pass.
             reader.verify_checksums().expect("checksums must verify");
         }
 
-        /// Property: archive realm list matches manifest realm list.
-        ///
-        /// The slugs reported in the manifest must align with the archive
-        /// directory prefixes found in the checksum keys.
         #[test]
         fn archive_realm_list_matches_manifest(extra_users in 0usize..=3) {
             let h = sync_harness();
@@ -1371,10 +1153,8 @@ mod proptests {
             let tmp = export_realm_to_file(&h, &realm, &ExportOptions::default());
             let reader = BackupArchive::open(tmp.path()).expect("open");
 
-            // Collect unique realm prefixes from checksummed keys.
             let mut key_prefixes: std::collections::HashSet<String> = std::collections::HashSet::new();
             for key in reader.manifest.checksums.keys() {
-                // key format: "realms/<slug>/file.ext"
                 if let Some(rest) = key.strip_prefix("realms/") {
                     if let Some(slash) = rest.find('/') {
                         key_prefixes.insert(rest[..slash].to_string());
@@ -1393,19 +1173,11 @@ mod proptests {
     }
 }
 
-// ── performance baseline ──────────────────────────────────────────────────────
-
-/// Restore of a 10 000-user realm must complete in under 60 seconds.
-///
-/// Excluded from normal CI (slow). Run explicitly:
-/// `cargo nextest run backup::large_realm_restore_under_60s --ignored`.
 #[tokio::test]
 #[ignore = "HEA-624: slow performance baseline — run explicitly with --ignored flag"]
 async fn large_realm_restore_under_60s() {
     use std::time::Instant;
 
-    // Use fast Argon2id params (already set via CredentialConfig::fast_for_testing)
-    // to keep the test focused on I/O and serialization, not hashing.
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
@@ -1449,10 +1221,6 @@ async fn large_realm_restore_under_60s() {
     );
 }
 
-// ── referential consistency under concurrent writes (HEA-2167) ─────────────────
-
-/// Exports a realm keeping the raw DEK so the test can decrypt sections
-/// directly (no passphrase round-trip needed).
 fn export_realm_keep_dek(
     h: &common::TestHarness,
     realm: &hearth::core::RealmId,
@@ -1475,8 +1243,6 @@ fn export_realm_keep_dek(
     (tmp, dek)
 }
 
-/// Decrypts an NDJSON section and returns its non-empty lines, or an empty vec
-/// if the section is absent from the archive.
 fn decrypt_ndjson_lines(
     reader: &hearth::backup::ArchiveReader,
     archive_path: &str,
@@ -1493,22 +1259,8 @@ fn decrypt_ndjson_lines(
         .collect()
 }
 
-/// H-4 (HEA-2167): an export taken while a writer concurrently creates users
-/// and role assignments must be **referentially consistent** — every role
-/// assignment whose subject is a user must resolve to a user present in the
-/// same archive.
-///
-/// The DB is referentially consistent at every instant (a user is always
-/// created *before* it is assigned a role), so any dangling reference in the
-/// archive can only come from a *torn* snapshot: the export captured the
-/// assignment (read late) but not its user (created after the users were read).
-///
-/// Demonstrated red at `af4edb59` (export paginated live reads with no
-/// snapshot): an export that reads the live engines fails this within a few
-/// export iterations. An export that reads one storage snapshot (#643; a
-/// write barrier before it) resolves every archive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // seed + writer thread + export/verify loop
+#[allow(clippy::too_many_lines)]
 async fn export_is_referentially_consistent_under_concurrent_writes() {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
@@ -1523,7 +1275,6 @@ async fn export_is_referentially_consistent_under_concurrent_writes() {
         .expect("seeded")
         .id;
 
-    // Seed a small initial corpus so the first exports have content.
     let identity = h.identity_arc();
     let rbac = h.rbac_arc();
     for i in 0..20u64 {
@@ -1551,9 +1302,6 @@ async fn export_is_referentially_consistent_under_concurrent_writes() {
         .expect("seed assign_role");
     }
 
-    // Background writer: create user U, then assign it a role. Because the user
-    // always exists before the assignment references it, the DB is never
-    // internally inconsistent — only a torn snapshot can dangle.
     let stop = Arc::new(AtomicBool::new(false));
     let created = Arc::new(AtomicU64::new(0));
     let writer = {
@@ -1596,22 +1344,18 @@ async fn export_is_referentially_consistent_under_concurrent_writes() {
     let users_path = format!("realms/{slug}/users.ndjson");
     let assignments_path = format!("realms/{slug}/assignments.ndjson");
 
-    // Export repeatedly and assert each archive resolves. Bound the loop by the
-    // writer's progress so the corpus (and thus per-export cost) stays small.
     let mut iterations = 0u32;
     while created.load(Ordering::Relaxed) < 300 && iterations < 200 {
         iterations += 1;
         let (tmp, dek) = export_realm_keep_dek(&h, &realm, &ExportOptions::default());
         let reader = BackupArchive::open(tmp.path()).expect("open archive");
 
-        // Set of user ids present in the archive.
         let mut archive_users = std::collections::HashSet::new();
         for line in decrypt_ndjson_lines(&reader, &users_path, &dek) {
             let user: hearth::identity::User = serde_json::from_slice(&line).expect("parse user");
             archive_users.insert(user.id().as_uuid().to_string());
         }
 
-        // Every user-subject assignment must resolve to a user in the archive.
         for line in decrypt_ndjson_lines(&reader, &assignments_path, &dek) {
             let assignment: hearth::rbac::RoleAssignment =
                 serde_json::from_slice(&line).expect("parse assignment");
@@ -1631,10 +1375,6 @@ async fn export_is_referentially_consistent_under_concurrent_writes() {
     assert!(iterations > 0, "must have run at least one export");
 }
 
-// ── 12. MFA factors round-trip (audit 2026-08-28 §4.18#5) ────────────────────
-
-/// Computes a TOTP code for a base32 secret at `unix_secs` — mirrors
-/// `src/identity/totp.rs::compute_totp`.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -1653,9 +1393,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// A realm's enrolled TOTP factor must survive backup + restore. Before the
-/// fix, the exporter carried only password credentials, so an operator who
-/// restored a realm silently lost every second factor (audit §4.18#5).
 #[tokio::test]
 async fn restore_carries_totp_factor() {
     let src = common::TestHarness::in_process()
@@ -1668,7 +1405,6 @@ async fn restore_carries_totp_factor() {
         .expect("lookup")
         .expect("exists");
 
-    // Enroll and activate TOTP on the source realm.
     let enrollment = src
         .identity()
         .enroll_totp(&realm_a, user_a.id())
@@ -1721,19 +1457,12 @@ async fn restore_carries_totp_factor() {
         "TOTP factor must survive backup + restore (audit §4.18#5)"
     );
 
-    // The restored secret must verify. Use the NEXT time step: the enrollment
-    // consumed the current step, and the restored state keeps last_used_step
-    // for replay protection.
     let next_code = compute_totp_code(&enrollment.secret_base32, now_secs + 30);
     dst.identity()
         .verify_totp(&restored_realm_id, user_b.id(), &next_code)
         .expect("restored TOTP secret must verify (audit §4.18#5)");
 }
 
-/// A user's passkey must survive backup + restore, including the
-/// discoverable-credential index (audit §4.18#5). The source passkey is
-/// seeded through the import surface — the export path must then pick it up
-/// and carry it.
 #[tokio::test]
 async fn restore_carries_passkey_factor() {
     use hearth::identity::MfaFactorExport;
@@ -1748,7 +1477,6 @@ async fn restore_carries_passkey_factor() {
         .expect("lookup")
         .expect("exists");
 
-    // "test-cred-id" in base64url (no padding).
     let cred_id_b64 = "dGVzdC1jcmVkLWlk";
     let passkey = MfaFactorExport::Passkey {
         user_id: user_a.id().clone(),
@@ -1816,15 +1544,6 @@ async fn restore_carries_passkey_factor() {
     );
 }
 
-// ── 18. group memberships round-trip (OpenSpec 26.40) ─────────────────────────
-
-/// A user whose *only* route to a permission is a group membership must still
-/// hold that permission after a restore.
-///
-/// This is deliberately an **effective-permission** assertion, not a row count:
-/// before `group_memberships.ndjson` existed the group record and the
-/// role-to-group assignment both restored fine, so every count matched while
-/// the permission the group granted had silently vanished.
 #[tokio::test]
 async fn restore_carries_group_memberships_and_the_permissions_they_grant() {
     use hearth::rbac::{
@@ -1868,7 +1587,6 @@ async fn restore_carries_group_memberships_and_the_permissions_they_grant() {
             },
         )
         .expect("create group");
-    // The role is bound to the GROUP, never to the user directly.
     src.rbac()
         .assign_role(
             &realm,
@@ -1929,12 +1647,6 @@ async fn restore_carries_group_memberships_and_the_permissions_they_grant() {
     );
 }
 
-// ── 19. organization memberships round-trip (OpenSpec 26.40) ──────────────────
-
-/// Organizations restored with no members is the same silent-loss shape as
-/// empty groups. Both index directions must come back: the org→user index is
-/// what member listings scan and the user→org index is what "my organizations"
-/// scans, so an importer that wrote only one would half-restore.
 #[tokio::test]
 async fn restore_carries_organization_memberships_in_both_directions() {
     use hearth::identity::{CreateOrganizationRequest, OrganizationRole};
@@ -2007,9 +1719,6 @@ async fn restore_carries_organization_memberships_in_both_directions() {
     );
 }
 
-// ── 20. OAuth consents round-trip (OpenSpec 26.40) ────────────────────────────
-
-/// A restored user must not be re-prompted for consent they already granted.
 #[tokio::test]
 async fn restore_carries_user_consents() {
     let src = common::TestHarness::in_process()
@@ -2108,10 +1817,6 @@ async fn restore_carries_user_consents() {
     );
 }
 
-/// A restore must give back each user's state, not only the user (#672).
-/// The restore re-created every user from eight fields, so it dropped an
-/// admin-forced password update, a verified email address, the email-code
-/// second factor, and both timestamps.
 #[tokio::test]
 async fn restore_carries_each_users_required_actions_verification_and_email_codes() {
     let src = common::TestHarness::in_process()
@@ -2186,9 +1891,6 @@ async fn restore_carries_each_users_required_actions_verification_and_email_code
     assert_eq!(after, before, "every field of the user must round-trip");
 }
 
-/// A restore must keep each client's creation time (#675). The restore
-/// re-created every client through `ImportClientRequest`, which had no
-/// creation time, so each client came back created at the restore time.
 #[tokio::test]
 async fn restore_keeps_each_clients_creation_time() {
     let src = common::TestHarness::in_process()
@@ -2227,13 +1929,6 @@ async fn restore_keeps_each_clients_creation_time() {
     );
 }
 
-// ── OpenSpec 26.40: the remaining entity families ────────────────────────────
-//
-// Every test below asserts the DATA or its EFFECT, never a row count. Counting
-// rows is what let group memberships restore empty while every number in the
-// restore summary matched.
-
-/// Restores `realm` from `tmp` into `dst` and returns the restored realm id.
 fn restore_into(
     dst: &common::TestHarness,
     tmp: &NamedTempFile,
@@ -2248,9 +1943,6 @@ fn restore_into(
     (restored, report)
 }
 
-/// An agent that vanishes on restore takes its credentials and its authority
-/// with it. The assertion is that the API key the operator issued before the
-/// backup still **authenticates** afterwards — not that a row came back.
 #[tokio::test]
 async fn restore_carries_agents_whose_api_keys_still_authenticate() {
     let src = common::TestHarness::in_process()
@@ -2320,8 +2012,6 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
          record that came back but no longer verifies is the same outage"
     );
 
-    // The owner index is what every listing scans; without it the agent is
-    // invisible to operators while still holding its authority.
     let listed = dst
         .identity()
         .list_agents(
@@ -2338,9 +2028,6 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
     assert_eq!(report.agents.created, 1);
 }
 
-/// A user who only ever signed in through an external IdP cannot get back in
-/// if the link is gone. The assertion is that the upstream subject still
-/// **resolves to the same Hearth user**.
 #[tokio::test]
 async fn restore_carries_identity_providers_and_their_federation_links() {
     use std::collections::BTreeMap;
@@ -2405,7 +2092,6 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
          exchange"
     );
 
-    // The reverse index: what every federated login actually reads.
     let resolved = dst
         .identity()
         .find_user_by_external_identity(&restored_realm, &idp_id, "upstream-sub-42")
@@ -2413,7 +2099,6 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
         .expect("the upstream subject must still resolve to a Hearth user");
     assert_eq!(&resolved, user.id());
 
-    // The forward index: what the account page and the delete cascade read.
     let listed = dst
         .identity()
         .list_external_identities_for_user(&restored_realm, user.id())
@@ -2428,10 +2113,6 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
     assert_eq!(report.federation_links.created, 1);
 }
 
-/// The webhook subscriptions that the dispatcher delivers to — made through
-/// `/admin/webhooks` or the admin UI — survive a restore, with their signing
-/// secret (#654). Backups exported the identity engine's webhook store, which
-/// the dispatcher never read (#617), so every working webhook was lost.
 #[tokio::test]
 async fn restore_carries_webhook_subscriptions_with_their_signing_secret() {
     use hearth::audit::AuditAction;
@@ -2473,12 +2154,6 @@ async fn restore_carries_webhook_subscriptions_with_their_signing_secret() {
     );
 }
 
-/// The per-realm SAML RSA key, whose certificate the SP metadata publishes to
-/// every upstream IdP.
-///
-/// Source and destination are sealed under **different** KEKs, which is the
-/// whole point: a naive round-trip would copy ciphertext the destination
-/// cannot open, and it would look like it worked until the first SAML login.
 #[tokio::test]
 async fn restore_carries_a_usable_saml_signing_key() {
     let src = common::TestHarness::in_process_with_kek([7u8; 32])
@@ -2493,15 +2168,11 @@ async fn restore_carries_a_usable_saml_signing_key() {
 
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
     let slug = realm_slug(&src, &realm);
-    // A DIFFERENT KEK: the destination cannot open the source's envelopes.
     let dst = common::TestHarness::in_process_with_kek([9u8; 32])
         .await
         .expect("dst harness");
     let (restored_realm, _report) = restore_into(&dst, &tmp, &slug);
 
-    // `get_or_create` would silently GENERATE a fresh key if the restored one
-    // were unreadable, so an equal certificate is proof the restored key was
-    // decrypted under the destination's own KEK and is usable.
     let restored_key = dst
         .identity()
         .get_or_create_saml_signing_key(&restored_realm, "hearth-test-sp")
@@ -2514,8 +2185,6 @@ async fn restore_carries_a_usable_saml_signing_key() {
     );
 }
 
-/// Without these, the next SCIM sync re-creates every user and group it
-/// provisioned instead of updating it.
 #[tokio::test]
 async fn restore_carries_scim_external_id_mappings() {
     let src = common::TestHarness::in_process()
@@ -2577,10 +2246,6 @@ async fn restore_carries_scim_external_id_mappings() {
     assert_eq!(report.scim_mappings.created, 2);
 }
 
-/// An outstanding invitation link must still redeem after the restore. The
-/// assertion is the redemption itself, through the plaintext token — the token
-/// index is the entry the link resolves through, and a record restored without
-/// it would 404.
 #[tokio::test]
 async fn restore_carries_invitations_that_still_redeem() {
     let src = common::TestHarness::in_process()
@@ -2639,8 +2304,6 @@ async fn restore_carries_invitations_that_still_redeem() {
         hearth::identity::OrganizationRole::Member,
         "the invited role must survive, not just the invitation row"
     );
-    // The org listing index too, so the invitation is still visible to an
-    // admin reviewing what is outstanding.
     let listed = dst
         .identity()
         .list_invitations(&restored_realm, org.id(), None, 50)
@@ -2651,11 +2314,6 @@ async fn restore_carries_invitations_that_still_redeem() {
     );
 }
 
-/// A restore taken mid-rotation is exactly when the outgoing key matters.
-///
-/// Source and destination use different KEKs, so the key must be unsealed on
-/// export and re-sealed on import. The assertion is that a token signed by the
-/// *outgoing* key still verifies against the restored realm's JWKS.
 #[tokio::test]
 async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window() {
     use std::collections::BTreeMap;
@@ -2668,7 +2326,6 @@ async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window()
         .expect("src harness");
     let (realm, _email, _password) = seeded_realm(&src);
 
-    // Sign a JWT with the realm's CURRENT key, exactly as the OIDC flows do.
     let outgoing_pkcs8 = src
         .identity()
         .export_realm_signing_key_pkcs8(&realm)
@@ -2712,16 +2369,12 @@ async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window()
         .kid
         .clone();
 
-    // Rotate with an hour of grace: the key above is now a RETIRING key, and
-    // this is the window in which a restore has to preserve it.
     src.identity()
         .rotate_realm_signing_key(&realm, 3_600)
         .expect("rotate");
 
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
     let slug = realm_slug(&src, &realm);
-    // A DIFFERENT KEK at the destination: the key must be unsealed on export
-    // and re-sealed here, not copied as ciphertext nothing here can open.
     let dst = common::TestHarness::in_process_with_kek([5u8; 32])
         .await
         .expect("dst harness");
@@ -2746,7 +2399,6 @@ async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window()
     assert_eq!(verified.sub, "client_pre-rotation");
 }
 
-/// Sessions stay out, deliberately, and the row has to keep saying why.
 #[test]
 fn sessions_are_the_only_family_left_unexported_and_that_is_deliberate() {
     let families = hearth::backup::UNEXPORTED_FAMILIES;
@@ -2764,10 +2416,6 @@ fn sessions_are_the_only_family_left_unexported_and_that_is_deliberate() {
     );
 }
 
-// ── RS256 ID-token signing key (task 26.55) ──────────────────────────────────
-
-/// Runs an authorization-code + PKCE grant for `client` and returns the ID
-/// token — the token whose signature the RS256 key exists to produce.
 fn rs256_id_token(
     h: &common::TestHarness,
     realm: &hearth::core::RealmId,
@@ -2835,7 +2483,6 @@ fn rs256_id_token(
         .to_string()
 }
 
-/// Registers an RS256 client, which provisions the realm's RSA ID-token key.
 fn register_rs256_client(
     h: &common::TestHarness,
     realm: &hearth::core::RealmId,
@@ -2856,7 +2503,6 @@ fn register_rs256_client(
         .clone()
 }
 
-/// Verifies an RS256 JWT against the RSA JWK with its `kid` in `jwks`.
 fn verifies_against(token: &str, jwks: &hearth::identity::JwksDocument) -> bool {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let header: serde_json::Value = serde_json::from_slice(
@@ -2888,11 +2534,6 @@ fn verifies_against(token: &str, jwks: &hearth::identity::JwksDocument) -> bool 
         .is_ok()
 }
 
-/// The RS256 ID-token key — active and retiring — survives a backup/restore
-/// across deployments with different KEKs. Every ID token issued before the
-/// backup still verifies against the restored realm's JWKS, the RS256 client
-/// comes back RS256, and new ID tokens are signed by the restored active key
-/// rather than a freshly provisioned one.
 #[tokio::test]
 async fn restore_carries_the_rs256_id_token_key_and_its_retiring_predecessor() {
     let src = common::TestHarness::in_process_with_kek([3u8; 32])
@@ -2970,9 +2611,6 @@ async fn restore_carries_the_rs256_id_token_key_and_its_retiring_predecessor() {
     );
 }
 
-/// HEA-2168's fail-closed rule, applied to the RSA key: an archive whose
-/// clients receive RS256 ID tokens but which does not carry the key refuses
-/// to restore by default, and proceeds only on the explicit override.
 #[tokio::test]
 async fn restore_refuses_rs256_clients_without_their_id_token_key() {
     let src = common::TestHarness::in_process()
@@ -3022,10 +2660,6 @@ async fn restore_refuses_rs256_clients_without_their_id_token_key() {
     );
 }
 
-// ── Retired keys never come back (M1) ─────────────────────────────────────────
-
-/// Every `kid` of type `kty` the realm's JWKS publishes — the keys that verify
-/// its tokens.
 fn jwks_kids(
     h: &common::TestHarness,
     realm: &hearth::core::RealmId,
@@ -3041,10 +2675,6 @@ fn jwks_kids(
         .collect()
 }
 
-/// A tenant realm that revoked its retiring keys (a rotation with no grace
-/// window) does not get them back from an archive made while they were still
-/// inside their window — neither the Ed25519 access-token key nor the RS256
-/// ID-token key — in either mode that restores into a live realm.
 #[tokio::test]
 async fn a_revoked_tenant_retiring_key_is_not_reinstated_by_a_skip_or_merge_restore() {
     for mode in [RestoreMode::Skip, RestoreMode::Merge] {
@@ -3118,9 +2748,6 @@ async fn a_revoked_tenant_retiring_key_is_not_reinstated_by_a_skip_or_merge_rest
     }
 }
 
-/// A retiring key that is still inside its window at the live realm is left
-/// alone by a restore of an archive that carries it: the record of the
-/// rotation is not a reason to refuse a key the realm still trusts.
 #[tokio::test]
 async fn a_restore_leaves_a_live_retiring_key_alone() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -3154,10 +2781,6 @@ async fn a_restore_leaves_a_live_retiring_key_alone() {
     );
 }
 
-/// A deleted tenant realm restored from an archive older than a revoking
-/// rotation is refused before anything is written: installing the archived
-/// active key would re-arm every token the holder of that revoked key can
-/// mint. The record of the rotation outlives the realm.
 #[tokio::test]
 async fn a_deleted_realm_is_not_restored_with_a_key_it_revoked() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -3206,17 +2829,6 @@ async fn a_deleted_realm_is_not_restored_with_a_key_it_revoked() {
     }
 }
 
-// ── writes during the archive I/O (audit GA 2026-09-28 M4) ────────────────────
-
-/// M4: no write may wait while an export encrypts, compresses and writes the
-/// archive.
-///
-/// The archive is written into a named pipe whose reader stops reading after
-/// the first byte, so the export stalls mid-write — the shape of a slow or
-/// full backup destination. A write issued meanwhile must complete. Before the
-/// M4 fix the export held a storage write barrier until it returned, so every
-/// login, refresh and audit append on the node blocked behind the archive I/O.
-/// Since #643 the export holds no barrier at all: it reads a snapshot.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn export_releases_the_write_barrier_before_writing_the_archive() {
@@ -3228,8 +2840,6 @@ async fn export_releases_the_write_barrier_before_writing_the_archive() {
     let realm = h.create_realm();
     let identity = h.identity_arc();
 
-    // Encrypted sections do not compress, so ~2.4 MiB of user attributes is
-    // an archive stream far larger than a pipe's buffer.
     let value = "v".repeat(1000);
     for i in 0..200u32 {
         identity
@@ -3291,7 +2901,6 @@ async fn export_releases_the_write_barrier_before_writing_the_archive() {
     first_byte_rx
         .recv_timeout(Duration::from_secs(60))
         .expect("the export never started writing the archive");
-    // Lets the export fill the pipe and stall in its archive write.
     std::thread::sleep(Duration::from_millis(300));
 
     let (wrote_tx, wrote_rx) = mpsc::channel();
@@ -3315,7 +2924,6 @@ async fn export_releases_the_write_barrier_before_writing_the_archive() {
     };
     let wrote_while_stalled = wrote_rx.recv_timeout(Duration::from_secs(5)).is_ok();
 
-    // Unstall everything before asserting, so a failure does not hang.
     let _ = drain_tx.send(());
     reader.join().expect("reader");
     export.join().expect("export thread").expect("export");
@@ -3327,14 +2935,6 @@ async fn export_releases_the_write_barrier_before_writing_the_archive() {
     );
 }
 
-// ── revocations survive a restore (audit GA 2026-09-28 M3) ────────────────────
-
-/// M3: a sessionless token (`client_credentials`, agents) is checked only
-/// against the revoked-JTI blocklist and the DPoP key blocklist; there is no
-/// session to lose. The realm signing key is restored verbatim, so such a
-/// token verifies on the restored node — and before the fix the archive did
-/// not carry either blocklist, so a token revoked (or a key blocked) before
-/// the backup came back to life after the restore.
 #[tokio::test]
 async fn restore_keeps_revoked_jtis_and_blocked_dpop_keys() {
     use hearth::identity::{
@@ -3419,9 +3019,6 @@ async fn restore_keeps_revoked_jtis_and_blocked_dpop_keys() {
         .expect("import realm");
     assert_eq!(report.realms.created, 1, "realm must be restored");
 
-    // The control case: a sessionless token issued before the backup and never
-    // revoked is still valid after the restore — the disclosure used to say
-    // every pre-backup token is dead.
     dst.identity()
         .validate_token(&realm, &live)
         .expect("an unrevoked sessionless token survives the restore");
@@ -3437,32 +3034,12 @@ async fn restore_keeps_revoked_jtis_and_blocked_dpop_keys() {
         "a token bound to a DPoP key blocked before the backup validates again after the \
          restore ({after:?})"
     );
-    // The JTI and the DPoP key, plus the seeded user's required-action
-    // generation (`set_password` revokes the user's sessions, bumping it).
     assert_eq!(
         report.revocations.created, 3,
         "the report counts the restored revocations"
     );
 }
 
-// ── writes during an export (#643; GA audit 3 F-7) ───────────────────────────
-
-/// #643: an export reads one storage snapshot, so no write waits for it.
-///
-/// Before, the export held a storage write barrier through its read pass.
-/// Every write that arrived meanwhile waited for the whole pass. In `hearth
-/// serve` the writes go through the `ClusterStorageAdapter`, so once
-/// `storage.max_writes_in_flight` writes waited, the adapter refused the next
-/// ones: logins and refreshes failed while a backup ran. The waiting writes
-/// also held blocking-pool threads, which once stopped the whole server
-/// (GA audit 3 F-7).
-///
-/// The test parks the export inside its read pass and writes meanwhile from
-/// two threads, with a write limit of 2 and a blocking pool of 4 threads.
-/// Every write must finish, without a refusal, while the export is still
-/// parked. A user that
-/// is created meanwhile must not be in the archive: the archive is the state
-/// at the start of the export.
 mod writes_during_an_export {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
@@ -3485,7 +3062,6 @@ mod writes_during_an_export {
     const WRITES_PER_WRITER: usize = 8;
     const USERS: usize = 5;
 
-    /// The pause point that every copy of [`PauseFirstRead`] shares.
     struct Gate {
         armed: AtomicBool,
         entered: Mutex<Option<mpsc::Sender<()>>>,
@@ -3507,9 +3083,6 @@ mod writes_during_an_export {
         }
     }
 
-    /// Forwards every call to `inner`, but holds the first read issued while
-    /// the gate is armed until the test releases it. A snapshot of it is
-    /// gated by the same gate, so the export parks wherever it reads.
     struct PauseFirstRead {
         inner: Arc<dyn StorageEngine>,
         gate: Arc<Gate>,
@@ -3570,8 +3143,6 @@ mod writes_during_an_export {
         }
     }
 
-    /// Runs `f` on the runtime's blocking pool, where the storage adapter may
-    /// block, and waits for its value.
     fn on_pool<T: Send + 'static>(
         handle: &tokio::runtime::Handle,
         f: impl FnOnce() -> T + Send + 'static,
@@ -3612,9 +3183,6 @@ mod writes_during_an_export {
             .map_err(|e| e.to_string())
     }
 
-    /// `serve`'s wiring with a write limit of 2: identity, RBAC, audit and
-    /// webhooks over one `ClusterStorageAdapter` (single node), seen through
-    /// `PauseFirstRead`.
     fn wire(data_dir: std::path::PathBuf) -> Result<Wiring, String> {
         let inner = Arc::new(
             EmbeddedStorageEngine::open(StorageConfig::dev(data_dir)).map_err(|e| e.to_string())?,
@@ -3685,7 +3253,6 @@ mod writes_during_an_export {
         })
     }
 
-    /// Returns the exported user count, or why the scenario failed.
     fn write_while_the_export_is_parked(handle: &tokio::runtime::Handle) -> Result<u64, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let data_dir = dir.path().join("data");
@@ -3703,8 +3270,6 @@ mod writes_during_an_export {
         *gate.release.lock().expect("release") = Some(release_rx);
         gate.armed.store(true, Ordering::SeqCst);
 
-        // The export runs on a blocking-pool thread, as `POST /admin/v1/backup`
-        // runs it.
         let (export_tx, export_rx) = mpsc::channel();
         {
             let realm = realm.clone();
@@ -3722,15 +3287,11 @@ mod writes_during_an_export {
                 );
             });
         }
-        // Release the export whatever happens below, so a failure never
-        // leaves it parked.
         let release = ReleaseOnDrop(Some(release_tx));
         entered_rx
             .recv_timeout(WAIT)
             .map_err(|_| "the export never reached its read pass".to_string())?;
 
-        // Two writers, the write limit: the limit refuses no write of theirs
-        // unless writes wait for the export.
         let (write_tx, write_rx) = mpsc::channel();
         for writer in 0..2 {
             let (storage, identity, realm, tx) = (
@@ -3787,8 +3348,6 @@ mod writes_during_an_export {
     #[test]
     fn writes_are_neither_refused_nor_held_while_an_export_reads() {
         let (done_tx, done_rx) = mpsc::channel();
-        // The runtime lives on its own thread so a hang is reported as a
-        // failure instead of wedging the test process.
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -3799,8 +3358,6 @@ mod writes_during_an_export {
             let outcome = write_while_the_export_is_parked(rt.handle());
             let finished = outcome.is_ok();
             let _ = done_tx.send(outcome);
-            // Dropping a runtime with a stuck task blocks for ever, so the
-            // verdict is sent first and a runtime that did not finish is leaked.
             if finished {
                 drop(rt);
             } else {
@@ -3819,12 +3376,6 @@ mod writes_during_an_export {
     }
 }
 
-// ── required-action generations survive a restore (GA sweep 4) ────────────────
-
-/// Mints a browser RA token for a pending `UpdatePassword` action, for a login
-/// that proved a password and no second factor. (The names avoid the word
-/// "password": CodeQL treats such a value as a password and flags the SHA-256
-/// that turns this random token into its single-use marker.)
 fn mint_update_ra_token(
     h: &common::TestHarness,
     realm: &hearth::core::RealmId,
@@ -3846,13 +3397,6 @@ fn mint_update_ra_token(
         .expect("mint RA token")
 }
 
-/// A required-action token is refused once its user's sessions are revoked:
-/// the revocation bumps the user's `ra:gen` counter and the token carries the
-/// counter it was minted under. The archive did not carry the counter, so a
-/// restore reset it to 0 and every RA token minted before the first
-/// revocation (15-minute TTL, realm signing key restored verbatim) validated
-/// again. A second restore into the same node must not lower a counter the
-/// node has raised since.
 #[tokio::test]
 async fn restore_keeps_required_action_generations() {
     use hearth::core::Timestamp;
@@ -3916,8 +3460,6 @@ async fn restore_keeps_required_action_generations() {
         after.map(|c| c.generation)
     );
 
-    // The restored node revokes again; restoring the same archive a second
-    // time must not wind the counter back and revive `live`.
     dst.identity()
         .revoke_all_user_sessions(&realm, &user, None)
         .expect("revoke on the restored node");
@@ -3932,12 +3474,6 @@ async fn restore_keeps_required_action_generations() {
     );
 }
 
-/// GA sweep 4 round 2: a required-action flow ends once — its end claims a
-/// single-use marker (`consumed:ra-flow:*`), and a forced password update
-/// claims one per token (`consumed:ra-password:*`). The archive carried
-/// neither, so on a restored store a flow (or an RA password update) that
-/// had already ended before the backup could end a second time while its
-/// token lived.
 #[tokio::test]
 async fn restore_keeps_ended_required_action_flows() {
     use hearth::core::Timestamp;
@@ -3965,7 +3501,6 @@ async fn restore_keeps_ended_required_action_flows() {
     );
     let ra_expires = Timestamp::from_micros(now.as_micros() + 600 * 1_000_000);
 
-    // A forced password update completed on the source with this RA token.
     let update_ra_token = mint_update_ra_token(&src, &realm, &user, now);
     let new_password = CleartextPassword::from_string("An0ther-Sup3rS3cret!".to_string());
     src.identity()
@@ -3979,8 +3514,6 @@ async fn restore_keeps_ended_required_action_flows() {
         )
         .expect("the password update completes once");
 
-    // Minted after the update (which revoked the user's sessions): one flow
-    // ends on the source, the other is still open at backup time.
     let mint = || {
         let token = mint_update_ra_token(&src, &realm, &user, now);
         src.identity()
@@ -4025,17 +3558,10 @@ async fn restore_keeps_ended_required_action_flows() {
         .expect("a flow still open at backup time can end on the restored store");
 }
 
-// ── chunked member encryption against a changed archive (#866) ───────────────
-
-/// Bytes before the first chunk of an encrypted member: the 8-byte format
-/// magic and the 7-byte nonce prefix.
 const MEMBER_HEADER_LEN: usize = 15;
 
-/// A change to the bytes of one archive member.
 type MemberChange = Box<dyn FnOnce(Vec<u8>) -> Vec<u8>>;
 
-/// Splits an encrypted member into its header and its chunk frames (last
-/// flag, sealed length, sealed bytes).
 fn split_chunks(member: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (header, mut rest) = member.split_at(MEMBER_HEADER_LEN);
     let mut frames = Vec::new();
@@ -4048,9 +3574,6 @@ fn split_chunks(member: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     (header.to_vec(), frames)
 }
 
-/// Rewrites `src` as a new archive in which `member` is replaced by the
-/// result of `change`. The manifest gets the checksum of the new bytes, so
-/// that only the member encryption can find the change.
 fn rewrite_member(
     src: &std::path::Path,
     member: &str,
@@ -4113,10 +3636,6 @@ fn rewrite_member(
     out
 }
 
-/// An archive whose `users.ndjson` has its chunks reordered, a middle chunk
-/// removed, or its last chunk removed must not restore, also when the
-/// manifest checksum agrees with the changed bytes. Each chunk is
-/// authenticated with its index and the last-chunk flag.
 #[tokio::test]
 async fn restore_refuses_a_member_whose_chunks_are_reordered_removed_or_cut() {
     let src = common::TestHarness::in_process()
@@ -4153,7 +3672,6 @@ async fn restore_refuses_a_member_whose_chunks_are_reordered_removed_or_cut() {
         frames.len()
     );
 
-    // Control: the same rewrite without a change restores every user.
     let unchanged = rewrite_member(tmp.path(), &member, |bytes| bytes);
     let control = common::TestHarness::in_process()
         .await

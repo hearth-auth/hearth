@@ -1,14 +1,3 @@
-//! Integration tests for the `/ui/account/*` self-service surface.
-//!
-//! Drives the axum router via `tower::ServiceExt::oneshot`. Covers:
-//!
-//! * Unauthenticated `/ui/account` → 303 redirect to `/ui/login`.
-//! * Authenticated `/ui/account` → 200 with the password form.
-//! * `POST /ui/account/password` — rejects CSRF mismatch (403), rejects
-//!   wrong current password (200 with inline error), rejects new/confirm
-//!   mismatch (200 with inline error), succeeds when all inputs valid
-//!   (200 with success flash + verified via password round-trip).
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -27,7 +16,6 @@ use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
-/// Builds a no-op email service for tests that don't exercise email delivery.
 fn null_email_service() -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
@@ -249,7 +237,6 @@ async fn change_password_without_csrf_returns_403() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    // Password must still be the OLD one.
     let check = CleartextPassword::from_string(OLD_PASSWORD.to_string());
     assert!(rig
         .identity
@@ -292,7 +279,6 @@ async fn change_password_with_wrong_current_shows_inline_error() {
         "expected inline error, got: {body}"
     );
 
-    // Password must still be the OLD one.
     let check = CleartextPassword::from_string(OLD_PASSWORD.to_string());
     assert!(rig
         .identity
@@ -371,7 +357,6 @@ async fn change_password_success_updates_credential() {
         "expected success flash, got: {body}"
     );
 
-    // New password verifies; old one does not.
     let new = CleartextPassword::from_string(NEW_PASSWORD.to_string());
     assert!(rig
         .identity
@@ -384,13 +369,6 @@ async fn change_password_success_updates_credential() {
         .expect("verify old"));
 }
 
-// ---------------------------------------------------------------------------
-// TOTP / MFA
-// ---------------------------------------------------------------------------
-
-/// Inline TOTP computation — mirrors `src/identity/totp.rs::compute_totp`.
-/// Used to prove that the UI's activation POST drives the same code path
-/// the engine's `verify_totp_enrollment` expects.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -411,8 +389,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{otp:06}")
 }
 
-/// Scrapes the pending base32 secret out of the rendered enrolment page.
-/// The template wraps it in `<code class="hearth-secret">SECRET</code>`.
 fn scrape_secret(body: &str) -> String {
     let open = body
         .find("hearth-secret\">")
@@ -460,7 +436,6 @@ async fn totp_activate_enables_mfa_with_valid_code() {
     let csrf = "csrf-activate";
     let cookie = auth_cookie(&rig, csrf);
 
-    // GET to seed a pending secret and scrape it from the response.
     let response = rig
         .app
         .clone()
@@ -481,14 +456,12 @@ async fn totp_activate_enables_mfa_with_valid_code() {
     let body = std::str::from_utf8(&body_bytes).expect("utf-8");
     let secret = scrape_secret(body);
 
-    // Compute the code the user would see in their authenticator app.
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("time")
         .as_secs();
     let code = compute_totp_code(&secret, now_secs);
 
-    // POST to activate (password required by step-up gate).
     let form = format!("code={code}&_csrf={csrf}&password={OLD_PASSWORD}");
     let response = rig
         .app
@@ -525,7 +498,6 @@ async fn totp_activate_with_bad_code_shows_inline_error() {
     let csrf = "csrf-activate-bad";
     let cookie = auth_cookie(&rig, csrf);
 
-    // Seed pending enrolment.
     let _ = rig
         .app
         .clone()
@@ -540,7 +512,6 @@ async fn totp_activate_with_bad_code_shows_inline_error() {
         .await
         .expect("oneshot");
 
-    // Include valid password (step-up gate) but wrong TOTP code.
     let form = format!("code=000000&_csrf={csrf}&password={OLD_PASSWORD}");
     let response = rig
         .app
@@ -601,7 +572,6 @@ async fn totp_enroll_page_shows_disable_form_when_already_enabled() {
     let csrf = "csrf-already-on";
     let cookie = auth_cookie(&rig, csrf);
 
-    // Enrol MFA directly through the engine before hitting the page.
     let enrollment = rig
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
@@ -645,7 +615,6 @@ async fn totp_disable_turns_mfa_off() {
     let csrf = "csrf-disable";
     let cookie = auth_cookie(&rig, csrf);
 
-    // Enrol and activate through the engine first.
     let enrollment = rig
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
@@ -663,7 +632,6 @@ async fn totp_disable_turns_mfa_off() {
         .mfa_enabled(&rig.realm_id, &rig.user_id)
         .expect("mfa_enabled"));
 
-    // Use next time step to avoid replay protection.
     let disable_code = compute_totp_code(&enrollment.secret_base32, now_secs + 30);
     let form = format!("_csrf={csrf}&current_totp_code={disable_code}");
     let response = rig
@@ -688,12 +656,6 @@ async fn totp_disable_turns_mfa_off() {
         .expect("mfa_enabled"));
 }
 
-// ---------------------------------------------------------------------------
-// Step-up credential checks (HEA-1659)
-// ---------------------------------------------------------------------------
-
-/// Helper: enrolls and fully activates TOTP for the rig's user.
-/// Returns the base32 secret so callers can compute fresh codes.
 fn enroll_and_activate_mfa(rig: &TestRig) -> String {
     let enrollment = rig
         .identity
@@ -717,7 +679,6 @@ async fn totp_disable_rejects_missing_totp_code() {
     let cookie = auth_cookie(&rig, csrf);
     enroll_and_activate_mfa(&rig);
 
-    // POST with no current_totp_code field (empty string falls through to invalid code).
     let form = format!("_csrf={csrf}&current_totp_code=");
     let response = rig
         .app
@@ -734,7 +695,6 @@ async fn totp_disable_rejects_missing_totp_code() {
         .await
         .expect("oneshot");
 
-    // Must not redirect — must stay on the page with an error.
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024 * 1024)
         .await
@@ -744,7 +704,6 @@ async fn totp_disable_rejects_missing_totp_code() {
         body.contains("Invalid") || body.contains("incorrect") || body.contains("required"),
         "expected credential error in body, got: {body}"
     );
-    // MFA must still be active.
     assert!(
         rig.identity
             .mfa_enabled(&rig.realm_id, &rig.user_id)
@@ -799,7 +758,6 @@ async fn totp_activate_rejects_missing_password() {
     let csrf = "csrf-activate-nopw";
     let cookie = auth_cookie(&rig, csrf);
 
-    // Seed pending enrollment via GET.
     let response = rig
         .app
         .clone()
@@ -825,7 +783,6 @@ async fn totp_activate_rejects_missing_password() {
         .as_secs();
     let code = compute_totp_code(&secret, now_secs);
 
-    // POST without password field.
     let form = format!("code={code}&_csrf={csrf}&password=");
     let response = rig
         .app
@@ -865,7 +822,6 @@ async fn totp_activate_rejects_wrong_password() {
     let csrf = "csrf-activate-wrongpw";
     let cookie = auth_cookie(&rig, csrf);
 
-    // Seed pending enrollment via GET.
     let response = rig
         .app
         .clone()
@@ -930,7 +886,6 @@ async fn totp_activate_with_correct_password_and_code_succeeds() {
     let csrf = "csrf-activate-full";
     let cookie = auth_cookie(&rig, csrf);
 
-    // Seed pending enrollment via GET.
     let response = rig
         .app
         .clone()
@@ -956,7 +911,6 @@ async fn totp_activate_with_correct_password_and_code_succeeds() {
         .as_secs();
     let code = compute_totp_code(&secret, now_secs);
 
-    // POST with correct password and correct TOTP code.
     let form = format!("code={code}&_csrf={csrf}&password={OLD_PASSWORD}");
     let response = rig
         .app
@@ -1023,7 +977,6 @@ async fn totp_regenerate_succeeds_with_correct_totp_code() {
     let cookie = auth_cookie(&rig, csrf);
     let secret = enroll_and_activate_mfa(&rig);
 
-    // Use next time step to avoid replay protection from enrollment.
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("time")
@@ -1051,7 +1004,6 @@ async fn totp_regenerate_succeeds_with_correct_totp_code() {
         .await
         .expect("body");
     let body = std::str::from_utf8(&body).expect("utf-8");
-    // New codes page should contain recovery code indicators.
     assert!(
         body.contains("recovery") || body.contains("code"),
         "expected recovery codes in body, got: {body}"

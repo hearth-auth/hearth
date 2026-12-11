@@ -1,24 +1,4 @@
-//! Black-box security-property tests for the admin REST boundary (HEA-1834).
-//!
-//! Covers Phase 2 matrix (HEA-1818) ranked gaps 1 & 5:
-//!
-//! | Security claim | Test |
-//! |---|---|
-//! | Admin resource lookup does not leak existence to unauthenticated callers (enumeration timing, TEST_SCENARIOS §674) | `admin_user_lookup_does_not_leak_existence_unauthenticated` |
-//! | The global HTTP rate limiter also guards `/admin/*` routes (§673) | `admin_route_enforces_rate_limit_429` |
-//!
-//! ## Timing methodology
-//!
-//! The repository's established stance (see `tests/adversarial.rs` and
-//! `tests/security_f10_f17.rs`) is that fine-grained side-channel timing cannot
-//! be proven in an in-process unit test — jitter dominates. Enumeration
-//! resistance is therefore asserted **behaviorally**: the existing-id and
-//! nonexistent-id paths must return the *identical* status and body, so there is
-//! no observable oracle. An `Instant`/`elapsed` measurement is added as a
-//! *coarse* gross-oracle guard (generous ratio bound) to catch a regression
-//! that short-circuits auth work on a miss — it is intentionally loose, not a
-//! constant-time proof.
-#![allow(clippy::unwrap_used)] // test-only request builders, mirrors tests/abuse_phase0.rs
+#![allow(clippy::unwrap_used)]
 
 mod common;
 
@@ -61,11 +41,6 @@ async fn body_string(resp: axum::response::Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ===== Gap 1: admin lookup enumeration resistance (TEST_SCENARIOS §674) =====
-
-/// An unauthenticated GET of an admin user resource must be indistinguishable
-/// between an id that exists and one that does not — same status, same body —
-/// so an attacker cannot enumerate valid user ids through the admin API.
 #[tokio::test]
 async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -89,7 +64,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
     let existing_path = format!("/admin/users/{}", existing.as_uuid());
     let missing_path = format!("/admin/users/{}", uuid::Uuid::new_v4());
 
-    // Behavioral oracle check: existing vs nonexistent must be identical.
     let hit = build_app(&harness)
         .await
         .oneshot(
@@ -118,8 +92,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
         "existing and nonexistent user ids must return the same status to an \
          unauthenticated caller (enumeration oracle)"
     );
-    // Must be a client-error rejection that runs before the existence check.
-    // A 200 (found) or 404 (not-found) would itself be the enumeration oracle.
     assert!(
         hit_status.is_client_error()
             && hit_status != StatusCode::NOT_FOUND
@@ -134,7 +106,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
         "response body must not reveal whether the user id exists"
     );
 
-    // Coarse gross-oracle timing guard (see module docs — intentionally loose).
     let median_hit = median_latency(&harness, &existing_path).await;
     let median_miss = median_latency(&harness, &missing_path).await;
     let (lo, hi) = if median_hit <= median_miss {
@@ -142,7 +113,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
     } else {
         (median_miss, median_hit)
     };
-    // Guard only against an order-of-magnitude oracle; jitter forbids a tight bound.
     if lo > Duration::from_micros(1) {
         let ratio = hi.as_secs_f64() / lo.as_secs_f64();
         assert!(
@@ -153,7 +123,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
     }
 }
 
-/// Median wall-clock latency of an unauthenticated GET over `iters` samples.
 async fn median_latency(harness: &common::TestHarness, path: &str) -> Duration {
     const ITERS: usize = 41;
     let mut samples = Vec::with_capacity(ITERS);
@@ -170,12 +139,6 @@ async fn median_latency(harness: &common::TestHarness, path: &str) -> Duration {
     samples[samples.len() / 2]
 }
 
-// ===== Gap 4: admin routes are covered by the global rate limiter (§673) =====
-
-/// The per-IP HTTP rate limiter is a `route_layer` on every matched route,
-/// including `/admin/*`. Exceeding the limit on an admin route must return
-/// HTTP 429 — the limiter runs before auth, so this holds even for an
-/// unauthenticated caller (a matched admin route still consumes shaper budget).
 #[tokio::test]
 async fn admin_route_enforces_rate_limit_429() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -193,7 +156,6 @@ async fn admin_route_enforces_rate_limit_429() {
         .with_request_shaper(Arc::clone(&shaper)),
     );
 
-    // First admin request is within the limit — rejected by auth (not the limiter).
     let first = router(Arc::clone(&state))
         .oneshot(
             Request::builder()
@@ -209,7 +171,6 @@ async fn admin_route_enforces_rate_limit_429() {
         "first admin request must pass the rate limiter"
     );
 
-    // Second admin request from the same IP exceeds the 1 rps limit.
     let second = router(Arc::clone(&state))
         .oneshot(
             Request::builder()

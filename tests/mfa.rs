@@ -1,16 +1,9 @@
-//! Integration tests for TOTP / MFA (Step 23).
-//!
-//! Black box tests via `TestHarness` — exercises MFA enrollment, TOTP
-//! verification, recovery codes, and disable flow through the public
-//! `IdentityEngine` trait.
-
 mod common;
 
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::RealmId;
 use hearth::identity::{CleartextPassword, CreateRealmRequest, CreateUserRequest, User};
 
-/// Helper: creates a real realm with a signing key.
 fn create_realm(harness: &common::TestHarness) -> RealmId {
     let realm = harness
         .identity()
@@ -22,7 +15,6 @@ fn create_realm(harness: &common::TestHarness) -> RealmId {
     realm.id().clone()
 }
 
-/// Helper: creates a user with a unique email.
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness
         .identity()
@@ -39,16 +31,11 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-/// Computes a TOTP code from a base32 secret at the current time.
-///
-/// Uses the same algorithm as the engine — `compute_totp` is a pure function
-/// so we can call it directly from the test.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
         .expect("decode base32");
     let step = unix_secs / 30;
-    // Inline TOTP computation (matches engine's implementation)
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret_bytes);
     let msg = step.to_be_bytes();
     let tag = ring::hmac::sign(&key, &msg);
@@ -64,11 +51,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{otp:06}")
 }
 
-// ===== Scenario D1: MFA enrollment flow =====
-//
-// create realm → user → password → enroll_totp → compute code from secret →
-// verify_totp_enrollment → mfa_enabled true → verify_totp succeeds → create session
-
 #[tokio::test]
 async fn mfa_enrollment_full_flow() {
     let harness = common::TestHarness::in_process()
@@ -77,14 +59,12 @@ async fn mfa_enrollment_full_flow() {
     let realm = create_realm(&harness);
     let user = create_user(&harness, &realm);
 
-    // Set password
     let pw = CleartextPassword::from_string("test-password-123!".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &pw)
         .expect("set password");
 
-    // MFA should not be enabled yet
     assert!(
         !harness
             .identity()
@@ -93,13 +73,11 @@ async fn mfa_enrollment_full_flow() {
         "MFA should not be enabled before enrollment"
     );
 
-    // Enroll TOTP
     let enrollment = harness
         .identity()
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
 
-    // Validate enrollment response
     assert!(
         !enrollment.secret_base32.is_empty(),
         "secret should be present"
@@ -115,7 +93,6 @@ async fn mfa_enrollment_full_flow() {
         "should have 8 recovery codes"
     );
 
-    // MFA still not enabled (pending verification)
     assert!(
         !harness
             .identity()
@@ -124,20 +101,17 @@ async fn mfa_enrollment_full_flow() {
         "MFA should not be enabled before verification"
     );
 
-    // Compute TOTP code from the enrollment secret
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("time")
         .as_secs();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
 
-    // Verify enrollment (activates MFA)
     harness
         .identity()
         .verify_totp_enrollment(&realm, user.id(), &code)
         .expect("verify_totp_enrollment");
 
-    // MFA now enabled
     assert!(
         harness
             .identity()
@@ -146,17 +120,13 @@ async fn mfa_enrollment_full_flow() {
         "MFA should be enabled after verification"
     );
 
-    // Verify TOTP code succeeds (use a fresh code since time may have advanced)
     let now_secs2 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("time")
         .as_secs();
     let code2 = compute_totp_code(&enrollment.secret_base32, now_secs2);
-    // Note: this may fail if the step matches the enrollment step (replay protection).
-    // We advance by attempting with a code from 30s later if needed.
     let verify_result = harness.identity().verify_totp(&realm, user.id(), &code2);
     if verify_result.is_err() {
-        // Replay protection kicked in — try code for next step
         let code3 = compute_totp_code(&enrollment.secret_base32, now_secs2 + 30);
         harness
             .identity()
@@ -164,13 +134,11 @@ async fn mfa_enrollment_full_flow() {
             .expect("verify_totp with next step");
     }
 
-    // Can still create a session (MFA does not block session creation)
     let session = harness
         .identity()
         .create_session(
             &realm,
             user.id(),
-            // The TOTP challenge above proved the second factor (GA audit B5).
             &hearth::identity::SessionContext {
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..hearth::identity::SessionContext::default()
@@ -187,11 +155,6 @@ async fn mfa_enrollment_full_flow() {
     );
 }
 
-// ===== Scenario D2: Recovery code flow =====
-//
-// enroll TOTP → verify_recovery_code succeeds → same code again fails →
-// disable_mfa → re-enroll succeeds
-
 #[tokio::test]
 async fn mfa_recovery_code_flow() {
     let harness = common::TestHarness::in_process()
@@ -200,7 +163,6 @@ async fn mfa_recovery_code_flow() {
     let realm = create_realm(&harness);
     let user = create_user(&harness, &realm);
 
-    // Enroll and activate TOTP
     let enrollment = harness
         .identity()
         .enroll_totp(&realm, user.id())
@@ -216,14 +178,12 @@ async fn mfa_recovery_code_flow() {
         .verify_totp_enrollment(&realm, user.id(), &code)
         .expect("verify enrollment");
 
-    // Use first recovery code
     let recovery_code = &enrollment.recovery_codes.as_slice()[0];
     harness
         .identity()
         .verify_recovery_code(&realm, user.id(), recovery_code)
         .expect("verify_recovery_code first use");
 
-    // Same recovery code should fail (single-use)
     let err = harness
         .identity()
         .verify_recovery_code(&realm, user.id(), recovery_code)
@@ -233,7 +193,6 @@ async fn mfa_recovery_code_flow() {
         "should be InvalidMfaCode, got: {err:?}"
     );
 
-    // Disable MFA
     harness
         .identity()
         .disable_mfa(&realm, user.id())
@@ -247,7 +206,6 @@ async fn mfa_recovery_code_flow() {
         "MFA should be disabled"
     );
 
-    // Re-enroll should succeed
     let enrollment2 = harness
         .identity()
         .enroll_totp(&realm, user.id())
@@ -258,10 +216,6 @@ async fn mfa_recovery_code_flow() {
     );
 }
 
-// ===== Scenario D3: MFA disable flow =====
-//
-// enroll + verify TOTP → disable_mfa → mfa_enabled false → auth without MFA
-
 #[tokio::test]
 async fn mfa_disable_flow() {
     let harness = common::TestHarness::in_process()
@@ -270,14 +224,12 @@ async fn mfa_disable_flow() {
     let realm = create_realm(&harness);
     let user = create_user(&harness, &realm);
 
-    // Set password
     let pw = CleartextPassword::from_string("disable-test-pw!".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &pw)
         .expect("set password");
 
-    // Enroll and activate TOTP
     let enrollment = harness
         .identity()
         .enroll_totp(&realm, user.id())
@@ -301,7 +253,6 @@ async fn mfa_disable_flow() {
         "MFA should be enabled"
     );
 
-    // Disable MFA
     harness
         .identity()
         .disable_mfa(&realm, user.id())
@@ -315,7 +266,6 @@ async fn mfa_disable_flow() {
         "MFA should be disabled after disable_mfa"
     );
 
-    // Password still works normally (no MFA needed)
     let pw2 = CleartextPassword::from_string("disable-test-pw!".to_string());
     let verified = harness
         .identity()
@@ -323,7 +273,6 @@ async fn mfa_disable_flow() {
         .expect("verify_password");
     assert!(verified, "password should still verify after MFA disable");
 
-    // Trying to verify TOTP should fail (MFA not enabled)
     let err = harness
         .identity()
         .verify_totp(&realm, user.id(), "123456")
@@ -333,7 +282,6 @@ async fn mfa_disable_flow() {
         "should be MfaNotEnabled, got: {err:?}"
     );
 
-    // Trying to disable again should fail
     let err = harness
         .identity()
         .disable_mfa(&realm, user.id())
@@ -343,8 +291,6 @@ async fn mfa_disable_flow() {
         "should be MfaNotEnabled, got: {err:?}"
     );
 }
-
-// ===== Audit: MfaEnabled emitted on TOTP enrollment confirmation =====
 
 #[tokio::test]
 async fn audit_mfa_enabled_on_enrollment_confirm() {
@@ -393,8 +339,6 @@ async fn audit_mfa_enabled_on_enrollment_confirm() {
     assert_eq!(events[0].action, AuditAction::MfaEnabled);
     assert_eq!(events[0].resource_id, user.id().as_uuid().to_string());
 }
-
-// ===== Audit: MfaDisabled emitted on disable_mfa =====
 
 #[tokio::test]
 async fn audit_mfa_disabled_on_disable_mfa() {

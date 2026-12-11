@@ -1,11 +1,3 @@
-//! #632, part 3 (OpenSpec `fix-spec-drift-defects` task 2.1): an agent has an
-//! optional `endpoint_url`, and its Agent Card serves it as `url`
-//! (`agent-identity`, "Regression — the card has no endpoint URL").
-//!
-//! The card always served `url: ""`, because an agent had no endpoint field.
-//! Now the card serves the agent's endpoint, and leaves `url` out for an agent
-//! that has none.
-
 mod common;
 
 use serde_json::{json, Value};
@@ -24,7 +16,6 @@ impl Api {
             .header("X-Realm-ID", &self.realm_id)
     }
 
-    /// `POST /v1/agents` with `extra` fields; returns the status and body.
     async fn create(&self, extra: Value) -> (u16, Value) {
         let mut body = json!({
             "display_name": "Card Agent",
@@ -108,8 +99,6 @@ async fn harness() -> common::TestHarness {
         .expect("server harness")
 }
 
-/// Scenario "Regression — the card has no endpoint URL", and an update and a
-/// clear of the endpoint.
 #[tokio::test]
 async fn the_card_serves_the_agent_endpoint() {
     let h = harness().await;
@@ -144,7 +133,6 @@ async fn the_card_serves_the_agent_endpoint() {
     assert!(card.get("url").is_none(), "a cleared endpoint: {card}");
 }
 
-/// An agent with no endpoint gets a card without `url`, not `url: ""`.
 #[tokio::test]
 async fn an_agent_without_an_endpoint_has_no_card_url() {
     let h = harness().await;
@@ -157,7 +145,6 @@ async fn an_agent_without_an_endpoint_has_no_card_url() {
     assert!(card.get("url").is_none(), "no endpoint, no url: {card}");
 }
 
-/// The endpoint must be an absolute `https` URL.
 #[tokio::test]
 async fn a_non_https_endpoint_is_refused() {
     let h = harness().await;
@@ -169,7 +156,6 @@ async fn a_non_https_endpoint_is_refused() {
         "https://",
         "javascript:alert(1)",
     ] {
-        // `400`, not the `422` of an unknown field: the value is refused.
         let (status, body) = api.create(json!({"endpoint_url": bad})).await;
         assert_eq!(status, 400, "{bad} must be refused: {body}");
     }

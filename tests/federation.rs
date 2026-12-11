@@ -1,15 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for external `IdP` federation (gap #5).
-//!
-//! Covers the engine-level federation surface end-to-end: `IdP`
-//! registration, state persistence/consumption, JIT link, account
-//! linking under all three [`LinkMode`]s, and cascade cleanup on user
-//! / realm / connector deletion.
-//!
-//! The HTTP-level callback flow (actual token exchange against an
-//! upstream) is exercised at the connector level in
-//! `src/identity/federation/oidc.rs` unit tests using
-//! `StubFederationTransport`.
 
 mod common;
 
@@ -100,10 +89,8 @@ async fn idp_records_are_realm_isolated() {
     h.identity()
         .register_idp(&oidc_config(&realm_b, &idp_b, "google"))
         .unwrap();
-    // realm_a should only see its own connector.
     assert_eq!(h.identity().list_idps(&realm_a).unwrap().len(), 1);
     assert_eq!(h.identity().list_idps(&realm_b).unwrap().len(), 1);
-    // Cross-realm get returns None.
     assert!(h.identity().get_idp(&realm_a, &idp_b).unwrap().is_none());
 }
 
@@ -131,7 +118,6 @@ async fn state_bag_is_single_use() {
         .take_federation_state(&realm, "tok1")
         .expect("first take");
     assert_eq!(taken.state_token, "tok1");
-    // Second take fails — single-use.
     let err = h
         .identity()
         .take_federation_state(&realm, "tok1")
@@ -154,7 +140,6 @@ async fn state_bag_expiry_is_enforced() {
         nonce: "n".to_string(),
         pkce_verifier: "v".to_string(),
         return_to: "/".to_string(),
-        // Zero microseconds ≡ well in the past.
         expires_at: Timestamp::from_micros(0),
         apple_user_json: None,
     };
@@ -191,13 +176,11 @@ async fn link_external_identity_roundtrip() {
     h.identity()
         .link_external_identity(&realm, user.id(), &idp, "ext-sub-42")
         .unwrap();
-    // Reverse lookup finds the user.
     let found = h
         .identity()
         .find_user_by_external_identity(&realm, &idp, "ext-sub-42")
         .unwrap();
     assert_eq!(found, Some(user.id().clone()));
-    // Forward lookup enumerates links for the user.
     let list = h
         .identity()
         .list_external_identities_for_user(&realm, user.id())
@@ -244,8 +227,6 @@ async fn link_refuses_to_rehome_to_different_user() {
     h.identity()
         .link_external_identity(&realm, alice.id(), &idp, "sub-x")
         .unwrap();
-    // Attempting to re-home the same external sub to bob must fail
-    // rather than silently override alice's link.
     let err = h
         .identity()
         .link_external_identity(&realm, bob.id(), &idp, "sub-x")
@@ -280,13 +261,11 @@ async fn unlink_is_idempotent_second_call_errors() {
     h.identity()
         .unlink_external_identity(&realm, user.id(), &idp)
         .unwrap();
-    // After unlink the reverse lookup must not find anyone.
     assert!(h
         .identity()
         .find_user_by_external_identity(&realm, &idp, "s")
         .unwrap()
         .is_none());
-    // Second unlink fails with NotLinked.
     let err = h
         .identity()
         .unlink_external_identity(&realm, user.id(), &idp)
@@ -319,8 +298,6 @@ async fn delete_user_cascades_both_federation_indexes() {
         .link_external_identity(&realm, user.id(), &idp, "sub-del")
         .unwrap();
     h.identity().delete_user(&realm, user.id()).unwrap();
-    // Reverse index must be gone so the upstream sub can link to a
-    // future user.
     assert!(h
         .identity()
         .find_user_by_external_identity(&realm, &idp, "sub-del")
@@ -369,10 +346,8 @@ async fn delete_idp_severs_all_links_but_leaves_users_intact() {
         .link_external_identity(&realm, u2.id(), &idp, "sub-2")
         .unwrap();
     h.identity().delete_idp(&realm, &idp).unwrap();
-    // Users still exist.
     assert!(h.identity().get_user(&realm, u1.id()).unwrap().is_some());
     assert!(h.identity().get_user(&realm, u2.id()).unwrap().is_some());
-    // But no links remain.
     assert_eq!(
         h.identity()
             .list_external_identities_for_user(&realm, u1.id())
@@ -438,13 +413,8 @@ async fn confirm_link_ticket_is_single_use() {
 
 #[tokio::test]
 async fn link_mode_default_is_confirm_when_unset() {
-    // This asserts the RealmConfig invariant that callers rely on —
-    // an unset `federation_link_mode` means `Confirm`, so the safe
-    // default applies without any config.
     assert_eq!(LinkMode::default(), LinkMode::Confirm);
 }
-
-// ===== Federation edge cases =====
 
 #[tokio::test]
 async fn claim_mappings_in_idp_config_are_stored_and_retrieved() {
@@ -452,8 +422,6 @@ async fn claim_mappings_in_idp_config_are_stored_and_retrieved() {
     let realm = setup_realm(&h).await;
     let idp_id = IdpId::generate();
 
-    // Azure AD-style config: upstream sends `upn` and `displayName`
-    // instead of the standard OIDC `email` and `name` claims.
     let mut cfg = oidc_config(&realm, &idp_id, "azure-ad");
     cfg.claim_mappings
         .insert("email".to_string(), "upn".to_string());
@@ -499,7 +467,6 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
         .register_idp(&oidc_config(&realm, &idp2, "microsoft"))
         .unwrap();
 
-    // Both IdPs are visible under the realm.
     let listed = h.identity().list_idps(&realm).unwrap();
     assert_eq!(listed.len(), 2);
 
@@ -530,9 +497,6 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
         )
         .unwrap();
 
-    // The same external subject identifier can be used independently at
-    // each IdP — "user-99" at Google and "user-99" at Microsoft are
-    // unrelated identities.
     h.identity()
         .link_external_identity(&realm, alice.id(), &idp1, "user-99")
         .unwrap();
@@ -566,13 +530,11 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
         picture_url: None,
     };
 
-    // Verified email → linkable.
     assert!(
         base.is_linkable_by_email(),
         "verified email must be linkable"
     );
 
-    // Unverified email → not linkable (prevents IdP-impersonation account hijack).
     let unverified = ExternalIdentity {
         email_verified: false,
         ..base.clone()
@@ -582,7 +544,6 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
         "unverified email must block auto-linking to prevent account hijack"
     );
 
-    // Empty email (e.g. GitHub with private email setting) → not linkable.
     let no_email = ExternalIdentity {
         email: String::new(),
         email_verified: false,
@@ -593,7 +554,6 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
         "empty email must never be used for auto-linking"
     );
 
-    // Empty email even if somehow marked verified → not linkable.
     let empty_verified = ExternalIdentity {
         email: String::new(),
         email_verified: true,

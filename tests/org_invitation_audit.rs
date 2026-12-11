@@ -1,15 +1,3 @@
-//! Task 26.17 (subsystem audit 2026-09-21, finding O-4) — the organisation
-//! invitation lifecycle must leave an audit trail.
-//!
-//! At HEAD `create_invitation`, `accept_invitation` and `revoke_invitation`
-//! contained zero `record_audit` calls and `AuditAction` had no variant they
-//! could have used. This is the path by which an arbitrary external email
-//! address becomes a member of an organisation with a chosen role — and,
-//! when that address has no account, `accept_invitation` auto-creates the
-//! user. The only traces were a `GroupMemberAdded` event from the delegated
-//! `add_member` and a `UserCreated` event; nothing said who invited whom, for
-//! which role, or that an invitation was later revoked.
-
 mod common;
 
 use hearth::audit::{AuditAction, AuditFailurePolicy, AuditQuery};
@@ -51,7 +39,6 @@ fn make_user(h: &common::TestHarness, realm: &RealmId) -> UserId {
         .clone()
 }
 
-/// Every audit event in the realm carrying `action`.
 fn events_for(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -65,16 +52,8 @@ fn events_for(
         .expect("audit query")
 }
 
-// ---------------------------------------------------------------------------
-// Failure policy
-// ---------------------------------------------------------------------------
-
 #[test]
 fn invitation_actions_carry_the_intended_failure_policies() {
-    // Creating and accepting an invitation are grants. Every other grant in
-    // this table (`OrgCreated`, `GroupMemberAdded`, `RoleAssigned`) is
-    // LogOnly: the WAL is still the durable record and a logging outage must
-    // not abort an onboarding flow whose membership write has already landed.
     assert_eq!(
         AuditAction::InvitationCreated.failure_policy(),
         AuditFailurePolicy::LogOnly
@@ -83,11 +62,6 @@ fn invitation_actions_carry_the_intended_failure_policies() {
         AuditAction::InvitationAccepted.failure_policy(),
         AuditFailurePolicy::LogOnly
     );
-    // Revocation is the security control. This table makes every revocation
-    // (`RoleRevoked`, `ConsentRevoked`, `AgentCredentialRevoked`,
-    // `AatRevoked`) FailOperation so a control can never be applied without a
-    // record of it, and `tests/audit_discard_guard.rs` then forbids
-    // discarding the write.
     assert_eq!(
         AuditAction::InvitationRevoked.failure_policy(),
         AuditFailurePolicy::FailOperation
@@ -114,10 +88,6 @@ fn invitation_actions_round_trip_through_the_wire_tag() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn create_invitation_is_audited_with_inviter_org_and_role() {
@@ -233,7 +203,6 @@ async fn revoke_invitation_is_audited() {
     let meta = e.metadata.as_ref().expect("metadata present");
     assert_eq!(meta["org_id"], org.as_uuid().to_string());
 
-    // A second revoke is refused, so it must not append a second record.
     assert!(h
         .identity()
         .revoke_invitation(&realm, invitation.id())

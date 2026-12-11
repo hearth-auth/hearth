@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for the admin first-run onboarding wizard (HEA-487).
-//!
-//! Covers:
-//! - Wizard renders on first run (no realms exist).
-//! - Wizard redirects to dashboard when a realm already exists.
-//! - Step 1 POST creates a realm and redirects to step 2.
-//! - Step 2 POST creates an OAuth client and redirects to step 3.
-//! - Step 3 POST creates a user and redirects to step 4.
-//! - Test-email endpoint returns an HTMX fragment.
-//! - Complete page renders with summary data.
 
 use std::sync::Arc;
 
@@ -43,17 +33,15 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// A minimal admin session + app, optionally with a pre-created realm.
 struct Rig {
     app: axum::Router,
     admin_session_id: SessionId,
 }
 
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 fn build_rig(pre_create_realm: bool) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
-    // Keep tempdir alive for the test duration.
     let _ = temp.keep();
 
     let storage = Arc::new(
@@ -81,7 +69,6 @@ fn build_rig(pre_create_realm: bool) -> Rig {
         Arc::clone(&clock),
     )) as Arc<dyn RbacEngine>;
 
-    // Admin lives in the system realm (nil UUID).
     let system_realm_id = RealmId::new(uuid::Uuid::nil());
     let admin = identity
         .create_admin_user(&CreateUserRequest {
@@ -108,7 +95,6 @@ fn build_rig(pre_create_realm: bool) -> Rig {
         )
         .expect("activate admin");
 
-    // Grant realm.admin role so RequireAdmin passes.
     rbac.seed_realm(&system_realm_id)
         .expect("seed system realm");
     let admin_role = rbac
@@ -188,10 +174,6 @@ fn csrf_body(extra: &str) -> String {
     format!("_csrf={CSRF}&{extra}")
 }
 
-// ---------------------------------------------------------------------------
-// Wizard rendering / redirect
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn wizard_renders_on_first_run() {
     let rig = build_rig(false);
@@ -237,14 +219,9 @@ async fn wizard_skips_when_realm_exists() {
         .await
         .expect("test");
 
-    // Redirects to dashboard because a realm already exists.
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(resp.headers().get("location").expect("test"), "/ui");
 }
-
-// ---------------------------------------------------------------------------
-// Step 1 — realm creation
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn step1_creates_realm_and_redirects() {
@@ -288,7 +265,6 @@ async fn step1_rejects_duplicate_realm_name() {
 
     let body = csrf_body("display_name=Acme&realm_name=acme&theme=ember");
 
-    // First creation — succeeds.
     rig.app
         .clone()
         .oneshot(
@@ -303,7 +279,6 @@ async fn step1_rejects_duplicate_realm_name() {
         .await
         .expect("test");
 
-    // Second creation with same name — shows error form.
     let resp = rig
         .app
         .oneshot(
@@ -324,10 +299,6 @@ async fn step1_rejects_duplicate_realm_name() {
         .to_string();
     assert!(html.contains("already exists"), "error shown: {html}");
 }
-
-// ---------------------------------------------------------------------------
-// Step 2 — OAuth app
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn step2_app_get_renders() {
@@ -359,9 +330,6 @@ async fn step2_creates_app_and_redirects() {
     let rig = build_rig(false);
     let cookie = admin_cookie(&rig.admin_session_id);
 
-    // Pre-create realm so register_client can find it.
-    // (In a real wizard flow step 1 creates it; here we need to set up state.)
-    // We POST step 1 first.
     let step1_body = csrf_body("display_name=Acme&realm_name=acme&theme=ember");
     rig.app
         .clone()
@@ -407,10 +375,6 @@ async fn step2_creates_app_and_redirects() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Step 3 — Invite
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn step3_invite_get_renders() {
     let rig = build_rig(false);
@@ -441,7 +405,6 @@ async fn step3_creates_user_and_redirects() {
     let rig = build_rig(false);
     let cookie = admin_cookie(&rig.admin_session_id);
 
-    // Create realm first.
     rig.app
         .clone()
         .oneshot(
@@ -487,10 +450,6 @@ async fn step3_creates_user_and_redirects() {
     assert!(loc.contains("invited="), "invited param present: {loc}");
 }
 
-// ---------------------------------------------------------------------------
-// Test-email HTMX endpoint
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn test_email_returns_htmx_fragment() {
     let rig = build_rig(false);
@@ -515,16 +474,11 @@ async fn test_email_returns_htmx_fragment() {
     let html = std::str::from_utf8(&to_bytes(resp.into_body(), 1 << 20).await.expect("test"))
         .expect("test")
         .to_string();
-    // Log transport succeeds; result div is present.
     assert!(
         html.contains("email-test-result"),
         "HTMX fragment contains result div: {html}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Complete page
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn complete_page_renders_with_realm() {
@@ -552,12 +506,6 @@ async fn complete_page_renders_with_realm() {
     assert!(html.contains("acme"), "realm name present");
 }
 
-// ---------------------------------------------------------------------------
-// 23.12 — the invite step must not write the reset token into the log
-// ---------------------------------------------------------------------------
-
-/// Collects everything a `tracing` subscriber formats, so a test can assert on
-/// what actually reached the operator log.
 #[derive(Clone, Default)]
 struct CaptureWriter(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -587,10 +535,6 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for CaptureWriter {
     }
 }
 
-/// The wizard's invite step issues a live password-reset token for the realm
-/// administrator it is creating. That URL is a bearer-equivalent credential:
-/// anyone who can read the operator log can complete the takeover. Every
-/// other site that logs a `reset_url` wraps it in `protocol::redact::Redact`.
 #[tokio::test]
 async fn step3_invite_does_not_log_the_reset_token() {
     let capture = CaptureWriter::default();

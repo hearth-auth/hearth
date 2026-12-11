@@ -1,25 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 2026-09-28 M7 — a client's registered `grant_types` were enforced
-//! only for `client_credentials` and the jwt-bearer grant.
-//!
-//! Every other grant ignored them: a client registered for
-//! `authorization_code` alone still received and redeemed refresh tokens, and
-//! any client could start a device flow (the phishing path of B3). The admin
-//! console's refresh-token toggle therefore did nothing.
-//!
-//! Every grant now checks the client's `grant_types`:
-//!
-//! * `/authorize` and the code exchange need `authorization_code`;
-//! * a refresh token is issued, and redeemed, only for `refresh_token`;
-//! * the device grant needs `urn:ietf:params:oauth:grant-type:device_code`.
-//!
-//! (RFC 8693 token exchange is gated separately by the per-client
-//! token-exchange policy, GA audit M8.)
-//!
-//! Compatibility: a client registered without `grant_types` now defaults to
-//! `["authorization_code", "refresh_token"]`, and a client record written
-//! before this release keeps the refresh tokens every client used to receive
-//! until its grant types are next edited.
 
 mod common;
 
@@ -104,7 +83,6 @@ fn authorize(
         .map(|r| r.code().to_string())
 }
 
-/// Runs the code grant and returns `(access_token, refresh_token)`.
 fn code_grant(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -181,7 +159,6 @@ async fn refresh_is_refused_once_the_refresh_token_grant_is_removed() {
         .refresh_tokens(&realm, &refresh, None, None)
         .expect("control: the refresh grant is allowed while declared");
 
-    // The console's refresh toggle: turn the grant off.
     h.identity()
         .update_client(
             &realm,

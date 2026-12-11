@@ -1,6 +1,3 @@
-//! Integration tests verifying that the global signing key survives engine
-//! restarts (WAL replay). Acceptance criteria for HEA-546.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -36,14 +33,11 @@ fn open_engine(storage: Arc<dyn StorageEngine>, clock: Arc<dyn Clock>) -> Embedd
     .unwrap()
 }
 
-/// The global signing key must be identical across engine restarts so that
-/// tokens signed with it remain valid after a `kill -9` + WAL replay.
 #[test]
 fn global_signing_key_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000_000)));
 
-    // ── First startup ────────────────────────────────────────────────────────
     let storage_cfg = StorageConfig::dev(dir.path().to_path_buf());
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_cfg).unwrap());
     let engine1 = open_engine(
@@ -53,12 +47,10 @@ fn global_signing_key_survives_restart() {
     let pubkey_before = engine1.signing_key().public_key_bytes().to_vec();
     drop(engine1);
 
-    // Close and reopen storage — simulates a server restart with WAL replay.
     drop(storage);
     let storage_cfg2 = StorageConfig::dev(dir.path().to_path_buf());
     let storage2 = Arc::new(EmbeddedStorageEngine::open(storage_cfg2).unwrap());
 
-    // ── Second startup (WAL replay) ──────────────────────────────────────────
     let engine2 = open_engine(
         Arc::clone(&storage2) as Arc<dyn StorageEngine>,
         Arc::clone(&clock) as Arc<dyn Clock>,
@@ -71,7 +63,6 @@ fn global_signing_key_survives_restart() {
     );
 }
 
-/// A third startup must still return the same key (idempotent load path).
 #[test]
 fn global_signing_key_stable_across_multiple_restarts() {
     let dir = tempfile::tempdir().unwrap();

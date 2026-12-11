@@ -1,15 +1,3 @@
-//! M1 — Refresh token DPoP sender constraint (RFC 9449 §5).
-//!
-//! Verifies that when a DPoP proof is presented at authorization-code exchange,
-//! the issued refresh token carries `cnf.jkt`, the grant family records the bound
-//! thumbprint, and subsequent refreshes enforce the binding:
-//!   - Wrong JKT  → `DPopBindingMismatch`
-//!   - Missing JKT → `DPopBindingMismatch`
-//!   - Correct JKT → success, and the rotated refresh token also carries `cnf.jkt`
-//!
-//! Also verifies backward compatibility: an exchange without DPoP still allows
-//! refresh without any JKT.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -149,7 +137,6 @@ fn exchange_code(
         .expect("exchange auth code")
 }
 
-// M1-01: DPoP-bound exchange → refresh token carries cnf.jkt.
 #[tokio::test]
 async fn m1_01_refresh_token_carries_cnf_jkt_when_bound() {
     let (h, realm, user_id, client_id) = setup().await;
@@ -164,7 +151,6 @@ async fn m1_01_refresh_token_carries_cnf_jkt_when_bound() {
     );
 }
 
-// M1-02: Refresh with the correct JKT succeeds; rotated refresh also carries cnf.jkt.
 #[tokio::test]
 async fn m1_02_refresh_with_correct_jkt_succeeds_and_rotates_binding() {
     let (h, realm, user_id, client_id) = setup().await;
@@ -184,7 +170,6 @@ async fn m1_02_refresh_with_correct_jkt_succeeds_and_rotates_binding() {
     );
 }
 
-// M1-03: Refresh with a different JKT on a bound family → DPopBindingMismatch.
 #[tokio::test]
 async fn m1_03_refresh_with_wrong_jkt_is_rejected() {
     let (h, realm, user_id, client_id) = setup().await;
@@ -207,7 +192,6 @@ async fn m1_03_refresh_with_wrong_jkt_is_rejected() {
     );
 }
 
-// M1-04: Refresh without any JKT on a bound family → DPopBindingMismatch.
 #[tokio::test]
 async fn m1_04_refresh_without_jkt_rejected_on_bound_family() {
     let (h, realm, user_id, client_id) = setup().await;
@@ -225,7 +209,6 @@ async fn m1_04_refresh_without_jkt_rejected_on_bound_family() {
     );
 }
 
-// M1-05: Non-DPoP exchange leaves refresh unbound; refresh without JKT succeeds.
 #[tokio::test]
 async fn m1_05_non_dpop_exchange_allows_refresh_without_jkt() {
     let (h, realm, user_id, client_id) = setup().await;

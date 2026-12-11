@@ -1,24 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! HEA-2031 — DPoP sender-constraint MUST be enforced at the resource
-//! endpoints that consume the raw access token directly:
-//!
-//!   * `GET /userinfo`
-//!   * `GET /realms/{realm}/userinfo`
-//!   * `GET /v1/me/permissions`
-//!   * `POST /oauth/authorize` (decide-permission — same defect class, 4th instance)
-//!
-//! A DPoP-bound access token (`cnf.jkt` present) is useless without the
-//! matching private key — that is the whole point of RFC 9449. Before this fix
-//! these handlers bypassed [`extract_user_auth`]/`enforce_dpop_binding` and
-//! handed the raw token straight to the identity layer, so a stolen bound token
-//! replayed as a plain `Bearer` silently succeeded — a downgrade of the
-//! sender-constraint security property.
-//!
-//! Regression contract:
-//!   * bound token replayed as plain `Bearer` (no DPoP proof) → 401 `invalid_token`
-//!     with an `error_description` naming DPoP,
-//!   * bound token presented WITH a valid DPoP proof (correct `ath`/`htm`/`htu`)
-//!     → 200 (the fix is not a blanket reject).
 
 mod common;
 
@@ -43,11 +23,8 @@ use tower::ServiceExt as _;
 const REDIRECT_URI: &str = "https://example.com/callback";
 const PKCE_VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567";
 
-// ── DPoP key + proof helpers (mirrors tests/dpop.rs) ────────────────────────
-
 struct DPopKey {
     key_pair: EcdsaKeyPair,
-    /// Public key bytes: `0x04 || x(32) || y(32)`
     pub_bytes: Vec<u8>,
 }
 
@@ -65,7 +42,6 @@ impl DPopKey {
         }
     }
 
-    /// Public key as a JWK JSON object (RFC 7638 canonical member order).
     fn public_jwk_json(&self) -> serde_json::Value {
         let x = &self.pub_bytes[1..33];
         let y = &self.pub_bytes[33..65];
@@ -74,7 +50,6 @@ impl DPopKey {
         serde_json::json!({"crv":"P-256","kty":"EC","x":x_b64,"y":y_b64})
     }
 
-    /// RFC 7638 JWK thumbprint (base64url(SHA-256(canonical JWK))).
     fn thumbprint(&self) -> String {
         let jwk_str = serde_json::to_string(&self.public_jwk_json()).unwrap();
         let digest = ring::digest::digest(&ring::digest::SHA256, jwk_str.as_bytes());
@@ -87,8 +62,6 @@ impl DPopKey {
     }
 }
 
-/// Builds a resource-server DPoP proof including the `ath` claim
-/// (`base64url(SHA-256(access_token))`) required by RFC 9449 §4.2.
 #[allow(clippy::similar_names)]
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     let jwk = key.public_jwk_json();
@@ -110,8 +83,6 @@ fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &
     format!("{header_b64}.{claims_b64}.{}", b64.encode(&sig))
 }
 
-// ── Fixture ─────────────────────────────────────────────────────────────────
-
 fn pkce_challenge() -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_ref())
@@ -131,14 +102,10 @@ struct Fixture {
     realm: RealmId,
     realm_name: String,
     user: UserId,
-    /// A DPoP-bound USER access token (`cnf.jkt` present, real `sub`).
     access_token: String,
     dpop_key: DPopKey,
 }
 
-/// Mints a genuine user access token sender-constrained to `dpop_key` via the
-/// authorization-code + DPoP exchange path, so `sub` is a real user (a clean
-/// 200 is reachable once a valid proof is supplied).
 async fn setup() -> Fixture {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm_name = format!("hea2031-{}", uuid::Uuid::new_v4());
@@ -151,7 +118,6 @@ async fn setup() -> Fixture {
         .expect("create realm")
         .id()
         .clone();
-    // seed default RBAC so /v1/me/permissions resolves cleanly.
     harness.rbac().seed_realm(&realm).expect("seed realm");
 
     let user = harness
@@ -191,8 +157,6 @@ async fn setup() -> Fixture {
 
     let access_token = mint_bound_user_token(&harness, &realm, user.id(), client.client_id(), &jkt);
 
-    // Precondition: the access token must actually carry the cnf.jkt binding,
-    // otherwise the negative test would pass vacuously.
     let claims = decode_claims_json(&access_token);
     assert_eq!(
         claims["cnf"]["jkt"].as_str(),
@@ -267,9 +231,6 @@ fn app(f: &Fixture) -> axum::Router {
     )))
 }
 
-/// Asserts a 401 whose body is `invalid_token` and whose `error_description`
-/// names DPoP — i.e. the request was rejected by DPoP enforcement, not by an
-/// unrelated failure.
 async fn assert_dpop_rejected(resp: axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -291,8 +252,6 @@ async fn assert_dpop_rejected(resp: axum::response::Response) {
          not a sub-parse or lookup failure); got: {json}"
     );
 }
-
-// ── /userinfo ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn userinfo_rejects_bound_token_replayed_as_plain_bearer() {
@@ -341,8 +300,6 @@ async fn userinfo_accepts_bound_token_with_valid_dpop_proof() {
     );
 }
 
-// ── /realms/{realm}/userinfo ─────────────────────────────────────────────────
-
 #[tokio::test]
 async fn realm_userinfo_rejects_bound_token_replayed_as_plain_bearer() {
     let f = setup().await;
@@ -383,8 +340,6 @@ async fn realm_userinfo_accepts_bound_token_with_valid_dpop_proof() {
         "valid DPoP proof must pass enforcement at the realm-scoped userinfo"
     );
 }
-
-// ── /v1/me/permissions ───────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn me_permissions_rejects_bound_token_replayed_as_plain_bearer() {
@@ -433,19 +388,10 @@ async fn me_permissions_accepts_bound_token_with_valid_dpop_proof() {
     );
 }
 
-// ── 4th instance: POST /oauth/authorize (decide-permission) ──────────────────
-
-/// `oauth_decide_permission` is fail-closed (returns `{"allowed": false}` with
-/// 200), so the regression is a *decision flip*: grant the user a permission,
-/// then replay the DPoP-bound token as a plain `Bearer`. Before the fix the
-/// handler skipped DPoP and resolved live RBAC, returning `allowed: true`;
-/// after the fix the bound-token-without-proof is denied → `allowed: false`.
 #[tokio::test]
 async fn oauth_decide_permission_denies_bound_token_replayed_as_plain_bearer() {
     let f = setup().await;
 
-    // Grant the victim a concrete permission so a *bypassed* DPoP check would
-    // resolve `allowed: true` — this is what makes the test non-vacuous.
     let role = f
         .harness
         .rbac()

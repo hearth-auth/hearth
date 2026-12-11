@@ -1,22 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! A request that carries `client_assertion` or `client_assertion_type` has
-//! attempted `private_key_jwt`, on every surface that reads those fields.
-//!
-//! The defect (introduced with FAPI 2.0 client authentication): at the
-//! `authorization_code` exchange the protocol layer waved through ANY
-//! non-empty assertion field, deferring to the engine, and the engine verified
-//! only when `client_assertion_type` was exactly the jwt-bearer URN — so a
-//! client that holds a SECRET could redeem its code with
-//! `client_assertion=junk` (no type, or a wrong one) and no secret at all, and
-//! got tokens.
-//!
-//! The rule now, pinned on the header-realm and `/realms/{name}/…` twin of
-//! every surface: a presented assertion field means `private_key_jwt`. The
-//! type must be `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`, the
-//! assertion must be present and must verify for THIS client, else `401
-//! invalid_client`; combined with a secret it is `400 invalid_request` (RFC
-//! 6749 §2.3: one method per request). It never falls through to another
-//! method, and never to success.
 
 mod common;
 
@@ -32,16 +14,12 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const REDIRECT_URI: &str = "https://app.example.com/cb";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-/// S256 of [`PKCE_VERIFIER`] (RFC 7636 Appendix B).
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const SECRET: &str = "assertion-presence-secret-0123456789!";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
-// ── keys ─────────────────────────────────────────────────────────────────────
-
-/// An Ed25519 client key registered in a client's JWKS.
 struct ClientKey(Ed25519KeyPair);
 
 impl ClientKey {
@@ -58,7 +36,6 @@ impl ClientKey {
         .to_string()
     }
 
-    /// A well-formed `private_key_jwt` assertion naming `iss`/`sub`.
     fn assertion(&self, iss_sub: &ClientId, aud: &str) -> String {
         let now = i64::try_from(
             std::time::SystemTime::now()
@@ -84,17 +61,13 @@ impl ClientKey {
     }
 }
 
-// ── environment ──────────────────────────────────────────────────────────────
-
 struct Env {
     h: common::TestHarness,
     base: String,
     realm_name: String,
     realm_id: RealmId,
     issuer: String,
-    /// Holds a secret; the victim of every forged-assertion case.
     secret_client: ClientId,
-    /// Holds a JWKS; the source of well-formed assertions for another client.
     key_client: ClientId,
     key: ClientKey,
 }
@@ -205,7 +178,6 @@ impl Env {
         Answer { status, body }
     }
 
-    /// A fresh authorization code for the secret client.
     fn code(&self) -> String {
         let user = self
             .h
@@ -247,8 +219,6 @@ impl Env {
             .to_string()
     }
 
-    /// The secret client's refresh token, from a secret-authenticated
-    /// code exchange.
     async fn refresh_token(&self) -> String {
         let mut form = code_form(&self.id(), self.code());
         form.push(("client_secret", SECRET.to_string()));
@@ -282,29 +252,16 @@ fn code_form(client_id: &str, code: String) -> Vec<(&'static str, String)> {
     ]
 }
 
-// ── the cases ────────────────────────────────────────────────────────────────
-
-/// A way of presenting (or not presenting) credentials for the secret client.
 #[derive(Clone, Copy, Debug)]
 enum Case {
-    /// Control: the secret, as `client_secret_post`.
     Secret,
-    /// Control: no credential at all.
     Nothing,
-    /// `client_assertion=junk`, no type.
     JunkNoType,
-    /// `client_assertion_type=urn:x`, `client_assertion=junk`.
     WrongType,
-    /// A type but no assertion.
     TypeOnly,
-    /// The jwt-bearer type with a garbage assertion.
     RightTypeGarbage,
-    /// A valid assertion — for ANOTHER client (`iss`/`sub` = that client).
     OtherClientsAssertion,
-    /// A valid-shaped assertion naming this client, signed by another
-    /// client's key.
     SignedByAnotherClient,
-    /// A junk assertion AND the correct secret (two methods).
     SecretPlusJunk,
 }
 
@@ -349,14 +306,6 @@ impl Env {
     }
 }
 
-/// Posts `form` + the case's credentials to every route and checks the
-/// answer: `success` for the secret control, `401 invalid_client` for every
-/// forged assertion, `400 invalid_request` for a secret plus an assertion, and
-/// — when `authenticates` — `401 invalid_client` with no credential at all.
-///
-/// `success` is `None` for a grant whose request body here is deliberately
-/// invalid: there the controls only prove the refusal is `invalid_client`
-/// (client authentication) and not the grant's own error.
 async fn check_surface<F, Fut>(
     env: &Env,
     what: &str,
@@ -398,7 +347,6 @@ async fn check_surface<F, Fut>(
                 }
             }
         }
-        // The Basic form of the two-method case.
         let mut body = form().await;
         body.push(("client_assertion", "junk".to_string()));
         let a = env.post(route, endpoint, &body, true).await;
@@ -410,10 +358,6 @@ async fn check_surface<F, Fut>(
     }
 }
 
-// ── /token ───────────────────────────────────────────────────────────────────
-
-/// The reported bypass: a secret-holding client redeemed its code with a junk
-/// assertion and no secret.
 #[tokio::test]
 async fn token_authorization_code() {
     let env = env().await;
@@ -474,8 +418,6 @@ async fn token_refresh_token() {
     .await;
 }
 
-/// No `client_id`: the clientless session-refresh shape must not become an
-/// unauthenticated refresh because only `client_assertion_type` was sent.
 #[tokio::test]
 async fn token_refresh_token_without_client_id() {
     let env = env().await;
@@ -497,8 +439,6 @@ async fn token_refresh_token_without_client_id() {
     }
 }
 
-/// The device grant: the control answers `authorization_pending` (the code
-/// is never approved), which proves client authentication passed.
 #[tokio::test]
 async fn token_device_code() {
     let env = env().await;
@@ -529,8 +469,6 @@ async fn token_token_exchange() {
     .await;
 }
 
-/// Grants that do not authenticate the client still refuse a presented,
-/// unverifiable assertion rather than ignoring it.
 #[tokio::test]
 async fn token_grants_without_client_authentication() {
     let env = env().await;
@@ -560,8 +498,6 @@ async fn token_grants_without_client_authentication() {
         .await;
     }
 }
-
-// ── /as/par, /introspect, /revoke ────────────────────────────────────────────
 
 #[tokio::test]
 async fn pushed_authorization_request() {

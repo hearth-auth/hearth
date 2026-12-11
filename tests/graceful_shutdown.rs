@@ -1,15 +1,3 @@
-//! Integration tests for graceful shutdown behaviour (SIGTERM / SIGINT drain).
-//!
-//! Verifies HEA-2161: SIGTERM must trigger the same graceful-drain sequence as
-//! SIGINT so that `docker stop`, `kubectl delete pod`, and `systemctl stop` do
-//! not drop in-flight requests or produce a non-zero exit code.
-//!
-//! **Red at af4edb59**: without the fix, SIGTERM had no handler, causing the OS
-//! to kill the process immediately (exit-by-signal → `status.code() == None`,
-//! not `Some(0)`), and any in-flight request was reset mid-response.
-//!
-//! Covers TEST_SCENARIOS: Graceful shutdown (SIGTERM) (HEA-2161)
-
 #[cfg(all(unix, feature = "dev-endpoints"))]
 #[path = "support/server_output.rs"]
 mod server_output;
@@ -42,8 +30,6 @@ mod sigterm {
         std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
     }
 
-    /// Starts the hearth server in dev mode and returns the raw `Child` handle
-    /// (no auto-kill guard so tests can observe the natural exit).
     fn start_server_dev(port: u16) -> Child {
         Command::new(hearth_bin())
             .args(["serve", "--dev", "--port", &port.to_string()])
@@ -54,13 +40,6 @@ mod sigterm {
             .expect("spawn hearth server")
     }
 
-    /// Starts the server in dev mode with request-level tracing on stdout.
-    ///
-    /// `tower_http`'s `DefaultOnRequest` logs `started processing request` at
-    /// DEBUG the moment a request reaches the trace layer, which gives a test a
-    /// real synchronisation point instead of a wall-clock guess. `RUST_LOG`
-    /// wins over the config log level — `telemetry` builds its `EnvFilter` with
-    /// `try_from_default_env` first.
     #[cfg(feature = "dev-endpoints")]
     fn start_server_dev_traced(port: u16) -> Child {
         Command::new(hearth_bin())
@@ -72,11 +51,6 @@ mod sigterm {
             .expect("spawn hearth server")
     }
 
-    /// Keeps `child`'s stdout and stderr in `output` and sends one message per
-    /// request the server begins processing.
-    ///
-    /// The reader threads keep reading after the first match, otherwise the
-    /// pipe fills and the server blocks on its own log writes.
     #[cfg(feature = "dev-endpoints")]
     fn watch_for_request_start(child: &mut Child, output: &ServerOutput) -> Receiver<()> {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -92,7 +66,6 @@ mod sigterm {
         rx
     }
 
-    /// Polls until the server accepts a TCP connection or the timeout expires.
     #[track_caller]
     fn wait_for_server(port: u16, timeout: Duration) {
         poll::blocking::eventually(timeout, || {
@@ -100,7 +73,6 @@ mod sigterm {
         });
     }
 
-    /// Sends SIGTERM to the given PID via `kill(1)` (no libc dependency).
     fn send_sigterm(pid: u32) {
         Command::new("kill")
             .args(["-TERM", &pid.to_string()])
@@ -116,8 +88,6 @@ mod sigterm {
         }
     }
 
-    /// Waits for `child` to exit, polling up to `deadline`.
-    /// Kills the child and panics if it does not exit in time.
     #[track_caller]
     fn wait_for_exit(child: &mut Child, deadline: Duration) -> std::process::ExitStatus {
         let child = KillOnDrop(child);
@@ -130,14 +100,6 @@ mod sigterm {
         })
     }
 
-    // === TEST_SCENARIOS: SIGTERM triggers graceful shutdown (exit code 0) ===
-
-    /// Primary correctness test.
-    ///
-    /// Before HEA-2161: SIGTERM had no handler — the OS terminated the process
-    /// immediately, producing `status.code() == None` (signal-kill, no exit code).
-    /// After HEA-2161: SIGTERM fires the graceful-drain path, the server exits
-    /// cleanly, and `status.code() == Some(0)`.
     #[tokio::test]
     async fn sigterm_exits_zero() {
         let port = find_available_port();
@@ -147,7 +109,6 @@ mod sigterm {
 
         send_sigterm(child.id());
 
-        // Drain deadline is 10 s by default; allow 15 s for scheduling jitter.
         let status = wait_for_exit(&mut child, Duration::from_secs(15));
 
         assert_eq!(
@@ -158,36 +119,6 @@ mod sigterm {
         );
     }
 
-    // === TEST_SCENARIOS: In-flight HTTP request completes after SIGTERM ===
-
-    /// In-flight drain test.
-    ///
-    /// Bootstraps the server (which does Argon2id hashing — ~50-200 ms), fires
-    /// SIGTERM after the request bytes are on the wire, and asserts that the
-    /// in-flight request completes rather than being reset.
-    ///
-    /// Before HEA-2161: SIGTERM killed the process immediately, causing the
-    /// bootstrap request to get a TCP reset.
-    /// After HEA-2161: SIGTERM triggers axum's `with_graceful_shutdown`, which
-    /// waits for in-flight requests to complete before returning.
-    ///
-    /// The harness has no wall-clock race. Two earlier forms did:
-    ///
-    /// 1. The original spawned the request on a `#[tokio::test]` current-thread
-    ///    runtime and then blocked that same thread with `std::thread::sleep`,
-    ///    so the request task was never polled before SIGTERM fired. It lost
-    ///    its own race in every observed run, and the failure looked exactly
-    ///    like the drain defect it was meant to detect
-    ///    (audit 2026-08-28 §4.11#10, §4.12#11).
-    /// 2. Writing the request from the test thread and sleeping 20 ms fixed the
-    ///    starvation but kept a race: on a box saturated by the full suite the
-    ///    server was not scheduled to read the request within 20 ms, hyper saw
-    ///    an idle connection at shutdown, and the read returned
-    ///    `ConnectionReset`.
-    ///
-    /// This form waits for the server to log `started processing request`
-    /// before signalling. The connection is then provably serving a request,
-    /// not idle, so the drain must wait for it however loaded the box is.
     #[cfg(feature = "dev-endpoints")]
     #[test]
     fn sigterm_does_not_abort_inflight_http_request() {
@@ -200,9 +131,6 @@ mod sigterm {
 
         let pid = child.id();
 
-        // Connect and write the whole request from this thread. `connect`
-        // returns only once the server has accepted the connection, and
-        // `write_all` + `flush` put the request bytes on the socket.
         let mut stream =
             TcpStream::connect(format!("127.0.0.1:{port}")).expect("connect to server");
         stream
@@ -217,9 +145,6 @@ mod sigterm {
             .expect("write bootstrap request");
         stream.flush().expect("flush bootstrap request");
 
-        // Block until the server reports that the request has entered its
-        // pipeline. /admin/bootstrap then performs Argon2id hashing, so the
-        // request is still in flight when the drain begins.
         request_started
             .recv_timeout(Duration::from_secs(30))
             .unwrap_or_else(|_| {
@@ -232,7 +157,6 @@ mod sigterm {
 
         send_sigterm(pid);
 
-        // The in-flight request must complete — not get a TCP reset.
         let mut response = Vec::new();
         stream.read_to_end(&mut response).unwrap_or_else(|e| {
             panic!(
@@ -251,7 +175,6 @@ mod sigterm {
             output.tail(80)
         );
 
-        // Process must exit 0 within the drain deadline + buffer.
         let status = wait_for_exit(&mut child, Duration::from_secs(15));
         assert_eq!(
             status.code(),

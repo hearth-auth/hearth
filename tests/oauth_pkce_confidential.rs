@@ -1,8 +1,3 @@
-//! HEA-SEC-29 / HEA-550: PKCE is unconditional for all OAuth 2.0 clients.
-//!
-//! RFC 9700 §2.1.1 mandates PKCE for all clients. The `require_pkce_for_confidential_clients`
-//! opt-out config flag has been removed; confidential clients can no longer bypass PKCE.
-
 mod common;
 
 use hearth::core::{Clock, RealmId, SystemClock};
@@ -96,12 +91,6 @@ fn register_confidential(
     client
 }
 
-// ── HEA-SEC-29: confidential client without PKCE is unconditionally rejected ─
-
-/// Confidential clients without PKCE must be rejected (RFC 9700 §2.1.1).
-///
-/// The `require_pkce_for_confidential_clients` opt-out has been removed in
-/// HEA-SEC-29. There is no config escape hatch — PKCE is mandatory for all clients.
 #[test]
 fn confidential_client_without_pkce_always_rejected() {
     use hearth::identity::IdentityEngine;
@@ -135,8 +124,6 @@ fn confidential_client_without_pkce_always_rejected() {
         .to_string();
     assert!(err.contains("PKCE"), "error must mention PKCE, got: {err}");
 }
-
-// ── Public clients remain rejected without PKCE (no regression) ─────────────
 
 #[test]
 fn public_client_without_pkce_always_rejected() {
@@ -185,8 +172,6 @@ fn public_client_without_pkce_always_rejected() {
         "public client without PKCE must be rejected; got: {result:?}"
     );
 }
-
-// ── #780: a per-client `require_pkce` setting (owner decision, option 3) ────
 
 fn authorize_request(
     client: &hearth::identity::OAuthClient,
@@ -249,7 +234,6 @@ fn register_with_pkce_setting(
     )
 }
 
-/// A new client needs PKCE unless the admin says otherwise.
 #[test]
 fn require_pkce_defaults_to_true() {
     let (_dir, engine, realm_id) = setup();
@@ -257,8 +241,6 @@ fn require_pkce_defaults_to_true() {
     assert!(client.require_pkce(), "the default is require_pkce: true");
 }
 
-/// A confidential client with `require_pkce: false` gets a code without
-/// `code_challenge` and exchanges it without `code_verifier`.
 #[test]
 fn confidential_client_without_the_pkce_requirement_gets_and_exchanges_a_code() {
     use hearth::identity::IdentityEngine;
@@ -282,8 +264,6 @@ fn confidential_client_without_the_pkce_requirement_gets_and_exchanges_a_code() 
     );
 }
 
-/// RFC 9700 §4.8.2: a `code_verifier` for a code issued without
-/// `code_challenge` is refused (PKCE downgrade).
 #[test]
 fn a_code_verifier_for_a_code_without_a_challenge_is_invalid_grant() {
     use hearth::identity::IdentityEngine;
@@ -309,8 +289,6 @@ fn a_code_verifier_for_a_code_without_a_challenge_is_invalid_grant() {
     );
 }
 
-/// A client without the requirement that still sends `code_challenge` gets
-/// every check: the exchange needs the matching `code_verifier`.
 #[test]
 fn a_sent_challenge_is_checked_also_without_the_pkce_requirement() {
     use base64::Engine as _;
@@ -344,7 +322,6 @@ fn a_sent_challenge_is_checked_also_without_the_pkce_requirement() {
         .expect("the matching verifier exchanges");
 }
 
-/// A public client cannot drop the requirement: create and update refuse it.
 #[test]
 fn a_public_client_cannot_drop_the_pkce_requirement() {
     use hearth::identity::IdentityEngine;
@@ -371,8 +348,6 @@ fn a_public_client_cannot_drop_the_pkce_requirement() {
     );
 }
 
-/// An update can turn the requirement off for a confidential client and on
-/// again.
 #[test]
 fn an_update_sets_the_pkce_requirement_of_a_confidential_client() {
     use hearth::identity::IdentityEngine;

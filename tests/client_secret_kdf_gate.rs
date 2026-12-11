@@ -1,22 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Argon2id client-secret verification runs behind the KDF admission gate.
-//!
-//! A caller-chosen client secret (`hearth.yaml`
-//! `applications[].client_secret`, a migration import, or any client created
-//! before generated secrets moved to SHA-256) is stored as Argon2id. Verifying
-//! it used to run directly on a Tokio worker, outside the shared KDF gate that
-//! bounds every password hash. `hearth.yaml` client ids are UUID v5 values
-//! computable from the realm and application key, so an unauthenticated caller
-//! could force one Argon2id run per request at `/token`, `/introspect`,
-//! `/revoke`, `/device` (and their realm twins) — CPU and memory the
-//! gate exists to cap.
-//!
-//! Pinned here: with the gate saturated (its sole permit held), those
-//! verifications are SHED with `503` + `Retry-After` — the password paths'
-//! convention — instead of running ungated; a Hearth-generated secret (the
-//! fast `$hearth-sha256$` format) is NOT gated and still authenticates; and
-//! once the permit frees, the Argon2id client authenticates again, proving the
-//! 503 came from the gate.
 
 mod common;
 
@@ -95,8 +77,6 @@ async fn assert_shed(resp: reqwest::Response, what: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
-    // A 1-permit gate, installed before anything touches `gate()`. nextest
-    // runs this test in its own process, so it wins the OnceLock.
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
@@ -120,7 +100,6 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
     let generated = GeneratedClientSecret::generate();
     let fast_client = register(&h, &realm, RegisterSecret::Generated(generated.clone()));
 
-    // Hold the sole permit; the signal fires from inside the gated closure.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
@@ -175,8 +154,6 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
     .await;
     assert_shed(resp, "POST /realms/{realm}/device_authorization").await;
 
-    // A generated (fast-hash) secret is not gated: it authenticates while the
-    // gate is saturated.
     let resp = post(
         format!("{base}/introspect"),
         Some(&realm),
@@ -191,7 +168,6 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
         "a fast-hash client secret must not wait on the KDF gate"
     );
 
-    // Free the permit: the Argon2id client authenticates again.
     release_tx.send(()).expect("release the permit");
     holder.await.expect("holder joins");
     let resp = post(
@@ -209,24 +185,10 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
     );
 }
 
-/// A burst of Argon2id client authentications LARGER than the Tokio blocking
-/// pool completes — every caller is served or shed — instead of hanging the
-/// runtime.
-///
-/// The first gated client-secret check parked each calling worker with
-/// `block_in_place` and waited for a permit on the thread it handed its core
-/// to. Every such caller took a blocking-pool thread BEFORE it waited, so once
-/// more callers arrived than `max_blocking_threads`, the handed-off cores got
-/// no thread, nothing drove the timer that sheds a waiter, and the runtime sat
-/// at 0 % CPU for ever (production: ~512+ concurrent Argon2id client auths on
-/// the default pool). The runtime here is deliberately small — 2 workers, 8
-/// blocking threads — and offered 64 concurrent `/introspect` calls.
 #[test]
 fn an_argon2_client_auth_burst_larger_than_the_blocking_pool_completes() {
     const CALLERS: usize = 64;
     let (done_tx, done_rx) = std::sync::mpsc::channel::<Vec<u16>>();
-    // The runtime lives on its own thread so a hang is reported as a failure
-    // here instead of wedging the test process.
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

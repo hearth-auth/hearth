@@ -1,23 +1,5 @@
-//! HEA-2166: production misconfigurations must fail CLOSED at startup.
-//!
-//! Three paths previously degraded silently to insecure outside dev mode:
-//!
-//! 1. Missing key-encryption key → realm signing keys stored in plaintext,
-//!    with no operator signal.
-//! 2. No TLS and no trusted proxy → session cookies issued without the
-//!    `Secure` attribute, with only a log line as the "control".
-//! 3. `demo.enabled: true` → mass-seeded accounts sharing the publicly
-//!    documented default password, permitted in production.
-//!
-//! Each must now be a hard validation error outside dev mode, while `--dev`
-//! retains the permissive developer loop.
-
 use hearth::config::Config;
 
-/// Production-mode base config that satisfies every OTHER validation rule,
-/// including the three HEA-2166 gates (KEK present, TLS terminated at a
-/// trusted proxy, demo off). Each test strips or flips exactly one of the
-/// three so the only possible failure is the gate under test.
 fn prod_yaml(kek: bool, trust_forwarded_proto: bool, demo_enabled: bool) -> String {
     let mut yaml = format!(
         r#"
@@ -48,12 +30,8 @@ email:
     yaml
 }
 
-/// Case 1 — missing KEK. Without `security.key_encryption_key` (and with
-/// `HEARTH_KEK` unset) a production config previously validated cleanly and
-/// the server silently stored private keys in plaintext.
 #[test]
 fn prod_missing_kek_is_a_hard_validation_error() {
-    // nextest runs one process per test, so mutating the environment is safe.
     std::env::remove_var("HEARTH_KEK");
     let yaml = prod_yaml(false, true, false);
     let err = Config::from_yaml_str(&yaml)
@@ -73,9 +51,6 @@ fn prod_missing_kek_is_a_hard_validation_error() {
     );
 }
 
-/// Case 1 counter — a KEK supplied via the `HEARTH_KEK` env var (the
-/// recommended deployment shape, keeping secrets out of YAML) must satisfy
-/// the gate even when the YAML key is absent.
 #[test]
 fn prod_kek_via_env_var_passes_validation() {
     std::env::set_var(
@@ -88,8 +63,6 @@ fn prod_kek_via_env_var_passes_validation() {
     result.expect("HEARTH_KEK env var alone must satisfy the production KEK requirement");
 }
 
-/// Case 2 — no TLS, no trusted proxy. Previously an `error!` log line and the
-/// server carried on issuing session cookies without the `Secure` attribute.
 #[test]
 fn prod_no_tls_and_no_trusted_proxy_is_a_hard_validation_error() {
     std::env::remove_var("HEARTH_KEK");
@@ -112,8 +85,6 @@ fn prod_no_tls_and_no_trusted_proxy_is_a_hard_validation_error() {
     );
 }
 
-/// Case 3 — `demo.enabled` in production. Previously ungated: the mass seeder
-/// ran with the hardcoded, publicly documented default password.
 #[test]
 fn prod_demo_enabled_is_a_hard_validation_error() {
     std::env::remove_var("HEARTH_KEK");
@@ -131,10 +102,6 @@ fn prod_demo_enabled_is_a_hard_validation_error() {
     );
 }
 
-/// Case 4 — `hearth serve` with no config file previously booted a production
-/// server from compiled-in defaults without ever calling `validate()`,
-/// bypassing every gate above. The defaults must route through the same
-/// fail-closed checks as a config file.
 #[test]
 fn bare_serve_without_config_refuses_to_start_in_prod() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -159,19 +126,13 @@ fn bare_serve_without_config_refuses_to_start_in_prod() {
     );
 }
 
-/// Returns the path to the compiled `hearth` binary (nextest layout).
 fn hearth_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
 }
 
-/// Dev mode keeps today's permissive behaviour for all three: no KEK, no TLS,
-/// demo seeding on — the developer loop is unaffected.
 #[test]
 fn dev_mode_retains_permissive_behaviour_for_all_three() {
     std::env::remove_var("HEARTH_KEK");
-    // dev_mode arrives via the `--dev` construction, not a YAML line: the
-    // checked loader now refuses `dev_mode: true` in config text
-    // (production-readiness task 10.2).
     let yaml = "demo:\n  enabled: true\n";
     let mut config = Config::from_yaml_str_unchecked(yaml).expect("parse");
     config.dev_mode = true;
@@ -180,8 +141,6 @@ fn dev_mode_retains_permissive_behaviour_for_all_three() {
         .expect("dev mode must allow missing KEK, missing TLS, and demo.enabled");
 }
 
-/// The admin config-check panel (`validate_all`) must surface all three gates
-/// as issues in one pass, mirroring the fail-fast `validate` errors.
 #[test]
 fn validate_all_surfaces_all_three_gates() {
     std::env::remove_var("HEARTH_KEK");
@@ -204,9 +163,6 @@ fn validate_all_surfaces_all_three_gates() {
     );
 }
 
-// ===== §4.13#5: security.backup.verify_key must reach the restore handler =====
-
-/// Base YAML that validates cleanly, with an optional `security.backup` block.
 fn backup_verify_yaml(verify_key: Option<&str>) -> String {
     let mut yaml = String::from(
         r#"
@@ -233,9 +189,6 @@ security:
     yaml
 }
 
-/// A `verify_key` that is not a 32-byte base64url Ed25519 public key can never
-/// verify anything. Accepting it leaves the operator believing archives are
-/// checked while the check is impossible, so it must refuse to start.
 #[test]
 fn malformed_backup_verify_key_is_a_hard_validation_error() {
     std::env::remove_var("HEARTH_KEK");
@@ -249,11 +202,9 @@ fn malformed_backup_verify_key_is_a_hard_validation_error() {
     );
 }
 
-/// A well-formed key of the wrong length is equally unusable.
 #[test]
 fn short_backup_verify_key_is_a_hard_validation_error() {
     std::env::remove_var("HEARTH_KEK");
-    // 16 bytes, correctly base64url-encoded — decodes, but is not an Ed25519 key.
     let yaml = backup_verify_yaml(Some("AAAAAAAAAAAAAAAAAAAAAA"));
     let err =
         Config::from_yaml_str(&yaml).expect_err("a 16-byte backup verify key must refuse to start");
@@ -268,12 +219,9 @@ fn short_backup_verify_key_is_a_hard_validation_error() {
     );
 }
 
-/// A valid key must validate AND decode to the 32 bytes the restore handler
-/// needs — the value the server had no way to reach at all (§4.13#5).
 #[test]
 fn valid_backup_verify_key_decodes_to_32_bytes() {
     std::env::remove_var("HEARTH_KEK");
-    // 32 zero bytes, base64url no-pad.
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let config = Config::from_yaml_str(&backup_verify_yaml(Some(key))).expect("valid config");
     let bytes = config
@@ -285,8 +233,6 @@ fn valid_backup_verify_key_decodes_to_32_bytes() {
     assert_eq!(bytes, [0u8; 32]);
 }
 
-/// No key configured is the documented default: signature verification is
-/// skipped, and nothing fails.
 #[test]
 fn absent_backup_verify_key_decodes_to_none() {
     std::env::remove_var("HEARTH_KEK");

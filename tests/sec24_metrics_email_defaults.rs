@@ -1,21 +1,3 @@
-//! Tests for HEA-SEC-24: metrics endpoint default and production email
-//! transport enforcement.
-//!
-//! Covers:
-//! - HSEC-005: `MetricsConfig::default()` has `enabled = false` (secure default).
-//! - HSEC-010: `email.transport = log` in production with realms that require
-//!   email delivery (magic_link auth or self-registration enabled) is a hard
-//!   startup error.
-//!
-//! Each test validates via `Config::from_yaml_str` which runs `Config::validate()`
-//! under the hood — the same code path that gates server startup.
-
-// ── MetricsConfig defaults ────────────────────────────────────────────────────
-
-/// HSEC-005 unit: `MetricsConfig::default()` must have `enabled = false`.
-///
-/// This enforces the "secure by default" invariant: the metrics scrape
-/// endpoint is not exposed unless the operator explicitly opts in.
 #[test]
 fn metrics_default_is_disabled() {
     let cfg = hearth::config::MetricsConfig::default();
@@ -29,12 +11,6 @@ fn metrics_default_is_disabled() {
     );
 }
 
-// ── HSEC-010: email.transport = log in production with email-requiring realms ─
-
-/// A minimal prod-mode YAML with a given realm auth block.
-///
-/// The base config satisfies all other production requirements so the only
-/// validation failure, if any, comes from the email.transport check.
 fn prod_config_yaml(realm_auth_snippet: &str) -> String {
     format!(
         r#"
@@ -59,8 +35,6 @@ realms:
     )
 }
 
-/// HSEC-010: `magic_link` in `allowed_auth_methods` + `log` transport in
-/// production must produce a validation error that identifies `email.transport`.
 #[test]
 fn prod_log_transport_with_magic_link_is_error() {
     let yaml = prod_config_yaml("      allowed_auth_methods: [magic_link, password]");
@@ -79,8 +53,6 @@ fn prod_log_transport_with_magic_link_is_error() {
     );
 }
 
-/// HSEC-010: Self-registration `mode: open` + `log` transport in production
-/// must produce a validation error that identifies `email.transport`.
 #[test]
 fn prod_log_transport_with_self_registration_open_is_error() {
     let yaml = prod_config_yaml("      registration:\n        mode: open");
@@ -95,8 +67,6 @@ fn prod_log_transport_with_self_registration_open_is_error() {
     );
 }
 
-/// HSEC-010: Self-registration `mode: domain_restricted` also requires email
-/// delivery; must be a validation error with `log` transport in production.
 #[test]
 fn prod_log_transport_with_domain_restricted_reg_is_error() {
     let yaml = prod_config_yaml(
@@ -113,10 +83,6 @@ fn prod_log_transport_with_domain_restricted_reg_is_error() {
     );
 }
 
-/// Audit §4.24#9: a **password-only** realm still needs email — the
-/// forgot-password link is its only self-service recovery path. `log`
-/// transport silently discards every reset mail, so this must be a hard
-/// production error too.
 #[test]
 fn prod_log_transport_with_password_auth_is_error() {
     let yaml = prod_config_yaml("      allowed_auth_methods: [password, passkey]");
@@ -136,8 +102,6 @@ fn prod_log_transport_with_password_auth_is_error() {
     );
 }
 
-/// Audit §4.24#9: a realm with no `auth` block at all defaults to allowing
-/// password authentication, so it needs email too.
 #[test]
 fn prod_log_transport_with_default_auth_realm_is_error() {
     let yaml = r#"
@@ -166,14 +130,6 @@ realms:
     );
 }
 
-/// `log` transport in production is refused even when every declared realm is
-/// passkey-only, and allowed only with the explicit opt-in.
-///
-/// This used to be accepted: a realm restricted to passkeys has no
-/// email-bearing flow. But the check only looked at realms declared in YAML,
-/// and the system realm — the admin console, which always has password login
-/// and so a password-reset mail — is never declared there (GA audit
-/// 2026-09-28 M15).
 #[test]
 fn prod_log_transport_without_email_features_needs_the_explicit_opt_in() {
     let yaml = |opt_in: &str| {
@@ -216,8 +172,6 @@ realms:
     );
 }
 
-/// HSEC-010: `log` transport in dev mode (even with magic_link configured)
-/// must NOT be a validation error — dev-mode friction is a non-goal.
 #[test]
 fn dev_mode_log_transport_with_magic_link_is_ok() {
     let cfg = hearth::config::Config::dev();

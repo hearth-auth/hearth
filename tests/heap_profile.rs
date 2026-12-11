@@ -1,10 +1,3 @@
-//! #445: a `heap-profile` build writes jemalloc heap profiles while it serves.
-//!
-//! A memory soak runs such a build with `_RJEM_MALLOC_CONF=prof:true,...` and
-//! compares the profiles from before and after a step in its memory floor: the
-//! call stacks whose live heap grew hold the memory. Only a build with
-//! `--features heap-profile` compiles this file (loadtest/live/README.md,
-//! "Heap accounting").
 #![cfg(all(
     feature = "heap-profile",
     not(any(target_env = "msvc", hearth_system_allocator))
@@ -18,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// Kills the server when the test ends, whatever the outcome.
 struct Server(Child);
 
 impl Drop for Server {
@@ -28,7 +20,6 @@ impl Drop for Server {
     }
 }
 
-/// The heap profiles in `dir`, in name order (jemalloc numbers them).
 fn heap_profiles(dir: &Path) -> Vec<PathBuf> {
     let mut profiles: Vec<PathBuf> = std::fs::read_dir(dir)
         .expect("read the profile directory")
@@ -39,8 +30,6 @@ fn heap_profiles(dir: &Path) -> Vec<PathBuf> {
     profiles
 }
 
-/// With the profiler on and a 1-second interval, the server writes a profile
-/// every second. Two profiles show that the dumps repeat.
 #[test]
 fn a_profiling_server_writes_a_heap_profile_each_interval() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -74,7 +63,6 @@ fn a_profiling_server_writes_a_heap_profile_each_interval() {
             .expect("spawn hearth serve"),
     );
 
-    // Below nextest's 60 s kill, so a failure reports its own message.
     let profiles = poll::blocking::eventually(Duration::from_secs(20), || {
         let profiles = heap_profiles(dir.path());
         if profiles.len() >= 2 {
@@ -86,7 +74,6 @@ fn a_profiling_server_writes_a_heap_profile_each_interval() {
             ))
         }
     });
-    // jemalloc finished the first file before it started the second.
     let first = std::fs::read_to_string(&profiles[0]).expect("read the first profile");
     assert!(
         first.starts_with("heap_v2/"),

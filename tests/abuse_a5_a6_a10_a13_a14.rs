@@ -1,30 +1,3 @@
-//! Integration tests for abuse-prevention features A-5, A-6, A-10, A-13, A-14.
-//!
-//! These tests exercise the public-facing `IdentityEngine` API and HTTP router
-//! to verify that the following controls are enforced end-to-end:
-//!
-//! **A-5 — Reserved slugs + 30-day cooldown**
-//! 1. Reserved slug "admin" → org create rejected (`ReservedSlug`)
-//! 2. Deleted org slug enters cooldown → immediate re-create rejected (`SlugInCooldown`)
-//! 3. Custom operator-configured slug "mycompany" → org create rejected (`ReservedSlug`)
-//!
-//! **A-6 — Bootstrap endpoint availability**
-//! 4. `POST /admin/bootstrap` returns 404 in production (non-dev) `AppState`
-//! 5. `POST /admin/bootstrap` returns 200 in dev `AppState`
-//!
-//! **A-14 — Per-tenant TTL hard caps**
-//! 6. `password_reset_token_ttl` = 2h without `allow_unsafe_ttl` → startup validation error
-//! 7. `magic_link_ttl` = 1h without `allow_unsafe_ttl` → startup validation error
-//! 8. Same config with `allow_unsafe_ttl = true` → no error
-//!
-//! **A-13 — WebAuthn AAGUID allowlist + "none" attestation rejection**
-//! 9. AAGUID not in allowlist → `complete_webauthn_registration` returns
-//!    `AttestationPolicyViolation`
-//! 10. `allow_none = false` configured → "none" attestation rejected with
-//!    `AttestationPolicyViolation`
-//!
-//! Covers: HEA-1212 §A-5, §A-6, §A-13, §A-14.
-
 mod common;
 
 use std::sync::Arc;
@@ -46,14 +19,9 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Engine fixture — wraps an in-process identity engine with a controllable clock.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Minimal in-process engine fixture for synchronous (non-tokio) tests.
 struct EngineFixture {
     engine: Arc<EmbeddedIdentityEngine>,
-    #[allow(dead_code)] // retained for symmetry; used if cooldown-expiry tests are added
+    #[allow(dead_code)]
     clock: Arc<FakeClock>,
     _tmp: tempfile::TempDir,
 }
@@ -90,18 +58,11 @@ impl EngineFixture {
         self.engine.as_ref()
     }
 
-    #[allow(dead_code)] // retained for cooldown-expiry tests that may be added
+    #[allow(dead_code)]
     fn advance_secs(&self, secs: u64) {
         self.clock.advance(secs as i64 * 1_000_000);
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// WebAuthn test helper (minimal mock authenticator).
-//
-// Produces bit-accurate CBOR attestation objects using "none" attestation.
-// The AAGUID field is always all-zero (00000000-0000-0000-0000-000000000000).
-// ─────────────────────────────────────────────────────────────────────────────
 
 mod webauthn_helper {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -170,22 +131,18 @@ mod webauthn_helper {
             buf
         }
 
-        /// Builds authenticator data with all-zero AAGUID and `include_credential = true`.
-        /// A non-empty `extensions` sets the ED flag and appends them as a CBOR
-        /// map `{ name: bool }`.
         #[allow(clippy::cast_possible_truncation)]
         fn build_auth_data(&self, extensions: &[(&str, bool)]) -> Vec<u8> {
             let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, self.rp_id.as_bytes());
             let mut data = Vec::new();
             data.extend_from_slice(rp_id_hash.as_ref());
-            // UP flag + AT flag, + ED flag when extensions follow.
             data.push(if extensions.is_empty() {
                 0x41u8
             } else {
                 0xC1u8
             });
-            data.extend_from_slice(&0u32.to_be_bytes()); // sign count = 0
-            data.extend_from_slice(&[0u8; 16]); // all-zero AAGUID
+            data.extend_from_slice(&0u32.to_be_bytes());
+            data.extend_from_slice(&[0u8; 16]);
             let cred_id_len = self.credential_id.len() as u16;
             data.extend_from_slice(&cred_id_len.to_be_bytes());
             data.extend_from_slice(&self.credential_id);
@@ -207,7 +164,6 @@ mod webauthn_helper {
             data
         }
 
-        /// Builds `(clientDataJSON, attestationObject)` bytes for a "none" attestation.
         pub fn build_registration_response(
             &self,
             challenge: &[u8],
@@ -216,8 +172,6 @@ mod webauthn_helper {
             self.build_registration_response_with_extensions(challenge, origin, &[])
         }
 
-        /// As [`Self::build_registration_response`], with authenticator
-        /// extension outputs in the authenticator data.
         pub fn build_registration_response_with_extensions(
             &self,
             challenge: &[u8],
@@ -255,12 +209,6 @@ mod webauthn_helper {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-5 — Reserved slugs + org-delete cooldown
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A-5 test 1: Creating an org with slug "admin" (in the default reserved list)
-/// must be rejected with `ReservedSlug`.
 #[test]
 fn a5_reserved_slug_admin_rejected_for_org() {
     let fx = EngineFixture::new(IdentityConfig {
@@ -294,11 +242,8 @@ fn a5_reserved_slug_admin_rejected_for_org() {
     );
 }
 
-/// A-5 test 2: After deleting an org the slug immediately enters the cooldown
-/// window. A second create with the same slug must return `SlugInCooldown`.
 #[test]
 fn a5_deleted_org_slug_enters_cooldown() {
-    // Use a non-zero cooldown (30 days) so the window does not expire immediately.
     let cooldown_secs = 30 * 86_400u64;
     let fx = EngineFixture::new(IdentityConfig {
         slug_cooldown_secs: cooldown_secs,
@@ -313,7 +258,6 @@ fn a5_deleted_org_slug_enters_cooldown() {
         })
         .expect("create realm");
 
-    // Create an org then immediately delete it.
     let org = fx
         .identity()
         .create_organization(
@@ -330,7 +274,6 @@ fn a5_deleted_org_slug_enters_cooldown() {
         .delete_organization(realm.id(), org.id())
         .expect("delete org");
 
-    // Immediately re-creating with the same slug must be blocked.
     let err = fx
         .identity()
         .create_organization(
@@ -349,9 +292,6 @@ fn a5_deleted_org_slug_enters_cooldown() {
     );
 }
 
-/// A-5 test 3: A custom operator-configured slug ("mycompany") is permanently
-/// reserved and may not be used for an org even though it is not in the
-/// built-in reserved list.
 #[test]
 fn a5_custom_reserved_slug_rejected() {
     let fx = EngineFixture::new(IdentityConfig {
@@ -385,12 +325,6 @@ fn a5_custom_reserved_slug_rejected() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-6 — Bootstrap endpoint availability
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A-6 test 4: In production mode (`AppState::new`) the bootstrap endpoint
-/// must be completely absent from the routing table (router-level 404, empty body).
 #[tokio::test]
 async fn a6_bootstrap_returns_404_in_production_mode() {
     let harness = common::TestHarness::in_process()
@@ -421,8 +355,6 @@ async fn a6_bootstrap_returns_404_in_production_mode() {
         "bootstrap endpoint must return 404 in production mode"
     );
 
-    // Axum's unregistered-route fallback has an empty body, distinguishing it
-    // from a handler-level 404 (which would carry a JSON body).
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("read body");
@@ -432,8 +364,6 @@ async fn a6_bootstrap_returns_404_in_production_mode() {
     );
 }
 
-/// A-6 test 5: In dev mode (`AppState::new_dev`) the bootstrap endpoint must
-/// be registered and return 200 with a JSON body containing the admin credentials.
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a6_bootstrap_returns_200_in_dev_mode() {
@@ -475,14 +405,6 @@ async fn a6_bootstrap_returns_200_in_dev_mode() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-14 — Per-tenant TTL hard caps
-//
-// These tests call `RealmYamlConfig::to_realm_config` directly, which is the
-// validation gate executed at startup when the operator's `hearth.yaml` is
-// applied. The test validates that the A-14 cap is enforced at that layer.
-// ─────────────────────────────────────────────────────────────────────────────
-
 fn realm_yaml_with_token_ttls(
     password_reset_token_ttl: Option<&str>,
     magic_link_ttl: Option<&str>,
@@ -502,8 +424,6 @@ fn realm_yaml_with_token_ttls(
     }
 }
 
-/// A-14 test 6: `password_reset_token_ttl` set to 2h (above the 1h cap) without
-/// `allow_unsafe_ttl` must produce a validation error at config-load time.
 #[test]
 fn a14_password_reset_ttl_exceeding_1h_cap_is_rejected() {
     let yaml = realm_yaml_with_token_ttls(Some("2h"), None, false);
@@ -521,8 +441,6 @@ fn a14_password_reset_ttl_exceeding_1h_cap_is_rejected() {
     );
 }
 
-/// A-14 test 7: `magic_link_ttl` set to 1h (above the 30m cap) without
-/// `allow_unsafe_ttl` must produce a validation error at config-load time.
 #[test]
 fn a14_magic_link_ttl_exceeding_30m_cap_is_rejected() {
     let yaml = realm_yaml_with_token_ttls(None, Some("1h"), false);
@@ -539,8 +457,6 @@ fn a14_magic_link_ttl_exceeding_30m_cap_is_rejected() {
     );
 }
 
-/// A-14 test 8: With `allow_unsafe_ttl = true` both caps are lifted; the same
-/// oversized TTL values that would otherwise fail must be accepted.
 #[test]
 fn a14_allow_unsafe_ttl_bypasses_both_caps() {
     let yaml = realm_yaml_with_token_ttls(Some("12h"), Some("2h"), true);
@@ -548,17 +464,6 @@ fn a14_allow_unsafe_ttl_bypasses_both_caps() {
         .expect("allow_unsafe_ttl = true must accept any TTL value");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-13 — WebAuthn AAGUID allowlist + "none" attestation policy (integration)
-//
-// These tests call the full `IdentityEngine::complete_webauthn_registration`
-// path using the mock authenticator above. The realm's `RealmConfig` is updated
-// with the desired `WebAuthnAttestationPolicy` before completing registration.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A-13 test 9: When the realm's `aaguid_allowlist` is non-empty and the
-/// authenticator's AAGUID (all-zero) is not in the list,
-/// `complete_webauthn_registration` must return `AttestationPolicyViolation`.
 #[tokio::test]
 async fn a13_aaguid_not_in_allowlist_is_rejected() {
     let harness = common::TestHarness::in_process()
@@ -574,8 +479,6 @@ async fn a13_aaguid_not_in_allowlist_is_rejected() {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    // Configure the realm to only allow a specific AAGUID that does NOT match
-    // the all-zero AAGUID emitted by the mock authenticator.
     let non_matching_aaguid = "d8522d9f-575b-4866-88a9-ba99fa02f35b";
     harness
         .identity()
@@ -584,7 +487,7 @@ async fn a13_aaguid_not_in_allowlist_is_rejected() {
             &UpdateRealmRequest {
                 config: Some(RealmConfig {
                     webauthn_attestation: Some(WebAuthnAttestationPolicy {
-                        allow_none: true, // "none" attestation is allowed; AAGUID check is what matters
+                        allow_none: true,
                         aaguid_allowlist: vec![non_matching_aaguid.to_string()],
                         require_prf: false,
                         require_large_blob: false,
@@ -648,9 +551,6 @@ async fn a13_aaguid_not_in_allowlist_is_rejected() {
     );
 }
 
-/// A-13 test 10: When the realm's policy sets `allow_none = false` and the
-/// authenticator uses "none" attestation format,
-/// `complete_webauthn_registration` must return `AttestationPolicyViolation`.
 #[tokio::test]
 async fn a13_none_attestation_rejected_when_not_allowed() {
     let harness = common::TestHarness::in_process()
@@ -666,8 +566,6 @@ async fn a13_none_attestation_rejected_when_not_allowed() {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    // Forbid "none" attestation; empty AAGUID allowlist means any AAGUID is
-    // accepted, so only the "none" format check will trigger.
     harness
         .identity()
         .update_realm(
@@ -675,7 +573,7 @@ async fn a13_none_attestation_rejected_when_not_allowed() {
             &UpdateRealmRequest {
                 config: Some(RealmConfig {
                     webauthn_attestation: Some(WebAuthnAttestationPolicy {
-                        allow_none: false, // "none" attestation is prohibited
+                        allow_none: false,
                         aaguid_allowlist: vec![],
                         require_prf: false,
                         require_large_blob: false,
@@ -717,7 +615,6 @@ async fn a13_none_attestation_rejected_when_not_allowed() {
         )
         .expect("start webauthn registration");
 
-    // The mock authenticator always uses "none" attestation format.
     let (client_data_json, attestation_object) =
         authenticator.build_registration_response(&challenge, origin);
 
@@ -740,10 +637,6 @@ async fn a13_none_attestation_rejected_when_not_allowed() {
     );
 }
 
-/// Registers a mock credential in a fresh realm whose attestation policy sets
-/// `require_prf` / `require_large_blob`, with the given authenticator
-/// extension outputs and client extension results. Returns the result and
-/// the number of credentials the user holds afterwards.
 async fn a13_register_under_extension_policy(
     require_prf: bool,
     require_large_blob: bool,
@@ -860,7 +753,6 @@ fn assert_policy_accepted(result: (Result<(), IdentityError>, usize), case: &str
     assert_eq!(stored, 1, "{case}: the credential is stored");
 }
 
-/// A-13: `require_prf` is not satisfied by largeBlob support.
 #[tokio::test]
 async fn a13_require_prf_refuses_an_authenticator_reporting_only_large_blob() {
     assert_policy_refused(
@@ -879,8 +771,6 @@ async fn a13_require_prf_refuses_an_authenticator_reporting_only_large_blob() {
     );
 }
 
-/// A-13: `hmac-secret` in the authenticator data (the CTAP2 form of PRF)
-/// satisfies `require_prf`.
 #[tokio::test]
 async fn a13_require_prf_accepts_hmac_secret() {
     assert_policy_accepted(
@@ -895,8 +785,6 @@ async fn a13_require_prf_accepts_hmac_secret() {
     );
 }
 
-/// A-13: `require_large_blob` reads the client's `largeBlob.supported`
-/// output, and PRF support does not satisfy it.
 #[tokio::test]
 async fn a13_require_large_blob_reads_client_extension_results() {
     assert_policy_refused(
@@ -919,9 +807,6 @@ async fn a13_require_large_blob_reads_client_extension_results() {
     );
 }
 
-/// The WebAuthn ceremony bodies refuse fields they do not declare (`422`),
-/// while a body with only declared fields — `client_extension_results`
-/// included — gets past body parsing.
 #[tokio::test]
 async fn webauthn_bodies_refuse_unknown_fields() {
     let harness = common::TestHarness::in_process()
@@ -1014,7 +899,6 @@ async fn webauthn_bodies_refuse_unknown_fields() {
     }
 }
 
-/// A-13: with both required, each is checked on its own.
 #[tokio::test]
 async fn a13_require_prf_and_large_blob_are_independent() {
     assert_policy_refused(
@@ -1043,12 +927,6 @@ async fn a13_require_prf_and_large_blob_are_independent() {
     );
 }
 
-/// Builds a bootstrap request that carries a loopback `ConnectInfo`.
-///
-/// The dev-only routes are loopback-gated (audit §4.7#2, task 20.1) and the
-/// guard reads the socket peer straight out of `ConnectInfo`, treating its
-/// absence as remote — `tower::oneshot` installs none. Every real serve path
-/// sets it, so a test that drives the router directly has to supply it.
 #[cfg(feature = "dev-endpoints")]
 fn loopback_bootstrap_request() -> Request<Body> {
     let mut req = Request::builder()

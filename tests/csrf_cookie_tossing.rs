@@ -1,20 +1,3 @@
-//! Cookie-tossing resistance for the `/ui` double-submit CSRF token
-//! (production-readiness task 21.4, audit §4.23#3).
-//!
-//! A sibling host on the same registrable domain (`evil.example.com` when
-//! Hearth is at `admin.example.com`) can `Set-Cookie: hearth_ui_csrf=...;
-//! Domain=.example.com`. The browser then sends **two** `hearth_ui_csrf`
-//! cookies on every request to Hearth, and RFC 6265 lets the attacker control
-//! which one is serialised first (longer `Path` wins; equal paths tie-break on
-//! creation time). If the server reads the *first* match positionally, the
-//! attacker can make the double-submit check compare their own chosen value
-//! against itself and the forgery passes.
-//!
-//! The defence asserted here: a request carrying more than one
-//! `hearth_ui_csrf` cookie is refused outright, on every reader —
-//! the `_csrf` form field path, the `X-CSRF-Token` header path, and the
-//! pre-auth login form. Exactly one cookie must be present.
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -33,9 +16,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [77u8; 32];
-/// The genuine token the server issued and the console echoes back.
 const REAL: &str = "genuine-csrf-token-value";
-/// The value a sibling-domain attacker tosses in and also puts in the body.
 const TOSSED: &str = "attacker-chosen-value";
 
 struct Rig {
@@ -60,7 +41,7 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-#[allow(clippy::too_many_lines)] // mirrors the shared admin-UI rig
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -186,8 +167,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// Builds the `Cookie` header: session cookie plus whatever CSRF cookies the
-/// caller wants, in the order given.
 fn cookie_header(rig: &Rig, csrf_values: &[&str]) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -254,9 +233,6 @@ async fn post_with_header(rig: &Rig, uri: &str, cookie: String, token: &str) -> 
         .status()
 }
 
-/// The attack: the tossed cookie is serialised FIRST, and the attacker puts
-/// the same value in the `_csrf` field. A positional first-match read compares
-/// the attacker's value to itself and lets the forgery through.
 #[tokio::test]
 async fn tossed_csrf_cookie_first_cannot_forge_a_form_mutation() {
     let rig = build_rig();
@@ -274,8 +250,6 @@ async fn tossed_csrf_cookie_first_cannot_forge_a_form_mutation() {
     );
 }
 
-/// Same attack with the tossed cookie serialised LAST — a "read the last one"
-/// fix would be just as forgeable, so this must be refused too.
 #[tokio::test]
 async fn tossed_csrf_cookie_last_cannot_forge_a_form_mutation() {
     let rig = build_rig();
@@ -293,9 +267,6 @@ async fn tossed_csrf_cookie_last_cannot_forge_a_form_mutation() {
     );
 }
 
-/// Even echoing the GENUINE token must fail while a duplicate is present:
-/// the server cannot tell which cookie the browser will hand the page, so the
-/// only safe answer with two cookies is refusal.
 #[tokio::test]
 async fn duplicate_csrf_cookie_refuses_even_the_genuine_token() {
     let rig = build_rig();
@@ -313,7 +284,6 @@ async fn duplicate_csrf_cookie_refuses_even_the_genuine_token() {
     );
 }
 
-/// The `X-CSRF-Token` reader (`RequireCsrf`) must apply the same rule.
 #[tokio::test]
 async fn tossed_csrf_cookie_cannot_forge_a_header_mutation() {
     let rig = build_rig();
@@ -331,8 +301,6 @@ async fn tossed_csrf_cookie_cannot_forge_a_header_mutation() {
     );
 }
 
-/// Cookies split across two `Cookie` headers (legal on the wire, and what some
-/// proxies emit) must be counted together, not per-header.
 #[tokio::test]
 async fn duplicate_csrf_cookie_split_across_headers_is_refused() {
     let rig = build_rig();
@@ -359,7 +327,6 @@ async fn duplicate_csrf_cookie_split_across_headers_is_refused() {
     );
 }
 
-/// Regression guard: with exactly one cookie the real console still works.
 #[tokio::test]
 async fn single_csrf_cookie_still_passes_the_guard() {
     let rig = build_rig();

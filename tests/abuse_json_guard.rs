@@ -1,13 +1,3 @@
-//! Integration tests for the A-21 JSON parse-bomb guard middleware.
-//!
-//! Verifies that `POST`/`PUT`/`PATCH` requests with `Content-Type:
-//! application/json` are rejected with HTTP 400 when the JSON body exceeds
-//! [`hearth::abuse::guards::MAX_JSON_DEPTH`] nesting levels or
-//! [`hearth::abuse::guards::MAX_JSON_ARRAY_LEN`] array items.
-//!
-//! A-22 (decompression-bomb) is not tested here because Hearth does not
-//! install an inbound gzip decompressor — see openspec/specs/abuse-prevention/spec.md for rationale.
-
 mod common;
 
 use std::sync::Arc;
@@ -41,12 +31,6 @@ fn json_array_with_n_elements(n: usize) -> Vec<u8> {
     format!("[{}]", elements.join(",")).into_bytes()
 }
 
-// ===== A-21: depth guard =====
-
-/// Deeply nested JSON body must be rejected with 400 before handler logic.
-///
-/// Even though /admin/users requires auth, the guard runs in a route_layer
-/// before any handler extractor executes, so it returns 400 rather than 401.
 #[tokio::test]
 async fn a21_deeply_nested_json_rejected() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -72,7 +56,6 @@ async fn a21_deeply_nested_json_rejected() {
         "guard must reject JSON nesting depth > MAX_JSON_DEPTH"
     );
 
-    // Verify the error message identifies the guard, not a handler error.
     let bytes = axum::body::to_bytes(resp.into_body(), 65_536)
         .await
         .expect("body");
@@ -84,7 +67,6 @@ async fn a21_deeply_nested_json_rejected() {
     );
 }
 
-/// JSON body at exactly the maximum depth must pass the guard.
 #[tokio::test]
 async fn a21_json_at_exact_max_depth_passes_guard() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -104,7 +86,6 @@ async fn a21_json_at_exact_max_depth_passes_guard() {
         .await
         .expect("response");
 
-    // Guard passes; handler returns 401 (no auth token) — not 400 from the guard.
     assert_ne!(
         resp.status(),
         StatusCode::BAD_REQUEST,
@@ -112,7 +93,6 @@ async fn a21_json_at_exact_max_depth_passes_guard() {
     );
 }
 
-/// A JSON array with too many elements must be rejected.
 #[tokio::test]
 async fn a21_huge_json_array_rejected() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -148,7 +128,6 @@ async fn a21_huge_json_array_rejected() {
     );
 }
 
-/// A normal, shallow JSON body must not be rejected by the guard.
 #[tokio::test]
 async fn a21_normal_json_passes_guard() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -168,7 +147,6 @@ async fn a21_normal_json_passes_guard() {
         .await
         .expect("response");
 
-    // Guard passes; handler enforces auth → 401, not 400.
     assert_ne!(
         resp.status(),
         StatusCode::BAD_REQUEST,
@@ -176,13 +154,11 @@ async fn a21_normal_json_passes_guard() {
     );
 }
 
-/// Non-JSON content type must skip the guard entirely.
 #[tokio::test]
 async fn a21_non_json_content_type_skips_guard() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let app = build_app(&h);
 
-    // Content that looks like deeply nested JSON but is sent as text/plain.
     let body = deeply_nested_json(MAX_JSON_DEPTH + 10);
 
     let resp = app
@@ -197,13 +173,10 @@ async fn a21_non_json_content_type_skips_guard() {
         .await
         .expect("response");
 
-    // Guard should not fire for non-JSON content type.
-    // Handler may return 415 (Unsupported Media Type) or 401, but not 400 from the guard.
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 65_536)
         .await
         .expect("body");
-    // If 400, the error must NOT be from the depth guard.
     if status == StatusCode::BAD_REQUEST {
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
         let error_str = json["error"].as_str().unwrap_or("");
@@ -214,7 +187,6 @@ async fn a21_non_json_content_type_skips_guard() {
     }
 }
 
-/// GET requests (no body) must not trigger the guard.
 #[tokio::test]
 async fn a21_get_request_skips_guard() {
     let h = common::TestHarness::in_process().await.expect("harness");

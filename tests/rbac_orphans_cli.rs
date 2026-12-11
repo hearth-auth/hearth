@@ -1,12 +1,3 @@
-//! `hearth rbac orphans list` and `purge` through the real CLI (#618).
-//!
-//! An orphan is a stored reference to a registry entry that `hearth.yaml` no
-//! longer declares: here, a user's extra grant of a permission whose record
-//! is archived (custom-permissions spec, "Maintenance commands manage the
-//! registry and its orphans"). The commands scanned every extra grant in the
-//! system realm, whatever `--realm` said, and the purge deleted each one
-//! without an audit event.
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
@@ -29,11 +20,7 @@ struct Engines {
     audit: Arc<dyn AuditEngine>,
 }
 
-/// Opens the engines on `dir`, as the CLI does.
 fn open(dir: &Path) -> Engines {
-    // The storage layer seals each realm's data key under HEARTH_MASTER_KEY;
-    // the CLI child process runs with the same one. nextest runs each test in
-    // its own process, so this cannot race a sibling test.
     #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
@@ -70,7 +57,6 @@ fn open(dir: &Path) -> Engines {
     }
 }
 
-/// Runs the `hearth` binary; returns its exit code and its whole output.
 fn hearth(args: &[&str]) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hearth"))
         .args(args)
@@ -97,9 +83,6 @@ struct Seeded {
     user: UserId,
 }
 
-/// Realm `orphanco` declares `docs.read`. It declared `docs.archive` too,
-/// until `hearth.yaml` dropped it, so that record is archived. One user
-/// holds both as extra grants.
 fn seed(dir: &Path) -> Seeded {
     let e = open(dir);
     let realm = e
@@ -151,7 +134,6 @@ fn seed(dir: &Path) -> Seeded {
     }
 }
 
-/// The user's extra permissions, sorted.
 fn extra_permissions(e: &Engines, s: &Seeded) -> Vec<String> {
     let mut names: Vec<String> = e
         .rbac

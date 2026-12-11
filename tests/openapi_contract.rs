@@ -1,21 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Contract test: `docs/api/openapi.json` describes the REST admin JSON the
-//! server really sends and accepts (OpenSpec `sdk-standard-libraries` 1.2).
-//!
-//! The four SDK admin clients are generated from the merged spec, so a spec
-//! that disagrees with a handler ships a client that cannot talk to the
-//! server. Each call below goes through the real router and is checked
-//! against the merged spec:
-//!
-//! - the response status is documented for the operation;
-//! - every key of a JSON object is a declared property (unless the schema
-//!   allows `additionalProperties`), every `required` property is present,
-//!   and every value has the declared type (`null` only where `nullable`);
-//! - the request body the test sends uses only declared properties.
-//!
-//! The checker is hand-written and small: it follows `$ref`, `items`,
-//! `properties`, `additionalProperties`, `required`, `type`, `nullable` and
-//! string `enum`, which is all the admin schemas use.
 
 mod cluster_fixture;
 mod common;
@@ -38,8 +21,6 @@ use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
-// ── the checker ──────────────────────────────────────────────────────────────
-
 struct Spec(Value);
 
 impl Spec {
@@ -47,7 +28,6 @@ impl Spec {
         Self(serde_json::from_str(MERGED_SPEC_JSON).expect("merged spec is JSON"))
     }
 
-    /// Follows a `$ref` chain to the schema it names.
     fn resolve<'a>(&'a self, mut schema: &'a Value) -> &'a Value {
         while let Some(r) = schema.get("$ref").and_then(Value::as_str) {
             let name = r.trim_start_matches("#/components/schemas/");
@@ -57,8 +37,6 @@ impl Spec {
         schema
     }
 
-    /// The path template that matches `path` (fewest parameters wins, so
-    /// `/admin/users/bulk` beats `/admin/users/{id}`).
     fn template(&self, path: &str) -> Option<String> {
         let segs: Vec<&str> = path.split('/').collect();
         let mut best: Option<(usize, String)> = None;
@@ -83,7 +61,6 @@ impl Spec {
         best.map(|(_, t)| t)
     }
 
-    /// Checks `value` against `schema`, appending each mismatch to `errs`.
     fn check(&self, value: &Value, schema: &Value, at: &str, errs: &mut Vec<String>) {
         let schema = self.resolve(schema);
         if value.is_null() {
@@ -145,7 +122,6 @@ impl Spec {
         }
     }
 
-    /// Checks one exchange: request body, documented status, response body.
     fn exchange(
         &self,
         method: &str,
@@ -155,8 +131,6 @@ impl Spec {
         resp: &Value,
         errs: &mut Vec<String>,
     ) {
-        // Messages name the route template, never the concrete path: the
-        // path carries test ids, and CodeQL treats them as sensitive data.
         let path_only = path.split('?').next().unwrap();
         let Some(tmpl) = self.template(path_only) else {
             errs.push(format!("{method} <a path not in the spec> → {status}"));
@@ -196,10 +170,6 @@ impl Spec {
     }
 }
 
-// ── the checker checks ───────────────────────────────────────────────────────
-
-/// The checker must catch what it claims to catch, or every green run below
-/// is vacuous.
 #[test]
 fn checker_reports_undeclared_missing_and_mistyped_values() {
     let spec = Spec(json!({
@@ -246,8 +216,6 @@ fn checker_reports_undeclared_missing_and_mistyped_values() {
     assert_eq!(ok, Vec::<String>::new());
 }
 
-// ── fixture ──────────────────────────────────────────────────────────────────
-
 fn system_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
@@ -257,7 +225,6 @@ struct Fixture {
     app: axum::Router,
     spec: Spec,
     errs: Vec<String>,
-    /// The realm (`X-Realm-ID`) and bearer token requests are sent with.
     caller: Option<(RealmId, String)>,
 }
 
@@ -266,8 +233,6 @@ impl Fixture {
         Self::build(None).await
     }
 
-    /// A fixture whose router serves the `/admin/cluster/*` routes of
-    /// `cluster`, as a node of it.
     async fn with_cluster(cluster: Arc<ClusterEngine>) -> Self {
         Self::build(Some(cluster)).await
     }
@@ -275,7 +240,6 @@ impl Fixture {
     async fn build(cluster: Option<Arc<ClusterEngine>>) -> Self {
         let h = common::TestHarness::in_process().await.expect("harness");
         h.rbac().seed_realm(&system_realm()).expect("seed system");
-        // A log-only transport, so the password-email route can answer 200.
         let email = EmailService::new(
             Arc::new(LoggingEmailSender::new()),
             "Hearth".to_string(),
@@ -333,13 +297,11 @@ impl Fixture {
         .clone()
     }
 
-    /// Sends the next requests as a fresh `realm.admin` of `realm`.
     fn act_as_admin_of(&mut self, realm: &RealmId) {
         let token = self.admin_token(realm);
         self.caller = Some((realm.clone(), token));
     }
 
-    /// A token for a fresh `realm.admin` of `realm`.
     fn admin_token(&self, realm: &RealmId) -> String {
         let user = self.user(realm);
         let role = self
@@ -373,8 +335,6 @@ impl Fixture {
             .to_string()
     }
 
-    /// Sends one request as `caller` and checks it against the spec.
-    /// Returns the response body (`null` when empty).
     async fn call(&mut self, method: &str, path: &str, body: Option<Value>, expect: u16) -> Value {
         let (status, value) = self.send(method, path, body).await;
         let route = self
@@ -385,8 +345,6 @@ impl Fixture {
         value
     }
 
-    /// Sends one request as `caller`, checks it against the spec, and
-    /// returns the status and the response body (`null` when empty).
     async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         let (status, value) = self.request(method, path, body.as_ref()).await;
         self.spec
@@ -411,9 +369,6 @@ impl Fixture {
         (status, value)
     }
 
-    /// Sends `method path` until the leader no longer refuses it because the
-    /// learner is not caught up (each refusal is checked too), and returns
-    /// the first other answer.
     async fn send_past_catch_up(
         &mut self,
         method: &str,
@@ -457,7 +412,6 @@ impl Fixture {
         self.call("DELETE", path, None, 204).await;
     }
 
-    /// Fails the test with every mismatch collected so far.
     fn assert_no_mismatch(&self) {
         assert!(
             self.errs.is_empty(),
@@ -468,18 +422,12 @@ impl Fixture {
     }
 }
 
-/// `v[key]` as a string; panics when it is not one.
 fn s(v: &Value, key: &str) -> String {
     v[key]
         .as_str()
         .unwrap_or_else(|| panic!("no string {key} in {v}"))
         .to_string()
 }
-
-// ── the contract ─────────────────────────────────────────────────────────────
-//
-// Each test drives the operations an SDK admin client calls, through the
-// router, against the merged spec.
 
 #[tokio::test]
 async fn users_and_applications_match_the_spec() {
@@ -503,7 +451,6 @@ async fn users_and_applications_match_the_spec() {
     let uid = s(&user, "id");
     f.get("/admin/users?limit=10").await;
     f.get(&format!("/admin/users/{uid}")).await;
-    // pbjson decodes this body: enums take their proto names.
     let patch = json!({"display_name": "Renamed", "status": "USER_STATUS_ACTIVE"});
     f.patch(&format!("/admin/users/{uid}"), patch).await;
     let password_email = format!("/admin/users/{uid}/password-email");
@@ -638,7 +585,6 @@ async fn organizations_match_the_spec() {
     f.get(&roles).await;
     f.delete(&format!("{roles}/contract-reader")).await;
 
-    // Suspend last: a suspended organization takes no new members.
     let update = json!({"display_name": "Contract Org 2", "status": "suspended"});
     f.patch(&format!("/admin/organizations/{oid}"), update)
         .await;
@@ -651,12 +597,10 @@ async fn audit_and_realms_match_the_spec() {
     let mut f = Fixture::new().await;
     let realm = f.realm();
     f.act_as_admin_of(&realm);
-    // Something to audit.
     f.post("/admin/roles", json!({"name": "audited"}), 201)
         .await;
     f.get("/admin/audit").await;
 
-    // A system-realm operator manages another realm.
     f.act_as_admin_of(&system_realm());
     let tid = realm.as_uuid().to_string();
     f.get("/admin/realms").await;
@@ -668,9 +612,6 @@ async fn audit_and_realms_match_the_spec() {
     f.assert_no_mismatch();
 }
 
-// ── cluster membership (cluster-membership-changes 3.8) ──────────────────────
-
-/// Each `/admin/cluster/members` route, with a body the spec accepts.
 fn members_calls() -> [(&'static str, &'static str, Option<Value>); 5] {
     [
         ("GET", "/admin/cluster/members", None),
@@ -689,8 +630,6 @@ fn members_calls() -> [(&'static str, &'static str, Option<Value>); 5] {
     ]
 }
 
-/// On a single node, each members route answers a tenant-realm admin `403`
-/// and a system-realm admin `503`, as the spec says.
 #[tokio::test]
 async fn the_members_routes_on_a_single_node_match_the_spec() {
     let mut f = Fixture::new().await;
@@ -706,8 +645,6 @@ async fn the_members_routes_on_a_single_node_match_the_spec() {
     f.assert_no_mismatch();
 }
 
-/// On the leader of a three-node cluster, each members route answers its
-/// success, a `400`, a `413` and its `409` refusals as the spec says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn on_a_cluster_the_members_routes_match_the_spec() {
     let mut cluster = ThreeNodes::start().await;

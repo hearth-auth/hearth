@@ -1,10 +1,3 @@
-//! Integration tests for realm RBAC seeding.
-//!
-//! Scenarios:
-//! - fresh realm has seed roles + permissions installed
-//! - seed is idempotent
-//! - startup reconciliation repairs unseeded realms
-
 mod common;
 
 use hearth::core::RealmId;
@@ -56,14 +49,10 @@ async fn realm_admin_role_has_hearth_admin_permission() {
     );
 }
 
-/// Verifies that `reconcile_rbac_seeds` repairs realms that were created
-/// without seeding — i.e. the "silent failure" scenario this bug describes.
 #[tokio::test]
 async fn reconcile_rbac_seeds_repairs_unseeded_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
-    // Create a realm WITHOUT calling seed_realm — simulates a creation-time
-    // seed failure that was previously only warn!()-logged.
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -73,7 +62,6 @@ async fn reconcile_rbac_seeds_repairs_unseeded_realm() {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    // Confirm no seed roles exist yet.
     let before = h
         .rbac()
         .get_role_by_name(&realm_id, "realm.admin")
@@ -83,10 +71,8 @@ async fn reconcile_rbac_seeds_repairs_unseeded_realm() {
         "realm.admin should not exist before reconcile"
     );
 
-    // Run startup reconciliation.
     hearth::identity::reconcile::reconcile_rbac_seeds(h.identity(), h.rbac());
 
-    // Seed roles must now be present.
     for name in SEED_ROLE_NAMES {
         let role = h
             .rbac()
@@ -102,7 +88,6 @@ async fn seed_is_idempotent() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = RealmId::generate();
     h.rbac().seed_realm(&realm).expect("seed #1");
-    // Capture role IDs after the first seed.
     let before: Vec<(String, _)> = SEED_ROLE_NAMES
         .iter()
         .map(|n| {
@@ -115,7 +100,6 @@ async fn seed_is_idempotent() {
         })
         .collect();
     h.rbac().seed_realm(&realm).expect("seed #2 idempotent");
-    // IDs must be stable across re-seed — proves no duplication.
     for (name, id) in before {
         let r = h
             .rbac()

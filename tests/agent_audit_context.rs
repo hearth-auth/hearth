@@ -1,12 +1,3 @@
-//! #632, part 1 (OpenSpec `fix-spec-drift-defects` tasks 2.2, 2.3 and 3.1):
-//! agent audit events carry the delegation context (`agent-identity`,
-//! "Agent audit events carry the delegation context").
-//!
-//! - The `AgentDelegation` event records the full `delegation_chain`: the
-//!   user, then each earlier actor, then the new actor.
-//! - An allowed `POST /v1/tools/invoke` records `actor`, `tool` and
-//!   `token_jti`, so an audit query by tool finds it.
-
 mod common;
 
 use hearth::audit::{AuditAction, AuditEvent, AuditQuery};
@@ -49,7 +40,6 @@ fn make_user(identity: &dyn IdentityEngine, realm: &RealmId) -> UserId {
         .clone()
 }
 
-/// A user access token with `SCOPE`.
 fn user_token(identity: &dyn IdentityEngine, realm: &RealmId, user: &UserId) -> String {
     let session = identity
         .create_session(realm, user, &SessionContext::default())
@@ -72,7 +62,6 @@ fn user_token(identity: &dyn IdentityEngine, realm: &RealmId, user: &UserId) -> 
         .to_string()
 }
 
-/// A new exchanging client and its `client_credentials` actor token.
 fn actor_client(identity: &dyn IdentityEngine, realm: &RealmId) -> (ClientId, String) {
     const SECRET: &str = "agent-audit-secret!";
     let client_id = identity
@@ -114,7 +103,6 @@ fn actor_client(identity: &dyn IdentityEngine, realm: &RealmId) -> (ClientId, St
     (client_id, token)
 }
 
-/// Exchanges `subject_token` as a new actor client and returns the new token.
 fn exchange(identity: &dyn IdentityEngine, realm: &RealmId, subject_token: String) -> String {
     let (client_id, actor_token) = actor_client(identity, realm);
     identity
@@ -148,9 +136,6 @@ fn events(h: &common::TestHarness, realm: &RealmId, action: AuditAction) -> Vec<
         .expect("query audit")
 }
 
-/// Scenario "Regression — the delegation event lacks the chain": a token
-/// exchanged from a token whose `act` chain already names actor A records
-/// user U, actor A and the new actor, in that order.
 #[tokio::test]
 async fn the_delegation_event_records_the_full_chain() {
     let h = common::TestHarness::in_process().await.expect("setup");
@@ -181,7 +166,6 @@ async fn the_delegation_event_records_the_full_chain() {
     );
 }
 
-/// Scenario "Regression — an allowed tool invocation has no context".
 #[tokio::test]
 async fn an_allowed_tool_invocation_records_its_context() {
     let h = common::TestHarness::server_with_agent_approval()

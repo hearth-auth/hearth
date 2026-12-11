@@ -1,14 +1,3 @@
-//! Integration tests for the OAuth consent flow:
-//!
-//! * Browser-facing `GET /ui/oauth/authorize` entry point
-//! * `GET|POST /ui/oauth/consent` interstitial
-//! * Self-service consent listing at `/ui/account/applications`
-//! * Admin consent visibility under `/ui/admin/users/{id}/consents`
-//! * REST/JSON `/oauth/consents` and `/admin/users/{id}/consents`
-//! * RFC 6749 §4.1.2.1 error redirect compliance
-//! * OIDC Core §3.1.2.1 `prompt=none|consent` semantics
-//! * Adversarial: CSRF, cross-user ticket replay, scope tampering, realm isolation
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -53,13 +42,11 @@ struct Rig {
     alice_session: SessionId,
     bob_id: UserId,
     bob_session: SessionId,
-    /// Client that requires consent (standard 3rd-party).
     untrusted_client: OAuthClient,
-    /// Client with `require_consent=false` (first-party / trusted).
     trusted_client: OAuthClient,
 }
 
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -136,8 +123,6 @@ fn build_rig() -> Rig {
                 grant_types: vec!["authorization_code".to_string()],
                 require_consent: false,
                 client_logo_url: None,
-                // Per openspec/specs/custom-permissions/spec.md the consent gate is driven by
-                // `trust_level`. FirstParty bypasses the consent ceremony.
                 trust_level: hearth::identity::oidc::ClientTrustLevel::FirstParty,
                 ..Default::default()
             },
@@ -234,7 +219,6 @@ fn auth_cookie(realm_id: &RealmId, session_id: &SessionId, csrf: &str) -> String
     )
 }
 
-/// Appends the MAC-signed ticket cookie to an existing cookie header.
 fn with_ticket_cookie(base: &str, user_id: &UserId, ticket: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -253,12 +237,10 @@ async fn body_utf8(response: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf-8")
 }
 
-/// Extracts the ticket cookie value from any Set-Cookie header in the response.
 fn ticket_from_response(resp: &axum::response::Response) -> Option<String> {
     for v in resp.headers().get_all(header::SET_COOKIE) {
         let s = v.to_str().ok()?;
         if let Some(rest) = s.strip_prefix("hearth_ui_oauth_ticket=") {
-            // value is before `;` and before `.` (ticket.mac)
             let value = rest.split(';').next()?;
             let ticket = value.split('.').next()?;
             return Some(ticket.to_string());
@@ -274,9 +256,6 @@ fn location_header(resp: &axum::response::Response) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Where a consent POST sends the browser: the target of the continue page's
-/// `Refresh: 0;url=…` header (`form-action-safe-sign-in`). A form POST no
-/// longer answers with a `Location` redirect.
 fn continue_target(resp: &axum::response::Response) -> Option<String> {
     resp.headers()
         .get(header::REFRESH)
@@ -285,7 +264,6 @@ fn continue_target(resp: &axum::response::Response) -> Option<String> {
         .map(|(_, url)| url.to_string())
 }
 
-/// PKCE S256 challenge for the test verifier below.
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -293,8 +271,6 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 const TEST_PKCE_VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 
-/// Builds an authorize URL with the standard params against a given client.
-/// PKCE S256 is always included — required for public clients (RFC 9700).
 fn authorize_url(
     client_id: &hearth::identity::OAuthClient,
     scope: &str,
@@ -330,17 +306,12 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-// ==========================================================================
-// Consent flow
-// ==========================================================================
-
 #[tokio::test]
 async fn first_time_flow_shows_consent_then_issues_code() {
     let rig = build_rig();
     let csrf = "csrf-1";
     let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
 
-    // 1. GET /ui/oauth/authorize → 303 to /ui/oauth/consent with ticket cookie.
     let resp = rig
         .app
         .clone()
@@ -358,7 +329,6 @@ async fn first_time_flow_shows_consent_then_issues_code() {
     assert_eq!(location_header(&resp).as_deref(), Some("/ui/oauth/consent"));
     let ticket = ticket_from_response(&resp).expect("ticket cookie");
 
-    // 2. GET /ui/oauth/consent with ticket cookie → renders the prompt.
     let cookie2 = with_ticket_cookie(&cookie, &rig.alice_id, &ticket);
     let resp = rig
         .app
@@ -379,7 +349,6 @@ async fn first_time_flow_shows_consent_then_issues_code() {
     assert!(body.contains("profile"), "scope missing");
     assert!(body.contains("email"), "scope missing");
 
-    // 3. POST /ui/oauth/consent with decision=approve + both scopes.
     let form = format!("_csrf={csrf}&ticket={ticket}&decision=approve&scope=profile&scope=email");
     let resp = rig
         .app
@@ -408,7 +377,6 @@ async fn first_time_flow_shows_consent_then_issues_code() {
     assert!(loc.contains("code="), "missing authorization code in {loc}");
     assert!(loc.contains("state=xyz"), "state not echoed: {loc}");
 
-    // 4. Consent record persisted with both scopes.
     let rec = rig
         .identity
         .get_consent(
@@ -447,7 +415,6 @@ async fn partial_approval_stores_only_approved_scopes() {
     let ticket = ticket_from_response(&resp).expect("ticket");
     let cookie2 = with_ticket_cookie(&cookie, &rig.alice_id, &ticket);
 
-    // Approve only `profile` — `email` omitted.
     let form = format!("_csrf={csrf}&ticket={ticket}&decision=approve&scope=profile");
     let resp = rig
         .app
@@ -490,7 +457,6 @@ async fn partial_approval_stores_only_approved_scopes() {
 #[tokio::test]
 async fn returning_user_with_sufficient_consent_bypasses_prompt() {
     let rig = build_rig();
-    // Pre-seed consent.
     rig.identity
         .grant_consent(
             &rig.realm_id,
@@ -615,7 +581,6 @@ async fn deny_redirects_with_access_denied_error() {
     );
     assert!(loc.contains("state=xyz"), "state missing from error: {loc}");
 
-    // No consent record was stored.
     let rec = rig
         .identity
         .get_consent(
@@ -729,10 +694,6 @@ async fn unknown_client_rejected() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-// ==========================================================================
-// OIDC prompt semantics
-// ==========================================================================
-
 #[tokio::test]
 async fn prompt_none_with_no_consent_returns_consent_required() {
     let rig = build_rig();
@@ -803,10 +764,6 @@ async fn prompt_consent_forces_reprompt_even_with_existing_record() {
     assert_eq!(location_header(&resp).as_deref(), Some("/ui/oauth/consent"));
 }
 
-// ==========================================================================
-// Adversarial
-// ==========================================================================
-
 #[tokio::test]
 async fn csrf_protection_on_consent_post() {
     let rig = build_rig();
@@ -828,7 +785,6 @@ async fn csrf_protection_on_consent_post() {
     let ticket = ticket_from_response(&resp).expect("ticket");
     let cookie2 = with_ticket_cookie(&cookie, &rig.alice_id, &ticket);
 
-    // WRONG csrf token.
     let form = format!("_csrf=wrong&ticket={ticket}&decision=approve&scope=profile");
     let resp = rig
         .app
@@ -846,7 +802,6 @@ async fn csrf_protection_on_consent_post() {
         .expect("oneshot");
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    // Nothing was persisted.
     let rec = rig
         .identity
         .get_consent(
@@ -883,7 +838,6 @@ async fn tampered_scope_in_post_body_is_rejected() {
     let ticket = ticket_from_response(&resp).expect("ticket");
     let cookie2 = with_ticket_cookie(&cookie, &rig.alice_id, &ticket);
 
-    // Original request asked for `profile`; user tries to approve `admin`.
     let form = format!("_csrf={csrf}&ticket={ticket}&decision=approve&scope=admin");
     let resp = rig
         .app
@@ -922,11 +876,8 @@ async fn cross_user_ticket_replay_is_rejected() {
         .expect("oneshot");
     let ticket = ticket_from_response(&resp).expect("ticket");
 
-    // Bob tries to use Alice's ticket.
     let csrf_b = "csrf-b";
     let bob_cookie = auth_cookie(&rig.realm_id, &rig.bob_session, csrf_b);
-    // Bob MACs the ticket with *his own* user_id (otherwise cookie parse
-    // fails immediately) and submits with Bob's CSRF.
     let bob_cookie_with_ticket = with_ticket_cookie(&bob_cookie, &rig.bob_id, &ticket);
     let form = format!("_csrf={csrf_b}&ticket={ticket}&decision=approve&scope=profile");
     let resp = rig
@@ -943,11 +894,8 @@ async fn cross_user_ticket_replay_is_rejected() {
         )
         .await
         .expect("oneshot");
-    // Engine-level ticket payload says user_id=alice, but Bob is logged in;
-    // ticket is consumed but the submit fails ownership check.
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // Alice's consent was not recorded.
     let rec = rig
         .identity
         .get_consent(
@@ -1009,7 +957,6 @@ async fn ticket_is_single_use_after_approve() {
         "the approval continues to the client"
     );
 
-    // Second submission with same ticket should fail.
     let replay = rig
         .app
         .clone()
@@ -1027,19 +974,6 @@ async fn ticket_is_single_use_after_approve() {
     assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 }
 
-// ==========================================================================
-// Audit
-// ==========================================================================
-
-/// Approving consent emits exactly one `ConsentGranted` event attributed to
-/// the consenting user.
-///
-/// **Metadata gap:** the engine's `grant_consent` emits `metadata: None` —
-/// scope list and `via` are not threaded into the audit record by either the
-/// engine or the web consent handler. Asserting scope-list metadata here would
-/// always fail. The name has been updated from "…with_scope_list" to match the
-/// assertions that are actually feasible with the current implementation.
-/// Scope-list threading is a product-level follow-up.
 #[tokio::test]
 async fn consent_granted_emits_audit_event() {
     let rig = build_rig();
@@ -1155,14 +1089,6 @@ async fn consent_denied_emits_audit_even_when_no_record_exists() {
     assert_eq!(events[0].actor, rig.alice_id.as_uuid().to_string());
 }
 
-// ==========================================================================
-// Admin "trusted client" toggle (require_consent)
-// ==========================================================================
-
-// ==========================================================================
-// Self-service consent management
-// ==========================================================================
-
 #[tokio::test]
 async fn list_consents_returns_only_current_user_consents() {
     let rig = build_rig();
@@ -1215,10 +1141,6 @@ async fn list_consents_returns_only_current_user_consents() {
     let body = body_utf8(resp).await;
     assert!(body.contains("Third Party App"), "client name missing");
     assert!(body.contains("profile"), "alice's scope missing");
-    // Bob's scope (`email`) should NOT leak into Alice's page. However
-    // both users point to the same client — we only assert that Alice
-    // sees her own scope and that the list has exactly one data attribute
-    // for the client she's granted (defensive isolation check).
     let client_id_s = rig.untrusted_client.client_id().as_uuid().to_string();
     let occurrences = body
         .matches(&format!("data-consent-client=\"{client_id_s}\""))
@@ -1268,7 +1190,6 @@ async fn self_revoke_consent_removes_record_and_reprompts_next_authorize() {
         Some("/ui/account/applications")
     );
 
-    // Next authorize now re-prompts.
     let resp = rig
         .app
         .clone()
@@ -1285,14 +1206,6 @@ async fn self_revoke_consent_removes_record_and_reprompts_next_authorize() {
     assert_eq!(location_header(&resp).as_deref(), Some("/ui/oauth/consent"));
 }
 
-/// User revoking their own consent emits exactly one `ConsentRevoked` event
-/// attributed to the revoking user.
-///
-/// **Metadata gap:** `account_consents.rs` module docstring claims
-/// `metadata.via = "self"`, but the engine's `revoke_consent_inner` emits
-/// `metadata: None`. Asserting `via=self` here would always fail. The name
-/// has been updated from "…with_via_self" to match the assertions that are
-/// actually feasible. Threading `via` metadata is a product-level follow-up.
 #[tokio::test]
 async fn self_revoke_consent_emits_audit_event() {
     let rig = build_rig();
@@ -1438,10 +1351,6 @@ async fn self_revoke_all_consents() {
     assert!(entries.is_empty(), "expected all consents gone");
 }
 
-// ==========================================================================
-// Admin consent visibility
-// ==========================================================================
-
 struct AdminRig {
     app: axum::Router,
     audit: Arc<dyn AuditEngine>,
@@ -1449,12 +1358,9 @@ struct AdminRig {
     target_realm_id: RealmId,
     target_realm_name: String,
     admin_session: SessionId,
-    /// The admin's user ID: the actor of an admin revocation.
     admin_user: UserId,
     non_admin_session: SessionId,
-    /// User whose consents the admin is viewing (in the target realm).
     target_user: UserId,
-    /// OAuth client the target user has consented to.
     client: OAuthClient,
 }
 
@@ -1488,7 +1394,6 @@ fn build_admin_rig() -> AdminRig {
         Arc::clone(&clock),
     )) as Arc<dyn RbacEngine>;
 
-    // Target (tenant) realm + a regular user + an OAuth client.
     let target_realm = identity
         .create_realm(&CreateRealmRequest {
             name: "acme".to_string(),
@@ -1526,7 +1431,6 @@ fn build_admin_rig() -> AdminRig {
         )
         .expect("grant consent");
 
-    // Admin user in the SYSTEM realm + `hearth.admin` claim-based assignment.
     let admin_realm_id = hearth::core::RealmId::new(uuid::Uuid::nil());
     let admin_user = identity
         .create_admin_user(&CreateUserRequest {
@@ -1580,7 +1484,6 @@ fn build_admin_rig() -> AdminRig {
         )
         .expect("assign admin role");
 
-    // Non-admin user lives in the target realm (no admin privilege).
     let non_admin = seed_active_user(&*identity, target_realm.id(), "bob@acme.test", "Bob");
     let non_admin_session = identity
         .create_session(target_realm.id(), &non_admin, &SessionContext::default())
@@ -1619,7 +1522,6 @@ fn build_admin_rig() -> AdminRig {
     }
 }
 
-/// Builds an admin session cookie pointing at the system realm.
 fn admin_auth_cookie(session_id: &SessionId, csrf: &str) -> String {
     auth_cookie(
         &hearth::core::RealmId::new(uuid::Uuid::nil()),
@@ -1663,17 +1565,6 @@ async fn admin_can_list_any_users_consents_in_target_realm() {
     assert!(body.contains("profile"), "scope missing");
 }
 
-/// Admin revoking a user's consent on their behalf emits exactly one
-/// `ConsentRevoked` event. The event actor is the **target user** (the one
-/// whose consent was revoked), because the engine's `revoke_consent_inner`
-/// records the `user_id` parameter as actor — the admin identity is not
-/// threaded into the engine call from the web UI path.
-///
-/// **Metadata gap:** `via=admin` is not emitted by the web UI handler
-/// (`admin/users.rs`); the engine emits `metadata: None`. The `via=admin`
-/// metadata only exists in a different REST path (`admin.rs`). Threading
-/// admin identity into the audit record is a product-level follow-up. The
-/// test name has been updated from "…with_via_admin" accordingly.
 #[tokio::test]
 async fn admin_revoke_on_behalf_emits_audit_event() {
     let rig = build_admin_rig();
@@ -1701,7 +1592,6 @@ async fn admin_revoke_on_behalf_emits_audit_event() {
         .expect("oneshot");
     assert!(resp.status().is_redirection());
 
-    // Consent actually gone.
     let rec = rig
         .identity
         .get_consent(
@@ -1772,8 +1662,6 @@ async fn non_admin_cannot_access_admin_consent_page() {
 #[tokio::test]
 async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() {
     let rig = build_rig();
-    // A first-party client never has a consent step (scope-consent-integrity
-    // design §5); `require_consent` controls it for a third-party client.
     let set_require_consent = |require: bool| {
         rig.identity
             .update_client(
@@ -1816,7 +1704,6 @@ async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() 
         "now that require_consent=true, prompt should appear"
     );
 
-    // The flag does not give a first-party client a consent step.
     rig.identity
         .update_client(
             &rig.realm_id,
@@ -1846,12 +1733,6 @@ async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() 
     );
 }
 
-// ==========================================================================
-// RFC 9207 — `iss` on authorization ERROR responses
-// ==========================================================================
-
-/// Returns the value of `name` in the query or fragment of `location`,
-/// percent-decoded.
 fn response_param(location: &str, name: &str) -> Option<String> {
     let params = location.split_once(['?', '#']).map(|(_, p)| p)?;
     params.split('&').find_map(|pair| {
@@ -1875,8 +1756,6 @@ fn response_param(location: &str, name: &str) -> Option<String> {
     })
 }
 
-/// The issuer the realm's discovery document names — what RFC 9207 §2
-/// requires the `iss` response parameter to equal.
 fn realm_issuer(rig: &Rig) -> String {
     let doc = rig
         .identity
@@ -1889,12 +1768,6 @@ fn realm_issuer(rig: &Rig) -> String {
     doc.issuer
 }
 
-/// RFC 9207 §2: when the AS advertises
-/// `authorization_response_iss_parameter_supported`, it MUST send `iss` in
-/// every authorization response — error responses included (§2, "both
-/// successful and error responses"). A consent denial redirected
-/// `error=access_denied` without it, so a mix-up-defending client could not
-/// tell which AS sent the error.
 #[tokio::test]
 async fn access_denied_error_redirect_carries_iss() {
     let rig = build_rig();
@@ -1944,8 +1817,6 @@ async fn access_denied_error_redirect_carries_iss() {
     );
 }
 
-/// The same holds for a `prompt=none` error, in the query and in the
-/// fragment (`response_mode=fragment`), where the code would have gone.
 #[tokio::test]
 async fn prompt_none_error_redirect_carries_iss_in_query_and_fragment() {
     let rig = build_rig();
@@ -1985,10 +1856,6 @@ async fn prompt_none_error_redirect_carries_iss_in_query_and_fragment() {
     }
 }
 
-// ==========================================================================
-// Organization context (`scope-consent-integrity` design §1, §5)
-// ==========================================================================
-
 fn create_org(rig: &Rig, slug: &str) -> hearth::core::OrganizationId {
     rig.identity
         .create_organization(
@@ -2006,7 +1873,6 @@ fn create_org(rig: &Rig, slug: &str) -> hearth::core::OrganizationId {
         .clone()
 }
 
-/// The value of query parameter `name` in a redirect `Location`.
 fn query_param(location: &str, name: &str) -> Option<String> {
     let query = location.split_once('?')?.1;
     query.split('&').find_map(|pair| {
@@ -2119,7 +1985,6 @@ async fn consent_given_in_an_organization_is_bound_to_it() {
         .expect("get")
         .is_none());
 
-    // The same organization needs no new consent; realm context does.
     let again = authorize_get(
         &rig,
         &cookie,

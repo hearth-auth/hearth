@@ -1,17 +1,3 @@
-//! Adversarial tests for A-29: federation hardening.
-//!
-//! Covers the four sub-features of plan §4.1 A-29:
-//!
-//! - **A-29a** — RFC 9207 `iss` authorization-response parameter validation
-//!   (IdP-mixup defense).
-//! - **A-29b** — Unverified-email account-link policy: `email_verified=false`
-//!   must never auto-link to an existing local user regardless of `LinkMode`.
-//! - **A-29c** — SAML signature-wrapping rejection: multiple assertions and
-//!   Reference-URI/element-ID mismatch are both rejected.
-//! - **A-29d** — SAML entity-expansion and XXE regression guard (complements
-//!   the A-35b/c tests in `abuse_scim_saml.rs`; this file covers the
-//!   `find_element_range` cap used by signature verification).
-
 use hearth::abuse::MAX_SAML_XML_EVENTS;
 use hearth::core::{IdpId, Timestamp};
 use hearth::identity::federation::saml::response::{
@@ -26,11 +12,6 @@ use hearth::identity::IdentityError;
 
 use std::collections::BTreeMap;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-29a — RFC 9207 `iss` parameter
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Correct `iss` value must be accepted.
 #[test]
 fn a29_a29a_iss_param_matches_expected_ok() {
     verify_iss_param(
@@ -40,7 +21,6 @@ fn a29_a29a_iss_param_matches_expected_ok() {
     .expect("matching iss must be accepted");
 }
 
-/// Mismatched `iss` value must be rejected (IdP-mixup attack vector).
 #[test]
 fn a29_a29a_iss_param_mismatch_rejected() {
     let result = verify_iss_param(
@@ -53,16 +33,12 @@ fn a29_a29a_iss_param_mismatch_rejected() {
     );
 }
 
-/// Absent `iss` must be accepted — fail-open (not all authorization servers
-/// include it; RFC 9207 makes it optional for the AS side).
 #[test]
 fn a29_a29a_iss_param_absent_allowed() {
     verify_iss_param(None, "https://accounts.google.com")
         .expect("absent iss must be allowed (fail-open)");
 }
 
-/// `iss` must be compared exactly — trailing slashes and near-matches must
-/// not satisfy the check.
 #[test]
 fn a29_a29a_iss_param_trailing_slash_rejected() {
     let result = verify_iss_param(
@@ -75,7 +51,6 @@ fn a29_a29a_iss_param_trailing_slash_rejected() {
     );
 }
 
-/// Empty string `iss` must not match a non-empty issuer.
 #[test]
 fn a29_a29a_iss_param_empty_string_rejected() {
     let result = verify_iss_param(Some(""), "https://accounts.google.com");
@@ -85,7 +60,6 @@ fn a29_a29a_iss_param_empty_string_rejected() {
     );
 }
 
-/// `FederationIdpMixup` must have a non-empty, human-readable Display.
 #[test]
 fn a29_a29a_federation_idp_mixup_display() {
     let display = format!("{}", IdentityError::FederationIdpMixup);
@@ -96,7 +70,6 @@ fn a29_a29a_federation_idp_mixup_display() {
     );
 }
 
-/// `FederationIdpMixup` must carry the HEARTH_FEDERATION_IDP_MIXUP error code.
 #[test]
 fn a29_a29a_federation_idp_mixup_wire_error_code() {
     assert_eq!(
@@ -105,10 +78,6 @@ fn a29_a29a_federation_idp_mixup_wire_error_code() {
         "FederationIdpMixup must carry the correct wire error code"
     );
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// A-29b — Unverified-email link policy
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
     ExternalIdentity {
@@ -123,8 +92,6 @@ fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
     }
 }
 
-/// When `email_verified = false`, `is_linkable_by_email()` MUST return false,
-/// preventing any email-based auto-link regardless of realm `LinkMode`.
 #[test]
 fn a29_a29b_unverified_email_not_linkable_by_email() {
     let identity = sample_identity(false, "victim@example.com");
@@ -134,7 +101,6 @@ fn a29_a29b_unverified_email_not_linkable_by_email() {
     );
 }
 
-/// Verified email with a non-empty address is linkable.
 #[test]
 fn a29_a29b_verified_email_is_linkable_by_email() {
     let identity = sample_identity(true, "user@example.com");
@@ -144,7 +110,6 @@ fn a29_a29b_verified_email_is_linkable_by_email() {
     );
 }
 
-/// Verified but empty email is not linkable (no address to match on).
 #[test]
 fn a29_a29b_verified_empty_email_not_linkable() {
     let identity = sample_identity(true, "");
@@ -154,23 +119,14 @@ fn a29_a29b_verified_empty_email_not_linkable() {
     );
 }
 
-/// Adversarial: attacker sets `email_verified = false` with a known victim
-/// email address — must not be linkable.
 #[test]
 fn a29_a29b_adversarial_unverified_victim_email_blocked() {
-    // An upstream IdP controlled by the attacker returns a token with
-    // email="victim@corp.com" but email_verified=false.  The attacker
-    // hopes this links to the existing corp account.
     let attacker_identity = sample_identity(false, "victim@corp.com");
     assert!(
         !attacker_identity.is_linkable_by_email(),
         "unverified email must not be linkable regardless of the email value"
     );
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// A-29c — SAML signature-wrapping rejection
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn sample_builder_params() -> (String, BTreeMap<String, Vec<String>>) {
     let attrs: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -192,19 +148,13 @@ fn sample_builder_params() -> (String, BTreeMap<String, Vec<String>>) {
     (xml, attrs)
 }
 
-/// A response with more than one assertion MUST be rejected (multi-assertion
-/// XSW class: attacker injects a second unsigned assertion into the document).
 #[test]
 fn a29_a29c_saml_multiple_assertions_rejected() {
     let (xml, _) = sample_builder_params();
-    // Inject a second (evil) assertion after the first by splicing XML.
-    // The evil assertion shares the same <Assertion> element name but has a
-    // different ID and no signature.
     let evil = r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_evil_assert">
         <saml:Issuer>https://evil.idp</saml:Issuer>
         <saml:Subject><saml:NameID>attacker@evil.com</saml:NameID></saml:Subject>
     </saml:Assertion>"#;
-    // Insert before the closing </samlp:Response> tag.
     let crafted = xml.replace("</samlp:Response>", &format!("{evil}</samlp:Response>"));
 
     let resp = parse_response(crafted.as_bytes()).expect("parse must succeed for this craft");
@@ -220,9 +170,6 @@ fn a29_a29c_saml_multiple_assertions_rejected() {
         },
     );
     let err = result.expect_err("multiple assertions must be rejected, got Ok");
-    // XSW multi-assertion injection must reject as a Parse error whose reason
-    // names the multiple-assertion condition — not a bare is_err that would
-    // also pass on an unrelated failure.
     assert!(
         matches!(&err, IdentityError::Saml(SamlError::Parse { reason })
             if reason.contains("multiple assertions")),
@@ -230,21 +177,9 @@ fn a29_a29c_saml_multiple_assertions_rejected() {
     );
 }
 
-/// Adversarial: signature Reference URI that does not match the enclosing
-/// element's ID must be rejected by `find_element_range` + signature checking.
-///
-/// This exercises the XML signature wrapping (XSW) defense in `signature.rs`:
-/// `verify_signed_element` extracts the element ID, builds `expected_uri =
-/// "#<id>"`, and compares it to the Reference URI in the `<ds:Signature>`.
-/// A mismatch returns `SamlSignature`.
-///
-/// We validate the defense indirectly here: `find_element_range` is given an
-/// element ID that does NOT exist in the document; it must return `None`,
-/// which `verify_signed_element` maps to `SamlSignature`.
 #[test]
 fn a29_a29c_saml_find_element_range_nonexistent_id_returns_none() {
     let (xml, _) = sample_builder_params();
-    // Search for an ID that is not present in the document.
     let range = find_element_range(
         xml.as_bytes(),
         hearth::identity::federation::saml::xml::ns::SAML,
@@ -258,7 +193,6 @@ fn a29_a29c_saml_find_element_range_nonexistent_id_returns_none() {
     );
 }
 
-/// `find_element_range` must find an assertion by its exact ID.
 #[test]
 fn a29_a29c_saml_find_element_range_finds_correct_assertion() {
     let (xml, _) = sample_builder_params();
@@ -282,16 +216,6 @@ fn a29_a29c_saml_find_element_range_finds_correct_assertion() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-29d — SAML entity-expansion cap via `find_element_range` (regression)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// `find_element_range` uses the same `MAX_SAML_XML_EVENTS` constant as
-/// `parse_response` (tested in `abuse_scim_saml.rs::a35b`), providing
-/// belt-and-suspenders event-cap protection on the signature-verification path.
-///
-/// This sentinel asserts the shared constant value so any change forces an
-/// explicit update of openspec/specs/abuse-prevention/spec.md §A-29d and §A-35b together.
 #[test]
 fn a29_a29d_saml_entity_expansion_cap_constant_sentinel() {
     assert_eq!(
@@ -300,8 +224,6 @@ fn a29_a29d_saml_entity_expansion_cap_constant_sentinel() {
     );
 }
 
-/// DOCTYPE in a document passed to `find_element_range` must be rejected
-/// (XXE regression guard complementing `abuse_scim_saml.rs::a35c`).
 #[test]
 fn a29_a29d_saml_doctype_in_find_element_range_rejected() {
     let xml = b"<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\
@@ -313,8 +235,6 @@ fn a29_a29d_saml_doctype_in_find_element_range_rejected() {
         "Assertion",
         None,
     );
-    // Must reject as SamlError::Parse — a bare is_err() would pass even if
-    // XXE was somehow silently ignored without returning an error.
     let err = result.expect_err("DOCTYPE in XML must be rejected by find_element_range");
     assert!(
         matches!(err, IdentityError::Saml(SamlError::Parse { .. })),
@@ -322,18 +242,6 @@ fn a29_a29d_saml_doctype_in_find_element_range_rejected() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-29e — NotOnOrAfter clock-skew boundary + InResponseTo forgery
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// `extract_and_validate_assertion` enforces the assertion validity window with
-// `noa.as_micros() <= now - skew` (upper edge *inclusive* of rejection) and the
-// solicited-flow `InResponseTo` binding. These tests pin the exact reject
-// variants at the boundary rather than asserting bare is_err, so an off-by-one
-// (`<` vs `<=`) or a dropped `InResponseTo` check is caught.
-
-/// Parses `xml` and validates the single assertion at the given wall clock,
-/// skew, and expected `InResponseTo`. Returns the raw validation result.
 fn validate_saml_at(
     xml: &str,
     now_secs: i64,
@@ -355,20 +263,13 @@ fn validate_saml_at(
     .map(|_| ())
 }
 
-/// Sanity: the sample response validates in the middle of its window.
 #[test]
 fn a29_a29e_sample_response_validates_in_window() {
     let (xml, _) = sample_builder_params();
-    // noa = 1_700_000_300, nb = 1_699_999_990; now = 1_700_000_000 is well inside.
     validate_saml_at(&xml, 1_700_000_000, 60, None)
         .expect("assertion inside its validity window must validate");
 }
 
-/// At exactly `NotOnOrAfter + clock_skew` the assertion is expired. The guard
-/// is `noa <= now - skew`, so the upper edge is inclusive of rejection: with
-/// noa = 1_700_000_300 and skew = 60, `now = 1_700_000_360` yields
-/// `now - skew == noa` → reject. This is the case a `<`-instead-of-`<=`
-/// regression would wrongly accept.
 #[test]
 fn a29_a29e_not_on_or_after_at_skew_boundary_expired() {
     let (xml, _) = sample_builder_params();
@@ -379,17 +280,13 @@ fn a29_a29e_not_on_or_after_at_skew_boundary_expired() {
     );
 }
 
-/// One second inside the upper edge (`now - skew < noa`) the assertion is still
-/// valid — proves the window is not over-strict.
 #[test]
 fn a29_a29e_not_on_or_after_just_inside_skew_boundary_ok() {
     let (xml, _) = sample_builder_params();
-    // now = 1_700_000_359 → now - skew = 1_700_000_299 < noa(1_700_000_300) → valid.
     validate_saml_at(&xml, 1_700_000_359, 60, None)
         .expect("assertion one second inside NotOnOrAfter+skew must validate");
 }
 
-/// Solicited flow: a matching `InResponseTo` is accepted.
 #[test]
 fn a29_a29e_in_response_to_match_ok() {
     let (xml, _) = sample_builder_params();
@@ -397,8 +294,6 @@ fn a29_a29e_in_response_to_match_ok() {
         .expect("matching InResponseTo must validate");
 }
 
-/// Forged `InResponseTo`: the Response names a request ID we never issued.
-/// Must be rejected as `InvalidAuthnRequest` (not silently accepted).
 #[test]
 fn a29_a29e_in_response_to_forged_rejected() {
     let (xml, _) = sample_builder_params();
@@ -412,9 +307,6 @@ fn a29_a29e_in_response_to_forged_rejected() {
     );
 }
 
-/// Unsolicited Response (no `InResponseTo` element) presented against a pending
-/// solicited request (we expected a specific ID) must be rejected — an
-/// unsolicited assertion cannot satisfy a solicited-only SP flow.
 #[test]
 fn a29_a29e_unsolicited_response_rejected_when_request_expected() {
     let attrs: BTreeMap<String, Vec<String>> = BTreeMap::new();

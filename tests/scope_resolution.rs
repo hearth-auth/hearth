@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! One scope-resolution entry point on every issuance path
-//! (`scope-consent-integrity` design §2).
-//!
-//! Scenarios of `custom-permissions` ("A scope is granted only when the user
-//! satisfies all of it", "Ungrantable scopes are dropped for first-party and
-//! fatal for third-party clients", "Release gates restrict which clients
-//! receive a claim", "The token audience selects the scope registry",
-//! "Refresh re-checks consent against the current registry") and of
-//! `mcp-authorization` ("The `resource` parameter names a registered
-//! resource").
 
 mod common;
 
@@ -28,8 +18,6 @@ const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const MCP: &str = "https://mcp.acme.com";
 const SVC_SECRET: &str = "svc-secret-0123456789abcdef0123456789abcdef";
 
-/// The realm YAML. `with_view_bundle: false` is the same realm after the
-/// operator deleted `view:docs`.
 fn realm_yaml(with_view_bundle: bool) -> String {
     let view = if with_view_bundle {
         "      - name: \"view:docs\"\n        display_name: View\n        permissions: [docs.view]\n"
@@ -85,8 +73,6 @@ fn client(key: &str) -> ClientId {
     deterministic_client_id(REALM, key)
 }
 
-/// The user holds `docs.view` and `docs.delete`: `view:docs` and
-/// `mcp:tools:invoke` fully, `read:docs` only in part.
 async fn setup() -> Fixture {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = reconcile(&h, true);
@@ -209,7 +195,6 @@ impl Fixture {
             .map(|t| (t.access_token().to_string(), t.refresh_token().to_string()))
     }
 
-    /// The code flow; returns `(access_token, refresh_token)`.
     fn code_flow(&self, client_key: &str, scope: &str, resource: Option<&str>) -> (String, String) {
         let code = self
             .authorize(client_key, scope, resource)

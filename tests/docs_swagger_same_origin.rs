@@ -1,13 +1,3 @@
-//! `/docs` must serve Swagger UI from this origin, under a CSP
-//! (production-readiness task 21.7, audit §4.23#6).
-//!
-//! `/docs` is unauthenticated and shares an origin with the admin console. It
-//! used to `<script src="https://unpkg.com/swagger-ui-dist@5/...">` with no
-//! Subresource Integrity and no CSP, so a hijacked CDN — or anyone who could
-//! MITM that fetch — got script execution in the console's origin, where the
-//! `hearth_ui_csrf` cookie is readable and the session cookie is attached to
-//! every same-origin request.
-
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -52,7 +42,6 @@ fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a s
         .map(|(_, v)| v.as_str())
 }
 
-/// The page must not pull script or style from any third party.
 #[tokio::test]
 async fn docs_page_loads_no_third_party_assets() {
     let (status, _headers, body) = get("/docs").await;
@@ -69,7 +58,6 @@ async fn docs_page_loads_no_third_party_assets() {
     );
 }
 
-/// The page must carry a CSP that forbids remote script outright.
 #[tokio::test]
 async fn docs_page_carries_a_restrictive_csp() {
     let (_status, headers, _body) = get("/docs").await;
@@ -89,7 +77,6 @@ async fn docs_page_carries_a_restrictive_csp() {
     );
 }
 
-/// The vendored assets must actually be served, with the right media types.
 #[tokio::test]
 async fn vendored_swagger_assets_are_served_same_origin() {
     let (status, headers, body) = get("/docs/assets/swagger-ui-bundle.js").await;
@@ -128,9 +115,6 @@ async fn vendored_swagger_assets_are_served_same_origin() {
     );
 }
 
-/// Guard against a partial revert: if `header::CONTENT_TYPE` were left off the
-/// bundle route, browsers would refuse to execute it and the docs page would
-/// silently render blank.
 #[tokio::test]
 async fn docs_assets_are_cacheable_and_sandboxed() {
     let (_status, headers, _body) = get("/docs/assets/init.js").await;

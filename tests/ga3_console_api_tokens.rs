@@ -1,12 +1,3 @@
-//! Console-minted system-realm API tokens (GA audit 3 DOC-2, round 2).
-//!
-//! `hearth admin token` needs the server stopped and refuses a cluster node, so
-//! a running cluster had no source of the system-realm token its runbooks call
-//! `/admin/cluster/*` with. An operator signed in to the admin console, with
-//! `hearth.admin` in the system realm, now mints one at `/ui/admin/api-tokens`
-//! after a fresh step-up (password + second factor), through the normal engine
-//! write path — so in cluster mode the session and audit record replicate.
-
 #[path = "common/webauthn_helper.rs"]
 mod webauthn_helper;
 
@@ -216,7 +207,6 @@ fn create_system_user(rig: &Rig, email: &str, admin: bool) -> UserId {
     user.id().clone()
 }
 
-/// A console session, as a completed passkey login would open it.
 fn console_session(rig: &Rig, user: &UserId) -> SessionId {
     rig.identity
         .create_session(
@@ -232,13 +222,10 @@ fn console_session(rig: &Rig, user: &UserId) -> SessionId {
         .clone()
 }
 
-/// An operator holding `realm.admin`, a password and a TOTP factor.
 fn totp_operator(rig: &Rig, email: &str) -> Operator {
     let id = create_system_user(rig, email, true);
     let sys = system_realm();
     let enrollment = rig.identity.enroll_totp(&sys, &id).expect("enroll totp");
-    // One step back, so a step-up can use the current step without tripping
-    // replay protection.
     rig.identity
         .verify_totp_enrollment(
             &sys,
@@ -255,7 +242,6 @@ fn totp_operator(rig: &Rig, email: &str) -> Operator {
     }
 }
 
-/// An operator holding `realm.admin`, a password and a passkey.
 fn passkey_operator(rig: &Rig) -> Operator {
     let id = create_system_user(rig, "passkey-ops@hearth.example", true);
     let sys = system_realm();
@@ -352,7 +338,6 @@ async fn post_form(rig: &Rig, cookie: Option<String>, fields: &[(&str, &str)]) -
     send_web(rig, req.body(Body::from(body)).expect("request")).await
 }
 
-/// The token shown on the result page (`<code id="api-token" …>TOKEN</code>`).
 fn shown_token(page: &Page) -> Option<String> {
     let start = page.body.find("id=\"api-token\"")?;
     let rest = &page.body[start..];
@@ -362,7 +347,6 @@ fn shown_token(page: &Page) -> Option<String> {
     (token.split('.').count() == 3).then(|| token.to_string())
 }
 
-/// Whether anything shaped like a JWT appears in a response body.
 fn carries_a_jwt(body: &str) -> bool {
     body.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
         .any(|w| w.starts_with("eyJ") && w.split('.').count() == 3)
@@ -406,7 +390,6 @@ fn issued_events(rig: &Rig) -> Vec<hearth::audit::AuditEvent> {
         .collect()
 }
 
-/// Mints a token with password + the current TOTP code.
 async fn mint_with_totp(rig: &Rig, op: &Operator, ttl_minutes: &str) -> Page {
     let code = totp_code(op.totp_secret.as_deref().expect("totp"), rig.now_secs());
     post_form(
@@ -422,10 +405,6 @@ async fn mint_with_totp(rig: &Rig, op: &Operator, ttl_minutes: &str) -> Page {
     .await
 }
 
-// ─── access control ─────────────────────────────────────────────────────────
-
-/// No console session: the page and the form both send the browser to the
-/// admin login, and nothing is minted.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_console_session_the_page_redirects_to_login() {
     let rig = build_rig();
@@ -449,8 +428,6 @@ async fn without_a_console_session_the_page_redirects_to_login() {
     }
 }
 
-/// A tenant-realm session, and a system-realm session without `hearth.admin`,
-/// are both forbidden.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tenant_or_non_admin_session_is_forbidden() {
     let rig = build_rig();
@@ -502,10 +479,6 @@ async fn a_tenant_or_non_admin_session_is_forbidden() {
     assert_eq!(issued_events(&rig), [] as [hearth::audit::AuditEvent; 0]);
 }
 
-// ─── step-up ─────────────────────────────────────────────────────────────────
-
-/// Every incomplete or wrong step-up is refused, as is a missing CSRF token,
-/// an out-of-range lifetime, and an operator with no second factor to prove.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_or_failed_step_up_is_refused() {
     let rig = build_rig();
@@ -581,7 +554,6 @@ async fn a_missing_or_failed_step_up_is_refused() {
         assert!(!carries_a_jwt(&page.body));
     }
 
-    // An operator with only a password has no second factor to prove.
     let bare = create_system_user(&rig, "bare-ops@hearth.example", true);
     let bare_session = rig
         .identity
@@ -610,11 +582,6 @@ async fn a_missing_or_failed_step_up_is_refused() {
     );
 }
 
-// ─── the token ───────────────────────────────────────────────────────────────
-
-/// A stepped-up operator gets a token, shown once with `no-store`, that the
-/// realm and cluster admin API accept for the system realm; its issuance is
-/// audited with actor, TTL and jti — never the token.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stepped_up_operator_gets_a_system_admin_token() {
     let rig = build_rig();
@@ -631,7 +598,6 @@ async fn a_stepped_up_operator_gets_a_system_admin_token() {
         StatusCode::OK,
         "the realm admin API accepts the token"
     );
-    // Single node: past authentication the cluster endpoint answers 503.
     assert_eq!(
         api_status(&rig, "/admin/cluster/status", &token).await,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -643,7 +609,6 @@ async fn a_stepped_up_operator_gets_a_system_admin_token() {
         .validate_token(&system_realm(), &token)
         .expect("validates in the system realm");
     assert!(claims.permissions.iter().any(|p| p == "hearth.admin"));
-    // `POST /admin/backup` needs this too (upgrading guide, step 1).
     assert!(claims.permissions.iter().any(|p| p == "hearth.export"));
     assert_eq!(claims.exp - claims.iat, 300, "the chosen lifetime");
     assert_ne!(
@@ -673,7 +638,6 @@ async fn a_stepped_up_operator_gets_a_system_admin_token() {
     );
 }
 
-/// The token stops working when its lifetime ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_token_expires_with_its_lifetime() {
     let rig = build_rig();
@@ -698,7 +662,6 @@ async fn the_token_expires_with_its_lifetime() {
     );
 }
 
-/// Revoking the token's session kills the token; the console session stays.
 #[tokio::test(flavor = "multi_thread")]
 async fn revoking_the_tokens_session_kills_it() {
     let rig = build_rig();
@@ -739,8 +702,6 @@ async fn revoking_the_tokens_session_kills_it() {
     );
 }
 
-/// A passkey assertion counts as the second factor only when it proved user
-/// verification (UV): a touch alone is possession, one factor.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_passkey_counts_only_with_user_verification() {
     let rig = build_rig();
@@ -788,14 +749,8 @@ async fn a_passkey_counts_only_with_user_verification() {
     assert_eq!(issued_events(&rig).len(), 1, "only the UV assertion minted");
 }
 
-// ─── attempt limits (GA audit 3 DOC-2, round 3) ─────────────────────────────
-
-/// The login lockout window of the default `IdentityConfig` (5 failures,
-/// 5 minutes) — also the TOTP guess-budget window.
 const LOCKOUT_MICROS: i64 = 5 * 60 * 1_000_000;
 
-/// A six-digit code that is none of the codes the account's TOTP secret
-/// accepts around `unix_secs` (the validator allows one step of drift).
 fn wrong_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let accepted: Vec<String> = [unix_secs - 30, unix_secs, unix_secs + 30]
         .iter()
@@ -807,9 +762,6 @@ fn wrong_totp_code(secret_base32: &str, unix_secs: u64) -> String {
         .expect("a code outside three accepted ones")
 }
 
-/// Wrong step-up passwords spend the account's login lockout budget: after
-/// five, the right password and a right code are refused (429, no token) —
-/// and so is the account's login password check — until the window passes.
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_step_up_passwords_lock_the_account_until_the_window_passes() {
     let rig = build_rig();
@@ -846,7 +798,6 @@ async fn wrong_step_up_passwords_lock_the_account_until_the_window_passes() {
         "the page says why: {}",
         page.body
     );
-    // The clock stands still: the whole lockout window is still to run.
     assert_eq!(
         page.retry_after.as_deref(),
         Some((LOCKOUT_MICROS / 1_000_000).to_string().as_str()),
@@ -855,8 +806,6 @@ async fn wrong_step_up_passwords_lock_the_account_until_the_window_passes() {
     assert!(!carries_a_jwt(&page.body));
     assert_eq!(issued_events(&rig), [] as [hearth::audit::AuditEvent; 0]);
 
-    // It is the login lockout, not a second counter: login's password check
-    // is refused too, and so is the enrolment step-up.
     assert!(matches!(
         rig.identity.verify_password(
             &sys,
@@ -882,9 +831,6 @@ async fn wrong_step_up_passwords_lock_the_account_until_the_window_passes() {
     assert!(shown_token(&page).is_some(), "the window has passed");
 }
 
-/// Wrong step-up TOTP codes spend the account's TOTP guess budget, the one
-/// login's second-factor check draws from: after five, a right code is
-/// refused on both surfaces until the window passes.
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_step_up_totp_codes_spend_the_totp_guess_budget() {
     let rig = build_rig();
@@ -939,13 +885,8 @@ async fn wrong_step_up_totp_codes_spend_the_totp_guess_budget() {
     assert!(shown_token(&page).is_some(), "the window has passed");
 }
 
-/// A system-realm step-up draws from the admin-reserved KDF gate, as the
-/// admin console login does: a tenant-login flood that fills the shared gate
-/// must not shed the operator's step-up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operator_step_up_runs_on_the_admin_kdf_gate() {
-    // First call wins the process-global OnceLock; nextest runs this test in
-    // its own process, so the one-permit bound is deterministic.
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: std::time::Duration::from_millis(40),
@@ -955,8 +896,6 @@ async fn an_operator_step_up_runs_on_the_admin_kdf_gate() {
     let rig = build_rig();
     let op = totp_operator(&rig, "ops@hearth.example");
 
-    // Hold the shared gate's only permit; the signal fires from inside the
-    // gated closure, so once it arrives the gate is provably full.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
@@ -981,7 +920,6 @@ async fn an_operator_step_up_runs_on_the_admin_kdf_gate() {
     holder.await.expect("holder");
 }
 
-/// Posts `fields` to `path` under `cookie`.
 async fn post_form_to(rig: &Rig, cookie: String, path: &str, fields: &[(&str, &str)]) -> Page {
     let body = serde_urlencoded::to_string(fields).expect("encode form");
     send_web(
@@ -997,8 +935,6 @@ async fn post_form_to(rig: &Rig, cookie: String, path: &str, fields: &[(&str, &s
     .await
 }
 
-/// Installs a one-permit shared KDF gate and holds its only permit until
-/// the returned handle finishes: a tenant-login flood that fills the gate.
 async fn hold_the_shared_kdf_gate() -> (tokio::task::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
@@ -1020,9 +956,6 @@ async fn hold_the_shared_kdf_gate() -> (tokio::task::JoinHandle<()>, std::sync::
     (holder, release)
 }
 
-/// GA sweep 4 round 2: an operator's password change on the account page
-/// verifies (and hashes) on the admin-reserved KDF gate, like the console
-/// login and the token mint's step-up; a full shared gate must not shed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
     let (holder, release) = hold_the_shared_kdf_gate().await;
@@ -1063,7 +996,6 @@ async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
     holder.await.expect("holder");
 }
 
-/// The same for the password step-up that activates a TOTP factor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operators_totp_activation_runs_on_the_admin_kdf_gate() {
     let (holder, release) = hold_the_shared_kdf_gate().await;

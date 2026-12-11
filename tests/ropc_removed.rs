@@ -1,10 +1,3 @@
-//! scope-trim-trusted-core, group 8: the ROPC password grant is not supported.
-//!
-//! `tests/ropc_grant_type_gate.rs` proves the refusal for public clients on
-//! the global token endpoint. This file covers the rest of the requirement:
-//! a confidential client authenticating with HTTP Basic, the realm-scoped
-//! token endpoint, both discovery documents, and dynamic client registration.
-
 mod common;
 
 use std::sync::Arc;
@@ -104,7 +97,6 @@ async fn send(f: &Fixture, req: Request<Body>) -> (StatusCode, serde_json::Value
     )
 }
 
-/// A form-encoded password grant from a confidential client using HTTP Basic.
 fn password_grant(f: &Fixture, path: &str) -> Request<Body> {
     let basic =
         base64::engine::general_purpose::STANDARD.encode(format!("{}:{SECRET}", f.client_id));
@@ -136,8 +128,6 @@ async fn a_confidential_client_is_refused_on_both_token_endpoints() {
     }
 }
 
-/// Control: the same client and credentials work for a grant that exists,
-/// so the refusal above is about the grant type, not a broken fixture.
 #[tokio::test]
 async fn control_the_same_client_authenticates_for_client_credentials() {
     let f = fixture().await;
@@ -220,9 +210,6 @@ async fn dynamic_registration_refuses_the_password_grant() {
     assert_eq!(body["error"], "invalid_client_metadata", "{body}");
 }
 
-/// The step-up MFA grant is removed too (owner decision 2026-10-02): like
-/// ROPC it took the user's password at the token endpoint, and it could not
-/// use passkeys. Both endpoints refuse it on the grant type alone.
 #[tokio::test]
 async fn the_step_up_mfa_grant_is_refused_on_both_token_endpoints() {
     let f = fixture().await;

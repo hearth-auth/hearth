@@ -1,8 +1,3 @@
-//! Integration tests for cross-realm user migration (`migrate_from` / `copy_from`).
-//!
-//! Exercises `execute_cross_realm_migration` directly through the public
-//! IdentityEngine + RbacEngine + StorageEngine trait surface.
-
 mod common;
 
 use hearth::config::MigrateConflictPolicy;
@@ -12,14 +7,6 @@ use hearth::identity::migration::cross_realm::{
 use hearth::identity::{CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityEngine};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, RoleScopeKind, Scope, Subject};
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Builds a policy-valid credential that is derived at runtime (from the
-/// user's UUID) rather than a compile-time literal, so it does not trip
-/// CodeQL's `rust/hard-coded-cryptographic-value` rule (lgtm suppression
-/// comments are no-ops for Rust).
 fn seed_password(user_id: &hearth::core::UserId) -> String {
     format!("Mig-{}-Aa1!", user_id.as_uuid())
 }
@@ -78,10 +65,6 @@ fn default_opts(move_semantics: bool) -> CrossRealmMigrateOptions {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Scenario 1: move — users and credentials present in destination, absent from source
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn move_copies_users_and_deletes_source() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -110,14 +93,12 @@ async fn move_copies_users_and_deletes_source() {
     assert_eq!(report.migrated, 1);
     assert_eq!(report.skipped, 0);
 
-    // User must exist in destination.
     let dst_user = identity
         .get_user(&dst, user.id())
         .expect("get dst user")
         .expect("user should be in dst realm");
     assert_eq!(dst_user.email(), "alice@example.com");
 
-    // Password must verify in destination.
     let ok = identity
         .verify_password(
             &dst,
@@ -127,14 +108,12 @@ async fn move_copies_users_and_deletes_source() {
         .expect("verify dst password");
     assert!(ok, "password should verify in destination realm");
 
-    // Source user record must be gone (move semantics).
     let src_user = identity.get_user(&src, user.id()).expect("get src user");
     assert!(
         src_user.is_none(),
         "user should be removed from source after move"
     );
 
-    // Email index must be gone from source.
     let email_key = format!("usr:email:alice@example.com");
     let src_email = storage
         .get(&src, email_key.as_bytes())
@@ -144,7 +123,6 @@ async fn move_copies_users_and_deletes_source() {
         "email index must be removed from source"
     );
 
-    // The user sort indexes (#644) move with the user: seven entries.
     let sort_keys = |realm| {
         storage
             .scan_keys(
@@ -158,10 +136,6 @@ async fn move_copies_users_and_deletes_source() {
     assert_eq!(sort_keys(&src), 0, "sort index entries left in the source");
     assert_eq!(sort_keys(&dst), 7, "sort index entries in the destination");
 }
-
-// ---------------------------------------------------------------------------
-// Scenario 2: copy — source left intact
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn copy_leaves_source_intact() {
@@ -190,13 +164,11 @@ async fn copy_leaves_source_intact() {
 
     assert_eq!(report.migrated, 1);
 
-    // User in destination.
     assert!(identity
         .get_user(&dst, user.id())
         .expect("dst get")
         .is_some());
 
-    // User still in source (copy semantics).
     assert!(
         identity
             .get_user(&src, user.id())
@@ -205,10 +177,6 @@ async fn copy_leaves_source_intact() {
         "user must remain in source after copy"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Scenario 3: RBAC assignments translated by role name
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn rbac_assignments_translated_by_role_name() {
@@ -220,7 +188,6 @@ async fn rbac_assignments_translated_by_role_name() {
     let src = make_realm(identity, "rbac-src");
     let dst = make_realm(identity, "rbac-dst");
 
-    // Create same-named role in both realms.
     let src_role = rbac
         .create_role(
             &src,
@@ -248,7 +215,6 @@ async fn rbac_assignments_translated_by_role_name() {
 
     let user = make_user(identity, &src, "carol@example.com");
 
-    // Assign the source role to the user.
     rbac.assign_role(
         &src,
         &AssignRoleRequest {
@@ -274,7 +240,6 @@ async fn rbac_assignments_translated_by_role_name() {
     assert_eq!(report.role_assignments_translated, 1);
     assert_eq!(report.role_assignments_skipped, 0);
 
-    // Verify the user has the destination role.
     let dst_assignments = rbac
         .list_user_assignments(&dst, user.id())
         .expect("list dst assignments");
@@ -283,10 +248,6 @@ async fn rbac_assignments_translated_by_role_name() {
         "user should have the translated editor role in destination"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Scenario 4: org-scoped assignments stripped when orgs: false
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn org_scoped_assignments_stripped_when_orgs_false() {
@@ -310,7 +271,6 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
             },
         )
         .expect("create role");
-    // Same role in dst (so name translation would succeed if we tried).
     rbac.create_role(
         &dst,
         &CreateRoleRequest {
@@ -327,7 +287,6 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
 
     let user = make_user(identity, &src, "dave@example.com");
 
-    // Assign an org-scoped role to the user.
     rbac.assign_role(
         &src,
         &AssignRoleRequest {
@@ -342,7 +301,7 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
         users: true,
-        orgs: false, // <-- orgs disabled
+        orgs: false,
         on_conflict: MigrateConflictPolicy::Error,
     };
 
@@ -350,17 +309,12 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
         execute_cross_realm_migration(identity, rbac, storage, &src, &dst, "orgstrip-src", &opts)
             .expect("migration should succeed");
 
-    // Org-scoped assignment should have been skipped.
     assert_eq!(
         report.role_assignments_skipped, 1,
         "org-scoped assignment should be skipped"
     );
     assert_eq!(report.role_assignments_translated, 0);
 }
-
-// ---------------------------------------------------------------------------
-// Scenario 5: on_conflict: error — blocks with full conflict list
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn on_conflict_error_fails_with_conflict_list() {
@@ -372,10 +326,8 @@ async fn on_conflict_error_fails_with_conflict_list() {
     let src = make_realm(identity, "conflict-src");
     let dst = make_realm(identity, "conflict-dst");
 
-    // Create the same user (by email) in both realms.
     make_user(identity, &src, "eve@example.com");
     make_user(identity, &src, "frank@example.com");
-    // Pre-exist eve in destination.
     make_user(identity, &dst, "eve@example.com");
 
     let result = execute_cross_realm_migration(
@@ -395,13 +347,8 @@ async fn on_conflict_error_fails_with_conflict_list() {
 
     let conflict = result.expect_err("should fail when conflict exists");
     assert!(conflict.emails.contains(&"eve@example.com".to_string()));
-    // frank has no conflict — only eve should be listed.
     assert!(!conflict.emails.contains(&"frank@example.com".to_string()));
 }
-
-// ---------------------------------------------------------------------------
-// Scenario 6: on_conflict: skip — conflicting users skipped, rest migrated
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn on_conflict_skip_migrates_non_conflicting() {
@@ -416,7 +363,6 @@ async fn on_conflict_skip_migrates_non_conflicting() {
     let conflicting = make_user(identity, &src, "grace@example.com");
     let non_conflicting = make_user(identity, &src, "heidi@example.com");
 
-    // Pre-exist grace in destination.
     make_user(identity, &dst, "grace@example.com");
 
     let report = execute_cross_realm_migration(
@@ -441,7 +387,6 @@ async fn on_conflict_skip_migrates_non_conflicting() {
         "non-conflicting user should be migrated"
     );
 
-    // Heidi must be in destination.
     assert!(
         identity
             .get_user(&dst, non_conflicting.id())
@@ -450,30 +395,13 @@ async fn on_conflict_skip_migrates_non_conflicting() {
         "heidi should be in destination"
     );
 
-    // Grace's original record in dst is preserved (not overwritten).
     let dst_grace = identity
         .get_user_by_email(&dst, "grace@example.com")
         .expect("get grace dst")
         .expect("grace should still be in dst");
-    // The destination grace user was created independently — her ID differs from src grace.
     assert_ne!(dst_grace.id(), conflicting.id());
 }
 
-// ---------------------------------------------------------------------------
-// Scenario 7: idempotent resume — already-completed migration is a no-op
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Scenario 8: progress and completion markers are durably written to storage
-// ---------------------------------------------------------------------------
-
-/// Verifies that after a successful migration the storage contains both the
-/// per-user progress marker *and* the overall completion marker in the system
-/// realm.  If either `put()` call were silently dropped (e.g. reverted to
-/// `let _ = ...` without the warn path), re-running the migration would no
-/// longer be a no-op — this test would still pass, but the existing
-/// `completed_migration_is_idempotent` test would fail.  Together they pin
-/// the full idempotency contract.
 #[tokio::test]
 async fn progress_and_completion_markers_written() {
     use hearth::core::RealmId;
@@ -499,10 +427,8 @@ async fn progress_and_completion_markers_written() {
     .expect("migration should succeed");
     assert_eq!(report.migrated, 1);
 
-    // System realm == nil UUID (same constant used in cross_realm.rs).
     let sys = RealmId::new(uuid::Uuid::nil());
 
-    // Per-user progress marker must be written.
     let user_uuid = user.id().as_uuid();
     let progress_key = format!("config:migration:progress:markers-src:{user_uuid}").into_bytes();
     assert!(
@@ -513,7 +439,6 @@ async fn progress_and_completion_markers_written() {
         "per-user progress marker must be written after successful migration"
     );
 
-    // Overall completion marker must be written.
     let completed_key = b"config:migration:completed:markers-src".to_vec();
     assert!(
         storage
@@ -548,7 +473,6 @@ async fn completed_migration_is_idempotent() {
     .expect("first run");
     assert_eq!(r1.migrated, 1);
 
-    // Second run: completed marker present → returns immediately with zero counts.
     let r2 = execute_cross_realm_migration(
         identity,
         rbac,
@@ -565,11 +489,6 @@ async fn completed_migration_is_idempotent() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Search index (#644): a move takes the user out of the source realm's index
-// ---------------------------------------------------------------------------
-
-/// The keys of the search index forward entries in `realm`.
 fn search_forward_keys(
     storage: &dyn hearth::storage::StorageEngine,
     realm: &hearth::core::RealmId,

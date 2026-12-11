@@ -1,15 +1,3 @@
-//! Scheme allowlist for the client logout URIs (production-readiness task 12.1,
-//! audit §4.3#1).
-//!
-//! `frontchannel_logout_uri` is rendered into an `<iframe src>` on the Hearth
-//! origin by `GET /end_session`. A `javascript:` URI there executes script on
-//! the identity-provider origin, so the value must never reach the page.
-//! `backchannel_logout_uri` is dereferenced server-side, so it is held to a
-//! stricter rule still: https only, no loopback (task 12.2).
-//!
-//! The threat model is an untrusted tenant admin: whoever can update a client
-//! must not be able to choose the scheme Hearth emits or fetches.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -17,37 +5,26 @@ use hearth::identity::{
     CreateRealmRequest, OAuthClient, RegisterClientRequest, UpdateClientRequest,
 };
 
-/// URIs that must be refused on both logout fields.
 const REFUSED: &[&str] = &[
     "javascript:alert(document.domain)",
     "JavaScript:alert(1)",
     "data:text/html,<script>alert(1)</script>",
     "vbscript:msgbox(1)",
-    // A native-app deep link is fine as a redirect URI but not as a URI the
-    // identity provider itself frames or fetches.
     "com.example.app://logout",
-    // Fragments and wildcards are rejected as they are for redirect URIs.
     "https://app.example.com/logout#frag",
     "https://*.example.com/logout",
-    // Plain http is only permitted on loopback.
     "http://app.example.com/logout",
-    // No scheme at all.
     "/logout",
 ];
 
-/// URIs that must keep working on the front channel. Loopback `http` stays
-/// usable there because the browser, not Hearth, fetches it.
 const FRONTCHANNEL_ACCEPTED: &[&str] = &[
     "https://app.example.com/logout",
     "http://localhost:3000/logout",
     "http://127.0.0.1:3000/logout",
 ];
 
-/// The back channel is `https` only — Hearth dereferences it itself, and the
-/// SSRF guard refuses loopback at delivery time regardless.
 const BACKCHANNEL_ACCEPTED: &[&str] = &["https://app.example.com/logout"];
 
-/// Loopback `http` is a front-channel-only allowance.
 const BACKCHANNEL_ALSO_REFUSED: &[&str] = &[
     "http://localhost:3000/logout",
     "http://127.0.0.1:3000/logout",
@@ -159,7 +136,6 @@ async fn backchannel_logout_uri_accepts_https() {
     }
 }
 
-/// Clearing the field must stay possible — `Some(None)` is a delete, not a URI.
 #[tokio::test]
 async fn logout_uris_can_be_cleared() {
     let (harness, realm_id, client) = setup().await;

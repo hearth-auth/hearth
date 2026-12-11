@@ -1,31 +1,3 @@
-//! GA audit round 3 — SCIM authorization parity (G-5, G-6).
-//!
-//! ## G-5 — admin-JWT fallback dropped the permission set
-//!
-//! When a realm has no `scim_bearer_token_hash`, SCIM falls back to the admin
-//! JWT. The outer admin gate admits *any* admin-grade permission, and the
-//! resulting `ScimAuth` carried no permissions, so a caller holding only
-//! `hearth.clients.admin` (or `hearth.agents.admin`, `hearth.realm.admin`)
-//! could create, modify and delete every user in the realm — superusers
-//! included — while the REST twin (`/admin/users*`) refuses it with 403.
-//! SCIM must require the same permission REST does: `hearth.users.admin` for
-//! `/Users`, `hearth.realm.admin` for `/Groups` (organizations).
-//!
-//! ## G-6 — provisioning-token principal guard covered two of five admin perms
-//!
-//! A realm-scoped SCIM bearer token may not act on principals that hold admin
-//! authority. The guard protected only `hearth.admin` and `hearth.users.admin`;
-//! a holder of `hearth.realm.admin`, `hearth.clients.admin` or
-//! `hearth.agents.admin` was fair game. The protected set must be the same
-//! list the admin gate itself accepts.
-//!
-//! ## Discovery accepts the SCIM token
-//!
-//! `/ServiceProviderConfig`, `/Schemas` and `/ResourceTypes` accepted only an
-//! admin JWT, so an IdP holding the realm's provisioning token got 401 on the
-//! documents it reads first. They now accept the SCIM token as well as admin
-//! tokens.
-
 mod common;
 
 use std::sync::Arc;
@@ -42,8 +14,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
 fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
@@ -58,7 +28,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// A seeded realm with NO SCIM bearer token: the admin-JWT fallback is live.
 fn jwt_realm(h: &common::TestHarness) -> RealmId {
     let realm = h
         .identity()
@@ -71,7 +40,6 @@ fn jwt_realm(h: &common::TestHarness) -> RealmId {
     realm.id().clone()
 }
 
-/// A seeded realm WITH a SCIM bearer token; returns `(realm, plaintext token)`.
 fn scim_token_realm(h: &common::TestHarness) -> (RealmId, String) {
     let token = format!("ga3-scim-token-{}", uuid::Uuid::new_v4());
     let realm = h
@@ -114,8 +82,6 @@ fn create_user(h: &common::TestHarness, realm: &RealmId, email: &str) -> UserId 
         .clone()
 }
 
-/// Creates a user holding exactly the named seeded role (`hearth.clients.admin`,
-/// `hearth.users.admin`, `realm.admin`, ...).
 fn user_with_role(h: &common::TestHarness, realm: &RealmId, email: &str, role: &str) -> UserId {
     let user_id = create_user(h, realm, email);
     let role = h
@@ -149,7 +115,6 @@ fn mint_token(h: &common::TestHarness, realm: &RealmId, user_id: &UserId) -> Str
         .to_string()
 }
 
-/// Mints a bearer token for a fresh user holding exactly `role`.
 fn token_with_role(h: &common::TestHarness, realm: &RealmId, role: &str) -> String {
     let user_id = user_with_role(
         h,
@@ -207,10 +172,6 @@ fn group_payload(name: &str) -> serde_json::Value {
     })
 }
 
-// ── G-5: admin-JWT fallback must require the REST permission ─────────────────
-
-/// `hearth.clients.admin` alone must not provision users over SCIM (REST
-/// `POST /admin/users` answers 403 to the same token).
 #[tokio::test]
 async fn clients_admin_cannot_create_user_via_scim_fallback() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -242,7 +203,6 @@ async fn clients_admin_cannot_create_user_via_scim_fallback() {
     );
 }
 
-/// `hearth.users.admin` — the permission REST requires — still provisions.
 #[tokio::test]
 async fn users_admin_can_create_user_via_scim_fallback() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -268,9 +228,6 @@ async fn users_admin_can_create_user_via_scim_fallback() {
         .is_some());
 }
 
-/// The audit trigger: a clients-admin rewriting a superuser's email over SCIM
-/// (then resetting the password) — must be 403 for PATCH, PUT and DELETE, and
-/// the superuser must be untouched.
 #[tokio::test]
 async fn clients_admin_cannot_modify_or_delete_superuser_via_scim_fallback() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -311,8 +268,6 @@ async fn clients_admin_cannot_modify_or_delete_superuser_via_scim_fallback() {
     assert_eq!(stored.email(), "root@ga3.test", "email must be untouched");
 }
 
-/// Reads follow REST too: `GET /admin/users` needs `hearth.users.admin`, so a
-/// clients-admin may not enumerate the directory over SCIM either.
 #[tokio::test]
 async fn clients_admin_cannot_list_users_via_scim_fallback() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -325,8 +280,6 @@ async fn clients_admin_cannot_list_users_via_scim_fallback() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-/// SCIM Groups are organizations; their admin twin (gRPC organization RPCs)
-/// requires `hearth.realm.admin`. A users-admin may not create or delete them.
 #[tokio::test]
 async fn groups_require_realm_admin_via_scim_fallback() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -358,10 +311,6 @@ async fn groups_require_realm_admin_via_scim_fallback() {
     assert_eq!(created, StatusCode::CREATED, "realm.admin on /Groups");
 }
 
-// ── G-6: the provisioning-token guard must cover every admin permission ──────
-
-/// A SCIM bearer token may not modify, replace or delete a principal holding
-/// any admin-grade permission — including the three the guard used to miss.
 #[tokio::test]
 async fn scim_token_cannot_act_on_any_sub_admin_principal() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -413,7 +362,6 @@ async fn scim_token_cannot_act_on_any_sub_admin_principal() {
     }
 }
 
-/// Regression guard: the provisioning token still manages ordinary users.
 #[tokio::test]
 async fn scim_token_still_manages_plain_users() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -441,16 +389,12 @@ async fn scim_token_still_manages_plain_users() {
     assert_eq!(stored.email(), "renamed@ga3.test");
 }
 
-// ── Discovery: the realm's SCIM token reads it, as do admin tokens ───────────
-
 const DISCOVERY: [&str; 3] = [
     "/scim/v2/ServiceProviderConfig",
     "/scim/v2/Schemas",
     "/scim/v2/ResourceTypes",
 ];
 
-/// IdPs read discovery with the provisioning token they were given. It used
-/// to be accepted only as an admin JWT, so the realm's own SCIM token got 401.
 #[tokio::test]
 async fn scim_token_reads_discovery_endpoints() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -463,8 +407,6 @@ async fn scim_token_reads_discovery_endpoints() {
     }
 }
 
-/// Admin tokens keep working — on a realm with a SCIM token as well as on one
-/// without — and a wrong bearer is still refused.
 #[tokio::test]
 async fn discovery_accepts_admin_tokens_and_refuses_a_wrong_bearer() {
     let h = common::TestHarness::in_process().await.expect("harness");

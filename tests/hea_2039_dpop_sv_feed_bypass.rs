@@ -1,34 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! HEA-2039 — DPoP sender-constraint MUST be enforced at the session-version
-//! feed endpoints that consume the raw access token directly (same defect
-//! class as HEA-2031):
-//!
-//!   * `GET /oauth/session-versions`          (`oauth_sv_delta_feed`)
-//!   * `GET /oauth/session-versions/snapshot` (`oauth_sv_snapshot`)
-//!
-//! Before this fix both handlers called `validate_token` on the raw bearer and
-//! gated on the `hearth.sv_feed`/`hearth.admin` JWT permission WITHOUT checking
-//! `cnf` or requiring a DPoP proof, so a DPoP-bound access token (`cnf.jkt`
-//! present) stolen from a log/referrer/proxy and replayed as a plain `Bearer`
-//! silently succeeded — a downgrade of the RFC 9449 §7.2 sender-constraint.
-//!
-//! Regression contract (proves the sender-constraint end to end):
-//!   * bound token replayed as plain `Bearer` (NO DPoP proof) → 401
-//!     `invalid_token` with an `error_description` naming DPoP. This is the
-//!     regression differentiator: on the pre-fix tree the raw `validate_token`
-//!     succeeds and the request falls through to the permission gate (403), so
-//!     a `401`-DPoP here can only come from the new enforcement.
-//!   * bound token presented WITH a valid DPoP proof → the guard passes the
-//!     request through to the permission gate, which denies it 403 (the fixture
-//!     token deliberately lacks `hearth.sv_feed`). A non-401 here proves the fix
-//!     is a targeted sender-constraint check, not a blanket reject of bound
-//!     tokens.
-//!
-//! Why 403 rather than 200/204 on the positive arm: the `hearth.*` namespace is
-//! reserved and reserved permissions are not embedded into issued access tokens,
-//! so a token that both (a) is DPoP-bound and (b) carries `hearth.sv_feed` is
-//! not mintable through the public issuance path. The 403 still exercises the
-//! full guard: it only fires *after* DPoP verification has accepted the proof.
 
 mod common;
 
@@ -52,11 +22,8 @@ use tower::ServiceExt as _;
 const REDIRECT_URI: &str = "https://example.com/callback";
 const PKCE_VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567";
 
-// ── DPoP key + proof helpers (mirrors tests/hea_2031_dpop_userinfo_bypass.rs) ─
-
 struct DPopKey {
     key_pair: EcdsaKeyPair,
-    /// Public key bytes: `0x04 || x(32) || y(32)`
     pub_bytes: Vec<u8>,
 }
 
@@ -74,7 +41,6 @@ impl DPopKey {
         }
     }
 
-    /// Public key as a JWK JSON object (RFC 7638 canonical member order).
     fn public_jwk_json(&self) -> serde_json::Value {
         let x = &self.pub_bytes[1..33];
         let y = &self.pub_bytes[33..65];
@@ -83,7 +49,6 @@ impl DPopKey {
         serde_json::json!({"crv":"P-256","kty":"EC","x":x_b64,"y":y_b64})
     }
 
-    /// RFC 7638 JWK thumbprint (base64url(SHA-256(canonical JWK))).
     fn thumbprint(&self) -> String {
         let jwk_str = serde_json::to_string(&self.public_jwk_json()).unwrap();
         let digest = ring::digest::digest(&ring::digest::SHA256, jwk_str.as_bytes());
@@ -96,8 +61,6 @@ impl DPopKey {
     }
 }
 
-/// Builds a resource-server DPoP proof including the `ath` claim
-/// (`base64url(SHA-256(access_token))`) required by RFC 9449 §4.2.
 #[allow(clippy::similar_names)]
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     let jwk = key.public_jwk_json();
@@ -119,8 +82,6 @@ fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &
     format!("{header_b64}.{claims_b64}.{}", b64.encode(&sig))
 }
 
-// ── Fixture ───────────────────────────────────────────────────────────────────
-
 fn pkce_challenge() -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_ref())
@@ -138,16 +99,10 @@ fn decode_claims_json(token: &str) -> serde_json::Value {
 struct Fixture {
     harness: common::TestHarness,
     realm: RealmId,
-    /// A DPoP-bound USER access token (`cnf.jkt` present, real `sub`).
     access_token: String,
     dpop_key: DPopKey,
 }
 
-/// Mints a genuine user access token sender-constrained to `dpop_key`
-/// (`cnf.jkt` present) via the authorization-code + DPoP exchange path, so a
-/// valid resource-server proof is constructible. The token intentionally does
-/// NOT carry `hearth.sv_feed` (reserved perms are not embedded), so the
-/// permission gate denies it 403 once DPoP has accepted the proof.
 async fn setup() -> Fixture {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm_name = format!("hea2039-{}", uuid::Uuid::new_v4());
@@ -155,8 +110,6 @@ async fn setup() -> Fixture {
         .identity()
         .create_realm(&CreateRealmRequest {
             name: realm_name,
-            // Session versioning MUST be enabled or the feed returns 404
-            // regardless of DPoP, making the positive assertion vacuous.
             config: Some(RealmConfig {
                 session_version: SessionVersionConfig {
                     enabled: true,
@@ -207,8 +160,6 @@ async fn setup() -> Fixture {
 
     let access_token = mint_bound_user_token(&harness, &realm, user.id(), client.client_id(), &jkt);
 
-    // Precondition: the token must actually carry the cnf.jkt binding, otherwise
-    // the negative test would pass vacuously (no cnf ⇒ no DPoP requirement).
     let claims = decode_claims_json(&access_token);
     assert_eq!(
         claims["cnf"]["jkt"].as_str(),
@@ -281,9 +232,6 @@ fn app(f: &Fixture) -> axum::Router {
     )))
 }
 
-/// Asserts a 401 whose body is `invalid_token` and whose `error_description`
-/// names DPoP — i.e. the request was rejected by DPoP enforcement, not by the
-/// permission gate (which would be a 403) or an unrelated failure.
 async fn assert_dpop_rejected(resp: axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -306,8 +254,6 @@ async fn assert_dpop_rejected(resp: axum::response::Response) {
     );
 }
 
-// ── GET /oauth/session-versions (delta feed) ──────────────────────────────────
-
 #[tokio::test]
 async fn sv_delta_feed_rejects_bound_token_replayed_as_plain_bearer() {
     let f = setup().await;
@@ -329,7 +275,6 @@ async fn sv_delta_feed_rejects_bound_token_replayed_as_plain_bearer() {
 #[tokio::test]
 async fn sv_delta_feed_accepts_bound_token_with_valid_dpop_proof() {
     let f = setup().await;
-    // htu is issuer + path only (no query), matching the handler's construction.
     let proof = make_resource_dpop_proof(
         &f.dpop_key,
         "GET",
@@ -349,10 +294,6 @@ async fn sv_delta_feed_accepts_bound_token_with_valid_dpop_proof() {
         )
         .await
         .unwrap();
-    // A valid proof passes DPoP enforcement; the request then reaches the
-    // permission gate, which denies the (sv_feed-less) token 403. The key
-    // property is that it is NOT the 401 DPoP rejection — the guard is a
-    // targeted sender-constraint check, not a blanket reject.
     assert_ne!(
         resp.status(),
         StatusCode::UNAUTHORIZED,
@@ -364,8 +305,6 @@ async fn sv_delta_feed_accepts_bound_token_with_valid_dpop_proof() {
         "past DPoP, the sv_feed-less token must be denied by the permission gate"
     );
 }
-
-// ── GET /oauth/session-versions/snapshot ──────────────────────────────────────
 
 #[tokio::test]
 async fn sv_snapshot_rejects_bound_token_replayed_as_plain_bearer() {

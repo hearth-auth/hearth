@@ -1,7 +1,3 @@
-//! Adversarial and behavioral tests for HEA-1371 security hardening.
-//!
-//! Covers findings F10–F17 (Low severity) from the HEA-1363 audit.
-
 mod common;
 
 use std::sync::Arc;
@@ -20,11 +16,6 @@ fn create_realm(harness: &common::TestHarness) -> RealmId {
         .id()
         .clone()
 }
-
-// ===== F10: Magic-link single-use TOCTOU =====
-//
-// Two concurrent `validate_magic_link` calls for the same token must not both
-// succeed. The per-token lock ensures exactly one redemption.
 
 #[tokio::test]
 async fn f10_magic_link_single_use_concurrent() {
@@ -70,13 +61,8 @@ async fn f10_magic_link_single_use_concurrent() {
     let ok1 = res1.expect("join1").is_ok();
     let ok2 = res2.expect("join2").is_ok();
 
-    // Exactly one should succeed; both succeeding would be a TOCTOU bug.
     assert_ne!(ok1, ok2, "exactly one concurrent redemption must succeed");
 }
-
-// ===== F10: Password-reset token single-use under sequential calls =====
-//
-// A password-reset token used once should be rejected on a second attempt.
 
 #[tokio::test]
 async fn f10_password_reset_token_single_use() {
@@ -118,13 +104,11 @@ async fn f10_password_reset_token_single_use() {
     let new_pw = CleartextPassword::from_string("NewPassword456!".to_string());
     let new_pw2 = CleartextPassword::from_string("AnotherPw789!".to_string());
 
-    // First use: should succeed
     harness
         .identity()
         .reset_password_with_token(&realm, &token, &new_pw)
         .expect("first reset should succeed");
 
-    // Second use: same token must be rejected
     let err = harness
         .identity()
         .reset_password_with_token(&realm, &token, &new_pw2)
@@ -137,12 +121,6 @@ async fn f10_password_reset_token_single_use() {
         "expected PasswordResetTokenInvalid, got: {err:?}"
     );
 }
-
-// ===== F11: TOTP constant-time comparison =====
-//
-// Verifies that wrong TOTP codes are rejected. The ct_eq change is structural;
-// we confirm the correct behavioral outcome: bad codes are rejected.
-// (Side-channel timing cannot be proven in unit tests.)
 
 #[tokio::test]
 async fn f11_totp_wrong_code_rejected() {
@@ -170,7 +148,6 @@ async fn f11_totp_wrong_code_rejected() {
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
 
-    // An all-zeros code that is almost certainly not the current TOTP must be rejected.
     let bad_code = "000000";
     let result = harness
         .identity()
@@ -181,12 +158,6 @@ async fn f11_totp_wrong_code_rejected() {
     );
 }
 
-// ===== F15: Browser-login timing parity via dummy_verify_password =====
-//
-// `dummy_verify_password` must be callable without error. The behavioral
-// guarantee is that the nonexistent-user path runs the same Argon2 work as
-// the wrong-password path.
-
 #[tokio::test]
 async fn f15_dummy_verify_password_runs_without_error() {
     let harness = common::TestHarness::in_process()
@@ -194,6 +165,5 @@ async fn f15_dummy_verify_password_runs_without_error() {
         .expect("harness setup");
 
     let password = CleartextPassword::from_string("anything".to_string());
-    // Must not panic; result is intentionally discarded.
     harness.identity().dummy_verify_password(&password);
 }

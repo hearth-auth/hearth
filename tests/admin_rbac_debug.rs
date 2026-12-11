@@ -1,10 +1,3 @@
-//! Integration tests for the RBAC debug / token-preview web-UI endpoints.
-//!
-//! Covers:
-//! - `GET /ui/admin/realms/{realm}/rbac/token-preview?user_id=<uuid>` — valid admin + valid UUID
-//! - `GET /ui/admin/realms/{realm}/rbac/token-preview?user_id=bad` — valid admin + invalid UUID
-//! - `GET /ui/admin/realms/{realm}/rbac/token-preview` — unauthenticated → 302
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -47,7 +40,7 @@ struct Rig {
     identity: Arc<dyn IdentityEngine>,
 }
 
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -181,13 +174,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Token preview — authenticated (GET with query params)
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/rbac/token-preview?user_id=<uuid>` with a
-/// valid admin session returns 200 with JSON containing `sub`, `roles`,
-/// `groups`, and `permissions`.
 #[tokio::test]
 async fn token_preview_valid_user_returns_json() {
     let rig = build_rig();
@@ -195,7 +181,6 @@ async fn token_preview_valid_user_returns_json() {
     let cookie = admin_cookie(&rig, csrf);
     let realm = &rig.tenant_realm_name;
 
-    // Create a user in the tenant realm to preview.
     let user = rig
         .identity
         .create_user(
@@ -244,8 +229,6 @@ async fn token_preview_valid_user_returns_json() {
     );
 }
 
-/// `GET /ui/admin/realms/{realm}/rbac/token-preview?user_id=bad` returns 200
-/// with a JSON error payload (not a 4xx).
 #[tokio::test]
 async fn token_preview_invalid_uuid_returns_json_error() {
     let rig = build_rig();
@@ -277,11 +260,6 @@ async fn token_preview_invalid_uuid_returns_json_error() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Token preview — unauthenticated
-// ---------------------------------------------------------------------------
-
-/// Unauthenticated GET to token-preview redirects to login (302 / 303).
 #[tokio::test]
 async fn token_preview_unauthenticated_redirects() {
     let rig = build_rig();
@@ -309,13 +287,6 @@ async fn token_preview_unauthenticated_redirects() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// RBAC debug page — UX fixes (HEA-1094)
-// ---------------------------------------------------------------------------
-
-/// UX-1: resolving a valid user with no assignments still shows the results
-/// grid (`has_result = true`).  The HTML must include the column headers for
-/// Roles, Groups, and Permissions even when all three lists are empty.
 #[tokio::test]
 async fn debug_empty_assignments_shows_results_grid() {
     let rig = build_rig();
@@ -323,7 +294,6 @@ async fn debug_empty_assignments_shows_results_grid() {
     let cookie = admin_cookie(&rig, csrf);
     let realm = &rig.tenant_realm_name;
 
-    // Create a user in the tenant realm — no role/group/permission assignments.
     let user = rig
         .identity
         .create_user(
@@ -358,7 +328,6 @@ async fn debug_empty_assignments_shows_results_grid() {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
     let html = std::str::from_utf8(&bytes).expect("utf8");
 
-    // Results grid section headers must appear even with zero items.
     assert!(
         html.contains("Roles (0)"),
         "empty result should show Roles (0), got: …{html:.200}"
@@ -373,8 +342,6 @@ async fn debug_empty_assignments_shows_results_grid() {
     );
 }
 
-/// UX-3: after resolving a valid user, the page renders a "Resolved for:"
-/// banner containing the user's display name.
 #[tokio::test]
 async fn debug_resolved_user_header_present() {
     let rig = build_rig();
@@ -426,8 +393,6 @@ async fn debug_resolved_user_header_present() {
     );
 }
 
-/// UX-4: submitting a non-empty but malformed org_id shows an inline error
-/// without running the resolution.
 #[tokio::test]
 async fn debug_invalid_org_id_shows_error() {
     let rig = build_rig();
@@ -470,12 +435,10 @@ async fn debug_invalid_org_id_shows_error() {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
     let html = std::str::from_utf8(&bytes).expect("utf8");
 
-    // Should show an inline error, not the results grid.
     assert!(
         html.contains("Invalid org"),
         "malformed org_id should produce an error message, got: …{html:.200}"
     );
-    // Must NOT show resolved results when org parse fails.
     assert!(
         !html.contains("Resolved for:"),
         "resolution should not run when org_id is invalid"

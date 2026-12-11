@@ -1,10 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! #644: SCIM `GET /Users` reads the realm, not only its first 1,000 users.
-//!
-//! Before, the list read at most `SCIM_MAX_SCAN_LIMIT` (1,000) users and
-//! filtered and paged them in memory. In a bigger realm a provisioning client
-//! did not see the other users, `totalResults` stopped at 1,000, and an
-//! `eq` filter did not find a user past the cap.
 
 mod common;
 
@@ -20,7 +14,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
-/// More users than the old scan cap (1,000).
 const USERS: u32 = 1_005;
 
 fn sha256_hex(s: &str) -> String {
@@ -37,7 +30,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// Creates a realm with a SCIM bearer token and `users` users.
 fn setup(h: &common::TestHarness, suffix: &str, users: u32) -> (RealmId, String) {
     let token = format!("scim-paging-644-token-{suffix}");
     let realm = h
@@ -101,7 +93,6 @@ fn ids(val: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The users at positions `offset..offset + n` in the order that SCIM pages.
 fn users_at(h: &common::TestHarness, realm_id: &RealmId, offset: u64, n: u32) -> Vec<UserId> {
     h.identity()
         .list_users(realm_id, &PageRequest::new(offset, n))
@@ -188,9 +179,6 @@ async fn an_external_id_eq_filter_finds_a_user_past_the_old_scan_cap() {
     assert_eq!(ids(&page), vec![last.as_uuid().to_string()]);
 }
 
-/// A client that pages in sequence gets the next users after the last page,
-/// even when a user of an earlier page was deleted between the requests.
-/// A plain offset would skip one user.
 #[tokio::test]
 async fn the_next_page_in_sequence_starts_after_the_last_page_when_a_user_is_deleted() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -217,8 +205,6 @@ async fn the_next_page_in_sequence_starts_after_the_last_page_when_a_user_is_del
     assert_eq!(second["totalResults"].as_u64(), Some(9));
 }
 
-/// A filter that no index serves reads every user of a realm up to the
-/// filter scan limit, so it finds a user past the old cap.
 #[tokio::test]
 async fn an_unindexed_filter_finds_a_user_past_the_old_scan_cap() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -243,9 +229,6 @@ async fn an_unindexed_filter_finds_a_user_past_the_old_scan_cap() {
     assert_eq!(ids(&page), vec![last.as_uuid().to_string()]);
 }
 
-/// Above the filter scan limit, a filter that no index serves gets `400`
-/// with `scimType` `tooMany` (RFC 7644 §3.12), not the matches of part of
-/// the realm. An indexed `eq` filter still works.
 #[tokio::test]
 async fn an_unindexed_filter_above_the_scan_limit_is_too_many() {
     let limit = u32::try_from(hearth::abuse::SCIM_FILTER_SCAN_LIMIT).unwrap();

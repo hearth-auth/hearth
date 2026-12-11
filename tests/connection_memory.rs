@@ -1,15 +1,3 @@
-//! Heap cost of an open connection.
-//!
-//! The accept loop gave every connection its own copy of the whole router:
-//! `Router::layer` re-wraps every route, so a connection cost heap in
-//! proportion to the route count (~550 KB with the real router's ~370 routes).
-//! A 2026-10-08 soak held ~2,000 client connections and ~2.1 GB of live heap
-//! on a 4 GB host, most of it these copies. A connection must cost the same
-//! at any route count.
-//!
-//! This binary installs a counting global allocator, so it holds only this
-//! test.
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
@@ -20,10 +8,8 @@ use hearth::protocol::http;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Live heap bytes allocated through [`CountingAlloc`].
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 
-/// A `System`-backed allocator that tracks live bytes.
 struct CountingAlloc;
 
 // SAFETY: every method forwards to `System` with the same `Layout`; the only
@@ -65,13 +51,10 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
 
-/// Routes in the test router, close to the real router's count.
 const ROUTES: usize = 400;
 
-/// Connections held open while the heap is measured.
 const CONNECTIONS: usize = 50;
 
-/// Most live heap one idle keep-alive connection may hold.
 const MAX_BYTES_PER_CONNECTION: isize = 64 * 1024;
 
 fn big_router() -> Router {
@@ -80,7 +63,6 @@ fn big_router() -> Router {
     })
 }
 
-/// Opens a keep-alive connection and completes one request on it.
 async fn open_and_serve_one(addr: std::net::SocketAddr) -> TcpStream {
     let mut conn = TcpStream::connect(addr).await.expect("connect");
     conn.write_all(b"GET /r0 HTTP/1.1\r\nHost: test\r\n\r\n")
@@ -105,9 +87,7 @@ async fn an_open_connection_does_not_copy_the_router() {
         big_router(),
         std::future::pending(),
     ));
-    // Warm up: the first connection settles the runtime's one-time allocations.
     drop(open_and_serve_one(addr).await);
-    // The 64 KB bound has a wide margin against the 264 KB the defect cost.
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let before = LIVE.load(Ordering::Relaxed);

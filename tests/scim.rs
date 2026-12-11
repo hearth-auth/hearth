@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! SCIM 2.0 integration tests — drive the HTTP router via `tower::ServiceExt`.
 
 mod common;
 
@@ -19,14 +18,11 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-/// The rig holds the router plus a handle to each engine so tests can
-/// reach in to verify side effects, seed admin tuples, etc.
 struct Rig {
     app: axum::Router,
     identity: Arc<EmbeddedIdentityEngine>,
     authz: Arc<EmbeddedRbacEngine>,
     _storage: Arc<EmbeddedStorageEngine>,
-    // Keep the tempdir alive so mmap-backed storage stays valid.
     _dir: tempfile::TempDir,
 }
 
@@ -88,7 +84,6 @@ fn setup_admin(rig: &Rig) -> (RealmId, String) {
         )
         .expect("create admin");
 
-    // Grant admin role via RBAC assignment.
     use hearth::identity::IdentityEngine;
     rig.authz.seed_realm(realm.id()).expect("seed");
     let admin_role = rig
@@ -145,8 +140,6 @@ fn scim_request(
         .header("authorization", format!("Bearer {token}"))
 }
 
-// ===== Discovery =====
-
 #[tokio::test]
 async fn discovery_service_provider_config_returns_expected_shape() {
     let rig = build_rig();
@@ -175,8 +168,6 @@ async fn discovery_schemas_lists_user_and_group() {
     assert!(ids.contains(&"urn:ietf:params:scim:schemas:core:2.0:User"));
     assert!(ids.contains(&"urn:ietf:params:scim:schemas:core:2.0:Group"));
 }
-
-// ===== Users CRUD =====
 
 #[tokio::test]
 async fn users_post_creates_with_location_header_and_etag() {
@@ -325,7 +316,6 @@ async fn users_delete_cascades_and_returns_204() {
     let resp = rig.app.clone().oneshot(del).await.expect("delete");
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
-    // Re-provision with the same externalId must succeed (cascade).
     let repost = scim_request("POST", "/scim/v2/Users", &realm, &token)
         .body(Body::from(
             json!({
@@ -357,7 +347,6 @@ async fn users_list_supports_filter_and_pagination() {
         let (status, _) = send(&rig.app, post).await;
         assert_eq!(status, StatusCode::CREATED);
     }
-    // Filter by userName exact match.
     let filter: String =
         form_urlencoded::byte_serialize(r#"userName eq "u2@example.com""#.as_bytes()).collect();
     let get = scim_request(
@@ -375,14 +364,11 @@ async fn users_list_supports_filter_and_pagination() {
     assert_eq!(resources[0]["userName"], "u2@example.com");
 }
 
-// ===== Groups =====
-
 #[tokio::test]
 async fn groups_post_creates_organization_and_members() {
     let rig = build_rig();
     let (realm, token) = setup_admin(&rig);
 
-    // Provision a user first so we have something to reference.
     let user_post = scim_request("POST", "/scim/v2/Users", &realm, &token)
         .body(Body::from(
             json!({
@@ -415,14 +401,11 @@ async fn groups_post_creates_organization_and_members() {
     assert_eq!(members[0]["value"], user_id);
 }
 
-// ===== Groups PATCH =====
-
 #[tokio::test]
 async fn groups_patch_renames_group_and_adds_member() {
     let rig = build_rig();
     let (realm, token) = setup_admin(&rig);
 
-    // Provision two users.
     let u1_post = scim_request("POST", "/scim/v2/Users", &realm, &token)
         .body(Body::from(
             json!({
@@ -447,7 +430,6 @@ async fn groups_patch_renames_group_and_adds_member() {
     let (_, u2) = send(&rig.app, u2_post).await;
     let u2_id = u2["id"].as_str().unwrap().to_string();
 
-    // Create group with only the first user.
     let gpost = scim_request("POST", "/scim/v2/Groups", &realm, &token)
         .body(Body::from(
             json!({
@@ -462,7 +444,6 @@ async fn groups_patch_renames_group_and_adds_member() {
     assert_eq!(status, StatusCode::CREATED);
     let group_id = gbody["id"].as_str().unwrap().to_string();
 
-    // PATCH: rename the group and add the second user.
     let patch = scim_request(
         "PATCH",
         &format!("/scim/v2/Groups/{group_id}"),
@@ -496,9 +477,6 @@ async fn groups_patch_renames_group_and_adds_member() {
     assert!(member_ids.contains(&u2_id.as_str()), "new member added");
 }
 
-// ===== Optimistic concurrency (If-Match, HEA-2172) =====
-
-/// Provisions a user and returns `(id, etag)` read from the create response.
 async fn create_user_with_etag(rig: &Rig, realm: &RealmId, token: &str) -> (String, String) {
     let post = scim_request("POST", "/scim/v2/Users", realm, token)
         .body(Body::from(
@@ -547,7 +525,6 @@ async fn users_put_with_stale_if_match_is_412() {
     let (realm, token) = setup_admin(&rig);
     let (id, _) = create_user_with_etag(&rig, &realm, &token).await;
 
-    // A validator that can never match the resource's current version.
     let put = scim_request("PUT", &format!("/scim/v2/Users/{id}"), &realm, &token)
         .header("if-match", "W/\"1\"")
         .body(Body::from(
@@ -567,7 +544,6 @@ async fn users_put_with_stale_if_match_is_412() {
         "urn:ietf:params:scim:api:messages:2.0:Error"
     );
 
-    // The stale write must not have taken effect.
     let get = scim_request("GET", &format!("/scim/v2/Users/{id}"), &realm, &token)
         .body(Body::empty())
         .unwrap();
@@ -623,7 +599,6 @@ async fn users_delete_with_stale_if_match_is_412_then_current_succeeds() {
     let (realm, token) = setup_admin(&rig);
     let (id, etag) = create_user_with_etag(&rig, &realm, &token).await;
 
-    // Stale validator → 412, resource still present.
     let del_stale = scim_request("DELETE", &format!("/scim/v2/Users/{id}"), &realm, &token)
         .header("if-match", "W/\"1\"")
         .body(Body::empty())
@@ -631,7 +606,6 @@ async fn users_delete_with_stale_if_match_is_412_then_current_succeeds() {
     let resp = rig.app.clone().oneshot(del_stale).await.expect("delete");
     assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
 
-    // Current validator → 204.
     let del_ok = scim_request("DELETE", &format!("/scim/v2/Users/{id}"), &realm, &token)
         .header("if-match", &etag)
         .body(Body::empty())
@@ -675,8 +649,6 @@ async fn groups_put_with_stale_if_match_is_412() {
     let (status, _) = send(&rig.app, put).await;
     assert_eq!(status, StatusCode::PRECONDITION_FAILED);
 }
-
-// ===== Auth =====
 
 #[tokio::test]
 async fn missing_bearer_returns_scim_401() {

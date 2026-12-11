@@ -1,10 +1,3 @@
-//! Rotation of the key-encryption key at a restart (#649).
-//!
-//! A store written under one KEK opens under a new KEK after one call of
-//! `rotate_key_encryption_key` with the old KEK as the previous key. Every
-//! stored key keeps its value: the same JWKS, SAML key, DPoP nonce secret
-//! and TOTP data key.
-
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
@@ -26,9 +19,6 @@ fn new_kek() -> StorageKek {
     StorageKek::new([0x5a_u8; 32])
 }
 
-/// Builds the identity engine over `storage` with `kek`, as `serve` does:
-/// the audit engine gets the same KEK. See `make_engine` in
-/// `tests/key_encryption_at_rest.rs` for why there is no `init_sv_bumper`.
 fn try_engine(
     storage: &Arc<dyn StorageEngine>,
     kek: &StorageKek,
@@ -61,7 +51,6 @@ fn open_storage(dir: &std::path::Path) -> Arc<dyn StorageEngine> {
     Arc::new(EmbeddedStorageEngine::open(StorageConfig::dev(dir.to_path_buf())).expect("storage"))
 }
 
-/// The values of the stored keys that a rotation must keep.
 #[derive(Debug, PartialEq, Eq)]
 struct KeyValues {
     jwks: String,
@@ -83,9 +72,6 @@ fn key_values(engine: &Arc<dyn IdentityEngine>, realm: &RealmId) -> KeyValues {
     }
 }
 
-/// Writes a store under the old KEK with every family of stored key: the
-/// global and realm signing keys, a retiring key, a SAML key, the DPoP nonce
-/// secret, the MFA data key and the audit chain key.
 fn seed_store_under_old_kek(storage: &Arc<dyn StorageEngine>) -> (RealmId, KeyValues) {
     let engine = try_engine(storage, &old_kek()).expect("engine under the old KEK");
     let realm = engine

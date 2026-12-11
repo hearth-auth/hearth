@@ -1,10 +1,3 @@
-//! #645: the audit pruner runs its first sweep soon after startup, then once
-//! per day. A server that restarts more often than once per day must still
-//! prune.
-//!
-//! The tests run on paused Tokio time: the runtime moves the clock forward
-//! when every task waits, so a day of schedule takes no real time.
-
 mod common;
 
 use std::sync::Arc;
@@ -15,10 +8,8 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::audit_prune::{run_audit_pruner, PruneSchedule};
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 
-/// The latest time after startup at which the first sweep must have run.
 const FIRST_SWEEP_BOUND: Duration = Duration::from_secs(5 * 60);
 
-/// The row limit of the test realm.
 const ROW_LIMIT: u64 = 10;
 
 fn append_events(audit: &dyn AuditEngine, realm: &RealmId, n: u64) {
@@ -51,8 +42,6 @@ fn realm_with_row_limit(h: &common::TestHarness) -> Realm {
         .expect("create realm with a row limit")
 }
 
-/// Waits on paused time until `realm` holds `ROW_LIMIT` events or `bound` has
-/// gone by. Returns the time it waited, or `None` at the bound.
 async fn wait_for_trim(
     audit: &dyn AuditEngine,
     realm: &RealmId,
@@ -63,7 +52,6 @@ async fn wait_for_trim(
         if audit.count_events(realm).expect("count") == ROW_LIMIT {
             return Some(start.elapsed());
         }
-        // Move the paused clock 10 s; the pruner task runs while this yields.
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
     }
@@ -80,8 +68,6 @@ fn spawn_pruner(h: &common::TestHarness) -> tokio::task::JoinHandle<()> {
     ))
 }
 
-/// Regression for #645: the first sweep ran 24 h after startup, so a server
-/// that restarted every day never pruned.
 #[tokio::test(start_paused = true)]
 async fn the_first_prune_runs_soon_after_startup() {
     let h = common::TestHarness::in_process().await.expect("setup");
@@ -100,7 +86,6 @@ async fn the_first_prune_runs_soon_after_startup() {
     );
 }
 
-/// After the first sweep, the pruner sweeps again once per day.
 #[tokio::test(start_paused = true)]
 async fn the_prune_repeats_daily() {
     let h = common::TestHarness::in_process().await.expect("setup");

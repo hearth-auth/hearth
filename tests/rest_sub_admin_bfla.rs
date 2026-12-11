@@ -1,16 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Per-operation admin permission checks (HEA-SEC-04) and the group / role
-//! admin round trips, over REST.
-//!
-//! Ported from the removed `grpc_sub_admin_bfla.rs` and `grpc_rbac_admin.rs`
-//! when the public gRPC API was deleted (scope-trim-trusted-core). Each
-//! refusal is paired with an allowed control on the same route, so a route
-//! that does not exist (404) or a fixture that cannot authenticate (401)
-//! cannot make the refusal pass vacuously.
-//!
-//! The two gRPC tests that let a full admin create / update a role carrying
-//! a reserved `hearth.*` permission are not ported: REST refuses reserved
-//! permissions on purpose.
 
 mod common;
 
@@ -28,8 +16,6 @@ use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
-// ── fixture ──────────────────────────────────────────────────────────────────
-
 struct Fixture {
     h: common::TestHarness,
     realm: RealmId,
@@ -41,7 +27,6 @@ impl Fixture {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         h.rbac().seed_realm(&realm).expect("seed realm");
-        // Agent identity routes on, so `/v1/agents` is registered.
         let app = router(Arc::new(
             AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_agent_identity(true),
         ));
@@ -70,7 +55,6 @@ impl Fixture {
         self.user_in(&self.realm, label)
     }
 
-    /// A token for a fresh user holding exactly the seeded role `role`.
     fn admin(&self, role: &str) -> String {
         let id = self.user(role);
         let role_id = self
@@ -196,8 +180,6 @@ impl Fixture {
         self.call_in(&self.realm, method, uri, bearer, body).await
     }
 
-    /// `POST /admin/roles` for an empty role named `name`, so the privilege
-    /// ceiling never decides the outcome — only the route permission does.
     async fn create_role(&self, bearer: &str, name: &str) -> (StatusCode, Value) {
         self.call(
             "POST",
@@ -209,9 +191,6 @@ impl Fixture {
     }
 }
 
-// ── groups (from grpc_rbac_admin.rs) ─────────────────────────────────────────
-
-/// Port 1: create, read, delete a group; a deleted group is gone (404).
 #[tokio::test]
 async fn group_crud_round_trip() {
     let f = Fixture::new().await;
@@ -231,7 +210,6 @@ async fn group_crud_round_trip() {
     let id = created["id"].as_str().expect("group id").to_string();
     let uri = format!("/admin/groups/{id}");
 
-    // Control: the group is retrievable before the delete.
     let (status, got) = f.call("GET", &uri, &admin, None).await;
     assert_eq!(status, StatusCode::OK, "{got}");
     assert_eq!(got["slug"], "rest-group", "{got}");
@@ -247,8 +225,6 @@ async fn group_crud_round_trip() {
     );
 }
 
-/// Extra port (`grpc_rbac_admin::bola_cross_realm_create_role_rejected`):
-/// a realm-A admin token aimed at realm B creates nothing in realm B.
 #[tokio::test]
 async fn cross_realm_role_create_is_refused() {
     let f = Fixture::new().await;
@@ -256,7 +232,6 @@ async fn cross_realm_role_create_is_refused() {
     let realm_b = f.h.create_realm();
     f.h.rbac().seed_realm(&realm_b).expect("seed realm b");
 
-    // Control: the token creates a role in its own realm.
     let (status, body) = f.create_role(&admin, "home-role").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert!(f.role_exists(&f.realm, "home-role"));
@@ -276,8 +251,6 @@ async fn cross_realm_role_create_is_refused() {
     );
     assert!(!f.role_exists(&realm_b, "attacker-role"));
 }
-
-// ── role creation needs hearth.realm.admin ───────────────────────────────────
 
 async fn assert_role_create_denied_for(sub_admin_role: &str) {
     let f = Fixture::new().await;
@@ -300,27 +273,21 @@ async fn assert_role_create_denied_for(sub_admin_role: &str) {
     assert!(!f.role_exists(&f.realm, "denied-role"));
 }
 
-/// Port 2.
 #[tokio::test]
 async fn users_admin_denied_on_create_role() {
     assert_role_create_denied_for("hearth.users.admin").await;
 }
 
-/// Port 3.
 #[tokio::test]
 async fn clients_admin_denied_on_create_role() {
     assert_role_create_denied_for("hearth.clients.admin").await;
 }
 
-/// Port 4.
 #[tokio::test]
 async fn agents_admin_denied_on_create_role() {
     assert_role_create_denied_for("hearth.agents.admin").await;
 }
 
-// ── user creation needs hearth.users.admin ───────────────────────────────────
-
-/// Port 5.
 #[tokio::test]
 async fn realm_admin_denied_on_create_user() {
     let f = Fixture::new().await;
@@ -362,8 +329,6 @@ async fn realm_admin_denied_on_create_user() {
     );
 }
 
-// ── application listing needs hearth.clients.admin ───────────────────────────
-
 async fn assert_list_applications_denied_for(sub_admin_role: &str) {
     let f = Fixture::new().await;
     let control = f.admin("hearth.clients.admin");
@@ -383,27 +348,21 @@ async fn assert_list_applications_denied_for(sub_admin_role: &str) {
     );
 }
 
-/// Port 6.
 #[tokio::test]
 async fn realm_admin_denied_on_list_applications() {
     assert_list_applications_denied_for("hearth.realm.admin").await;
 }
 
-/// Port 7.
 #[tokio::test]
 async fn agents_admin_denied_on_list_applications() {
     assert_list_applications_denied_for("hearth.agents.admin").await;
 }
 
-/// Also from the gRPC matrix: `hearth.users.admin` cannot list applications.
 #[tokio::test]
 async fn users_admin_denied_on_list_applications() {
     assert_list_applications_denied_for("hearth.users.admin").await;
 }
 
-// ── agent listing needs hearth.agents.admin ──────────────────────────────────
-
-/// Port 8.
 #[tokio::test]
 async fn realm_admin_denied_on_list_agents() {
     let f = Fixture::new().await;
@@ -424,10 +383,6 @@ async fn realm_admin_denied_on_list_agents() {
     );
 }
 
-// ── consent revocation needs hearth.users.admin ──────────────────────────────
-
-/// Port 9: the revoke succeeds and the consent is gone; the other consent
-/// the user holds is untouched.
 #[tokio::test]
 async fn users_admin_allowed_on_revoke_consent() {
     let f = Fixture::new().await;
@@ -480,10 +435,6 @@ async fn users_admin_allowed_on_revoke_consent() {
     assert!(after.contains(&kept), "the other consent is untouched");
 }
 
-// ── additional org roles ─────────────────────────────────────────────────────
-
-/// Port 10: a full admin (seeded `realm.admin`, holding `hearth.admin`) may
-/// add any role, including `realm.admin`, to an org member.
 #[tokio::test]
 async fn full_admin_can_add_any_role() {
     let f = Fixture::new().await;

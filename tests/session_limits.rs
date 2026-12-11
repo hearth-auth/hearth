@@ -1,8 +1,3 @@
-//! Integration tests for per-realm concurrent session limits.
-//!
-//! Tests the `max_concurrent_sessions` + `session_over_limit_policy` controls
-//! added to `RealmConfig`. These are black box tests via the embedded engine.
-
 mod common;
 
 use hearth::audit::{AuditAction, AuditQuery};
@@ -12,9 +7,6 @@ use hearth::identity::{
     SessionLimitPolicy,
 };
 
-// ===== SEC-2: Default policy is RejectNew =====
-
-/// Verify the in-memory default; operators must explicitly opt in to eviction.
 #[test]
 fn default_policy_is_reject_new() {
     assert_eq!(
@@ -23,8 +15,6 @@ fn default_policy_is_reject_new() {
         "default must be RejectNew so an attacker cannot silently evict victim sessions"
     );
 }
-
-// ===== SEC-3: Unrecognized policy string is a hard error =====
 
 #[test]
 fn unrecognized_policy_string_returns_error() {
@@ -87,8 +77,6 @@ fn create_realm_with_limit(
         .clone()
 }
 
-// ===== RejectNew policy =====
-
 #[tokio::test]
 async fn reject_new_policy_blocks_4th_session() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -145,8 +133,6 @@ async fn reject_new_policy_audit_event_written() {
     );
 }
 
-// ===== EvictOldest policy =====
-
 #[tokio::test]
 async fn evict_oldest_policy_evicts_session_1() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -164,13 +150,11 @@ async fn evict_oldest_policy_evicts_session_1() {
             .unwrap_or_else(|e| panic!("session {i} should succeed: {e}"));
     }
 
-    // 4th session — should succeed by evicting s1
     harness
         .identity()
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("4th session should succeed under EvictOldest");
 
-    // s1 should now be revoked (get_session returns None for revoked sessions)
     let looked_up = harness
         .identity()
         .get_session(&realm, s1.id())
@@ -192,7 +176,6 @@ async fn evict_oldest_audit_event_written() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("first session");
 
-    // Second session should evict first
     harness
         .identity()
         .create_session(&realm, user.id(), &SessionContext::default())
@@ -209,12 +192,10 @@ async fn evict_oldest_audit_event_written() {
     );
 }
 
-// ===== None limit (default) =====
-
 #[tokio::test]
 async fn no_limit_allows_many_sessions() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    let realm = harness.create_realm(); // no limit
+    let realm = harness.create_realm();
     let user = create_user_in(&harness, &realm);
 
     for i in 1..=100 {
@@ -224,8 +205,6 @@ async fn no_limit_allows_many_sessions() {
             .unwrap_or_else(|e| panic!("session {i} should succeed without limit: {e}"));
     }
 }
-
-// ===== Revoked sessions don't count =====
 
 #[tokio::test]
 async fn revoked_sessions_do_not_count_toward_limit() {
@@ -242,13 +221,11 @@ async fn revoked_sessions_do_not_count_toward_limit() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("session 2");
 
-    // Revoke session 1 — now only 1 active
     harness
         .identity()
         .revoke_session(&realm, s1.id())
         .expect("revoke");
 
-    // Should be able to create one more (1 active < limit of 2)
     harness
         .identity()
         .create_session(&realm, user.id(), &SessionContext::default())

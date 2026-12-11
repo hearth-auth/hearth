@@ -1,12 +1,3 @@
-//! Phase 1 cross-cutting adversarial tests (Step 31).
-//!
-//! Global invariants applied across all Phase 1 surfaces: error messages
-//! leak no internal state, sensitive types implement `ZeroizeOnDrop`,
-//! and HTTP endpoints reject oversized request bodies.
-//!
-//! Mirrors `tests/cross_cutting.rs` — the helpers are intentionally
-//! duplicated per-file so each integration test binary stays self-contained.
-
 mod common;
 
 use std::sync::Arc;
@@ -24,8 +15,6 @@ use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
-/// Patterns that should NEVER appear in error messages exposed by
-/// Phase 1 surfaces.
 const FORBIDDEN_PATTERNS: &[&str] = &[
     "/home/",
     "/tmp/",
@@ -47,7 +36,6 @@ const FORBIDDEN_PATTERNS: &[&str] = &[
     "BEGIN RSA",
 ];
 
-/// Asserts that a message contains no forbidden patterns.
 fn assert_no_leaks(context: &str, msg: &str) {
     for pattern in FORBIDDEN_PATTERNS {
         assert!(
@@ -57,23 +45,14 @@ fn assert_no_leaks(context: &str, msg: &str) {
     }
 }
 
-/// Compile-time check that a type implements `ZeroizeOnDrop`.
 fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
 
-/// Formats the result of an operation as its error message, or "ok".
 fn err_display<T>(result: Result<T, impl std::fmt::Display>) -> String {
     match result {
         Ok(_) => "ok".to_string(),
         Err(e) => format!("{e}"),
     }
 }
-
-// === TEST_SCENARIOS: Phase 1 error responses leak no internal state ===
-//
-// Drives live Phase 1 error surfaces (MFA, WebAuthn, magic link, cross-realm
-// token) and asserts rendered messages carry no filesystem paths, stack
-// traces, SQL fragments, or credential material. Also checks Display impls
-// for Phase 1-introduced `IdentityError` variants.
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -104,17 +83,13 @@ async fn phase1_error_responses_leak_no_internal_state() {
         )
         .expect("create user");
 
-    // Live Phase 1 error surfaces.
     let live_errors = [
-        // Invalid MFA code (MFA not enabled → MfaNotEnabled).
         err_display(
             harness
                 .identity()
                 .verify_totp(&realm_id, user.id(), "000000"),
         ),
-        // Invalid magic-link token.
         err_display(harness.identity().validate_magic_link(&realm_id, "garbage")),
-        // Bad WebAuthn authentication (no pending challenge / credential).
         {
             let credential_id = [0u8; 16];
             let authenticator_data = [0u8; 32];
@@ -132,7 +107,6 @@ async fn phase1_error_responses_leak_no_internal_state() {
                 },
             ))
         },
-        // Cross-realm token validation (foreign realm).
         err_display(
             harness
                 .identity()
@@ -144,7 +118,6 @@ async fn phase1_error_responses_leak_no_internal_state() {
         assert_no_leaks("Phase 1 live error", msg);
     }
 
-    // Rendered Display impls for Phase 1-introduced variants.
     let phase1_displays = [
         format!("{}", IdentityError::MfaRequired),
         format!("{}", IdentityError::InvalidMfaCode),
@@ -184,7 +157,6 @@ async fn phase1_error_responses_leak_no_internal_state() {
         assert_no_leaks("IdentityError Phase 1 variant", msg);
     }
 
-    // RbacError variants carry validation reasons but never secrets.
     let rbac_role_not_found = format!("{}", hearth::rbac::RbacError::RoleNotFound);
     assert_no_leaks("RbacError::RoleNotFound", &rbac_role_not_found);
     let rbac_invalid_perm = format!(
@@ -195,8 +167,6 @@ async fn phase1_error_responses_leak_no_internal_state() {
     );
     assert_no_leaks("RbacError::InvalidPermission", &rbac_invalid_perm);
 
-    // Cross-realm enumeration: get_user for a foreign realm returns
-    // Ok(None), not a realm-specific error.
     let foreign_realm = RealmId::generate();
     let lookup = harness
         .identity()
@@ -208,23 +178,12 @@ async fn phase1_error_responses_leak_no_internal_state() {
     );
 }
 
-// === TEST_SCENARIOS: Sensitive data zeroed from memory (Phase 1 types) ===
-//
-// Compile-time enforcement of `ZeroizeOnDrop` on Phase 1 public surfaces.
-// `TotpSecret` and `MagicLinkToken` remain `pub(crate)` — their zeroization
-// is covered by in-crate unit tests. At the public boundary, `RecoveryCodes`
-// is the newly-introduced sensitive container added in Step 31.2.
-
 #[tokio::test]
 async fn phase1_sensitive_types_zero_on_drop() {
-    // Baseline re-assertion (documents the invariant in this file).
     assert_zeroize_on_drop::<CleartextPassword>();
 
-    // Step 31.2 — recovery codes cross the MFA enrollment boundary in
-    // plaintext exactly once, then must zero on drop.
     assert_zeroize_on_drop::<RecoveryCodes>();
 
-    // Verify the Debug representation does not reveal code material.
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
@@ -262,18 +221,6 @@ async fn phase1_sensitive_types_zero_on_drop() {
     }
 }
 
-// === TEST_SCENARIOS: HTTP input size limits enforced ===
-//
-// Drives the router directly via `tower::ServiceExt::oneshot`, skipping
-// a real TCP listener. Covers the 1 MiB default limit (on every route)
-// and the 64 KiB small-endpoint limit on `/introspect` and `/revoke`.
-
-/// Builds a Phase 1 router wired to an ephemeral storage dir.
-///
-/// The tempdir is intentionally leaked — the router captures `Arc<AppState>`
-/// which mmaps files inside it. These tests exercise only the body-limit
-/// middleware (axum rejects before any handler runs) so storage state
-/// cleanup is not required.
 fn build_router() -> axum::Router {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(temp_dir.path().to_path_buf());
@@ -313,7 +260,6 @@ fn build_router() -> axum::Router {
 async fn phase1_http_rejects_oversized_body_default_limit() {
     let app = build_router();
 
-    // 2 MiB body — double the 1 MiB default limit.
     let oversized = vec![b'x'; 2 * 1024 * 1024];
     let request = Request::builder()
         .method("POST")
@@ -335,7 +281,6 @@ async fn phase1_http_rejects_oversized_body_default_limit() {
 async fn phase1_http_rejects_oversized_body_small_limit_introspect() {
     let app = build_router();
 
-    // 128 KiB body — double the 64 KiB small-endpoint limit.
     let oversized = vec![b'x'; 128 * 1024];
     let request = Request::builder()
         .method("POST")
@@ -357,7 +302,6 @@ async fn phase1_http_rejects_oversized_body_small_limit_introspect() {
 async fn phase1_http_rejects_oversized_body_small_limit_revoke() {
     let app = build_router();
 
-    // 128 KiB body — double the 64 KiB small-endpoint limit.
     let oversized = vec![b'x'; 128 * 1024];
     let request = Request::builder()
         .method("POST")

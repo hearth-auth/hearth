@@ -1,8 +1,3 @@
-//! Integration tests for Phase C.4: approval request lifecycle.
-//!
-//! Tests cover: create → pending, approve → Approved + capability token,
-//! deny → Denied, CAS (can only transition from Pending).
-
 mod common;
 
 use std::sync::Arc;
@@ -55,8 +50,6 @@ fn make_agent(h: &TestHarness, realm_id: &hearth::core::RealmId) -> AgentId {
         .id()
         .clone()
 }
-
-// ─── C.4.1: Create approval request ──────────────────────────────────────────
 
 #[tokio::test]
 async fn create_approval_request_returns_pending() {
@@ -112,8 +105,6 @@ async fn get_approval_request_returns_created_request() {
     assert_eq!(fetched.status, ApprovalRequestStatus::Pending);
 }
 
-// ─── C.4.2: Approve → capability token ───────────────────────────────────────
-
 #[tokio::test]
 async fn approve_request_issues_capability_token() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -143,7 +134,6 @@ async fn approve_request_issues_capability_token() {
         .capability_token
         .expect("capability token should be present");
     assert_ne!(cap.token, "");
-    // Default TTL is 5 minutes (300 seconds)
     assert!(cap.expires_in_secs <= 300);
     assert!(cap.expires_in_secs > 0);
 }
@@ -180,8 +170,6 @@ async fn capability_token_ttl_capped_at_1h() {
     );
 }
 
-// ─── C.4.3: Deny ─────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn deny_request_transitions_to_denied() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -213,8 +201,6 @@ async fn deny_request_transitions_to_denied() {
     assert_eq!(response.status, ApprovalRequestStatus::Denied);
     assert!(response.capability_token.is_none());
 }
-
-// ─── C.4.4: CAS — can only transition from Pending ────────────────────────────
 
 #[tokio::test]
 async fn cannot_approve_already_approved_request() {
@@ -309,8 +295,6 @@ async fn cannot_approve_denied_request() {
     );
 }
 
-// ─── C.4.5: Not found ────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn get_nonexistent_request_returns_error() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -324,8 +308,6 @@ async fn get_nonexistent_request_returns_error() {
         "non-existent approval request must return ApprovalRequestNotFound"
     );
 }
-
-// ─── C.4.6: List approval requests ───────────────────────────────────────────
 
 #[tokio::test]
 async fn list_approval_requests_returns_pending() {
@@ -359,18 +341,12 @@ async fn list_approval_requests_returns_pending() {
         .all(|r| r.status == ApprovalRequestStatus::Pending));
 }
 
-// ─── C.4.7: validate_capability_token — server-side enforcement ──────────────
-
-/// A tool with `invoke_with_approval` permission must be rejected when the
-/// capability token is missing or invalid. Regression test for the
-/// zero-callers gap in evaluate_tool_access (HEA-1428).
 #[tokio::test]
 async fn missing_capability_token_returns_tool_approval_required() {
     let h = TestHarness::in_process().await.expect("harness init");
     let realm_id = make_realm(&h);
     let agent_id = make_agent(&h, &realm_id);
 
-    // Create and approve a request to get a real capability token.
     let req = CreateApprovalRequestInput {
         agent_id,
         tool: "delete_file".to_string(),
@@ -383,8 +359,6 @@ async fn missing_capability_token_returns_tool_approval_required() {
         .create_approval_request(&realm_id, &req)
         .expect("create");
 
-    // Call validate_capability_token with a garbage/missing token — must fail
-    // with ToolApprovalRequired (not a panic or Ok).
     let result = h.identity().validate_capability_token(
         &realm_id,
         "not-a-real-token",
@@ -401,8 +375,6 @@ async fn missing_capability_token_returns_tool_approval_required() {
     );
 }
 
-/// A valid capability token allows exactly one invocation; the second attempt
-/// with the same token must be rejected (single-use JTI enforcement).
 #[tokio::test]
 async fn capability_token_single_use_enforcement() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -410,7 +382,6 @@ async fn capability_token_single_use_enforcement() {
     let agent_id = make_agent(&h, &realm_id);
     let agent_sub = agent_id.as_uuid().to_string();
 
-    // Obtain a real capability token through the approval flow.
     let req = CreateApprovalRequestInput {
         agent_id,
         tool: "send_email".to_string(),
@@ -429,7 +400,6 @@ async fn capability_token_single_use_enforcement() {
         .expect("approve");
     let cap = response.capability_token.expect("capability token present");
 
-    // First use: must succeed.
     let first = h.identity().validate_capability_token(
         &realm_id,
         &cap.token,
@@ -442,7 +412,6 @@ async fn capability_token_single_use_enforcement() {
         "first use of valid capability token must succeed, got: {first:?}"
     );
 
-    // Second use of the same token: must be rejected (JTI blocklist).
     let second = h.identity().validate_capability_token(
         &realm_id,
         &cap.token,
@@ -459,12 +428,6 @@ async fn capability_token_single_use_enforcement() {
     );
 }
 
-/// G2 regression (HEA-1753): a capability-token validation that fails the M5
-/// caller-binding check MUST NOT consume the single-use JTI. Otherwise an
-/// unauthorized caller can grief the legitimate caller by presenting the token
-/// once (burning the JTI) so the rightful holder's subsequent use is rejected
-/// as already-spent. The JTI must only be spent after every authorization check
-/// passes.
 #[tokio::test]
 async fn failed_caller_binding_does_not_consume_capability_jti() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -472,7 +435,6 @@ async fn failed_caller_binding_does_not_consume_capability_jti() {
     let agent_id = make_agent(&h, &realm_id);
     let agent_sub = agent_id.as_uuid().to_string();
 
-    // Mint a real capability token bound to `agent_id` via the approval flow.
     let req = CreateApprovalRequestInput {
         agent_id,
         tool: "send_email".to_string(),
@@ -491,7 +453,6 @@ async fn failed_caller_binding_does_not_consume_capability_jti() {
         .expect("approve");
     let cap = response.capability_token.expect("capability token present");
 
-    // A different caller presents the token — caller binding must reject it.
     let wrong_caller = uuid::Uuid::new_v4().to_string();
     let griefing_attempt = h.identity().validate_capability_token(
         &realm_id,
@@ -508,8 +469,6 @@ async fn failed_caller_binding_does_not_consume_capability_jti() {
         "wrong caller must be rejected by caller binding, got: {griefing_attempt:?}"
     );
 
-    // The legitimate caller must STILL be able to use the token — the failed
-    // attempt above must not have burned the single-use JTI.
     let legitimate = h.identity().validate_capability_token(
         &realm_id,
         &cap.token,
@@ -524,13 +483,6 @@ async fn failed_caller_binding_does_not_consume_capability_jti() {
     );
 }
 
-// ─── C.4.8: Concurrent approve — exactly one token ────────────────────────────
-
-/// Ten concurrent `approve` calls on the same request must result in exactly
-/// one success and nine `ApprovalRequestNotPending` errors, with at most one
-/// capability token ever issued.
-///
-/// Regression test for the TOCTOU double-issuance race (HEA-1430).
 #[tokio::test]
 async fn concurrent_approve_issues_exactly_one_token() {
     let h = Arc::new(TestHarness::in_process().await.expect("harness init"));
@@ -551,7 +503,6 @@ async fn concurrent_approve_issues_exactly_one_token() {
         .expect("create");
     let request_id = created.request_id.clone();
 
-    // Spawn 10 concurrent approve tasks on the same request_id.
     let handles: Vec<_> = (0..10)
         .map(|_| {
             let identity = h.identity_arc();
@@ -580,8 +531,6 @@ async fn concurrent_approve_issues_exactly_one_token() {
     );
 }
 
-/// A capability token scoped to one tool/action must NOT authorize a different
-/// tool invocation.
 #[tokio::test]
 async fn capability_token_tool_mismatch_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -607,7 +556,6 @@ async fn capability_token_tool_mismatch_rejected() {
         .expect("approve");
     let cap = response.capability_token.expect("capability token");
 
-    // Use the send_email token to try to invoke delete_file — must be rejected.
     let result = h.identity().validate_capability_token(
         &realm_id,
         &cap.token,
@@ -621,18 +569,6 @@ async fn capability_token_tool_mismatch_rejected() {
     );
 }
 
-// ── Agent kill-switch: a revoked agent must not be approved ──────────────────
-//
-// Subsystem audit 2026-09-21 (task 23.11). `issue_aat_inner`, `mint_txn_token`
-// and the SPIFFE path all require the agent to be `Active`. The approval
-// lifecycle did not: neither `create_approval_request` nor
-// `approve_approval_request` looked the agent up, so an operator approving a
-// queued request minted a live capability token for an agent that had been
-// revoked in the meantime — exactly the window a human-in-the-loop queue
-// creates by design.
-
-/// Approving a request whose agent was revoked after it was queued must fail,
-/// and must not mint a capability token.
 #[tokio::test]
 async fn approve_rejected_when_agent_revoked_after_request() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -667,7 +603,6 @@ async fn approve_rejected_when_agent_revoked_after_request() {
         "expected AgentRevoked, got {err:?}"
     );
 
-    // The request must stay Pending — a refused approval is not a transition.
     let after = h
         .identity()
         .get_approval_request(&realm_id, &created.request_id)
@@ -679,8 +614,6 @@ async fn approve_rejected_when_agent_revoked_after_request() {
     );
 }
 
-/// A suspended agent — the state the abuse monitor applies automatically —
-/// must not have pending requests approved either.
 #[tokio::test]
 async fn approve_rejected_when_agent_suspended() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -716,8 +649,6 @@ async fn approve_rejected_when_agent_suspended() {
     );
 }
 
-/// Creating a request for an agent that is already revoked must be refused at
-/// the door, rather than queued for an operator who cannot tell it is dead.
 #[tokio::test]
 async fn create_approval_request_rejected_for_revoked_agent() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -748,9 +679,6 @@ async fn create_approval_request_rejected_for_revoked_agent() {
     );
 }
 
-/// An approval request naming an agent that does not exist in this realm must
-/// be refused — a typo'd or cross-realm `agent_id` must not become an
-/// approvable request whose capability token names a nonexistent subject.
 #[tokio::test]
 async fn create_approval_request_rejected_for_unknown_agent() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -776,26 +704,6 @@ async fn create_approval_request_rejected_for_unknown_agent() {
     );
 }
 
-/// Task 26.35 (subsystem audit 2026-09-21, finding A-6) — a capability token
-/// must stop working the moment its agent does.
-///
-/// `validate_capability_token_inner` verified the signature, the audience, the
-/// expiry, the tool, the action, the caller binding and the single-use JTI —
-/// and never asked whether the agent still exists. Every sibling path does:
-/// AAT issue, AAT validate, AAT derive, approval create, approval approve,
-/// SPIFFE validation, both transaction-token subjects and both token-exchange
-/// subjects all refuse a non-`Active` agent.
-///
-/// So revoking an agent stopped everything except the one credential that is
-/// already a standing permission to act, for the rest of its five-minute life.
-/// `openspec/specs/agent-identity/spec.md` documented that as a known exception rather than
-/// claiming full revocation, which was the honest thing to do — and this
-/// closes it, so the exception goes too.
-///
-/// The check sits BEFORE the `put_if_absent` that burns the JTI, for the same
-/// reason task 26.20 moved the DPoP binding check ahead of its JTI write: a
-/// token refused on a check must not spend its one-shot slot, or refusing it
-/// becomes a way to deny the rightful holder.
 #[tokio::test]
 async fn a_revoked_agents_capability_token_stops_working() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -803,9 +711,6 @@ async fn a_revoked_agents_capability_token_stops_working() {
     let agent_id = make_agent(&h, &realm_id);
     let agent_sub = agent_id.as_uuid().to_string();
 
-    // Two tokens from two approved requests: one to prove the flow works at
-    // all, one to use after the revocation. A single token could not
-    // distinguish "refused because revoked" from "refused because spent".
     let mut tokens = Vec::new();
     for _ in 0..2 {
         let created = h
@@ -829,7 +734,6 @@ async fn a_revoked_agents_capability_token_stops_working() {
         tokens.push(response.capability_token.expect("capability token").token);
     }
 
-    // Control: while the agent is active, the first token works.
     assert!(
         h.identity()
             .validate_capability_token(&realm_id, &tokens[0], "send_email", "invoke", &agent_sub)

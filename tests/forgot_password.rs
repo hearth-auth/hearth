@@ -1,17 +1,3 @@
-//! Integration tests for the forgot-password / password-reset flow (HEA-489).
-//!
-//! ## Coverage matrix
-//!
-//! | Scenario | Test |
-//! |---|---|
-//! | Full reset flow (request → reset → verify) | `forgot_password_full_flow` |
-//! | Session invalidation on reset | `forgot_password_invalidates_sessions` |
-//! | Single-use token (replay rejected) | `forgot_password_token_single_use` |
-//! | Enumeration resistance (unknown email silent) | `forgot_password_enumeration_resistance` |
-//! | Token expiry (default 30-minute TTL) | `forgot_password_token_expires` |
-//! | Rate limit (3 per 15 minutes) | `forgot_password_rate_limit` |
-//! | Rate limit resets after window | `forgot_password_rate_limit_resets_after_window` |
-
 mod common;
 
 use std::sync::Arc;
@@ -24,8 +10,6 @@ use hearth::identity::{
 };
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn build_engine() -> (EmbeddedIdentityEngine, Arc<FakeClock>, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -91,9 +75,6 @@ fn create_user_with_password(
     user
 }
 
-// ── Scenario: full reset flow ─────────────────────────────────────────────────
-
-/// Happy-path: request reset → use token → old password rejected, new accepted.
 #[tokio::test]
 async fn forgot_password_full_flow() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -118,13 +99,11 @@ async fn forgot_password_full_flow() {
         )
         .expect("set password");
 
-    // Request a reset token.
     let token = identity
         .request_password_reset(&realm, user.email())
         .expect("request reset")
         .expect("known user must yield a token");
 
-    // Consume the token with a new password.
     let returned_id = identity
         .reset_password_with_token(
             &realm,
@@ -135,7 +114,6 @@ async fn forgot_password_full_flow() {
 
     assert_eq!(returned_id, *user.id(), "reset must return the user's ID");
 
-    // Old password must now be rejected.
     let old_ok = identity
         .verify_password(
             &realm,
@@ -145,7 +123,6 @@ async fn forgot_password_full_flow() {
         .expect("verify old");
     assert!(!old_ok, "old password must be invalid after reset");
 
-    // New password must be accepted.
     let new_ok = identity
         .verify_password(
             &realm,
@@ -156,9 +133,6 @@ async fn forgot_password_full_flow() {
     assert!(new_ok, "new password must be valid after reset");
 }
 
-// ── Scenario: session invalidation ───────────────────────────────────────────
-
-/// Active sessions must be revoked when a password reset completes.
 #[tokio::test]
 async fn forgot_password_invalidates_sessions() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -183,7 +157,6 @@ async fn forgot_password_invalidates_sessions() {
         )
         .expect("set password");
 
-    // Create two active sessions.
     let session1 = identity
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("session 1");
@@ -191,7 +164,6 @@ async fn forgot_password_invalidates_sessions() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("session 2");
 
-    // Verify sessions are active pre-reset.
     assert!(
         identity
             .get_session(&realm, session1.id())
@@ -200,7 +172,6 @@ async fn forgot_password_invalidates_sessions() {
         "session1 must be active before reset"
     );
 
-    // Request and consume a reset token.
     let token = identity
         .request_password_reset(&realm, user.email())
         .expect("request reset")
@@ -213,7 +184,6 @@ async fn forgot_password_invalidates_sessions() {
         )
         .expect("reset");
 
-    // Both sessions must now be revoked.
     let s1_after = identity
         .get_session(&realm, session1.id())
         .expect("get s1 after");
@@ -230,9 +200,6 @@ async fn forgot_password_invalidates_sessions() {
     );
 }
 
-// ── Scenario: single-use token ────────────────────────────────────────────────
-
-/// A reset token may only be consumed once — replay must be rejected.
 #[test]
 fn forgot_password_token_single_use() {
     let (engine, _clock, _tmp) = build_engine();
@@ -244,7 +211,6 @@ fn forgot_password_token_single_use() {
         .expect("request")
         .expect("token");
 
-    // First use succeeds.
     engine
         .reset_password_with_token(
             &realm,
@@ -253,7 +219,6 @@ fn forgot_password_token_single_use() {
         )
         .expect("first use must succeed");
 
-    // Second use with the same token must fail.
     let err = engine
         .reset_password_with_token(
             &realm,
@@ -268,16 +233,11 @@ fn forgot_password_token_single_use() {
     );
 }
 
-// ── Scenario: enumeration resistance ─────────────────────────────────────────
-
-/// Requesting a reset for an unknown email must return `Ok(None)` — not an
-/// error — so callers cannot distinguish registered from unregistered addresses.
 #[test]
 fn forgot_password_enumeration_resistance() {
     let (engine, _clock, _tmp) = build_engine();
     let realm = make_realm(&engine);
 
-    // Unknown address.
     let result = engine
         .request_password_reset(&realm, "nobody@example.com")
         .expect("must not error on unknown email");
@@ -288,10 +248,6 @@ fn forgot_password_enumeration_resistance() {
     );
 }
 
-// ── Scenario: token expiry ────────────────────────────────────────────────────
-
-/// The default 30-minute TTL must be enforced. A token used after expiry must
-/// return `PasswordResetTokenInvalid`.
 #[test]
 fn forgot_password_token_expires() {
     let (engine, clock, _tmp) = build_engine();
@@ -303,7 +259,6 @@ fn forgot_password_token_expires() {
         .expect("request")
         .expect("token");
 
-    // Advance past the default 30-minute TTL.
     const DEFAULT_TTL_MICROS: i64 = 30 * 60 * 1_000_000;
     clock.advance(DEFAULT_TTL_MICROS + 1);
 
@@ -321,17 +276,12 @@ fn forgot_password_token_expires() {
     );
 }
 
-// ── Scenario: rate limiting ───────────────────────────────────────────────────
-
-/// After 3 reset requests the endpoint must block further attempts for the same
-/// email within the 15-minute window.
 #[test]
 fn forgot_password_rate_limit() {
     let (engine, _clock, _tmp) = build_engine();
     let realm = make_realm(&engine);
     let user = create_user_with_password(&engine, &realm, "rate-limit");
 
-    // Three requests must succeed (returning Some token).
     for i in 1..=3u32 {
         let result = engine
             .request_password_reset(&realm, user.email())
@@ -342,7 +292,6 @@ fn forgot_password_rate_limit() {
         );
     }
 
-    // Fourth request within the same 15-minute window must be rate-limited.
     let err = engine
         .request_password_reset(&realm, user.email())
         .expect_err("4th request must be rate-limited");
@@ -353,14 +302,12 @@ fn forgot_password_rate_limit() {
     );
 }
 
-/// After the 15-minute window elapses the rate limit must reset.
 #[test]
 fn forgot_password_rate_limit_resets_after_window() {
     let (engine, clock, _tmp) = build_engine();
     let realm = make_realm(&engine);
     let user = create_user_with_password(&engine, &realm, "rl-reset");
 
-    // Exhaust the limit.
     for _ in 0..3 {
         let _ = engine.request_password_reset(&realm, user.email());
     }
@@ -368,11 +315,9 @@ fn forgot_password_rate_limit_resets_after_window() {
         .request_password_reset(&realm, user.email())
         .expect_err("must be limited before window reset");
 
-    // Advance past the 15-minute window.
     const WINDOW_MICROS: i64 = 15 * 60 * 1_000_000;
     clock.advance(WINDOW_MICROS + 1);
 
-    // Should be permitted again after the window expires.
     let result = engine
         .request_password_reset(&realm, user.email())
         .expect("request after window must not error");

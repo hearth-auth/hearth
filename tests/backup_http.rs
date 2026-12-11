@@ -1,14 +1,3 @@
-//! Integration tests for the admin backup HTTP endpoints.
-//!
-//! Covers:
-//! - `POST /admin/backup` — create and download a backup archive
-//! - `POST /admin/backup/restore` — restore from a backup archive
-//! - Auth gating (403 for non-admin, 401 for missing token)
-//! - SEC-14: restore requires `hearth.export` capability (403 without it)
-//! - SEC-14: every restore that runs is recorded in the audit log
-//! - Dry-run restore returns counts without writing
-//! - Round-trip: backup a realm, restore to a fresh realm
-
 mod common;
 
 use std::sync::Arc;
@@ -23,10 +12,6 @@ use hearth::protocol::http::{router, AppState, BACKUP_RESTORE_BODY_LIMIT};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-// ===== helpers =====
-
-/// Test-only Ed25519 backup signing key (PKCS#8 v1, as `openssl genpkey
-/// -algorithm ed25519` writes it). Its public half is [`TEST_VERIFY_KEY_B64`].
 const TEST_SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIBJga6BJyucFOXunA+oAB3JEXBR0Q+ZWepPJ0QZdsprJ
 -----END PRIVATE KEY-----
@@ -46,9 +31,6 @@ fn test_verify_key() -> [u8; 32] {
         .expect("32 bytes")
 }
 
-/// A production-mode app (not dev) with `security.backup.verify_key` set to
-/// [`TEST_VERIFY_KEY_B64`] — the configuration restore requires outside dev
-/// mode.
 async fn build_app(h: &common::TestHarness) -> axum::Router {
     build_app_with(h, Some(test_verify_key()), false)
 }
@@ -70,7 +52,6 @@ fn build_app_with(
     ))
 }
 
-/// Signs archive bytes with `key`, as `hearth backup sign` would.
 fn sign_bytes(archive: &[u8], key: &BackupSigningKey) -> Vec<u8> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("a.hearth-backup");
@@ -138,8 +119,6 @@ async fn resp_bytes(resp: axum::response::Response) -> Vec<u8> {
         .to_vec()
 }
 
-// ===== POST /admin/backup — auth tests =====
-
 #[tokio::test]
 async fn backup_create_requires_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -168,7 +147,6 @@ async fn backup_create_requires_admin_role() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    // Create a user without the admin role.
     let user = h
         .identity()
         .create_user(
@@ -210,8 +188,6 @@ async fn backup_create_requires_admin_role() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-// ===== POST /admin/backup — happy path =====
-
 #[tokio::test]
 async fn backup_create_returns_archive() {
     #[allow(unused_unsafe)]
@@ -227,7 +203,6 @@ async fn backup_create_returns_archive() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = make_admin_token(&h, &realm).await;
 
-    // Create a user so the realm has some content.
     h.identity()
         .create_user(
             &realm,
@@ -284,11 +259,9 @@ async fn backup_create_returns_archive() {
     let body = resp_bytes(resp).await;
     assert!(!body.is_empty(), "archive body must not be empty");
 
-    // Verify the bytes are a parseable archive by writing to a tempfile and opening.
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
     std::fs::write(tmp.path(), &body).expect("write archive");
     let reader = BackupArchive::open(tmp.path()).expect("open archive");
-    // The realm must appear in the manifest.
     assert_eq!(reader.realms().len(), 1, "one realm exported");
 }
 
@@ -307,7 +280,6 @@ async fn backup_create_realm_filter() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = make_admin_token(&h, &realm).await;
 
-    // Find the realm slug for the query param.
     let realm_obj = h
         .identity()
         .get_realm(&realm)
@@ -338,8 +310,6 @@ async fn backup_create_realm_filter() {
     assert_eq!(reader.realms()[0].slug, slug);
 }
 
-// ===== POST /admin/backup/restore — auth tests =====
-
 #[tokio::test]
 async fn backup_restore_requires_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -363,11 +333,6 @@ async fn backup_restore_requires_auth() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
-// ===== POST /admin/backup/restore — SEC-14: export capability gate =====
-
-/// Creates a user with only the `hearth.realm.admin` role, which does NOT
-/// include `hearth.export`. The token passes `extract_admin_auth` (has
-/// `hearth.realm.admin` permission) but fails `check_export_capability`.
 async fn make_realm_admin_token_no_export(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
@@ -413,11 +378,6 @@ async fn make_realm_admin_token_no_export(h: &common::TestHarness, realm: &Realm
         .to_string()
 }
 
-/// A token with `hearth.realm.admin` (sub-admin) but without `hearth.export`
-/// must receive 403 from the restore endpoint (SEC-14).
-///
-/// The capability check runs before multipart streaming, so no valid archive is
-/// required — the response must be 403 regardless of the request body.
 #[tokio::test]
 async fn backup_restore_requires_export_capability() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -457,10 +417,6 @@ async fn backup_restore_requires_export_capability() {
     );
 }
 
-/// The restore endpoint records a `BackupRestored` audit event for every
-/// restore it runs (SEC-14) — AFTER the import, so the event never precedes
-/// the archived history the import adds to the same realm. We verify this with
-/// a dry-run: even though no data is written, the audit record must be present.
 #[tokio::test]
 async fn backup_restore_emits_pre_restore_audit_event() {
     set_master_key();
@@ -493,7 +449,6 @@ async fn backup_restore_emits_pre_restore_audit_event() {
         "dry-run with valid admin token must succeed"
     );
 
-    // The audit event must be present regardless of dry_run status.
     let events = h
         .audit()
         .query(&AuditQuery {
@@ -516,8 +471,6 @@ async fn backup_restore_emits_pre_restore_audit_event() {
     );
 }
 
-// ===== POST /admin/backup/restore — missing file field =====
-
 #[tokio::test]
 async fn backup_restore_missing_file_field_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -526,7 +479,6 @@ async fn backup_restore_missing_file_field_returns_400() {
     let token = make_admin_token(&h, &realm).await;
     let app = build_app(&h).await;
 
-    // Empty multipart body — no `file` field.
     let body = "--boundary\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\ndata\r\n--boundary--\r\n";
 
     let resp = app
@@ -551,14 +503,8 @@ async fn backup_restore_missing_file_field_returns_400() {
         .contains("missing 'file'"));
 }
 
-// ===== Dry-run restore round-trip =====
-
-/// Test master key for the wrapped DEK. Export encrypts every section with a
-/// DEK wrapped by this key; restore unwraps it from the same variable.
 const TEST_MASTER_KEY: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
-/// Sets `HEARTH_MASTER_KEY` for this test process. `nextest` runs each test in
-/// its own process, so this cannot race a sibling test.
 fn set_master_key() {
     #[allow(unused_unsafe)]
     unsafe {
@@ -567,18 +513,6 @@ fn set_master_key() {
     }
 }
 
-/// Exports a real archive through `POST /admin/backup` and returns its bytes.
-///
-/// Restore fails closed when an archive carries no restorable signing key
-/// (HEA-2168), and the HTTP handler never sets `allow_missing_signing_key`.
-/// A hand-built archive therefore cannot reach the restore path at all, so any
-/// test of restore behaviour must start from an archive the exporter produced.
-///
-/// The archive is signed with [`test_signing_key`], so it verifies against the
-/// key [`build_app`] configures. Use [`export_unsigned_archive`] for the raw
-/// export.
-///
-/// The caller MUST have called [`set_master_key`] before building the harness.
 async fn export_archive(harness: &common::TestHarness, realm: &RealmId, token: &str) -> Vec<u8> {
     sign_bytes(
         &export_unsigned_archive(harness, realm, token).await,
@@ -586,8 +520,6 @@ async fn export_archive(harness: &common::TestHarness, realm: &RealmId, token: &
     )
 }
 
-/// Exports an archive through `POST /admin/backup` exactly as the server
-/// produced it: the server holds no signing key, so it is unsigned.
 async fn export_unsigned_archive(
     harness: &common::TestHarness,
     realm: &RealmId,
@@ -616,12 +548,6 @@ async fn export_unsigned_archive(
     bytes
 }
 
-/// Builds a minimal backup archive by serializing the actual `Realm` object.
-///
-/// The archive is unencrypted and carries no `signing_key.json`, so restore
-/// REFUSES it by design (HEA-2168). Use it only for tests that fail before the
-/// signing-key gate — the mode parser, the body limit, the auth checks. For a
-/// restore that must reach the importer, use [`export_archive`].
 #[allow(dead_code)]
 fn make_test_archive(harness: &common::TestHarness, realm_id: &RealmId) -> Vec<u8> {
     use hearth::backup::{BackupManifest, RealmManifest, RecordCounts};
@@ -661,11 +587,8 @@ fn make_test_archive(harness: &common::TestHarness, realm_id: &RealmId) -> Vec<u
 fn multipart_body(archive_bytes: &[u8]) -> (String, Vec<u8>) {
     let boundary = "hearth_test_boundary_42";
     let mut body = Vec::new();
-    // Header
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.hearth-backup\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
-    // File data
     body.extend_from_slice(archive_bytes);
-    // Footer
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
@@ -739,14 +662,6 @@ async fn backup_restore_invalid_mode_returns_400() {
     );
 }
 
-// ===== POST /admin/backup/restore — body size limit =====
-
-/// Verifies that `BACKUP_RESTORE_BODY_LIMIT` is a finite, sane value so the
-/// restore endpoint cannot be used for an OOM DoS (HEA-1130).
-///
-/// Also verifies that axum's `DefaultBodyLimit::max` middleware correctly
-/// returns 413 when the body exceeds the configured cap, using a minimal
-/// in-test router with a small limit (to avoid sending gigabytes in CI).
 #[tokio::test]
 async fn backup_restore_body_limit_is_enforced() {
     use axum::extract::DefaultBodyLimit;
@@ -754,20 +669,9 @@ async fn backup_restore_body_limit_is_enforced() {
     use axum::routing::post;
     use axum::Router;
 
-    // The production constant must be positive and ≤ 8 GiB — evaluated at
-    // compile time so this is a hard guarantee, not a runtime check.
     const _: () = assert!(BACKUP_RESTORE_BODY_LIMIT > 0);
     const _: () = assert!(BACKUP_RESTORE_BODY_LIMIT <= 8 * 1024 * 1024 * 1024);
 
-    // Build a minimal test router using the same DefaultBodyLimit::max wiring
-    // as the production route (just with a small cap to avoid sending GiB).
-    // This proves the middleware returns 413 for oversized bodies.
-    //
-    // Note: `Multipart` is lazy — it only reads the body when fields are iterated,
-    // so the limit isn't enforced until actual field reads. `Bytes` reads the
-    // entire body eagerly, making the 413 deterministic at extraction time.
-    // The production handler's `Multipart` hits the same limited body stream
-    // when it iterates fields; the 413 manifests there instead of at creation.
     const TEST_LIMIT: usize = 512;
 
     async fn noop(_body: axum::body::Bytes) -> impl IntoResponse {
@@ -779,7 +683,6 @@ async fn backup_restore_body_limit_is_enforced() {
         post(noop).route_layer(DefaultBodyLimit::max(TEST_LIMIT)),
     );
 
-    // Body of TEST_LIMIT + 1 bytes exceeds the cap → expect 413.
     let oversized_body = vec![b'x'; TEST_LIMIT + 1];
     let resp = app
         .oneshot(
@@ -799,24 +702,6 @@ async fn backup_restore_body_limit_is_enforced() {
     );
 }
 
-// ===== B3: a restore completes or refuses; it never destroys the target =====
-//
-// Audit 2026-08-28 §3 B3, §4.9#2 (P12, BLOCKER). `mode=overwrite` deleted the
-// target realm and then failed to restore it: of 1,160 CLI runs none completed,
-// 975 left the realm destroyed or truncated, and one reported exit 0.
-//
-// The cause is a race with the deletion itself. `delete_realm` marks the realm
-// `DeletingInProgress` and, for a realm above `cascade_background_threshold`,
-// spawns the cascade on a background task and returns `Ok` while it is still
-// running (`src/identity/engine/mod.rs`). The importer then re-creates the
-// realm, and the cascade deletes the realm record, the name index, the signing
-// key and the freshly restored user, credential and session keys underneath it.
-//
-// A restore therefore never deletes a live realm. Restoring into an instance
-// where the realm is absent — the disaster-recovery case — is unaffected: the
-// first `import_realm` succeeds and the overwrite branch is never reached.
-
-/// Overwrite-restoring over a live realm must refuse and leave it intact.
 #[tokio::test]
 async fn backup_restore_overwrite_refuses_over_a_live_realm() {
     set_master_key();
@@ -826,7 +711,6 @@ async fn backup_restore_overwrite_refuses_over_a_live_realm() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = make_admin_token(&h, &realm).await;
 
-    // Give the realm content, so a truncating restore is visible.
     let user = h
         .identity()
         .create_user(
@@ -865,7 +749,6 @@ async fn backup_restore_overwrite_refuses_over_a_live_realm() {
         "overwrite over a live realm must be refused, not half-executed"
     );
 
-    // Left untouched: the realm and its content must both survive.
     assert!(
         h.identity().get_realm(&realm).expect("get realm").is_some(),
         "a refused overwrite must leave the realm in place"
@@ -879,16 +762,6 @@ async fn backup_restore_overwrite_refuses_over_a_live_realm() {
     );
 }
 
-// ===== B1: the realm acted on comes from the caller's identity =====
-//
-// Audit 2026-08-28 §3 B1, §4.1#1 (P13, BLOCKER). Both backup routes took the
-// realm from a `?realm=<slug>` query parameter and resolved it against every
-// realm in the deployment, with no check that the caller owned it. With no
-// parameter at all, export covered every tenant and restore wrote every realm
-// the archive named. A tenant admin could export a peer tenant in full and
-// overwrite-restore it.
-
-/// Reads a realm's slug (its `name`).
 fn realm_slug(harness: &common::TestHarness, realm: &RealmId) -> String {
     harness
         .identity()
@@ -899,7 +772,6 @@ fn realm_slug(harness: &common::TestHarness, realm: &RealmId) -> String {
         .to_string()
 }
 
-/// Naming a peer tenant's slug on export must be refused, not served.
 #[tokio::test]
 async fn backup_create_refuses_peer_realm_slug() {
     set_master_key();
@@ -934,7 +806,6 @@ async fn backup_create_refuses_peer_realm_slug() {
     );
 }
 
-/// Omitting the parameter must export the caller's realm, not every realm.
 #[tokio::test]
 async fn backup_create_without_realm_param_exports_only_caller_realm() {
     set_master_key();
@@ -945,7 +816,6 @@ async fn backup_create_without_realm_param_exports_only_caller_realm() {
     let token_a = make_admin_token(&h, &realm_a).await;
     let slug_a = realm_slug(&h, &realm_a);
 
-    // A second tenant that must not appear in realm A's archive.
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_b).expect("seed b");
 
@@ -982,9 +852,6 @@ async fn backup_create_without_realm_param_exports_only_caller_realm() {
     );
 }
 
-/// Restoring an archive that names a peer tenant must be refused before any
-/// write. `mode=overwrite` is used because it is the destructive path: if the
-/// check does not fire, the peer realm is deleted.
 #[tokio::test]
 async fn backup_restore_refuses_archive_naming_a_peer_realm() {
     set_master_key();
@@ -998,7 +865,6 @@ async fn backup_restore_refuses_archive_naming_a_peer_realm() {
     h.rbac().seed_realm(&realm_b).expect("seed b");
     let token_b = make_admin_token(&h, &realm_b).await;
 
-    // Realm B's own admin exports realm B — that part is legitimate.
     let archive_b = export_archive(&h, &realm_b, &token_b).await;
     let (ct, body_bytes) = multipart_body(&archive_b);
 
@@ -1023,7 +889,6 @@ async fn backup_restore_refuses_archive_naming_a_peer_realm() {
         "a realm admin must not restore over a peer tenant"
     );
 
-    // Fail closed: realm B must be untouched.
     assert!(
         h.identity()
             .get_realm(&realm_b)
@@ -1033,10 +898,6 @@ async fn backup_restore_refuses_archive_naming_a_peer_realm() {
     );
 }
 
-// ===== POST /admin/backup/restore — integrity (task 26.42) =====
-
-/// Rewrites a `.hearth-backup` blob with one member deleted, leaving
-/// `manifest.json` — and therefore that member's checksum — untouched.
 fn archive_without_member(archive: &[u8], drop_member: &str) -> Vec<u8> {
     use std::io::Read as _;
 
@@ -1082,13 +943,6 @@ fn archive_without_member(archive: &[u8], drop_member: &str) -> Vec<u8> {
     std::fs::read(dst.path()).expect("read dst")
 }
 
-/// The HTTP restore must verify the archive before importing anything.
-///
-/// It opened the archive and imported. Nothing called `verify_checksums`, so an
-/// archive with a member deleted from it — which `hearth backup verify` also
-/// called "OK", because verification walked the tar rather than the manifest —
-/// imported a realm with zero users and answered 200 (audit re-run 23.5, B-3
-/// and B-7). Unlike the CLI this route has no opt-out.
 #[tokio::test]
 async fn backup_restore_refuses_an_archive_that_fails_verification() {
     set_master_key();
@@ -1112,8 +966,6 @@ async fn backup_restore_refuses_an_archive_that_fails_verification() {
 
     let archive = export_archive(&h, &realm, &token).await;
 
-    // Control: the unmodified archive is accepted, so the refusal below is
-    // attributable to the elision and not to the export or the multipart body.
     let (ct, body_bytes) = multipart_body(&archive);
     let ok = build_app(&h)
         .await
@@ -1164,15 +1016,6 @@ async fn backup_restore_refuses_an_archive_that_fails_verification() {
     );
 }
 
-// ===== A-30: restore refuses archives it cannot authenticate =====
-//
-// An archive is encrypted and checksummed, but the checksums sit in the
-// manifest an attacker would rewrite and the passphrase is shared by every
-// operator who can restore. The detached manifest signature is the only proof
-// of origin, and the restore used to skip it whenever
-// `security.backup.verify_key` was unset — the default. Outside dev mode a
-// restore now requires a key and a valid signature.
-
 async fn dry_run_restore(
     app: axum::Router,
     realm: &RealmId,
@@ -1209,7 +1052,6 @@ async fn restore_without_a_verify_key_is_refused_outside_dev_mode() {
     let token = make_admin_token(&h, &realm).await;
     let archive = export_archive(&h, &realm, &token).await;
 
-    // Control: the same archive restores once a key is configured.
     let (ok, body) = dry_run_restore(build_app(&h).await, &realm, &token, &archive).await;
     assert_eq!(ok, StatusCode::OK, "control must restore; got {body}");
 
@@ -1257,7 +1099,6 @@ async fn unsigned_archive_is_refused_when_a_verify_key_is_configured() {
     let token = make_admin_token(&h, &realm).await;
     let archive = export_unsigned_archive(&h, &realm, &token).await;
 
-    // Dev mode does not relax a configured key.
     for dev in [false, true] {
         let (status, body) = dry_run_restore(
             build_app_with(&h, Some(test_verify_key()), dev),
@@ -1268,7 +1109,6 @@ async fn unsigned_archive_is_refused_when_a_verify_key_is_configured() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "dev={dev}: {body}");
         assert!(body.contains("unsigned"), "dev={dev}: {body}");
-        // The documented contract token (CHANGELOG, HEA-1206) survives.
         assert!(
             body.contains("missing_manifest_signature"),
             "dev={dev}: {body}"
@@ -1292,19 +1132,10 @@ async fn archive_signed_by_another_key_is_refused() {
     assert!(body.contains("invalid_manifest_signature"), "{body}");
 }
 
-// ===== The system realm over HTTP (operator-console recovery) =====
-//
-// `POST /admin/backup` enumerated realms through `list_realms`, which hides
-// the system realm, so no HTTP export ever carried an operator account. It now
-// does — for a system-realm caller only. A tenant-scoped caller never exports
-// it and can never restore it.
-
 fn system_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
-/// Creates an operator in the system realm (as first-run setup does) and
-/// returns a system-realm access token for it.
 fn make_system_token(h: &common::TestHarness, email: &str) -> String {
     let sys = system_realm();
     let user = h
@@ -1381,7 +1212,6 @@ async fn a_system_realm_export_carries_the_system_realm_and_a_tenant_export_neve
     let tenant_token = make_admin_token(&h, &tenant).await;
     let system_token = make_system_token(&h, "operator@hearth.test");
 
-    // Full export by a system-realm caller: every tenant AND the system realm.
     let ids =
         archive_realm_ids(&post_backup(&h, "/admin/backup", &system_token, &system_realm()).await);
     assert!(
@@ -1393,7 +1223,6 @@ async fn a_system_realm_export_carries_the_system_realm_and_a_tenant_export_neve
         "and every tenant realm: {ids:?}"
     );
 
-    // Named explicitly.
     let ids = archive_realm_ids(
         &post_backup(
             &h,
@@ -1409,7 +1238,6 @@ async fn a_system_realm_export_carries_the_system_realm_and_a_tenant_export_neve
         "?realm=system exports the system realm only"
     );
 
-    // A tenant-scoped caller: never the system realm, with or without naming it.
     let ids = archive_realm_ids(&post_backup(&h, "/admin/backup", &tenant_token, &tenant).await);
     assert!(
         !ids.contains(&nil_realm_id_string()),
@@ -1464,7 +1292,6 @@ async fn post_restore(
 #[tokio::test]
 async fn only_a_system_realm_caller_restores_the_system_realm_over_http() {
     set_master_key();
-    // Source: an operator to recover, exported by a system-realm caller.
     let src = common::TestHarness::in_process().await.expect("src");
     let src_token = make_system_token(&src, "recovered@hearth.test");
     let archive = sign_bytes(
@@ -1483,8 +1310,6 @@ async fn only_a_system_realm_caller_restores_the_system_realm_over_http() {
     dst.rbac().seed_realm(&tenant).expect("seed");
     let tenant_token = make_admin_token(&dst, &tenant).await;
 
-    // A tenant-scoped caller — even in overwrite mode — is refused, and no
-    // system-realm principal is created.
     for uri in [
         "/admin/backup/restore",
         "/admin/backup/restore?mode=overwrite",
@@ -1501,7 +1326,6 @@ async fn only_a_system_realm_caller_restores_the_system_realm_over_http() {
         "a tenant-scoped restore must never create a system-realm principal"
     );
 
-    // A system-realm caller restores it.
     let dst_token = make_system_token(&dst, "live@hearth.test");
     let (status, body) = post_restore(
         &dst,
@@ -1529,9 +1353,6 @@ async fn only_a_system_realm_caller_restores_the_system_realm_over_http() {
     );
 }
 
-/// Creates an operator in the system realm that holds the seed roles `roles`
-/// and returns a system-realm access token for it. A custom role cannot hold a
-/// `hearth.*` permission, so delegated operators get seed roles only.
 fn make_system_token_with(h: &common::TestHarness, email: &str, roles: &[&str]) -> String {
     let sys = system_realm();
     let user = h
@@ -1577,14 +1398,8 @@ async fn post_backup_status(
         .status()
 }
 
-/// A system-realm caller's backup reaches every realm — the system realm's
-/// operators and signing key included — so it needs `hearth.admin`, not just
-/// a sub-admin permission plus `hearth.export`. A delegated operator holding
-/// `hearth.users.admin` + `hearth.export` could otherwise resurrect deleted
-/// operators, overwrite every operator's password hash, or reinstall a rotated
-/// system signing key with a signed archive.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one scenario: four sub-admins refused, then the superuser
+#[allow(clippy::too_many_lines)]
 async fn a_system_realm_backup_or_restore_needs_hearth_admin_not_a_sub_admin() {
     set_master_key();
     let src = common::TestHarness::in_process().await.expect("src");
@@ -1653,7 +1468,6 @@ async fn a_system_realm_backup_or_restore_needs_hearth_admin_not_a_sub_admin() {
         }
     }
 
-    // Nothing was written by any refused restore.
     assert!(
         dst.identity()
             .get_user_by_email(&system_realm(), "recovered@hearth.test")
@@ -1680,7 +1494,6 @@ async fn a_system_realm_backup_or_restore_needs_hearth_admin_not_a_sub_admin() {
         "a refused restore records no BackupRestored event: {restored_events:?}"
     );
 
-    // The seeded realm.admin role (hearth.admin + hearth.export) is enough.
     let admin = make_system_token_with(&dst, "superuser@hearth.test", &["realm.admin"]);
     assert_eq!(
         post_backup_status(&dst, "/admin/backup?realm=system", &admin, &system_realm()).await,
@@ -1705,10 +1518,6 @@ async fn a_system_realm_backup_or_restore_needs_hearth_admin_not_a_sub_admin() {
     );
 }
 
-/// A tenant caller's restore is authorized against EVERY realm in the archive
-/// before anything is written. An archive listing the caller's own realm first
-/// and the system realm second used to restore the caller's realm (and record
-/// a `BackupRestored` event in it) before the system realm was refused.
 #[tokio::test]
 async fn a_tenant_restore_naming_the_system_realm_is_refused_before_any_write() {
     set_master_key();
@@ -1728,8 +1537,6 @@ async fn a_tenant_restore_naming_the_system_realm_is_refused_before_any_write() 
         )
         .expect("user");
 
-    // A full export by a system-realm caller: the tenant realm, then the
-    // system realm.
     let system_token = make_system_token(&h, "operator@hearth.test");
     let archive = sign_bytes(
         &post_backup(&h, "/admin/backup", &system_token, &system_realm()).await,
@@ -1775,8 +1582,6 @@ async fn a_tenant_restore_naming_the_system_realm_is_refused_before_any_write() 
     );
 }
 
-/// Events in `realm` that a backup restore imported (carry the
-/// `backup_restore` marker).
 fn imported_events(h: &common::TestHarness, realm: &RealmId) -> usize {
     h.audit()
         .query(&AuditQuery::for_realm(realm.clone()))
@@ -1796,15 +1601,8 @@ fn chain_ok(h: &common::TestHarness, realm: &RealmId) -> bool {
         .expect("verify_integrity")
 }
 
-/// Restoring archived audit history into a LIVE realm — the system realm over
-/// HTTP, and a tenant realm merged into a live copy of itself — keeps that
-/// realm's tamper-evident chain verifiable. The archived events are older than
-/// the live ones; appended with their original timestamps they sorted before
-/// events they chained after, and verification (which walks storage order)
-/// failed. Restoring an archive whose events the realm already holds adds no
-/// duplicate.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one scenario across two instances
+#[allow(clippy::too_many_lines)]
 async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() {
     set_master_key();
     let src = common::TestHarness::in_process().await.expect("src");
@@ -1822,7 +1620,6 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
         .await,
         &test_signing_key(),
     );
-    // More history at the source, then a second archive carrying it too.
     let _ = make_admin_token(&src, &tenant).await;
     let _ = make_system_token(&src, "second@hearth.test");
     let second = sign_bytes(
@@ -1836,8 +1633,6 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
         &test_signing_key(),
     );
 
-    // Restoring into the source itself: every archived event is already
-    // there, so nothing is added and both chains still verify.
     let (status, body) = post_restore(
         &src,
         "/admin/backup/restore?mode=merge",
@@ -1851,7 +1646,6 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
     assert!(chain_ok(&src, &tenant), "src tenant chain verifies");
     assert_eq!(imported_events(&src, &tenant), 0, "nothing is duplicated");
 
-    // A live instance with its own system-realm history.
     let dst = common::TestHarness::in_process().await.expect("dst");
     let dst_token = make_system_token(&dst, "dst-operator@hearth.test");
     let (status, body) = post_restore(
@@ -1880,8 +1674,6 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
         "the archived history is imported and marked: {after_first:?}"
     );
 
-    // The tenant realm is now live on dst and gains newer history; merging
-    // the second archive adds the source's later events after it.
     let _ = make_admin_token(&dst, &tenant).await;
     for round in 1..=2 {
         let (status, body) = post_restore(
@@ -1929,9 +1721,6 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
     );
 }
 
-// ── Restore needs the realm's full admin (M2) ─────────────────────────────────
-
-/// `POST uri` with an empty body on an existing `app`, returning the status.
 async fn post_status_on(app: &axum::Router, uri: &str, token: &str, realm: &RealmId) -> StatusCode {
     app.clone()
         .oneshot(
@@ -1948,7 +1737,6 @@ async fn post_status_on(app: &axum::Router, uri: &str, token: &str, realm: &Real
         .status()
 }
 
-/// A restore of `archive` on an existing `app`, returning status and body.
 async fn post_restore_on(
     app: &axum::Router,
     uri: &str,
@@ -1975,9 +1763,6 @@ async fn post_restore_on(
     (status, resp_json(resp).await)
 }
 
-/// Creates a user in `realm` (the system realm through `create_admin_user`)
-/// that holds the seed roles `roles`, and returns the user id and the role
-/// assignments.
 fn delegate(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -2000,7 +1785,6 @@ fn delegate(
     (user.id().clone(), assignments)
 }
 
-/// Assigns the seed roles `roles` to `user` in `realm`, one assignment each.
 fn grant(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -2030,7 +1814,6 @@ fn grant(
         .collect()
 }
 
-/// A fresh access token for `user` in `realm`.
 fn token_for(h: &common::TestHarness, realm: &RealmId, user: &hearth::core::UserId) -> String {
     let session = h
         .identity()
@@ -2043,16 +1826,8 @@ fn token_for(h: &common::TestHarness, realm: &RealmId, user: &hearth::core::User
         .to_string()
 }
 
-/// A restore writes across every sub-admin domain — users and credentials,
-/// clients, roles and role assignments, agents, signing keys — so it needs the
-/// realm's full admin permission, `hearth.admin` (which the seeded
-/// `realm.admin` role carries). A tenant sub-admin with `hearth.export` could
-/// otherwise bring back a role assignment an administrator revoked, which live
-/// role management reserves to `hearth.realm.admin`, and a `hearth.realm.admin`
-/// sub-admin could bring back users and clients. Export is unchanged: a
-/// tenant sub-admin with `hearth.export` still backs its realm up.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one scenario: four sub-admins refused, then the realm admin
+#[allow(clippy::too_many_lines)]
 async fn a_tenant_restore_needs_the_realm_admin_not_a_sub_admin() {
     set_master_key();
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -2142,13 +1917,6 @@ async fn a_tenant_restore_needs_the_realm_admin_not_a_sub_admin() {
     );
 }
 
-// ── Check order (L7) ──────────────────────────────────────────────────────────
-
-/// The permission checks answer before the export rate limit: a caller whose
-/// hourly quota is spent and who lacks the permission a backup operation
-/// needs gets `403`, never `429`. The quota is spent with a full-admin token
-/// of the SAME user, then the user is demoted to a sub-admin; with the rate
-/// limit checked first the demoted token would see `429`.
 #[tokio::test]
 async fn the_permission_checks_answer_before_the_export_rate_limit() {
     set_master_key();
@@ -2157,7 +1925,6 @@ async fn the_permission_checks_answer_before_the_export_rate_limit() {
     h.rbac().seed_realm(&tenant).expect("seed");
     let admin_token = make_admin_token(&h, &tenant).await;
     let tenant_archive = export_archive(&h, &tenant, &admin_token).await;
-    // One export per user per hour, so the quota is spent in one call.
     let app = router(Arc::new(
         AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
             .with_webhook(h.webhooks_arc())
@@ -2213,11 +1980,6 @@ async fn the_permission_checks_answer_before_the_export_rate_limit() {
     }
 }
 
-// ===== #648: a successful backup records its time for the backup metric =====
-
-/// The backup-age alert needs the time of the last good backup. Before #648,
-/// nothing recorded it, so an operator learned of a failed backup job only at
-/// restore time.
 #[tokio::test]
 async fn an_online_backup_records_its_completion_time() {
     use hearth::backup::marker::{last_success, BackupSource};
@@ -2269,8 +2031,6 @@ async fn an_online_backup_records_its_completion_time() {
     );
 }
 
-/// A refused backup records nothing: the alert must not see a backup that
-/// never happened.
 #[tokio::test]
 async fn a_refused_online_backup_records_nothing() {
     use hearth::backup::marker::{last_success, BackupSource};
@@ -2298,12 +2058,8 @@ async fn a_refused_online_backup_records_nothing() {
     assert_eq!(last_success(data_dir.path(), BackupSource::Online), None);
 }
 
-// ===== The backup passphrase is not the master key (#649) =====
-
-/// A backup passphrase that differs from the storage master key.
 const TEST_BACKUP_PASSPHRASE: &str = "a backup passphrase that is not the master key";
 
-/// Sends `POST /admin/backup` for `realm` and returns the response.
 async fn send_backup(h: &common::TestHarness, realm: &RealmId) -> axum::response::Response {
     let token = make_admin_token(h, realm).await;
     build_app(h)

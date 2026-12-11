@@ -1,19 +1,3 @@
-//! Device authorization grant (RFC 8628) and DPoP (RFC 9449) — GA audit 3 B-6.
-//!
-//! The device grant validated a DPoP proof at the token endpoint, burned its
-//! `jti`, and then minted plain Bearer tokens: no `cnf` on the access token,
-//! no key on the grant family, `token_type: Bearer`. For a client registered
-//! with `dpop_bound_access_tokens` (RFC 9449 §5.2) it must mint none without a
-//! proof, as every other grant does.
-//!
-//! These tests pin the device grant to the authorization-code grant's rules:
-//! - a proof binds the access token (`cnf.jkt`), the refresh token and the
-//!   grant family, and the response says `token_type: DPoP`;
-//! - the bound refresh token rotates only with the same key;
-//! - a `dpop_bound_access_tokens` client gets no tokens without a proof, and
-//!   the refusal leaves the approved code redeemable with one;
-//! - the tokens carry the approved `scope`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -32,8 +16,6 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const JKT: &str = "device-grant-thumbprint-A";
 const OTHER_JKT: &str = "device-grant-thumbprint-B";
 const SCOPE: &str = "openid profile";
-
-// ── engine fixture ───────────────────────────────────────────────────────────
 
 struct Fx {
     h: common::TestHarness,
@@ -74,8 +56,6 @@ async fn fixture(h: common::TestHarness) -> Fx {
 }
 
 impl Fx {
-    /// A public device client with the refresh grant; `dpop_bound` registers
-    /// it with `dpop_bound_access_tokens`.
     fn device_client(&self, dpop_bound: bool) -> ClientId {
         self.h
             .identity()
@@ -96,8 +76,6 @@ impl Fx {
             .clone()
     }
 
-    /// Starts a device flow for `client` and approves it; returns the
-    /// device code.
     fn approved_device_code(&self, client: &ClientId) -> String {
         let started = self
             .h
@@ -134,10 +112,6 @@ impl Fx {
     }
 }
 
-// ── engine: binding ──────────────────────────────────────────────────────────
-
-/// A proof on the poll binds the access token, the refresh token and the
-/// response's `token_type`, and the tokens carry the approved scope.
 #[tokio::test]
 async fn device_poll_with_dpop_binds_the_token_pair() {
     let fx = fixture(common::TestHarness::in_process().await.unwrap()).await;
@@ -170,8 +144,6 @@ async fn device_poll_with_dpop_binds_the_token_pair() {
     assert_eq!(refresh["scope"].as_str(), Some(SCOPE));
 }
 
-/// The grant family is bound: the refresh token rotates only with the key
-/// that was proven at the poll.
 #[tokio::test]
 async fn device_bound_refresh_token_rotates_only_with_the_same_key() {
     let fx = fixture(common::TestHarness::in_process().await.unwrap()).await;
@@ -204,7 +176,6 @@ async fn device_bound_refresh_token_rotates_only_with_the_same_key() {
     assert_eq!(claims.cnf.as_ref().map(|c| c.jkt.as_str()), Some(JKT));
 }
 
-/// Without a proof, a standard realm still issues Bearer tokens.
 #[tokio::test]
 async fn device_poll_without_dpop_in_a_standard_realm_stays_bearer() {
     let fx = fixture(common::TestHarness::in_process().await.unwrap()).await;
@@ -223,8 +194,6 @@ async fn device_poll_without_dpop_in_a_standard_realm_stays_bearer() {
     assert_eq!(access.scope.as_deref(), Some(SCOPE));
 }
 
-// ── HTTP: /token device arm, both routes ─────────────────────────────────────
-
 fn now_secs() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
@@ -240,7 +209,6 @@ fn decode_claims(jwt: &str) -> serde_json::Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("base64url")).expect("json")
 }
 
-/// An Ed25519 DPoP key.
 struct DpopKey(Ed25519KeyPair);
 
 impl DpopKey {
@@ -253,7 +221,6 @@ impl DpopKey {
         URL_SAFE_NO_PAD.encode(self.0.public_key().as_ref())
     }
 
-    /// RFC 7638 thumbprint, computed by the server's own function.
     fn thumbprint(&self) -> String {
         hearth::identity::dpop::compute_jwk_thumbprint(&hearth::identity::dpop::DPopJwk {
             kty: "OKP".to_string(),
@@ -308,7 +275,6 @@ impl Fx {
         }
     }
 
-    /// POSTs the device-code grant; `dpop` adds a fresh proof.
     async fn poll(
         &self,
         route: Route,
@@ -346,8 +312,6 @@ impl Fx {
     }
 }
 
-/// Over HTTP, a proof on the device-code poll yields a DPoP-bound pair on
-/// both token routes.
 #[tokio::test]
 async fn http_device_poll_with_dpop_returns_a_bound_pair() {
     let fx = fixture(common::TestHarness::server().await.unwrap()).await;
@@ -368,8 +332,6 @@ async fn http_device_poll_with_dpop_returns_a_bound_pair() {
     }
 }
 
-/// Over HTTP, a `dpop_bound_access_tokens` client is refused the device
-/// grant without a proof and honoured with one.
 #[tokio::test]
 async fn http_dpop_bound_client_requires_dpop_on_the_device_grant() {
     let fx = fixture(common::TestHarness::server().await.unwrap()).await;
@@ -377,8 +339,6 @@ async fn http_dpop_bound_client_requires_dpop_on_the_device_grant() {
         let client = fx.device_client(true);
         let code = fx.approved_device_code(&client);
         let (status, body) = fx.poll(route, &client, &code, None).await;
-        // The token endpoint answers `invalid_dpop_proof` with 400 (RFC 9449
-        // §5, RFC 6749 §5.2; #626). Resource endpoints answer 401.
         assert_eq!(status, 400, "{route:?}: unbound device grant: {body}");
         assert_eq!(body["error"], "invalid_dpop_proof", "{route:?}: {body}");
         assert!(body.get("access_token").is_none(), "{route:?}: {body}");
@@ -390,9 +350,6 @@ async fn http_dpop_bound_client_requires_dpop_on_the_device_grant() {
     }
 }
 
-/// #626: on both token routes, a proof whose nonce is not a current server
-/// nonce gets `400 use_dpop_nonce` and a `DPoP-Nonce` header to retry with
-/// (RFC 9449 §8), not 401.
 #[tokio::test]
 async fn http_a_proof_without_a_server_nonce_gets_400_use_dpop_nonce() {
     let fx = fixture(common::TestHarness::server().await.unwrap()).await;
@@ -408,7 +365,6 @@ async fn http_a_proof_without_a_server_nonce_gets_400_use_dpop_nonce() {
             ])
             .header(
                 "DPoP",
-                // A nonce value the server never issued.
                 DpopKey::new().proof(&fx.token_htu(route), &uuid::Uuid::new_v4().to_string()),
             );
         if let Route::Header = route {

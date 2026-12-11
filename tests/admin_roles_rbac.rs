@@ -1,8 +1,3 @@
-//! Integration tests for admin HTTP role CRUD.
-//!
-//! Scenarios: `crud`, `duplicate_slug_rejected`, `cycle_on_composition_rejected`,
-//! `cross_realm_isolation`.
-
 mod common;
 
 use std::sync::Arc;
@@ -115,7 +110,6 @@ async fn send(
 async fn role_crud_happy_path() {
     let ctx = admin_ctx().await;
 
-    // Create.
     let (status, body) = send(
         &ctx,
         "POST",
@@ -132,12 +126,10 @@ async fn role_crud_happy_path() {
     let id = body["id"].as_str().expect("id").to_string();
     assert_eq!(body["name"], "docs.editor");
 
-    // Get.
     let (status, body) = send(&ctx, "GET", &format!("/admin/roles/{id}"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["id"], id);
 
-    // Update.
     let (status, _body) = send(
         &ctx,
         "PATCH",
@@ -152,7 +144,6 @@ async fn role_crud_happy_path() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Delete.
     let (status, _) = send(&ctx, "DELETE", &format!("/admin/roles/{id}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
@@ -194,8 +185,6 @@ async fn reserved_permission_rejected() {
 
 #[tokio::test]
 async fn reserved_permission_rejected_on_nested_namespace() {
-    // Segment-boundary check: "hearth.admin.users" is still reserved
-    // because the prefix match is on the literal "hearth." segment.
     let ctx = admin_ctx().await;
     let (status, body) = send(
         &ctx,
@@ -215,9 +204,6 @@ async fn reserved_permission_rejected_on_nested_namespace() {
 
 #[tokio::test]
 async fn reserved_permission_rejected_on_update() {
-    // Operator creates an innocuous role, then attempts to escalate by
-    // PUTting a reserved permission into it. Must be rejected the same
-    // way create_role rejects it — otherwise update becomes a bypass.
     let ctx = admin_ctx().await;
     let (status, body) = send(
         &ctx,
@@ -249,7 +235,6 @@ async fn reserved_permission_rejected_on_update() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["error"], "reserved_namespace");
 
-    // Confirm the on-disk permission set was not mutated.
     let (status, body) = send(&ctx, "GET", &format!("/admin/roles/{id}"), None).await;
     assert_eq!(status, StatusCode::OK);
     let perms: Vec<String> = body["permissions"]
@@ -265,7 +250,6 @@ async fn reserved_permission_rejected_on_update() {
 async fn cross_realm_isolation_returns_404() {
     let ctx = admin_ctx().await;
 
-    // Create a role in a different realm via the engine directly.
     let other_realm = RealmId::generate();
     ctx.harness.rbac().seed_realm(&other_realm).expect("seed");
     let foreign = ctx
@@ -283,7 +267,6 @@ async fn cross_realm_isolation_returns_404() {
         )
         .expect("create foreign");
 
-    // Attempt to GET it via ctx's realm-scoped admin token — must 404.
     let (status, _) = send(&ctx, "GET", &format!("/admin/roles/{}", foreign.id), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

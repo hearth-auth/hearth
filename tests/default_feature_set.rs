@@ -1,14 +1,3 @@
-//! Guards the crate's *default* Cargo feature set.
-//!
-//! `dev-endpoints` compiles in `POST /admin/bootstrap`, the `/dev/seed-*`
-//! family and the hard-coded dev system-admin password. It must never be a
-//! default feature: a plain `cargo build --release` or `cargo install hearth`
-//! is a production build, and an opt-out default puts that code in every
-//! binary whose builder did not know to pass `--no-default-features`.
-//! Everything that needs the dev surface opts in with
-//! `--features dev-endpoints` instead.
-
-/// Returns the items listed on the `default = [...]` line of `[features]`.
 fn default_features(manifest: &str) -> Vec<String> {
     let mut in_features = false;
     for raw in manifest.lines() {

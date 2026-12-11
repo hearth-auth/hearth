@@ -1,12 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! `POST /admin/users/{id}/password-email` (OpenSpec change
-//! `admin-password-email`).
-//!
-//! An application that provisions users had no API to let a new user choose
-//! a password: the console's reset email needs an operator, and its link
-//! lives 30 minutes. The admin API now sends a user with no password the
-//! `welcome` email with a set-password link, and a user with a password the
-//! reset email.
 
 mod common;
 
@@ -23,7 +15,6 @@ use tower::ServiceExt as _;
 
 const BASE_URL: &str = "https://id.example.com";
 
-/// Records every message handed to the transport.
 struct Recorder(Arc<Mutex<Vec<EmailMessage>>>);
 
 impl EmailSender for Recorder {
@@ -177,7 +168,6 @@ impl Rig {
     }
 }
 
-/// The link token in a sent message's text body.
 fn link_token(message: &EmailMessage) -> String {
     let body = &message.text_body;
     let start = body
@@ -216,7 +206,6 @@ async fn a_user_without_a_password_gets_the_welcome_email() {
         mail.text_body
     );
 
-    // The link sets the user's first password.
     let link = link_token(mail);
     rig.h
         .identity()
@@ -270,17 +259,14 @@ async fn refusals() {
     let app = rig.app(true);
     let token = rig.admin_token();
 
-    // An unknown user.
     let (status, body) = rig.send(&app, &token, &UserId::generate()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    // The sub-admin ceiling: a user admin cannot email a realm admin.
     let sub_admin = rig.user_with_role("sub-admin", "hearth.users.admin");
     let senior = rig.user_with_role("senior", "realm.admin");
     let (status, body) = rig.send(&app, &rig.token_for(&sub_admin), &senior).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
-    // The fourth request for one address within the window.
     let user = rig.user("limited");
     for _ in 0..3 {
         let (status, body) = rig.send(&app, &token, &user).await;
@@ -296,7 +282,6 @@ async fn refusals() {
         rig.sent().iter().map(|m| &m.to).collect::<Vec<_>>()
     );
 
-    // No email transport.
     let (status, body) = rig.send(&rig.app(false), &token, &rig.user("unsent")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }

@@ -1,26 +1,9 @@
-//! Adversarial tests for A-38: `cnf.jkt` enforcement and RFC 8693 `act`
-//! chain depth cap.
-//!
-//! Covers:
-//! - A-38a: `client_credentials` access tokens require `dpop_jkt` for a client
-//!   registered with `dpop_bound_access_tokens` (RFC 9449 §5.2); with a proof
-//!   the token carries `cnf.jkt`.
-//! - A-38c: `client_credentials` without `dpop_jkt` for a client without the
-//!   flag succeeds.
-//! - A-38d: `security.max_act_chain_depth` defaults to 3 and must be in `1`–`32`.
-
 mod common;
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use hearth::config::Config;
 use hearth::identity::oidc::{ClientCredentialsRequest, RegisterClientRequest};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-38a — `dpop_bound_access_tokens` cnf.jkt enforcement on client_credentials
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A `dpop_bound_access_tokens` client — `client_credentials` without
-/// `dpop_jkt` must be rejected with `InvalidDPopProof`.
 #[tokio::test]
 async fn a38_a38a_dpop_bound_client_credentials_without_dpop_rejected() {
     let harness = common::TestHarness::in_process()
@@ -29,7 +12,6 @@ async fn a38_a38a_dpop_bound_client_credentials_without_dpop_rejected() {
 
     let realm_id = harness.create_realm();
 
-    // A confidential client that must use sender-constrained tokens.
     let client = harness
         .identity()
         .register_client(
@@ -46,7 +28,6 @@ async fn a38_a38a_dpop_bound_client_credentials_without_dpop_rejected() {
         )
         .expect("register client");
 
-    // Attempt client_credentials WITHOUT dpop_jkt — must be rejected.
     let err = harness
         .identity()
         .client_credentials_token(
@@ -72,8 +53,6 @@ async fn a38_a38a_dpop_bound_client_credentials_without_dpop_rejected() {
     );
 }
 
-/// A `dpop_bound_access_tokens` client — `client_credentials` WITH a dummy
-/// `dpop_jkt` thumbprint must succeed (the token carries `cnf.jkt`).
 #[tokio::test]
 async fn a38_a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
     let harness = common::TestHarness::in_process()
@@ -98,8 +77,6 @@ async fn a38_a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
         )
         .expect("register client");
 
-    // A JWK thumbprint is a base64url-encoded SHA-256 digest of the JWK.
-    // Use a fixed test thumbprint — the server only stores it in cnf.jkt.
     const DUMMY_JKT: &str = "OKVsYiUkGsOrgWxWpGpzDRzZpISBgekj0RvDqxNYors";
 
     let resp = harness
@@ -125,10 +102,6 @@ async fn a38_a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
         "access token must be non-empty"
     );
 
-    // The docstring claims the token carries `cnf.jkt`; decode the JWT payload
-    // and assert the confirmation claim actually binds the supplied thumbprint.
-    // Without decoding, a token with no `cnf` would pass the non-empty check
-    // vacuously.
     let parts: Vec<&str> = resp.access_token().split('.').collect();
     assert_eq!(parts.len(), 3, "access token must be a 3-part JWS");
     let claims_json = BASE64_URL_SAFE_NO_PAD
@@ -143,12 +116,6 @@ async fn a38_a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-38c — Client without `dpop_bound_access_tokens`: no dpop_jkt enforcement
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A client without `dpop_bound_access_tokens` — `client_credentials` without
-/// `dpop_jkt` must succeed (DPoP is optional for it).
 #[tokio::test]
 async fn a38_a38c_unbound_client_credentials_without_dpop_ok() {
     let harness = common::TestHarness::in_process()
@@ -194,11 +161,6 @@ async fn a38_a38c_unbound_client_credentials_without_dpop_ok() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-38d — `security.max_act_chain_depth`
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A production config with `security_extra` inside the `security:` block.
 fn prod_yaml(security_extra: &str) -> String {
     format!(
         "server:\n  trust_forwarded_proto: true\n  trusted_proxies: [\"127.0.0.1\"]\n\
@@ -210,15 +172,12 @@ fn prod_yaml(security_extra: &str) -> String {
     )
 }
 
-/// Scenario "The default delegation chain depth ceiling is 3".
 #[test]
 fn a38_a38d_the_default_ceiling_is_3() {
     let config = Config::from_yaml_str(&prod_yaml("")).expect("config without the key loads");
     assert_eq!(config.security.max_act_chain_depth, 3);
 }
 
-/// Scenario "A ceiling out of range": `0` and `33` fail and name the key;
-/// the bounds `1` and `32` load.
 #[test]
 fn a38_a38d_a_ceiling_out_of_range_is_refused() {
     for bad in [0, 33] {

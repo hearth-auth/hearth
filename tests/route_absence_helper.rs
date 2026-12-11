@@ -1,6 +1,3 @@
-//! Self-tests for `common::routes::assert_route_absent`. A helper that
-//! passes on a live route would make every removal test vacuous.
-
 mod common;
 
 use axum::http::Method;

@@ -1,10 +1,3 @@
-//! Integration tests for HIBP k-anonymity breach-check (HEA-834 / HEA-830).
-//!
-//! AC-1: Compromised password rejected with `IdentityError::PasswordCompromised`.
-//! AC-2: Only 5-char SHA-1 prefix sent (verified in `src/identity/hibp.rs` unit tests).
-//! AC-3: Fail-open on HIBP unavailable — password accepted, audit event emitted.
-//! AC-4: Breach-check disabled when `realm.config.breach_check.enabled = false`.
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, AuditQuery, EmbeddedAuditEngine};
@@ -18,21 +11,14 @@ use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use secrecy::SecretString;
 
-// ── Stub transports ──────────────────────────────────────────────────────────
-
-/// Stub that always reports the password as compromised.
 struct AlwaysPwnedTransport;
 
 impl HibpTransport for AlwaysPwnedTransport {
     fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
-        // Return the suffix for "password-hibp!!" (15 chars, ≥12-char floor).
-        // SHA-1("password-hibp!!") = 2EA28D1DB5202398F3D7F9A6199E5410BA75FACC
-        // prefix = "2EA28", suffix = "D1DB5202398F3D7F9A6199E5410BA75FACC"
         Ok("D1DB5202398F3D7F9A6199E5410BA75FACC:9545824".to_string())
     }
 }
 
-/// Stub that never finds the password in HIBP (safe password).
 struct NeverPwnedTransport;
 
 impl HibpTransport for NeverPwnedTransport {
@@ -41,7 +27,6 @@ impl HibpTransport for NeverPwnedTransport {
     }
 }
 
-/// Stub that simulates HIBP being unreachable.
 struct UnreachableTransport;
 
 impl HibpTransport for UnreachableTransport {
@@ -51,8 +36,6 @@ impl HibpTransport for UnreachableTransport {
         })
     }
 }
-
-// ── Test helpers ─────────────────────────────────────────────────────────────
 
 fn build_engine_with_transport(
     transport: Arc<dyn HibpTransport>,
@@ -125,15 +108,12 @@ fn make_user(
         .expect("create user")
 }
 
-// ── AC-1: Compromised password rejected ──────────────────────────────────────
-
 #[test]
 fn compromised_password_rejected_with_correct_error() {
     let (engine, _audit) = build_engine_with_transport(Arc::new(AlwaysPwnedTransport));
     let realm = create_realm_with_breach_check(&engine, true);
     let user = make_user(&engine, realm.id(), "ac1");
 
-    // "password-hibp!!" is flagged by the stub (see AlwaysPwnedTransport).
     let pw = CleartextPassword::from_string("password-hibp!!".to_string());
     let err = engine
         .set_password(realm.id(), user.id(), &pw)
@@ -144,8 +124,6 @@ fn compromised_password_rejected_with_correct_error() {
         "expected PasswordCompromised, got: {err:?}"
     );
 }
-
-// ── AC-1 + audit: PasswordCompromisedRejected event emitted ──────────────────
 
 #[test]
 fn compromised_password_emits_rejected_audit_event() {
@@ -169,22 +147,17 @@ fn compromised_password_emits_rejected_audit_event() {
     );
 }
 
-// ── AC-3: Fail-open on HIBP timeout ──────────────────────────────────────────
-
 #[test]
 fn fail_open_when_hibp_unreachable() {
     let (engine, _audit) = build_engine_with_transport(Arc::new(UnreachableTransport));
     let realm = create_realm_with_breach_check(&engine, true);
     let user = make_user(&engine, realm.id(), "ac3");
 
-    // Password should be accepted (fail-open) even though HIBP is unreachable.
     let pw = CleartextPassword::from_string("some-unique-pw-ac3".to_string());
     engine
         .set_password(realm.id(), user.id(), &pw)
         .expect("should accept password when HIBP unreachable (fail-open)");
 }
-
-// ── AC-3 + audit: BreachCheckUnavailable event emitted on fail-open ───────────
 
 #[test]
 fn fail_open_emits_breach_check_unavailable_event() {
@@ -210,25 +183,17 @@ fn fail_open_emits_breach_check_unavailable_event() {
     );
 }
 
-// ── AC-4: Breach-check disabled — password always accepted ───────────────────
-
 #[test]
 fn disabled_breach_check_skips_hibp_entirely() {
-    // Use AlwaysPwned transport — if HIBP was consulted, this would reject the password.
     let (engine, _audit) = build_engine_with_transport(Arc::new(AlwaysPwnedTransport));
-    // Create realm with breach_check.enabled = false.
     let realm = create_realm_with_breach_check(&engine, false);
     let user = make_user(&engine, realm.id(), "ac4");
 
-    // With AlwaysPwned transport any password would be rejected if HIBP was consulted.
-    // Since breach_check.enabled=false, the transport must not be called.
     let pw = CleartextPassword::from_string("disabled-check-pw".to_string());
     engine
         .set_password(realm.id(), user.id(), &pw)
         .expect("should accept when breach check is disabled");
 }
-
-// ── AC-4 + audit: No HIBP events when disabled ───────────────────────────────
 
 #[test]
 fn disabled_breach_check_emits_no_hibp_audit_events() {
@@ -254,8 +219,6 @@ fn disabled_breach_check_emits_no_hibp_audit_events() {
         "expected no HIBP audit events when breach check is disabled"
     );
 }
-
-// ── Non-compromised password passes check ─────────────────────────────────────
 
 #[test]
 fn safe_password_accepted_when_breach_check_enabled() {

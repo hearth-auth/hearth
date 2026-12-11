@@ -1,16 +1,3 @@
-//! Integration tests for `/ui/static/theme.css` and
-//! `/ui/static/realm-theme/{id}` — the dynamic CSS serving routes.
-//!
-//! Drives the axum router via `tower::ServiceExt::oneshot`. Covers:
-//!
-//! * Default (no custom CSS) returns 200 with empty body.
-//! * Custom CSS set via `with_theme_css` appears in the response body.
-//! * Two requests with the same state return the same `ETag`.
-//! * A request carrying `If-None-Match: <etag>` receives `304 Not Modified`.
-//! * Different CSS produces a different `ETag`.
-//! * Unknown realm-theme id returns 404.
-//! * Known realm-theme id returns 200 with the correct CSS.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -30,10 +17,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 fn null_email_service() -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
@@ -48,14 +31,9 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Builds a minimal `WebState` suitable for static-asset and pre-auth
-/// route tests. A single `"default"` realm is created so the realm
-/// resolver's sole-realm shortcut applies — matching what `reconcile::
-/// reconcile_realms` does on first startup of a real deployment.
 fn minimal_web_state() -> WebState {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
-    // Keep the temp dir for the duration of the test (`keep`, not `forget`: LeakSanitizer).
     let _ = temp.keep();
 
     let storage = Arc::new(
@@ -108,7 +86,6 @@ fn minimal_web_state() -> WebState {
     .with_dev_mode(true)
 }
 
-/// Builds a minimal state and returns both the state and the seeded default realm id.
 fn minimal_web_state_with_default_realm() -> (WebState, RealmId) {
     let state = minimal_web_state();
     let realm = state
@@ -119,16 +96,10 @@ fn minimal_web_state_with_default_realm() -> (WebState, RealmId) {
     (state, realm.id().clone())
 }
 
-/// Reads the raw body bytes of an axum `Response` up to `limit` bytes.
 async fn body_bytes(resp: axum::response::Response, limit: usize) -> axum::body::Bytes {
     to_bytes(resp.into_body(), limit).await.expect("body bytes")
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-/// Default state (no custom CSS) → 200 with effectively empty body.
 #[tokio::test]
 async fn theme_css_empty_returns_200() {
     let app = web::router(minimal_web_state());
@@ -138,8 +109,6 @@ async fn theme_css_empty_returns_200() {
         .expect("build request");
     let resp = app.oneshot(req).await.expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
-    // Must be served as a stylesheet even with no custom CSS, and the body must be
-    // genuinely empty (not some fallback payload).
     let content_type = resp
         .headers()
         .get("content-type")
@@ -157,7 +126,6 @@ async fn theme_css_empty_returns_200() {
     );
 }
 
-/// CSS set via `with_theme_css` appears verbatim in the 200 body.
 #[tokio::test]
 async fn theme_css_custom_css_in_response() {
     let state = minimal_web_state().with_theme_css("body { color: red; }".to_string());
@@ -177,13 +145,11 @@ async fn theme_css_custom_css_in_response() {
     );
 }
 
-/// Two requests with identical state return the same `ETag` header value.
 #[tokio::test]
 async fn theme_css_etag_is_stable() {
     let css = ":root { --ht-content-brand: 255 0 0; }".to_string();
     let state = minimal_web_state().with_theme_css(css);
 
-    // First request.
     let app1 = web::router(state.clone());
     let resp1 = app1
         .oneshot(
@@ -202,7 +168,6 @@ async fn theme_css_etag_is_stable() {
         .expect("ETag is ASCII")
         .to_string();
 
-    // Second request — must produce the same ETag.
     let app2 = web::router(state);
     let resp2 = app2
         .oneshot(
@@ -224,13 +189,11 @@ async fn theme_css_etag_is_stable() {
     assert_eq!(etag1, etag2, "ETag changed between identical requests");
 }
 
-/// A request carrying `If-None-Match: <current etag>` receives `304 Not Modified`.
 #[tokio::test]
 async fn theme_css_conditional_returns_304() {
     let css = ":root { --ht-brand-from: 255 100 0; }".to_string();
     let state = minimal_web_state().with_theme_css(css);
 
-    // First: fetch to obtain the ETag.
     let app = web::router(state.clone());
     let resp = app
         .oneshot(
@@ -250,7 +213,6 @@ async fn theme_css_conditional_returns_304() {
         .expect("ASCII")
         .to_string();
 
-    // Second: conditional request — should get 304.
     let app2 = web::router(state);
     let resp2 = app2
         .oneshot(
@@ -269,7 +231,6 @@ async fn theme_css_conditional_returns_304() {
     );
 }
 
-/// Different CSS content produces a different `ETag`.
 #[tokio::test]
 async fn theme_css_etag_changes_when_content_changes() {
     let state_a =
@@ -301,7 +262,6 @@ async fn theme_css_etag_changes_when_content_changes() {
     assert_ne!(etag_a, etag_b, "ETags should differ for different CSS");
 }
 
-/// Unknown realm id at `/ui/static/realm-theme/{id}` returns 404.
 #[tokio::test]
 async fn realm_theme_not_found_returns_404() {
     let app = web::router(minimal_web_state());
@@ -313,9 +273,6 @@ async fn realm_theme_not_found_returns_404() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
-/// Theme CSS is served via a CSP-compliant `<link rel="stylesheet">` tag
-/// pointing to `/ui/static/theme.css` — NOT inlined in a `<style>` tag.
-/// This satisfies a strict `style-src 'self'` CSP without `'unsafe-inline'`.
 #[tokio::test]
 async fn theme_css_inlined_in_html_page() {
     let css = ":root { --ht-content-brand: 0 200 100; }".to_string();
@@ -332,7 +289,6 @@ async fn theme_css_inlined_in_html_page() {
     let body = body_bytes(resp, 64 * 1024).await;
     let html = std::str::from_utf8(&body).expect("UTF-8 html");
 
-    // CSP compliance: theme CSS is loaded via <link> tag, never inlined in <style>
     assert!(
         html.contains(r#"<link rel="stylesheet" href="/ui/static/theme.css">"#),
         "expected <link rel=\"stylesheet\" href=\"/ui/static/theme.css\"> not found in HTML.\n\
@@ -347,8 +303,6 @@ async fn theme_css_inlined_in_html_page() {
     );
 }
 
-/// Login page uses per-realm product name + realm CSS when a realm-scoped
-/// branding override exists.
 #[tokio::test]
 async fn login_page_uses_realm_branding_overrides() {
     let (state, realm_id) = minimal_web_state_with_default_realm();
@@ -389,7 +343,6 @@ async fn login_page_uses_realm_branding_overrides() {
     );
 }
 
-/// Locale query selection renders localized login copy.
 #[tokio::test]
 async fn login_page_locale_query_selects_spanish_copy() {
     let app = web::router(minimal_web_state());
@@ -410,7 +363,6 @@ async fn login_page_locale_query_selects_spanish_copy() {
     );
 }
 
-/// Unknown locale falls back to `Accept-Language`, then to English.
 #[tokio::test]
 async fn login_page_locale_fallback_prefers_accept_language() {
     let app = web::router(minimal_web_state());
@@ -432,7 +384,6 @@ async fn login_page_locale_fallback_prefers_accept_language() {
     );
 }
 
-/// Spanish locale renders all translated labels, not just the heading.
 #[tokio::test]
 async fn login_page_spanish_locale_renders_all_labels() {
     let app = web::router(minimal_web_state());
@@ -460,7 +411,6 @@ async fn login_page_spanish_locale_renders_all_labels() {
     }
 }
 
-/// Hidden locale input is rendered in the form so the locale is preserved on submit.
 #[tokio::test]
 async fn login_page_locale_hidden_input_present() {
     let app = web::router(minimal_web_state());
@@ -481,7 +431,6 @@ async fn login_page_locale_hidden_input_present() {
     );
 }
 
-/// Accept-Language with Spanish produces Spanish labels via fallback.
 #[tokio::test]
 async fn login_page_accept_language_renders_spanish_labels() {
     let app = web::router(minimal_web_state());
@@ -507,7 +456,6 @@ async fn login_page_accept_language_renders_spanish_labels() {
     );
 }
 
-/// Known realm id returns 200 with the correct CSS content.
 #[tokio::test]
 async fn realm_theme_found_returns_css() {
     let realm_id = RealmId::new(Uuid::new_v4());
@@ -535,8 +483,6 @@ async fn realm_theme_found_returns_css() {
     );
 }
 
-/// A-45: a configured `custom_css` with an `@import` rule loads, and the
-/// served theme CSS keeps the harmless `:root` block and drops the `@import`.
 #[tokio::test]
 async fn custom_css_import_rule_is_dropped_from_served_theme() {
     let dir = tempfile::tempdir().expect("tempdir");

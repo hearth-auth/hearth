@@ -1,16 +1,3 @@
-//! End-to-end integration tests for Phase 1 features.
-//!
-//! These tests verify that Phase 1 features compose correctly end-to-end
-//! through the public API. They cover:
-//!
-//! 1. MFA enrollment + login (password + TOTP → session → tokens)
-//! 2. Passkey-only authentication (`WebAuthn` registration → auth → session → tokens)
-//! 3. Multi-realm isolation round-trip (two realms stay fully isolated)
-//!
-//! Inline helpers for TOTP and `WebAuthn` mirror `tests/mfa.rs` and
-//! `tests/webauthn.rs` respectively — duplicated rather than extracted
-//! into `tests/common/` to avoid destabilising the existing test suites.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -19,14 +6,6 @@ use hearth::identity::{
     CreateUserRequest, RegistrationOptions,
 };
 
-// ============================================================================
-// Local helpers (intentional duplication — see module docs).
-// ============================================================================
-
-/// Computes a TOTP code from a base32 secret at the given unix-seconds time.
-///
-/// Mirrors `tests/mfa.rs::compute_totp_code` — duplicated to keep this file
-/// self-contained.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -47,11 +26,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{otp:06}")
 }
 
-/// Minimal `WebAuthn` test authenticator.
-///
-/// Mirrors `tests/webauthn.rs::webauthn_helper::TestAuthenticator` — builds
-/// bit-accurate mock authenticator responses using `ring` for P-256 signing
-/// and `ciborium` for CBOR encoding.
 mod wa {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -129,7 +103,7 @@ mod wa {
             data.extend_from_slice(&sign_count.to_be_bytes());
 
             if include_credential {
-                data.extend_from_slice(&[0u8; 16]); // AAGUID
+                data.extend_from_slice(&[0u8; 16]);
                 data.extend_from_slice(&(self.credential_id.len() as u16).to_be_bytes());
                 data.extend_from_slice(&self.credential_id);
                 data.extend_from_slice(&self.cose_public_key());
@@ -207,21 +181,12 @@ mod wa {
     }
 }
 
-// ============================================================================
-// Scenario: MFA enrollment + login
-// ============================================================================
-
-/// Register → enable TOTP → authenticate (password + TOTP) → receive session.
-///
-/// Proves that Phase 1 MFA composes with the Phase 0 password + session + token
-/// flow without regressing any step.
 #[tokio::test]
 async fn mfa_enrollment_plus_login() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
 
-    // 1. Create realm with real signing key.
     let realm_rec = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -231,7 +196,6 @@ async fn mfa_enrollment_plus_login() {
         .expect("create realm");
     let realm = realm_rec.id().clone();
 
-    // 2. Create user with password.
     let user = harness
         .identity()
         .create_user(
@@ -252,7 +216,6 @@ async fn mfa_enrollment_plus_login() {
         .set_password(&realm, user.id(), &password)
         .expect("set password");
 
-    // 3. Enroll TOTP and activate via initial code.
     let enrollment = harness
         .identity()
         .enroll_totp(&realm, user.id())
@@ -274,14 +237,12 @@ async fn mfa_enrollment_plus_login() {
         .mfa_enabled(&realm, user.id())
         .expect("mfa_enabled"));
 
-    // 4. Authenticate: password + TOTP.
     let pw_ok = harness
         .identity()
         .verify_password(&realm, user.id(), &password)
         .expect("verify_password");
     assert!(pw_ok, "password must verify");
 
-    // Fresh TOTP code (may be same step — replay protection handles that).
     let now2 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("time")
@@ -289,7 +250,6 @@ async fn mfa_enrollment_plus_login() {
     let code2 = compute_totp_code(&enrollment.secret_base32, now2);
     let verify = harness.identity().verify_totp(&realm, user.id(), &code2);
     if verify.is_err() {
-        // Step already used — advance one window.
         let code3 = compute_totp_code(&enrollment.secret_base32, now2 + 30);
         harness
             .identity()
@@ -297,7 +257,6 @@ async fn mfa_enrollment_plus_login() {
             .expect("verify_totp with next step");
     }
 
-    // 5. Session + tokens. The TOTP login above proved the second factor.
     let session = harness
         .identity()
         .create_session(
@@ -314,7 +273,6 @@ async fn mfa_enrollment_plus_login() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // 6. Token validates and claims match user/session/realm.
     let claims = harness
         .identity()
         .validate_token(&realm, tokens.access_token())
@@ -324,16 +282,8 @@ async fn mfa_enrollment_plus_login() {
     assert_eq!(claims.tid, realm.to_string());
 }
 
-// ============================================================================
-// Scenario: Passkey-only authentication
-// ============================================================================
-
-/// Register passkey → passwordless login → receive session → validate token.
-///
-/// Proves the full `WebAuthn` ceremony composes with session issuance and
-/// token validation without a password credential ever being set.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one end-to-end ceremony: register, authenticate, validate
+#[allow(clippy::too_many_lines)]
 async fn passkey_only_authentication() {
     let harness = common::TestHarness::in_process()
         .await
@@ -348,7 +298,6 @@ async fn passkey_only_authentication() {
         .expect("create realm");
     let realm = realm_rec.id().clone();
 
-    // User WITHOUT password — passkey-only.
     let user = harness
         .identity()
         .create_user(
@@ -367,7 +316,6 @@ async fn passkey_only_authentication() {
     let origin = "https://example.com";
     let authenticator = wa::TestAuthenticator::new(rp_id);
 
-    // Registration ceremony.
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -397,7 +345,6 @@ async fn passkey_only_authentication() {
         .expect("complete registration");
     assert_eq!(cred_info.credential_id(), authenticator.credential_id);
 
-    // Authentication ceremony — no password ever set.
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -428,7 +375,6 @@ async fn passkey_only_authentication() {
         .expect("complete authentication");
     assert_eq!(auth_result.user_id(), user.id());
 
-    // Session + tokens flow off the passkey-authenticated user.
     let session = harness
         .identity()
         .create_session(
@@ -453,12 +399,6 @@ async fn passkey_only_authentication() {
     assert_eq!(claims.tid, realm.to_string());
 }
 
-// ============================================================================
-// Scenario: Multi-realm isolation round-trip
-// ============================================================================
-
-/// Two realms remain fully isolated: foreign tokens fail, foreign user
-/// lookups return `None`, JWKS differ, and deleting realm A leaves B intact.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn multi_realm_isolation_roundtrip() {
@@ -466,7 +406,6 @@ async fn multi_realm_isolation_roundtrip() {
         .await
         .expect("harness setup");
 
-    // Create two independent realms.
     let realm_a = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -485,7 +424,6 @@ async fn multi_realm_isolation_roundtrip() {
         .expect("realm B");
     let b = realm_b.id().clone();
 
-    // Users + tokens in each realm.
     let user_a = harness
         .identity()
         .create_user(
@@ -540,7 +478,6 @@ async fn multi_realm_isolation_roundtrip() {
         .issue_tokens(&b, user_b.id(), session_b.id())
         .expect("tokens B");
 
-    // --- Isolation assertion 1: token from A fails under realm B context. ---
     let a_under_b = harness
         .identity()
         .validate_token(&b, tokens_a.access_token());
@@ -549,7 +486,6 @@ async fn multi_realm_isolation_roundtrip() {
         "realm A token must not validate under realm B"
     );
 
-    // Same direction: B under A.
     let b_under_a = harness
         .identity()
         .validate_token(&a, tokens_b.access_token());
@@ -558,7 +494,6 @@ async fn multi_realm_isolation_roundtrip() {
         "realm B token must not validate under realm A"
     );
 
-    // --- Isolation assertion 2: user A not visible in realm B scope. ---
     let cross = harness
         .identity()
         .get_user(&b, user_a.id())
@@ -568,7 +503,6 @@ async fn multi_realm_isolation_roundtrip() {
         "user from realm A must not be visible in realm B"
     );
 
-    // --- Isolation assertion 3: JWKS per realm differ. ---
     let jwks_a = harness.identity().realm_jwks(&a).expect("jwks A");
     let jwks_b = harness.identity().realm_jwks(&b).expect("jwks B");
     assert!(!jwks_a.keys.is_empty(), "realm A JWKS must have a key");
@@ -582,18 +516,15 @@ async fn multi_realm_isolation_roundtrip() {
         );
     }
 
-    // --- Isolation assertion 4: deleting realm A leaves realm B intact. ---
     harness.archive_realm(&a);
     harness.identity().delete_realm(&a).expect("delete A");
 
-    // Realm A data is gone.
     let a_realm_gone = harness
         .identity()
         .get_realm(&a)
         .expect("get_realm A post-delete");
     assert!(a_realm_gone.is_none(), "realm A should be deleted");
 
-    // Realm B user still exists.
     let b_user_still_there = harness
         .identity()
         .get_user(&b, user_b.id())
@@ -603,7 +534,6 @@ async fn multi_realm_isolation_roundtrip() {
         "realm B user must survive realm A deletion"
     );
 
-    // Realm B session still valid.
     let b_session_still_there = harness
         .identity()
         .get_session(&b, session_b.id())
@@ -613,7 +543,6 @@ async fn multi_realm_isolation_roundtrip() {
         "realm B session must survive realm A deletion"
     );
 
-    // Realm B token still validates.
     let b_claims = harness
         .identity()
         .validate_token(&b, tokens_b.access_token())
@@ -621,6 +550,5 @@ async fn multi_realm_isolation_roundtrip() {
     assert_eq!(b_claims.sub, user_b.id().to_string());
     assert_eq!(b_claims.tid, b.to_string());
 
-    // Silence unused warning for RealmId imports.
     let _ = RealmId::generate();
 }

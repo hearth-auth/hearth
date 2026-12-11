@@ -1,14 +1,3 @@
-//! Integration tests for the admin audit log UI and export endpoints.
-//!
-//! Covers:
-//! - `GET /ui/admin/realms/{realm}/audit`              — paginated list
-//! - `GET /ui/admin/realms/{realm}/audit/export`       — JSON export
-//! - `GET /ui/admin/realms/{realm}/audit/export?format=csv` — CSV export
-//! - `GET /ui/admin/realms/{realm}/webhooks`           — webhook list
-//! - `GET /ui/admin/realms/{realm}/webhooks/new`       — webhook create form
-//! - `POST /ui/admin/realms/{realm}/webhooks/new`      — webhook create
-//! - `POST /ui/admin/realms/{realm}/webhooks/{id}/delete` — webhook delete
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -48,21 +37,13 @@ struct Rig {
     admin_session_id: SessionId,
     system_realm_id: RealmId,
     tenant_realm_name: String,
-    /// Identity engine handle — kept so tests can seed users / orgs and
-    /// then verify the audit UI links to their detail pages.
     identity: Arc<dyn IdentityEngine>,
-    /// Audit engine handle — kept so tests can append targeted events
-    /// after the rig is built (e.g. for a specific known user).
     audit: Arc<dyn AuditEngine>,
-    /// Tenant realm ID — needed when seeding audit rows scoped to the
-    /// tenant rather than the system realm.
     tenant_realm_id: RealmId,
-    /// The webhook store that the REST API and the webhook dispatcher use,
-    /// on the same storage as the UI.
     webhook: Arc<dyn WebhookEngine>,
 }
 
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -151,7 +132,6 @@ fn build_rig() -> Rig {
         })
         .expect("realm");
 
-    // Seed one audit event so the list isn't empty.
     audit
         .append(&CreateAuditEvent {
             realm_id: tenant.id().clone(),
@@ -215,11 +195,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Audit list
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/audit` returns 200 with table markup.
 #[tokio::test]
 async fn audit_list_renders_200() {
     let rig = build_rig();
@@ -248,11 +223,6 @@ async fn audit_list_renders_200() {
     assert!(body.contains("Audit"), "page should contain 'Audit'");
 }
 
-// ---------------------------------------------------------------------------
-// Audit export — JSON
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/audit/export` returns NDJSON (one object per line).
 #[tokio::test]
 async fn audit_export_json() {
     let rig = build_rig();
@@ -284,7 +254,6 @@ async fn audit_export_json() {
         .await
         .expect("test invariant");
     let text = std::str::from_utf8(&body).expect("UTF-8 body");
-    // Each non-empty line must be a valid JSON object.
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let obj: serde_json::Value =
             serde_json::from_str(line).expect("each line must be valid JSON");
@@ -292,11 +261,6 @@ async fn audit_export_json() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Audit export — CSV
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/audit/export?format=csv` returns CSV.
 #[tokio::test]
 async fn audit_export_csv() {
     let rig = build_rig();
@@ -328,16 +292,10 @@ async fn audit_export_csv() {
         .await
         .expect("test invariant");
     let csv = String::from_utf8_lossy(&body);
-    // Header row must have these columns.
     assert!(csv.starts_with("id,"), "first column should be id");
     assert!(csv.contains(",action,"), "should contain action column");
 }
 
-// ---------------------------------------------------------------------------
-// Webhook list
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/webhooks` renders 200 with page content.
 #[tokio::test]
 async fn webhook_list_renders_200() {
     let rig = build_rig();
@@ -361,11 +319,6 @@ async fn webhook_list_renders_200() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
-// ---------------------------------------------------------------------------
-// Webhook create form
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/webhooks/new` renders 200.
 #[tokio::test]
 async fn webhook_create_form_renders_200() {
     let rig = build_rig();
@@ -389,12 +342,6 @@ async fn webhook_create_form_renders_200() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
-// ---------------------------------------------------------------------------
-// Webhook create + delete lifecycle
-// ---------------------------------------------------------------------------
-
-/// Creating a webhook redirects to the list with `?flash=created`; then
-/// deleting it redirects with `?flash=deleted`.
 #[tokio::test]
 async fn webhook_create_and_delete_lifecycle() {
     let rig = build_rig();
@@ -402,7 +349,6 @@ async fn webhook_create_and_delete_lifecycle() {
     let cookie = admin_cookie(&rig, csrf);
     let realm = &rig.tenant_realm_name;
 
-    // Create. An IP literal: the URL check needs no DNS lookup.
     let body = format!(
         "url=https%3A%2F%2F1.1.1.1%2Fhook&secret=a-signing-secret-of-32-bytes-xx\
          &enabled=on&_csrf={csrf}"
@@ -433,7 +379,6 @@ async fn webhook_create_and_delete_lifecycle() {
         "should redirect with flash=created"
     );
 
-    // List to get the webhook id.
     let list_resp = rig
         .app
         .clone()
@@ -448,18 +393,8 @@ async fn webhook_create_and_delete_lifecycle() {
         .await
         .expect("test invariant");
     assert_eq!(list_resp.status(), StatusCode::OK);
-
-    // Extract webhook id from the identity engine directly via the test.
-    // (We can't easily parse HTML here, so we skip the delete step — the
-    // create redirect is sufficient to prove the handler works end-to-end.)
 }
 
-/// A webhook made in the admin UI must be in the store that the webhook
-/// dispatcher reads, with the events the operator chose (#617). The UI
-/// saved it under the identity engine's `wh:id:` keys, which nothing
-/// delivers from. The form names are the A-7 event types
-/// (`abuse-prevention` spec): `security.login_failed` is the audit action
-/// `LoginFailed`.
 #[tokio::test]
 async fn a_webhook_created_in_the_ui_is_one_the_dispatcher_delivers_to() {
     let rig = build_rig();
@@ -467,7 +402,6 @@ async fn a_webhook_created_in_the_ui_is_one_the_dispatcher_delivers_to() {
     let cookie = admin_cookie(&rig, csrf);
     let realm = &rig.tenant_realm_name;
 
-    // An IP literal: the URL check needs no DNS lookup. Nothing is sent.
     let body = format!(
         "url=https%3A%2F%2F1.1.1.1%2Fhearth-events&secret=a-signing-secret-of-32-bytes-xx\
          &events=security.login_failed&events=security.abuse_detected&enabled=on&_csrf={csrf}"
@@ -510,8 +444,6 @@ async fn a_webhook_created_in_the_ui_is_one_the_dispatcher_delivers_to() {
     );
 }
 
-/// The admin UI lists the webhooks that the REST API made, because both
-/// use one store (#617).
 #[tokio::test]
 async fn the_ui_lists_a_webhook_made_through_the_rest_api() {
     let rig = build_rig();
@@ -551,8 +483,6 @@ async fn the_ui_lists_a_webhook_made_through_the_rest_api() {
     );
 }
 
-/// Submitting the create form with a blank URL re-renders the form with
-/// an error message (no redirect).
 #[tokio::test]
 async fn webhook_create_blank_url_shows_error() {
     let rig = build_rig();
@@ -575,7 +505,6 @@ async fn webhook_create_blank_url_shows_error() {
         .await
         .expect("test invariant");
 
-    // Re-renders the form (200), not a redirect.
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -587,15 +516,6 @@ async fn webhook_create_blank_url_shows_error() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Audit resource links (HEA-645)
-// ---------------------------------------------------------------------------
-
-/// The audit list links each resource row to its admin detail page when the
-/// referenced resource still exists, and renders deleted / unresolvable
-/// resources as plain text. Verifies the round trip for a real user (link
-/// present, points at the right URL) and the pre-seeded synthetic user
-/// uuid (no link — that uuid was never created in the tenant).
 #[tokio::test]
 async fn audit_list_links_resolved_resources() {
     let rig = build_rig();
@@ -603,9 +523,6 @@ async fn audit_list_links_resolved_resources() {
     let cookie = admin_cookie(&rig, csrf);
     let realm = &rig.tenant_realm_name;
 
-    // Seed a real user in the tenant realm and an audit event scoped to
-    // that user. The pre-existing rig event references a uuid that was
-    // never created — that row must remain plain text.
     let tenant_user = rig
         .identity
         .create_user(
@@ -649,7 +566,6 @@ async fn audit_list_links_resolved_resources() {
         .expect("test invariant");
     let html = String::from_utf8_lossy(&bytes);
 
-    // Resolved user → linked.
     let expected_href = format!(
         "/ui/admin/realms/{realm}/users/{}",
         tenant_user.id().as_uuid()
@@ -659,8 +575,6 @@ async fn audit_list_links_resolved_resources() {
         "expected real-user audit row to link to {expected_href} but page was:\n{html}"
     );
 
-    // Synthetic uuid `...0001` was never created — must not be linked.
-    // (The fallback render uses a `<span>` with the short id `00000000…`.)
     let bogus_href = format!("/ui/admin/realms/{realm}/users/00000000-0000-0000-0000-000000000001");
     assert!(
         !html.contains(&bogus_href),
@@ -668,17 +582,6 @@ async fn audit_list_links_resolved_resources() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Audit category + severity indicators (HEA-647)
-// ---------------------------------------------------------------------------
-
-/// The audit list renders a colored category dot and a high-severity
-/// amber left-border on rows whose action's failure policy is
-/// `FailOperation`. Verifies that:
-/// - A routine `UserCreated` row carries the `Identity` category dot
-///   (`bg-info-fg`) and does NOT have the amber left-border.
-/// - A destructive `UserDeleted` row carries the `Identity` category dot
-///   AND the amber left-border (`border-l-2 border-l-amber-400/60`).
 #[tokio::test]
 async fn audit_list_renders_category_and_severity_indicators() {
     let rig = build_rig();
@@ -686,9 +589,6 @@ async fn audit_list_renders_category_and_severity_indicators() {
     let cookie = admin_cookie(&rig, csrf);
     let realm = &rig.tenant_realm_name;
 
-    // Seed a destructive `UserDeleted` event in addition to the rig's
-    // pre-seeded routine `UserCreated`. Both have category "Identity";
-    // only `UserDeleted` is high-severity.
     rig.audit
         .append(&CreateAuditEvent {
             realm_id: rig.tenant_realm_id.clone(),
@@ -719,14 +619,11 @@ async fn audit_list_renders_category_and_severity_indicators() {
         .expect("test invariant");
     let html = String::from_utf8_lossy(&bytes);
 
-    // Category indicator dot is present (Identity uses bg-info-fg).
     assert!(
         html.contains("bg-info-fg"),
         "expected Identity category dot class `bg-info-fg` on audit row",
     );
 
-    // The destructive `UserDeleted` row must have the high-severity
-    // amber left-border applied.
     assert!(
         html.contains("border-l-amber-400/60"),
         "expected destructive `UserDeleted` row to carry the amber severity border",
@@ -736,23 +633,15 @@ async fn audit_list_renders_category_and_severity_indicators() {
         "expected destructive `UserDeleted` row to carry `border-l-2`",
     );
 
-    // The category name surfaces in the title attribute so operators see
-    // the classification on hover even without color.
     assert!(
         html.contains("— Identity"),
         "expected category name to appear in row title attribute",
     );
 }
 
-/// A SAML `NameID` reaches audit metadata verbatim, and the audit viewer
-/// truncates metadata for its inline pills. A multi-byte character sitting on
-/// the truncation offset used to slice mid-character and abort the whole
-/// process under `panic=abort` (audit §4.4#1, §4.10#3). The page must render.
 #[tokio::test]
 async fn audit_list_renders_a_multibyte_name_id_without_crashing() {
     let rig = build_rig();
-    // 23 ASCII bytes then a 2-byte 'é' straddles byte offset 24; the 4-byte
-    // '🔥' at offset 17 straddles the 20-byte cap on the non-string arm.
     let name_id = format!("{}é{}🔥{}", "a".repeat(23), "b".repeat(10), "c".repeat(30));
     rig.audit
         .append(&CreateAuditEvent {
@@ -787,8 +676,6 @@ async fn audit_list_renders_a_multibyte_name_id_without_crashing() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
-/// The audit page lists the newest event first (#644), and each row's
-/// "Previous hash" is the hash of the older event before it in the chain.
 #[tokio::test]
 async fn audit_list_shows_the_newest_first_with_the_older_event_as_previous_hash() {
     let rig = build_rig();
@@ -834,8 +721,6 @@ async fn audit_list_shows_the_newest_first_with_the_older_event_as_previous_hash
     let first_older = html.find(older_hash.as_str()).expect("older hash shown");
     let last_older = html.rfind(older_hash.as_str()).expect("older hash shown");
     let first_newer = html.find(newer_hash.as_str()).expect("newer hash shown");
-    // Newest first: the newer row (previous hash = older hash, then its own
-    // hash) comes before the older row (its own hash).
     assert!(
         first_older < first_newer && first_newer < last_older,
         "expected the newer row first, with the older hash as its previous hash"

@@ -1,14 +1,3 @@
-//! `POST /token` must be rate-limited even when the request carries no
-//! `client_id`.
-//!
-//! Audit 2026-08-28 §4.16#8 (MEDIUM): the token-endpoint limiter buckets on
-//! `(realm, client_id)` and the handler only consulted it when the body's
-//! `client_id` parsed as a UUID. Hearth's clientless session-refresh flow
-//! (`grant_type=refresh_token` with no `client_id` and no Basic auth) is
-//! therefore invisible to the limiter — an unauthenticated attacker could
-//! flood the endpoint with refresh-token guesses forever. The client IP is
-//! the only identity such a request has, so it must supply the bucket.
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -24,8 +13,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-/// Token-endpoint cap used by these tests. Small so the test does not have to
-/// issue 200 requests to reach the ceiling.
 const LIMIT: u32 = 4;
 
 fn make_app_state(token_per_minute: Option<u32>) -> (Arc<AppState>, RealmId, String) {
@@ -89,8 +76,6 @@ fn clientless_refresh_request(uri: &str, realm_id: &RealmId) -> Request<Body> {
         .expect("build request")
 }
 
-/// The header-routed `/token` endpoint refuses the `LIMIT + 1`-th clientless
-/// refresh from the same peer with 429 + `Retry-After`.
 #[tokio::test]
 async fn clientless_refresh_flood_is_rate_limited_on_token_endpoint() {
     let (state, realm_id, _realm_name) = make_app_state(Some(LIMIT));
@@ -124,8 +109,6 @@ async fn clientless_refresh_flood_is_rate_limited_on_token_endpoint() {
     );
 }
 
-/// The realm-scoped twin `/realms/{realm}/token` has the same hole and the
-/// same fix.
 #[tokio::test]
 async fn clientless_refresh_flood_is_rate_limited_on_realm_token_endpoint() {
     let (state, realm_id, realm_name) = make_app_state(Some(LIMIT));
@@ -156,9 +139,6 @@ async fn clientless_refresh_flood_is_rate_limited_on_realm_token_endpoint() {
     );
 }
 
-/// `0` is the "unlimited" sentinel for this limiter (`TokenRateLimiter::
-/// disabled()` / `security.load_test_unthrottled`). The IP fallback must
-/// honour it rather than reading `0` as "deny everything".
 #[tokio::test]
 async fn zero_limit_still_means_unlimited_for_the_ip_bucket() {
     let (state, realm_id, _realm_name) = make_app_state(Some(0));

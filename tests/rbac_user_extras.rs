@@ -1,15 +1,8 @@
-//! Tests for user-level permission grant/revoke paths (`AUTHZ_EXPANSION` gap #6)
-//! and `AuditAction` variants `UserPermissionGranted` / `UserPermissionRevoked`.
-
 mod common;
 
 use hearth::audit::AuditAction;
 use hearth::core::{RealmId, Timestamp, UserId};
 use hearth::rbac::{Permission, Scope, UserPermissionGrant};
-
-// ---------------------------------------------------------------------------
-// AuditAction round-trips
-// ---------------------------------------------------------------------------
 
 #[test]
 fn audit_action_user_permission_granted_as_str_round_trip() {
@@ -39,10 +32,6 @@ fn audit_action_display_delegates_to_as_str() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// grant_user_permission / revoke_user_permission
-// ---------------------------------------------------------------------------
-
 fn realm_grant(realm: &RealmId, user: &UserId, perm: &Permission) -> UserPermissionGrant {
     UserPermissionGrant {
         realm_id: realm.clone(),
@@ -54,9 +43,6 @@ fn realm_grant(realm: &RealmId, user: &UserId, perm: &Permission) -> UserPermiss
     }
 }
 
-/// `rbac-model` "Reserved permissions are not granted directly": the engine
-/// refuses a `hearth.*` direct grant, so the REST route and both console
-/// grant paths (which all call it) refuse it too, and nothing is stored.
 #[tokio::test]
 async fn grant_user_permission_refuses_a_reserved_permission() {
     let h = common::TestHarness::in_process().await.expect("harness");

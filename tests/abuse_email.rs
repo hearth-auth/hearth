@@ -1,16 +1,3 @@
-//! Tests for A-19 (email-change re-verification) and A-20 (deleted-email
-//! 90-day reservation cooldown).
-//!
-//! D-4 taxonomy:
-//! - Unit: audit action string round-trips, error display.
-//! - Integration: full initiate→confirm flow, cooldown enforcement on
-//!   re-registration, token expiry, duplicate-new-email guard.
-//! - Adversarial: attempt re-registration during cooldown, replayed
-//!   confirm token, email-change to reserved address.
-//!
-//! Closes: §3.20 (email-change re-verification), §3.21 (deleted-email
-//! reuse cooldown).
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditAction, AuditEngine, EmbeddedAuditEngine};
@@ -22,17 +9,12 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// No-op HIBP transport — prevents real network calls in integration tests.
 struct NoOpHibpTransport;
 impl HibpTransport for NoOpHibpTransport {
     fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 const START_MICROS: i64 = 1_000_000;
 const DAY_MICROS: i64 = 86_400_000_000_i64;
@@ -92,10 +74,6 @@ fn make_user(engine: &EmbeddedIdentityEngine, realm_id: &RealmId, email: &str) -
         .clone()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Unit: audit action string round-trips
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn a19_email_change_initiated_audit_round_trips() {
     let action = AuditAction::EmailChangeInitiated;
@@ -129,37 +107,29 @@ fn a19_email_change_actions_in_all() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-19 Integration: happy-path initiate → confirm
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn a19_initiate_returns_token_and_confirm_swaps_email() {
     let (_dir, engine, _clock) = make_timed_engine(START_MICROS);
     let realm_id = make_realm(&engine);
     let user_id = make_user(&engine, &realm_id, "old@example.com");
 
-    // Initiate: returns a plaintext token.
     let token = engine
         .initiate_email_change(&realm_id, &user_id, "new@example.com")
         .expect("initiate_email_change");
     assert!(!token.is_empty(), "token must be non-empty");
 
-    // User record unchanged before confirm.
     let user_before = engine
         .get_user(&realm_id, &user_id)
         .expect("get_user")
         .expect("user exists");
     assert_eq!(user_before.email(), "old@example.com");
 
-    // Confirm: swaps the email.
     let updated = engine
         .confirm_email_change(&realm_id, &token)
         .expect("confirm_email_change");
     assert_eq!(updated.email(), "new@example.com");
     assert!(updated.email_verified(), "email_verified must be set");
 
-    // Old address is now free; new address is indexed.
     let by_new = engine
         .get_user_by_email(&realm_id, "new@example.com")
         .expect("lookup by new email")
@@ -185,7 +155,6 @@ fn a19_confirm_is_single_use() {
         .confirm_email_change(&realm_id, &token)
         .expect("first confirm");
 
-    // Second confirm must fail.
     let err = engine
         .confirm_email_change(&realm_id, &token)
         .expect_err("second confirm must fail");
@@ -208,7 +177,6 @@ fn a19_confirm_fails_on_expired_token() {
         .initiate_email_change(&realm_id, &user_id, "bob2@example.com")
         .expect("initiate");
 
-    // Advance clock by 25 hours (past the 24-hour expiry).
     clock.advance(25 * 3_600_000_000_i64);
 
     let err = engine
@@ -254,10 +222,6 @@ fn a19_initiate_rejects_same_email() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-20 Integration: deleted-email cooldown
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn a20_deleted_email_blocks_re_registration_within_90_days() {
     let (_dir, engine, _clock) = make_timed_engine(START_MICROS);
@@ -268,7 +232,6 @@ fn a20_deleted_email_blocks_re_registration_within_90_days() {
         .delete_user(&realm_id, &user_id)
         .expect("delete_user");
 
-    // Immediate re-registration must be blocked.
     let err = engine
         .create_user(
             &realm_id,
@@ -296,7 +259,6 @@ fn a20_re_registration_allowed_after_90_days() {
         .delete_user(&realm_id, &user_id)
         .expect("delete_user");
 
-    // Advance past the 90-day window.
     clock.advance(NINETY_DAYS_MICROS + DAY_MICROS);
 
     let new_user = engine
@@ -328,7 +290,6 @@ fn a20_email_change_to_reserved_address_blocked() {
         .delete_user(&realm_id, &deleted_user)
         .expect("delete_user");
 
-    // Initiating an email change TO the reserved address must be blocked.
     let err = engine
         .initiate_email_change(&realm_id, &active_user, "ex-user@example.com")
         .expect_err("email change to reserved address must fail");
@@ -339,12 +300,6 @@ fn a20_email_change_to_reserved_address_blocked() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Adversarial
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// EmailReserved must have the same wire error code as DuplicateEmail so
-/// callers cannot distinguish "email in use" from "email reserved".
 #[test]
 fn a20_email_reserved_matches_duplicate_email_wire_code() {
     let reserved_code = hearth::identity::IdentityError::EmailReserved.wire_error_code();
@@ -355,7 +310,6 @@ fn a20_email_reserved_matches_duplicate_email_wire_code() {
     );
 }
 
-/// A random string must not be accepted as a valid email-change token.
 #[test]
 fn a19_random_token_rejected() {
     let (_dir, engine, _clock) = make_timed_engine(START_MICROS);
@@ -373,7 +327,6 @@ fn a19_random_token_rejected() {
     );
 }
 
-/// Sessions must be revoked after a confirmed email change.
 #[test]
 fn a19_confirm_revokes_sessions() {
     use hearth::identity::SessionContext;
@@ -396,7 +349,6 @@ fn a19_confirm_revokes_sessions() {
         .id()
         .clone();
 
-    // Session must be valid before email change.
     assert!(
         engine
             .get_session(&realm_id, &session_id)
@@ -412,7 +364,6 @@ fn a19_confirm_revokes_sessions() {
         .confirm_email_change(&realm_id, &token)
         .expect("confirm");
 
-    // Session must be revoked after email change.
     let session = engine
         .get_session(&realm_id, &session_id)
         .expect("get_session after change");

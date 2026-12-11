@@ -1,13 +1,3 @@
-//! HEA-1752 regression tests: session invalidation on password change (D2)
-//! and atomic single-use MFA nonce redemption (M1a).
-//!
-//! * D2 — `change_password` must revoke all existing sessions (default config),
-//!   so a stolen session cookie cannot outlive the credential. This is enforced
-//!   via `set_password`'s A-42 credential-change revocation; the test guards the
-//!   end-to-end invariant so a future refactor cannot silently drop it.
-//! * M1a — `redeem_mfa_nonce` must serialize the check-then-burn sequence so a
-//!   single nonce can be redeemed at most once even under concurrency.
-
 use std::sync::Arc;
 
 use hearth::core::{Clock, SystemClock};
@@ -18,7 +8,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Builds a standalone embedded identity engine backed by a temp WAL dir.
 fn build_identity() -> Arc<dyn IdentityEngine> {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -45,10 +34,6 @@ fn build_identity() -> Arc<dyn IdentityEngine> {
         .expect("identity engine"),
     ) as Arc<dyn IdentityEngine>
 }
-
-// ===========================================================================
-// D2: change_password revokes existing sessions
-// ===========================================================================
 
 #[tokio::test]
 async fn change_password_revokes_existing_sessions() {
@@ -86,7 +71,6 @@ async fn change_password_revokes_existing_sessions() {
         )
         .expect("activate user");
 
-    // Establish two live sessions.
     let s1 = identity
         .create_session(realm.id(), user.id(), &SessionContext::default())
         .expect("session 1");
@@ -101,14 +85,12 @@ async fn change_password_revokes_existing_sessions() {
         "session 1 must exist before change_password"
     );
 
-    // Change the password.
     let old = CleartextPassword::from_string("original-pass!".to_string());
     let new = CleartextPassword::from_string("updated-pass!".to_string());
     identity
         .change_password(realm.id(), user.id(), &old, &new)
         .expect("change password");
 
-    // Both prior sessions must now be gone.
     assert!(
         identity
             .get_session(realm.id(), s1.id())
@@ -125,10 +107,6 @@ async fn change_password_revokes_existing_sessions() {
     );
 }
 
-// ===========================================================================
-// M1a: concurrent MFA nonce redemption succeeds at most once
-// ===========================================================================
-
 #[tokio::test]
 async fn concurrent_mfa_nonce_redemption_succeeds_once() {
     let identity = build_identity();
@@ -142,8 +120,6 @@ async fn concurrent_mfa_nonce_redemption_succeeds_once() {
     let nonce = "shared-mfa-nonce-abc123";
     let exp_secs = 4_000_000_000u64;
 
-    // Fire many concurrent redemptions of the SAME nonce, maximizing overlap
-    // with a barrier so the check-then-burn windows race.
     let threads = 16;
     let barrier = Arc::new(std::sync::Barrier::new(threads));
     let mut handles = Vec::with_capacity(threads);
@@ -170,7 +146,6 @@ async fn concurrent_mfa_nonce_redemption_succeeds_once() {
         "exactly one concurrent redemption of a single MFA nonce may succeed"
     );
 
-    // A subsequent redemption also fails (idempotent burn).
     assert!(
         !identity
             .redeem_mfa_nonce(&realm_id, nonce, exp_secs)

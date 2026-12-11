@@ -1,15 +1,3 @@
-//! G6 — a token exchanged with `audience=` only (openspec/specs/mcp-authorization/spec.md, openspec/specs/oidc-provider/spec.md
-//! §3.4.1a) carries no Hearth audience, so introspection refused it for every
-//! caller, the resource server it was minted for included: such a token could
-//! only be verified offline, and removing its resource could not stop it.
-//!
-//! A protected resource now names the client its resource server introspects
-//! as (`protected_resources[].introspection_client`, the key of an
-//! application in the same realm). That client — and only that client — may
-//! introspect a token whose `aud` names the resource, whether or not the
-//! token also names Hearth. An unrelated client still gets `active: false`
-//! (GA audit L11).
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -71,7 +59,6 @@ fn reconciled(h: &common::TestHarness) -> RealmId {
         .clone()
 }
 
-/// The YAML-managed client named `name`.
 fn app(h: &common::TestHarness, realm: &RealmId, name: &str) -> ClientId {
     h.identity()
         .list_clients(realm, &hearth::core::PageRequest::new(0, 50))
@@ -84,9 +71,7 @@ fn app(h: &common::TestHarness, realm: &RealmId, name: &str) -> ClientId {
         .clone()
 }
 
-/// A token exchanged for `audience=RS` only: its `aud` is `[RS]`.
 fn audience_only_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    // The scope registry refuses a scope the realm does not define.
     h.declare_scopes(realm, &["read"]);
     let exchanger = h
         .identity()

@@ -1,17 +1,3 @@
-//! `/admin/cluster/*` on a real `hearth serve` process in cluster mode.
-//!
-//! The cluster admin handlers answer `503 not in cluster mode` when the HTTP
-//! state holds no cluster engine. `serve` built the engine but never handed it
-//! to the HTTP state, so on a running cluster every node answered that 503 to
-//! `GET /admin/cluster/status`, `POST /admin/cluster/bootstrap` and
-//! `POST /admin/cluster/transfer-leadership`. The handler tests build their
-//! state by hand, so only a test through `serve` catches the wiring.
-//!
-//! Production mode throughout: three `hearth serve` processes with HTTPS, peer
-//! mTLS, a key-encryption key and `HEARTH_MASTER_KEY`, started from copies of
-//! one store, and an operator token from `hearth admin token` minted into that
-//! store before the copy (the documented rebuild).
-
 #[path = "common/poll.rs"]
 mod poll;
 
@@ -38,7 +24,6 @@ const ISSUER: &str = "https://auth.hearth.example";
 const OPERATOR: &str = "ops@hearth.example";
 const SYSTEM_REALM: &str = "00000000-0000-0000-0000-000000000000";
 
-/// Kills the server when the test ends, whatever the outcome.
 struct Server(Child);
 
 impl Drop for Server {
@@ -48,8 +33,6 @@ impl Drop for Server {
     }
 }
 
-/// A port `p` with `p - 1` free too: with TLS on, `serve` also binds an
-/// HTTP-to-HTTPS redirect listener on `port - 1`.
 fn free_port_pair() -> u16 {
     for _ in 0..100 {
         let redirect = next_ports(2);
@@ -74,12 +57,8 @@ fn is_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// The lowest port the tests use: local services often hold lower ones.
 const LOWEST_TEST_PORT: u16 = 20_000;
 
-/// The first of `count` consecutive ports below the ephemeral range. Each
-/// call in this process gets new ports. The counter starts at a random point,
-/// so two test processes seldom try the same ports.
 fn next_ports(count: u16) -> u16 {
     static NEXT: OnceLock<AtomicU32> = OnceLock::new();
     let span = u32::from(ephemeral_low().saturating_sub(LOWEST_TEST_PORT));
@@ -99,9 +78,6 @@ fn next_ports(count: u16) -> u16 {
     }
 }
 
-/// The first port of the kernel's ephemeral range, from which `bind(0)` and
-/// outgoing connections get their local port. 32768 (the Linux default) when
-/// `ip_local_port_range` is missing.
 fn ephemeral_low() -> u16 {
     std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
         .ok()
@@ -109,11 +85,6 @@ fn ephemeral_low() -> u16 {
         .unwrap_or(32_768)
 }
 
-/// The tests stop nodes and start them again on the same ports. While a node
-/// is down, a port from the ephemeral range can go to any `bind(0)` or
-/// outgoing connection on the host, and the restart then fails with "Address
-/// already in use". No `bind(0)` or outgoing connection gets a port from
-/// below that range.
 #[test]
 fn node_ports_come_from_below_the_ephemeral_range() {
     let low = ephemeral_low();
@@ -138,8 +109,6 @@ fn node_ports_come_from_below_the_ephemeral_range() {
     );
 }
 
-/// A CA and one leaf for `localhost` / `127.0.0.1`, used for both HTTPS and
-/// peer mTLS. Returns the CA certificate PEM.
 fn write_certs(dir: &Path) -> String {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -149,7 +118,6 @@ fn write_certs(dir: &Path) -> String {
         let mut params =
             rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
                 .expect("leaf params");
-        // A peer certificate names its node ID (cluster-membership-changes 1.3).
         if let Some(node) = node {
             params.subject_alt_names.push(rcgen::SanType::URI(
                 rcgen::Ia5String::try_from(format!("urn:hearth:node:{node}")).expect("node uri"),
@@ -160,7 +128,6 @@ fn write_certs(dir: &Path) -> String {
         std::fs::write(dir.join(format!("{name}.crt")), cert.pem()).expect("write leaf");
         std::fs::write(dir.join(format!("{name}.key")), key.serialize_pem()).expect("write key");
     };
-    // The HTTPS listener's certificate, shared by every node.
     leaf("node", None);
     for id in 1..=4 {
         leaf(&format!("peer{id}"), Some(id));
@@ -169,11 +136,7 @@ fn write_certs(dir: &Path) -> String {
     ca.pem()
 }
 
-/// An empty production store whose system realm holds one operator account
-/// with `realm.admin`. Every engine is dropped on return, which releases the
-/// data-directory lock.
 fn seed_operator(data_dir: &Path) {
-    // nextest runs each test in its own process, so this cannot leak.
     std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     std::env::remove_var("HEARTH_KEK");
     let storage: Arc<dyn StorageEngine> = Arc::new(
@@ -237,7 +200,6 @@ fn seed_operator(data_dir: &Path) {
     .expect("grant realm.admin");
 }
 
-/// One node of the test cluster.
 #[derive(Clone)]
 struct NodeSpec {
     id: u64,
@@ -245,8 +207,6 @@ struct NodeSpec {
     peer_port: u16,
 }
 
-/// A production `hearth.yaml` for `node`, whose `cluster.peers` lists every
-/// other node of `cluster`.
 fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
     let d = dir.display();
     let id = node.id;
@@ -289,18 +249,14 @@ fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
     path
 }
 
-/// As [`write_config`], for a node that joins a running cluster
-/// (`cluster.join_existing`).
 fn write_joining_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
     let path = write_config(dir, node, cluster);
     let mut yaml = std::fs::read_to_string(&path).expect("read config");
-    // The cluster section is the file's last.
     yaml.push_str("  join_existing: true\n");
     std::fs::write(&path, yaml).expect("write config");
     path
 }
 
-/// Copies a stopped node's data directory, file by file.
 fn copy_dir(src: &Path, dst: &Path) {
     std::fs::create_dir(dst).expect("create the node's data directory");
     for entry in std::fs::read_dir(src).expect("read the seed store") {
@@ -321,7 +277,6 @@ fn hearth() -> Command {
     cmd
 }
 
-/// `GET` or `POST` an `/admin/cluster/*` route with the system-realm token.
 async fn cluster_admin(
     client: &reqwest::Client,
     method: reqwest::Method,
@@ -339,9 +294,6 @@ async fn cluster_admin(
     (status, resp.text().await.unwrap_or_default())
 }
 
-/// Sends an `/admin/cluster/*` request with the system-realm token and an
-/// optional JSON body. Returns the status and the body (`Null` when it is
-/// not JSON, or the request failed: status 0).
 async fn admin_json(
     client: &reqwest::Client,
     method: reqwest::Method,
@@ -364,10 +316,6 @@ async fn admin_json(
     (status, serde_json::from_str(&text).unwrap_or_default())
 }
 
-/// Sends a membership change until it is no longer refused as a learner that
-/// is not caught up (`409 HEARTH_CLUSTER_LEARNER_NOT_READY`, also while its
-/// key check has not run) or as a cluster without a leader (`503`), for up
-/// to 60 s. Returns the last answer.
 async fn change_until_ready(
     client: &reqwest::Client,
     url: &str,
@@ -401,8 +349,6 @@ impl<F: Fn() -> String> std::fmt::Debug for Diagnosis<F> {
     }
 }
 
-/// `GET /readyz` on the node serving HTTPS on `port`: its status and body,
-/// or `None` while it does not serve HTTP.
 async fn readyz_of(client: &reqwest::Client, port: u16) -> Option<(u16, String)> {
     let resp = client
         .get(format!("https://localhost:{port}/readyz"))
@@ -413,8 +359,6 @@ async fn readyz_of(client: &reqwest::Client, port: u16) -> Option<(u16, String)>
     Some((status, resp.text().await.unwrap_or_default()))
 }
 
-/// Waits up to `secs` for `/readyz` on `port` to answer `status` with a body
-/// that contains `needle`. Panics with `logs()` otherwise.
 async fn await_readyz(
     client: &reqwest::Client,
     port: u16,
@@ -444,8 +388,6 @@ async fn await_readyz(
     .await;
 }
 
-/// Mints a 10-minute system-realm token into the stopped store `seed` with
-/// `hearth admin token`, reading the issuer and KEK from `config`.
 fn mint_token(seed: &Path, config: &Path) -> String {
     let mint = hearth()
         .args([
@@ -473,8 +415,6 @@ fn mint_token(seed: &Path, config: &Path) -> String {
         .to_string()
 }
 
-/// Starts one `hearth serve` per node, each on its own copy of `seed`. Returns
-/// the running servers and their log files.
 fn start_nodes(
     dir: &Path,
     seed: &Path,
@@ -492,8 +432,6 @@ fn start_nodes(
     (servers, logs)
 }
 
-/// Starts `hearth serve` for `node` on the data directory it already has.
-/// Returns the server and its log file (truncated on each start).
 fn spawn_node(dir: &Path, node: &NodeSpec, config: &Path) -> (Server, PathBuf) {
     let log_path = dir.join(format!("node{}.log", node.id));
     let log = std::fs::File::create(&log_path).expect("log file");
@@ -525,8 +463,6 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
         .map(|n| write_config(dir.path(), n, &cluster))
         .collect();
 
-    // The documented rebuild: seed one store, mint the token into it while it
-    // holds no raft.db, then start every node from a copy of it.
     let seed = dir.path().join("seed");
     seed_operator(&seed);
     let token = mint_token(&seed, &configs[0]);
@@ -548,7 +484,6 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
     let mut leaders = 0;
     for node in &cluster {
         let url = format!("https://localhost:{}/admin/cluster/status", node.port);
-        // Ready means serving, and a node serves once the cluster has a leader.
         let within = deadline.saturating_duration_since(Instant::now());
         poll::eventually(within, async || {
             let ready = readyz_of(&client, node.port).await;
@@ -593,9 +528,6 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
             "node {}: an applied index: {status}",
             node.id
         );
-        // cluster-membership-changes 3.6: every node's cluster.peers names
-        // the voters (the address of node 1, the initialiser, is written
-        // differently, which is not drift).
         assert_eq!(
             status["peers_drift"], false,
             "node {}: no drift: {status}",
@@ -607,8 +539,6 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
     }
     assert_eq!(leaders, 1, "exactly one node reports itself leader");
 
-    // The cluster formed on its own, so bootstrap is refused as already done:
-    // 409 comes from Raft, not the 503 of a node without a Raft engine.
     let (status, body) = cluster_admin(
         &client,
         reqwest::Method::POST,
@@ -622,11 +552,6 @@ async fn the_cluster_admin_api_reaches_the_raft_engine_of_every_serving_node() {
     assert_eq!(status, 409, "POST /admin/cluster/bootstrap: {body}");
 }
 
-/// `/readyz` on a node that cannot commit a write. A node whose store needs
-/// no start-up writes (a restart, or a store seeded through `/ui/setup`)
-/// serves HTTP before any quorum exists, and `/readyz` answered `200` there:
-/// it checked storage and the write fence, never Raft. A node restarted on
-/// its own committed vote even resumes as leader, with no quorum.
 #[tokio::test(flavor = "multi_thread")]
 async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -678,15 +603,12 @@ async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
         }
     };
 
-    // First run: every start-up write is applied, on every node.
     let (servers, _) = start_nodes(dir.path(), &seed, &cluster, &configs);
     for node in &cluster {
         await_ready(node).await;
     }
     drop(servers);
 
-    // Node 1 alone: nothing to write, so HTTP comes up; one of three is no
-    // quorum, so no leader.
     let (_first, _) = spawn_node(dir.path(), &cluster[0], &configs[0]);
     poll::eventually(Duration::from_secs(40), async || {
         probe(&cluster[0]).await.map(drop).ok_or(Diagnosis(move || {
@@ -694,10 +616,6 @@ async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
         }))
     })
     .await;
-    // A follower keeps a dead leader until its election timeout (at most
-    // 3 s) passes; after that, and for longer than another election
-    // timeout, node 1 must not be ready. If node 1 led the first run, it
-    // resumes as leader with no quorum and is `no_quorum` from the start.
     tokio::time::sleep(Duration::from_millis(3500)).await;
     poll::throughout(Duration::from_secs(4), async || {
         let (status, body) = probe(&cluster[0]).await.expect("node 1 still serves HTTP");
@@ -715,7 +633,6 @@ async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
     })
     .await;
 
-    // The other two come back; a leader is elected, and node 1 is ready.
     let _rest: Vec<_> = cluster[1..]
         .iter()
         .zip(&configs[1..])
@@ -724,12 +641,6 @@ async fn readyz_is_not_ready_while_the_node_cannot_commit_a_write() {
     await_ready(&cluster[0]).await;
 }
 
-/// `/readyz` on a follower cut off from its leader (cluster-read-fencing
-/// 4.1). Until its election timeout passes (at least 1.5 s), the follower
-/// still knows a leader, so `/readyz` checked nothing more and answered
-/// `200` while the node served state it could no longer confirm. Its read
-/// gate closes once no `AppendEntries` arrived within the threshold
-/// (500 ms), and `/readyz` names that reason.
 #[tokio::test(flavor = "multi_thread")]
 async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -769,7 +680,6 @@ async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
         }
     };
 
-    // Every node ready; then find the leader.
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut leader = None;
     for (i, node) in cluster.iter().enumerate() {
@@ -797,9 +707,6 @@ async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
     let leader = leader.expect("one node leads");
     let follower = &cluster[(leader + 1) % cluster.len()];
 
-    // Kill the leader. The follower keeps it as its leader until its own
-    // election timeout (at least 1.5 s); before that, `/readyz` must name
-    // the lost contact.
     let killed_at = Instant::now();
     drop(servers.remove(leader));
     let window = Duration::from_millis(1_400);
@@ -827,8 +734,6 @@ async fn readyz_is_not_in_contact_on_a_follower_cut_off_from_its_leader() {
     .await;
 }
 
-/// Four nodes' ports and certificates, a seeded store holding the operator,
-/// and an HTTPS client that trusts the nodes.
 struct FourNodes {
     dir: tempfile::TempDir,
     nodes: Vec<NodeSpec>,
@@ -866,7 +771,6 @@ impl FourNodes {
         self.dir.path()
     }
 
-    /// Every node's log so far.
     fn logs(&self) -> String {
         self.nodes
             .iter()
@@ -883,7 +787,6 @@ impl FourNodes {
         format!("https://localhost:{}{path}", node.port)
     }
 
-    /// Adds `node` as a learner by `POST /admin/cluster/members` on `on`.
     async fn add(&self, on: &NodeSpec, node: &NodeSpec, token: &str) {
         let (status, body) = change_until_ready(
             &self.client,
@@ -899,7 +802,6 @@ impl FourNodes {
         assert_eq!(status, 202, "add node {}: {body}\n{}", node.id, self.logs());
     }
 
-    /// `peers_drift` in the answer of `GET path` on `node`.
     async fn drift_of(&self, node: &NodeSpec, path: &str, token: &str) -> bool {
         let url = self.url(node, path);
         let (status, body) =
@@ -911,8 +813,6 @@ impl FourNodes {
     }
 }
 
-/// Watches the joining node on `port` for `wait_past` since `started`: it
-/// keeps running, and while it serves HTTP it reports `learner`.
 async fn watch_unadded(
     fixture: &FourNodes,
     joining: &mut Server,
@@ -939,17 +839,6 @@ async fn watch_unadded(
     .await;
 }
 
-/// cluster-membership-changes 3.5 (design decision 4): node 1 has the lowest
-/// node ID and `cluster.peers` naming nodes 2-4, which form the cluster, so
-/// without `cluster.join_existing` it would initialise a cluster of its own.
-/// With the key it does not: it waits, unadded and still running, past the
-/// 120 s start-up deadline of a cold cluster, logging the command that adds
-/// it every 30 s. Added over HTTP it reports `learner` on `/readyz` and
-/// refuses bootstrap, and answers `200` once promoted.
-///
-/// Every node starts on a copy of one seeded store, as the clustering guide
-/// describes: the joining node holds the system realm before it is added,
-/// and still waits.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promoted() {
     let wait_past = Duration::from_secs(125);
@@ -977,7 +866,6 @@ async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promo
         !log.contains("Raft membership initialised"),
         "the joining node initialised a cluster:\n{log}"
     );
-    // Logged at once, then every 30 s.
     let logged = log
         .matches("hearth cluster members add --node-id 1")
         .count();
@@ -987,7 +875,6 @@ async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promo
         "the add command logged {logged} times in {wait_past:?}:\n{log}"
     );
 
-    // Added over HTTP, on a member: a learner, which refuses bootstrap.
     f.add(&voters[0], joiner, &token).await;
     await_readyz(&f.client, joiner.port, (503, "\"learner\""), 60, logs).await;
     let bootstrap = f.url(joiner, "/admin/cluster/bootstrap");
@@ -1001,19 +888,12 @@ async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promo
         "refused for cluster.join_existing: {body}"
     );
 
-    // Promoted: ready.
     let promote = f.url(&voters[0], "/admin/cluster/members/1/promote");
     let (status, body) = change_until_ready(&f.client, &promote, &token, None, logs).await;
     assert_eq!(status, 200, "promote node 1: {body}\n{}", logs());
     await_readyz(&f.client, joiner.port, (200, "\"ready\""), 30, logs).await;
 }
 
-/// cluster-membership-changes 3.6 (design decision 9): node 3 dies and is
-/// replaced by node 4. Node 2, restarted with `cluster.peers` still naming
-/// node 3, rejoins and reports `peers_drift: true` on
-/// `/admin/cluster/status` and `GET /admin/cluster/members`, and logs a
-/// `WARN`. Node 1, never restarted, reports it too once it applies the
-/// change.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
     let f = FourNodes::new();
@@ -1036,7 +916,6 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
         "every file names the voters"
     );
 
-    // Node 3 dies; node 4, from a copy of the same store, replaces it.
     drop(servers.remove(2));
     copy_dir(&f.seed, &f.path().join("data4"));
     let (_newcomer, _) = spawn_node(f.path(), newcomer, &newcomer_config);
@@ -1060,7 +939,6 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
     voters.sort_unstable();
     assert_eq!(voters, [1, 2, 4], "{body}");
 
-    // Node 2 restarts on its unchanged file, which still names node 3.
     drop(servers.remove(1));
     let _restarted = spawn_node(f.path(), &first[1], &configs[1]);
     await_readyz(&f.client, first[1].port, (200, "\"ready\""), 40, logs).await;
@@ -1091,9 +969,6 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
 }
 
 impl FourNodes {
-    /// Runs `hearth cluster members <args>` against `node`'s base URL, with
-    /// the token in `HEARTH_TEST_TOKEN` and the test CA trusted. Returns the
-    /// exit code, stdout and stderr.
     async fn members_cli(
         &self,
         node: &NodeSpec,
@@ -1120,7 +995,6 @@ impl FourNodes {
     }
 }
 
-/// The node IDs of a `voters` or `learners` array of a members body.
 fn member_ids(members: &serde_json::Value) -> Vec<u64> {
     let mut ids: Vec<u64> = members
         .as_array()
@@ -1132,14 +1006,6 @@ fn member_ids(members: &serde_json::Value) -> Vec<u64> {
     ids
 }
 
-/// cluster-membership-changes 3.7 (design decisions 1 and 6): node 3 dies.
-/// The operator starts node 4 with `cluster.join_existing` and runs
-/// `hearth cluster members replace --dead 3 --new 4 --address <addr>`
-/// against node 1. The CLI adds node 4 as a learner, waits until the leader
-/// no longer refuses it as not caught up, and replaces node 3: the voters
-/// are 1, 2 and 4, node ID 3 is retired, and node 4 is ready. `list` shows
-/// the membership. A refused change prints its code and message and exits
-/// 1. No output holds the token.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cli_replaces_a_dead_voter_end_to_end() {
     let f = FourNodes::new();
@@ -1157,7 +1023,6 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
         await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
     }
 
-    // Node 3 dies; node 4, from a copy of the same store, joins.
     drop(servers.remove(2));
     copy_dir(&f.seed, &f.path().join("data4"));
     let (_newcomer, _) = spawn_node(f.path(), newcomer, &newcomer_config);
@@ -1188,13 +1053,11 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
     assert_eq!(body["retired"], serde_json::json!([3]), "{body}");
     await_readyz(&f.client, newcomer.port, (200, "\"ready\""), 30, logs).await;
 
-    // A repeated replace changes nothing and succeeds.
     let (code, out, err) = f.members_cli(&first[1], &token, &replace).await;
     assert_eq!(code, 0, "repeated replace:\n{out}\n{err}");
     assert!(out.contains("already a voter"), "{out}");
     outputs.extend([out, err]);
 
-    // `list`, on another member.
     let (code, out, err) = f.members_cli(&first[1], &token, &["list"]).await;
     assert_eq!(code, 0, "list:\n{out}\n{err}");
     for needle in ["Leader: node ", "Retired node IDs: 3", &address] {
@@ -1202,7 +1065,6 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
     }
     outputs.extend([out, err]);
 
-    // A refused change: 3 voters cannot drop to 2.
     let (code, out, err) = f
         .members_cli(&first[0], &token, &["remove", "--node-id", "2"])
         .await;

@@ -1,13 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Entity IDs are bare UUIDs (OpenSpec change `bare-entity-ids`).
-//!
-//! A user had two IDs: the admin API and SCIM showed the bare UUID, and the
-//! user's token carried `sub` = `user_<uuid>`. So an application that stored
-//! the SCIM `id` could not match it with the token's `sub`.
-//!
-//! 1. A user's token `sub` is the SCIM `id`, and `sid` and `tid` are bare.
-//! 2. A client's own token keeps `sub` = `client_<uuid>`, and the client can
-//!    still introspect and revoke it.
 
 mod common;
 
@@ -38,7 +29,6 @@ fn app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// A realm with a SCIM provisioning token. Returns its ID and name.
 fn realm(h: &common::TestHarness) -> (RealmId, String) {
     let name = format!(
         "bare-ids-{}",
@@ -71,7 +61,6 @@ fn realm(h: &common::TestHarness) -> (RealmId, String) {
     (realm.id().clone(), name)
 }
 
-/// The payload of a JWT, not verified.
 fn claims(jwt: &str) -> serde_json::Value {
     let payload = jwt.split('.').nth(1).expect("a JWT payload");
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
@@ -143,7 +132,6 @@ async fn a_users_token_subject_is_their_scim_id() {
     assert_eq!(access["tid"], realm.as_uuid().to_string(), "{access}");
     assert!(is_bare_uuid(&access["sid"]) && is_bare_uuid(&access["tid"]));
 
-    // The token still works on the routes that read `sub` and `sid`.
     let req = Request::builder()
         .uri("/userinfo")
         .header("x-realm-id", realm.as_uuid().to_string())
@@ -210,13 +198,11 @@ async fn a_client_token_keeps_its_subject_and_its_owner_can_manage_it() {
     assert_eq!(access["sub"], format!("client_{client_uuid}"), "{access}");
     assert!(is_bare_uuid(&access["tid"]), "{access}");
 
-    // The issuing client introspects its own token…
     let (status, body) = send(&app, form("introspect", format!("token={token}"))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["active"], true, "own token: {body}");
     assert_eq!(body["sub"], format!("client_{client_uuid}"), "{body}");
 
-    // …and revokes it.
     let (status, body) = send(&app, form("revoke", format!("token={token}"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (_, body) = send(&app, form("introspect", format!("token={token}"))).await;

@@ -1,19 +1,9 @@
-//! Integration tests for HEA-98: realm branding + email template configuration.
-//!
-//! Covers:
-//! - Per-realm `logo_url` and `primary_color` persistence in `RealmConfig`
-//! - Per-realm stored email template upsert, retrieval, and deletion
-//! - Placeholder substitution and locale fallback
-//! - Validation failures for disallowed placeholders
-
 mod common;
 
 use hearth::identity::email::{
     validate_email_template, EmailError, EmailTemplateBody, LocalizedEmailTemplate,
 };
 use hearth::identity::{CreateRealmRequest, RealmConfig, UpdateRealmRequest};
-
-// ===== Branding field persistence =====
 
 #[tokio::test]
 async fn realm_branding_logo_and_primary_color_persist() {
@@ -47,7 +37,6 @@ async fn realm_branding_logo_and_primary_color_persist() {
     );
     assert_eq!(updated.config().primary_color.as_deref(), Some("#FF5500"));
 
-    // Reload from storage and verify persistence.
     let reloaded = identity
         .get_realm(realm.id())
         .expect("get realm")
@@ -92,8 +81,6 @@ async fn realm_branding_can_be_cleared() {
     assert!(updated.config().logo_url.is_none());
     assert!(updated.config().primary_color.is_none());
 }
-
-// ===== Stored email template lifecycle =====
 
 #[tokio::test]
 async fn email_template_upsert_and_retrieve() {
@@ -145,7 +132,6 @@ async fn email_template_upsert_and_retrieve() {
         Some("Verify your {{product_name}} account")
     );
 
-    // Reload and verify persistence.
     let reloaded = identity
         .get_realm(realm.id())
         .expect("get")
@@ -212,8 +198,6 @@ async fn email_template_delete_removes_entry() {
         .contains_key("password_reset"));
 }
 
-// ===== Locale fallback =====
-
 #[tokio::test]
 async fn locale_fallback_exact_match() {
     let mut tmpl = LocalizedEmailTemplate::default();
@@ -242,13 +226,9 @@ async fn locale_fallback_language_prefix() {
         },
     );
 
-    // "pt-BR" → falls back to "pt" because no exact "pt-BR" entry.
     assert_eq!(tmpl.resolve(Some("pt-BR")).subject.as_deref(), Some("Olá"));
-    // Unknown locale → falls back to default.
     assert_eq!(tmpl.resolve(Some("de")).subject.as_deref(), Some("Default"));
 }
-
-// ===== Placeholder validation =====
 
 #[test]
 fn validate_rejects_disallowed_placeholder_in_verification() {
@@ -286,7 +266,6 @@ fn validate_rejects_unknown_kind() {
 
 #[test]
 fn validate_rejects_cross_kind_contamination() {
-    // verification_url must not appear in password_reset templates.
     let result = validate_email_template("password_reset", "Link: {{verification_url}}");
     assert!(
         matches!(result, Err(EmailError::Template { .. })),
@@ -307,8 +286,6 @@ fn validate_empty_body_is_ok() {
     validate_email_template("password_reset", "Plain text without placeholders")
         .expect("plain-text password_reset body without placeholders must pass");
 }
-
-// ===== Placeholder substitution via EmailService =====
 
 #[test]
 fn render_stored_template_substitutes_all_vars() {

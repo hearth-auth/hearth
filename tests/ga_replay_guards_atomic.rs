@@ -1,13 +1,3 @@
-//! GA audit 2026-09-28 L9 — single-use guards were check-then-write.
-//!
-//! The RFC 8693 `actor_token` jti guard and PAR `request_uri` consumption read
-//! the marker, then wrote it. Two concurrent requests could both pass the read
-//! (the write fsyncs the WAL before the key becomes visible, so the window is
-//! wide) and both succeed. Each is now a single atomic step: `put_if_absent`
-//! on a marker key (atomic in the embedded engine and Raft-routed in cluster
-//! mode). The JAR `jti` twin is covered in `tests/jar.rs`; PAR consumption (its
-//! return type is crate-private) in `src/identity/engine/tests/par_consume_race.rs`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -24,7 +14,6 @@ const RACERS: usize = 8;
 const ROUNDS: usize = 5;
 const SECRET: &str = "ga-replay-secret-0123456789!";
 
-/// Runs `f` on `RACERS` threads released together; returns how many succeeded.
 fn race<T: Send>(f: impl Fn(usize) -> Result<T, IdentityError> + Sync) -> usize {
     let barrier = Barrier::new(RACERS);
     std::thread::scope(|s| {
@@ -101,7 +90,6 @@ async fn a_concurrently_replayed_actor_token_is_accepted_once() {
     let h = common::TestHarness::in_process().await.unwrap();
     let identity: Arc<dyn IdentityEngine> = h.identity_arc();
     let realm = h.create_realm();
-    // The scope registry refuses a scope the realm does not define.
     h.declare_scopes(&realm, &["read"]);
     let client = exchange_client(identity.as_ref(), &realm);
 

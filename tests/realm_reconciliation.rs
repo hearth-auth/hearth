@@ -1,8 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for realm reconciliation.
-//!
-//! Tests the `reconcile_realms()` function which syncs YAML-declared
-//! realms with storage on startup.
 
 mod common;
 
@@ -12,14 +8,11 @@ use hearth::config::{AuthConfig, Config, RealmYamlConfig};
 use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::{CreateRealmRequest, RealmConfig, RealmStatus};
 
-/// Helper: builds a minimal `Config` with the given realms map.
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {
     let mut config = Config::dev();
     config.realms = realms;
     config
 }
-
-// ===== Scenario 1: Default realm creation when no realms key =====
 
 #[tokio::test]
 async fn creates_default_realm_when_no_yaml_and_no_storage() {
@@ -33,7 +26,6 @@ async fn creates_default_realm_when_no_yaml_and_no_storage() {
     assert_eq!(report.updated, [] as [std::string::String; 0]);
     assert_eq!(report.archived, [] as [std::string::String; 0]);
 
-    // Verify realm exists
     let realm = identity
         .get_realm_by_name("default")
         .expect("get_realm_by_name")
@@ -41,9 +33,6 @@ async fn creates_default_realm_when_no_yaml_and_no_storage() {
     assert_eq!(realm.name(), "default");
     assert_eq!(realm.status(), RealmStatus::Active);
 
-    // Reconciliation MUST seed RBAC defaults on every newly-created realm,
-    // so the Roles UI is usable immediately. Presence of the `realm.admin`
-    // seed role is the marker.
     let role = harness
         .rbac()
         .get_role_by_name(realm.id(), "realm.admin")
@@ -52,14 +41,11 @@ async fn creates_default_realm_when_no_yaml_and_no_storage() {
     assert_eq!(role.name, "realm.admin");
 }
 
-// ===== Scenario 2: Backward compat — existing realms preserved =====
-
 #[tokio::test]
 async fn skips_reconciliation_when_realms_exist_and_no_yaml_key() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
 
-    // Pre-create a realm
     identity
         .create_realm(&CreateRealmRequest {
             name: "existing".to_string(),
@@ -70,19 +56,15 @@ async fn skips_reconciliation_when_realms_exist_and_no_yaml_key() {
     let config = config_with_realms(None);
     let report = reconcile_realms(identity, harness.authz(), &config).expect("reconcile");
 
-    // Should not create "default" or touch existing
     assert_eq!(report.created, [] as [std::string::String; 0]);
     assert_eq!(report.updated, [] as [std::string::String; 0]);
     assert_eq!(report.archived, [] as [std::string::String; 0]);
 
-    // Existing realm still there
     assert!(identity
         .get_realm_by_name("existing")
         .expect("get")
         .is_some());
 }
-
-// ===== Scenario 3: Create new realm from YAML =====
 
 #[tokio::test]
 async fn creates_realm_from_yaml() {
@@ -104,25 +86,21 @@ async fn creates_realm_from_yaml() {
     assert_eq!(realm.status(), RealmStatus::Active);
 }
 
-// ===== Scenario 4: Update existing realm config from YAML =====
-
 #[tokio::test]
 async fn updates_realm_config_from_yaml() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
 
-    // Pre-create a realm with old config
     identity
         .create_realm(&CreateRealmRequest {
             name: "portal".to_string(),
             config: Some(RealmConfig {
-                session_ttl_micros: Some(3_600_000_000), // 1h
+                session_ttl_micros: Some(3_600_000_000),
                 ..RealmConfig::default()
             }),
         })
         .expect("create realm");
 
-    // YAML declares different config
     let mut realms = HashMap::new();
     realms.insert(
         "portal".to_string(),
@@ -147,14 +125,11 @@ async fn updates_realm_config_from_yaml() {
     assert_eq!(realm.config().session_ttl_micros, Some(43_200_000_000));
 }
 
-// ===== Scenario 5: Archive realm removed from YAML =====
-
 #[tokio::test]
 async fn archives_realm_removed_from_yaml() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
 
-    // Create two realms
     identity
         .create_realm(&CreateRealmRequest {
             name: "keep".to_string(),
@@ -168,7 +143,6 @@ async fn archives_realm_removed_from_yaml() {
         })
         .expect("create remove-me");
 
-    // YAML only declares "keep"
     let mut realms = HashMap::new();
     realms.insert("keep".to_string(), RealmYamlConfig::default());
 
@@ -183,7 +157,6 @@ async fn archives_realm_removed_from_yaml() {
         .expect("should still exist");
     assert_eq!(archived.status(), RealmStatus::Archived);
 
-    // "keep" should remain active
     let kept = identity
         .get_realm_by_name("keep")
         .expect("get")
@@ -191,14 +164,11 @@ async fn archives_realm_removed_from_yaml() {
     assert_eq!(kept.status(), RealmStatus::Active);
 }
 
-// ===== Scenario 6: Un-archive realm that reappears in YAML =====
-
 #[tokio::test]
 async fn unarchives_realm_that_reappears_in_yaml() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
 
-    // Create and archive a realm
     let realm = identity
         .create_realm(&CreateRealmRequest {
             name: "comeback".to_string(),
@@ -215,7 +185,6 @@ async fn unarchives_realm_that_reappears_in_yaml() {
         )
         .expect("archive");
 
-    // Now YAML brings it back
     let mut realms = HashMap::new();
     realms.insert("comeback".to_string(), RealmYamlConfig::default());
 
@@ -231,8 +200,6 @@ async fn unarchives_realm_that_reappears_in_yaml() {
     assert_eq!(realm.status(), RealmStatus::Active);
 }
 
-// ===== Scenario 7: Idempotent — reconcile twice with no changes =====
-
 #[tokio::test]
 async fn idempotent_reconciliation() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -243,11 +210,9 @@ async fn idempotent_reconciliation() {
 
     let config = config_with_realms(Some(realms));
 
-    // First reconcile creates
     let report1 = reconcile_realms(identity, harness.authz(), &config).expect("reconcile 1");
     assert_eq!(report1.created, vec!["stable"]);
 
-    // Second reconcile should be a no-op
     let report2 = reconcile_realms(identity, harness.authz(), &config).expect("reconcile 2");
     assert!(report2.created.is_empty(), "no creates on second run");
     assert!(report2.updated.is_empty(), "no updates on second run");
@@ -334,11 +299,6 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
     );
 }
 
-/// HEA-1759 (S4 Part A): `want_assertions_signed` declared on a SAML
-/// federation connector must survive reconcile and be readable on the
-/// stored `IdpConfig`, instead of being silently dropped and forced to
-/// `false` at the ACS. Regression guard for the assertion-signature
-/// policy plumbing.
 #[tokio::test]
 async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
     use hearth::config::{FederationProviderYaml, FederationYamlConfig};
@@ -346,8 +306,6 @@ async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
 
-    // Two SAML connectors: one requiring signed assertions, one not, so we
-    // prove the flag is carried per-IdP (not a global default).
     let mut providers = std::collections::HashMap::new();
     providers.insert(
         "strict".to_string(),
@@ -415,14 +373,6 @@ async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
     );
 }
 
-// ===== Scenario: application post-logout redirect URIs round-trip from YAML =====
-
-/// `OAuthClient` has carried `post_logout_redirect_uris` since RP-initiated
-/// logout shipped, and `UpdateClientRequest` can set them — but
-/// `ApplicationYamlConfig` never exposed the field, so a config declaring it
-/// was rejected outright by `deny_unknown_fields`. Reconcile must accept the
-/// key and land it on the client, otherwise RP-initiated logout can only be
-/// configured through the admin API.
 #[tokio::test]
 async fn reconcile_applies_post_logout_redirect_uris_from_yaml() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -472,10 +422,6 @@ realms:
     );
 }
 
-/// Task 26.55 — `id_token_signed_response_alg` is a YAML application key.
-/// `RS256` lands on the client (provisioning the realm's RSA ID-token key),
-/// and YAML stays authoritative: dropping the key reverts the client to the
-/// EdDSA default on the next reconcile.
 #[tokio::test]
 async fn reconcile_applies_id_token_signed_response_alg_from_yaml() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -547,12 +493,6 @@ realms:
     );
 }
 
-/// Task 25.27 — `trust_asserted_email` must survive the YAML → `IdpConfig` hop.
-///
-/// This repo has repeatedly shipped a config key that parsed, validated and
-/// reached the domain struct while no consumer ever read it. The consumer is
-/// pinned by `tests/saml.rs`; this pins the half in front of it, so the two
-/// together cover the whole path an operator's YAML actually travels.
 #[tokio::test]
 async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
     use hearth::config::{FederationProviderYaml, FederationYamlConfig};
@@ -609,8 +549,6 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
          operator's opt-in is a no-op and SAML account linking stays unreachable"
     );
 
-    // Control: an omitted key must stay off, so the assertion above cannot
-    // pass because the field defaults to true.
     let adfs = idps
         .iter()
         .find(|c| c.name == "corp-adfs")
@@ -622,9 +560,6 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
     );
 }
 
-/// An application declares its `jwks` and `dpop_bound_access_tokens` in
-/// `hearth.yaml`; reconcile stores both, and a client holding keys is never
-/// PUBLIC (`/as/par` must not accept it on its `client_id` alone).
 #[tokio::test]
 async fn reconcile_application_carries_its_jwks_and_dpop_flag() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -686,12 +621,9 @@ realms:
     assert_eq!(jwks["keys"][0]["kid"], "k1");
     assert!(!client.is_public(), "a client holding keys is never public");
 
-    // Idempotent: a second reconcile changes nothing and does not fail.
     reconcile_realms(identity, harness.authz(), &config).expect("reconcile again");
 }
 
-/// #780: an application's `require_pkce` in `hearth.yaml` is stored at
-/// create, and a later reconcile applies a change in either direction.
 #[tokio::test]
 async fn reconcile_applies_require_pkce_from_yaml() {
     let harness = common::TestHarness::in_process().await.expect("harness");

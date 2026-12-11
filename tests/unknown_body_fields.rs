@@ -1,18 +1,3 @@
-//! A-47 — request bodies of the admin and authentication APIs refuse fields
-//! their shape does not declare (`abuse-prevention` A-47, `rbac-admin-api`
-//! "Role assignment endpoints").
-//!
-//! A field the server does not know is refused rather than dropped: a caller
-//! that believes it set a constraint (an organization scope, a flag) must learn
-//! that the server did not read it, instead of getting a broader result than it
-//! asked for.
-//!
-//! The OAuth/OIDC wire bodies (token, PAR, revocation, introspection, the
-//! browser `GET /authorize`, device authorization) are the documented
-//! exceptions: RFC 6749 §3.1 requires the server to ignore unknown request
-//! parameters. They are not in the refusal table; the token and device
-//! authorization endpoints have their own tests below.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -27,7 +12,6 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-/// The field name every refusal must name.
 const UNKNOWN: &str = "x_unknown_field";
 
 fn app(h: &common::TestHarness) -> axum::Router {
@@ -51,7 +35,6 @@ fn create_user(h: &common::TestHarness, realm: &RealmId, email: &str) -> User {
         .expect("create user")
 }
 
-/// A realm-admin access token for a fresh realm.
 fn realm_admin(h: &common::TestHarness) -> (RealmId, String) {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
@@ -85,8 +68,6 @@ fn realm_admin(h: &common::TestHarness) -> (RealmId, String) {
     (realm, token)
 }
 
-/// Sends `body` verbatim (so the key order is the one written) and returns the
-/// status and the response body as text.
 async fn send(
     app: axum::Router,
     method: &str,
@@ -109,9 +90,6 @@ async fn send(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Scenario "A client update refuses unknown fields": a `PATCH
-/// /admin/applications/{id}` body with an undeclared field is refused, and the
-/// declared field that rode beside it is not applied either.
 #[tokio::test]
 async fn a47_client_update_refuses_unknown_fields() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -157,7 +135,6 @@ async fn a47_client_update_refuses_unknown_fields() {
         "a refused body must change nothing"
     );
 
-    // Control: the same update without the undeclared field is applied.
     let (status, body) = send(
         app(&h),
         "PATCH",
@@ -170,10 +147,6 @@ async fn a47_client_update_refuses_unknown_fields() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
 }
 
-/// Scenario "An unknown body field is refused" (`rbac-admin-api`): an
-/// assignment body carrying a `scope` object instead of `org_id` is refused
-/// with `422` on both the user and the group endpoint, and no assignment —
-/// realm-scoped or otherwise — is created.
 #[tokio::test]
 async fn a47_role_assignment_refuses_scope_object() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -232,7 +205,6 @@ async fn a47_role_assignment_refuses_scope_object() {
         "a refused body must create no group assignment"
     );
 
-    // Control: the documented shape is accepted on both endpoints.
     let ok = format!(r#"{{"role_id":"{role_id}"}}"#);
     let (status, resp) = send(app(&h), "POST", &user_uri, &realm, &token, &ok).await;
     assert_eq!(status, StatusCode::CREATED, "user control: {resp}");
@@ -240,11 +212,6 @@ async fn a47_role_assignment_refuses_scope_object() {
     assert_eq!(status, StatusCode::CREATED, "group control: {resp}");
 }
 
-/// Scenario "An extension field slips into an admin body": every hand-written
-/// admin and authentication body refuses an undeclared field with `422` and
-/// names it. The undeclared field comes first, so the decoder meets it before
-/// any declared field is checked: without the guard the response would name a
-/// missing field instead.
 #[tokio::test]
 async fn a47_every_admin_and_auth_body_refuses_unknown_fields() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -252,7 +219,6 @@ async fn a47_every_admin_and_auth_body_refuses_unknown_fields() {
 
     let mut failures = Vec::new();
     for (method, uri, declared) in &body_cases(&realm) {
-        // The nested-template row puts the undeclared field inside `locales`.
         let body = if declared.contains(r#""x":1"#) {
             format!(
                 "{{{}}}",
@@ -275,9 +241,7 @@ async fn a47_every_admin_and_auth_body_refuses_unknown_fields() {
     );
 }
 
-/// One row per body shape: (method, uri, declared fields that follow the
-/// undeclared one). Path ids need not exist: the body is decoded first.
-#[allow(clippy::too_many_lines)] // a table: one row per body shape
+#[allow(clippy::too_many_lines)]
 fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
     let r = realm.as_uuid();
     let id = uuid::Uuid::new_v4();
@@ -331,7 +295,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
         (
             "PUT",
             format!("/admin/realms/{r}/email-templates/verification"),
-            // The nested body shape refuses undeclared fields too.
             r#""default":{"subject":"Hi"},"locales":{"fr":{"x":1}}"#,
         ),
         (
@@ -392,8 +355,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
     ]
 }
 
-/// The admin-console JSON bodies refuse undeclared fields as well. They sit
-/// behind a session cookie, so the shape is checked at the decoder.
 #[test]
 fn a47_console_json_bodies_refuse_unknown_fields() {
     use hearth::protocol::web::account::RenamePasskeyBody;
@@ -425,9 +386,6 @@ fn a47_console_json_bodies_refuse_unknown_fields() {
     )));
 }
 
-/// The step-up proof is posted as JSON to the console passkey enrolment and to
-/// the REST passkey delete. Both decode it with serde, so the shape refuses an
-/// undeclared field, including one nested in the passkey assertion.
 #[test]
 fn a47_step_up_proof_bodies_refuse_unknown_fields() {
     use hearth::protocol::step_up::StepUpProofBody;
@@ -447,8 +405,6 @@ fn a47_step_up_proof_bodies_refuse_unknown_fields() {
     )));
 }
 
-/// The documented exception: the token endpoint ignores a parameter it does
-/// not define (RFC 6749 §3.1) and processes the request.
 #[tokio::test]
 async fn a47_token_endpoint_ignores_an_unknown_parameter() {
     const SECRET: &str = "a47-token-secret-0123456789!";
@@ -493,9 +449,6 @@ async fn a47_token_endpoint_ignores_an_unknown_parameter() {
     assert!(body.contains("\"access_token\""), "no access token: {body}");
 }
 
-/// `abuse-prevention` A-47: the RFC 8628 device authorization endpoint is a
-/// protocol endpoint, so it ignores a parameter it does not define. The
-/// header-routed route and its realm-routed twin answer the same.
 #[tokio::test]
 async fn a47_device_authorization_ignores_an_unknown_parameter() {
     const SECRET: &str = "a47-device-secret-0123456789!";

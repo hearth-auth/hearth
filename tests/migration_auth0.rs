@@ -1,17 +1,3 @@
-//! Integration tests for the Auth0 → Hearth migration importer.
-//!
-//! The fixture ships a `__BCRYPT_HUNTER2_HASH__` placeholder because bcrypt
-//! salts are non-deterministic and we want the round-trip verify test to
-//! assert a real hash-against-plaintext match. `build_bundle_bytes()` computes
-//! a fresh bcrypt hash for `"hunter2"` at cost 4 and substitutes it in.
-//!
-//! Fixture shape (3 users / 1 client / 1 org / 2 roles) is documented in
-//! `tests/fixtures/auth0/tenant-export.json`.
-//!
-//! Tests intentionally avoid asserting on internal RBAC key layouts —
-//! observable behaviour (via `authz.check`, `identity.get_user_by_email`,
-//! `identity.list_members`, `identity.verify_password`) is the contract.
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -26,8 +12,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const BUNDLE_TEMPLATE: &str = include_str!("fixtures/auth0/tenant-export.json");
 
-/// Returns the fixture JSON with a freshly computed bcrypt hash of
-/// `"hunter2"` substituted for the `__BCRYPT_HUNTER2_HASH__` placeholder.
 fn build_bundle_bytes() -> Vec<u8> {
     let hash = bcrypt::hash("hunter2", 4).expect("bcrypt hash");
     BUNDLE_TEMPLATE
@@ -70,8 +54,6 @@ fn build_engines() -> (
     (identity, authz, temp)
 }
 
-// ===== 1. Happy-path counts =====
-
 #[tokio::test]
 async fn imports_minimal_bundle_and_reports_correct_counts() {
     let (identity, authz, _tmp) = build_engines();
@@ -89,11 +71,8 @@ async fn imports_minimal_bundle_and_reports_correct_counts() {
     );
 
     assert_eq!(report.users_imported, 3);
-    // Bob's md5 is unsupported; he still imports but without a credential.
     assert_eq!(report.users_with_skipped_credentials, 1);
     assert_eq!(report.clients_imported, 1);
-    // Roles: alice→admin, alice→engineer, carol→engineer = 3 tuples.
-    // Organization roles live on org objects, not realm objects — counted separately.
     assert_eq!(report.role_assignments_written, 3);
 
     assert!(
@@ -105,8 +84,6 @@ async fn imports_minimal_bundle_and_reports_correct_counts() {
         report.warnings,
     );
 }
-
-// ===== 2. Bcrypt password verifies round-trip =====
 
 #[tokio::test]
 async fn bcrypt_custom_password_hash_verifies_natively_after_import() {
@@ -142,9 +119,6 @@ async fn bcrypt_custom_password_hash_verifies_natively_after_import() {
     assert!(!wrong, "wrong password must not verify");
 }
 
-/// PHP's `password_hash()` writes bcrypt as `$2y$`, the same algorithm as
-/// `$2b$`. The parser and the verifier accept it, so the import must too
-/// (#703).
 #[tokio::test]
 async fn bcrypt_2y_custom_password_hash_imports_and_verifies() {
     let (identity, authz, _tmp) = build_engines();
@@ -186,8 +160,6 @@ async fn bcrypt_2y_custom_password_hash_imports_and_verifies() {
         "an imported $2y$ hash must verify the original password"
     );
 }
-
-// ===== 3. Auth0 roles → RBAC assignments =====
 
 #[tokio::test]
 async fn auth0_role_assignments_become_rbac_assignments() {
@@ -247,8 +219,6 @@ async fn auth0_role_assignments_become_rbac_assignments() {
     );
 }
 
-// ===== 4. `blocked: true` → Disabled =====
-
 #[tokio::test]
 async fn blocked_user_imports_as_disabled() {
     let (identity, authz, _tmp) = build_engines();
@@ -265,22 +235,18 @@ async fn blocked_user_imports_as_disabled() {
         .expect("bob exists");
     assert_eq!(bob.status(), UserStatus::Disabled);
 
-    // Carol has email_verified=false → PendingVerification.
     let carol = identity
         .get_user_by_email(&realm_id, "carol@acme.test")
         .expect("lookup")
         .expect("carol exists");
     assert_eq!(carol.status(), UserStatus::PendingVerification);
 
-    // Alice has email_verified=true and blocked=false → Active.
     let alice = identity
         .get_user_by_email(&realm_id, "alice@acme.test")
         .expect("lookup")
         .expect("alice exists");
     assert_eq!(alice.status(), UserStatus::Active);
 }
-
-// ===== 5. `--dry-run` semantics =====
 
 #[tokio::test]
 async fn dry_run_does_not_mutate_storage() {
@@ -297,7 +263,6 @@ async fn dry_run_does_not_mutate_storage() {
         .clone()
         .expect("dry-run still reports hinted realm id");
 
-    // No realm actually created — lookup must not find any fixture user.
     let alice = identity
         .get_user_by_email(&realm_id, "alice@acme.test")
         .ok()
@@ -310,8 +275,6 @@ async fn dry_run_does_not_mutate_storage() {
         "dry-run must surface a warning"
     );
 }
-
-// ===== 6. Unsupported algorithm → warning + no credential =====
 
 #[tokio::test]
 async fn unsupported_password_algorithm_imports_user_without_credential() {
@@ -338,8 +301,6 @@ async fn unsupported_password_algorithm_imports_user_without_credential() {
         "bob has no stored credential → verify_password must error, got {result:?}"
     );
 }
-
-// ===== 7. Organization members + roles =====
 
 #[tokio::test]
 async fn organization_members_assigned_correct_roles() {
@@ -378,13 +339,6 @@ async fn organization_members_assigned_correct_roles() {
         .expect("bob is member");
     assert_eq!(bob_membership.role(), OrganizationRole::Member);
 }
-
-// ===== Confidential clients never import as public =====
-//
-// Auth0 tenant exports usually omit client secrets. A `regular_web` or
-// `non_interactive` (confidential) application without one was imported with
-// no secret — as a PUBLIC client anyone could act as by its client_id. It is
-// now refused with a warning; a SPA (public) still imports.
 
 #[tokio::test]
 async fn a_confidential_application_without_its_secret_is_refused_not_made_public() {

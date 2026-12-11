@@ -1,9 +1,3 @@
-//! Integration tests for `WebAuthn` / Passkeys (Step 24).
-//!
-//! Black box tests via `TestHarness` — exercises `WebAuthn` registration,
-//! authentication, multi-credential management, and credential revocation
-//! through the public `IdentityEngine` trait.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -12,7 +6,6 @@ use hearth::identity::{
     IdentityError, RegistrationOptions, User,
 };
 
-/// Helper: creates a real realm with a signing key.
 fn create_realm(harness: &common::TestHarness) -> RealmId {
     let realm = harness
         .identity()
@@ -24,7 +17,6 @@ fn create_realm(harness: &common::TestHarness) -> RealmId {
     realm.id().clone()
 }
 
-/// Helper: creates a user with a unique email.
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness
         .identity()
@@ -41,21 +33,8 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-// ============================================================================
-// Minimal WebAuthn test helper for integration tests.
-//
-// Builds bit-accurate mock authenticator responses (CBOR attestation objects,
-// signed assertions) using ring for P-256 key generation/signing and ciborium
-// for CBOR encoding. This mirrors the internal test_helper but is self-contained.
-// ============================================================================
-
 #[path = "common/webauthn_helper.rs"]
 mod webauthn_helper;
-
-// ===== Scenario D1: Full lifecycle via embedded API =====
-//
-// create realm → user → start registration → complete registration →
-// start authentication → complete authentication → success
 
 #[tokio::test]
 async fn webauthn_full_lifecycle() {
@@ -68,7 +47,6 @@ async fn webauthn_full_lifecycle() {
 
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Start registration
     let challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -81,11 +59,9 @@ async fn webauthn_full_lifecycle() {
         )
         .expect("start registration");
 
-    // Build mock authenticator response
     let (client_data_json, attestation_object) =
         authenticator.build_registration_response(&challenge, origin);
 
-    // Complete registration
     let cred_info = harness
         .identity()
         .complete_webauthn_registration(
@@ -101,7 +77,6 @@ async fn webauthn_full_lifecycle() {
 
     assert_eq!(cred_info.credential_id(), authenticator.credential_id);
 
-    // Verify credential is listed
     let creds = harness
         .identity()
         .list_webauthn_credentials(&realm, user.id())
@@ -109,7 +84,6 @@ async fn webauthn_full_lifecycle() {
     assert_eq!(creds.len(), 1);
     assert_eq!(creds[0].credential_id(), authenticator.credential_id);
 
-    // Start authentication
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -121,11 +95,9 @@ async fn webauthn_full_lifecycle() {
         )
         .expect("start authentication");
 
-    // Build mock assertion
     let (auth_cdj, auth_data, sig, _handle) =
         authenticator.build_authentication_response(&auth_challenge, origin, 1, None);
 
-    // Complete authentication
     let auth_result = harness
         .identity()
         .complete_webauthn_authentication(
@@ -145,11 +117,6 @@ async fn webauthn_full_lifecycle() {
     assert_eq!(auth_result.sign_count(), 1);
 }
 
-// ===== Scenario D2: Credential management =====
-//
-// register key1 → auth → register key2 → revoke key1 →
-// list (only key2) → auth key2 ✓
-
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn webauthn_credential_management() {
@@ -163,7 +130,6 @@ async fn webauthn_credential_management() {
     let auth1 = webauthn_helper::TestAuthenticator::new("example.com");
     let auth2 = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Register key1
     let challenge1 = harness
         .identity()
         .start_webauthn_registration(
@@ -190,7 +156,6 @@ async fn webauthn_credential_management() {
         )
         .expect("complete reg1");
 
-    // Authenticate with key1
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -219,7 +184,6 @@ async fn webauthn_credential_management() {
         )
         .expect("auth with key1");
 
-    // Register key2
     let challenge2 = harness
         .identity()
         .start_webauthn_registration(
@@ -246,20 +210,17 @@ async fn webauthn_credential_management() {
         )
         .expect("complete reg2");
 
-    // Two credentials now
     let creds = harness
         .identity()
         .list_webauthn_credentials(&realm, user.id())
         .expect("list");
     assert_eq!(creds.len(), 2, "should have 2 credentials");
 
-    // Revoke key1
     harness
         .identity()
         .revoke_webauthn_credential(&realm, user.id(), &auth1.credential_id)
         .expect("revoke key1");
 
-    // Only key2 remains
     let creds_after = harness
         .identity()
         .list_webauthn_credentials(&realm, user.id())
@@ -275,7 +236,6 @@ async fn webauthn_credential_management() {
         "remaining credential should be key2"
     );
 
-    // Authenticate with key2
     let auth_challenge2 = harness
         .identity()
         .start_webauthn_authentication(
@@ -307,11 +267,6 @@ async fn webauthn_credential_management() {
     assert_eq!(result.user_id(), user.id());
 }
 
-// ===== Scenario D3: Credential naming and rename =====
-//
-// register → list (name=None) → rename → list (name=Some("...")) →
-// rename to empty → list (name=None) → rename unknown cred → NotFound
-
 #[tokio::test]
 async fn webauthn_credential_naming() {
     let harness = common::TestHarness::in_process()
@@ -323,7 +278,6 @@ async fn webauthn_credential_naming() {
 
     let auth = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Register
     let challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -350,7 +304,6 @@ async fn webauthn_credential_naming() {
         )
         .expect("complete registration");
 
-    // Name is None after registration
     let creds = harness
         .identity()
         .list_webauthn_credentials(&realm, user.id())
@@ -358,7 +311,6 @@ async fn webauthn_credential_naming() {
     assert_eq!(creds.len(), 1);
     assert_eq!(creds[0].name(), None, "name should start as None");
 
-    // Rename
     harness
         .identity()
         .rename_webauthn_credential(&realm, user.id(), cred.credential_id(), "MacBook Touch ID")
@@ -370,7 +322,6 @@ async fn webauthn_credential_naming() {
         .expect("list after rename");
     assert_eq!(creds[0].name(), Some("MacBook Touch ID"));
 
-    // Rename to empty string clears the name
     harness
         .identity()
         .rename_webauthn_credential(&realm, user.id(), cred.credential_id(), "   ")
@@ -382,7 +333,6 @@ async fn webauthn_credential_naming() {
         .expect("list after blank rename");
     assert_eq!(creds[0].name(), None, "blank rename should clear name");
 
-    // Rename with unknown credential ID returns NotFound
     let fake_id = vec![0xde, 0xad, 0xbe, 0xef];
     let err = harness
         .identity()
@@ -394,12 +344,6 @@ async fn webauthn_credential_naming() {
     );
 }
 
-// ===== Scenario D4 (adversarial): Counter-replay rejection =====
-//
-// register → auth(sign_count=1) success → auth(sign_count=1) again → rejected
-//
-// Mirrors: src/identity/webauthn.rs tests::sign_counter_replay_rejected (inline unit test)
-
 #[tokio::test]
 async fn webauthn_counter_replay_rejected() {
     let harness = common::TestHarness::in_process()
@@ -410,7 +354,6 @@ async fn webauthn_counter_replay_rejected() {
     let origin = "https://example.com";
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Register the credential
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -436,7 +379,6 @@ async fn webauthn_counter_replay_rejected() {
         )
         .expect("complete registration");
 
-    // First authentication with sign_count=1 — should succeed and store count=1
     let challenge1 = harness
         .identity()
         .start_webauthn_authentication(
@@ -464,7 +406,6 @@ async fn webauthn_counter_replay_rejected() {
         )
         .expect("first authentication should succeed");
 
-    // Second authentication with same sign_count=1 — must be rejected (counter replay)
     let challenge2 = harness
         .identity()
         .start_webauthn_authentication(
@@ -476,7 +417,7 @@ async fn webauthn_counter_replay_rejected() {
         )
         .expect("start auth2");
     let (auth_cdj2, auth_data2, sig2, _) =
-        authenticator.build_authentication_response(&challenge2, origin, 1, None); // same counter
+        authenticator.build_authentication_response(&challenge2, origin, 1, None);
     let err = harness
         .identity()
         .complete_webauthn_authentication(
@@ -501,12 +442,6 @@ async fn webauthn_counter_replay_rejected() {
     );
 }
 
-// ===== Scenario D5 (adversarial): RP-ID mismatch rejection =====
-//
-// register(rp_id=example.com) → authenticate with auth_data claiming evil.com → rejected
-//
-// Mirrors: src/identity/webauthn.rs tests::rp_id_mismatch_rejected_on_authentication
-
 #[tokio::test]
 async fn webauthn_rp_id_mismatch_rejected() {
     let harness = common::TestHarness::in_process()
@@ -517,7 +452,6 @@ async fn webauthn_rp_id_mismatch_rejected() {
     let origin = "https://example.com";
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Register credential for example.com
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -543,7 +477,6 @@ async fn webauthn_rp_id_mismatch_rejected() {
         )
         .expect("complete registration");
 
-    // Start authentication — get a real challenge
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -555,11 +488,9 @@ async fn webauthn_rp_id_mismatch_rejected() {
         )
         .expect("start authentication");
 
-    // Build authenticator data with evil.com's RP-ID hash instead of example.com
-    // RP-ID check happens before signature verification, so any signature bytes work.
     let evil_auth_data = webauthn_helper::auth_data_for_rp("evil.com", 1);
     let cdj = webauthn_helper::get_client_data_json(&auth_challenge, origin);
-    let fake_sig = vec![0u8; 64]; // irrelevant — RP-ID check fires first
+    let fake_sig = vec![0u8; 64];
 
     let err = harness
         .identity()
@@ -585,13 +516,6 @@ async fn webauthn_rp_id_mismatch_rejected() {
     );
 }
 
-// ===== Scenario D6 (adversarial): Tampered clientDataJSON rejection =====
-//
-// Attacker replaces the origin in clientDataJSON with evil.com.
-// Origin is checked before RP-ID and signature, so the sig need not be valid.
-//
-// Mirrors: src/identity/webauthn.rs tests::tampered_origin_in_client_data_rejected
-
 #[tokio::test]
 async fn webauthn_tampered_client_data_json_rejected() {
     let harness = common::TestHarness::in_process()
@@ -602,7 +526,6 @@ async fn webauthn_tampered_client_data_json_rejected() {
     let origin = "https://example.com";
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Register
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -628,9 +551,6 @@ async fn webauthn_tampered_client_data_json_rejected() {
         )
         .expect("complete registration");
 
-    // Get a real challenge then build a CDJ with the real challenge but wrong origin.
-    // Engine parses challenge from CDJ to find the pending, so the challenge must be real.
-    // Origin is checked inside complete_authentication before signature, so any sig works.
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -645,7 +565,7 @@ async fn webauthn_tampered_client_data_json_rejected() {
     let tampered_cdj = webauthn_helper::get_client_data_json(&auth_challenge, "https://evil.com");
     let (_, auth_data, _, _) =
         authenticator.build_authentication_response(&auth_challenge, origin, 1, None);
-    let fake_sig = vec![0u8; 64]; // origin check fires before signature verification
+    let fake_sig = vec![0u8; 64];
 
     let err = harness
         .identity()
@@ -671,14 +591,6 @@ async fn webauthn_tampered_client_data_json_rejected() {
     );
 }
 
-// ===== Scenario D7 (adversarial): CBOR-malformed attestation object rejection =====
-//
-// Passes garbage bytes as the attestation_object during registration.
-// parse_attestation_object (CBOR) must reject it cleanly, mirroring the fuzz target
-// at src/identity/webauthn.rs::fuzz_parse_webauthn which exercises the same parser.
-//
-// Mirrors: src/identity/webauthn.rs::fuzz_parse_webauthn (fuzz coverage)
-
 #[tokio::test]
 async fn webauthn_cbor_malformed_auth_data_rejected() {
     let harness = common::TestHarness::in_process()
@@ -689,7 +601,6 @@ async fn webauthn_cbor_malformed_auth_data_rejected() {
     let origin = "https://example.com";
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Start registration to obtain a real challenge so the engine can find the pending.
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -702,8 +613,6 @@ async fn webauthn_cbor_malformed_auth_data_rejected() {
         )
         .expect("start registration");
 
-    // Build a legitimate clientDataJSON (with the real challenge) but pass garbage CBOR
-    // as the attestation object. parse_attestation_object must reject it.
     let (real_cdj, _) = authenticator.build_registration_response(&reg_challenge, origin);
     let garbage_attestation_object = b"\xff\x00\xde\xad\xbe\xef garbage not valid CBOR";
 
@@ -729,12 +638,6 @@ async fn webauthn_cbor_malformed_auth_data_rejected() {
     );
 }
 
-// ===== HEA-1720 regression: discoverable-login userHandle spoofing =====
-//
-// Attack: attacker holds a discoverable credential; submits a valid assertion
-// but substitutes the victim's UUID into userHandle (which is unsigned). The
-// server must reject the ceremony rather than issuing a session for the victim.
-
 #[tokio::test]
 async fn webauthn_discoverable_userhandle_spoofing_rejected() {
     let harness = common::TestHarness::in_process()
@@ -743,13 +646,11 @@ async fn webauthn_discoverable_userhandle_spoofing_rejected() {
     let realm = create_realm(&harness);
     let origin = "https://example.com";
 
-    // Create attacker and victim accounts.
     let attacker = create_user(&harness, &realm);
     let victim = create_user(&harness, &realm);
 
     let attacker_authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Register attacker's credential as discoverable (true → stored in discoverable index).
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -772,28 +673,25 @@ async fn webauthn_discoverable_userhandle_spoofing_rejected() {
             &reg_cdj,
             &reg_att,
             origin,
-            true, // discoverable — writes credential_id → attacker into the index
+            true,
             &Default::default(),
         )
         .expect("complete registration");
 
-    // Start discoverable authentication (no user_id supplied → discoverable flow).
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
             &realm,
-            None, // discoverable: server does not commit to a user upfront
+            None,
             &AuthenticationOptions {
                 rp_id: "example.com".to_string(),
             },
         )
         .expect("start authentication");
 
-    // Attacker builds a genuine assertion for their own credential …
     let (auth_cdj, auth_data, sig, _) =
         attacker_authenticator.build_authentication_response(&auth_challenge, origin, 1, None);
 
-    // … but substitutes the victim's UUID into userHandle (the spoofing step).
     let victim_handle = victim.id().as_uuid().to_string();
     let spoofed_handle = victim_handle.as_bytes().to_vec();
 
@@ -818,11 +716,6 @@ async fn webauthn_discoverable_userhandle_spoofing_rejected() {
     );
 }
 
-// ============================================================================
-// B10 — user verification (audit 2026-08-28 §3 B10, §4.18#1)
-// ============================================================================
-
-/// Creates a realm with an explicit config.
 fn create_realm_with_config(
     harness: &common::TestHarness,
     config: hearth::identity::RealmConfig,
@@ -837,8 +730,6 @@ fn create_realm_with_config(
     realm.id().clone()
 }
 
-/// Registers a discoverable credential for `user` and returns the
-/// authenticator that owns it.
 fn register_discoverable(
     harness: &common::TestHarness,
     realm: &RealmId,
@@ -879,10 +770,6 @@ fn register_discoverable(
     authenticator
 }
 
-/// A realm that sets `webauthn_user_verification: required` must refuse an
-/// assertion whose authenticator never proved user verification. Today the
-/// value only decorates the request options the browser receives; nothing
-/// checks the response, so the knob is dead code.
 #[tokio::test]
 async fn realm_requiring_user_verification_refuses_an_unverified_assertion() {
     let harness = common::TestHarness::in_process()
@@ -910,8 +797,6 @@ async fn realm_requiring_user_verification_refuses_an_unverified_assertion() {
         )
         .expect("start authentication");
 
-    // The authenticator reports user presence only — a touch, no PIN and no
-    // biometric.
     let (cdj, auth_data, sig, _) =
         authenticator.build_authentication_response(&challenge, origin, 1, None);
 
@@ -936,8 +821,6 @@ async fn realm_requiring_user_verification_refuses_an_unverified_assertion() {
     );
 }
 
-/// The same realm accepts the assertion once the authenticator proves user
-/// verification.
 #[tokio::test]
 async fn realm_requiring_user_verification_accepts_a_verified_assertion() {
     let harness = common::TestHarness::in_process()
@@ -990,11 +873,6 @@ async fn realm_requiring_user_verification_accepts_a_verified_assertion() {
     assert_eq!(result.user_id(), user.id());
 }
 
-// ---------------------------------------------------------------------------
-// B10 end to end: a UV-less passkey must not satisfy `mfa_required`
-// ---------------------------------------------------------------------------
-
-/// Builds the `/ui` router over the harness's engines.
 fn build_web_app(harness: &common::TestHarness) -> axum::Router {
     use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
     use hearth::identity::onboarding::OnboardingService;
@@ -1034,7 +912,6 @@ fn build_web_app(harness: &common::TestHarness) -> axum::Router {
     web::router(state)
 }
 
-/// Computes a TOTP code from a base32 secret — mirrors `src/identity/totp.rs`.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -1053,7 +930,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Enrols and activates TOTP so `mfa_enabled` reports a second factor.
 fn enroll_totp(harness: &common::TestHarness, realm: &RealmId, user: &User) {
     let enrollment = harness
         .identity()
@@ -1070,13 +946,8 @@ fn enroll_totp(harness: &common::TestHarness, realm: &RealmId, user: &User) {
         .expect("verify_totp_enrollment");
 }
 
-/// B10 — the blocker, end to end through the browser router.
-///
-/// The realm sets `mfa_required`. A passkey that proves user *presence*
-/// only — a touch, no PIN and no biometric — is possession alone, so it is
-/// one factor, not two. It must not produce a session.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one linear browser flow; splitting it hides the sequence
+#[allow(clippy::too_many_lines)]
 async fn uv_less_passkey_does_not_satisfy_mfa_required() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -1122,7 +993,6 @@ async fn uv_less_passkey_does_not_satisfy_mfa_required() {
 
     let app = build_web_app(&harness);
 
-    // 1. Begin: the browser asks for a challenge.
     let begin = app
         .clone()
         .oneshot(
@@ -1149,7 +1019,6 @@ async fn uv_less_passkey_does_not_satisfy_mfa_required() {
         )
         .expect("challenge is base64url");
 
-    // 2. Complete: the authenticator signs with UP set and UV clear.
     let (cdj, auth_data, sig, _) = authenticator.build_authentication_response(
         &challenge,
         origin,
@@ -1203,11 +1072,8 @@ async fn uv_less_passkey_does_not_satisfy_mfa_required() {
     );
 }
 
-/// The counterpart: a passkey that *did* prove user verification is a
-/// second factor, so the same realm issues a session. Without this the fix
-/// above could pass by refusing every passkey.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one linear browser flow; splitting it hides the sequence
+#[allow(clippy::too_many_lines)]
 async fn uv_proven_passkey_satisfies_mfa_required() {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -1319,19 +1185,6 @@ async fn uv_proven_passkey_satisfies_mfa_required() {
     );
 }
 
-// ============================================================================
-// §4.18#8 — the pending-challenge store is process-global
-//
-// A `WebAuthn` challenge is minted into one in-process map keyed only by the
-// challenge bytes. Nothing records which realm asked for it, and nothing
-// records whether it was minted for a registration or an authentication, so a
-// challenge issued by realm A is redeemable in realm B, and a challenge issued
-// to enrol a passkey is redeemable to log one in.
-// ============================================================================
-
-/// A registration challenge minted in realm A must not be redeemable against
-/// realm B — and refusing it must not consume it, so realm A's own ceremony
-/// still completes.
 #[tokio::test]
 async fn registration_challenge_minted_in_realm_a_is_refused_in_realm_b() {
     let harness = common::TestHarness::in_process()
@@ -1376,7 +1229,6 @@ async fn registration_challenge_minted_in_realm_a_is_refused_in_realm_b() {
         "expected WebAuthnRegistrationFailed for a cross-realm redemption, got: {err}"
     );
 
-    // Nothing was written to realm B.
     let leaked = harness
         .identity()
         .list_webauthn_credentials(&realm_b, user_b.id())
@@ -1387,7 +1239,6 @@ async fn registration_challenge_minted_in_realm_a_is_refused_in_realm_b() {
         leaked.len()
     );
 
-    // The refusal must not have burned the challenge: realm A still completes.
     let info = harness
         .identity()
         .complete_webauthn_registration(
@@ -1403,8 +1254,6 @@ async fn registration_challenge_minted_in_realm_a_is_refused_in_realm_b() {
     assert_eq!(info.credential_id(), authenticator.credential_id);
 }
 
-/// An authentication challenge minted in realm A must not authenticate in
-/// realm B, even when the very same authenticator is enrolled in both.
 #[tokio::test]
 async fn authentication_challenge_minted_in_realm_a_is_refused_in_realm_b() {
     let harness = common::TestHarness::in_process()
@@ -1416,8 +1265,6 @@ async fn authentication_challenge_minted_in_realm_a_is_refused_in_realm_b() {
     let user_b = create_user(&harness, &realm_b);
     let origin = "https://example.com";
 
-    // One physical authenticator, enrolled as a discoverable credential in
-    // both realms — the same passkey used against two tenants of one server.
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
     for (realm, user) in [(&realm_a, &user_a), (&realm_b, &user_b)] {
         let challenge = harness
@@ -1446,7 +1293,6 @@ async fn authentication_challenge_minted_in_realm_a_is_refused_in_realm_b() {
             .expect("complete registration");
     }
 
-    // Realm A mints a discoverable (username-less) authentication challenge.
     let challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -1486,8 +1332,6 @@ async fn authentication_challenge_minted_in_realm_a_is_refused_in_realm_b() {
     );
 }
 
-/// A challenge minted to *enrol* a passkey must not be redeemable to *log in*
-/// with one. Otherwise a single enrolment touch is replayable as a login.
 #[tokio::test]
 async fn registration_challenge_is_refused_at_an_authentication_redemption() {
     let harness = common::TestHarness::in_process()
@@ -1499,8 +1343,6 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
 
     let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
 
-    // Enrol a credential the normal way so the assertion has something to
-    // verify against.
     let challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -1526,7 +1368,6 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
         )
         .expect("complete registration");
 
-    // A *second* registration challenge, redeemed on the authentication path.
     let reg_challenge = harness
         .identity()
         .start_webauthn_registration(
@@ -1564,7 +1405,6 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
         "expected a rejection for a registration challenge on the login path, got: {err}"
     );
 
-    // The correctly-minted ceremony still works.
     let auth_challenge = harness
         .identity()
         .start_webauthn_authentication(
@@ -1594,9 +1434,6 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
     assert_eq!(result.user_id(), user.id());
 }
 
-/// The mirror image: a challenge minted to *log in* must not be redeemable to
-/// enrol a new passkey, which would turn one login touch into a persistent
-/// account backdoor.
 #[tokio::test]
 async fn authentication_challenge_is_refused_at_a_registration_redemption() {
     let harness = common::TestHarness::in_process()
@@ -1648,22 +1485,6 @@ async fn authentication_challenge_is_refused_at_a_registration_redemption() {
     );
 }
 
-// ============================================================================
-// §4.18#3 / task 25.26 — `webauthn_required` must gate factor USE
-//
-// `realms.<name>.auth.webauthn_required` was enforced only at enrolment: the
-// user had to possess a passkey, after which any second factor — a TOTP code,
-// a recovery code, an OTP — satisfied the login. An operator who turns the key
-// on after a phishing incident is asking for a phishing-resistant factor on
-// every ceremony, not for a passkey to sit unused in the account.
-// ============================================================================
-
-/// A realm that demands a passkey, and a user who owns one.
-///
-/// Returns the realm, the activated user and the authenticator holding the
-/// registered credential. The passkey is registered, so the enrolment-time
-/// gate (`inject_enroll_mfa_if_needed`) is satisfied and only the use-time
-/// gate can refuse anything.
 fn realm_requiring_webauthn_with_enrolled_user(
     harness: &common::TestHarness,
     webauthn_required: Option<bool>,
@@ -1699,10 +1520,6 @@ fn realm_requiring_webauthn_with_enrolled_user(
     (realm_id, user, authenticator)
 }
 
-/// The defect: the account holds a passkey, so enrolment is satisfied, and the
-/// login is then completed with TOTP. `MfaProof::Proved` is exactly what the
-/// `/ui/mfa-challenge` handler and the step-up MFA grant set after a TOTP or a
-/// recovery code. A realm that set `webauthn_required` must refuse it.
 #[tokio::test]
 async fn webauthn_required_refuses_a_totp_second_factor() {
     let harness = common::TestHarness::in_process()
@@ -1728,9 +1545,6 @@ async fn webauthn_required_refuses_a_totp_second_factor() {
     );
 }
 
-/// The counterpart: the same realm and the same user, completing with a
-/// WebAuthn assertion that proved user verification. Without this the guard
-/// above could pass by refusing every login.
 #[tokio::test]
 async fn webauthn_required_accepts_a_webauthn_assertion() {
     let harness = common::TestHarness::in_process()
@@ -1757,9 +1571,6 @@ async fn webauthn_required_accepts_a_webauthn_assertion() {
     );
 }
 
-/// The control: the realm still requires MFA but never asked for a passkey,
-/// so TOTP remains a valid second factor. Proves the new guard is not a
-/// blanket ban on non-WebAuthn factors.
 #[tokio::test]
 async fn a_realm_without_webauthn_required_still_accepts_totp() {
     let harness = common::TestHarness::in_process()
@@ -1782,8 +1593,6 @@ async fn a_realm_without_webauthn_required_still_accepts_totp() {
     assert_eq!(session.user_id(), user.id());
 }
 
-/// Drives the browser passkey login to completion and returns the
-/// `Set-Cookie` values plus the response body.
 async fn passkey_browser_login(
     app: &axum::Router,
     realm_name: &str,
@@ -1859,9 +1668,6 @@ async fn passkey_browser_login(
     (cookies, String::from_utf8_lossy(&body_bytes).into_owned())
 }
 
-/// End to end through the browser router: the passkey handler must label the
-/// ceremony `ProvedWebAuthn`, not the generic `Proved`, or the realm's own
-/// `webauthn_required` gate locks out the very factor it demands.
 #[tokio::test]
 async fn webauthn_required_realm_issues_a_session_for_a_passkey_login() {
     let harness = common::TestHarness::in_process()

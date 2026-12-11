@@ -1,13 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! `Authorization: Basic base64("<client_id>:")` — an empty password — is a
-//! client identifier with NO secret, on every endpoint.
-//!
-//! `resolve_client_credentials` returned the empty password as `Some("")`, a
-//! presented (wrong) secret. The `authorization_code` arm of `/token`
-//! normalized it to absent, so a public client identifying itself this way
-//! could redeem its code — but `/as/par` and `/revoke` refused the same client
-//! (`401`): a public client presenting a secret is refused there. An empty
-//! Basic secret now reads as absent everywhere.
 
 mod common;
 

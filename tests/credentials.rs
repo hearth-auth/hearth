@@ -1,8 +1,3 @@
-//! Integration tests for credential storage.
-//!
-//! Black box tests via `TestHarness` — exercises the credential operations
-//! through the public `IdentityEngine` trait.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -10,7 +5,6 @@ use hearth::identity::{
     CleartextPassword, CreateUserRequest, IdentityError, StoredCredential, User,
 };
 
-/// Helper: creates a user with a unique email in the given realm.
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness
         .identity()
@@ -27,7 +21,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-/// Helper: loads the stored credential for a user (postcard-decoded).
 fn load_stored_credential(
     harness: &common::TestHarness,
     realm: &RealmId,
@@ -42,8 +35,6 @@ fn load_stored_credential(
     hearth::codec::decode(&bytes).expect("credential binary")
 }
 
-// ===== Scenario 5: Full credential lifecycle =====
-
 #[tokio::test]
 async fn credential_lifecycle_set_verify_change() {
     let harness = common::TestHarness::in_process()
@@ -52,7 +43,6 @@ async fn credential_lifecycle_set_verify_change() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // 1. No credential initially — returns generic error (enumeration resistance)
     let pw = CleartextPassword::from_string("initial-password".to_string());
     let err = harness
         .identity()
@@ -63,14 +53,12 @@ async fn credential_lifecycle_set_verify_change() {
         "no credential should return generic InvalidCredential, got: {err}"
     );
 
-    // 2. Set password
     let pw = CleartextPassword::from_string("initial-password".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &pw)
         .expect("set password");
 
-    // 3. Verify correct password
     let pw = CleartextPassword::from_string("initial-password".to_string());
     let result = harness
         .identity()
@@ -78,7 +66,6 @@ async fn credential_lifecycle_set_verify_change() {
         .expect("verify");
     assert!(result, "correct password should verify");
 
-    // 4. Verify wrong password
     let wrong = CleartextPassword::from_string("wrong-password".to_string());
     let result = harness
         .identity()
@@ -86,14 +73,12 @@ async fn credential_lifecycle_set_verify_change() {
         .expect("verify");
     assert!(!result, "wrong password should not verify");
 
-    // 5. Overwrite password with set_password
     let new_pw = CleartextPassword::from_string("replaced-password".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &new_pw)
         .expect("overwrite password");
 
-    // 6. Old password should no longer work
     let old = CleartextPassword::from_string("initial-password".to_string());
     let result = harness
         .identity()
@@ -101,7 +86,6 @@ async fn credential_lifecycle_set_verify_change() {
         .expect("verify old");
     assert!(!result, "old password should no longer verify");
 
-    // 7. New password should work
     let new_check = CleartextPassword::from_string("replaced-password".to_string());
     let result = harness
         .identity()
@@ -109,8 +93,6 @@ async fn credential_lifecycle_set_verify_change() {
         .expect("verify new");
     assert!(result, "new password should verify");
 }
-
-// ===== Scenario 6: Authenticate → change → re-authenticate =====
 
 #[tokio::test]
 async fn change_password_flow() {
@@ -120,14 +102,12 @@ async fn change_password_flow() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // Set initial password
     let pw = CleartextPassword::from_string("original-pass!".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &pw)
         .expect("set password");
 
-    // Authenticate with original
     let pw = CleartextPassword::from_string("original-pass!".to_string());
     let ok = harness
         .identity()
@@ -135,7 +115,6 @@ async fn change_password_flow() {
         .expect("verify");
     assert!(ok, "original password should authenticate");
 
-    // Change password
     let old = CleartextPassword::from_string("original-pass!".to_string());
     let new = CleartextPassword::from_string("updated-pass!".to_string());
     harness
@@ -143,7 +122,6 @@ async fn change_password_flow() {
         .change_password(&realm, user.id(), &old, &new)
         .expect("change password");
 
-    // Re-authenticate with new password
     let new_check = CleartextPassword::from_string("updated-pass!".to_string());
     let ok = harness
         .identity()
@@ -151,7 +129,6 @@ async fn change_password_flow() {
         .expect("verify new");
     assert!(ok, "new password should authenticate");
 
-    // Old password should fail
     let old_check = CleartextPassword::from_string("original-pass!".to_string());
     let ok = harness
         .identity()
@@ -159,7 +136,6 @@ async fn change_password_flow() {
         .expect("verify old");
     assert!(!ok, "old password should no longer authenticate");
 
-    // Wrong old password should fail on change
     let wrong_old = CleartextPassword::from_string("not-the-password".to_string());
     let bad_new = CleartextPassword::from_string("doesnt-matter".to_string());
     let err = harness
@@ -172,8 +148,6 @@ async fn change_password_flow() {
     );
 }
 
-// ===== Cross-realm credential isolation =====
-
 #[tokio::test]
 async fn credentials_are_realm_isolated() {
     let harness = common::TestHarness::in_process()
@@ -184,15 +158,12 @@ async fn credentials_are_realm_isolated() {
 
     let user_a = create_user(&harness, &realm_a);
 
-    // Set password for user in realm A
     let pw = CleartextPassword::from_string("realm-a-password".to_string());
     harness
         .identity()
         .set_password(&realm_a, user_a.id(), &pw)
         .expect("set password");
 
-    // Cannot verify from realm B (user doesn't exist there)
-    // Returns generic credential error for enumeration resistance
     let pw = CleartextPassword::from_string("realm-a-password".to_string());
     let err = harness
         .identity()
@@ -203,8 +174,6 @@ async fn credentials_are_realm_isolated() {
         "cross-realm verify should return generic InvalidCredential, got: {err}"
     );
 }
-
-// ===== Password policy: not_username =====
 
 #[tokio::test]
 async fn not_username_policy_rejected() {
@@ -230,7 +199,6 @@ async fn not_username_policy_rejected() {
         })
         .expect("create realm");
 
-    // Password contains display name "Alice" — rejected
     let err = harness
         .identity()
         .register_user(
@@ -251,7 +219,6 @@ async fn not_username_policy_rejected() {
         "not_username violation should return InvalidInput mentioning username, got: {err}"
     );
 
-    // Clean password (does not contain display name) — accepted
     harness
         .identity()
         .register_user(
@@ -268,8 +235,6 @@ async fn not_username_policy_rejected() {
         )
         .expect("clean password should pass not_username policy");
 }
-
-// ===== Password policy: not_email =====
 
 #[tokio::test]
 async fn not_email_policy_rejected() {
@@ -297,7 +262,6 @@ async fn not_email_policy_rejected() {
 
     let email = format!("carol-{}@example.com", uuid::Uuid::new_v4());
 
-    // Password contains full email address — rejected
     let bad_pw = CleartextPassword::from_string(format!("prefix-{email}-suffix"));
     let err = harness
         .identity()
@@ -319,7 +283,6 @@ async fn not_email_policy_rejected() {
         "not_email violation should return InvalidInput mentioning email, got: {err}"
     );
 
-    // Clean password — accepted
     harness
         .identity()
         .register_user(
@@ -336,8 +299,6 @@ async fn not_email_policy_rejected() {
         )
         .expect("clean password should pass not_email policy");
 }
-
-// ===== Password policy: history_depth =====
 
 #[tokio::test]
 async fn history_depth_prevents_reuse() {
@@ -380,7 +341,6 @@ async fn history_depth_prevents_reuse() {
     let pw_gamma = || CleartextPassword::from_string("password-gamma".to_string());
     let pw_delta = || CleartextPassword::from_string("password-delta".to_string());
 
-    // Set first two passwords; history now contains pw_alpha
     harness
         .identity()
         .set_password(realm.id(), user.id(), &pw_alpha())
@@ -390,7 +350,6 @@ async fn history_depth_prevents_reuse() {
         .set_password(realm.id(), user.id(), &pw_beta())
         .expect("set beta");
 
-    // pw_alpha is in the history window (depth=2) — rejected
     let err = harness
         .identity()
         .set_password(realm.id(), user.id(), &pw_alpha())
@@ -400,7 +359,6 @@ async fn history_depth_prevents_reuse() {
         "expected PasswordReused, got: {err}"
     );
 
-    // Advance the window: history = [pw_gamma, pw_beta]; pw_alpha rotates out
     harness
         .identity()
         .set_password(realm.id(), user.id(), &pw_gamma())
@@ -410,14 +368,11 @@ async fn history_depth_prevents_reuse() {
         .set_password(realm.id(), user.id(), &pw_delta())
         .expect("set delta");
 
-    // pw_alpha is no longer in the 2-deep history — allowed again
     harness
         .identity()
         .set_password(realm.id(), user.id(), &pw_alpha())
         .expect("pw_alpha should be reusable once rotated out of history");
 }
-
-// ===== Password policy: max_age_days (expiry) =====
 
 #[tokio::test]
 async fn password_expiry_enforced() {
@@ -489,7 +444,6 @@ async fn password_expiry_enforced() {
         .set_password(realm.id(), user.id(), &pw)
         .expect("set password");
 
-    // Within the 30-day window — verify succeeds
     let ok = engine
         .verify_password(
             realm.id(),
@@ -499,10 +453,8 @@ async fn password_expiry_enforced() {
         .expect("verify within window");
     assert!(ok, "correct password should verify before expiry");
 
-    // Advance past the 30-day limit (31 days in microseconds)
     clock.advance(31_i64 * 24 * 60 * 60 * 1_000_000);
 
-    // Same correct password — now expired
     let err = engine
         .verify_password(
             realm.id(),
@@ -515,8 +467,6 @@ async fn password_expiry_enforced() {
         "expected PasswordExpired, got: {err}"
     );
 }
-
-// ===== Per-realm hashing config =====
 
 #[tokio::test]
 async fn set_password_uses_realm_argon2_parameters() {
@@ -642,8 +592,6 @@ async fn legacy_verify_rehash_uses_realm_argon2_parameters_and_keeps_age() {
     );
 }
 
-// ===== Policy enforcement on non-registration write paths =====
-
 #[tokio::test]
 async fn change_and_reset_paths_enforce_realm_password_policy() {
     use hearth::identity::{CreateRealmRequest, PasswordPolicy, RealmConfig, RegistrationPolicy};
@@ -679,7 +627,6 @@ async fn change_and_reset_paths_enforce_realm_password_policy() {
         )
         .expect("set initial password");
 
-    // 1) Change-password path should enforce policy.
     let change_err = harness
         .identity()
         .change_password(
@@ -694,7 +641,6 @@ async fn change_and_reset_paths_enforce_realm_password_policy() {
         "expected InvalidInput on weak change_password, got: {change_err}"
     );
 
-    // 2) Reset-password path should enforce policy.
     let reset_token = harness
         .identity()
         .request_password_reset(realm.id(), user.email())
@@ -714,8 +660,6 @@ async fn change_and_reset_paths_enforce_realm_password_policy() {
     );
 }
 
-// ===== Delete cascade =====
-
 #[tokio::test]
 async fn delete_user_removes_credential() {
     let harness = common::TestHarness::in_process()
@@ -724,20 +668,17 @@ async fn delete_user_removes_credential() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // Set password
     let pw = CleartextPassword::from_string("delete-mepass!".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &pw)
         .expect("set password");
 
-    // Delete user
     harness
         .identity()
         .delete_user(&realm, user.id())
         .expect("delete user");
 
-    // Verify should fail (user gone) — returns generic credential error
     let pw = CleartextPassword::from_string("delete-mepass!".to_string());
     let err = harness
         .identity()
@@ -757,7 +698,6 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         .await
         .expect("harness setup");
 
-    // Create realm with low memory cost so hashing is fast in tests.
     let realm = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -777,7 +717,6 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         .set_password(realm.id(), user.id(), &password)
         .expect("set password");
 
-    // Verify the stored hash reflects the original params.
     let stored = load_stored_credential(&harness, realm.id(), user.id());
     let original_hash = stored.hash.clone();
     let original_created_at = stored.created_at;
@@ -786,7 +725,6 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         "expected m=512 in hash, got: {original_hash}"
     );
 
-    // Update realm config to higher memory cost — simulates operator tuning.
     harness
         .identity()
         .update_realm(
@@ -803,7 +741,6 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         )
         .expect("update realm config");
 
-    // Login with the same password — should succeed and trigger lazy rehash.
     let password2 = CleartextPassword::from_string("Rehash!Password1".to_string());
     let ok = harness
         .identity()
@@ -811,7 +748,6 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         .expect("verify after config change");
     assert!(ok, "login should succeed with unchanged password");
 
-    // Stored hash should now use the new params.
     let stored_after = load_stored_credential(&harness, realm.id(), user.id());
     let new_hash = &stored_after.hash;
     assert!(
@@ -827,7 +763,6 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         "lazy rehash must preserve original credential age"
     );
 
-    // Subsequent login should still work using the new hash.
     let password3 = CleartextPassword::from_string("Rehash!Password1".to_string());
     let ok2 = harness
         .identity()

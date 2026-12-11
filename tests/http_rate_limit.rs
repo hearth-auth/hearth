@@ -1,11 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for the HTTP rate-limit middleware (A-2).
-//!
-//! Tests that the `RequestShaper` Tower layer wired into the axum router
-//! rejects requests that exceed the per-IP sliding-window limit with
-//! HTTP 429 Too Many Requests, and that the admin-scoped per-user limiter
-//! (`security.rate_limiting.admin_per_minute`) also returns 429 on admin
-//! endpoints once the quota is exceeded.
 
 mod common;
 
@@ -19,15 +12,10 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-// ===== Scenario RL-1: requests beyond per-IP limit receive 429 =====
-
-/// Sending more requests than the per-IP limit within one second must return
-/// HTTP 429 with `{"error":"too_many_requests"}` and a `Retry-After: 1` header.
 #[tokio::test]
 async fn http_rate_limit_ip_exceeded_returns_429() {
     let h = common::TestHarness::in_process().await.unwrap();
 
-    // ip_rps = 1: the second request in the same second must be rejected.
     let shaper = Arc::new(RequestShaper::with_config(ShaperConfig {
         ip_rps: Some(1),
         realm_rps: None,
@@ -37,7 +25,6 @@ async fn http_rate_limit_ip_exceeded_returns_429() {
             .with_request_shaper(Arc::clone(&shaper)),
     );
 
-    // First request: within limit.
     let app1 = router(Arc::clone(&state));
     let resp1 = app1
         .oneshot(
@@ -51,7 +38,6 @@ async fn http_rate_limit_ip_exceeded_returns_429() {
         .unwrap();
     assert_eq!(resp1.status(), StatusCode::OK, "first request must succeed");
 
-    // Second request: exceeds 1 rps/IP limit — must be rejected.
     let app2 = router(Arc::clone(&state));
     let resp2 = app2
         .oneshot(
@@ -84,15 +70,10 @@ async fn http_rate_limit_ip_exceeded_returns_429() {
     assert_eq!(json["error"].as_str().unwrap(), "too_many_requests");
 }
 
-// ===== Scenario RL-2: requests within limit pass through =====
-
-/// When the shaper is configured with a generous limit, a handful of sequential
-/// requests should all succeed without spurious 429 responses.
 #[tokio::test]
 async fn http_rate_limit_within_limit_passes() {
     let h = common::TestHarness::in_process().await.unwrap();
 
-    // ip_rps = 100 (default): a handful of requests must all succeed.
     let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
 
     for i in 0..5_u8 {
@@ -115,26 +96,12 @@ async fn http_rate_limit_within_limit_passes() {
     }
 }
 
-// ===== Scenario RL-3: admin-endpoint rate limiting =====
-
-/// Excessive requests from a single admin to any admin endpoint must trigger
-/// HTTP 429 with `{"limiter":"admin"}` once the per-minute quota is exceeded.
-///
-/// Phase 1 › Admin API › Adversarial: "Admin endpoint rate limiting: excessive
-/// requests from single admin trigger throttling".
-///
-/// The admin-scoped limiter (`security.rate_limiting.admin_per_minute`) is
-/// distinct from the global IP shaper: it tracks per-authenticated-user counts
-/// inside a 1-minute sliding window. This test sets the limit to 2 so the
-/// third request triggers 429 without waiting for the real 100-req/min cap.
 #[tokio::test]
 async fn admin_endpoint_rate_limit_exceeded_returns_429() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed rbac");
 
-    // Create a user and grant the realm.admin role so the token carries
-    // `hearth.realm.admin` and passes the `extract_admin_auth` permission gate.
     let user = h
         .identity()
         .create_user(
@@ -177,7 +144,6 @@ async fn admin_endpoint_rate_limit_exceeded_returns_429() {
         .access_token()
         .to_string();
 
-    // Set a very low admin rate limit (2 requests per minute).
     let state = Arc::new(
         AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_rate_limits(
             Some(2),
@@ -188,7 +154,6 @@ async fn admin_endpoint_rate_limit_exceeded_returns_429() {
 
     let realm_header = realm.as_uuid().to_string();
 
-    // First two requests must succeed — they are within the 2-per-minute quota.
     for i in 0..2_u8 {
         let resp = router(Arc::clone(&state))
             .oneshot(
@@ -210,7 +175,6 @@ async fn admin_endpoint_rate_limit_exceeded_returns_429() {
         );
     }
 
-    // Third request must be rate-limited — quota exhausted.
     let resp = router(Arc::clone(&state))
         .oneshot(
             Request::builder()

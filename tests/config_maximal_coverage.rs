@@ -1,38 +1,8 @@
-//! Guard: `hearth.maximal.yaml` advertises itself as the maximal example, so
-//! every security-relevant key an operator can write MUST actually appear in it
-//! (audit 2026-08-28 task 25.24).
-//!
-//! ## Why this exists
-//!
-//! Task 20.13 constructed nine abuse guards that had no production constructor
-//! and task 20.14 made three WebAuthn realm policies settable; between them they
-//! added 38 leaf keys under `security:` and six `webauthn_*` keys. None of them
-//! reached `hearth.maximal.yaml`, whose `security:` block still carried four
-//! keys out of the 81 the liveness registry knows about. An operator reading the
-//! "100% feature-coverage" example therefore could not discover the controls at
-//! all — the same class of defect as a key that parses and is read by nothing,
-//! seen from the other side.
-//!
-//! ## What is checked
-//!
-//! [`SECURITY_KEYS`](../src/config/security_keys.rs) is `pub(crate)`, so this
-//! integration test re-derives the key set from the registry's **source text**,
-//! exactly as the registry's own test re-derives the field set from `types.rs`.
-//! Each dotted path must then appear as a live (uncommented) leaf of
-//! `hearth.maximal.yaml`. A commented-out key does not count: an operator cannot
-//! see the value a commented key would take, and the parser never sees it either.
-//!
-//! Shape correctness is *not* re-checked here — `tests/docs_config_snippets.rs`
-//! already pushes the whole file through the real parser, including
-//! `deny_unknown_fields`. This test asserts coverage; that one asserts validity.
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// The example config this test holds to its own "maximal" claim.
 const MAXIMAL: &str = "hearth.maximal.yaml";
 
-/// The registry whose key set is the bar.
 const REGISTRY: &str = "src/config/security_keys.rs";
 
 fn repo_root() -> PathBuf {
@@ -45,10 +15,6 @@ fn read(relative: &str) -> String {
         .unwrap_or_else(|e| panic!("{} must be readable: {e}", path.display()))
 }
 
-/// Extracts every `security.*` path literal from the `SECURITY_KEYS` table.
-///
-/// The consumer argument of each entry is a `src/...` path, so only the first
-/// string of a row can match the `"security.` prefix.
 fn registry_key_paths(source: &str) -> Vec<String> {
     let start = source
         .find("const SECURITY_KEYS")
@@ -68,11 +34,6 @@ fn registry_key_paths(source: &str) -> Vec<String> {
     out
 }
 
-/// Flattens a YAML document into dotted leaf paths.
-///
-/// A sequence or scalar terminates a path; only mappings recurse. That matches
-/// the registry's notion of a "leaf key": `security.reserved_slugs` is a leaf
-/// whose value happens to be a list.
 fn flatten(value: &serde_norway::Value, prefix: &str, out: &mut BTreeSet<String>) {
     match value {
         serde_norway::Value::Mapping(map) if !map.is_empty() => {
@@ -94,7 +55,6 @@ fn flatten(value: &serde_norway::Value, prefix: &str, out: &mut BTreeSet<String>
     }
 }
 
-/// Every live leaf path in `hearth.maximal.yaml`.
 fn maximal_leaf_paths() -> BTreeSet<String> {
     let text = read(MAXIMAL);
     let doc: serde_norway::Value =
@@ -104,7 +64,6 @@ fn maximal_leaf_paths() -> BTreeSet<String> {
     out
 }
 
-/// True when some realm sets `realms.<name>.<suffix>`.
 fn any_realm_sets(leaves: &BTreeSet<String>, suffix: &str) -> bool {
     leaves
         .iter()
@@ -114,8 +73,6 @@ fn any_realm_sets(leaves: &BTreeSet<String>, suffix: &str) -> bool {
 #[test]
 fn maximal_example_sets_every_registered_security_key() {
     let registered = registry_key_paths(&read(REGISTRY));
-    // 3.0.0 removed whole feature blocks (risk scorer, SMS, IP reputation,
-    // tarpit, signal providers), so the floor is set from what remains.
     assert!(
         registered.len() >= 45,
         "the registry extractor found only {} keys — it is probably broken, which \
@@ -181,8 +138,6 @@ fn maximal_example_sets_the_per_realm_cidr_policy() {
     }
 }
 
-/// Non-vacuity: the flattener must actually resolve nested paths, and must not
-/// report a path the file does not contain.
 #[test]
 fn leaf_flattener_reports_real_paths_only() {
     let leaves = maximal_leaf_paths();
@@ -205,8 +160,6 @@ fn leaf_flattener_reports_real_paths_only() {
     );
 }
 
-/// Non-vacuity: the registry extractor must read the real table, not an empty
-/// slice, and must not pick up the consumer column.
 #[test]
 fn registry_extractor_reads_the_real_table() {
     let keys = registry_key_paths(&read(REGISTRY));

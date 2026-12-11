@@ -1,17 +1,3 @@
-//! GA audit 2026-09-28 L11 — any confidential client could introspect any
-//! user token that carries no `azp`, and an Introspection/Decision-mode caller
-//! got the user's live roles and permissions back.
-//!
-//! A session-bound token without `azp` is now introspectable only by:
-//! - a client its `aud` names,
-//! - the client its grant family was issued to, or
-//! - a declared resource server (a client whose `access_token_authorization`
-//!   is `introspection` or `decision` — set by an admin or in `hearth.yaml`;
-//!   dynamic registration always yields `embedded`).
-//!
-//! Any other caller gets `{"active": false}`. Tokens that do carry `azp`, and
-//! sessionless (machine) tokens, keep their existing, narrower rules.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -41,8 +27,6 @@ fn client(h: &common::TestHarness, realm: &RealmId, mode: AccessTokenAuthorizati
         .clone()
 }
 
-/// A user access token; `issued_to` is the OAuth client the grant family
-/// belongs to (`None`: a Hearth first-party session token).
 fn user_token(h: &common::TestHarness, realm: &RealmId, issued_to: Option<&ClientId>) -> String {
     let user = h
         .identity()

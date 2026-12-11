@@ -1,27 +1,4 @@
 #![allow(clippy::unwrap_used, clippy::assertions_on_constants)]
-//! HEA-2032 regression: three SCIM defects confirmed and fixed.
-//!
-//! ## Defect 1 — Unbounded materialization DoS
-//!
-//! `list_users` / `list_groups` materialised the entire realm before slicing,
-//! so `?count=1` triggered O(realm-size) storage scans and heap allocations.
-//! Fix: break the scan loop when `all_items.len() >= SCIM_MAX_SCAN_LIMIT`.
-//!
-//! Importing `SCIM_MAX_SCAN_LIMIT` from `hearth::abuse` causes a compile error
-//! on unpatched trees, so this file itself is the "red" gate for defect 1.
-//!
-//! ## Defect 2 — Unscoped provisioning token can disable realm admins
-//!
-//! A SCIM bearer token could PATCH `active=false` or DELETE any user in the
-//! realm, including realm admins, enabling realm takeover. Fix: when acting
-//! via a SCIM bearer token, refuse mutating operations on principals whose
-//! effective permissions include `hearth.admin` or `hearth.users.admin`.
-//!
-//! ## Defect 3 — Admin-JWT SCIM path unthrottled
-//!
-//! `check_scim_rate_limit` was called only in the SCIM-token branch; the
-//! admin-JWT fallback path bypassed the limiter entirely. Fix: call the same
-//! limiter in both branches.
 
 mod common;
 
@@ -29,7 +6,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use hearth::abuse::SCIM_MAX_SCAN_LIMIT; // compile error on unpatched tree — defect 1 gate
+use hearth::abuse::SCIM_MAX_SCAN_LIMIT;
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, RealmConfig, SessionContext, UpdateRealmRequest,
@@ -39,8 +16,6 @@ use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
-
-// ── helpers ───────────────────────────────────────────────────────────────────
 
 fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
@@ -56,8 +31,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// Build an app whose admin rate limiter allows at most 1 SCIM request per
-/// realm per minute — tight enough to observe the limiter in a test.
 fn build_app_tight_ratelimit(h: &common::TestHarness) -> axum::Router {
     router(Arc::new(
         AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_rate_limits(
@@ -68,7 +41,6 @@ fn build_app_tight_ratelimit(h: &common::TestHarness) -> axum::Router {
     ))
 }
 
-/// Create a realm, set a SCIM bearer token on it, and return (realm_id, plaintext_token).
 fn setup_scim_realm(h: &common::TestHarness, suffix: &str) -> (RealmId, String) {
     let token = format!("hea-2032-scim-token-{suffix}");
     let realm = h
@@ -93,8 +65,6 @@ fn setup_scim_realm(h: &common::TestHarness, suffix: &str) -> (RealmId, String) 
     (realm.id().clone(), token)
 }
 
-/// Create a realm with NO scim bearer token (admin-JWT fallback active).
-/// Seeds RBAC, creates an admin user, returns (realm_id, access_token).
 fn setup_admin_jwt_realm(h: &common::TestHarness, suffix: &str) -> (RealmId, String) {
     let realm = h
         .identity()
@@ -111,8 +81,6 @@ fn setup_admin_jwt_realm(h: &common::TestHarness, suffix: &str) -> (RealmId, Str
     (realm_id, token)
 }
 
-/// Create a user, assign the `realm.admin` role, and return (user_id, access_token).
-/// Caller must have already seeded RBAC for the realm.
 fn create_admin_user_with_token(
     h: &common::TestHarness,
     realm_id: &RealmId,
@@ -160,7 +128,6 @@ fn create_admin_user_with_token(
     (user.id().clone(), token)
 }
 
-/// Create a plain (non-admin) user in the realm and return its ID.
 fn create_plain_user(h: &common::TestHarness, realm_id: &RealmId, email: &str) -> UserId {
     h.identity()
         .create_user(
@@ -261,10 +228,6 @@ async fn scim_put_user(
     app.clone().oneshot(req).await.expect("oneshot").status()
 }
 
-// ── Defect 1: scan cap constant ───────────────────────────────────────────────
-
-/// The scan-cap constant must exist (compile-time gate) and be ≤ 1 000 so the
-/// fix actually bounds memory use.
 #[test]
 fn scim_max_scan_limit_is_declared_and_bounded() {
     assert!(
@@ -273,8 +236,6 @@ fn scim_max_scan_limit_is_declared_and_bounded() {
     );
 }
 
-/// `GET /scim/v2/Users?count=1` must return exactly 1 resource and a correct
-/// `totalResults` for a small realm.  This verifies correctness under the cap.
 #[tokio::test]
 async fn scim_list_users_count_pagination_correct() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -282,7 +243,6 @@ async fn scim_list_users_count_pagination_correct() {
     let app = build_app(&h);
     let auth = format!("Bearer {token}");
 
-    // Create 3 users so pagination is meaningful.
     for i in 0..3u32 {
         h.identity()
             .create_user(
@@ -298,7 +258,6 @@ async fn scim_list_users_count_pagination_correct() {
             .expect("create user");
     }
 
-    // count=1 must return exactly 1 resource.
     let req = Request::builder()
         .method("GET")
         .uri("/scim/v2/Users?count=1&startIndex=1")
@@ -324,10 +283,6 @@ async fn scim_list_users_count_pagination_correct() {
     );
 }
 
-// ── Defect 2: SCIM token cannot act on admin principals ───────────────────────
-
-/// SCIM bearer token must NOT be able to PATCH `active=false` on a realm admin.
-/// Before the fix this returned 200; after the fix it returns 403.
 #[tokio::test]
 async fn scim_token_cannot_disable_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -351,7 +306,6 @@ async fn scim_token_cannot_disable_realm_admin() {
         "SCIM token must not disable a realm admin — got {status}"
     );
 
-    // Admin user must still be active.
     let user = h
         .identity()
         .get_user(&realm_id, &admin_id)
@@ -363,7 +317,6 @@ async fn scim_token_cannot_disable_realm_admin() {
     );
 }
 
-/// SCIM bearer token must NOT be able to DELETE a realm admin.
 #[tokio::test]
 async fn scim_token_cannot_delete_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -380,7 +333,6 @@ async fn scim_token_cannot_delete_realm_admin() {
         "SCIM token must not delete a realm admin — got {status}"
     );
 
-    // Admin must still exist.
     assert!(
         h.identity()
             .get_user(&realm_id, &admin_id)
@@ -390,7 +342,6 @@ async fn scim_token_cannot_delete_realm_admin() {
     );
 }
 
-/// SCIM bearer token must NOT be able to full-replace (PUT) a realm admin.
 #[tokio::test]
 async fn scim_token_cannot_replace_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -415,8 +366,6 @@ async fn scim_token_cannot_replace_realm_admin() {
     );
 }
 
-/// SCIM bearer token CAN still manage non-admin users (regression guard).
-/// The protection must be scoped to admin principals only.
 #[tokio::test]
 async fn scim_token_can_manage_non_admin_user() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -426,7 +375,6 @@ async fn scim_token_can_manage_non_admin_user() {
     h.rbac().seed_realm(&realm_id).expect("seed realm");
     let plain_id = create_plain_user(&h, &realm_id, "plain@nonadmin-ok.test");
 
-    // PATCH active=false on a plain user must succeed.
     let status = scim_patch_active(
         &app,
         &realm_id,
@@ -442,24 +390,15 @@ async fn scim_token_can_manage_non_admin_user() {
     );
 }
 
-// ── Defect 3: admin-JWT path must share the rate limiter ─────────────────────
-
-/// With a rate limit of 1 SCIM request per realm per minute, the second
-/// request through the admin-JWT fallback path must return 429.
-///
-/// Before the fix the second call was allowed (no limiter on the JWT path);
-/// after the fix both paths share the same per-realm bucket.
 #[tokio::test]
 async fn scim_admin_jwt_path_is_rate_limited() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    // App with an extremely tight rate limit (1/min per realm).
     let app = build_app_tight_ratelimit(&h);
 
     let (realm_id, jwt) = setup_admin_jwt_realm(&h, "ratelimit");
 
     let auth = format!("Bearer {jwt}");
 
-    // First request — must be allowed.
     let s1 = scim_list(&app, &realm_id, &auth, "").await;
     assert_eq!(
         s1,
@@ -467,7 +406,6 @@ async fn scim_admin_jwt_path_is_rate_limited() {
         "first SCIM JWT request must succeed (got {s1})"
     );
 
-    // Second request in the same window — must be rate-limited (429).
     let s2 = scim_list(&app, &realm_id, &auth, "").await;
     assert_eq!(
         s2,

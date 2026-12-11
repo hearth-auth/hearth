@@ -1,13 +1,6 @@
-//! #648: every Prometheus metric that the docs and the shipped alert rules
-//! and dashboards name must exist.
-//!
-//! All metrics are defined in `src/metrics.rs`, so the defined names are the
-//! `"hearth_…"` string literals in that file, outside its test module.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// Endings that mark a name as a metric, not a config key or a cookie name.
 const METRIC_ENDINGS: &[&str] = &[
     "_total",
     "_seconds",
@@ -25,14 +18,12 @@ const METRIC_ENDINGS: &[&str] = &[
     "_misses",
 ];
 
-/// A histogram's sample suffixes, which name the same metric.
 const HISTOGRAM_SUFFIXES: &[&str] = &["_bucket", "_sum", "_count"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The metric names defined in `src/metrics.rs`.
 fn defined() -> BTreeSet<String> {
     let src = std::fs::read_to_string(root().join("src/metrics.rs")).expect("read metrics.rs");
     let body = src.split("#[cfg(test)]").next().unwrap_or_default();
@@ -67,14 +58,8 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The words in `text` that look like metric names, with their line numbers.
-/// A word is a run of `[a-z0-9_]`; it looks like a metric when it starts with
-/// `hearth_`, or `storage_` in a paragraph that says "metric" or
-/// "Prometheus", and ends in a metric ending.
 fn named_metrics(text: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = text.lines().collect();
-    // For each line, whether its paragraph (lines between blank lines)
-    // says "metric" or "Prometheus".
     let mut metric_paragraph = vec![false; lines.len()];
     let mut start = 0;
     for end in 0..=lines.len() {

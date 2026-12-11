@@ -1,11 +1,3 @@
-//! Integration tests for bulk user operations and CSV import UI handlers.
-//!
-//! Covers:
-//! - `POST /ui/admin/realms/{realm}/users/bulk-action` — deactivate, assign_role
-//! - `GET  /ui/admin/realms/{realm}/users/import`       — form renders 200
-//! - `GET  /ui/admin/realms/{realm}/users/import/template.csv` — CSV download
-//! - `POST /ui/admin/realms/{realm}/users/import`       — CSV upload creates users
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -46,7 +38,7 @@ struct Rig {
     user_id: hearth::core::UserId,
 }
 
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -194,11 +186,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Import form + template CSV
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/users/import` renders the upload form.
 #[tokio::test]
 async fn import_form_returns_200() {
     let rig = build_rig();
@@ -230,8 +217,6 @@ async fn import_form_returns_200() {
     );
 }
 
-/// `GET /ui/admin/realms/{realm}/users/import/template.csv` serves a
-/// downloadable CSV with expected columns.
 #[tokio::test]
 async fn import_template_csv_download() {
     let rig = build_rig();
@@ -268,12 +253,6 @@ async fn import_template_csv_download() {
     assert!(csv.starts_with("email,"), "first column should be email");
 }
 
-// ---------------------------------------------------------------------------
-// Bulk deactivate
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/realms/{realm}/users/bulk-action` with `deactivate`
-/// redirects to the users list with a flash parameter.
 #[tokio::test]
 async fn bulk_deactivate_redirects() {
     let rig = build_rig();
@@ -297,7 +276,6 @@ async fn bulk_deactivate_redirects() {
         .await
         .expect("test invariant");
 
-    // Should redirect back to users list.
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let loc = resp
         .headers()
@@ -310,8 +288,6 @@ async fn bulk_deactivate_redirects() {
     );
 }
 
-/// Submitting bulk-action with an empty `ids` list redirects with
-/// `no_users_selected`.
 #[tokio::test]
 async fn bulk_action_empty_ids_redirects_with_no_users_selected() {
     let rig = build_rig();

@@ -1,7 +1,3 @@
-//! #630 part 2 (OpenSpec `fix-spec-drift-defects` task 1.4): the daily audit
-//! pruner enforces the realm quota `max_audit_rows` (A-24), and its counts and
-//! disk sample read no record values.
-
 mod common;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
@@ -10,7 +6,6 @@ use hearth::identity::audit_prune::prune_realm_audit;
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 use hearth::storage::{ScanEntry, StorageEngine, StorageError};
 
-/// Appends events to `realm` until it holds `total` audit events.
 fn fill_to(audit: &dyn AuditEngine, realm: &RealmId, total: u64) {
     let have = audit.count_events(realm).expect("count before fill");
     assert!(have <= total, "the realm already holds {have} events");
@@ -40,9 +35,6 @@ fn realm_with_quota(h: &common::TestHarness, quota: RealmQuotaConfig) -> Realm {
         .expect("create realm with quota")
 }
 
-/// Scenario "Regression — audit row quota is enforced": a realm with
-/// `max_audit_rows: 1000` that holds 1 500 events loses its oldest 500 at the
-/// daily prune.
 #[tokio::test]
 async fn a24_the_daily_prune_enforces_max_audit_rows() {
     let h = common::TestHarness::in_process().await.expect("setup");
@@ -62,8 +54,6 @@ async fn a24_the_daily_prune_enforces_max_audit_rows() {
     assert_eq!(h.audit().count_events(realm.id()).expect("count"), 1000);
 }
 
-/// The audit `max_rows` and the quota `max_audit_rows` both cap the log, so the
-/// prune applies the lower of the two, whichever setting holds it.
 #[tokio::test]
 async fn a24_the_lower_row_limit_wins() {
     let h = common::TestHarness::in_process().await.expect("setup");
@@ -97,7 +87,6 @@ async fn a24_the_lower_row_limit_wins() {
     }
 }
 
-/// With no row limit set, the prune deletes nothing by row count.
 #[tokio::test]
 async fn a24_no_row_limit_prunes_no_rows() {
     let h = common::TestHarness::in_process().await.expect("setup");
@@ -111,8 +100,6 @@ async fn a24_no_row_limit_prunes_no_rows() {
     assert_eq!(h.audit().count_events(realm.id()).expect("count"), 20);
 }
 
-/// Storage that refuses a value scan of the whole realm (the scan the disk
-/// sample did) and serves everything else.
 struct WholeRealmValueScanRefused<'a> {
     inner: &'a dyn StorageEngine,
 }
@@ -167,8 +154,6 @@ impl StorageEngine for WholeRealmValueScanRefused<'_> {
     }
 }
 
-/// The `max_disk_bytes` sample walks the realm one entry at a time: with a
-/// value scan of the whole realm refused, it still measures the realm.
 #[tokio::test]
 async fn a24_the_disk_sample_streams_the_realm() {
     let h = common::TestHarness::in_process().await.expect("setup");

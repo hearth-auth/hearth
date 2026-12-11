@@ -1,15 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! `private_key_jwt` against a client's registered JWKS: algorithm and key
-//! selection (FAPI review L-FAPI-3).
-//!
-//! FAPI 2.0 Security Profile §5.4 permits PS256, ES256 and EdDSA for client
-//! authentication, so RS256 (PKCS#1 v1.5) is refused even from a registered
-//! RSA key; a key registered for one algorithm never verifies another; a
-//! header without `kid` selects nothing when the set holds several keys; a
-//! client registered with only a `jwks_uri` cannot authenticate (key sets are
-//! not fetched); and the token-exchange grant accepts an assertion. (The
-//! `device_code` grant with an assertion is pinned by
-//! `device_authorization_private_key_jwt.rs`.)
 
 mod common;
 
@@ -26,7 +15,6 @@ use ring::signature::{Ed25519KeyPair, KeyPair, RsaKeyPair};
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
-/// Something that signs a JWS signing input.
 enum Signer {
     Ed(Ed25519KeyPair),
     Rsa(RsaKeyPair),
@@ -42,7 +30,6 @@ impl Signer {
         let key = RsaIdTokenSigningKey::generate().unwrap();
         let jwk = key.to_jwk().unwrap();
         let pair = RsaKeyPair::from_pkcs8(key.pkcs8_bytes()).unwrap();
-        // The public key without `alg`, so each test chooses what it registers.
         let public = serde_json::json!({"kty": "RSA", "use": "sig", "n": jwk.n, "e": jwk.e});
         (Self::Rsa(pair), public)
     }
@@ -73,8 +60,6 @@ impl Signer {
         }
     }
 
-    /// A `private_key_jwt` assertion for `client` with header `alg` and, when
-    /// given, `kid`.
     fn assertion(&self, alg: &str, kid: Option<&str>, client: &ClientId, aud: &str) -> String {
         let now = i64::try_from(
             std::time::SystemTime::now()
@@ -169,7 +154,6 @@ impl Env {
         (status, resp.json().await.unwrap_or(serde_json::Value::Null))
     }
 
-    /// `client_credentials` authenticated by `assertion`.
     async fn cc(&self, client: &ClientId, assertion: String) -> (u16, serde_json::Value) {
         self.token(&[
             ("grant_type", "client_credentials".to_string()),
@@ -216,7 +200,6 @@ async fn a_key_registered_for_one_algorithm_does_not_verify_another() {
     jwk["kid"] = serde_json::json!("rsa");
     jwk["alg"] = serde_json::json!("RS256");
     let client = env.register(Some(serde_json::json!({ "keys": [jwk] })), None);
-    // A correct PSS signature, from the key registered for RS256 only.
     let (status, body) = env
         .cc(
             &client,

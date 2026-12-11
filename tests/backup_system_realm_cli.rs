@@ -1,13 +1,3 @@
-//! Operator-console recovery through the real CLI: `hearth backup create` of a
-//! store, `hearth backup restore` into an EMPTY data directory, then an
-//! operator signs in to `/ui/admin/login` on the restored store with the
-//! original credentials.
-//!
-//! Before the system realm was restorable this sequence ended at the restore:
-//! it exited 2 with `operation not permitted on the system realm:
-//! import_realm`, and a restore narrowed to the tenant realms left nobody able
-//! to sign in to the console.
-
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -26,7 +16,6 @@ use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Sub
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const MASTER_KEY: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
-/// The backup passphrase: not the master key (#649).
 const BACKUP_PASSPHRASE: &str = "the backup passphrase of the cli test";
 const OPERATOR_EMAIL: &str = "operator@hearth.test";
 const OPERATOR_PASSWORD: &str = "Operat0r-Recovery-Pa55!";
@@ -37,12 +26,7 @@ struct Engines {
     audit: Arc<dyn AuditEngine>,
 }
 
-/// Opens the engines on `dir` without a KEK — what the CLI does with neither
-/// `HEARTH_KEK` nor a `--config` that sets one.
 fn open(dir: &Path) -> Engines {
-    // The storage layer seals each realm's data key under HEARTH_MASTER_KEY;
-    // the CLI child processes run with the same one. nextest runs each test in
-    // its own process, so this cannot race a sibling test.
     #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
@@ -114,8 +98,6 @@ fn os(s: &str) -> &std::ffi::OsStr {
     std::ffi::OsStr::new(s)
 }
 
-/// Seeds `dir` with a tenant realm and one operator (active, password,
-/// `realm.admin`), exactly the state first-run setup leaves behind.
 fn seed_source_store(dir: &Path) {
     let e = open(dir);
     e.identity
@@ -159,17 +141,10 @@ fn seed_source_store(dir: &Path) {
         .expect("grant realm.admin");
 }
 
-/// A wrong password, assembled at runtime rather than written as a literal,
-/// so it does not trip CodeQL's `rust/hard-coded-cryptographic-value` rule.
 fn wrong_password() -> String {
     ["wrong", "password", "123"].join("-")
 }
 
-/// Submits the console sign-in form; `true` when the operator is signed in.
-///
-/// A successful sign-in ends on the continue page (`form-action-safe-sign-in`):
-/// `200` with `Refresh: 0;url=…` and the session cookie. A failed one answers
-/// the form again, also `200`, without the `Refresh` header.
 async fn admin_login(e: &Engines, data_dir: &Path, password: &str) -> bool {
     let email = Arc::new(
         hearth::identity::email::EmailService::new(
@@ -247,12 +222,9 @@ async fn cli_export_and_offline_restore_bring_back_operator_console_access() {
     let dir = tempfile::tempdir().expect("tempdir");
     let origin = dir.path().join("origin");
     seed_source_store(&origin);
-    // The origin's engines are dropped, but its storage lock is per-process;
-    // the child process reads a copy.
     let source = dir.path().join("source");
     copy_dir(&origin, &source);
 
-    // A production-shaped archive: signed, audit included.
     let key_file = dir.path().join("backup-signing.pem");
     let (code, out) = hearth(&[
         os("backup"),
@@ -281,7 +253,6 @@ async fn cli_export_and_offline_restore_bring_back_operator_console_access() {
     ]);
     assert_eq!(code, Some(0), "backup create: {out}");
 
-    // Rebuilt node: an empty data directory.
     let restored = dir.path().join("restored");
     let (code, out) = hearth(&[
         os("backup"),
@@ -302,7 +273,6 @@ async fn cli_export_and_offline_restore_bring_back_operator_console_access() {
         "the restore must say the operator console was restored and where to sign in: {out}"
     );
 
-    // Start on the restored store and sign in with the ORIGINAL credentials.
     let e = open(&restored);
     assert!(
         e.identity
@@ -315,16 +285,12 @@ async fn cli_export_and_offline_restore_bring_back_operator_console_access() {
         admin_login(&e, &restored, OPERATOR_PASSWORD).await,
         "the operator must sign in to the console with the original password"
     );
-    // Control: the form really checks the password.
     assert!(
         !admin_login(&e, &restored, &wrong_password()).await,
         "a wrong password must not sign in"
     );
 }
 
-/// An archive without the system realm (`--realm tenant`, or a v1.6.11 HTTP
-/// export) still restores without error, and the restore does not claim the
-/// operator console came back.
 #[tokio::test]
 async fn an_archive_without_the_system_realm_restores_and_says_so() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -375,8 +341,6 @@ fn system_key(dir: &Path) -> Vec<u8> {
         .expect("system key")
 }
 
-/// Writes a signed full archive of a freshly seeded store, returning the
-/// archive, the verify key and the source's system signing key.
 fn signed_full_archive(dir: &Path) -> (std::path::PathBuf, String, Vec<u8>) {
     let origin = dir.join("origin");
     seed_source_store(&origin);
@@ -411,8 +375,6 @@ fn signed_full_archive(dir: &Path) -> (std::path::PathBuf, String, Vec<u8>) {
     (archive, verify_key, key)
 }
 
-/// A data directory whose system realm already holds an operator (so its
-/// signing key is live), copied so the CLI child can take its lock.
 fn live_target(dir: &Path, name: &str) -> std::path::PathBuf {
     let seeded = dir.join(format!("{name}-seed"));
     {
@@ -430,9 +392,6 @@ fn live_target(dir: &Path, name: &str) -> std::path::PathBuf {
     target
 }
 
-/// `--mode overwrite` replaces the operators of a live system realm but keeps
-/// its signing key — the key every live operator token is signed with.
-/// Replacing it takes `--replace-system-signing-key` as well.
 #[tokio::test]
 async fn replacing_a_live_system_signing_key_takes_the_explicit_flag() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -484,18 +443,11 @@ async fn replacing_a_live_system_signing_key_takes_the_explicit_flag() {
     );
 }
 
-/// The closing message is based on what the restore actually did. Restoring
-/// the system realm into a store that already holds the archived operator
-/// (skip mode) brings back no operator from the archive and keeps the live
-/// key: the restore must say operator access did NOT come back from the
-/// archive, rather than that the archived operators sign in with their
-/// original passwords.
 #[tokio::test]
 async fn the_cli_says_when_operator_access_did_not_come_back() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (archive, verify_key, _) = signed_full_archive(dir.path());
 
-    // Fresh directory: the archived operator comes back.
     let fresh = dir.path().join("fresh");
     let (code, out) = hearth(&[
         os("backup"),
@@ -516,8 +468,6 @@ async fn the_cli_says_when_operator_access_did_not_come_back() {
         "and that the archived key was installed: {out}"
     );
 
-    // The same archive again, into the store it just produced: every operator
-    // already exists and is kept.
     let again = dir.path().join("again");
     copy_dir(&fresh, &again);
     let (code, out) = hearth(&[
@@ -540,8 +490,6 @@ async fn the_cli_says_when_operator_access_did_not_come_back() {
     );
 }
 
-/// #648: `hearth backup create` records its completion time in the data
-/// directory, so the server's backup-time gauge also covers offline backups.
 #[test]
 fn an_offline_backup_records_its_completion_time() {
     use hearth::backup::marker::{last_success, BackupSource};
@@ -580,8 +528,6 @@ fn an_offline_backup_records_its_completion_time() {
     assert_eq!(last_success(&source, BackupSource::Online), None);
 }
 
-/// `hearth backup create` wraps the archive key with `HEARTH_BACKUP_PASSPHRASE`,
-/// not with the storage master key, and refuses to run without it (#649).
 #[tokio::test]
 async fn a_cli_backup_uses_the_backup_passphrase_and_refuses_without_it() {
     let dir = tempfile::tempdir().expect("tempdir");

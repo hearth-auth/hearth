@@ -1,28 +1,3 @@
-//! Adversarial JWT token suite — HEA-196
-//!
-//! Tests every JWT consumer (validate_token, refresh_tokens, introspect_token,
-//! revoke_token) against each negative path from the threat model:
-//! alg confusion (none, HS256), cross-realm replay, expired token, future-dated iat.
-//!
-//! ## Threat model
-//!
-//! | Attack                  | validate_token | refresh_tokens | introspect_token | revoke_token |
-//! |-------------------------|:--------------:|:--------------:|:----------------:|:------------:|
-//! | alg:none forgery        | tested         | tested         | tested           | tested       |
-//! | HS256 key confusion     | tested         | tested         | (implicit)       | (implicit)   |
-//! | Expired access token    | tokens.rs      | tested         | tested           | —            |
-//! | Cross-realm replay      | tokens.rs      | tested         | tested           | tested       |
-//! | Future-dated iat        | tested (risk)  | —              | —                | —            |
-//! | Tampered payload        | tokens.rs      | tokens.rs      | tokens.rs        | tokens.rs    |
-//! | Revoked JTI (cc)        | oauth.rs       | —              | tested           | —            |
-//! | Suspended/archived realm| tested (HEA-544)| —             | —                | —            |
-//!
-//! ## aud claim validation (HEA-239 — resolved)
-//!
-//! `validate_token`, `refresh_tokens`, and `introspect_token` now all enforce
-//! RFC 7519 §4.1.3: `claims.aud.contains(&config.token.audience)` is checked
-//! after `tid`. Tests in the `wrong_aud_*` section verify this enforcement.
-
 mod common;
 
 use base64::Engine as _;
@@ -33,7 +8,6 @@ use hearth::identity::{
     TokenIntrospectionRequest, TokenRevocationRequest, UpdateRealmRequest, User,
 };
 
-// PKCE helpers shared by the auth-code tests below.
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -41,7 +15,6 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 const ADV_PKCE_VERIFIER: &str = "AdvTestVerifierForHEASEC22ConurrentTest_ABCDEF";
 
-/// Registers a minimal public OAuth client for adversarial tests.
 fn register_adv_client(
     engine: &dyn hearth::identity::IdentityEngine,
     realm: &RealmId,
@@ -60,8 +33,6 @@ fn register_adv_client(
         )
         .expect("register client")
 }
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn make_realm(engine: &impl hearth::identity::IdentityEngine) -> RealmId {
     engine
@@ -90,10 +61,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-/// Builds an `alg:none` token from the payload of any valid token.
-///
-/// The header is replaced with `{"alg":"none","typ":"JWT"}` and the signature
-/// field is set to the empty string, matching the canonical alg=none bypass.
 fn forge_alg_none(valid_token: &str) -> String {
     let parts: Vec<&str> = valid_token.split('.').collect();
     assert_eq!(parts.len(), 3, "token must have three dot-separated parts");
@@ -102,23 +69,16 @@ fn forge_alg_none(valid_token: &str) -> String {
     format!("{}.{}.", header, parts[1])
 }
 
-/// Builds an `HS256`-claimed token from the payload of any valid token.
-///
-/// The signature is garbage bytes — the alg-check in `verify_token_signature`
-/// fires before ring's Ed25519 verifier, so any non-EdDSA alg is rejected
-/// regardless of signature content. This test proves that invariant.
 fn forge_hs256(valid_token: &str) -> String {
     let parts: Vec<&str> = valid_token.split('.').collect();
     assert_eq!(parts.len(), 3, "token must have three dot-separated parts");
     let header =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    // Public key bytes used as HMAC secret — the classic key-confusion payload.
     let fake_sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(b"hs256-key-confusion-garbage-not-a-real-hmac");
     format!("{}.{}.{}", header, parts[1], fake_sig)
 }
 
-/// Returns an engine backed by a controllable `FakeClock` for expiry tests.
 async fn engine_with_fake_clock() -> (
     impl hearth::identity::IdentityEngine,
     std::sync::Arc<hearth::core::FakeClock>,
@@ -161,13 +121,6 @@ async fn engine_with_fake_clock() -> (
     (engine, clock, temp)
 }
 
-// ── alg:none — validate_token ─────────────────────────────────────────────────
-
-/// Vulnerability class: Algorithm Confusion / alg:none bypass (OWASP A2)
-///
-/// An unsigned token with a valid payload must be rejected by validate_token.
-/// Defense: `verify_token_signature` checks `header.alg == "EdDSA"` before
-/// invoking ring's Ed25519 verifier.
 #[tokio::test]
 async fn alg_none_rejected_by_validate_token() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -190,11 +143,6 @@ async fn alg_none_rejected_by_validate_token() {
     );
 }
 
-// ── alg:none — userinfo ───────────────────────────────────────────────────────
-
-/// An alg:none access token presented to userinfo must return an error.
-/// userinfo delegates to validate_token, which rejects alg:none at the
-/// crypto layer; the error propagates as an identity error (not a panic).
 #[tokio::test]
 async fn alg_none_rejected_by_userinfo() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -217,9 +165,6 @@ async fn alg_none_rejected_by_userinfo() {
     );
 }
 
-// ── alg:none — refresh_tokens ─────────────────────────────────────────────────
-
-/// An alg:none refresh token must be rejected by refresh_tokens.
 #[tokio::test]
 async fn alg_none_rejected_by_refresh_tokens() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -244,10 +189,6 @@ async fn alg_none_rejected_by_refresh_tokens() {
     );
 }
 
-// ── alg:none — introspect_token ───────────────────────────────────────────────
-
-/// An alg:none token presented to introspect_token must return inactive, not
-/// active. RFC 7662: cryptographically invalid tokens → `{"active": false}`.
 #[tokio::test]
 async fn alg_none_on_introspect_returns_inactive() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -280,10 +221,6 @@ async fn alg_none_on_introspect_returns_inactive() {
     );
 }
 
-// ── alg:none — revoke_token ───────────────────────────────────────────────────
-
-/// An alg:none token presented to revoke_token must silently succeed (RFC 7009:
-/// invalid tokens → 200 OK) without revoking any real session.
 #[tokio::test]
 async fn alg_none_on_revoke_is_silent_noop() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -299,7 +236,6 @@ async fn alg_none_on_revoke_is_silent_noop() {
         .expect("tokens");
 
     let forged = forge_alg_none(pair.access_token());
-    // revoke_token must return Ok — not an error.
     harness
         .identity()
         .revoke_token(
@@ -312,7 +248,6 @@ async fn alg_none_on_revoke_is_silent_noop() {
         )
         .expect("revoke of alg:none token must silently succeed (RFC 7009)");
 
-    // The real session must be untouched — assert on claims, not just Ok.
     let claims = harness
         .identity()
         .validate_token(&realm, pair.access_token())
@@ -330,13 +265,6 @@ async fn alg_none_on_revoke_is_silent_noop() {
     assert_eq!(claims.token_type, "access", "token_type must be 'access'");
 }
 
-// ── HS256 key confusion — validate_token ─────────────────────────────────────
-
-/// Vulnerability class: JWT Algorithm Confusion — HS256 vs EdDSA
-///
-/// An attacker uses the Ed25519 public key bytes as an HMAC-SHA256 secret to
-/// forge a token.  `verify_token_signature` must reject HS256-claimed tokens
-/// before attempting signature verification.
 #[tokio::test]
 async fn hs256_forgery_rejected_by_validate_token() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -359,10 +287,6 @@ async fn hs256_forgery_rejected_by_validate_token() {
     );
 }
 
-// ── HS256 key confusion — introspect_token ────────────────────────────────────
-
-/// An HS256-claimed token presented to introspect_token must return inactive.
-/// Defense: alg check fires before signature verification.
 #[tokio::test]
 async fn hs256_forgery_on_introspect_returns_inactive() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -395,8 +319,6 @@ async fn hs256_forgery_on_introspect_returns_inactive() {
     );
 }
 
-// ── HS256 key confusion — refresh_tokens ─────────────────────────────────────
-
 #[tokio::test]
 async fn hs256_forgery_rejected_by_refresh_tokens() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -421,10 +343,6 @@ async fn hs256_forgery_rejected_by_refresh_tokens() {
     );
 }
 
-// ── Expiry — refresh_tokens ───────────────────────────────────────────────────
-
-/// An expired refresh token must be rejected by refresh_tokens.
-/// Clock is advanced past the refresh-token TTL (≥30 days default).
 #[tokio::test]
 async fn expired_refresh_token_rejected() {
     use hearth::identity::IdentityEngine;
@@ -451,7 +369,6 @@ async fn expired_refresh_token_rejected() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // Advance clock past 31 days to expire the refresh token.
     clock.advance(31 * 24 * 3600 * 1_000_000);
 
     let result = engine.refresh_tokens(&realm, pair.refresh_token(), None, None);
@@ -461,9 +378,6 @@ async fn expired_refresh_token_rejected() {
     );
 }
 
-// ── Expiry — introspect_token ─────────────────────────────────────────────────
-
-/// An expired access token must introspect as inactive.
 #[tokio::test]
 async fn expired_token_introspects_inactive() {
     use hearth::identity::IdentityEngine;
@@ -490,7 +404,6 @@ async fn expired_token_introspects_inactive() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // Advance past the 900-second access-token TTL.
     clock.advance(901 * 1_000_000);
 
     let response = engine
@@ -509,11 +422,6 @@ async fn expired_token_introspects_inactive() {
     );
 }
 
-// ── Cross-realm replay — validate_token ──────────────────────────────────────
-
-/// A token issued in realm A must not be accepted by validate_token in realm B.
-/// Defense: `verify_token_signature_for_realm` uses realm B's key; the signature
-/// (made with realm A's key) fails verification.
 #[tokio::test]
 async fn cross_realm_replay_rejected_by_validate_token() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -539,9 +447,6 @@ async fn cross_realm_replay_rejected_by_validate_token() {
     );
 }
 
-// ── Per-realm issuer round-trip — HEA-1712 regression ────────────────────────
-
-/// Decodes a JWT payload segment to UTF-8 without verifying the signature.
 fn decode_jwt_payload(token: &str) -> String {
     let payload_b64 = token.split('.').nth(1).expect("jwt payload segment");
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -550,15 +455,6 @@ fn decode_jwt_payload(token: &str) -> String {
     String::from_utf8(bytes).expect("utf8 payload")
 }
 
-/// A freshly issued access token carries a per-realm issuer URL
-/// (`{oidc.issuer}/realms/{name}`) and MUST validate successfully.
-///
-/// Regression for HEA-1712: HEA-SEC-22 added an exact issuer check against the
-/// flat `token.issuer` (`"hearth"`), which rejected every real token because
-/// issuance derives `iss` from `oidc.issuer` via `realm_issuer_url`.
-/// `validate_token` must accept an issuer under the configured `oidc.issuer`
-/// base while still rejecting foreign issuers (covered by the cross-realm and
-/// alg-confusion suites above).
 #[tokio::test]
 async fn per_realm_issuer_token_validates() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -573,14 +469,12 @@ async fn per_realm_issuer_token_validates() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // The token must carry a per-realm URL issuer, not the flat "hearth".
     let payload = decode_jwt_payload(pair.access_token());
     assert!(
         payload.contains("/realms/"),
         "issued access token should carry a per-realm issuer URL, payload: {payload}"
     );
 
-    // And validate_token must accept that per-realm issuer (the HEA-1712 fix).
     let claims = harness
         .identity()
         .validate_token(&realm, pair.access_token())
@@ -592,13 +486,6 @@ async fn per_realm_issuer_token_validates() {
     );
 }
 
-// ── Cross-realm replay — refresh_tokens ──────────────────────────────────────
-
-/// Vulnerability class: Cross-realm token replay
-///
-/// A token issued in realm A must not be accepted by refresh_tokens in realm B.
-/// Defense: `verify_token_signature_for_realm` looks up realm B's signing key;
-/// since the token was signed with realm A's key, the signature check fails.
 #[tokio::test]
 async fn cross_realm_replay_on_refresh_tokens() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -615,7 +502,6 @@ async fn cross_realm_replay_on_refresh_tokens() {
         .issue_tokens(&realm_a, user.id(), session.id())
         .expect("tokens");
 
-    // Present realm_A's refresh token to realm_B's refresh endpoint.
     let result = harness
         .identity()
         .refresh_tokens(&realm_b, pair.refresh_token(), None, None);
@@ -625,9 +511,6 @@ async fn cross_realm_replay_on_refresh_tokens() {
     );
 }
 
-// ── Cross-realm replay — introspect_token ────────────────────────────────────
-
-/// A token issued in realm A introspected against realm B must return inactive.
 #[tokio::test]
 async fn cross_realm_replay_on_introspect_returns_inactive() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -661,11 +544,6 @@ async fn cross_realm_replay_on_introspect_returns_inactive() {
     );
 }
 
-// ── Cross-realm replay — revoke_token ────────────────────────────────────────
-
-/// A token from realm A presented to realm B's revoke endpoint must silently
-/// succeed without revoking the real session in realm A (RFC 7009 §2.2: invalid
-/// tokens → 200 OK, no error disclosure).
 #[tokio::test]
 async fn cross_realm_revoke_is_silent_noop() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -682,7 +560,6 @@ async fn cross_realm_revoke_is_silent_noop() {
         .issue_tokens(&realm_a, user.id(), session.id())
         .expect("tokens");
 
-    // Attempt revocation against realm B — must not error.
     harness
         .identity()
         .revoke_token(
@@ -695,7 +572,6 @@ async fn cross_realm_revoke_is_silent_noop() {
         )
         .expect("cross-realm revoke must silently succeed (RFC 7009)");
 
-    // The session in realm A must be unaffected — assert on claims, not just Ok.
     let claims = harness
         .identity()
         .validate_token(&realm_a, pair.access_token())
@@ -713,12 +589,6 @@ async fn cross_realm_revoke_is_silent_noop() {
     assert_eq!(claims.token_type, "access", "token_type must be 'access'");
 }
 
-// ── Revoked JTI replay — introspect_token ────────────────────────────────────
-
-/// A revoked access token must introspect as inactive even when the session
-/// has been deleted.  This covers the code path where `validate_token` would
-/// fail for a missing session but `introspect_token` must also return inactive
-/// for a token whose session no longer exists.
 #[tokio::test]
 async fn revoked_session_token_introspects_inactive() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -733,7 +603,6 @@ async fn revoked_session_token_introspects_inactive() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // Revoke via the official revocation endpoint.
     harness
         .identity()
         .revoke_token(
@@ -746,7 +615,6 @@ async fn revoked_session_token_introspects_inactive() {
         )
         .expect("revoke");
 
-    // Introspect after revocation — must return inactive.
     let response = harness
         .identity()
         .introspect_token(
@@ -764,16 +632,6 @@ async fn revoked_session_token_introspects_inactive() {
     );
 }
 
-// ── V2: future-dated iat — validate_token (T11) ──────────────────────────────
-
-/// Vulnerability class: Future-dated `iat` (V2, Medium severity — HEA-196)
-///
-/// A token issued at a future time (clock skewed forward at issuance) must be
-/// rejected by validate_token when the validator's clock is behind the token's
-/// iat by more than CLOCK_SKEW_SECS (60 s).
-///
-/// Test approach: use FakeClock to issue a token at time T+3600, then rewind
-/// the clock to T. iat (T+3600) > now (T) + 60 s → InvalidToken.
 #[tokio::test]
 async fn future_iat_rejected_by_validate_token() {
     use hearth::identity::IdentityEngine;
@@ -781,7 +639,6 @@ async fn future_iat_rejected_by_validate_token() {
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
 
-    // Advance clock 1 hour into the future, then issue a token.
     clock.advance(3600 * 1_000_000);
     let user = engine
         .create_user(
@@ -802,7 +659,6 @@ async fn future_iat_rejected_by_validate_token() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // Rewind clock back 1 hour so iat is 3600 s ahead of validator time.
     clock.advance(-3600 * 1_000_000);
 
     let result = engine.validate_token(&realm, pair.access_token());
@@ -812,9 +668,6 @@ async fn future_iat_rejected_by_validate_token() {
     );
 }
 
-// ── V2: future-dated iat — refresh_tokens (T12) ──────────────────────────────
-
-/// A refresh token with a future iat must be rejected by refresh_tokens.
 #[tokio::test]
 async fn future_iat_rejected_by_refresh_tokens() {
     use hearth::identity::IdentityEngine;
@@ -851,9 +704,6 @@ async fn future_iat_rejected_by_refresh_tokens() {
     );
 }
 
-// ── V2: future-dated iat — introspect_token (T13) ────────────────────────────
-
-/// A token with a future iat must introspect as inactive.
 #[tokio::test]
 async fn future_iat_introspects_inactive() {
     use hearth::identity::IdentityEngine;
@@ -899,10 +749,6 @@ async fn future_iat_introspects_inactive() {
     );
 }
 
-// ── V2: boundary — token within clock skew tolerance accepted ─────────────────
-
-/// Tokens with iat within CLOCK_SKEW_SECS (60 s) of now must still be accepted.
-/// This confirms the skew window is a tolerance, not a hard future-ban.
 #[tokio::test]
 async fn token_within_clock_skew_accepted() {
     use hearth::identity::IdentityEngine;
@@ -910,7 +756,6 @@ async fn token_within_clock_skew_accepted() {
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
 
-    // Issue token 30 seconds in the future (within the 60 s skew window).
     clock.advance(30 * 1_000_000);
     let user = engine
         .create_user(
@@ -931,7 +776,6 @@ async fn token_within_clock_skew_accepted() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // Roll back 30 s so iat is exactly 30 s ahead of validator — within tolerance.
     clock.advance(-30 * 1_000_000);
 
     let claims = engine
@@ -950,14 +794,6 @@ async fn token_within_clock_skew_accepted() {
     assert_eq!(claims.token_type, "access", "token_type must be 'access'");
 }
 
-// ── aud claim enforcement (HEA-239) ──────────────────────────────────────────
-
-/// Builds an identity engine with a custom token audience, sharing `storage`
-/// and `clock` so the realm Ed25519 keys are identical across both engines.
-///
-/// This lets tests issue a token with audience "hearth" from one engine and
-/// present it to a second engine expecting "other-service" — the signature
-/// is cryptographically valid, so any rejection comes from the aud check.
 fn build_engine_for_aud_test(
     storage: std::sync::Arc<dyn hearth::storage::StorageEngine>,
     clock: std::sync::Arc<dyn hearth::core::Clock>,
@@ -991,11 +827,6 @@ fn build_engine_for_aud_test(
     .expect("engine")
 }
 
-/// RFC 7519 §4.1.3 — wrong audience access token rejected by validate_token.
-///
-/// Engine A issues a token (aud="hearth"). Engine B expects aud="other-service".
-/// Both share the same storage so the realm key is identical — the token is
-/// cryptographically valid; rejection comes solely from the semantic aud check.
 #[tokio::test]
 async fn wrong_aud_rejected_by_validate_token() {
     use hearth::core::{FakeClock, Timestamp};
@@ -1062,7 +893,6 @@ async fn wrong_aud_rejected_by_validate_token() {
     );
 }
 
-/// RFC 7519 §4.1.3 — wrong audience refresh token rejected by refresh_tokens.
 #[tokio::test]
 async fn wrong_aud_rejected_by_refresh_tokens() {
     use hearth::core::{FakeClock, Timestamp};
@@ -1115,7 +945,6 @@ async fn wrong_aud_rejected_by_refresh_tokens() {
     );
 }
 
-/// RFC 7519 §4.1.3 — wrong audience access token introspects as inactive.
 #[tokio::test]
 async fn wrong_aud_introspects_inactive() {
     use hearth::core::{FakeClock, Timestamp};
@@ -1177,8 +1006,6 @@ async fn wrong_aud_introspects_inactive() {
     );
 }
 
-// ── Realm status — validate_token (HEA-544) ──────────────────────────────────
-
 fn setup_registered_realm(id: &dyn hearth::identity::IdentityEngine) -> hearth::core::RealmId {
     let realm = id
         .create_realm(&CreateRealmRequest {
@@ -1203,11 +1030,6 @@ fn create_user_in_realm(id: &dyn hearth::identity::IdentityEngine, realm: &Realm
     .expect("create user")
 }
 
-/// Vulnerability class: Missing authorization check (OWASP API6 — Broken
-/// Function-Level Authorization). A suspended realm must not accept tokens.
-///
-/// Defense: `validate_token` fetches the realm after signature verification
-/// and returns `RealmSuspended` if status is not `Active`.
 #[tokio::test]
 async fn validate_token_rejected_for_suspended_realm() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1221,7 +1043,6 @@ async fn validate_token_rejected_for_suspended_realm() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    // Token validates before suspension.
     id.validate_token(&realm, pair.access_token())
         .expect("token must be valid before suspension");
 
@@ -1243,8 +1064,6 @@ async fn validate_token_rejected_for_suspended_realm() {
     );
 }
 
-/// Archived realms must also reject tokens — archiving is a stronger form
-/// of decommission and must not leave any authentication surface active.
 #[tokio::test]
 async fn validate_token_rejected_for_archived_realm() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1276,8 +1095,6 @@ async fn validate_token_rejected_for_archived_realm() {
     );
 }
 
-/// Suspending a realm must also revoke all active sessions so that the
-/// session-validity check inside validate_token provides defense-in-depth.
 #[tokio::test]
 async fn suspend_realm_revokes_sessions() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1288,7 +1105,6 @@ async fn suspend_realm_revokes_sessions() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("session");
 
-    // Confirm session is live before suspension.
     id.get_session(&realm, session.id())
         .expect("get_session must not error before suspend")
         .expect("session must exist before suspension");
@@ -1302,7 +1118,6 @@ async fn suspend_realm_revokes_sessions() {
     )
     .expect("suspend realm");
 
-    // get_session returns None for revoked sessions (enumeration resistance).
     let after = id
         .get_session(&realm, session.id())
         .expect("get_session must not error after suspend");
@@ -1312,17 +1127,6 @@ async fn suspend_realm_revokes_sessions() {
     );
 }
 
-// ── Token substitution — ID token presented to introspect (HEA-SEC-22) ────────
-
-/// Vulnerability class: Token Substitution (OAUTH-08 / HEA-SEC-22).
-///
-/// An ID token is a cryptographically valid Hearth-signed JWT, but it must
-/// NEVER introspect as `active: true`. Resource servers using introspection
-/// to guard API access would incorrectly accept it as a bearer credential
-/// if the endpoint returned active for non-access token_types.
-///
-/// Fix: `introspect_token_inner` now rejects any token whose `token_type`
-/// claim is not `"access"` before reaching the active-response path.
 #[tokio::test]
 async fn id_token_on_introspect_returns_inactive() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1330,7 +1134,6 @@ async fn id_token_on_introspect_returns_inactive() {
     let user = create_user(&harness, &realm);
     let client = register_adv_client(harness.identity(), &realm);
 
-    // Full auth code exchange — the only path that issues an ID token.
     let auth = harness
         .identity()
         .authorize(
@@ -1371,7 +1174,6 @@ async fn id_token_on_introspect_returns_inactive() {
         )
         .expect("exchange code");
 
-    // Confirm the access token introspects as active (baseline).
     let access_resp = harness
         .identity()
         .introspect_token(
@@ -1388,7 +1190,6 @@ async fn id_token_on_introspect_returns_inactive() {
         "access token baseline must introspect as active"
     );
 
-    // Present the ID token — must be inactive (token substitution rejected).
     let id_resp = harness
         .identity()
         .introspect_token(
@@ -1406,24 +1207,6 @@ async fn id_token_on_introspect_returns_inactive() {
     );
 }
 
-// ── TOCTOU — concurrent auth code exchange (HEA-SEC-22) ──────────────────────
-
-/// Vulnerability class: TOCTOU on authorization code single-use (OAUTH-06 /
-/// HEA-SEC-22).
-///
-/// Two threads race to exchange the same authorization code. The single-use
-/// claim (one replicated put-if-absent as the first write) gives at most one
-/// winner — the concurrent second request loses the claim and returns
-/// `InvalidAuthorizationCode`.
-///
-/// The second request is a second use of the code, so it also ends the grant
-/// of the first exchange (RFC 6749 §4.1.2, #783): when the two overlap, the
-/// winner sees the reuse mark and refuses too; when they do not, the winner's
-/// tokens are revoked. No token of the code stays valid.
-///
-/// Historically the code set `used = true` after all token-issuance work,
-/// giving a race window where both requests could pass the check before
-/// either wrote the flag back.
 #[tokio::test]
 async fn concurrent_auth_code_exchange_only_one_succeeds() {
     use std::sync::{Arc, Barrier};
@@ -1468,7 +1251,6 @@ async fn concurrent_auth_code_exchange_only_one_succeeds() {
             let client_id = client.client_id().clone();
             let code = code.clone();
             std::thread::spawn(move || {
-                // Both threads reach this point before either calls exchange.
                 barrier.wait();
                 engine.exchange_authorization_code(
                     &realm,
@@ -1499,7 +1281,6 @@ async fn concurrent_auth_code_exchange_only_one_succeeds() {
     );
     for r in &results {
         match r {
-            // The winner's tokens do not survive the second use (#783).
             Ok(tokens) => assert!(
                 harness
                     .identity()

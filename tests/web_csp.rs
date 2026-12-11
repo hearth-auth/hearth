@@ -1,14 +1,3 @@
-//! CSP hardening acceptance tests (HEA-630).
-//!
-//! Verifies that the Content-Security-Policy header on `/ui/**` routes:
-//! - contains no `'unsafe-inline'`
-//! - contains no third-party origins (cdn.jsdelivr.net, fonts.googleapis.com, etc.)
-//! - restricts `base-uri` to `'self'`
-//!
-//! Also verifies that the self-hosted assets (admin.js, components.js, fonts) are served
-//! with the correct Content-Type, and that alpine.min.js and hyperscript.min.js are no
-//! longer served (HEA-850, HEA-1049).
-
 mod common;
 
 use std::sync::Arc;
@@ -92,11 +81,6 @@ fn make_web_state() -> WebState {
     .with_dev_mode(true)
 }
 
-// ---------------------------------------------------------------------------
-// CSP header assertions
-// ---------------------------------------------------------------------------
-
-/// Fetches the CSP header value from the given URI.
 async fn get_csp(state: WebState, uri: &str) -> String {
     let app = web::router(state);
     let resp = app
@@ -119,7 +103,6 @@ async fn get_csp(state: WebState, uri: &str) -> String {
 async fn csp_script_src_no_unsafe_inline_on_login() {
     let csp = get_csp(make_web_state(), "/ui/login").await;
     assert!(!csp.is_empty(), "CSP header must be present");
-    // Alpine removed (HEA-850): neither unsafe-eval nor unsafe-inline should appear.
     assert!(
         !csp.contains("'unsafe-eval'"),
         "CSP must not allow unsafe-eval: {csp}"
@@ -165,9 +148,6 @@ async fn csp_frame_ancestors_none() {
     );
 }
 
-/// M1 (HEA-1757): the CSP must pin `object-src` to `'none'` (blocks plugin/embed
-/// vectors) and `form-action` to `'self'` (blocks exfiltration via attacker-set
-/// form targets). Regression guard — fails against the pre-HEA-1757 directive set.
 #[tokio::test]
 async fn csp_object_src_and_form_action_hardened() {
     let csp = get_csp(make_web_state(), "/ui/login").await;
@@ -181,13 +161,8 @@ async fn csp_object_src_and_form_action_hardened() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Self-hosted asset serving
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn alpine_js_not_served() {
-    // Alpine removed in HEA-850 — the route should now 404.
     let app = web::router(make_web_state());
     let resp = app
         .oneshot(
@@ -208,7 +183,6 @@ async fn alpine_js_not_served() {
 
 #[tokio::test]
 async fn hyperscript_js_not_served() {
-    // Hyperscript removed in HEA-1049 — the route must now return 404.
     let app = web::router(make_web_state());
     let resp = app
         .oneshot(
@@ -229,7 +203,6 @@ async fn hyperscript_js_not_served() {
 
 #[tokio::test]
 async fn components_js_served() {
-    // components.js backs data-component attributes (HEA-1049).
     let app = web::router(make_web_state());
     let resp = app
         .oneshot(
@@ -311,11 +284,6 @@ async fn font_files_served_with_woff2_content_type() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// #820: no inline event handlers in templates
-// ---------------------------------------------------------------------------
-
-/// Every `.html` file under `dir` and its subdirectories.
 fn html_files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read dir") {
         let path = entry.expect("dir entry").path();
@@ -327,8 +295,6 @@ fn html_files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The inline event handler attributes (`onclick=`, `onsubmit=`, ...) in
-/// `text`, as `line: attribute` strings.
 fn inline_handlers(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for (n, line) in text.lines().enumerate() {
@@ -350,9 +316,6 @@ fn inline_handlers(text: &str) -> Vec<String> {
     found
 }
 
-/// The CSP (`script-src 'self'`) blocks an inline event handler, so the
-/// browser never runs it. Before #820, the session revoke form had an
-/// `onsubmit=` confirm and the raw config editor had an `onclick=` reset.
 #[test]
 fn no_template_has_an_inline_event_handler() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
@@ -385,8 +348,6 @@ fn the_inline_handler_scan_finds_a_handler() {
     );
 }
 
-/// The raw config editor's reset button gets its listener from
-/// `admin.js`, which calls `resetRawEditor`.
 #[test]
 fn the_raw_editor_reset_button_has_a_listener() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

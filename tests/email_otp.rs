@@ -1,15 +1,3 @@
-//! Integration tests for Email OTP MFA (HEA-1329).
-//!
-//! Covers:
-//! - `issue_email_otp` → `verify_email_otp` round-trip with correct code succeeds.
-//! - Wrong code returns `InvalidEmailOtp`.
-//! - Expired OTP returns `InvalidEmailOtp`.
-//! - Replay after successful verify returns `InvalidEmailOtp` (single-use).
-//! - Attempt exhaustion returns `InvalidEmailOtp`.
-//! - `email_otp_expiry_seconds` realm config overrides the module default.
-//! - `RequiredAction::EnrollEmailOtp` serializes/deserializes correctly.
-//! - `User.email_otp_enabled()` starts `false`; after successful enrollment it is `true`.
-
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -19,12 +7,6 @@ use hearth::identity::{
     RealmConfig, RequiredAction, UpdateUserRequest,
 };
 
-// ---------------------------------------------------------------------------
-// Test-only capturing email sender
-// ---------------------------------------------------------------------------
-
-/// An [`EmailSender`] that records every outgoing message.
-/// Used to extract the OTP code from the email body.
 struct CapturingEmailSender {
     messages: Mutex<Vec<EmailMessage>>,
 }
@@ -36,14 +18,10 @@ impl CapturingEmailSender {
         })
     }
 
-    /// Extracts the 6-digit OTP code from the last sent email body.
-    ///
-    /// Looks for a 6-digit sequence in the text body.
     fn last_otp_code(&self) -> Option<String> {
         #[allow(clippy::unwrap_used)]
         let guard = self.messages.lock().unwrap();
         let body = guard.last()?.text_body.clone();
-        // Find the 6-digit code — the format is "Your ... code is: NNNNNN"
         body.rsplit_once(": ")
             .map(|(_, rest)| rest.trim().chars().take(6).collect())
     }
@@ -56,10 +34,6 @@ impl EmailSender for CapturingEmailSender {
         Ok(())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Test helpers
-// ---------------------------------------------------------------------------
 
 const HMAC_KEY: &[u8] = b"test-email-otp-hmac-key-not-for-prod";
 
@@ -81,10 +55,6 @@ fn make_email_service(sender: Arc<CapturingEmailSender>) -> hearth::identity::Em
     )
     .expect("EmailService::new")
 }
-
-// ---------------------------------------------------------------------------
-// A code proves possession of the address it was sent to, and no other
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_otp_does_not_verify_for_a_different_address() {
@@ -122,10 +92,6 @@ async fn email_otp_does_not_verify_for_a_different_address() {
         "expected InvalidEmailOtp, got {err:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-1: issue_email_otp → verify_email_otp round-trip succeeds
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_otp_issue_verify_round_trip() {
@@ -171,10 +137,6 @@ async fn email_otp_issue_verify_round_trip() {
         .expect("verify_email_otp with correct code must succeed");
 }
 
-// ---------------------------------------------------------------------------
-// AC-2: Wrong code returns InvalidEmailOtp
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn email_otp_wrong_code_returns_invalid() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -209,10 +171,6 @@ async fn email_otp_wrong_code_returns_invalid() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// AC-3: Expired OTP returns InvalidEmailOtp
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn email_otp_expired_returns_invalid() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -226,7 +184,6 @@ async fn email_otp_expired_returns_invalid() {
 
     let sender = CapturingEmailSender::new();
     let svc = make_email_service(sender.clone());
-    // Issue at t=0, but verify at t >> expiry
     let issue_ts = 100u64;
 
     let nonce = harness
@@ -243,7 +200,6 @@ async fn email_otp_expired_returns_invalid() {
 
     let code = sender.last_otp_code().expect("code");
 
-    // 10 minutes + 1 second past issue time — well beyond the 10-minute TTL.
     let verify_ts = issue_ts + 10 * 60 + 1;
 
     let err = harness
@@ -263,10 +219,6 @@ async fn email_otp_expired_returns_invalid() {
         "expected InvalidEmailOtp for expired OTP, got {err:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-4: Replay returns InvalidEmailOtp (single-use)
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_otp_replay_fails() {
@@ -290,13 +242,11 @@ async fn email_otp_replay_fails() {
 
     let code = sender.last_otp_code().expect("code");
 
-    // First verify succeeds.
     harness
         .identity()
         .verify_email_otp(realm.id(), &nonce, "dave@example.com", &code, HMAC_KEY, now)
         .expect("first verify must succeed");
 
-    // Second verify with same nonce+code must fail (record deleted on success).
     let err = harness
         .identity()
         .verify_email_otp(realm.id(), &nonce, "dave@example.com", &code, HMAC_KEY, now)
@@ -307,10 +257,6 @@ async fn email_otp_replay_fails() {
         "expected InvalidEmailOtp for replay, got {err:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-5: Attempt exhaustion returns InvalidEmailOtp
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_otp_attempt_exhaustion_returns_invalid() {
@@ -339,7 +285,6 @@ async fn email_otp_attempt_exhaustion_returns_invalid() {
         "000000".to_string()
     };
 
-    // Exhaust all 5 attempts with wrong codes.
     for _ in 0..5 {
         let _ = harness.identity().verify_email_otp(
             realm.id(),
@@ -351,7 +296,6 @@ async fn email_otp_attempt_exhaustion_returns_invalid() {
         );
     }
 
-    // A subsequent attempt (even with the correct code) must fail.
     let err = harness
         .identity()
         .verify_email_otp(realm.id(), &nonce, "eve@example.com", &code, HMAC_KEY, now)
@@ -363,14 +307,9 @@ async fn email_otp_attempt_exhaustion_returns_invalid() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// AC-6: email_otp_expiry_seconds realm config overrides module default
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn email_otp_realm_expiry_override() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    // Set 60-second expiry (below the 10-minute module default).
     let realm = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -400,7 +339,6 @@ async fn email_otp_realm_expiry_override() {
 
     let code = sender.last_otp_code().expect("code");
 
-    // 61 seconds past issue time — expired under the realm override.
     let err = harness
         .identity()
         .verify_email_otp(
@@ -418,10 +356,6 @@ async fn email_otp_realm_expiry_override() {
         "expected InvalidEmailOtp after realm-level expiry, got {err:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-7: RequiredAction::EnrollEmailOtp serialization round-trip
-// ---------------------------------------------------------------------------
 
 #[test]
 fn required_action_enroll_email_otp_serde_round_trip() {
@@ -446,16 +380,6 @@ fn required_action_enroll_email_otp_path_segment() {
         Some(RequiredAction::EnrollEmailOtp)
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-8: User.email_otp_enabled() starts false; enrollment sets it true
-//
-// The engine's verify_email_otp only validates the OTP — it does NOT flip the
-// flag.  The web layer calls update_user(email_otp_enabled: Some(true)) after
-// a successful verify.  This test drives the full three-step enrollment flow
-// (issue → verify → update_user) so we prove that each step is functional
-// and that the flag persists correctly.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
@@ -487,7 +411,6 @@ async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
         "email_otp_enabled must be false on a fresh user"
     );
 
-    // Step 1: issue the OTP (simulates the web enrollment start).
     let sender = CapturingEmailSender::new();
     let svc = make_email_service(sender.clone());
     let now = now_unix_ts();
@@ -496,7 +419,6 @@ async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
         .issue_email_otp(realm.id(), user.email(), HMAC_KEY, &svc, None, now)
         .expect("issue_email_otp");
 
-    // Step 2: verify the OTP (simulates the user submitting the code).
     let code = sender
         .last_otp_code()
         .expect("CapturingEmailSender must have received the code");
@@ -505,7 +427,6 @@ async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
         .verify_email_otp(realm.id(), &nonce, user.email(), &code, HMAC_KEY, now)
         .expect("verify_email_otp must succeed with the correct code");
 
-    // Step 3: set the flag (the web layer's final enrollment step).
     let updated = harness
         .identity()
         .update_user(

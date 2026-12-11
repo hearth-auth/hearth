@@ -1,17 +1,3 @@
-//! §4.22#5 (task 22.14) — `client_credentials` must read `client_secret_basic`.
-//!
-//! Discovery advertises `client_secret_basic` in
-//! `token_endpoint_auth_methods_supported` and Dynamic Client Registration
-//! hands every client `"token_endpoint_auth_method": "client_secret_basic"`.
-//! A client that follows those instructions puts its credentials in the
-//! `Authorization: Basic` header and nothing in the body — but the
-//! `client_credentials` grant arm built its request out of `body.client_id` and
-//! `body.client_secret` alone, so the secret arrived empty and the exchange
-//! failed with `invalid_client_secret`.
-//!
-//! Both the global `/token` and the realm-scoped `/realms/{realm}/token`
-//! endpoints carry the arm, so both are covered here.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -57,9 +43,6 @@ async fn fixture() -> Fixture {
                 client_secret: Some(SECRET.to_string()),
                 grant_types: vec!["client_credentials".to_string()],
                 require_consent: false,
-                // A machine-to-machine client. First-party so the exchange does
-                // not additionally require an explicit `scope` (third-party
-                // clients must request at least one).
                 trust_level: hearth::identity::ClientTrustLevel::FirstParty,
                 ..Default::default()
             },
@@ -111,8 +94,6 @@ async fn post_token(
     )
 }
 
-/// The headline case: credentials in the `Authorization: Basic` header only,
-/// exactly as discovery and DCR instruct.
 #[tokio::test]
 async fn client_credentials_authenticates_with_basic_header_only() {
     let f = fixture().await;
@@ -127,7 +108,6 @@ async fn client_credentials_authenticates_with_basic_header_only() {
     assert!(body["access_token"].as_str().is_some_and(|s| !s.is_empty()));
 }
 
-/// Same, on the realm-scoped token endpoint — the arm is duplicated there.
 #[tokio::test]
 async fn client_credentials_basic_header_only_on_realm_path() {
     let f = fixture().await;
@@ -143,8 +123,6 @@ async fn client_credentials_basic_header_only_on_realm_path() {
     assert!(body["access_token"].as_str().is_some_and(|s| !s.is_empty()));
 }
 
-/// A Basic header carrying the client id but the wrong secret must still fail
-/// — the header must be *read*, not merely tolerated.
 #[tokio::test]
 async fn client_credentials_basic_header_with_wrong_secret_is_rejected() {
     let f = fixture().await;
@@ -162,9 +140,6 @@ async fn client_credentials_basic_header_with_wrong_secret_is_rejected() {
     );
 }
 
-/// RFC 6749 §2.3.1 forbids more than one client authentication mechanism per
-/// request; a Basic secret that disagrees with a body secret is a bad request,
-/// not a silently-resolved preference.
 #[tokio::test]
 async fn client_credentials_basic_and_body_disagreement_is_rejected() {
     let f = fixture().await;
@@ -187,7 +162,6 @@ async fn client_credentials_basic_and_body_disagreement_is_rejected() {
     assert_eq!(body["error"].as_str(), Some("invalid_request"));
 }
 
-/// Fence: the historical body-only (`client_secret_post`) form keeps working.
 #[tokio::test]
 async fn client_credentials_body_credentials_still_work() {
     let f = fixture().await;

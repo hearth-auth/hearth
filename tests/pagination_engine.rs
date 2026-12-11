@@ -1,10 +1,3 @@
-//! Engine unit tests for `PageRequest` + `PagedResult` pagination (HEA-1617).
-//!
-//! Verifies that each list/search engine method returns:
-//! - correct `total` count
-//! - correct `items` window for first, last, and beyond-last pages
-//! - correct `offset` + `limit` echoes
-
 mod common;
 
 use hearth::core::{PageRequest, MAX_PAGE_LIMIT};
@@ -13,10 +6,6 @@ use hearth::identity::{
     IdentityEngine,
 };
 use hearth::rbac::CreateGroupRequest;
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn realm(identity: &dyn IdentityEngine) -> hearth::core::RealmId {
     identity
@@ -44,10 +33,6 @@ fn seed_users(identity: &dyn IdentityEngine, rid: &hearth::core::RealmId, count:
         identity.create_user(rid, &user(i)).expect("create user");
     }
 }
-
-// ---------------------------------------------------------------------------
-// list_users
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn list_users_empty_returns_zero_total() {
@@ -121,17 +106,12 @@ async fn list_users_beyond_last_page_returns_empty() {
     assert_eq!(r.items, [] as [hearth::identity::User; 0]);
 }
 
-// ---------------------------------------------------------------------------
-// search_users
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn search_users_returns_total_and_first_page() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let id = h.identity();
     let rid = realm(id);
 
-    // 8 users with "user" in email, 1 admin that won't match
     seed_users(id, &rid, 8);
     id.create_user(
         &rid,
@@ -172,8 +152,6 @@ async fn search_users_returns_total_and_first_page() {
 
 #[tokio::test]
 async fn search_users_empty_query_matches_all_via_match_all() {
-    // Empty query compiles to SearchQuery::MatchAll, which matches every user.
-    // Callers that want the fast key-order path use list_users instead.
     let h = common::TestHarness::in_process().await.expect("harness");
     let id = h.identity();
     let rid = realm(id);
@@ -226,16 +204,11 @@ async fn search_users_beyond_last_returns_empty_items_correct_total() {
     assert_eq!(r.items, [] as [hearth::identity::User; 0]);
 }
 
-// ---------------------------------------------------------------------------
-// list_realms
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn list_realms_total_and_first_page() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let id = h.identity();
 
-    // seed 5 extra realms
     for _ in 0..5 {
         id.create_realm(&CreateRealmRequest {
             name: format!("pag-realm-{}", uuid::Uuid::new_v4()),
@@ -271,10 +244,6 @@ async fn list_realms_beyond_last_returns_empty() {
     assert_eq!(r.total, total);
     assert_eq!(r.items, [] as [hearth::identity::Realm; 0]);
 }
-
-// ---------------------------------------------------------------------------
-// list_organizations
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn list_organizations_total_and_window() {
@@ -315,10 +284,6 @@ async fn list_organizations_beyond_last_returns_empty() {
     assert_eq!(r.total, 0);
     assert_eq!(r.items, [] as [hearth::identity::Organization; 0]);
 }
-
-// ---------------------------------------------------------------------------
-// list_groups (RBAC)
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn list_groups_total_and_windowed_pages() {

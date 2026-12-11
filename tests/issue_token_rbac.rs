@@ -1,9 +1,3 @@
-//! Integration tests for token issuance with RBAC claim population.
-//!
-//! Scenarios:
-//! - populates roles/groups/permissions claims at issue time
-//! - size cap refuses issuance (currently unenforced — see comment)
-
 mod common;
 
 use hearth::identity::{
@@ -47,7 +41,6 @@ async fn populates_roles_groups_permissions() {
         )
         .expect("create user");
 
-    // Create a group and put the user in it.
     let group = h
         .rbac()
         .create_group(
@@ -63,7 +56,6 @@ async fn populates_roles_groups_permissions() {
         .add_group_member(&realm, &group.id, &GroupMember::User(user.id().clone()))
         .expect("add member");
 
-    // Role attached to the group.
     let role = h
         .rbac()
         .create_role(
@@ -89,7 +81,6 @@ async fn populates_roles_groups_permissions() {
         )
         .expect("assign");
 
-    // Issue a token via the public Identity API.
     let session = h
         .identity()
         .create_session(&realm, user.id(), &SessionContext::default())
@@ -362,7 +353,6 @@ async fn exact_limit_succeeds() {
         )
         .expect("create user");
 
-    // 100 permissions in one role.
     let many_perms: Vec<Permission> = (0..100)
         .map(|i| Permission::new(format!("perm.{i:03}")).expect("valid perm"))
         .collect();
@@ -391,9 +381,6 @@ async fn exact_limit_succeeds() {
         )
         .expect("assign big role");
 
-    // 49 more roles (total 50).
-    // Each small role re-uses a permission already in big_role so the
-    // deduplicated permission count stays exactly 100.
     for i in 0..49 {
         let role = h
             .rbac()
@@ -421,7 +408,6 @@ async fn exact_limit_succeeds() {
             .expect("assign");
     }
 
-    // 50 groups.
     for i in 0..50 {
         let group = h
             .rbac()
@@ -476,12 +462,8 @@ async fn byte_cap_refuses_issuance() {
         )
         .expect("create user");
 
-    // 80 permissions at the max allowed length (128 chars) produce a JSON
-    // payload well past the 8 KiB byte cap while staying under the 100-count
-    // cap, exercising the bytes-per-token branch.
     let many_perms: Vec<Permission> = (0..80)
         .map(|i| {
-            // Must contain '.' and be ≤128 chars.
             let name = format!("{i:03}.{}", "a".repeat(124));
             assert_eq!(name.len(), 128, "sanity: exactly 128 chars");
             Permission::new(&name).expect("valid perm")
@@ -536,7 +518,7 @@ async fn byte_cap_refuses_issuance() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 async fn oauth_path_permissions_cap_refuses_issuance() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
@@ -555,7 +537,6 @@ async fn oauth_path_permissions_cap_refuses_issuance() {
         )
         .expect("create user");
 
-    // 101 permissions via role.
     let many_perms: Vec<Permission> = (0..101)
         .map(|i| Permission::new(format!("perm.{i:03}")).expect("valid perm"))
         .collect();
@@ -584,8 +565,6 @@ async fn oauth_path_permissions_cap_refuses_issuance() {
         )
         .expect("assign");
 
-    // Register a first-party OAuth client so the default claim profile
-    // embeds roles/groups/permissions in the access token.
     let client = h
         .identity()
         .register_client(
@@ -602,7 +581,6 @@ async fn oauth_path_permissions_cap_refuses_issuance() {
         )
         .expect("register client");
 
-    // Authorize with two-word scope → scope_for_resolver = None → no narrowing.
     let auth_resp = h
         .identity()
         .authorize(
@@ -626,7 +604,6 @@ async fn oauth_path_permissions_cap_refuses_issuance() {
         )
         .expect("authorize");
 
-    // Exchange the code — access-token validation trips first.
     let err = h
         .identity()
         .exchange_authorization_code(
@@ -658,18 +635,8 @@ async fn oauth_path_permissions_cap_refuses_issuance() {
     }
 }
 
-// ===== Refresh re-resolves claims (audit 2026-08-28 §4.16#4) =====
-
-/// A refresh must re-resolve the subject's current claims, not copy the
-/// presented token's RBAC claims verbatim.
-///
-/// The rotation path cloned `roles`/`groups`/`permissions` straight from the
-/// presented refresh token into the new pair, so a role revoked after
-/// issuance was re-minted on every refresh, indefinitely — there was no
-/// staleness window, there was a loop (production-readiness audit 2026-08-28
-/// §4.16#4).
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // full grant → revoke → refresh flow reads better unsplit
+#[allow(clippy::too_many_lines)]
 async fn refresh_re_resolves_claims_instead_of_copying() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
@@ -714,7 +681,6 @@ async fn refresh_re_resolves_claims_instead_of_copying() {
         )
         .expect("assign");
 
-    // First-party client so the default claim profile embeds RBAC claims.
     let client = h
         .identity()
         .register_client(
@@ -770,7 +736,6 @@ async fn refresh_re_resolves_claims_instead_of_copying() {
         )
         .expect("exchange");
 
-    // Sanity: the freshly-issued access token carries the role.
     let before = h
         .identity()
         .validate_token(&realm, pair.access_token())
@@ -780,7 +745,6 @@ async fn refresh_re_resolves_claims_instead_of_copying() {
         "setup failure: the issued access token must carry the assigned role"
     );
 
-    // Revoke the role, then refresh.
     h.rbac()
         .unassign_role(&realm, &assignment.id)
         .expect("unassign");

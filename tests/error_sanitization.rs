@@ -1,13 +1,3 @@
-//! Regression tests for information-disclosure sanitization (HEA-SEC-30).
-//!
-//! These tests encode the invariant that internal storage details — realm UUIDs,
-//! byte offsets, key structure strings, StorageError Display text — must never
-//! appear in HTTP response bodies.
-//!
-//! Pattern: trigger an error path that previously called `e.to_string()`, assert
-//! the response body's `error` field is an opaque code and does NOT contain
-//! storage-layer terminology or UUID-shaped strings.
-
 mod common;
 
 use std::sync::Arc;
@@ -22,7 +12,6 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-/// Storage-layer terms that MUST NOT appear in any error response body.
 const STORAGE_LEAK_PATTERNS: &[&str] = &[
     "StorageError",
     "deserialization failed",
@@ -48,8 +37,6 @@ fn assert_no_storage_leak(body_str: &str) {
     }
 }
 
-/// Asserts the `error` field is one of the known sanitized codes (allowlist).
-/// This is stronger than regex: it rejects any new unapproved wording.
 fn assert_error_is_sanitized(body: &serde_json::Value, body_str: &str) {
     const SAFE_CODES: &[&str] = &[
         "internal_error",
@@ -71,7 +58,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-/// Creates a realm with session versioning enabled.
 fn setup_sv_realm(h: &common::TestHarness) -> RealmId {
     let realm = h.create_realm();
     let current = h
@@ -97,7 +83,6 @@ fn setup_sv_realm(h: &common::TestHarness) -> RealmId {
     realm
 }
 
-/// Issues an admin token for `realm` (seeds roles, creates user, assigns realm.admin).
 async fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     h.rbac().seed_realm(realm).expect("seed rbac");
     let user = h
@@ -140,14 +125,10 @@ async fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
         .to_string()
 }
 
-// ── SEC-30 regression: sv_list_deltas disabled realm returns clean 404 ────────
-
-/// `sv_list_deltas` on a realm with session versioning DISABLED returns 404
-/// with a human-readable message that contains NO internal storage details.
 #[tokio::test]
 async fn sv_list_deltas_disabled_realm_error_is_sanitized() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm(); // SV disabled by default
+    let realm = h.create_realm();
 
     h.rbac().seed_realm(&realm).expect("seed rbac");
     let user = h
@@ -212,10 +193,6 @@ async fn sv_list_deltas_disabled_realm_error_is_sanitized() {
     assert_error_is_sanitized(&body, &body_str);
 }
 
-// ── SEC-30 regression: sv_bump_session error does not leak internal details ──
-
-/// `sv_bump_session` called with a non-existent session UUID must not expose
-/// storage details in the response. Either a clean 404/200 or a sanitized 500.
 #[tokio::test]
 async fn sv_bump_session_error_is_sanitized() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -243,7 +220,6 @@ async fn sv_bump_session_error_is_sanitized() {
 
     assert_no_storage_leak(&body_str);
 
-    // If an error occurred (500), it must be the sanitized opaque code.
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         let body: serde_json::Value = serde_json::from_str(&body_str).expect("json");
         assert_eq!(
@@ -254,10 +230,6 @@ async fn sv_bump_session_error_is_sanitized() {
     }
 }
 
-// ── SEC-30 regression: sv_bump_all response does not leak internal details ────
-
-/// `sv_bump_all` with a valid admin token on a SV-enabled realm must not
-/// expose internal error text. Success returns `{"bumped": N}`.
 #[tokio::test]
 async fn sv_bump_all_response_is_sanitized() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -294,11 +266,6 @@ async fn sv_bump_all_response_is_sanitized() {
     }
 }
 
-// ── SEC-30 unit: StorageError Display must not be forwarded verbatim ─────────
-
-/// Confirms that StorageError::HostKeyMismatch and DeserializationFailed Display
-/// include sensitive details, which is correct for server logs but MUST be
-/// scrubbed at the HTTP boundary — which is exactly what HEA-SEC-30 fixes.
 #[test]
 fn storage_error_display_contains_sensitive_detail_not_forwarded() {
     use hearth::storage::StorageError;
@@ -307,13 +274,10 @@ fn storage_error_display_contains_sensitive_detail_not_forwarded() {
         affected_realms: vec!["realm-alpha".into(), "realm-beta".into()],
     };
     let msg = err.to_string();
-    // The Display includes realm names — correct for operator logs.
     assert!(
         msg.contains("realm-alpha"),
         "HostKeyMismatch Display must include realm names for logs: {msg}"
     );
-    // Verify the Display would fail the STORAGE_LEAK_PATTERNS check —
-    // confirming it MUST be scrubbed before reaching API responses.
     assert!(
         msg.to_lowercase().contains("affected"),
         "HostKeyMismatch Display contains sensitive detail that must not reach clients: {msg}"

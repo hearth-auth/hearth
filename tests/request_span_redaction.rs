@@ -1,16 +1,3 @@
-//! GA audit 2026-09-28 M16 — one-time tokens in request URLs were recorded in
-//! the per-request tracing span.
-//!
-//! `protocol/http.rs` installed tower-http's `DefaultMakeSpan`, which records
-//! `uri = %request.uri()` — query string included. Setup, password-reset,
-//! magic-link, invitation and email-verification links all carry their
-//! credential in `?token=`, and the federation callback carries `code` and
-//! `state`. The default fmt layers print span fields on every event inside the
-//! request, and the OTLP exporter ships every span with its attributes.
-//!
-//! The span must keep the path and the parameter *names* (both useful when
-//! debugging) and never the values.
-
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -22,7 +9,6 @@ use tower::ServiceExt;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
 
-/// A canary standing in for a one-time credential.
 const CANARY: &str = "CANARY-one-time-token-0123456789abcdef";
 
 #[derive(Clone, Default)]
@@ -54,8 +40,6 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for CaptureWriter {
     }
 }
 
-/// Sends `uri` through the real API router under a subscriber that prints
-/// every span's fields when the span opens, and returns everything logged.
 fn logged_for(uri: &str) -> String {
     let writer = CaptureWriter::default();
     let subscriber = tracing_subscriber::registry().with(
@@ -106,8 +90,6 @@ fn the_request_span_never_records_query_values() {
     );
 }
 
-/// A value with no name (`?<token>`), or a token used as the name, is still a
-/// value: neither may be recorded.
 #[test]
 fn bare_and_oversized_query_entries_are_not_recorded() {
     let logged = logged_for(&format!("/ui/setup?{CANARY}&{CANARY}=1&ok=2"));

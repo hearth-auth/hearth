@@ -1,22 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! A `hearth.yaml`-managed application can never be silently turned into a
-//! public client.
-//!
-//! Reconcile treats YAML as authoritative for `jwks`: an application whose
-//! YAML declares none has its JWKS cleared at the next restart or SIGHUP.
-//! `PATCH /admin/applications/{id}` (and gRPC `UpdateApplication`) accepted
-//! `jwks` and `assertion_public_key` on YAML-managed applications —
-//! only the admin console refused — so keys given to a secretless YAML app
-//! over REST vanished at the next reload and the app became PUBLIC.
-//!
-//! 1. Credential changes on a YAML-managed application are
-//!    refused on every runtime surface (the engine gate both REST and gRPC go
-//!    through), the way a runtime delete already was.
-//! 2. Reconcile refuses — and reports — a YAML change that would remove the
-//!    last credential of a client that has one, leaving the client unchanged.
-//! 3. Reconcile creates an application in ONE write carrying its JWKS. It
-//!    used to write a public client first and apply the JWKS in a second
-//!    write; when that second write failed, the public client stayed behind.
 
 mod common;
 
@@ -45,8 +27,6 @@ const JWKS_YAML: &str = r"        jwks:
 
 const JWKS_JSON: &str = r#"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"k2","alg":"EdDSA","use":"sig","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}"#;
 
-/// A `hearth.yaml` with one realm `yamlcreds` holding one application
-/// `svc` whose extra keys are `app_lines` (indented 8 spaces).
 fn config(app_lines: &str) -> Config {
     let yaml = format!(
         r#"
@@ -97,8 +77,6 @@ fn refused(report: &ReconcileReport) -> Option<&str> {
         _ => None,
     })
 }
-
-// ── 1. runtime surfaces ──────────────────────────────────────────────────────
 
 async fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let _ = h.rbac().seed_realm(realm);
@@ -171,9 +149,6 @@ async fn patch(
     )
 }
 
-/// `PATCH /admin/applications/{id}` refuses `jwks`, `assertion_public_key`
-/// and `require_pkce` on a YAML-managed application with `409`, naming
-/// `hearth.yaml`, and changes nothing. A non-credential edit still works.
 #[tokio::test]
 async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -186,8 +161,6 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
     for body in [
         serde_json::json!({ "jwks": JWKS_JSON }),
         serde_json::json!({ "assertion_public_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc" }),
-        // #780: reconcile re-applies `require_pkce` from YAML, so a runtime
-        // value would not last.
         serde_json::json!({ "require_pkce": true }),
     ] {
         let (status, resp) = patch(&h, &token, &realm, client.client_id(), body.clone()).await;
@@ -212,7 +185,6 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
     assert_eq!(status, StatusCode::OK, "a non-credential edit: {resp}");
 }
 
-/// The engine gate every runtime surface (REST and gRPC) goes through.
 #[tokio::test]
 async fn the_engine_refuses_credential_changes_on_a_yaml_managed_application() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -244,11 +216,6 @@ async fn the_engine_refuses_credential_changes_on_a_yaml_managed_application() {
     }
 }
 
-// ── 2. reconcile never removes the last credential ───────────────────────────
-
-/// An application whose YAML declared a JWKS (and no secret) keeps it when
-/// the YAML drops it: the change would make it public, so reconcile refuses
-/// it, reports it, and leaves the client unchanged.
 #[tokio::test]
 async fn reconcile_refuses_to_remove_the_last_credential() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -267,8 +234,6 @@ async fn reconcile_refuses_to_remove_the_last_credential() {
     assert!(reason.contains("public"), "{reason}");
 }
 
-/// Control: a confidential application (it holds a secret) may drop its
-/// JWKS — it stays confidential.
 #[tokio::test]
 async fn reconcile_still_removes_a_jwks_that_is_not_the_last_credential() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -282,11 +247,6 @@ async fn reconcile_still_removes_a_jwks_that_is_not_the_last_credential() {
     assert!(refused(&report).is_none());
 }
 
-// ── 3. atomic creation ───────────────────────────────────────────────────────
-
-/// An application whose JWKS the engine refuses (here: it carries a private
-/// key member) is not created at all — no public client is left behind by a
-/// failed second write.
 #[tokio::test]
 async fn reconcile_creates_an_application_in_one_write_or_not_at_all() {
     let h = common::TestHarness::in_process().await.expect("harness");

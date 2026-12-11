@@ -1,12 +1,3 @@
-//! Integration tests for the RBAC engine resolution pipeline.
-//!
-//! Scenarios:
-//! - role composition transitive / cycle / depth cap
-//! - group nesting transitive / cycle / caps
-//! - scope filtering (realm vs org) and scope intersection (OAuth narrowing)
-//! - delete_user cascades role assignments and group memberships (F10-3)
-//! - server mode smoke (F10-1 dual-mode proof)
-
 mod common;
 
 use hearth::core::{OrganizationId, RealmId, UserId};
@@ -125,7 +116,6 @@ async fn role_cycle_rejected() {
         )
         .expect("create b");
 
-    // Try to update `a` to point at `b` — this would create a cycle a→b→a.
     let result = h.rbac().update_role(
         &realm,
         &a.id,
@@ -151,10 +141,7 @@ async fn role_depth_cap() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = RealmId::generate();
 
-    // Build a chain 0 ← 1 ← 2 ← ... ← N where N = MAX_ROLE_DEPTH + 2.
-    // The write-time cycle check walks parents transitively, so creating
-    // the child at depth > limit triggers DepthExceeded.
-    let depth_limit = 10; // matches resolve::MAX_ROLE_DEPTH
+    let depth_limit = 10;
     let mut last_id = h
         .rbac()
         .create_role(
@@ -206,7 +193,6 @@ async fn group_nesting_transitive() {
     let realm = RealmId::generate();
     let user = UserId::generate();
 
-    // G1 ⊂ G2 ⊂ G3, user ∈ G1. A role assigned to G3 must reach the user.
     let g1 = h
         .rbac()
         .create_group(
@@ -286,7 +272,6 @@ async fn group_nesting_transitive() {
         .map(Permission::as_str)
         .collect();
     assert!(names.contains(&"top.view"));
-    // All three groups present in resolved set.
     assert!(resolved.groups.contains(&"g1".to_string()));
     assert!(resolved.groups.contains(&"g2".to_string()));
     assert!(resolved.groups.contains(&"g3".to_string()));
@@ -320,7 +305,6 @@ async fn group_cycle_rejected() {
         )
         .expect("g2");
 
-    // g1 ⊂ g2 OK; g2 ⊂ g1 would cycle.
     h.rbac()
         .add_group_member(&realm, &g2.id, &GroupMember::Group(g1.id.clone()))
         .expect("g2 contains g1");
@@ -338,8 +322,6 @@ async fn group_cycle_rejected() {
 
 #[tokio::test]
 async fn group_caps_self_loop_rejected() {
-    // The write-time cycle check rejects adding a group as a member of itself
-    // with CycleDetected — this exercises the same code path that enforces caps.
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = RealmId::generate();
     let g = h
@@ -394,21 +376,18 @@ async fn scope_filtering_org_requires_matching_oid() {
         )
         .expect("assign");
 
-    // No oid supplied — assignment must be filtered out.
     let without_oid = h
         .rbac()
         .resolve_permissions(&user, &realm, None, None)
         .expect("resolve");
     assert_eq!(without_oid.permissions, [] as [hearth::rbac::Permission; 0]);
 
-    // Matching oid — applies.
     let in_a = h
         .rbac()
         .resolve_permissions(&user, &realm, Some(&org_a), None)
         .expect("resolve");
     assert_eq!(in_a.permissions.len(), 1);
 
-    // Wrong oid — filtered out.
     let in_b = h
         .rbac()
         .resolve_permissions(&user, &realm, Some(&org_b), None)
@@ -420,11 +399,9 @@ async fn scope_filtering_org_requires_matching_oid() {
 async fn scope_intersection_narrows_permissions() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = RealmId::generate();
-    h.rbac().seed_realm(&realm).expect("seed"); // installs `org` scope → [org.*]
+    h.rbac().seed_realm(&realm).expect("seed");
     let user = UserId::generate();
 
-    // Use the seeded `org.admin` role which grants org.write + org.admin (and
-    // transitively org.read via org.member).
     let role = h
         .rbac()
         .get_role_by_name(&realm, "org.admin")
@@ -442,7 +419,6 @@ async fn scope_intersection_narrows_permissions() {
         )
         .expect("assign");
 
-    // Without scope: full set.
     let wide = h
         .rbac()
         .resolve_permissions(&user, &realm, None, None)
@@ -451,8 +427,6 @@ async fn scope_intersection_narrows_permissions() {
     assert!(wide_names.contains(&"org.read"));
     assert!(wide_names.contains(&"org.admin"));
 
-    // With scope `org`: intersects with org.* mapping — still has org.*, but
-    // does NOT pick up unrelated permissions the user doesn't have (sanity).
     let narrowed = h
         .rbac()
         .resolve_permissions(&user, &realm, None, Some("org"))
@@ -471,9 +445,6 @@ async fn scope_intersection_narrows_permissions() {
     assert!(nn.contains(&"org.admin"), "org.admin should survive");
 }
 
-// ===== HEA-537: Role soft-delete + restore =====
-
-/// Archiving a role blocks new assignments; restoring it allows assignments again.
 #[tokio::test]
 async fn archived_role_blocks_and_restore_allows_assignment() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -494,7 +465,6 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
         )
         .expect("create role");
 
-    // Archive the role.
     h.rbac()
         .update_role(
             &realm,
@@ -506,7 +476,6 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
         )
         .expect("archive role");
 
-    // New assignment must be rejected.
     let err = h
         .rbac()
         .assign_role(
@@ -524,7 +493,6 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
         "expected RoleArchived, got {err}"
     );
 
-    // Restore to Active.
     h.rbac()
         .update_role(
             &realm,
@@ -536,7 +504,6 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
         )
         .expect("restore role");
 
-    // Assignment must now succeed.
     h.rbac()
         .assign_role(
             &realm,
@@ -550,14 +517,6 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
         .expect("assign to restored role must succeed");
 }
 
-/// F10-3 — User deletion cascades RBAC state (P0 security gap).
-///
-/// Creates a user in realm_a with roles and group memberships, assigns the
-/// same user-UUID a role in realm_b, then deletes the user from realm_a via
-/// the identity engine. Verifies that:
-/// - all role assignments in realm_a are removed
-/// - the user is removed from all groups in realm_a
-/// - realm_b RBAC state is unaffected (realm isolation)
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn delete_user_cascades_rbac_state() {
@@ -571,7 +530,6 @@ async fn delete_user_cascades_rbac_state() {
     h.rbac().seed_realm(&realm_a).expect("seed realm_a");
     h.rbac().seed_realm(&realm_b).expect("seed realm_b");
 
-    // Create user in realm_a through the identity engine (full record).
     let user = h
         .identity()
         .create_user(
@@ -587,7 +545,6 @@ async fn delete_user_cascades_rbac_state() {
         .expect("create user");
     let user_id = user.id().clone();
 
-    // Create roles in each realm.
     let role_a = h
         .rbac()
         .create_role(
@@ -615,7 +572,6 @@ async fn delete_user_cascades_rbac_state() {
         )
         .expect("role_b");
 
-    // Create a group in realm_a and add the user.
     let group = h
         .rbac()
         .create_group(
@@ -631,7 +587,6 @@ async fn delete_user_cascades_rbac_state() {
         .add_group_member(&realm_a, &group.id, &GroupMember::User(user_id.clone()))
         .expect("add member");
 
-    // Assign roles in both realms.
     h.rbac()
         .assign_role(
             &realm_a,
@@ -655,7 +610,6 @@ async fn delete_user_cascades_rbac_state() {
         )
         .expect("assign realm_b role");
 
-    // Sanity: verify pre-deletion state.
     assert_eq!(
         h.rbac()
             .list_user_assignments(&realm_a, &user_id)
@@ -682,12 +636,10 @@ async fn delete_user_cascades_rbac_state() {
         "group should have 1 member before deletion"
     );
 
-    // Delete user from realm_a — this must cascade RBAC state in realm_a only.
     h.identity()
         .delete_user(&realm_a, &user_id)
         .expect("delete_user");
 
-    // realm_a: all RBAC state removed.
     let assignments_a = h
         .rbac()
         .list_user_assignments(&realm_a, &user_id)
@@ -706,7 +658,6 @@ async fn delete_user_cascades_rbac_state() {
         "user must be removed from realm_a groups after delete_user"
     );
 
-    // realm_b: untouched (realm isolation).
     let assignments_b = h
         .rbac()
         .list_user_assignments(&realm_b, &user_id)
@@ -718,9 +669,6 @@ async fn delete_user_cascades_rbac_state() {
     );
 }
 
-/// F10-1 proof — `TestHarness::server()` starts a real HTTP server and
-/// `base_url()` returns `Some`. A health-check GET proves the server is
-/// reachable and serving valid JSON.
 #[tokio::test]
 async fn server_mode_smoke_test() {
     let h = common::TestHarness::server().await.expect("server harness");

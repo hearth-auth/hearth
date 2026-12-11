@@ -1,14 +1,3 @@
-//! GA audit 2026-09-28 OPS-13 — `serve --dev -c prod.yaml` opened the
-//! production data directory.
-//!
-//! `--dev` honours a non-default `storage.data_dir` from the config file
-//! (HEA-1805), and it runs with fsync off and the `fast_for_testing` Argon2
-//! costs. Pointed at a production config it wrote unsynced records and weakly
-//! hashed passwords into the production store.
-//!
-//! A production start now marks its data directory, and `--dev` refuses a
-//! marked directory.
-
 #![cfg(unix)]
 
 #[path = "common/poll.rs"]
@@ -19,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// The marker a production start leaves in its data directory.
 const MARKER: &str = ".hearth-production";
 
 fn hearth_bin() -> PathBuf {
@@ -34,7 +22,6 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// A production config that passes every start-up gate, storing in `data_dir`.
 fn production_config(dir: &Path, data_dir: &Path, port: u16) -> PathBuf {
     let path = dir.join("prod.yaml");
     std::fs::write(
@@ -88,7 +75,6 @@ fn wait_for_port(port: u16, timeout: Duration) {
     });
 }
 
-/// A production start marks its data directory.
 #[test]
 fn a_production_start_marks_its_data_directory() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -117,7 +103,6 @@ fn a_production_start_marks_its_data_directory() {
     );
 }
 
-/// `--dev` pointed at a marked directory refuses to start, before it writes.
 #[test]
 fn dev_mode_refuses_a_production_data_directory() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -164,7 +149,6 @@ fn dev_mode_refuses_a_production_data_directory() {
     );
 }
 
-/// The control: an unmarked directory from a dev config still works (HEA-1805).
 #[test]
 fn dev_mode_still_uses_an_unmarked_config_data_directory() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -1,7 +1,3 @@
-//! Integration tests for the users list search grammar + sort feature (HEA-1633).
-//!
-//! Covers: wildcard, exact, substring, sort asc/desc, sort+search+page
-//! interaction, exact-total pagination, and injection-safe inputs.
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -11,10 +7,6 @@ use hearth::identity::{
     search::{SortDir, UserSortField},
     CreateRealmRequest, CreateUserRequest, IdentityEngine,
 };
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn realm(identity: &dyn IdentityEngine) -> RealmId {
     identity
@@ -36,10 +28,6 @@ fn make_user(email: &str, display_name: &str) -> CreateUserRequest {
         attributes: Default::default(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Search — wildcard
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn wildcard_suffix_matches_domain() {
@@ -107,8 +95,6 @@ async fn wildcard_question_matches_single_char() {
     id.create_user(&rid, &make_user("jan@test.com", "Jan"))
         .unwrap();
 
-    // j?an matches "joan" (j-o-a-n) and "jan" is j-a-n which is only 3 chars
-    // and j?an needs exactly 4. So only "joan" should match.
     let r = id
         .search_users(
             &rid,
@@ -121,10 +107,6 @@ async fn wildcard_question_matches_single_char() {
     assert_eq!(r.total, 1);
     assert_eq!(r.items[0].email(), "joan@test.com");
 }
-
-// ---------------------------------------------------------------------------
-// Search — exact
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn exact_query_matches_only_whole_field() {
@@ -171,10 +153,6 @@ async fn exact_query_case_insensitive() {
     assert_eq!(r.total, 1);
 }
 
-// ---------------------------------------------------------------------------
-// Search — substring (default)
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn substring_search_matches_email_and_name() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -188,7 +166,6 @@ async fn substring_search_matches_email_and_name() {
     id.create_user(&rid, &make_user("carol@test.com", "Carol Jones"))
         .unwrap();
 
-    // "smith" matches Alice and Bob by display_name
     let r = id
         .search_users(
             &rid,
@@ -200,10 +177,6 @@ async fn substring_search_matches_email_and_name() {
         .expect("substring");
     assert_eq!(r.total, 2);
 }
-
-// ---------------------------------------------------------------------------
-// Sort — asc / desc
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn sort_by_email_asc_orders_alphabetically() {
@@ -297,7 +270,6 @@ async fn sort_by_created_desc_newest_first() {
     let id = h.identity();
     let rid = realm(id);
 
-    // Creation order: a → b → c; desc means c is first.
     id.create_user(&rid, &make_user("a@test.com", "A")).unwrap();
     id.create_user(&rid, &make_user("b@test.com", "B")).unwrap();
     id.create_user(&rid, &make_user("c@test.com", "C")).unwrap();
@@ -312,7 +284,6 @@ async fn sort_by_created_desc_newest_first() {
         )
         .expect("sort created desc");
     assert_eq!(r.total, 3);
-    // The most-recently-created user (c) must appear before a.
     let emails: Vec<&str> = r.items.iter().map(|u| u.email()).collect();
     let idx_a = emails.iter().position(|&e| e == "a@test.com").unwrap();
     let idx_c = emails.iter().position(|&e| e == "c@test.com").unwrap();
@@ -321,10 +292,6 @@ async fn sort_by_created_desc_newest_first() {
         "c (newest) must precede a (oldest) in desc order"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Sort + search interaction
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn sort_and_search_combined_applies_filter_before_sort() {
@@ -337,7 +304,7 @@ async fn sort_and_search_combined_applies_filter_before_sort() {
     id.create_user(&rid, &make_user("alice@acme.com", "Alice"))
         .unwrap();
     id.create_user(&rid, &make_user("zara@other.com", "Zara"))
-        .unwrap(); // won't match
+        .unwrap();
 
     let r = id
         .search_users(
@@ -353,17 +320,12 @@ async fn sort_and_search_combined_applies_filter_before_sort() {
     assert_eq!(emails, ["alice@acme.com", "charlie@acme.com"]);
 }
 
-// ---------------------------------------------------------------------------
-// Exact-total pagination — sort MUST apply to full set before slice
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn sort_pagination_stable_across_pages() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let id = h.identity();
     let rid = realm(id);
 
-    // 6 users: emails e0..e5, intentionally out of alphabetical order at creation.
     for i in [3usize, 1, 5, 0, 4, 2] {
         id.create_user(
             &rid,
@@ -372,7 +334,6 @@ async fn sort_pagination_stable_across_pages() {
         .unwrap();
     }
 
-    // Page 1 (email asc): e0, e1, e2
     let p1 = id
         .search_users(
             &rid,
@@ -386,7 +347,6 @@ async fn sort_pagination_stable_across_pages() {
     let p1_emails: Vec<&str> = p1.items.iter().map(|u| u.email()).collect();
     assert_eq!(p1_emails, ["e0@test.com", "e1@test.com", "e2@test.com"]);
 
-    // Page 2 (email asc): e3, e4, e5
     let p2 = id
         .search_users(
             &rid,
@@ -433,11 +393,9 @@ async fn sort_pagination_no_overlap_no_gap() {
     }
 
     assert_eq!(all_emails.len(), 10, "all 10 users covered exactly once");
-    // No duplicates.
     let mut deduped = all_emails.clone();
     deduped.dedup();
     assert_eq!(deduped.len(), 10);
-    // Monotonically ascending.
     for w in all_emails.windows(2) {
         assert!(
             w[0] < w[1],
@@ -447,10 +405,6 @@ async fn sort_pagination_no_overlap_no_gap() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Injection-safe inputs
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn bare_star_glob_matches_all() {
@@ -472,14 +426,11 @@ async fn bare_star_glob_matches_all() {
             SortDir::default(),
         )
         .expect("bare star");
-    // bare `*` is a valid glob (MatchAll via glob), not an injection
     assert_eq!(r.total, 2, "bare star must match all users");
 }
 
 #[tokio::test]
 async fn exact_empty_inner_matches_empty_fields_only() {
-    // `""` (two quotes) = Exact("") which matches only fields equal to "".
-    // No user should have an empty email, so result must be empty.
     let h = common::TestHarness::in_process().await.expect("harness");
     let id = h.identity();
     let rid = realm(id);
@@ -522,10 +473,6 @@ async fn unicode_query_matches_correctly() {
     assert_eq!(r.total, 1);
     assert_eq!(r.items[0].email(), "hans@test.com");
 }
-
-// ---------------------------------------------------------------------------
-// UserSortField / SortDir parsing
-// ---------------------------------------------------------------------------
 
 #[test]
 fn sort_field_from_param_unknown_falls_back_to_email() {

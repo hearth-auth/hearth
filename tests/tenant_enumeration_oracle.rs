@@ -1,19 +1,3 @@
-//! 21.11 (audit 2026-08-28 §4.23#10): the pre-auth `/ui/realms/{realm}/*` tree
-//! must not answer "does tenant X exist on this deployment?" to an anonymous
-//! caller.
-//!
-//! The audit found a real and a non-existent realm distinguishable by **status
-//! and body length** on every pre-auth shape. This file drives the same request
-//! twice — once at a realm that exists, once at a fabricated name — and asserts
-//! the two responses are byte-identical: same status, same body, and the same
-//! set of response header names.
-//!
-//! Both realms are created with the deployment defaults, which is the property
-//! the fix can actually guarantee. A realm that sets its own `web.theme`,
-//! `web.product_name` or `logo_url` publishes that branding to anonymous
-//! visitors *by design* — that is what per-realm branding is for — and is
-//! outside what this file claims.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -31,10 +15,7 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [11u8; 32];
 
-/// A realm that exists on the deployment under test.
 const REAL_REALM: &str = "acme-corp";
-/// A realm that does not. Same length as `REAL_REALM` so a body that echoes
-/// the name cannot differ merely by width.
 const FAKE_REALM: &str = "zyxw-corp";
 
 fn null_email_service() -> Arc<EmailService> {
@@ -51,8 +32,6 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Builds a two-realm deployment (so no sole-realm shortcut fires) where both
-/// realms take the deployment defaults.
 fn build_app() -> axum::Router {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -109,7 +88,6 @@ fn build_app() -> axum::Router {
     web::router(state)
 }
 
-/// One observable response: status, body bytes, and the sorted header names.
 struct Observed {
     status: StatusCode,
     body: Vec<u8>,
@@ -143,11 +121,6 @@ async fn observe(app: &axum::Router, method: &str, path: &str, form: Option<&str
     }
 }
 
-/// Every pre-auth shape registered under `/ui/realms/{realm}/`, as
-/// `(method, path suffix, optional form body)`.
-///
-/// Kept in the same order as the route table in `protocol::web::router` so a
-/// newly added pre-auth realm route is easy to mirror here.
 const PRE_AUTH_SHAPES: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/login", None),
     ("POST", "/login", Some("email=a%40b.test&password=hunter2")),
@@ -180,8 +153,6 @@ const PRE_AUTH_SHAPES: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/oauth/authorize?client_id=nope", None),
 ];
 
-/// Returns the shapes on which a real and a fabricated realm are
-/// distinguishable, with a short description of how.
 async fn distinguishing_shapes() -> Vec<String> {
     let app = build_app();
     let mut leaks = Vec::new();
@@ -222,23 +193,6 @@ async fn distinguishing_shapes() -> Vec<String> {
     leaks
 }
 
-/// The oracle itself. A real and a fabricated realm name must produce
-/// byte-identical responses on every pre-auth shape.
-///
-/// **Currently ignored — this is the acceptance criterion for the unfinished
-/// half of task 21.11, not a passing property.** Closing it requires the
-/// unknown-realm arm of `realm_resolver::resolve` to render what an existing
-/// default-configured realm renders, rather than a "Realm not found" 404. The
-/// obvious implementation — resolving an unknown name to a fabricated `Realm`
-/// so every downstream handler runs unchanged — is not safe as written: the
-/// SAML metadata route calls `get_or_create_saml_signing_key`, which would mint
-/// and persist a key per fabricated name, and the audit writers would grow the
-/// log under an attacker-chosen realm id. Both need a guard before the decoy
-/// can land. Run with `--run-ignored all` to see the current inventory.
-///
-/// The other half of §4.23#10 — "no rate limit on the oracle" — is closed and
-/// pinned by `rate_cap_reaches_realm_scoped_pre_auth_probes` in
-/// `tests/web_router_shared_guards.rs`.
 #[ignore = "openspec:production-readiness-remediation#21.11: byte-identity across pre-auth \
             realm shapes is not implemented yet; this test is the acceptance criterion for it"]
 #[tokio::test]
@@ -253,13 +207,10 @@ async fn real_and_fabricated_realms_are_indistinguishable_pre_auth() {
     );
 }
 
-/// A syntactically invalid realm name must land in the same place as a
-/// well-formed but non-existent one, or the rejection itself is the oracle.
 #[tokio::test]
 async fn malformed_realm_name_matches_the_unknown_realm_answer() {
     let app = build_app();
     let unknown = observe(&app, "GET", &format!("/ui/realms/{FAKE_REALM}/login"), None).await;
-    // 129 characters — one past `is_sane_name`'s length cap.
     let overlong = "a".repeat(129);
     let malformed = observe(&app, "GET", &format!("/ui/realms/{overlong}/login"), None).await;
     assert_eq!(

@@ -1,24 +1,9 @@
-//! Conformance tests: OAuth endpoints MUST accept `application/x-www-form-urlencoded`
-//! request bodies (HEA-2077).
-//!
-//! RFC 6749 §4.1.3 (token), RFC 7009 §2.1 (revocation), and RFC 7662 §2.1
-//! (introspection) all mandate that clients POST a form-encoded body. Before
-//! HEA-2077 every OAuth endpoint extracted with a bare `Json<...>`, so a
-//! spec-compliant client or off-the-shelf library got `415 Unsupported Media
-//! Type`. These tests drive each endpoint over real HTTP with a form body and
-//! assert the server no longer rejects it — while keeping the legacy JSON path
-//! working (backward-compat regression guard).
-//!
-//! TDD: written before the `JsonOrForm` extractor was wired into
-//! `src/protocol/http/oauth.rs`.
-
 mod common;
 
 use hearth::identity::CreateRealmRequest;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
-/// Creates an isolated realm and returns its (unique) name for path routing.
 fn make_realm(harness: &common::TestHarness) -> String {
     let name = format!("form-conformance-{}", uuid::Uuid::new_v4());
     harness
@@ -31,10 +16,6 @@ fn make_realm(harness: &common::TestHarness) -> String {
     name
 }
 
-/// RFC 7009 §2.1 — `POST /realms/{realm}/revoke` MUST accept a form body.
-/// The route requires client authentication (audit 2026-08-28 §4.1#3), so an
-/// anonymous form body yields 401 `invalid_client` — reaching that check
-/// proves the form parsed (previously 415).
 #[tokio::test]
 async fn realm_revoke_accepts_form_encoded_body() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -57,7 +38,6 @@ async fn realm_revoke_accepts_form_encoded_body() {
         "form-encoded revoke must parse and reach client auth (401), got {status}"
     );
 
-    // Backward-compat: JSON must still parse the same way.
     let json_status = client
         .post(format!("{base}/realms/{realm}/revoke"))
         .json(&serde_json::json!({"token": "not-a-real-token"}))
@@ -72,10 +52,6 @@ async fn realm_revoke_accepts_form_encoded_body() {
     );
 }
 
-/// RFC 7662 §2.1 — `POST /realms/{realm}/introspect` MUST accept a form body.
-/// The route requires client authentication (audit 2026-08-28 §4.1#3), so an
-/// anonymous form body yields 401 — reaching that check proves the form
-/// parsed (previously 415).
 #[tokio::test]
 async fn realm_introspect_accepts_form_encoded_body() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -97,7 +73,6 @@ async fn realm_introspect_accepts_form_encoded_body() {
         "form-encoded introspect must parse and reach client auth (401), got {status}"
     );
 
-    // Backward-compat: JSON must still parse the same way.
     let json_status = client
         .post(format!("{base}/realms/{realm}/introspect"))
         .json(&serde_json::json!({"token": "not-a-real-token"}))
@@ -112,9 +87,6 @@ async fn realm_introspect_accepts_form_encoded_body() {
     );
 }
 
-/// RFC 6749 §4.1.3 — `POST /realms/{realm}/token` MUST accept a form body.
-/// Bogus credentials produce a 4xx OAuth error, but crucially NOT 415: reaching
-/// the grant-type dispatch proves the form body was parsed.
 #[tokio::test]
 async fn realm_token_accepts_form_encoded_body() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -141,9 +113,6 @@ async fn realm_token_accepts_form_encoded_body() {
     );
 }
 
-/// The global (header-routed) endpoints share the same extractor; a form body
-/// with `X-Realm-ID` must clear the 415 gate on `/token`, `/revoke`, and
-/// `/introspect`.
 #[tokio::test]
 async fn global_endpoints_accept_form_encoded_body() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -185,11 +154,6 @@ async fn global_endpoints_accept_form_encoded_body() {
     }
 }
 
-/// RFC 9126 §2.1 — the Pushed Authorization Request endpoint MUST accept a
-/// form-encoded body (that is the *only* encoding the RFC defines). Bogus
-/// parameters yield a 4xx OAuth error, but reaching the PAR handler (not 415)
-/// proves the form body parsed. Covers both the header-routed and realm-scoped
-/// twins.
 #[tokio::test]
 async fn par_accepts_form_encoded_body() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -208,7 +172,6 @@ async fn par_accepts_form_encoded_body() {
     let form_body =
         format!("client_id={client_id}&response_type=code&redirect_uri=https://app.example/cb");
 
-    // Realm-scoped twin.
     let realm_status = client
         .post(format!("{base}/realms/{realm}/as/par"))
         .header("Content-Type", FORM)
@@ -223,7 +186,6 @@ async fn par_accepts_form_encoded_body() {
         "form-encoded PAR (realm) must not be 415, got {realm_status}"
     );
 
-    // Header-routed twin.
     let hdr_status = client
         .post(format!("{base}/as/par"))
         .header("Content-Type", FORM)
@@ -240,8 +202,6 @@ async fn par_accepts_form_encoded_body() {
     );
 }
 
-/// RFC 8628 §3.1 — the Device Authorization endpoint MUST accept a form-encoded
-/// body. Covers both the header-routed and realm-scoped twins.
 #[tokio::test]
 async fn device_authorization_accepts_form_encoded_body() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -258,7 +218,6 @@ async fn device_authorization_accepts_form_encoded_body() {
     let client = reqwest::Client::new();
     let client_id = uuid::Uuid::new_v4();
 
-    // Realm-scoped twin.
     let realm_status = client
         .post(format!("{base}/realms/{realm}/device_authorization"))
         .header("Content-Type", FORM)
@@ -273,7 +232,6 @@ async fn device_authorization_accepts_form_encoded_body() {
         "form-encoded device_authorization (realm) must not be 415, got {realm_status}"
     );
 
-    // Header-routed twin.
     let hdr_status = client
         .post(format!("{base}/device_authorization"))
         .header("Content-Type", FORM)

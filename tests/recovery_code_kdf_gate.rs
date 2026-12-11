@@ -1,13 +1,3 @@
-//! A recovery code is checked against up to eight Argon2id hashes, so the
-//! browser MFA challenge must run that check inside the shared KDF admission
-//! gate, like every other pre-session hash (GA audit 2026-09-28, L16). It ran
-//! on the async worker, outside the gate: with the gate saturated, a recovery
-//! code submission still paid for eight hashes.
-//!
-//! With the gate's only permit held, `POST /ui/mfa-challenge` with a recovery
-//! code must be shed with `503 + Retry-After`; once the permit frees, the same
-//! submission is no longer shed.
-
 mod common;
 
 use std::sync::Arc;
@@ -97,10 +87,8 @@ async fn submit_recovery_code(app: &axum::Router, pending: &str, code: &str) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one linear browser flow; splitting it hides the sequence
+#[allow(clippy::too_many_lines)]
 async fn recovery_codes_are_checked_inside_the_kdf_gate() {
-    // First call wins the process-global OnceLock; nextest runs this test in
-    // its own process, so the one-permit bound is deterministic.
     assert!(
         hearth::identity::init_gate(KdfGateConfig {
             max_in_flight: 1,
@@ -189,7 +177,6 @@ async fn recovery_codes_are_checked_inside_the_kdf_gate() {
         .expect("pending cookie")
         .to_string();
 
-    // Hold the only permit; the signal fires from inside the gated closure.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {

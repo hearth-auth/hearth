@@ -1,10 +1,3 @@
-//! Regression test: resource indicator survives token refresh.
-//!
-//! Verifies that an RFC 8707 resource indicator carried in the
-//! authorization request is:
-//! (a) embedded in the initial access token's `aud` claim, and
-//! (b) preserved through a refresh token rotation.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -14,7 +7,6 @@ use hearth::identity::{
     RegisterClientRequest, TokenExchangeRequest,
 };
 
-/// Sets up a harness with a realm, user, and client for resource-audience tests.
 async fn setup() -> (
     common::TestHarness,
     RealmId,
@@ -33,7 +25,6 @@ async fn setup() -> (
         })
         .expect("create realm");
     let realm_id = realm.id().clone();
-    // RFC 8707: a `resource` must name a protected resource of the realm.
     harness
         .identity()
         .register_protected_resource(
@@ -84,7 +75,6 @@ async fn setup() -> (
     (harness, realm_id, user.id().clone(), client)
 }
 
-/// Runs an authorization code flow and returns the token response.
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -162,7 +152,6 @@ fn authorize_and_exchange(
 async fn resource_aud_preserved_through_refresh() {
     let (harness, realm_id, user_id, client) = setup().await;
 
-    // 1. Authorize with a resource indicator → get tokens
     let tokens = authorize_and_exchange(
         &harness,
         &realm_id,
@@ -171,7 +160,6 @@ async fn resource_aud_preserved_through_refresh() {
         Some("https://api.example.com"),
     );
 
-    // 2. Assert access token has Multi audience [hearth, https://api.example.com]
     let access_claims =
         decode_claims_unverified(tokens.access_token()).expect("decode access token");
     assert!(
@@ -186,13 +174,11 @@ async fn resource_aud_preserved_through_refresh() {
     assert_eq!(aud_list[0], "hearth");
     assert_eq!(aud_list[1], "https://api.example.com");
 
-    // 3. Refresh tokens
     let refreshed = harness
         .identity()
         .refresh_tokens(&realm_id, tokens.refresh_token(), None, None)
         .expect("refresh tokens");
 
-    // 4. Assert refreshed access token still has Multi audience
     let refreshed_claims =
         decode_claims_unverified(refreshed.access_token()).expect("decode refreshed");
     assert!(
@@ -212,10 +198,8 @@ async fn resource_aud_preserved_through_refresh() {
 async fn no_resource_produces_single_audience() {
     let (harness, realm_id, user_id, client) = setup().await;
 
-    // Authorize without a resource indicator
     let tokens = authorize_and_exchange(&harness, &realm_id, &user_id, &client, None);
 
-    // Assert access token has Single audience
     let access_claims =
         decode_claims_unverified(tokens.access_token()).expect("decode access token");
     assert!(

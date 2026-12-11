@@ -1,10 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Adversarial and unit tests for the shared rustls server configuration:
-//! A-44 (TLS 0-RTT off + mTLS CRL) and HEA-SEC-33 (`security.tls.min_version`).
-//!
-//! D-4 taxonomy: negative-scenario (adversarial) + unit per §3.47. (Moved from
-//! `abuse_grpc_tls.rs` when the public gRPC API and its reflection tests,
-//! A-43, were removed.)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,11 +7,6 @@ use std::sync::Arc;
 use hearth::protocol::tls::{build_server_config, load_crls, TlsConfigParams};
 use tempfile::TempDir;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Generates a self-signed server cert + key; returns (cert_path, key_path).
 fn generate_server_cert(dir: &Path) -> (PathBuf, PathBuf) {
     let key_pair = rcgen::KeyPair::generate().expect("keygen");
     let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("cert params");
@@ -30,7 +19,6 @@ fn generate_server_cert(dir: &Path) -> (PathBuf, PathBuf) {
     (cert_path, key_path)
 }
 
-/// Generates a CA cert + returns (ca_cert_path, ca_key_pair, ca_cert).
 fn generate_ca(dir: &Path) -> (PathBuf, rcgen::KeyPair, rcgen::Certificate) {
     let key_pair = rcgen::KeyPair::generate().expect("ca keygen");
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
@@ -42,13 +30,11 @@ fn generate_ca(dir: &Path) -> (PathBuf, rcgen::KeyPair, rcgen::Certificate) {
     (ca_path, key_pair, cert)
 }
 
-/// Generates a PEM CRL signed by the given CA; returns the CRL file path.
 fn generate_crl(dir: &Path, ca_cert: &rcgen::Certificate, ca_key: &rcgen::KeyPair) -> PathBuf {
     use rcgen::{CertificateRevocationListParams, KeyIdMethod, SerialNumber};
     use time::{Duration, OffsetDateTime};
 
-    // Use OffsetDateTime arithmetic to avoid the `macros` feature requirement.
-    let now = OffsetDateTime::UNIX_EPOCH + Duration::days(365 * 54); // ~2024
+    let now = OffsetDateTime::UNIX_EPOCH + Duration::days(365 * 54);
     let next = now + Duration::days(365 * 10);
 
     let crl_params = CertificateRevocationListParams {
@@ -67,7 +53,6 @@ fn generate_crl(dir: &Path, ca_cert: &rcgen::Certificate, ca_key: &rcgen::KeyPai
     crl_path
 }
 
-/// Builds a minimal [`TlsConfigParams`] using a self-signed server cert.
 fn base_params(dir: &Path) -> (TlsConfigParams, PathBuf, PathBuf) {
     let (cert_path, key_path) = generate_server_cert(dir);
     let reloadable =
@@ -83,11 +68,6 @@ fn base_params(dir: &Path) -> (TlsConfigParams, PathBuf, PathBuf) {
     (params, cert_path, key_path)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-44 — TLS 0-RTT off + mTLS CRL
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Unit: `build_server_config` without CRL paths succeeds (baseline, no regression).
 #[test]
 fn a44_build_server_config_no_crls_succeeds() {
     let dir = TempDir::new().expect("tempdir");
@@ -95,17 +75,13 @@ fn a44_build_server_config_no_crls_succeeds() {
     build_server_config(params).expect("build_server_config must succeed without CRL");
 }
 
-/// Unit: `max_early_data_size` is 0 — 0-RTT early data is explicitly disabled.
 #[test]
 fn a44_zero_rtt_disabled_by_default() {
     let dir = TempDir::new().expect("tempdir");
     let (params, _, _) = base_params(dir.path());
-    // build_server_config asserts max_early_data_size == 0 internally (A-44);
-    // if that invariant ever breaks, the function panics rather than returning Ok.
     build_server_config(params).expect("must succeed — 0-RTT assertion must hold");
 }
 
-/// Adversarial: `load_crls` on a nonexistent path returns an error.
 #[test]
 fn a44_load_crls_missing_file_errors() {
     let err = load_crls(Path::new("/nonexistent/client-ca.crl.pem"))
@@ -117,12 +93,10 @@ fn a44_load_crls_missing_file_errors() {
     );
 }
 
-/// Adversarial: `load_crls` on a file that is not a CRL returns an error.
 #[test]
 fn a44_load_crls_non_crl_pem_errors() {
     let dir = TempDir::new().expect("tempdir");
     let bad_path = dir.path().join("not-a-crl.pem");
-    // Write a plain certificate PEM, which is not a CRL.
     let key = rcgen::KeyPair::generate().expect("keygen");
     let params = rcgen::CertificateParams::new(vec!["test".into()]).expect("params");
     let cert = params.self_signed(&key).expect("sign");
@@ -140,19 +114,17 @@ fn a44_load_crls_non_crl_pem_errors() {
     );
 }
 
-/// Unit: `load_crls` on a valid PEM CRL file succeeds and returns one entry.
 #[test]
 fn a44_load_crls_valid_file_succeeds() {
     let dir = TempDir::new().expect("tempdir");
     let (ca_path, ca_key, ca_cert) = generate_ca(dir.path());
-    let _ = ca_path; // path written but we use the in-memory cert/key
+    let _ = ca_path;
     let crl_path = generate_crl(dir.path(), &ca_cert, &ca_key);
 
     let crls = load_crls(&crl_path).expect("load_crls must succeed on a valid CRL");
     assert!(!crls.is_empty(), "must return at least one CRL entry");
 }
 
-/// Unit: `build_server_config` with a valid CRL path succeeds.
 #[test]
 fn a44_build_server_config_with_crl_path_succeeds() {
     let dir = TempDir::new().expect("tempdir");
@@ -173,7 +145,6 @@ fn a44_build_server_config_with_crl_path_succeeds() {
     build_server_config(params).expect("build_server_config must succeed with valid CRL path");
 }
 
-/// Adversarial: `build_server_config` with a nonexistent CRL path returns an error.
 #[test]
 fn a44_build_server_config_with_bad_crl_path_errors() {
     let dir = TempDir::new().expect("tempdir");
@@ -194,33 +165,27 @@ fn a44_build_server_config_with_bad_crl_path_errors() {
     result.expect_err("must error when a CRL path does not exist");
 }
 
-/// HEA-SEC-33: `security.tls.min_version` deserializes and maps to `tls13_only` correctly.
 #[test]
 fn sec33_tls_min_version_config_round_trips() {
     use hearth::config::{SecurityYaml, TlsMinVersionYaml};
     use serde_norway::from_str;
 
-    // "1.3" should map to Tls13
     let yaml13 = "tls:\n  min_version: \"1.3\"\n";
     let sec13: SecurityYaml = from_str(yaml13).expect("deser 1.3");
     assert_eq!(sec13.tls.min_version, TlsMinVersionYaml::Tls13);
 
-    // "1.2" should map to Tls12 (explicit)
     let yaml12 = "tls:\n  min_version: \"1.2\"\n";
     let sec12: SecurityYaml = from_str(yaml12).expect("deser 1.2");
     assert_eq!(sec12.tls.min_version, TlsMinVersionYaml::Tls12);
 
-    // absent → default Tls12
     let yaml_absent = "";
     let sec_absent: SecurityYaml = from_str(yaml_absent).expect("deser absent");
     assert_eq!(sec_absent.tls.min_version, TlsMinVersionYaml::Tls12);
 
-    // Verify the mapping to tls13_only used by build_server_config
     assert_eq!(sec13.tls.min_version, TlsMinVersionYaml::Tls13);
     assert_ne!(sec12.tls.min_version, TlsMinVersionYaml::Tls13);
 }
 
-/// Config deserialization: `security.tls.crl_paths` round-trips correctly.
 #[test]
 fn a44_config_tls_crl_paths_deserializes() {
     use hearth::config::SecurityYaml;

@@ -1,34 +1,3 @@
-//! Entry-point invariant registry (OpenSpec `trusted-core-confidence` group 3, #640).
-//!
-//! Most past Critical defects were one entry point that skipped a check that
-//! its siblings made. This file lists every entry point that creates a session
-//! or issues a token, as data:
-//!
-//! - [`ENTRY_POINTS`]: the HTTP routes that create a session, issue a token,
-//!   issue an authorization code or approve a grant.
-//! - [`NON_ISSUING_ROUTES`]: every other route. Each route in the router must
-//!   be in exactly one of the two tables.
-//! - [`CLI_ENTRY_POINTS`] and [`CLI_NON_ISSUING`]: the same split for the CLI
-//!   subcommands.
-//!
-//! The guard tests walk the route tree in the source (`.route(...)` calls under
-//! `src/`) and the `Subcommand` enums in `src/main.rs` and `src/cluster_cli.rs`.
-//! axum cannot list the routes of a built `Router`, so the walk reads the
-//! source. A route or
-//! subcommand that is not classified fails the guard and names the route. A row
-//! that no longer matches a route also fails, so the tables cannot rot.
-//!
-//! When the guard fails on a new route: read its handler. If it can create a
-//! session or issue a token, add a row to [`ENTRY_POINTS`] (the invariant tests
-//! then cover it). Otherwise add it to [`NON_ISSUING_ROUTES`].
-//!
-//! The invariant tests (below the guard) run each entry point against six
-//! invariants: realm status, organization status, user status, client status,
-//! the MFA policy and the pre-token webhook. A new row in [`ENTRY_POINTS`]
-//! needs a driver in `entry_point_invariants/drivers.rs`; until then
-//! `drivers::run` panics on it. Each invariant applies to a case, or the rule
-//! gives the reason why not, or a `TRACKED` row names the open issue.
-
 mod common;
 
 #[path = "support/browser.rs"]
@@ -46,54 +15,33 @@ use std::path::{Path, PathBuf};
 use drivers::{Case, Variant, GRANTS, ORG_GRANTS};
 use fixture::Violation;
 
-// ─── Registry ───────────────────────────────────────────────────────────────
-
-/// What an entry point gives the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Issues {
-    /// A browser session (the session cookie), or the step that completes one.
     Session,
-    /// An access token (and maybe a refresh or ID token).
     Token,
-    /// An authorization code, redeemed later at `/token`.
     Code,
-    /// The user's approval of a device code, redeemed later at `/token`.
     DeviceApproval,
-    /// A long-lived credential (an API key or an operator token).
     Credential,
 }
 
-/// When the route is in the router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Build {
-    /// Every build.
     Always,
-    /// Only builds with the `dev-endpoints` feature, run with `--dev`.
     DevEndpoints,
 }
 
-/// One HTTP route that creates a session or issues a token.
 #[derive(Debug)]
 struct EntryPoint {
-    /// Stable name, used in failure messages.
     id: &'static str,
-    /// Source file with the `.route(...)` call.
     file: &'static str,
-    /// HTTP method.
     method: &'static str,
-    /// Path as written in the `.route(...)` call, before any `nest` prefix.
     path: &'static str,
-    /// Last path segment of the handler function.
     handler: &'static str,
-    /// Path that a client calls (with the `nest` prefix).
     url: &'static str,
-    /// What the entry point gives the caller.
     issues: Issues,
-    /// When the route is in the router.
     build: Build,
 }
 
-/// Shorthand for an [`EntryPoint`] row.
 const fn ep(
     id: &'static str,
     file: &'static str,
@@ -124,10 +72,8 @@ const DEV_CONSOLE: &str = "src/protocol/web/dev_console.rs";
 use Build::{Always, DevEndpoints};
 use Issues::{Code, Credential, DeviceApproval, Session, Token};
 
-/// Every HTTP route that creates a session or issues a token (task 3.1).
 #[rustfmt::skip]
 const ENTRY_POINTS: &[EntryPoint] = &[
-    // Browser sign-in: first factor.
     ep("password-login", WEB, ("POST", "/login", "login_submit"), "/ui/login", Session, Always),
     ep("password-login-realm", WEB, ("POST", "/realms/{realm}/login", "login_submit_scoped"), "/ui/realms/{realm}/login", Session, Always),
     ep("password-login-admin", WEB, ("POST", "/admin/login", "admin_login_submit"), "/ui/admin/login", Session, Always),
@@ -136,13 +82,10 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("passkey-login-admin", WEB, ("POST", "/admin/login/passkey-complete", "passkey_login_complete_admin"), "/ui/admin/login/passkey-complete", Session, Always),
     ep("magic-link", WEB, ("POST", "/magic-link", "magic_link_redeem"), "/ui/magic-link", Session, Always),
     ep("magic-link-realm", WEB, ("POST", "/realms/{realm}/magic-link", "magic_link_redeem_scoped"), "/ui/realms/{realm}/magic-link", Session, Always),
-    // Browser sign-in: second factor and forced enrolment.
     ep("totp-step", WEB, ("POST", "/mfa-challenge", "mfa_challenge_submit"), "/ui/mfa-challenge", Session, Always),
     ep("email-otp-step", WEB, ("POST", "/mfa-otp-challenge", "mfa_otp_challenge_submit"), "/ui/mfa-otp-challenge", Session, Always),
     ep("passkey-step", WEB, ("POST", "/mfa-passkey-challenge/complete", "mfa_passkey_challenge_complete"), "/ui/mfa-passkey-challenge/complete", Session, Always),
     ep("mfa-enroll-required", WEB, ("POST", "/mfa-enroll-required/activate", "mfa_enroll_required_submit"), "/ui/mfa-enroll-required/activate", Session, Always),
-    // Browser sign-in: required actions. Each one can finish the pending
-    // sign-in when it is the last action.
     ep("ra-verify-email-page", WEB, ("GET", "/required-action/VERIFY_EMAIL", "verify_email_page"), "/required-action/VERIFY_EMAIL", Session, Always),
     ep("ra-verify-email-confirm", WEB, ("POST", "/required-action/VERIFY_EMAIL/confirm", "verify_email_confirm_submit"), "/required-action/VERIFY_EMAIL/confirm", Session, Always),
     ep("ra-update-password", WEB, ("POST", "/required-action/UPDATE_PASSWORD", "update_password_submit"), "/required-action/UPDATE_PASSWORD", Session, Always),
@@ -151,7 +94,6 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("ra-enroll-mfa-page", WEB, ("GET", "/required-action/enroll-mfa", "enroll_mfa_page"), "/required-action/enroll-mfa", Session, Always),
     ep("ra-enroll-mfa", WEB, ("POST", "/required-action/enroll-mfa", "enroll_mfa_submit"), "/required-action/enroll-mfa", Session, Always),
     ep("ra-enroll-passkey", WEB, ("POST", "/required-action/enroll-mfa/passkey/complete", "passkey_complete"), "/required-action/enroll-mfa/passkey/complete", Session, Always),
-    // Browser sign-in: federation (social OIDC/OAuth and SAML).
     ep("social-callback", WEB, ("GET", "/federation/callback", "callback"), "/ui/federation/callback", Session, Always),
     ep("social-callback-post", WEB, ("POST", "/federation/callback", "callback_post"), "/ui/federation/callback", Session, Always),
     ep("social-callback-realm", WEB, ("GET", "/realms/{realm}/federation/callback", "callback_scoped"), "/ui/realms/{realm}/federation/callback", Session, Always),
@@ -159,46 +101,33 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("social-confirm-link", WEB, ("POST", "/federation/confirm-link", "confirm_link_submit"), "/ui/federation/confirm-link", Session, Always),
     ep("social-confirm-link-realm", WEB, ("POST", "/realms/{realm}/federation/confirm-link", "confirm_link_submit_scoped"), "/ui/realms/{realm}/federation/confirm-link", Session, Always),
     ep("saml-acs", WEB, ("POST", "/realms/{realm}/federation/saml/acs", "sp_acs"), "/ui/realms/{realm}/federation/saml/acs", Session, Always),
-    // OAuth 2.0 / OIDC: authorization codes and device approval.
     ep("authorize-browser", WEB, ("GET", "/oauth/authorize", "authorize_get"), "/ui/oauth/authorize", Code, Always),
     ep("authorize-browser-realm", WEB, ("GET", "/realms/{realm}/oauth/authorize", "authorize_get_scoped"), "/ui/realms/{realm}/oauth/authorize", Code, Always),
     ep("consent", WEB, ("POST", "/oauth/consent", "consent_submit"), "/ui/oauth/consent", Code, Always),
     ep("authorize-api", OAUTH, ("POST", "/authorize", "authorize"), "/authorize", Code, Always),
     ep("authorize-api-realm", OAUTH, ("POST", "/authorize", "realm_authorize"), "/realms/{realm_name}/authorize", Code, Always),
     ep("device-approval", WEB, ("POST", "/device", "device_approve_submit"), "/ui/device", DeviceApproval, Always),
-    // OAuth 2.0 token endpoint: every grant (authorization_code,
-    // refresh_token, client_credentials, device_code, jwt-bearer,
-    // token-exchange, magic-link).
     ep("token", OAUTH, ("POST", "/token", "token_exchange"), "/token", Token, Always),
     ep("token-realm", OAUTH, ("POST", "/token", "realm_token_exchange"), "/realms/{realm_name}/token", Token, Always),
-    // Agent and delegation tokens.
     ep("aat-issue", ADVANCED, ("POST", "/v1/aats", "issue_aat"), "/v1/aats", Token, Always),
     ep("aat-derive", ADVANCED, ("POST", "/v1/aats/derive", "derive_aat"), "/v1/aats/derive", Token, Always),
     ep("transaction-token", ADVANCED, ("POST", "/v1/transaction-tokens", "issue_transaction_token"), "/v1/transaction-tokens", Token, Always),
     ep("agent-api-key", AGENTS, ("POST", "/v1/agents/{id}/credentials/keys", "create_api_key"), "/v1/agents/{id}/credentials/keys", Credential, Always),
-    // Admin console.
     ep("admin-api-token", WEB, ("POST", "/admin/api-tokens", "admin_api_token_issue"), "/ui/admin/api-tokens", Credential, Always),
-    // Development builds only.
     ep("dev-console-sign-in", DEV_CONSOLE, ("POST", "/dev/sign-in/{account}", "sign_in"), "/ui/dev/sign-in/{account}", Session, DevEndpoints),
     ep("dev-bootstrap", HTTP, ("POST", "/admin/bootstrap", "admin_bootstrap"), "/admin/bootstrap", Token, DevEndpoints),
     ep("dev-seed-session", HTTP, ("POST", "/dev/seed-session", "dev_seed_session"), "/dev/seed-session", Session, DevEndpoints),
     ep("dev-seed-token", HTTP, ("POST", "/dev/seed-token", "dev_seed_token"), "/dev/seed-token", Token, DevEndpoints),
 ];
 
-/// One CLI subcommand that creates a session or issues a token.
 #[derive(Debug)]
 struct CliEntryPoint {
-    /// Stable name, used in failure messages.
     id: &'static str,
-    /// `Enum::Variant` of the clap subcommand in `src/main.rs`.
     variant: &'static str,
-    /// What an operator types.
     command: &'static str,
-    /// What the command gives the caller.
     issues: Issues,
 }
 
-/// Every CLI subcommand that creates a session or issues a token (task 3.1).
 const CLI_ENTRY_POINTS: &[CliEntryPoint] = &[CliEntryPoint {
     id: "cli-admin-token",
     variant: "AdminAction::Token",
@@ -206,7 +135,6 @@ const CLI_ENTRY_POINTS: &[CliEntryPoint] = &[CliEntryPoint {
     issues: Token,
 }];
 
-/// Every other CLI subcommand, with the reason it issues nothing.
 const CLI_NON_ISSUING: &[(&str, &str)] = &[
     (
         "Commands::Serve",
@@ -279,8 +207,6 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every route that does not create a session or issue a token, per source
-/// file, as `"METHOD path handler"`. `closure` names an inline handler.
 #[rustfmt::skip]
 const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
@@ -800,9 +726,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     ),
 ];
 
-// ─── Source walk ────────────────────────────────────────────────────────────
-
-/// One `.route(...)` method handler found in the source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct FoundRoute {
     file: String,
@@ -827,7 +750,6 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Every `.rs` file under `dir`, except test-only files (`tests.rs`, `tests/`).
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .expect("read source dir")
@@ -846,7 +768,6 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The source before an inline `#[cfg(test)] mod tests {` block.
 fn strip_test_module(src: &str) -> &str {
     let mut from = 0;
     while let Some(at) = src[from..].find("#[cfg(test)]") {
@@ -862,8 +783,6 @@ fn strip_test_module(src: &str) -> &str {
     src
 }
 
-/// Index just past the `)` that closes the `(` before `open`, skipping string
-/// literals and line comments.
 fn matching_paren(bytes: &[u8], open: usize) -> usize {
     let mut depth = 1usize;
     let mut i = open;
@@ -893,7 +812,6 @@ fn matching_paren(bytes: &[u8], open: usize) -> usize {
     i
 }
 
-/// Drops leading whitespace and `//` comment lines.
 fn skip_comments(mut s: &str) -> &str {
     loop {
         s = s.trim_start();
@@ -913,9 +831,6 @@ fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// The `(METHOD, handler)` pairs of a method-router expression such as
-/// `axum::routing::get(handlers::a).post(b)`. Only tokens outside nested
-/// brackets count, so a closure body cannot add a method.
 fn method_handlers(expr: &str) -> Vec<(String, String)> {
     let bytes = expr.as_bytes();
     let mut out = Vec::new();
@@ -962,11 +877,6 @@ fn method_handlers(expr: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Walks every `.route(...)` call under `src/` (test modules excluded).
-///
-/// Panics on a call the walk cannot read (a path that is not a string
-/// literal, or a method router that is not an inline `get(..)`-style chain),
-/// so a route cannot hide from the guard.
 fn walk_routes() -> Vec<FoundRoute> {
     let root = repo_root();
     let mut files = Vec::new();
@@ -1024,9 +934,7 @@ fn walk_routes() -> Vec<FoundRoute> {
     routes
 }
 
-/// Every `Enum::Variant` of the `#[derive(Subcommand)]` enums in `src/main.rs`.
 fn walk_cli_variants() -> Vec<String> {
-    // `hearth cluster members` keeps its subcommands in its own module.
     let src = ["src/main.rs", "src/cluster_cli.rs"]
         .map(|file| {
             std::fs::read_to_string(repo_root().join(file))
@@ -1067,7 +975,6 @@ fn walk_cli_variants() -> Vec<String> {
     out
 }
 
-/// `(file, method, path, handler)` of one route.
 type RouteKey = (String, String, String, String);
 
 fn registry_keys() -> (BTreeSet<RouteKey>, BTreeSet<RouteKey>) {
@@ -1103,10 +1010,6 @@ fn registry_keys() -> (BTreeSet<RouteKey>, BTreeSet<RouteKey>) {
     (issuing, other)
 }
 
-// ─── Guard tests ────────────────────────────────────────────────────────────
-
-/// The walk sees the real route tree: it finds the token endpoint and a few
-/// hundred routes. Without this, an empty walk would pass every guard.
 #[test]
 fn the_walk_finds_the_route_tree() {
     let routes = walk_routes();
@@ -1130,8 +1033,6 @@ fn the_walk_finds_the_route_tree() {
     }
 }
 
-/// Every route in the router is in exactly one of [`ENTRY_POINTS`] and
-/// [`NON_ISSUING_ROUTES`]. A new route fails here until someone classifies it.
 #[test]
 fn every_route_is_classified() {
     let (issuing, other) = registry_keys();
@@ -1164,7 +1065,6 @@ fn every_route_is_classified() {
     );
 }
 
-/// Every registry row names a route that exists, so the tables cannot rot.
 #[test]
 fn every_registry_row_matches_a_route() {
     let found: BTreeSet<_> = walk_routes().iter().map(FoundRoute::key).collect();
@@ -1182,7 +1082,6 @@ fn every_registry_row_matches_a_route() {
     );
 }
 
-/// Entry-point ids are unique, so failure messages name one row.
 #[test]
 fn entry_point_ids_are_unique() {
     let mut seen = BTreeMap::new();
@@ -1200,8 +1099,6 @@ fn entry_point_ids_are_unique() {
     }
 }
 
-/// Every CLI subcommand is in exactly one of [`CLI_ENTRY_POINTS`] and
-/// [`CLI_NON_ISSUING`], and every row names a subcommand that exists.
 #[test]
 fn every_cli_subcommand_is_classified() {
     let found: BTreeSet<String> = walk_cli_variants().into_iter().collect();
@@ -1239,8 +1136,6 @@ fn every_cli_subcommand_is_classified() {
     );
 }
 
-/// The registry covers each kind of entry point that task 3.1 names, so a
-/// table that lost its rows cannot pass the guard by being empty.
 #[test]
 fn the_registry_covers_every_family() {
     for issues in [Session, Token, Code, DeviceApproval, Credential] {
@@ -1256,31 +1151,13 @@ fn the_registry_covers_every_family() {
         .all(|c| c.issues == Token && !c.command.is_empty()));
 }
 
-// ─── Invariants (task 3.3) ──────────────────────────────────────────────────
-//
-// Six invariants, each a table-driven test over every case: an entry point
-// (and, for the token endpoint, each grant; for an entry point that accepts an
-// `organization`, the org-context variant too). For each case where the
-// invariant applies, a fresh fixture runs the case's driver with the
-// violation applied just before the request to the entry point, and the entry
-// point must not issue. `every_case_issues_without_a_violation` runs each case
-// once with no violation and proves that the same request issues, so a
-// refusal under a violation is the violation's effect, not a broken driver.
-
-/// A property that every entry point must enforce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Invariant {
-    /// A suspended realm issues nothing.
     RealmStatus,
-    /// A suspended organization issues nothing in its context.
     OrgStatus,
-    /// A disabled or locked user gets nothing.
     UserStatus,
-    /// An archived client gets nothing.
     ClientStatus,
-    /// A realm that requires MFA issues nothing without a second factor.
     MfaPolicy,
-    /// A fail-closed pre-token webhook that fails stops the token.
     PreTokenWebhook,
 }
 
@@ -1293,27 +1170,14 @@ const INVARIANTS: [Invariant; 6] = [
     Invariant::PreTokenWebhook,
 ];
 
-/// Whether an invariant applies to a case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rule {
-    /// The case must refuse under the violation.
     Applies,
-    /// The invariant has no meaning for the case, for the reason given.
     NotApplicable(&'static str),
-    /// A known gap, open on the GitHub issue named: the case still issues
-    /// under the violation. The test asserts that it does, so the fix must
-    /// change the rule to `Applies` (or, after an owner decision, to
-    /// `NotApplicable`) in the same PR.
     Tracked(&'static str),
-    /// A known defect, open on the GitHub issue named, stops the entry point
-    /// from issuing at all, so no invariant can be checked. The baseline test
-    /// asserts that it still issues nothing, so the fix must remove the
-    /// `BROKEN` row in the same PR.
     Broken(&'static str),
 }
 
-/// Entry points that issue agent tokens or credentials through the admin
-/// API: an admin acts for an agent that the user owns.
 const AGENT_TOKENS: &[&str] = &[
     "aat-issue",
     "aat-derive",
@@ -1321,10 +1185,8 @@ const AGENT_TOKENS: &[&str] = &[
     "agent-api-key",
 ];
 
-/// Entry points that issue nothing even with no violation: `(entry, issue)`.
 const BROKEN: &[(&str, &str)] = &[];
 
-/// Entry points that create a browser session and act for no client.
 const SESSION_ONLY: &[&str] = &[
     "password-login",
     "password-login-realm",
@@ -1355,7 +1217,6 @@ const SESSION_ONLY: &[&str] = &[
     "saml-acs",
 ];
 
-/// Second-factor steps: they are the MFA, so the MFA policy cannot apply.
 const SECOND_FACTOR_STEPS: &[&str] = &[
     "totp-step",
     "email-otp-step",
@@ -1363,21 +1224,16 @@ const SECOND_FACTOR_STEPS: &[&str] = &[
     "mfa-enroll-required",
 ];
 
-/// Required actions that enrol the second factor: they are the MFA.
 const FACTOR_ENROLMENTS: &[&str] = &["ra-email-otp-verify", "ra-enroll-mfa", "ra-enroll-passkey"];
 
-/// Required actions that the login reaches only after it proved a second
-/// factor (the page completes the action because the factor is held).
 const AFTER_FACTOR: &[&str] = &["ra-email-otp-page", "ra-enroll-mfa-page"];
 
-/// Operator console entry points, in the system realm.
 const OPERATOR: &[&str] = &[
     "password-login-admin",
     "passkey-login-admin",
     "admin-api-token",
 ];
 
-/// Entry points that check the password, where a locked login applies.
 const PASSWORD_CHECKS: &[&str] = &[
     "password-login",
     "password-login-realm",
@@ -1388,18 +1244,13 @@ const PASSWORD_CHECKS: &[&str] = &[
     "social-confirm-link-realm",
 ];
 
-/// Entry points that accept an `organization`. The JSON `POST /authorize`
-/// has no `organization` field, so it issues in realm context only.
 const ORG_CAPABLE: &[&str] = &["authorize-browser", "authorize-browser-realm", "consent"];
 
-/// Grants with no user: the client acts for itself.
 const MACHINE_GRANTS: &[&str] = &[
     "client_credentials",
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
 
-/// Known gaps: `(case, invariant, issue)`. A case is `entry` or
-/// `entry[grant]`, as [`Case`] prints it.
 const TRACKED: &[(&str, Invariant, &str)] = &[
     ("aat-issue", Invariant::UserStatus, "#770"),
     ("aat-derive", Invariant::UserStatus, "#770"),
@@ -1485,7 +1336,6 @@ const FACTOR_PROVED: &str = "the login proved a second factor before this entry 
 const NO_SIGN_IN: &str = "an admin API call for an agent: no user signs in";
 const STEP_UP: &str = "the form asks for the password and the second factor itself";
 
-/// Every case: each entry point, each token grant, each org variant.
 fn cases() -> Vec<Case> {
     let mut out = Vec::new();
     for ep in ENTRY_POINTS {
@@ -1513,7 +1363,6 @@ fn entry(id: &str) -> &'static EntryPoint {
         .unwrap_or_else(|| panic!("no entry point {id}"))
 }
 
-/// Whether `inv` applies to `case`.
 fn rule(case: Case, inv: Invariant) -> Rule {
     match base_rule(case, inv) {
         Rule::Applies => {
@@ -1527,7 +1376,6 @@ fn rule(case: Case, inv: Invariant) -> Rule {
     }
 }
 
-/// [`rule`] before the known gaps.
 fn base_rule(case: Case, inv: Invariant) -> Rule {
     use Rule::{Applies, NotApplicable as Na};
     let e = case.entry;
@@ -1568,7 +1416,6 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
     }
 }
 
-/// The violations that break `inv` for `case`.
 fn violations(inv: Invariant, case: Case) -> Vec<Violation> {
     match inv {
         Invariant::RealmStatus => vec![Violation::RealmSuspended],
@@ -1583,8 +1430,6 @@ fn violations(inv: Invariant, case: Case) -> Vec<Violation> {
     }
 }
 
-/// Runs every case where `inv` applies, under each of its violations, and
-/// fails with the list of cases that still issued.
 async fn check(inv: Invariant) {
     let mut ran = 0;
     let mut failures = Vec::new();
@@ -1682,9 +1527,6 @@ async fn a_failing_fail_closed_webhook_stops_the_token() {
     check(Invariant::PreTokenWebhook).await;
 }
 
-/// Each invariant names, for each case, whether it applies and why not. A
-/// case with a rule of `NotApplicable` for every invariant would be an
-/// entry point that nothing checks.
 #[test]
 fn every_case_has_an_applicable_invariant() {
     let unchecked: Vec<String> = cases()
@@ -1703,8 +1545,6 @@ fn every_case_has_an_applicable_invariant() {
     );
 }
 
-/// Every `TRACKED` row names a case and an invariant that applies to it, so
-/// a typo cannot hide a gap.
 #[test]
 fn every_tracked_row_names_a_case() {
     for (e, _) in BROKEN {

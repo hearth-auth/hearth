@@ -1,12 +1,3 @@
-//! scope-trim-trusted-core, group 9: JARM and the FAPI 2.0 profile are
-//! removed; DPoP enforcement no longer depends on them.
-//!
-//! A client that must use sender-constrained tokens says so with the RFC 9449
-//! §5.2 client metadata `dpop_bound_access_tokens`. Every grant refuses such a
-//! client without a `DPoP` proof — no FAPI profile is involved. The FAPI config
-//! keys stop startup with a named error, discovery advertises neither JARM nor
-//! FAPI, and a JARM `response_mode` is unsupported.
-
 mod common;
 
 use std::sync::Arc;
@@ -19,8 +10,6 @@ use hearth::identity::{
 };
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
-
-// ─── Removed config keys ─────────────────────────────────────────────────────
 
 const REMOVED: &[(&str, &str)] = &[
     (
@@ -64,7 +53,6 @@ fn fapi_keys_stop_both_loaders() {
     }
 }
 
-/// The replacement is a valid `hearth.yaml` key on an application.
 #[test]
 fn dpop_bound_access_tokens_is_an_application_key() {
     let yaml = "realms:\n  acme:\n    applications:\n      app:\n        name: App\n        \
@@ -72,8 +60,6 @@ fn dpop_bound_access_tokens_is_an_application_key() {
                 dpop_bound_access_tokens: true\n";
     Config::from_yaml_str_unchecked(yaml).expect("the replacement key parses");
 }
-
-// ─── DPoP-required clients, with no FAPI profile ─────────────────────────────
 
 const SECRET: &str = "dpop-required-client-secret-1";
 
@@ -150,7 +136,6 @@ async fn a_dpop_required_client_with_a_proof_gets_a_bound_token() {
     );
 }
 
-/// Control: a client without the flag still gets a bearer token.
 #[tokio::test]
 async fn a_client_without_the_flag_still_gets_a_bearer_token() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -159,8 +144,6 @@ async fn a_client_without_the_flag_still_gets_a_bearer_token() {
         .client_credentials_token(&realm, &cc_request(&client_id, None))
         .expect("bearer tokens stay available");
 }
-
-// ─── Discovery, JARM response modes and registration ─────────────────────────
 
 async fn send(app: axum::Router, req: Request<Body>) -> (StatusCode, serde_json::Value) {
     let resp = app.oneshot(req).await.expect("response");
@@ -278,8 +261,6 @@ async fn dynamic_registration_records_dpop_bound_access_tokens() {
     assert!(stored.dpop_bound_access_tokens(), "stored on the client");
 }
 
-/// #780: dynamic client registration cannot drop the PKCE requirement. The
-/// field is not registration metadata, so the request is refused.
 #[tokio::test]
 async fn dynamic_registration_cannot_set_require_pkce() {
     let h = common::TestHarness::in_process().await.expect("harness");

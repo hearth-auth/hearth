@@ -1,19 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 3 round 4 — a client-authored JWT names the client by the
-//! `client_id` the client was issued.
-//!
-//! RFC 7523 §3 (and OIDC Core §9 for `private_key_jwt`) say `iss` and `sub`
-//! of a client assertion are the client's `client_id`; RFC 9101 §4 says the
-//! same of a request object's `iss` and `client_id`. Registration hands the
-//! client a bare UUID, which is also what it sends as the `client_id`
-//! parameter. Hearth compared these claims against its internal display form
-//! `client_<uuid>` instead, so every standards-compliant client library was
-//! refused, and only the internal form was accepted. The issued `client_id`
-//! is now the one accepted form, on all three surfaces:
-//!
-//! * `private_key_jwt` client authentication (token, PAR, introspection …);
-//! * the RFC 7523 JWT-bearer authorization grant;
-//! * signed request objects (JAR) at PAR and `/authorize`.
 
 mod common;
 
@@ -37,7 +22,6 @@ use tower::ServiceExt as _;
 const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 const JWT_BEARER_ASSERTION: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const REDIRECT_URI: &str = "https://rp.example.com/cb";
-/// A valid S256 challenge (RFC 7636 Appendix B).
 const CODE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 struct Env {
@@ -49,9 +33,6 @@ struct Env {
     client: ClientId,
 }
 
-/// A realm and one client whose Ed25519 key is registered both as its
-/// `jwks` (private_key_jwt, JAR) and as its `assertion_public_key`
-/// (JWT-bearer grant).
 async fn env() -> Env {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm_name = format!("issued-cid-{}", uuid::Uuid::new_v4());
@@ -126,15 +107,11 @@ fn now() -> i64 {
 }
 
 impl Env {
-    /// The `client_id` exactly as registration returned it — the bare UUID.
     fn issued(&self) -> String {
         self.client.as_uuid().to_string()
     }
 
-    /// An EdDSA JWS over `claims`.
     fn sign(&self, claims: &serde_json::Value) -> String {
-        // `kid` names the registered JWK; the raw `assertion_public_key`
-        // path also insists on a `kid` header member.
         let header = serde_json::json!({"alg": "EdDSA", "typ": "JWT", "kid": "k1"});
         let input = format!(
             "{}.{}",
@@ -145,7 +122,6 @@ impl Env {
         format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
     }
 
-    /// A client assertion (RFC 7523 §3) naming the client as `iss` / `sub`.
     fn assertion(&self, iss: &str, sub: &str) -> String {
         let now = now();
         self.sign(&serde_json::json!({
@@ -154,7 +130,6 @@ impl Env {
         }))
     }
 
-    /// A signed request object (RFC 9101) with `iss` and `client_id` claims.
     fn request_object(&self, iss: &str, client_id: &str) -> String {
         let now = now();
         self.sign(&serde_json::json!({
@@ -189,7 +164,6 @@ impl Env {
             .map(|_| ())
     }
 
-    /// The forms a client assertion must NOT be accepted under.
     fn other_forms(&self) -> Vec<(&'static str, String, String)> {
         let issued = self.issued();
         let prefixed = format!("client_{issued}");
@@ -221,7 +195,6 @@ async fn private_key_jwt_accepts_the_client_id_as_issued() {
         .verify_client_assertion(&env.realm, &env.client, &env.assertion(&issued, &issued))
         .expect("a standard assertion (iss = sub = issued client_id) authenticates");
 
-    // Black box: the realm token endpoint, as a standard client library calls it.
     let app = router(Arc::new(AppState::new(
         env.h.identity_arc(),
         env.h.rbac_arc(),
@@ -347,10 +320,6 @@ async fn request_object_accepts_only_the_client_id_as_issued() {
     }
 }
 
-/// `aud` stays the realm issuer: RFC 7523 §3 lets an AS take its token
-/// endpoint URL too, but the audience-injection guidance of
-/// draft-ietf-oauth-rfc7523bis and FAPI 2.0 §5.3.2.1 make the issuer the one
-/// value to accept. Pins that decision alongside the `iss`/`sub` change.
 #[tokio::test]
 async fn private_key_jwt_audience_is_the_issuer_not_the_token_endpoint() {
     let env = env().await;

@@ -1,17 +1,3 @@
-//! Integration tests for explicit realm routing in the `/ui/*` surface.
-//!
-//! Covers the three resolution regimes:
-//!
-//! * Single-realm — bare `/ui/*` resolves implicitly, no config needed.
-//! * Multi-realm with `default_realm` — bare `/ui/*` resolves to the
-//!   declared default; the explicit `/ui/realms/<name>/...` path also
-//!   works.
-//! * Multi-realm without `default_realm` — bare GETs render the picker;
-//!   bare POSTs return 400; explicit path still works.
-//!
-//! The resolver has no "walk all realms" fallback, so tests also pin
-//! that cross-realm token/email leaks do not happen.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -53,8 +39,6 @@ struct Rig {
 fn build_rig(realm_names: &[&str], default_realm: Option<&str>) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
-    // Keep the tempdir alive for the lifetime of the process — tests
-    // are short and independent.
     let _ = temp.keep();
 
     let storage = Arc::new(
@@ -131,9 +115,6 @@ async fn get(app: &axum::Router, path: &str) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// POSTs the confirmation form at `path` carrying `token` in the link-token
-/// cookie, as a browser does after the emailed link's first hop (GA audit
-/// L18). The rig runs in dev mode, so the absent CSRF cookie is tolerated.
 async fn confirm_with_link_token(
     app: &axum::Router,
     path: &str,
@@ -183,10 +164,6 @@ async fn post_form(app: &axum::Router, path: &str, body: &str) -> StatusCode {
     resp.status()
 }
 
-// ============================================================================
-// Single-realm deployment
-// ============================================================================
-
 #[tokio::test]
 async fn bare_login_resolves_to_sole_realm() {
     let rig = build_rig(&["solo"], None);
@@ -226,20 +203,11 @@ async fn path_scoped_unknown_realm_returns_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-// ============================================================================
-// Multi-realm with default
-// ============================================================================
-
 #[tokio::test]
 async fn bare_login_resolves_to_default_when_configured() {
     let rig = build_rig(&["public", "staff"], Some("public"));
     let (status, body) = get(&rig.app, "/ui/login").await;
     assert_eq!(status, StatusCode::OK);
-    // The server intentionally keeps `action="/ui/login"` on the bare URL
-    // even after resolving the default realm (realm-scoped rewrites would
-    // break bookmarks / federation redirects). The key invariant is that
-    // the default realm resolves to a real login form — NOT the 400 "realm
-    // required" error page that the multi-realm-no-default case returns.
     assert!(
         body.contains("action=\"/ui/login\""),
         "bare /ui/login with a configured default realm must render a login form: {}",
@@ -260,16 +228,8 @@ async fn bare_register_resolves_to_default_when_configured() {
     assert!(body.contains("Create your account"));
 }
 
-// ============================================================================
-// Multi-realm without default → picker
-// ============================================================================
-
 #[tokio::test]
 async fn bare_login_without_default_returns_terse_error() {
-    // Multi-realm + no default_realm → the bare URL MUST NOT enumerate
-    // realms. A "pick a tenant" list is a tenant-inventory leak; the
-    // correct response is a terse 400 telling the user to ask their
-    // admin for the correct URL.
     let rig = build_rig(&["alpha", "beta"], None);
     let (status, body) = get(&rig.app, "/ui/login").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -296,15 +256,8 @@ async fn bare_post_rejects_without_default() {
     );
 }
 
-// ============================================================================
-// Regression: no walk-all-realms
-// ============================================================================
-
 #[tokio::test]
 async fn login_does_not_walk_realms() {
-    // User exists only in `beta`, but bare `/ui/login` resolves to `alpha`
-    // via default_realm. The login POST must fail (user not in alpha) rather
-    // than silently succeeding by walking to beta.
     let rig = build_rig(&["alpha", "beta"], Some("alpha"));
     let beta = rig
         .identity
@@ -329,7 +282,6 @@ async fn login_does_not_walk_realms() {
             },
         )
         .expect("register_user");
-    // Activate (skip email verification for this test).
     rig.identity
         .verify_email_token(beta.id(), &user.verification_token)
         .expect("verify");
@@ -340,8 +292,6 @@ async fn login_does_not_walk_realms() {
         "email=u%40example.com&password=correct-horse-battery-staple",
     )
     .await;
-    // Either an explicit 401 or a re-rendered form — anything *except*
-    // a 303 redirect (which would mean the walk silently crossed realms).
     assert_ne!(
         status,
         StatusCode::SEE_OTHER,
@@ -359,7 +309,6 @@ async fn verify_email_respects_path_realm() {
         .expect("lookup")
         .expect("alpha exists");
 
-    // Issue a verification token in alpha.
     let resp = rig
         .identity
         .register_user(
@@ -378,9 +327,6 @@ async fn verify_email_respects_path_realm() {
         )
         .expect("register_user");
 
-    // Hitting the token under realm `beta` must NOT succeed — no walk. The
-    // link's first GET moves the token into a cookie (GA audit L18); these
-    // requests are the second hop, carrying that cookie.
     let (status, _) = confirm_with_link_token(
         &rig.app,
         "/ui/realms/beta/verify-email",
@@ -392,7 +338,6 @@ async fn verify_email_respects_path_realm() {
         "wrong-realm verify must not succeed, got {status}"
     );
 
-    // Hitting it under realm `alpha` succeeds.
     let (status, _) = confirm_with_link_token(
         &rig.app,
         "/ui/realms/alpha/verify-email",

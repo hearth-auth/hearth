@@ -1,9 +1,3 @@
-//! Integration tests for session-version (`sv`) revocation — HEA-932.
-//!
-//! Covers all bump triggers: logout, admin revoke, password change,
-//! role assignment change, group membership change. Also verifies the
-//! delta feed, snapshot, and admin bump-all endpoints.
-
 mod common;
 
 use hearth::identity::CleartextPassword;
@@ -12,9 +6,6 @@ use hearth::identity::{
 };
 use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, GroupMember, Scope, Subject};
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-/// Creates a realm with `session_version.enabled = true` and returns its ID.
 fn setup_sv_realm(h: &common::TestHarness) -> hearth::core::RealmId {
     let realm = h.create_realm();
     let current = h
@@ -55,9 +46,6 @@ fn make_user(h: &common::TestHarness, realm: &hearth::core::RealmId) -> hearth::
         .expect("create user")
 }
 
-// ── tests ─────────────────────────────────────────────────────────────────────
-
-/// sv claim is emitted in access tokens when sv is enabled for the realm.
 #[tokio::test]
 async fn sv_claim_emitted_when_enabled() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -84,11 +72,10 @@ async fn sv_claim_emitted_when_enabled() {
     );
 }
 
-/// sv claim is absent when sv is disabled for the realm.
 #[tokio::test]
 async fn sv_claim_absent_when_disabled() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm(); // sv disabled by default
+    let realm = h.create_realm();
     let user = make_user(&h, &realm);
     let session = h
         .identity()
@@ -106,7 +93,6 @@ async fn sv_claim_absent_when_disabled() {
     );
 }
 
-/// Logout (user-initiated session revoke) bumps the sv counter.
 #[tokio::test]
 async fn sv_bumped_on_logout() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -146,7 +132,6 @@ async fn sv_bumped_on_logout() {
     assert_eq!(delta.min_sv, 2, "sv after first bump must be 2");
 }
 
-/// Admin session revoke bumps the sv counter.
 #[tokio::test]
 async fn sv_bumped_on_admin_revoke() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -182,14 +167,12 @@ async fn sv_bumped_on_admin_revoke() {
     );
 }
 
-/// Password change bumps sv for all sessions of the user.
 #[tokio::test]
 async fn sv_bumped_on_password_change() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = setup_sv_realm(&h);
     let user = make_user(&h, &realm);
 
-    // Set an initial password.
     h.identity()
         .set_password(
             &realm,
@@ -233,7 +216,6 @@ async fn sv_bumped_on_password_change() {
     );
 }
 
-/// Role assignment change bumps sv for the affected user.
 #[tokio::test]
 async fn sv_bumped_on_role_assignment() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -283,7 +265,6 @@ async fn sv_bumped_on_role_assignment() {
         "role assignment must produce an sv delta for the affected user's sessions"
     );
 
-    // Unassign also bumps.
     let seq_before2 = deltas.next_seq;
     h.rbac()
         .unassign_role(&realm, &assignment.id)
@@ -302,7 +283,6 @@ async fn sv_bumped_on_role_assignment() {
     );
 }
 
-/// Group membership change bumps sv for the affected user.
 #[tokio::test]
 async fn sv_bumped_on_group_membership_change() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -367,7 +347,6 @@ async fn sv_bumped_on_group_membership_change() {
     );
 }
 
-/// `sv_snapshot` returns all tracked sessions.
 #[tokio::test]
 async fn sv_snapshot_returns_tracked_sessions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -378,7 +357,6 @@ async fn sv_snapshot_returns_tracked_sessions() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("session");
 
-    // Bump to make the session tracked.
     h.identity()
         .sv_bump_session(&realm, session.id())
         .expect("bump");
@@ -395,7 +373,6 @@ async fn sv_snapshot_returns_tracked_sessions() {
     );
 }
 
-/// `sv_bump_all` bumps every tracked session in the realm.
 #[tokio::test]
 async fn sv_bump_all_bumps_every_session() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -412,7 +389,6 @@ async fn sv_bump_all_bumps_every_session() {
         .create_session(&realm, user2.id(), &SessionContext::default())
         .expect("s2");
 
-    // Prime both sessions in the store by bumping once.
     h.identity()
         .sv_bump_session(&realm, s1.id())
         .expect("prime s1");
@@ -436,7 +412,6 @@ async fn sv_bump_all_bumps_every_session() {
     );
 }
 
-/// `sv_list_deltas` returns `None` when the `since` cursor is behind the retention window.
 #[tokio::test]
 async fn sv_list_deltas_returns_none_when_since_too_old() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -447,23 +422,18 @@ async fn sv_list_deltas_returns_none_when_since_too_old() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("session");
 
-    // Bump to write a delta.
     h.identity()
         .sv_bump_session(&realm, session.id())
         .expect("bump");
 
-    // Querying with since=0 when the first delta's seq > 0+1 means the
-    // oldest available delta might gap-check. In practice seq starts at 1 so
-    // since=0 should yield Some. This is a basic sanity check.
     let result = h.identity().sv_list_deltas(&realm, 0, 100).expect("list");
     assert!(result.is_some(), "since=0 must be within retention window");
 }
 
-/// sv operations return `SessionVersionDisabled` when sv is disabled for the realm.
 #[tokio::test]
 async fn sv_ops_disabled_returns_error() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm(); // sv disabled
+    let realm = h.create_realm();
     let user = make_user(&h, &realm);
     let session = h
         .identity()

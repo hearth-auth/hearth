@@ -1,10 +1,3 @@
-//! Integration tests for the pre-token enrichment webhook (HEA-1324).
-//!
-//! Covers Gap C-3 from the 1.0 Readiness Audit: a configurable webhook
-//! fired before token issuance that may inject extra claims.
-//!
-//! All tests use a stub transport so no real network calls are made.
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -22,8 +15,6 @@ use hearth::identity::{
 use hearth::identity::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
 use serde_json::json;
 
-// ──────────────────────────── shared helpers ──────────────────────────────
-
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -37,12 +28,10 @@ fn setup_webhook_config(url: &str, on_error: PreTokenWebhookErrorPolicy) -> PreT
         url: url.to_string(),
         timeout_ms: 1000,
         on_error,
-        // SEC-20: hmac_secret is required; omitting it is rejected at update_realm time.
         hmac_secret: Some("test-webhook-secret".to_string()),
     }
 }
 
-/// Perform a full authorization-code token exchange for a newly created user.
 fn authorize_and_exchange(
     harness: &common::TestHarness,
     realm: &RealmId,
@@ -118,9 +107,6 @@ fn authorize_and_exchange(
         .expect("exchange code")
 }
 
-// ──────────────────── stub transports ─────────────────────
-
-/// A stub that always returns a fixed set of extra claims.
 struct FixedClaimsTransport {
     claims: BTreeMap<String, serde_json::Value>,
     call_count: Arc<Mutex<u32>>,
@@ -152,7 +138,6 @@ impl PreTokenWebhookTransport for FixedClaimsTransport {
     }
 }
 
-/// A stub that always returns a transport error.
 struct FailingTransport {
     call_count: Arc<Mutex<u32>>,
 }
@@ -184,10 +169,6 @@ impl PreTokenWebhookTransport for FailingTransport {
     }
 }
 
-// ──────────────────── tests ───────────────────────────────
-
-/// When a realm has a pre-token webhook configured and the transport returns
-/// extra claims, those claims appear in the issued access token.
 #[tokio::test]
 async fn webhook_extra_claims_appear_in_access_token() {
     let mut extra = BTreeMap::new();
@@ -201,7 +182,6 @@ async fn webhook_extra_claims_appear_in_access_token() {
 
     let realm = harness.create_realm();
 
-    // Configure the realm to use the webhook
     harness
         .identity()
         .update_realm(
@@ -221,7 +201,6 @@ async fn webhook_extra_claims_appear_in_access_token() {
 
     let token_response = authorize_and_exchange(&harness, &realm);
 
-    // Decode the access token claims (without verifying signature for test convenience)
     let access_token = token_response.access_token();
     let claims = decode_jwt_claims(access_token);
 
@@ -237,8 +216,6 @@ async fn webhook_extra_claims_appear_in_access_token() {
     );
 }
 
-/// Webhook responses cannot overwrite reserved standard JWT claims.
-/// Attempting to inject `sub`, `iss`, `exp` etc. must be silently dropped.
 #[tokio::test]
 async fn webhook_cannot_override_reserved_claims() {
     let mut evil_claims = BTreeMap::new();
@@ -279,7 +256,6 @@ async fn webhook_cannot_override_reserved_claims() {
     let token_response = authorize_and_exchange(&harness, &realm);
     let claims = decode_jwt_claims(token_response.access_token());
 
-    // Reserved claims must not have been overwritten
     assert_ne!(
         claims["sub"],
         json!("evil-actor"),
@@ -302,12 +278,9 @@ async fn webhook_cannot_override_reserved_claims() {
         "roles were overridden by webhook: {}",
         claims["roles"]
     );
-    // The legitimate non-reserved claim should still be present
     assert_eq!(claims["legitimate_claim"], json!("ok"));
 }
 
-/// scope-trim-trusted-core, spec `pre-token-webhook-failure`: a webhook with
-/// no `on_error` fails closed — in `Default` and when deserialized.
 #[test]
 fn the_default_error_policy_is_fail_closed() {
     assert_eq!(
@@ -322,8 +295,6 @@ fn the_default_error_policy_is_fail_closed() {
     assert_eq!(config.on_error, PreTokenWebhookErrorPolicy::FailClosed);
 }
 
-/// When the webhook transport fails and the policy is `fail_open`,
-/// the token is still issued (without extra claims) and no error is returned.
 #[tokio::test]
 async fn webhook_fail_open_issues_token_despite_error() {
     let (transport, call_count) = FailingTransport::new();
@@ -350,7 +321,6 @@ async fn webhook_fail_open_issues_token_despite_error() {
         )
         .expect("update realm");
 
-    // Token exchange must succeed despite webhook failure
     let token_response = authorize_and_exchange(&harness, &realm);
     assert_ne!(token_response.access_token(), "");
     assert_eq!(
@@ -360,8 +330,6 @@ async fn webhook_fail_open_issues_token_despite_error() {
     );
 }
 
-/// When the webhook transport fails and the policy is `fail_closed`,
-/// the token request is rejected with an error.
 #[tokio::test]
 async fn webhook_fail_closed_rejects_token_on_error() {
     let (transport, _call_count) = FailingTransport::new();
@@ -442,7 +410,6 @@ async fn webhook_fail_closed_rejects_token_on_error() {
         )
         .expect("authorize");
 
-    // Token exchange MUST fail when webhook fails and policy is fail_closed
     let result = harness.identity().exchange_authorization_code(
         &realm,
         &TokenExchangeRequest {
@@ -457,7 +424,6 @@ async fn webhook_fail_closed_rejects_token_on_error() {
         },
     );
 
-    // Should be a webhook-specific error variant, not a generic one
     assert!(
         matches!(
             result.expect_err("expected error from fail_closed webhook failure"),
@@ -467,8 +433,6 @@ async fn webhook_fail_closed_rejects_token_on_error() {
     );
 }
 
-/// When no pre-token webhook is configured for the realm, the transport is
-/// never called and the token is issued normally.
 #[tokio::test]
 async fn webhook_not_called_when_not_configured() {
     let (transport, call_count) = FixedClaimsTransport::new(BTreeMap::new());
@@ -477,12 +441,10 @@ async fn webhook_not_called_when_not_configured() {
         .await
         .expect("harness setup");
 
-    // No webhook config on the realm — default realm config
     let realm = harness.create_realm();
 
     let token_response = authorize_and_exchange(&harness, &realm);
     assert_ne!(token_response.access_token(), "");
-    // Transport must not have been called
     assert_eq!(
         *call_count.lock().expect("lock"),
         0,
@@ -490,12 +452,8 @@ async fn webhook_not_called_when_not_configured() {
     );
 }
 
-/// The webhook request payload includes user_id, realm_id, grant_type, and scope.
 #[tokio::test]
 async fn webhook_request_contains_expected_context() {
-    // CapturingTransport stores raw body bytes because PreTokenWebhookRequest
-    // has `event: &'static str` which cannot be deserialized from dynamic input.
-    // We check fields via serde_json::Value instead.
     struct CapturingTransport {
         last_body: Arc<Mutex<Option<Vec<u8>>>>,
     }
@@ -566,8 +524,6 @@ async fn webhook_request_contains_expected_context() {
     );
 }
 
-/// When `hmac_secret` is configured, the transport must receive a valid
-/// `X-Hearth-Signature-256` header value (F-1 fix verification).
 #[tokio::test]
 async fn webhook_hmac_sig_forwarded_to_transport_when_secret_configured() {
     struct SignatureCapturingTransport {
@@ -623,7 +579,6 @@ async fn webhook_hmac_sig_forwarded_to_transport_when_secret_configured() {
         )
         .expect("update realm");
 
-    // Trigger a token issuance to fire the webhook.
     let _ = authorize_and_exchange(&harness, &realm);
 
     let sig = captured_sig
@@ -640,7 +595,6 @@ async fn webhook_hmac_sig_forwarded_to_transport_when_secret_configured() {
     let hex_part = sig.trim_start_matches("sha256=");
     assert_eq!(hex_part.len(), 64, "HMAC-SHA256 hex must be 64 chars");
 
-    // Verify the HMAC matches: recompute over the captured body.
     let body = captured_body
         .lock()
         .expect("lock")
@@ -658,7 +612,6 @@ async fn webhook_hmac_sig_forwarded_to_transport_when_secret_configured() {
         "HMAC signature must be computed over the serialized request body"
     );
 
-    // Deserialize body to confirm it's a valid request JSON payload.
     let parsed: serde_json::Value = serde_json::from_slice(&body).expect("body must be valid JSON");
     assert!(
         parsed.get("realm_id").is_some(),
@@ -666,11 +619,6 @@ async fn webhook_hmac_sig_forwarded_to_transport_when_secret_configured() {
     );
 }
 
-/// SEC-20: `update_realm` MUST reject a webhook config with no `hmac_secret`.
-///
-/// An unsigned webhook endpoint lets any caller reachable from the webhook URL
-/// inject arbitrary JWT claims. The engine enforces `hmac_secret` presence so
-/// neither HTTP nor gRPC callers can persist an insecure configuration.
 #[tokio::test]
 async fn webhook_without_hmac_secret_is_rejected_by_update_realm() {
     let harness = common::TestHarness::in_process()
@@ -706,7 +654,6 @@ async fn webhook_without_hmac_secret_is_rejected_by_update_realm() {
     );
 }
 
-/// SEC-20: `update_realm` MUST also reject a webhook config with an empty `hmac_secret`.
 #[tokio::test]
 async fn webhook_with_empty_hmac_secret_is_rejected_by_update_realm() {
     let harness = common::TestHarness::in_process()
@@ -741,10 +688,6 @@ async fn webhook_with_empty_hmac_secret_is_rejected_by_update_realm() {
     );
 }
 
-// ──────────────────── test utility ────────────────────────
-
-/// Decodes the payload of a JWT without verifying the signature.
-/// For test use only — never use in production code.
 fn decode_jwt_claims(token: &str) -> serde_json::Value {
     let parts: Vec<&str> = token.split('.').collect();
     assert_eq!(parts.len(), 3, "expected 3-part JWT");

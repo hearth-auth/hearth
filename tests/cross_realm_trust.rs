@@ -1,18 +1,8 @@
-//! Phase D.4 integration tests — cross-realm trust policies.
-//!
-//! Covers:
-//! - Policy CRUD (create / get / list / delete)
-//! - Capability check returns true when policy permits
-//! - Adversarial: capability not in policy returns false (trust bypass)
-//! - Adversarial: expired policy is not respected (see D.4.9 below)
-
 mod common;
 
 use common::TestHarness;
 use hearth::core::RealmId;
 use hearth::identity::{CreateCrossRealmPolicyRequest, CreateRealmRequest, IdentityError};
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn make_realm(h: &TestHarness, suffix: &str) -> RealmId {
     h.identity()
@@ -24,8 +14,6 @@ fn make_realm(h: &TestHarness, suffix: &str) -> RealmId {
         .id()
         .clone()
 }
-
-// ── D.4.1: Create policy ─────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn create_cross_realm_policy_returns_policy_record() {
@@ -51,8 +39,6 @@ async fn create_cross_realm_policy_returns_policy_record() {
     assert_eq!(policy.allowed_capabilities, vec!["search:read"]);
     assert!(policy.expires_at.is_none(), "no expiry when not specified");
 }
-
-// ── D.4.2: Get policy ────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn get_cross_realm_policy_returns_stored_record() {
@@ -81,8 +67,6 @@ async fn get_cross_realm_policy_returns_stored_record() {
     assert_eq!(fetched.policy_id, created.policy_id);
     assert!(fetched.expires_at.is_some(), "expires_at must be set");
 }
-
-// ── D.4.3: List policies ─────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn list_cross_realm_policies_returns_all_in_realm() {
@@ -121,8 +105,6 @@ async fn list_cross_realm_policies_returns_all_in_realm() {
     assert_eq!(policies.len(), 2, "must list both policies");
 }
 
-// ── D.4.4: Delete policy ─────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn delete_cross_realm_policy_removes_record() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -153,8 +135,6 @@ async fn delete_cross_realm_policy_removes_record() {
     assert!(fetched.is_none(), "policy must not exist after deletion");
 }
 
-// ── D.4.5: Delete nonexistent returns error ───────────────────────────────────
-
 #[tokio::test]
 async fn delete_nonexistent_cross_realm_policy_returns_error() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -170,8 +150,6 @@ async fn delete_nonexistent_cross_realm_policy_returns_error() {
         "expected CrossRealmPolicyNotFound, got {err:?}"
     );
 }
-
-// ── D.4.6: Capability check — allowed ────────────────────────────────────────
 
 #[tokio::test]
 async fn check_cross_realm_policy_returns_true_for_permitted_capability() {
@@ -197,8 +175,6 @@ async fn check_cross_realm_policy_returns_true_for_permitted_capability() {
 
     assert!(allowed, "permitted capability must return true");
 }
-
-// ── D.4.7: Adversarial — capability not in policy ────────────────────────────
 
 #[tokio::test]
 async fn check_cross_realm_policy_returns_false_for_unpermitted_capability() {
@@ -228,15 +204,12 @@ async fn check_cross_realm_policy_returns_false_for_unpermitted_capability() {
     );
 }
 
-// ── D.4.8: No policy = no access ─────────────────────────────────────────────
-
 #[tokio::test]
 async fn check_cross_realm_policy_returns_false_when_no_policy_exists() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
     let source = make_realm(&h, "source");
 
-    // No policy created.
     let allowed = h
         .identity()
         .check_cross_realm_policy(&target, &source, "any:capability")
@@ -248,37 +221,23 @@ async fn check_cross_realm_policy_returns_false_when_no_policy_exists() {
     );
 }
 
-// ── D.4.9: Expired policy is not respected ───────────────────────────────────
-
-/// A cross-realm policy that has already expired must NOT grant access, even
-/// when it would otherwise permit the requested capability.
-///
-/// The module doc claimed this was covered but no test existed. The engine's
-/// `check_cross_realm_policy_inner` enforces `now >= exp → skip`; this test
-/// exercises that branch with `expires_in_secs: 0` (expires at creation time,
-/// so any subsequent check sees `now >= exp` as true).
 #[tokio::test]
 async fn check_cross_realm_policy_returns_false_for_expired_policy() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
     let source = make_realm(&h, "source");
 
-    // Create a policy that expires the instant it is created (secs = 0).
     h.identity()
         .create_cross_realm_policy(
             &target,
             &CreateCrossRealmPolicyRequest {
                 source_realm_id: source.clone(),
                 allowed_capabilities: vec!["data:read".to_string()],
-                // expires_at = clock.now() + 0 → immediately expired for any
-                // subsequent call where clock.now() >= expires_at.
                 expires_in_secs: Some(0),
             },
         )
         .expect("create expired policy");
 
-    // The capability IS listed in the policy, but the policy is expired — must
-    // return false rather than granting access.
     let allowed = h
         .identity()
         .check_cross_realm_policy(&target, &source, "data:read")
@@ -290,17 +249,6 @@ async fn check_cross_realm_policy_returns_false_for_expired_policy() {
     );
 }
 
-// ── Task 25.15: legacy system-sourced policies are named at start-up ─────────
-//
-// Task 25.11 refuses to *author* a policy naming the system realm as its source
-// unless a system-realm actor writes it. That guard is write-side only: a
-// policy written before it shipped is still stored, is still consulted by
-// `check_cross_realm_policy`, and still silently narrows what the platform
-// operator may do inside that realm. `find_system_sourced_cross_realm_policies`
-// is what the start-up path walks to name them; these tests pin its contract.
-
-/// Writes a policy directly through the engine, bypassing the protocol-edge
-/// guard 25.11 added — which is exactly how a pre-25.11 policy got there.
 fn store_policy(h: &TestHarness, target: &RealmId, source: &RealmId, caps: &[&str]) -> String {
     h.identity()
         .create_cross_realm_policy(

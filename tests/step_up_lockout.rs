@@ -1,17 +1,3 @@
-//! Every step-up surface answers a locked account the same way: `429 Too
-//! Many Requests` with a `Retry-After` hint (GA sweep 4, owner decision).
-//!
-//! A wrong step-up password counts as a failed login and a wrong step-up
-//! TOTP code spends the account's TOTP guess budget, so once either is spent
-//! the account is locked until the window passes, however correct the next
-//! proof. Only the admin console's token mint said so (429); the JSON
-//! step-up surfaces — passkey enrolment and removal on the account page and
-//! on the REST API — answered `403 step_up_required`, which tells the client
-//! its proof was wrong and to try another, and the console's TOTP and
-//! password pages said "incorrect". Now every one answers 429 with
-//! `Retry-After`, and every JSON body carries one error:
-//! `{"error": "too_many_attempts", "error_code": "HEARTH_RATE_LIMITED"}`.
-
 mod common;
 
 use std::sync::Arc;
@@ -32,7 +18,6 @@ use tower::ServiceExt as _;
 const COOKIE_SECRET: [u8; 32] = [97u8; 32];
 const CSRF: &str = "step-up-lockout-csrf";
 const PASSWORD: &str = "correct-horse-battery-staple";
-/// The default login lockout window (`RateLimitConfig`), and the TOTP one.
 const LOCKOUT_SECS: u64 = 300;
 
 struct Rig {
@@ -86,7 +71,6 @@ fn totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// The `/ui` router and the REST router over the harness's engines.
 fn routers(
     harness: &common::TestHarness,
     data_dir: &std::path::Path,
@@ -115,8 +99,6 @@ fn routers(
     (web::router(web_state), http_router(rest_state))
 }
 
-/// One active user with a password, a browser session, a first-party access
-/// token, and (with `totp`) an enrolled TOTP factor.
 async fn rig(totp: bool) -> Rig {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity_arc();
@@ -206,7 +188,6 @@ async fn rig(totp: bool) -> Rig {
 }
 
 impl Rig {
-    /// Spends the account's login lockout budget with wrong passwords.
     fn lock_password(&self) {
         let wrong = CleartextPassword::from_string("not-the-password-at-all-1".to_string());
         for _ in 0..20 {
@@ -221,7 +202,6 @@ impl Rig {
         panic!("the login lockout never engaged");
     }
 
-    /// Spends the account's TOTP guess budget with wrong codes.
     fn lock_totp(&self) {
         for _ in 0..20 {
             if matches!(
@@ -237,7 +217,6 @@ impl Rig {
 
     fn current_code(&self) -> String {
         let secret = self.totp_secret.as_deref().expect("rig with totp");
-        // The next step: the enrolment code of this step is already burned.
         totp_code(secret, now_secs() + 30)
     }
 
@@ -299,7 +278,6 @@ impl Rig {
     }
 }
 
-/// The `Retry-After` of a 429, in seconds; asserts it is a sane hint.
 fn assert_locked(resp: &Response<Body>, what: &str) -> u64 {
     assert_eq!(
         resp.status(),
@@ -321,7 +299,6 @@ fn assert_locked(resp: &Response<Body>, what: &str) -> u64 {
     secs
 }
 
-/// Asserts the one JSON body every JSON step-up surface answers.
 async fn assert_locked_json(resp: Response<Body>, what: &str) {
     assert_locked(&resp, what);
     let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
@@ -329,8 +306,6 @@ async fn assert_locked_json(resp: Response<Body>, what: &str) {
     assert_eq!(body["error"], "too_many_attempts", "{what}: {body}");
     assert_eq!(body["error_code"], "HEARTH_RATE_LIMITED", "{what}: {body}");
 }
-
-// ── JSON surfaces ────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn account_passkey_enrolment_answers_a_locked_password_with_429() {
@@ -401,7 +376,6 @@ async fn rest_passkey_removal_answers_a_spent_totp_budget_with_429() {
     assert_locked_json(resp, "REST passkey removal").await;
 }
 
-/// The control: a wrong proof on an unlocked account is still a 403.
 #[tokio::test]
 async fn a_wrong_proof_on_an_unlocked_account_is_still_step_up_required() {
     let rig = rig(false).await;
@@ -417,8 +391,6 @@ async fn a_wrong_proof_on_an_unlocked_account_is_still_step_up_required() {
     let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
     assert_eq!(body["error"], "step_up_required", "{body}");
 }
-
-// ── Console (HTML) surfaces ──────────────────────────────────────────────────
 
 #[tokio::test]
 async fn console_totp_disable_answers_a_spent_totp_budget_with_429() {

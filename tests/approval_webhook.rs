@@ -1,16 +1,3 @@
-//! Integration tests for Phase C.5: approval webhook notification (M7 hardened).
-//!
-//! All delivery tests use an in-process capture transport so no real HTTP server
-//! is required and the SSRF guard does not interfere with the tests.  A separate
-//! SSRF-rejection test uses the production transport with a blocked URL.
-//!
-//! Verifies durable at-least-once delivery:
-//! - Webhook payload is delivered to the configured URL on request creation.
-//! - Payload contains required fields: request_id, agent_id, tool, approve_url, deny_url.
-//! - Delivery ID is stable across retries (`"approval:{request_id}"`).
-//! - HMAC-SHA256 signature is present when a secret is configured.
-//! - SSRF guard rejects http:// URLs at registration time and blocked IPs at delivery time.
-
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -22,13 +9,9 @@ use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, RealmConfig,
 };
 
-// ── In-process capture transport ─────────────────────────────────────────────
-
-/// Captures every approval webhook delivery in memory without making HTTP calls.
 #[derive(Clone)]
 struct ApprovalCapture {
     deliveries: Arc<Mutex<Vec<CapturedDelivery>>>,
-    /// The `timeout_ms` each delivery was handed (task 26.37).
     timeouts_seen: Arc<Mutex<Vec<u64>>>,
 }
 
@@ -50,7 +33,6 @@ impl ApprovalCapture {
         }
     }
 
-    /// Returns the `timeout_ms` values the transport was handed, in order.
     fn timeouts_seen(&self) -> Vec<u64> {
         self.timeouts_seen.lock().expect("lock").clone()
     }
@@ -85,8 +67,6 @@ impl ApprovalWebhookTransport for ApprovalCapture {
     }
 }
 
-// ── Helper: create realm + agent with webhook ─────────────────────────────────
-
 fn make_realm_with_webhook(
     h: &TestHarness,
     secret: Option<String>,
@@ -97,8 +77,6 @@ fn make_realm_with_webhook(
             name: format!("webhook-test-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
                 approval_webhook: Some(ApprovalWebhookConfig {
-                    // https:// URL passes the scheme check at registration time;
-                    // the in-process capture transport never actually connects.
                     url: "https://capture.local/webhook".to_string(),
                     secret,
                     timeout_ms: 2000,
@@ -140,8 +118,6 @@ fn make_realm_with_webhook(
 
     (realm_id, agent.id().clone())
 }
-
-// ─── C.5.1: Webhook delivery on approval request creation ────────────────────
 
 #[tokio::test]
 async fn approval_webhook_delivers_payload_on_create() {
@@ -205,8 +181,6 @@ async fn approval_webhook_delivers_payload_on_create() {
     );
 }
 
-// ─── C.5.2: Delivery ID is stable (`approval:{request_id}`) ─────────────────
-
 #[tokio::test]
 async fn approval_webhook_delivery_id_is_stable() {
     let capture = Arc::new(ApprovalCapture::new());
@@ -240,8 +214,6 @@ async fn approval_webhook_delivery_id_is_stable() {
         "delivery_id must be 'approval:{{request_id}}' for idempotency"
     );
 }
-
-// ─── C.5.3: HMAC-SHA256 signature is present when secret is configured ────────
 
 #[tokio::test]
 async fn approval_webhook_signed_when_secret_configured() {
@@ -285,8 +257,6 @@ async fn approval_webhook_signed_when_secret_configured() {
     );
 }
 
-// ─── C.5.4: No delivery when realm has no webhook configured ─────────────────
-
 #[tokio::test]
 async fn approval_webhook_not_delivered_when_not_configured() {
     let capture = Arc::new(ApprovalCapture::new());
@@ -296,7 +266,6 @@ async fn approval_webhook_not_delivered_when_not_configured() {
     .await
     .expect("harness init");
 
-    // Realm WITHOUT approval_webhook config
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -354,8 +323,6 @@ async fn approval_webhook_not_delivered_when_not_configured() {
     );
 }
 
-// ─── M7: https-scheme check at registration time ─────────────────────────────
-
 #[tokio::test]
 async fn approval_webhook_http_url_rejected_at_registration() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -383,15 +350,10 @@ async fn approval_webhook_http_url_rejected_at_registration() {
     );
 }
 
-// ─── M7: SSRF guard blocks delivery to private IP ranges ─────────────────────
-
 #[tokio::test]
 async fn approval_webhook_ssrf_blocked_at_delivery() {
-    // Use the production transport (no injection) so the SSRF guard is active.
     let h = TestHarness::in_process().await.expect("harness init");
 
-    // https:// scheme passes the registration-time check; 169.254.169.254 is
-    // blocked by the delivery-time DNS check (link-local / cloud metadata).
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -436,8 +398,6 @@ async fn approval_webhook_ssrf_blocked_at_delivery() {
         )
         .expect("create agent");
 
-    // Delivery fails (SSRF guard blocks 169.254.169.254) but create_approval_request
-    // still succeeds — outbox record is persisted for retry.
     let result = h.identity().create_approval_request(
         &realm_id,
         &CreateApprovalRequestInput {
@@ -452,8 +412,6 @@ async fn approval_webhook_ssrf_blocked_at_delivery() {
 
     let approval = result
         .expect("create_approval_request must succeed even when webhook delivery is SSRF-blocked");
-    // The request must be fully persisted with the expected content despite the
-    // blocked delivery: agent binding, tool, and Pending status all intact.
     assert_eq!(
         approval.agent_id,
         *agent.id(),
@@ -466,25 +424,13 @@ async fn approval_webhook_ssrf_blocked_at_delivery() {
         "a freshly created approval must be Pending"
     );
 
-    // And it must be retrievable afterward (outbox persists for retry).
     let fetched = h
         .identity()
         .get_approval_request(&realm_id, &approval.request_id)
         .expect("approval request must be persisted despite SSRF-blocked delivery");
     assert_eq!(fetched.request_id, approval.request_id);
-
-    // Compile/behavior note: SSRF-blocking of the delivery itself is silent at the
-    // API level (outbox persists for retry) and is not observable through a public
-    // return value here — the guard is exercised in the production transport path.
 }
 
-// ─── Task 26.13: the RETRY half of "durable at-least-once" ───────────────────
-
-/// A transport that refuses every delivery until it is told to stop.
-///
-/// The capture transport above always succeeds, which is why every test in
-/// this file passed while the retry path had no caller at all: a delivery that
-/// never fails never needs retrying.
 #[derive(Clone)]
 struct FlakyApprovalTransport {
     failing: Arc<std::sync::atomic::AtomicBool>,
@@ -530,18 +476,6 @@ impl ApprovalWebhookTransport for FlakyApprovalTransport {
     }
 }
 
-/// Task 26.13 — a webhook the endpoint refused must be redelivered later.
-///
-/// `flush_approval_webhook_outbox_inner` existed, was correct, and had **zero
-/// callers**; `#[allow(dead_code)]` kept the compiler quiet. Its own doc
-/// comment named "the startup recovery scan and the periodic background task",
-/// and neither existed. So this file's header claim of "durable at-least-once
-/// delivery" was at-MOST-once: a refused notification was never retried, and
-/// its outbox row leaked forever, because only a successful delivery deletes
-/// it.
-///
-/// The test drives the real sequence: refuse the first attempt, bring the
-/// endpoint back, flush, and require the notification to arrive.
 #[tokio::test]
 async fn a_refused_approval_webhook_is_redelivered_by_the_outbox_flush() {
     let transport = Arc::new(FlakyApprovalTransport::new());
@@ -572,9 +506,6 @@ async fn a_refused_approval_webhook_is_redelivered_by_the_outbox_flush() {
         "sanity: the endpoint refused, so nothing was delivered yet"
     );
 
-    // Still refusing: the flush must report the entry as outstanding, not
-    // quietly drop it. Without this, a flush that deleted rows on failure
-    // would pass the assertion below and lose the notification for good.
     let (delivered, remaining) = h.identity().flush_approval_webhook_outbox(&realm_id);
     assert_eq!(
         (delivered, remaining),
@@ -596,8 +527,6 @@ async fn a_refused_approval_webhook_is_redelivered_by_the_outbox_flush() {
         "the redelivery must carry the same stable delivery id as the first attempt"
     );
 
-    // And the row is gone, so it cannot be delivered a third time on the next
-    // tick — the outbox must drain, not accumulate.
     let (delivered, remaining) = h.identity().flush_approval_webhook_outbox(&realm_id);
     assert_eq!(
         (delivered, remaining),
@@ -606,21 +535,6 @@ async fn a_refused_approval_webhook_is_redelivered_by_the_outbox_flush() {
     );
 }
 
-// ─── Task 26.37: the operator's timeout must reach the wire ─────────────────
-
-/// The realm's `approval_webhook.timeout_ms` must reach the transport.
-///
-/// It parsed, it validated, it reached `ApprovalWebhookConfig` — and `deliver`
-/// never handed it on, so the production transport built a `ureq` config with
-/// `https_only` and `max_redirects` and no timeout of any kind. ureq 3.3.0's
-/// `Timeouts::default()` leaves every field `None` except `await_100`, and the
-/// call runs inside `tokio::task::block_in_place`, so an approver's endpoint
-/// that completes the handshake and then stops responding took a Tokio worker
-/// thread out of service permanently.
-///
-/// A dead config key and an unbounded egress path are the same bug here, and
-/// this test is the only thing that can tell either of them apart from working
-/// code — every other test in this file uses a transport that ignores it.
 #[tokio::test]
 async fn the_realms_configured_timeout_reaches_the_transport() {
     let capture = Arc::new(ApprovalCapture::new());
@@ -630,7 +544,6 @@ async fn the_realms_configured_timeout_reaches_the_transport() {
     .await
     .expect("harness init");
 
-    // `make_realm_with_webhook` configures `timeout_ms: 2000`.
     let (realm_id, agent_id) = make_realm_with_webhook(&h, None);
     h.identity()
         .create_approval_request(

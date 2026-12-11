@@ -1,8 +1,3 @@
-//! Integration and adversarial tests for the Mailcatcher transport (HEA-574).
-//!
-//! Exercises the HTTP routes directly via `tower::ServiceExt::oneshot` —
-//! no TCP socket required — plus the `MailcatcherSender` unit contract.
-
 mod common;
 
 use std::sync::Arc;
@@ -14,8 +9,6 @@ use tower::ServiceExt as _;
 use hearth::identity::email::mailcatcher::{MailcatcherSender, MailcatcherState};
 use hearth::identity::email::{EmailMessage, EmailSender};
 use hearth::protocol::web::mailcatcher::mailcatcher_router;
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn make_state(password: &str) -> Arc<MailcatcherState> {
     Arc::new(MailcatcherState::new(password.to_string()))
@@ -93,8 +86,6 @@ fn send_test_email(state: &Arc<MailcatcherState>, subject: &str, to: &str) {
         .expect("send should succeed");
 }
 
-// ── Integration: unauthenticated GET /dev/mail → redirects to login ───────────
-
 #[tokio::test]
 async fn unauthed_inbox_redirects_to_login() {
     let state = make_state("pw");
@@ -112,8 +103,6 @@ async fn unauthed_inbox_redirects_to_login() {
         .expect("LOCATION must be valid UTF-8");
     assert_eq!(location, "/dev/mail/login");
 }
-
-// ── Integration: correct password → cookie → inbox 200 ───────────────────────
 
 #[tokio::test]
 async fn correct_password_issues_cookie_and_redirects() {
@@ -146,8 +135,6 @@ async fn authenticated_inbox_returns_200() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
-// ── Integration: wrong password → login page with error ──────────────────────
-
 #[tokio::test]
 async fn wrong_password_returns_login_with_error() {
     let state = make_state("right");
@@ -172,16 +159,12 @@ async fn wrong_password_returns_login_with_error() {
     );
 }
 
-// ── Integration: send email → list → detail → delete ─────────────────────────
-
 #[tokio::test]
 async fn email_lifecycle_list_detail_delete() {
     let state = make_state("lifecycle-pw");
 
-    // 1. Send an email through the sender
     send_test_email(&state, "Welcome to Hearth", "alice@example.com");
 
-    // 2. List — email appears in inbox
     let resp = send_request(Arc::clone(&state), get_authed("/dev/mail", &state)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -197,7 +180,6 @@ async fn email_lifecycle_list_detail_delete() {
         "recipient must appear in inbox list"
     );
 
-    // 3. Detail — navigate to the email
     let email_id = {
         let inbox = state
             .inbox
@@ -224,7 +206,6 @@ async fn email_lifecycle_list_detail_delete() {
         "recipient must appear in detail view"
     );
 
-    // 4. Delete — email is removed from inbox
     let resp = send_request(
         Arc::clone(&state),
         delete_authed(&format!("/dev/mail/{email_id}"), &state),
@@ -239,8 +220,6 @@ async fn email_lifecycle_list_detail_delete() {
         .len();
     assert_eq!(inbox_len, 0, "inbox must be empty after delete");
 }
-
-// ── Adversarial: cookie with wrong HMAC → rejected → redirect to login ────────
 
 #[tokio::test]
 async fn tampered_cookie_is_rejected() {
@@ -272,24 +251,8 @@ async fn tampered_cookie_is_rejected() {
     );
 }
 
-// ── Adversarial: /dev/mail exists ONLY because mailcatcher_router mounts it ────
-//
-// In production (`src/main.rs`) the `/dev/mail*` routes are merged into the app
-// router *only* when the mailcatcher transport is active. When it is not, the
-// merge is skipped and those paths are unregistered. The previous version of
-// this test asserted that a hand-built router with an explicit `404` fallback
-// returns 404 — a tautology that never touched Hearth code.
-//
-// This version pins the real invariant on both sides:
-//   * Positive control — the REAL product `mailcatcher_router` serves
-//     `GET /dev/mail` (an unauthenticated request redirects to the login page,
-//     which is decidedly *not* a 404). This proves the route is real.
-//   * Negative control — a router that did NOT merge `mailcatcher_router` has no
-//     such route, so axum's own default handling (not a fabricated fallback)
-//     returns 404. This is exactly the "transport ≠ mailcatcher" case.
 #[tokio::test]
 async fn dev_mail_absent_without_mailcatcher_transport() {
-    // Negative control: no mailcatcher merge → axum's default 404 for /dev/mail.
     let without = axum::Router::new()
         .oneshot(get("/dev/mail"))
         .await
@@ -300,9 +263,6 @@ async fn dev_mail_absent_without_mailcatcher_transport() {
         "without the mailcatcher merge, /dev/mail must not be routed"
     );
 
-    // Positive control: the real product router does register /dev/mail. An
-    // unauthenticated GET is redirected to the login form — proving the route
-    // exists and is handled by Hearth code, not by a 404 fallback.
     let state = make_state("route-presence-pw");
     let with = send_request(state, get("/dev/mail")).await;
     assert_ne!(
@@ -323,8 +283,6 @@ async fn dev_mail_absent_without_mailcatcher_transport() {
         "unauthenticated /dev/mail must redirect to the mailcatcher login"
     );
 }
-
-// ── Integration: clear all emails ─────────────────────────────────────────────
 
 #[tokio::test]
 async fn clear_all_empties_inbox() {

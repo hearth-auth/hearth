@@ -1,13 +1,3 @@
-//! Integration tests for the UPDATE_PASSWORD required-action handler (HEA-809).
-//!
-//! Covers:
-//! * AC-2: GET renders password-change form
-//! * AC-8: POST validates and updates credential, resumes OIDC flow
-//! * Policy violation: form re-rendered with error, RA token untouched
-//! * Password mismatch: form re-rendered with error
-//! * Expired RA token: redirects to "/" (restart login)
-//! * Missing RA cookie: 400 Bad Request
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -30,8 +20,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [9u8; 32];
 
-/// Appends the `_csrf` form token a `/required-action/*` page embeds for the RA
-/// session cookie `ra_token` (bound to the cookie, not a `/ui` CSRF cookie).
 fn with_ra_csrf(ra_token: &str, body: impl std::fmt::Display) -> String {
     let token = hearth::protocol::web::required_action::ra_form_token_for(
         &hearth::protocol::web::CookieSecret::from_bytes(COOKIE_SECRET),
@@ -40,9 +28,6 @@ fn with_ra_csrf(ra_token: &str, body: impl std::fmt::Display) -> String {
     format!("{body}&_csrf={token}")
 }
 
-/// The `_csrf` form token the UPDATE_PASSWORD page embeds for the RA session
-/// cookie `ra_token`. It is bound to that cookie: the `/ui` CSRF cookie never
-/// reaches `/required-action/*` in a browser.
 fn ra_form_token(ra_token: &str) -> String {
     hearth::protocol::web::required_action::ra_form_token_for(
         &CookieSecret::from_bytes(COOKIE_SECRET),
@@ -82,8 +67,6 @@ fn build_rig(clock: Arc<dyn Clock>, realm_config: RealmConfig) -> Rig {
     build_rig_mode(clock, realm_config, true)
 }
 
-/// `dev_mode = false` is what makes the CSRF double-submit fail-closed on the
-/// pre-session required-action form (task 21.3), mirroring `login_submit_impl`.
 fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bool) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -169,7 +152,6 @@ fn build_rig_default() -> Rig {
     )
 }
 
-/// Creates a user with active status and a password, and returns a session cookie.
 fn create_user_with_session(rig: &Rig, email: &str) -> String {
     let user = rig
         .identity
@@ -212,7 +194,6 @@ fn create_user_with_session(rig: &Rig, email: &str) -> String {
     session_cookie(&rig.realm_id, session.id(), "csrf-tok")
 }
 
-/// Builds a signed UI session cookie (mirrors the format used by the web layer).
 fn session_cookie(realm_id: &RealmId, session_id: &SessionId, csrf: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -257,8 +238,6 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Where the browser goes next: the `Location` of a redirect, or the target
-/// of a continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location_of(resp: &axum::response::Response) -> Option<String> {
     let value = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION).map(str::to_string).or_else(|| {
@@ -268,9 +247,6 @@ fn location_of(resp: &axum::response::Response) -> Option<String> {
     })
 }
 
-/// Asserts `resp` is the continue page a sign-in form POST ends on
-/// (`form-action-safe-sign-in`): `200` with a `Refresh: 0;url=…` header and no
-/// `Location`.
 fn assert_continue_page(resp: &axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -292,7 +268,6 @@ fn assert_continue_page(resp: &axum::response::Response) {
     );
 }
 
-/// Extracts the raw `hearth_ra_session` cookie value from a response's Set-Cookie headers.
 fn ra_cookie_value(resp: &axum::response::Response) -> Option<String> {
     for v in resp.headers().get_all(header::SET_COOKIE) {
         let s = v.to_str().ok()?;
@@ -308,8 +283,6 @@ async fn body_text(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf-8")
 }
 
-/// Drives the OIDC authorize flow for a user with UPDATE_PASSWORD required action and
-/// returns the RA session token value from the redirect Set-Cookie.
 async fn obtain_ra_cookie(rig: &Rig, session_cookie_val: &str) -> String {
     let resp = rig
         .app
@@ -337,10 +310,6 @@ async fn obtain_ra_cookie(rig: &Rig, session_cookie_val: &str) -> String {
     );
     ra_cookie_value(&resp).expect("RA session cookie in authorize response")
 }
-
-// ==========================================================================
-// AC-2: GET renders the password form
-// ==========================================================================
 
 #[tokio::test]
 async fn get_update_password_renders_form() {
@@ -374,10 +343,6 @@ async fn get_update_password_renders_form() {
         "confirm_password field missing"
     );
 }
-
-// ==========================================================================
-// Missing RA cookie → 400
-// ==========================================================================
 
 #[tokio::test]
 async fn get_without_ra_cookie_returns_400() {
@@ -422,10 +387,6 @@ async fn post_without_ra_cookie_returns_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-// ==========================================================================
-// AC-8: Successful password update resumes OIDC flow
-// ==========================================================================
-
 #[tokio::test]
 async fn post_valid_password_resumes_oidc_flow() {
     let rig = build_rig_default();
@@ -457,7 +418,6 @@ async fn post_valid_password_resumes_oidc_flow() {
         .await
         .expect("oneshot");
 
-    // Should redirect to the OAuth callback with an authorization code.
     assert_continue_page(&resp);
     let loc = location_of(&resp).expect("Location header");
     assert!(
@@ -466,19 +426,13 @@ async fn post_valid_password_resumes_oidc_flow() {
     );
 }
 
-// ==========================================================================
-// AC-8: After success, UPDATE_PASSWORD removed from user's required_actions
-// ==========================================================================
-
 #[tokio::test]
 async fn post_valid_password_clears_required_action_from_user() {
     let rig = build_rig_default();
     let cookie = create_user_with_session(&rig, "clear-ra@example.com");
 
-    // Identify the user by looking up the realm's user list.
     let ra_token = obtain_ra_cookie(&rig, &cookie).await;
 
-    // Extract the user's sub from the RA token claims (unsigned — for test convenience).
     let ra_parts: Vec<&str> = ra_token.split('.').collect();
     assert_eq!(ra_parts.len(), 3);
     let claims_json = BASE64URL_NOPAD
@@ -516,7 +470,6 @@ async fn post_valid_password_clears_required_action_from_user() {
 
     assert_continue_page(&resp);
 
-    // User record must no longer carry UPDATE_PASSWORD.
     let user = rig
         .identity
         .get_user(&rig.realm_id, &user_id)
@@ -529,10 +482,6 @@ async fn post_valid_password_clears_required_action_from_user() {
         "UPDATE_PASSWORD should be removed from user record after completion"
     );
 }
-
-// ==========================================================================
-// Policy violation: form re-rendered with error, token still valid
-// ==========================================================================
 
 #[tokio::test]
 async fn post_policy_violation_rerenders_form_with_error() {
@@ -550,7 +499,6 @@ async fn post_policy_violation_rerenders_form_with_error() {
     let cookie = create_user_with_session(&rig, "policy@example.com");
     let ra_token = obtain_ra_cookie(&rig, &cookie).await;
 
-    // Submit a password that is too short (policy requires 20 chars).
     let resp = rig
         .app
         .clone()
@@ -584,10 +532,6 @@ async fn post_policy_violation_rerenders_form_with_error() {
     );
 }
 
-// ==========================================================================
-// Password mismatch: form re-rendered
-// ==========================================================================
-
 #[tokio::test]
 async fn post_password_mismatch_rerenders_form() {
     let rig = build_rig_default();
@@ -619,17 +563,12 @@ async fn post_password_mismatch_rerenders_form() {
     );
 }
 
-// ==========================================================================
-// Expired RA token: redirect to "/" to restart login
-// ==========================================================================
-
 #[tokio::test]
 async fn post_expired_ra_token_redirects_to_root() {
     use hearth::identity::ra_token::OidcParams;
 
     let rig = build_rig_default();
 
-    // Create a user (no session cookie needed — we'll forge the RA token directly).
     let user = rig
         .identity
         .create_user(
@@ -644,9 +583,6 @@ async fn post_expired_ra_token_redirects_to_root() {
         )
         .expect("create user");
 
-    // Generate an RA token using a timestamp from the distant past (1 second after epoch).
-    // The resulting token will have exp = 901 s, which is far in the past from
-    // the handler's SystemTime::now() perspective.
     let past = Timestamp::from_micros(1_000_000);
     let expired_token = rig
         .identity
@@ -701,24 +637,12 @@ async fn post_expired_ra_token_redirects_to_root() {
     );
 }
 
-// ==========================================================================
-// Multi-action flow: UPDATE_PASSWORD → then OIDC resume (or next action)
-// ==========================================================================
-
 #[tokio::test]
 async fn update_password_in_multi_action_flow_advances_to_next() {
-    // VERIFY_EMAIL (priority 1) comes first; UPDATE_PASSWORD (priority 2) is second.
-    // Completing UPDATE_PASSWORD via its dedicated route should advance to VERIFY_EMAIL.
-    // (In a real flow VERIFY_EMAIL would intercept first, but we can test UPDATE_PASSWORD
-    // completing when it is the only remaining action in the RA JWT.)
-
-    // Build a rig where only UPDATE_PASSWORD is in the default required actions so
-    // the authorize intercept generates an RA JWT with only UPDATE_PASSWORD pending.
     let rig = build_rig_default();
     let cookie = create_user_with_session(&rig, "multi-action@example.com");
     let ra_token = obtain_ra_cookie(&rig, &cookie).await;
 
-    // POST valid password — should issue the auth code (only action remaining).
     let resp = rig
         .app
         .clone()
@@ -744,17 +668,6 @@ async fn update_password_in_multi_action_flow_advances_to_next() {
     );
 }
 
-// ==========================================================================
-// Task 21.3 / audit §4.23#2 — CSRF token + old password on
-// POST /required-action/UPDATE_PASSWORD
-// ==========================================================================
-//
-// The route sets a password with nothing but the RA cookie. That cookie is
-// `SameSite=Strict`, but `SameSite` is a browser-version-dependent mitigation,
-// not a control: a cross-site POST that rides a live required-action session
-// took over the account outright, and a user who reached the page by any means
-// could set a password without proving they knew the current one.
-
 fn build_prod_rig() -> Rig {
     build_rig_mode(
         Arc::new(SystemClock) as Arc<dyn Clock>,
@@ -766,7 +679,6 @@ fn build_prod_rig() -> Rig {
     )
 }
 
-/// Extracts the `hearth_ui_csrf` cookie value from a response.
 fn csrf_cookie_value(resp: &axum::response::Response) -> Option<String> {
     for v in resp.headers().get_all(header::SET_COOKIE) {
         let s = v.to_str().ok()?;
@@ -788,8 +700,6 @@ async fn post_update_password(
         cookie.push_str("; ");
         cookie.push_str(extra);
     }
-    // Submit what the page would: its form token, unless the test chose a
-    // `_csrf` of its own.
     let body = if body.split('&').any(|kv| kv.starts_with("_csrf=")) {
         body
     } else {
@@ -810,8 +720,6 @@ async fn post_update_password(
         .expect("oneshot")
 }
 
-/// Looks up the user the RA flow belongs to and reports whether `candidate`
-/// is still their password.
 fn password_still_matches(rig: &Rig, email: &str, candidate: &str) -> bool {
     let user = rig
         .identity
@@ -827,9 +735,6 @@ fn password_still_matches(rig: &Rig, email: &str, candidate: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The GET must hand the browser a usable token: the form's `_csrf` field is
-/// bound to the RA session cookie (no `/ui` CSRF cookie, which would never be
-/// sent back to this path), plus the `current_password` input.
 #[tokio::test]
 async fn get_update_password_issues_csrf_and_asks_for_the_current_password() {
     let rig = build_prod_rig();
@@ -867,8 +772,6 @@ async fn get_update_password_issues_csrf_and_asks_for_the_current_password() {
     );
 }
 
-/// A cross-site POST cannot read the RA cookie, so it cannot produce the
-/// matching `_csrf` field. In production that must be refused.
 #[tokio::test]
 async fn post_without_csrf_token_is_forbidden_in_production() {
     let rig = build_prod_rig();
@@ -899,7 +802,6 @@ async fn post_without_csrf_token_is_forbidden_in_production() {
     );
 }
 
-/// A guessed token must not pass either.
 #[tokio::test]
 async fn post_with_wrong_csrf_token_is_forbidden_in_production() {
     let rig = build_prod_rig();
@@ -925,9 +827,6 @@ async fn post_with_wrong_csrf_token_is_forbidden_in_production() {
     );
 }
 
-/// The `/ui` double-submit pair this form used to check — a `hearth_ui_csrf`
-/// cookie and the same `_csrf` value — no longer passes: a browser never sends
-/// that cookie here, so accepting it proved nothing about the page.
 #[tokio::test]
 async fn a_ui_double_submit_pair_is_not_accepted() {
     let rig = build_prod_rig();
@@ -951,7 +850,6 @@ async fn a_ui_double_submit_pair_is_not_accepted() {
     assert!(password_still_matches(&rig, email, PASSWORD));
 }
 
-/// The real browser flow — the page's RA-bound token — works in production.
 #[tokio::test]
 async fn post_with_the_pages_form_token_succeeds_in_production() {
     let rig = build_prod_rig();
@@ -981,8 +879,6 @@ async fn post_with_the_pages_form_token_succeeds_in_production() {
     );
 }
 
-/// Knowing the current password is now required: an attacker holding only the
-/// RA cookie must not be able to set a new one.
 #[tokio::test]
 async fn post_with_wrong_current_password_is_rejected_and_leaves_the_password_alone() {
     let rig = build_rig_default();
@@ -1020,8 +916,6 @@ async fn post_with_wrong_current_password_is_rejected_and_leaves_the_password_al
     );
 }
 
-/// An empty `current_password` is the shape a stripped-down cross-site form
-/// produces, and must fail like any other wrong password.
 #[tokio::test]
 async fn post_with_empty_current_password_is_rejected() {
     let rig = build_rig_default();
@@ -1044,13 +938,6 @@ async fn post_with_empty_current_password_is_rejected() {
     );
 }
 
-// ── Single use (GA follow-up, found by G4) ──────────────────────────────────
-//
-// The RA session cookie lives 900 s and used to be accepted for any number of
-// UPDATE_PASSWORD submissions: each replay set the password again and resumed
-// the flow — a fresh authorization code or session — again. A completed
-// submission now spends the cookie; a refused one does not.
-
 fn update_body(current: &str, new: &str) -> String {
     format!(
         "current_password={}&new_password={}&confirm_password={}",
@@ -1072,8 +959,6 @@ async fn a_second_submission_with_the_same_ra_cookie_is_refused() {
     let resp = post_update_password(&rig, &ra_token, None, update_body(PASSWORD, first)).await;
     assert_continue_page(&resp);
 
-    // A replay — even one that knows the new current password — is refused
-    // and resumes nothing.
     let replay = post_update_password(&rig, &ra_token, None, update_body(first, second)).await;
     assert_eq!(
         replay.status(),
@@ -1094,7 +979,6 @@ async fn a_refused_submission_does_not_spend_the_ra_cookie() {
     let cookie = create_user_with_session(&rig, email);
     let ra_token = obtain_ra_cookie(&rig, &cookie).await;
 
-    // Wrong current password: refused, cookie still live.
     let refused = post_update_password(
         &rig,
         &ra_token,
@@ -1108,7 +992,6 @@ async fn a_refused_submission_does_not_spend_the_ra_cookie() {
         "re-rendered with an error"
     );
 
-    // Policy refusal (too short): refused, cookie still live.
     let short = post_update_password(&rig, &ra_token, None, update_body(PASSWORD, "short")).await;
     assert_eq!(short.status(), StatusCode::OK, "re-rendered with an error");
 

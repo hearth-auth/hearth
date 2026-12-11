@@ -1,19 +1,3 @@
-//! HEA-2024 — Realm token endpoint `/realms/{realm}/token` token-exchange must
-//! authenticate the client (F1, RFC 8693 §2.1) and must preserve the DPoP
-//! sender-constraint of a `cnf`-bound subject token across the exchange (F2,
-//! RFC 9449).
-//!
-//! F1: the path-realm handler `realm_token_exchange` previously dispatched the
-//! `urn:ietf:params:oauth:grant-type:token-exchange` arm with NO client
-//! authentication (unlike the header-realm `/token` handler). Any holder of a
-//! valid subject token could mint a token with an attacker-controlled
-//! `aud`/`resource`/`cnf.jkt`.
-//!
-//! F2: `rfc8693_token_exchange` validated the subject token without requiring a
-//! DPoP proof, then copied the requested `dpop_jkt` verbatim into the new
-//! `cnf` — allowing a stolen DPoP-bound token to be re-bound to the attacker's
-//! key. The exchange now demands a DPoP proof matching the subject's `cnf.jkt`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -42,8 +26,6 @@ fn pkce_challenge() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_ref())
 }
 
-/// Creates a realm (returning both its name and id), a confidential client, and
-/// a user. The realm NAME is what the `/realms/{realm}/token` route resolves.
 async fn setup(
     h: &common::TestHarness,
 ) -> (
@@ -107,7 +89,6 @@ async fn setup(
     )
 }
 
-/// Issues a plain (non-sender-constrained) subject access token for `user_id`.
 fn make_subject_token(
     h: &common::TestHarness,
     realm_id: &RealmId,
@@ -136,8 +117,6 @@ fn make_subject_token(
         .to_string()
 }
 
-/// Issues a DPoP-bound (`cnf.jkt = SUBJECT_JKT`) subject access token via the
-/// authorization-code flow, so the returned token carries a `cnf` claim.
 fn make_dpop_bound_subject_token(
     h: &common::TestHarness,
     realm_id: &RealmId,
@@ -217,7 +196,6 @@ async fn post_realm_token(
         .unwrap()
 }
 
-// F1-01: token-exchange on the realm endpoint with NO client credentials → 401.
 #[tokio::test]
 async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -242,7 +220,6 @@ async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
     );
 }
 
-// F1-02: token-exchange with a wrong client secret → 401.
 #[tokio::test]
 async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -260,7 +237,6 @@ async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
     );
 }
 
-// F1-03: correct credentials → 200 and act.sub is the authenticated client.
 #[tokio::test]
 async fn f1_03_realm_token_exchange_with_correct_credentials_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -291,7 +267,6 @@ async fn f1_03_realm_token_exchange_with_correct_credentials_succeeds() {
     );
 }
 
-// F2-01: exchanging a cnf-bound subject token with NO DPoP proof is rejected.
 #[tokio::test]
 async fn f2_01_cnf_bound_subject_without_dpop_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -308,7 +283,7 @@ async fn f2_01_cnf_bound_subject_without_dpop_is_rejected() {
         scope: None,
         resource: None,
         audience: None,
-        dpop_jkt: None, // no DPoP proof presented
+        dpop_jkt: None,
         dpop_jti: None,
     };
     let err = h
@@ -321,7 +296,6 @@ async fn f2_01_cnf_bound_subject_without_dpop_is_rejected() {
     );
 }
 
-// F2-02: exchanging a cnf-bound subject token with a WRONG DPoP thumbprint is rejected.
 #[tokio::test]
 async fn f2_02_cnf_bound_subject_with_wrong_dpop_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -351,7 +325,6 @@ async fn f2_02_cnf_bound_subject_with_wrong_dpop_is_rejected() {
     );
 }
 
-// F2-03: exchanging a cnf-bound subject token with the MATCHING DPoP thumbprint succeeds.
 #[tokio::test]
 async fn f2_03_cnf_bound_subject_with_matching_dpop_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -368,14 +341,13 @@ async fn f2_03_cnf_bound_subject_with_matching_dpop_succeeds() {
         scope: None,
         resource: None,
         audience: None,
-        dpop_jkt: Some(SUBJECT_JKT.to_string()), // matches subject cnf.jkt
+        dpop_jkt: Some(SUBJECT_JKT.to_string()),
         dpop_jti: None,
     };
     let resp = h
         .identity()
         .rfc8693_token_exchange(&realm_id, &request)
         .expect("matching DPoP proof must allow the exchange");
-    // The re-issued token stays bound to the same key.
     let parts: Vec<&str> = resp.access_token.splitn(3, '.').collect();
     let claims_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(parts[1])

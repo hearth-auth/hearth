@@ -1,12 +1,3 @@
-//! Adversarial + unit tests for A-26 (`/metrics` auth) and A-27
-//! (tracing PII / token redaction).
-//!
-//! Covers (D-4 taxonomy):
-//! - A-26 `/metrics` Bearer auth — unauthenticated access rejected when
-//!   bearer_token configured; correct token accepted; no-token config allows.
-//! - A-26 `Server:` header stripped from all responses.
-//! - A-27 `Redact<T>` newtype — `Display`/`Debug` never expose inner value.
-
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -19,10 +10,6 @@ use hearth::protocol::http::{router, AppState};
 use hearth::protocol::redact::Redact;
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn build_state(bearer_token: Option<&str>) -> Arc<AppState> {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -70,18 +57,12 @@ async fn get_metrics(app: axum::Router, auth: Option<&str>) -> axum::response::R
         .expect("response")
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-27 — Redact newtype unit tests
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Display emits `[REDACTED]` regardless of the inner value.
 #[test]
 fn a27_redact_display_hides_value() {
     let r = Redact("super-secret-token");
     assert_eq!(r.to_string(), "[REDACTED]", "Display must emit [REDACTED]");
 }
 
-/// Debug emits `[REDACTED]` and never exposes the inner value.
 #[test]
 fn a27_redact_debug_hides_value() {
     let r = Redact("super-secret-token");
@@ -93,7 +74,6 @@ fn a27_redact_debug_hides_value() {
     );
 }
 
-/// Redact works over any type, not just strings.
 #[test]
 fn a27_redact_works_over_non_string() {
     let r = Redact(12345_u64);
@@ -101,7 +81,6 @@ fn a27_redact_works_over_non_string() {
     assert_eq!(format!("{r:?}"), "[REDACTED]");
 }
 
-/// An email address wrapped in Redact is never logged.
 #[test]
 fn a27_redact_email_not_exposed() {
     let r = Redact("user@example.com");
@@ -111,11 +90,6 @@ fn a27_redact_email_not_exposed() {
     assert!(!debug.contains('@'), "email must not appear in Debug");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-26 — /metrics Bearer auth integration tests
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Without a bearer_token config, `/metrics` is accessible with no auth.
 #[tokio::test]
 async fn a26_metrics_open_when_no_token_configured() {
     let state = build_state(None);
@@ -128,7 +102,6 @@ async fn a26_metrics_open_when_no_token_configured() {
     );
 }
 
-/// When bearer_token is configured, a request with no auth gets 401.
 #[tokio::test]
 async fn a26_metrics_401_without_auth() {
     let state = build_state(Some("secret-scrape-token"));
@@ -150,7 +123,6 @@ async fn a26_metrics_401_without_auth() {
     );
 }
 
-/// Adversarial: wrong Bearer token gets 401.
 #[tokio::test]
 async fn a26_metrics_401_wrong_token() {
     let state = build_state(Some("correct-token"));
@@ -163,7 +135,6 @@ async fn a26_metrics_401_wrong_token() {
     );
 }
 
-/// Correct Bearer token grants access (200).
 #[tokio::test]
 async fn a26_metrics_200_correct_token() {
     let state = build_state(Some("correct-token"));
@@ -185,7 +156,6 @@ async fn a26_metrics_200_correct_token() {
     );
 }
 
-/// Adversarial: prefix-match attack — "correct-tokenEXTRA" must not pass.
 #[tokio::test]
 async fn a26_metrics_401_prefix_extension_attack() {
     let state = build_state(Some("correct-token"));
@@ -198,7 +168,6 @@ async fn a26_metrics_401_prefix_extension_attack() {
     );
 }
 
-/// A-26: `Server:` header must be absent on all responses (including /health).
 #[tokio::test]
 async fn a26_server_header_stripped() {
     let state = build_state(None);

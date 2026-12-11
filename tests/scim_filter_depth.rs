@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Audit §4.6#1 regression: a deeply nested SCIM filter used to overflow the
-//! stack and abort the whole multi-tenant process.
-//!
-//! `parse_factor` recursed into `parse_or` once per `(` with no bound, so a
-//! single ~6 KB authenticated request took the server down on both `/Users`
-//! and `/Groups`. The parser now refuses a filter longer than
-//! `MAX_FILTER_LEN` and parentheses nested deeper than `MAX_FILTER_DEPTH`.
-//!
-//! Each test also issues a plain request afterwards, so a pass proves the
-//! server survived rather than that the request merely failed.
 
 mod common;
 
@@ -105,7 +95,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// `GET` a SCIM collection with the given raw filter string.
 async fn get_with_filter(rig: &Rig, collection: &str, filter: &str) -> (StatusCode, Value) {
     let encoded: String = filter
         .chars()
@@ -132,7 +121,6 @@ async fn get_with_filter(rig: &Rig, collection: &str, filter: &str) -> (StatusCo
     (status, val)
 }
 
-/// A plain unfiltered list, used to prove the server is still serving.
 async fn assert_still_serving(rig: &Rig, collection: &str) {
     let req = Request::builder()
         .method("GET")
@@ -152,14 +140,12 @@ async fn assert_still_serving(rig: &Rig, collection: &str) {
 async fn deep_filter_is_refused(collection: &str) {
     let rig = build_rig();
 
-    // Under MAX_FILTER_LEN, so the depth guard is what refuses it.
     let nested = "(".repeat(MAX_FILTER_LEN - 1);
     let (status, body) = get_with_filter(&rig, collection, &nested).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["scimType"], "invalidFilter");
     assert_still_serving(&rig, collection).await;
 
-    // The audit's own ~6 KB shape, refused by the length guard.
     let long = "(".repeat(6 * 1024);
     let (status, body) = get_with_filter(&rig, collection, &long).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -177,8 +163,6 @@ async fn deep_filter_on_groups_is_refused_and_the_server_survives() {
     deep_filter_is_refused("Groups").await;
 }
 
-/// The bound is on nesting, not on filtering: a filter at the permitted depth
-/// is still served.
 #[tokio::test]
 async fn a_filter_at_the_permitted_depth_is_served() {
     let rig = build_rig();

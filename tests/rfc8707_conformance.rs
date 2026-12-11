@@ -1,15 +1,3 @@
-//! RFC 8707 Resource Indicators for OAuth 2.0 — conformance fixtures.
-//!
-//! Validates `aud` claim binding from `tests/fixtures/rfc8707/conformance_vectors.json`.
-//!
-//! Coverage:
-//! - RES-01: resource indicator → `aud` contains both base audience and resource URI
-//! - RES-02: absent resource indicator → `aud` is a single base-audience string
-//! - RES-03: resource indicator preserved across token refresh rotation
-//!
-//! Spec refs: RFC 8707 §2
-//! Test vectors: tests/fixtures/rfc8707/conformance_vectors.json
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -69,7 +57,6 @@ fn authorize_and_exchange(
     resource: Option<&str>,
 ) -> hearth::identity::OidcTokenResponse {
     if let Some(uri) = resource {
-        // RFC 8707: a `resource` must name a protected resource of the realm.
         identity
             .register_protected_resource(
                 realm_id,
@@ -139,9 +126,6 @@ fn authorize_and_exchange(
         .expect("exchange code")
 }
 
-// ── Fixture structure test ────────────────────────────────────────────────────
-
-/// Fixture JSON parses correctly and contains the expected vector IDs.
 #[test]
 fn fixture_parses_and_has_all_vectors() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse rfc8707 fixture JSON");
@@ -159,13 +143,10 @@ fn fixture_parses_and_has_all_vectors() {
     }
 }
 
-// ── RES-01: resource → Multi aud ─────────────────────────────────────────────
-
-/// RES-01: token with resource indicator carries Multi aud [base, resource_uri].
 #[tokio::test]
 async fn res01_resource_indicator_produces_multi_aud() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
-    let v = &doc["aud_binding_vectors"][0]; // RES-01
+    let v = &doc["aud_binding_vectors"][0];
     assert_eq!(v["id"].as_str().unwrap(), "RES-01");
 
     let resource_uri = v["input"]["resource"].as_str().unwrap();
@@ -201,7 +182,6 @@ async fn res01_resource_indicator_produces_multi_aud() {
         _ => unreachable!(),
     };
 
-    // Fixture lists which URIs must be present.
     let must_contain: Vec<&str> = v["expected_aud_contains"]
         .as_array()
         .unwrap()
@@ -217,13 +197,10 @@ async fn res01_resource_indicator_produces_multi_aud() {
     }
 }
 
-// ── RES-02: no resource → Single aud ─────────────────────────────────────────
-
-/// RES-02: token without resource indicator carries Single aud = base string.
 #[tokio::test]
 async fn res02_no_resource_produces_single_aud() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
-    let v = &doc["aud_binding_vectors"][1]; // RES-02
+    let v = &doc["aud_binding_vectors"][1];
     assert_eq!(v["id"].as_str().unwrap(), "RES-02");
     assert_eq!(v["expected_aud_type"].as_str().unwrap(), "single");
 
@@ -254,13 +231,10 @@ async fn res02_no_resource_produces_single_aud() {
     );
 }
 
-// ── RES-03: resource preserved through refresh ────────────────────────────────
-
-/// RES-03: resource indicator in the aud claim survives token refresh rotation.
 #[tokio::test]
 async fn res03_resource_aud_preserved_through_refresh() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
-    let v = &doc["aud_binding_vectors"][2]; // RES-03
+    let v = &doc["aud_binding_vectors"][2];
     assert_eq!(v["id"].as_str().unwrap(), "RES-03");
     assert!(
         v["verify_after_refresh"].as_bool().unwrap_or(false),
@@ -288,7 +262,6 @@ async fn res03_resource_aud_preserved_through_refresh() {
 
     let tokens = authorize_and_exchange(identity, &realm_id, &user_id, &client, Some(resource_uri));
 
-    // Rotate: get a new access token via refresh.
     let refreshed = identity
         .refresh_tokens(&realm_id, tokens.refresh_token(), None, None)
         .expect("refresh_tokens");

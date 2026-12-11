@@ -1,15 +1,3 @@
-//! HEA-2023 regression: `POST /users` must enforce admin authN + authZ.
-//!
-//! Before the fix this handler read only the `X-Realm-ID` header (a tenant
-//! identifier, not a secret) and performed no token validation or permission
-//! check — an unauthenticated caller could inject `Active` users into any realm
-//! whose UUID they knew (registration-control bypass, federation pre-seeding,
-//! attribute-driven claim injection).
-//!
-//! The handler now mirrors `admin_create_user`: it requires a valid admin
-//! bearer token carrying `hearth.users.admin` (or `hearth.admin`) and binds the
-//! target realm to the validated token, never to the raw header alone.
-
 mod common;
 
 use std::sync::Arc;
@@ -30,8 +18,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// Mints an access token for a freshly created user in `realm`, assigning the
-/// named seeded role. Returns the bearer token string.
 async fn token_with_role(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -83,7 +69,6 @@ async fn token_with_role(
 const CREATE_BODY: &str =
     r#"{"email":"victim@corp.example","display_name":"V","first_name":"V","last_name":"V"}"#;
 
-/// No `Authorization` header at all → 401, and no user is created.
 #[tokio::test]
 async fn post_users_without_token_is_unauthorized() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -117,7 +102,6 @@ async fn post_users_without_token_is_unauthorized() {
     );
 }
 
-/// A syntactically-bearer but invalid token → 401, and no user is created.
 #[tokio::test]
 async fn post_users_with_invalid_token_is_unauthorized() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -146,14 +130,12 @@ async fn post_users_with_invalid_token_is_unauthorized() {
         .is_none());
 }
 
-/// An authenticated user WITHOUT a users-admin permission → 403.
 #[tokio::test]
 async fn post_users_with_non_admin_token_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
 
-    // A plain user with a session/token but no admin role.
     let user = h
         .identity()
         .create_user(
@@ -205,7 +187,6 @@ async fn post_users_with_non_admin_token_is_forbidden() {
         .is_none());
 }
 
-/// A `hearth.users.admin` token in the matching realm → 201, user created there.
 #[tokio::test]
 async fn post_users_with_users_admin_token_succeeds() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -238,11 +219,6 @@ async fn post_users_with_users_admin_token_succeeds() {
     );
 }
 
-/// A `hearth.users.admin` token issued in realm A cannot create a user in
-/// realm B by spoofing the `X-Realm-ID` header: the token fails validation
-/// against realm B's signing key, so the request is rejected (401) and no user
-/// lands in realm B. This proves creation is bound to the validated token, not
-/// the attacker-controllable header.
 #[tokio::test]
 async fn post_users_cannot_cross_realm_via_header_spoof() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -265,7 +241,6 @@ async fn post_users_cannot_cross_realm_via_header_spoof() {
             Request::builder()
                 .method("POST")
                 .uri("/users")
-                // Realm A token, but claim to be operating in realm B.
                 .header("Authorization", format!("Bearer {token_a}"))
                 .header("X-Realm-ID", realm_b.as_uuid().to_string())
                 .header("Content-Type", "application/json")

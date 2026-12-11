@@ -1,19 +1,3 @@
-//! Follower write forwarding (clustering guide H-3).
-//!
-//! A write that reaches a follower used to be refused with `raft: not the
-//! leader` (an HTTP 500), so every login and every mutation served by a
-//! follower failed. A follower now forwards the Raft command to the leader
-//! over the peer mTLS channel, the leader proposes it and answers with the
-//! committed log index, and the follower waits until its own state machine has
-//! applied that index before it returns — so the caller reads its own write on
-//! the node it wrote to.
-//!
-//! Every test here stands up **real nodes** on loopback (real openraft, real
-//! mTLS gRPC sockets; three, or two for the new-follower case of #961) and
-//! sends the writes to a **follower**. The fixture lives in
-//! `tests/cluster_fixture/`; nextest runs this binary in the `three-node-cluster`
-//! group so it never shares the machine with another cluster.
-
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
@@ -45,13 +29,6 @@ fn forwarded(outcome: ForwardedWriteOutcomeLabel) -> u64 {
     hearth::metrics::metrics().forwarded_writes(outcome)
 }
 
-// ── Raw storage writes on a follower ─────────────────────────────────────────
-
-/// Every write primitive the application layer uses succeeds when issued to a
-/// follower, is readable on that follower the moment the call returns, and
-/// replicates to the other two nodes. Conditional outcomes are the leader's:
-/// a `put_if_absent` of a key another follower already claimed answers
-/// `false`, and increments from two followers never collide.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn every_write_primitive_sent_to_a_follower_succeeds_and_reads_back_there() {
     let cluster = ThreeNodes::start().await;
@@ -78,7 +55,6 @@ async fn every_write_primitive_sent_to_a_follower_succeeds_and_reads_back_there(
         );
     }
 
-    // Conditional write: the first follower's claim wins, the second's loses.
     let (sa, sb) = (Arc::clone(&a.storage), Arc::clone(&b.storage));
     let r = realm.clone();
     let (first, read, second) = blocking(move || {
@@ -95,7 +71,6 @@ async fn every_write_primitive_sent_to_a_follower_succeeds_and_reads_back_there(
         "a claim of a key another follower holds must lose, not overwrite it"
     );
 
-    // Increments from both followers are serialised by the leader.
     let (sa, sb) = (Arc::clone(&a.storage), Arc::clone(&b.storage));
     let r = realm.clone();
     let (one, two, read_b) = blocking(move || {
@@ -111,7 +86,6 @@ async fn every_write_primitive_sent_to_a_follower_succeeds_and_reads_back_there(
         "the incrementing follower reads its own increment"
     );
 
-    // Batches and deletes.
     let sa = Arc::clone(&a.storage);
     let r = realm.clone();
     let (batch, gone) = blocking(move || {
@@ -137,7 +111,6 @@ async fn every_write_primitive_sent_to_a_follower_succeeds_and_reads_back_there(
         gone, None,
         "a forwarded delete must be visible on the follower at once"
     );
-    // 2 puts + 2 claims + 2 increments + put_batch + write_batch + delete.
     assert_eq!(
         forwarded(ForwardedWriteOutcomeLabel::Committed) - committed_before,
         9,
@@ -150,7 +123,6 @@ async fn every_write_primitive_sent_to_a_follower_succeeds_and_reads_back_there(
     cluster.shutdown();
 }
 
-/// Every node holds what the first test wrote through the followers.
 async fn assert_replicated_everywhere(cluster: &ThreeNodes, realm: &RealmId) {
     cluster.converge().await;
     for node in &cluster.nodes {
@@ -173,8 +145,6 @@ async fn assert_replicated_everywhere(cluster: &ThreeNodes, realm: &RealmId) {
         assert_eq!(got.4, None, "node {}", node.id);
     }
 }
-
-// ── A login and a single-use claim on a follower ─────────────────────────────
 
 fn identity_over(node: &Node, clock: &Arc<FakeClock>) -> Arc<EmbeddedIdentityEngine> {
     let clock_dyn = Arc::clone(clock) as Arc<dyn Clock>;
@@ -216,8 +186,6 @@ fn pkce_challenge() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
 
-/// Registers a client and pushes an authorization request on `identity`
-/// (both writes), returning the single-use `request_uri`.
 fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u64) -> String {
     let client = identity
         .register_client(
@@ -256,11 +224,6 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
     pushed.request_uri
 }
 
-/// A login served by a follower — password check, session write, token
-/// issuance — succeeds, and the token validates on that follower at once and
-/// on the other follower after replication. A PAR `request_uri` pushed to a
-/// follower is consumable there at once and spent exactly once cluster-wide:
-/// the claim is a forwarded `PutIfAbsent`, evaluated by the leader's log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_login_and_a_single_use_claim_served_by_a_follower_succeed() {
     let cluster = ThreeNodes::start().await;
@@ -268,7 +231,6 @@ async fn a_login_and_a_single_use_claim_served_by_a_follower_succeed() {
         1_700_000_000_000_000,
     )));
 
-    // The leader's stack first: its constructor writes the start-up set.
     let leader = identity_over(cluster.leader(), &clock);
     cluster.converge().await;
     let followers = cluster.followers();
@@ -285,7 +247,6 @@ async fn a_login_and_a_single_use_claim_served_by_a_follower_succeed() {
     let realm_id = realm.id().clone();
     cluster.converge().await;
 
-    // The user is created ON THE FOLLOWER: an admin write, forwarded.
     let user = on_a
         .create_user(
             &realm_id,
@@ -303,7 +264,6 @@ async fn a_login_and_a_single_use_claim_served_by_a_follower_succeed() {
     on_a.set_password(&realm_id, &user_id, &password)
         .unwrap_or_else(|e| panic!("node {} refused set_password: {e:?}", fa.id));
 
-    // The login, entirely on the follower.
     assert!(on_a
         .verify_password(&realm_id, &user_id, &password)
         .unwrap());
@@ -334,7 +294,6 @@ async fn a_login_and_a_single_use_claim_served_by_a_follower_succeed() {
         .validate_token(&realm_id, pair.access_token())
         .unwrap_or_else(|e| panic!("the leader rejected the follower's token: {e:?}"));
 
-    // A single-use artifact issued to, and claimed on, a follower.
     let request_uri = push_par_on(&on_a, &realm_id, fa.id);
     on_a.consume_par(&realm_id, &request_uri)
         .unwrap_or_else(|e| {
@@ -357,16 +316,6 @@ async fn a_login_and_a_single_use_claim_served_by_a_follower_succeed() {
     cluster.shutdown();
 }
 
-// ── Split-commit writes (the audit engine's group commit) ────────────────────
-
-/// `enqueue_batch` / `await_batch_durable` are forwarded to the embedded
-/// engine's WAL group commit only in single-node mode (#441). In cluster mode
-/// they must stay a Raft proposal: a follower forwards the batch to the leader
-/// once, the batch is readable on the follower as soon as `enqueue_batch`
-/// returns (before the durability wait, which has nothing left to do), and it
-/// replicates to every node. Had the adapter handed the batch to the
-/// follower's own engine, nothing would be forwarded and the other two nodes
-/// would never see it (#451).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_enqueued_batch_is_a_raft_proposal_on_the_leader_and_on_a_follower() {
     let cluster = ThreeNodes::start().await;
@@ -443,10 +392,6 @@ async fn an_enqueued_batch_is_a_raft_proposal_on_the_leader_and_on_a_follower() 
     cluster.shutdown();
 }
 
-/// The audit engine appends through `enqueue_batch` under its realm chain
-/// lock and waits for durability after releasing it. In cluster mode an event
-/// appended on a follower must be the replicated log's: every node reads it,
-/// and every node's chain for the realm verifies (#441, #451).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_audit_event_appended_on_a_follower_replicates_and_verifies_everywhere() {
     let cluster = ThreeNodes::start().await;
@@ -516,12 +461,6 @@ async fn an_audit_event_appended_on_a_follower_replicates_and_verifies_everywher
     cluster.shutdown();
 }
 
-// ── Exactly once ─────────────────────────────────────────────────────────────
-
-/// A forwarded write whose reply is lost after the leader committed it has an
-/// unknown outcome from the follower's point of view. It must be reported as
-/// such and **not** retried: a retry of a `PutIfAbsent` would answer `false`
-/// for the caller's own write, and a retried increment would count twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_forwarded_write_whose_reply_is_lost_is_applied_once_and_never_retried() {
     let cluster = ThreeNodes::start().await;
@@ -585,13 +524,9 @@ async fn a_forwarded_write_whose_reply_is_lost_is_applied_once_and_never_retried
     cluster.shutdown();
 }
 
-/// What each worker's `put_if_absent` of a fresh key answered.
 type Claims = Vec<(Vec<u8>, Result<bool, String>)>;
-/// What each worker's `increment_u64` answered.
 type Incs = Vec<Result<u64, String>>;
 
-/// No conditional write the workers issued was applied twice, and none they
-/// were told succeeded is missing on the survivors.
 async fn assert_applied_at_most_once(
     cluster: &ThreeNodes,
     survivor_ids: &[u64],
@@ -654,7 +589,6 @@ async fn assert_applied_at_most_once(
     }
 }
 
-/// Sets the flag when dropped.
 struct StopOnDrop(Arc<AtomicBool>);
 
 impl Drop for StopOnDrop {
@@ -663,12 +597,6 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// The leader is killed while a follower is forwarding a stream of
-/// conditional writes to it. Afterwards: every claim the follower reported as
-/// won is durable on the survivors, no claim of a fresh key ever answered
-/// `false` (which only a duplicate application can produce), every reported
-/// increment is distinct, and the counter never moved further than the
-/// increments that could have landed. Writes resume on the new leader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twice() {
     let cluster = ThreeNodes::start().await;
@@ -680,8 +608,6 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
     let claims: Arc<Mutex<Claims>> = Arc::default();
     let incs: Arc<Mutex<Incs>> = Arc::default();
     let stop = Arc::new(AtomicBool::new(false));
-    // Stops the workers however this test ends, a failed assertion included,
-    // so no worker outlives the runtime.
     let _stop_on_exit = StopOnDrop(Arc::clone(&stop));
     let killed = Arc::new(AtomicBool::new(false));
     let wins_after_kill = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -707,9 +633,6 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
         }));
     }
 
-    // Let a steady stream of forwarded writes build up, then kill the leader
-    // with writes in flight: stop its Raft core and its peer server, and cut
-    // the survivors off from it as a dead host would be.
     poll::eventually(Duration::from_secs(20), async || {
         let won = claims
             .lock()
@@ -764,24 +687,9 @@ async fn killing_the_leader_mid_forwarding_never_applies_a_conditional_write_twi
     cluster.shutdown();
 }
 
-// ── A new follower before it holds the cluster ID (#961) ─────────────────────
-
-/// Node 2's peer dispatcher: the engine's own, except that it holds every
-/// cluster-ID adoption until the test releases it. The peer server calls
-/// `adopt_cluster_id` only once Raft has accepted the leader's RPC, so while
-/// it is held the node knows its leader (and the leader's address) but holds
-/// no cluster ID: the window of #961, held open for as long as the test
-/// needs it. On a real node it lasts about one `raft.db` fsync.
-///
-/// The leader gives up on an `AppendEntries` after one heartbeat interval,
-/// which drops the peer server's handler. The peer server runs the adoption
-/// on a task of its own (#966), so a held adoption still ends on release, as
-/// a slow fsync would.
 struct HeldAdoption {
     engine: Arc<ClusterEngine>,
     release: tokio::sync::watch::Receiver<bool>,
-    /// When set, the first adoption fails at once, as a failed `raft.db`
-    /// write does (#966); later ones are held.
     fail_first: AtomicBool,
 }
 
@@ -848,9 +756,6 @@ impl IncomingRpcDispatch for HeldAdoption {
     }
 }
 
-/// Nodes 1 and 2 of one cluster; node 1 initialised it and leads, and node
-/// 2's adoption of the cluster ID is held ([`HeldAdoption`]) until
-/// `release` sends `true`.
 struct HeldNewFollower {
     leader: Arc<ClusterEngine>,
     follower: Arc<ClusterEngine>,
@@ -860,10 +765,6 @@ struct HeldNewFollower {
     _tempdir: tempfile::TempDir,
 }
 
-/// Starts [`HeldNewFollower`] and returns once node 2 is in the window of
-/// #961: its Raft accepted the leader's entries, so it knows the leader and
-/// its address, and it holds no cluster ID. With `fail_first`, node 2's
-/// first adoption fails ([`HeldAdoption::fail_first`]).
 async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     use hearth::cluster::{HearthNode, PeerFaults, PeerServer};
     use hearth::config::ClusterConfig;
@@ -953,14 +854,6 @@ async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     }
 }
 
-/// #961: a new follower learns its leader from the leader's first
-/// `AppendEntries` that Raft accepts, and adopts the cluster ID only after
-/// that, once the ID is on disk. A write it forwarded in between carried no
-/// cluster ID, and the leader refused it (`WRONG_CLUSTER`) as it must: on
-/// `serve` that write is a start-up write, and the node failed to start.
-///
-/// The follower must treat "no cluster ID yet" like "no leader yet": send
-/// nothing, wait for the ID within the write's bound, then forward.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_follower_forwards_no_write_before_it_holds_the_cluster_id() {
     let nodes = held_new_follower(false).await;
@@ -972,8 +865,6 @@ async fn a_new_follower_forwards_no_write_before_it_holds_the_cluster_id() {
     let engine = Arc::clone(&nodes.follower);
     let r = realm();
     let mut put = tokio::spawn(async move { engine.put(&r, b"k", b"v").await });
-    // Far inside the write's bound (10 s + 2 s): a fixed follower is still
-    // waiting for its cluster ID here, a broken one has long been refused.
     if let Ok(done) = tokio::time::timeout(Duration::from_secs(2), &mut put).await {
         panic!(
             "node 2 forwarded a write before it held the cluster ID, and it ended: {:?}",
@@ -1000,14 +891,6 @@ async fn a_new_follower_forwards_no_write_before_it_holds_the_cluster_id() {
     );
 }
 
-/// #966: Raft appends the leader's entries before the peer server adopts
-/// the cluster ID, so a new follower whose first adoption fails (its
-/// `raft.db` write fails, or the leader's timeout drops the handler before
-/// the adoption starts) holds a membership and no ID. The next leader RPC
-/// then found a member, not a pristine node, and offered no adoption: the
-/// node never held the ID, forwarded no write, and the other nodes refused
-/// its own RPCs. It must adopt the ID from a later leader RPC that Raft
-/// accepts, and then take part.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_follower_whose_first_adoption_fails_adopts_the_cluster_id_later() {
     let nodes = held_new_follower(true).await;
@@ -1016,8 +899,6 @@ async fn a_new_follower_whose_first_adoption_fails_adopts_the_cluster_id_later()
         .cluster_id()
         .expect("the initialiser holds a cluster ID");
 
-    // Node 2's first adoption has failed, and it holds the leader's log but
-    // no cluster ID; later adoptions are held until the release.
     poll::eventually(Duration::from_secs(10), async || {
         if nodes.follower_dispatch.fail_first.load(Ordering::SeqCst) {
             Err("node 2 never tried to adopt the cluster ID")

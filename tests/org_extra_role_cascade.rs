@@ -1,15 +1,3 @@
-//! Task 26.15 (subsystem audit 2026-09-21, finding O-1) — `rba:org_role:` rows
-//! must not outlive the membership, the organisation, or the user they were
-//! granted against.
-//!
-//! The defect: `add_additional_role` writes
-//! `rba:org_role:{realm}:{org}:{user}:{role}`, `resolve_full` expands every
-//! such row it finds for `(realm, org, user)` with no membership check, and
-//! **no** cleanup path deleted them — not `remove_member`, not
-//! `delete_organization`, not `purge_user_from_realm` (and therefore not
-//! `delete_user` or realm deletion). Re-adding an offboarded contractor
-//! silently restored every extra role they had held.
-
 mod common;
 
 use hearth::core::{OrganizationId, RealmId, UserId};
@@ -24,7 +12,6 @@ fn perms(list: &[&str]) -> Vec<Permission> {
         .collect()
 }
 
-/// Creates a realm-level role the extra-role rows can reference.
 fn make_role(h: &common::TestHarness, realm: &RealmId, name: &str, perm_names: &[&str]) {
     h.rbac()
         .create_role(
@@ -72,10 +59,6 @@ fn make_user(h: &common::TestHarness, realm: &RealmId) -> UserId {
         .clone()
 }
 
-// ---------------------------------------------------------------------------
-// remove_member
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn remove_member_purges_org_extra_roles() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -105,7 +88,6 @@ async fn remove_member_purges_org_extra_roles() {
             .is_empty(),
         "removed member must not keep org extra roles"
     );
-    // The *other* member's rows must survive: the purge is scoped to one user.
     assert_eq!(
         h.rbac()
             .list_additional_roles(&realm, &org, &b)
@@ -140,7 +122,6 @@ async fn re_added_member_does_not_regain_removed_org_extra_roles() {
         "precondition: the extra role must grant billing.write while a member"
     );
 
-    // Offboard, then re-hire as a plain Member months later.
     h.identity()
         .remove_member(&realm, &org, &user)
         .expect("remove member");
@@ -159,10 +140,6 @@ async fn re_added_member_does_not_regain_removed_org_extra_roles() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// delete_organization
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn delete_organization_purges_org_extra_roles() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -178,8 +155,6 @@ async fn delete_organization_purges_org_extra_roles() {
     h.rbac()
         .add_additional_role(&realm, &org, &member, "billing-admin", None)
         .expect("grant extra role");
-    // An orphan row for a non-member: the cascade must sweep the whole org,
-    // not just the users it finds in the membership index.
     h.rbac()
         .add_additional_role(&realm, &org, &stranger, "billing-admin", None)
         .expect("grant orphan extra role");
@@ -198,10 +173,6 @@ async fn delete_organization_purges_org_extra_roles() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// delete_user / purge_user_from_realm
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn delete_user_purges_org_extra_roles_in_every_org() {

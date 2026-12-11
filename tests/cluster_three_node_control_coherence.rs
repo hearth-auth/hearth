@@ -1,24 +1,3 @@
-//! Tasks 23.1 / 23.16 — the empirical half of the follower-bypass enumeration.
-//!
-//! `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/follower-bypass-enumeration-2026-09-21.md` reasoned about follower
-//! cache coherence with **two identity engines over one storage engine**. That
-//! shape proves the engine-side logic but proves nothing about replication: a
-//! single storage handle makes every write instantly visible to both engines,
-//! so a test over it cannot distinguish "the control epoch propagated" from
-//! "there was nothing to propagate".
-//!
-//! This file stands up **three real nodes** — three `EmbeddedStorageEngine`s
-//! under three `ClusterEngine`s, talking openraft over real mTLS gRPC sockets
-//! on loopback, each with its own `EmbeddedRbacEngine` and
-//! `EmbeddedIdentityEngine` over a `ClusterStorageAdapter`. Mutations run on
-//! the elected leader; every assertion is made on **both** followers, so a
-//! mechanism that happens to work for the second node but not the third has
-//! nowhere to hide.
-//!
-//! The cert/port/bootstrap fixture mirrors `tests/cluster_grpc_loopback.rs`.
-//!
-//! Findings are written up in `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/cluster-ga-readiness-2026-09-21.md`.
-
 #![allow(clippy::unwrap_used)]
 
 #[path = "common/poll.rs"]
@@ -47,8 +26,6 @@ use hearth::storage::{
 };
 use tempfile::TempDir;
 
-// ── Throwaway mTLS bundle (same convention as tests/cluster_grpc_loopback.rs) ─
-
 fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -63,7 +40,6 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
         let mut leaf_params =
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
                 .unwrap();
-        // Each peer certificate names its node ID (cluster-membership-changes 1.3).
         leaf_params.subject_alt_names.push(rcgen::SanType::URI(
             rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).unwrap(),
         ));
@@ -92,11 +68,6 @@ fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
     ports
 }
 
-// ── One node: raft engine + the app stack that runs on top of it ─────────────
-
-/// The application stack a single `hearth serve` process owns: the Raft
-/// engine, the adapter that makes it look like a `StorageEngine`, and the
-/// RBAC + identity engines built over that adapter.
 struct Node {
     cluster: Arc<ClusterEngine>,
     rbac: Arc<EmbeddedRbacEngine>,
@@ -116,9 +87,6 @@ struct ThreeNodeCluster {
     _tempdir: TempDir,
 }
 
-/// A cluster whose leader has its application stack and whose followers do
-/// not yet: the first phase of [`ThreeNodeCluster::build_inner`], for a test
-/// that must seed the leader before the followers' engines exist.
 struct LeaderOnly {
     engines: Vec<Arc<ClusterEngine>>,
     handles: Vec<tokio::task::JoinHandle<()>>,
@@ -128,13 +96,8 @@ struct LeaderOnly {
     tempdir: TempDir,
 }
 
-/// Builds the RBAC + identity stack over one node's Raft engine, exactly as
-/// `main.rs` does (including the `ReplicatedWriteObserver` wiring).
 type AppStack = (Arc<EmbeddedRbacEngine>, Arc<EmbeddedIdentityEngine>);
 
-/// Wraps one node's storage handle (the node's Raft id, its adapter) before
-/// the application stack is built over it — the seam a test uses to inject a
-/// storage fault on one node.
 type StorageWrap = dyn Fn(u64, Arc<dyn StorageEngine>) -> Arc<dyn StorageEngine> + Send + Sync;
 
 fn app_stack_over_wrapped(
@@ -147,8 +110,6 @@ fn app_stack_over_wrapped(
     app_stack_over_storage(cluster, &storage, clock)
 }
 
-/// Same, over an already-built storage handle, so a caller that had to consult
-/// the handle first (`await_cold_start_window`) does not build a second one.
 fn app_stack_over_storage(
     cluster: &Arc<ClusterEngine>,
     storage: &Arc<dyn StorageEngine>,
@@ -188,15 +149,10 @@ impl ThreeNodeCluster {
         Self::build_with(clock, &|_, storage| storage).await
     }
 
-    /// As [`Self::build`], with each node's storage handle passed through
-    /// `wrap` before its application stack is built.
     async fn build_with(clock: &Arc<FakeClock>, wrap: &StorageWrap) -> Self {
         Self::build_inner(clock, wrap, None).await
     }
 
-    /// As [`Self::build`], with every node's data directory a copy of `seed`
-    /// made before the node first starts (a data directory populated offline,
-    /// such as by `hearth backup restore`).
     async fn build_seeded(clock: &Arc<FakeClock>, seed: &Path) -> Self {
         Self::build_inner(clock, &|_, storage| storage, Some(seed)).await
     }
@@ -221,7 +177,6 @@ impl ThreeNodeCluster {
             .collect()
     }
 
-    /// Blocks until every node has applied everything the leader has.
     async fn converge(&self) {
         let engines: Vec<Arc<ClusterEngine>> =
             self.nodes.iter().map(|n| Arc::clone(&n.cluster)).collect();
@@ -236,9 +191,6 @@ impl ThreeNodeCluster {
 }
 
 impl LeaderOnly {
-    /// Starts the three Raft nodes, elects a leader and builds the leader's
-    /// application stack; the followers' stacks wait for
-    /// [`Self::attach_followers`].
     async fn start(clock: &Arc<FakeClock>, wrap: &StorageWrap, seed: Option<&Path>) -> Self {
         let tempdir = tempfile::tempdir().unwrap();
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), 3);
@@ -265,8 +217,6 @@ impl LeaderOnly {
                 tls_cert_path: cert_path,
                 tls_key_path: key_path,
                 tls_ca_cert_path: ca_path.clone(),
-                // Generous: the lag monitor must not gate reads during the
-                // brief windows between a leader write and follower apply.
                 read_lag_threshold_ms: Some(30_000),
                 write_timeout_ms: None,
                 experimental_opt_in: true,
@@ -304,11 +254,6 @@ impl LeaderOnly {
         let leader_id = wait_for_leader(&engines, Duration::from_secs(20)).await;
         wait_ready(&engines, Duration::from_secs(20)).await;
 
-        // Build the leader's app stack FIRST. `EmbeddedIdentityEngine`'s
-        // constructor persists the global signing key on first start; run on
-        // two nodes at once it would race (each generates its own key). See
-        // the report finding O-1 — this ordering is a property of the test
-        // fixture; `serve` gets it from `await_cold_start_window`.
         let leader_idx = engines
             .iter()
             .position(|e| e.raft_metrics().map(|m| m.id) == Some(leader_id))
@@ -316,8 +261,6 @@ impl LeaderOnly {
         let (leader_rbac, leader_identity) =
             app_stack_over_wrapped(&engines[leader_idx], clock, wrap);
 
-        // Let the signing-key write reach every node before the followers'
-        // constructors read it.
         wait_converged(&engines, Duration::from_secs(20)).await;
 
         let leader = Node {
@@ -339,15 +282,10 @@ impl LeaderOnly {
         &self.leader
     }
 
-    /// Blocks until every node has applied everything the leader has.
     async fn converge(&self) {
         wait_converged(&self.engines, Duration::from_secs(20)).await;
     }
 
-    /// Builds the followers' application stacks. Each constructor loads the
-    /// control caches from what its node has applied, so a follower attached
-    /// after [`Self::converge`] starts with every control asserted so far and
-    /// no reload outstanding.
     fn attach_followers(self, clock: &Arc<FakeClock>, wrap: &StorageWrap) -> ThreeNodeCluster {
         let Self {
             engines,
@@ -432,14 +370,6 @@ fn last_log(engine: &ClusterEngine) -> u64 {
         .unwrap_or(0)
 }
 
-/// Waits until every node has **applied** every entry any node has **logged**.
-///
-/// The target is `last_log_index`, not `last_applied`: a client write returns
-/// on majority commit while the state machine applies asynchronously, so a
-/// target taken from `last_applied` can be one or more entries behind the
-/// write that was just acknowledged — and every node then satisfies it
-/// immediately while the follower's storage is still stale. That mistake makes
-/// a coherence assertion measure nothing, so the convergence bar is the log.
 async fn wait_converged(engines: &[Arc<ClusterEngine>], timeout: Duration) {
     poll::eventually(timeout, async || {
         let target = engines.iter().map(|e| last_log(e)).max().unwrap_or(0);
@@ -455,11 +385,6 @@ async fn wait_converged(engines: &[Arc<ClusterEngine>], timeout: Duration) {
     .await;
 }
 
-/// Blocks until every node reports ready (`not_ready_reason` is `None`): it
-/// has a leader with a quorum, and its read gate is open. `serve` builds the
-/// application stack under the start-up read exemption; this fixture has
-/// none. A new leader's first heartbeats carry no quorum acknowledgement, so
-/// its followers are out of contact for a moment after the election.
 async fn wait_ready(engines: &[Arc<ClusterEngine>], timeout: Duration) {
     poll::eventually(timeout, async || {
         let reasons: Vec<_> = engines.iter().map(|e| e.not_ready_reason()).collect();
@@ -471,8 +396,6 @@ async fn wait_ready(engines: &[Arc<ClusterEngine>], timeout: Duration) {
     })
     .await;
 }
-
-// ── Fixture helpers ──────────────────────────────────────────────────────────
 
 fn perm(s: &str) -> Permission {
     Permission::new(s).unwrap()
@@ -494,17 +417,6 @@ fn make_role(node: &Node, realm: &RealmId, name: &str, permission: &str) -> Role
         .id
 }
 
-// ── Test 1: the three control-epoch caches, checked on BOTH followers ────────
-
-/// A control asserted on the leader must bind on every other node — the third
-/// as well as the second.
-///
-/// Realm suspend is the probe for `realm_status_cache` and session revocation
-/// the probe for `session_cache`; both are reloaded by the same
-/// `sync_control_epoch` call at the top of `validate_token`, which is also
-/// what reloads the revoked-JTI and DPoP blocklists. If the epoch row failed
-/// to reach node 3 — or reached it but was not observed — both probes fail
-/// there while passing on node 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_control_asserted_on_the_leader_binds_on_both_followers() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -515,9 +427,6 @@ async fn a_control_asserted_on_the_leader_binds_on_both_followers() {
 
     let seeded = seed_realm_user_and_token(&cluster, &clock, "three-node-controls").await;
 
-    // Baseline: every follower accepts the token. This also warms each
-    // follower's realm-status, session and claims caches, which is what makes
-    // the assertions below meaningful.
     for node in cluster.followers() {
         node.identity
             .validate_token(&seeded.realm_id, &seeded.access_token)
@@ -530,16 +439,6 @@ async fn a_control_asserted_on_the_leader_binds_on_both_followers() {
     cluster.shutdown();
 }
 
-/// Revoking a sessionless token on the LEADER completes promptly, succeeds,
-/// and binds on both followers.
-///
-/// The Raft observer runs on the leader's own state machine too. It used to
-/// project a replicated `oauth:revjti:` row by calling the local revocation
-/// path, which bumps the control epoch — a storage write, so a Raft proposal
-/// made from inside the state machine's own apply, which then waited for that
-/// apply. On a real three-node cluster a normal put took 10.3 ms and a
-/// revoked-JTI put took 10.0 s (`write_timeout`) and then failed, after the
-/// revocation row had already committed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn revoking_a_sessionless_token_on_the_leader_is_prompt_and_binds_on_both_followers() {
     use hearth::identity::{
@@ -631,12 +530,6 @@ async fn revoking_a_sessionless_token_on_the_leader_is_prompt_and_binds_on_both_
     cluster.shutdown();
 }
 
-/// GA audit 3 DOC-2 (round 2): the admin console mints an operator token on
-/// the node it is served from. In cluster mode that token's session and audit
-/// record must go through Raft, not into the leader's local store, or the
-/// token works on one node only — and `/admin/cluster/*` calls go to any node.
-/// Both followers must validate it, and revoking its session on the leader
-/// must bind on both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_operator_token_minted_on_the_leader_validates_and_revokes_on_both_followers() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -713,14 +606,8 @@ async fn an_operator_token_minted_on_the_leader_validates_and_revokes_on_both_fo
     cluster.shutdown();
 }
 
-/// Real time a follower's background reloader gets to apply a control after
-/// replication has converged. The replicated epoch row signals the reloader
-/// from the state machine; the reload itself runs on the reloader thread,
-/// never on a validating one, so the bind is eventual.
 const RELOAD_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Validates `token` on `node` until it is rejected or [`RELOAD_DEADLINE`]
-/// passes; returns the rejection.
 async fn eventual_rejection(
     node: &Node,
     realm_id: &RealmId,
@@ -729,9 +616,6 @@ async fn eventual_rejection(
     eventual_rejection_where(node, realm_id, token, |_| true).await
 }
 
-/// As [`eventual_rejection`], but keeps polling until the rejection is one
-/// `wanted` accepts — a follower can reject for an earlier reason (a missing
-/// session) before the reload that makes it reject for the asserted one.
 async fn eventual_rejection_where(
     node: &Node,
     realm_id: &RealmId,
@@ -748,7 +632,6 @@ async fn eventual_rejection_where(
     .await
 }
 
-/// A realm with one user, one live session and the access token bound to it.
 struct SeededRealm {
     realm_id: RealmId,
     user_id: UserId,
@@ -756,8 +639,6 @@ struct SeededRealm {
     access_token: String,
 }
 
-/// Creates that realm on the leader and waits for all three nodes to apply
-/// every one of those writes.
 async fn seed_realm_user_and_token(
     cluster: &ThreeNodeCluster,
     clock: &Arc<FakeClock>,
@@ -768,7 +649,6 @@ async fn seed_realm_user_and_token(
     seeded
 }
 
-/// Creates that realm on `leader`; the caller waits for replication.
 fn seed_on_leader(leader: &Node, clock: &Arc<FakeClock>, realm_name: &str) -> SeededRealm {
     let realm = leader
         .identity
@@ -809,8 +689,6 @@ fn seed_on_leader(leader: &Node, clock: &Arc<FakeClock>, realm_name: &str) -> Se
     }
 }
 
-/// B-4 — revoking the session on the leader must stop **both** followers
-/// validating a token bound to it.
 async fn assert_session_revocation_binds(
     cluster: &ThreeNodeCluster,
     clock: &Arc<FakeClock>,
@@ -822,21 +700,10 @@ async fn assert_session_revocation_binds(
         .revoke_session(&seeded.realm_id, &seeded.session_id)
         .unwrap();
     cluster.converge().await;
-    // Each follower reconciles the control epoch at most once per
-    // `EPOCH_SYNC_INTERVAL_MICROS`, because the validation path may perform no
-    // storage read. Replication having converged is therefore not on its own
-    // enough for a follower to have observed the revocation; the window has to
-    // close too. What is asserted is that it binds within one, not instantly.
     clock.advance(1_000_000);
 
     for node in cluster.followers() {
         let err = eventual_rejection(node, &seeded.realm_id, &seeded.access_token).await;
-        // The follower validated this exact token a moment ago, which warmed
-        // its `session_cache` with a live entry. `lookup_session` returns a
-        // cached live session without consulting storage, so the only way the
-        // follower can now reject is if `sync_control_epoch` dropped that
-        // cache and the storage read found the session gone — which surfaces
-        // as `InvalidToken` from `get_session_arc(...).ok_or(...)`.
         assert!(
             matches!(err, hearth::identity::IdentityError::InvalidToken),
             "node {} rejected for the wrong reason: {err:?}",
@@ -845,16 +712,12 @@ async fn assert_session_revocation_binds(
     }
 }
 
-/// B-1 — suspending the realm on the leader must stop **both** followers
-/// validating that realm's tokens, via the realm-status cache specifically.
 async fn assert_realm_suspension_binds(
     cluster: &ThreeNodeCluster,
     clock: &Arc<FakeClock>,
     seeded: &SeededRealm,
 ) {
     let leader = cluster.leader();
-    // A fresh session and token, so the rejection below cannot be a re-run of
-    // the session check.
     let fresh_session = leader
         .identity
         .create_session(
@@ -889,10 +752,6 @@ async fn assert_realm_suspension_binds(
         )
         .unwrap();
     cluster.converge().await;
-    // The advance above is spent: the validations that followed it claimed each
-    // follower's epoch-reconciliation window. Close that window again, or the
-    // followers are still entitled to answer from the caches they warmed before
-    // the leader suspended the realm.
     clock.advance(1_000_000);
 
     for node in cluster.followers() {
@@ -900,13 +759,6 @@ async fn assert_realm_suspension_binds(
             matches!(e, hearth::identity::IdentityError::RealmSuspended)
         })
         .await;
-        // Exactly `RealmSuspended`, not merely "some error". Suspension also
-        // revokes the realm's sessions, so a follower that never reloaded
-        // `realm_status_cache` still rejects the token — with `InvalidToken`,
-        // from the missing session. Accepting that would make this assertion
-        // a re-run of the session check and prove nothing about the
-        // realm-status cache. The status check runs first in `validate_token`,
-        // so `RealmSuspended` is reachable only if the cache did reload.
         assert!(
             matches!(err, hearth::identity::IdentityError::RealmSuspended),
             "node {} did not reload realm_status_cache — rejected with {err:?}, \
@@ -916,42 +768,6 @@ async fn assert_realm_suspension_binds(
     }
 }
 
-// ── Test 2: a cold cluster starts every node with no manual bootstrap ────────
-
-/// The three-node start-up sequence, with the guide's bootstrap step removed
-/// on purpose — because before task 26.46 that step could never be reached.
-///
-/// `serve` builds `EmbeddedIdentityEngine` over the `ClusterStorageAdapter`,
-/// and that constructor **writes** on a cold data directory: the KEK-enrolment
-/// marker, the global signing key, and the system-realm row. In cluster mode
-/// each is a Raft proposal, and before bootstrap there is no leader, so the
-/// first one returned `NotLeader` and start-up was fatal on all three nodes —
-/// before `POST /admin/cluster/bootstrap`, which is served by a router that
-/// does not exist until the identity engine has been built, could be called:
-///
-/// ```text
-/// ERROR hearth: error: storage error: storage I/O error:
-///               raft: not the leader; redirect to unknown
-/// ```
-///
-/// The fix has two halves and this test fails if either is removed:
-///
-/// * `ClusterEngine::build_clustered` self-initialises a pristine node from
-///   the membership its own `cluster.peers` names, so a leader is elected
-///   without any HTTP call.
-/// * `EmbeddedIdentityEngine::await_cold_start_window` holds a node at the
-///   point `serve` reaches that constructor until either this node is the
-///   leader (its writes will land) or the system-realm row has replicated
-///   here (the leader did the write set and there is nothing left to do).
-///
-/// Three cold nodes, real `cluster.peers`, real mTLS gRPC, **no call to
-/// `initialize_cluster` anywhere**. The three start-up sequences run
-/// concurrently, as three processes would, so nothing depends on the eventual
-/// leader happening to be constructed first.
-/// Builds `n` cold cluster-mode nodes, each naming the same membership in its
-/// own `cluster.peers`, and starts each one's Raft peer server. Nothing
-/// bootstraps them. Each node's outbound peer RPCs go through its own
-/// [`PeerFaults`], returned in node order.
 async fn cold_cluster_nodes(
     tempdir: &TempDir,
     n: usize,
@@ -974,8 +790,6 @@ async fn cold_cluster_nodes(
         std::fs::create_dir_all(&data_dir).unwrap();
         let storage_cfg = StorageConfig::dev(data_dir);
         let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
-        // Every node names the same membership — itself plus the others —
-        // exactly as the guide's per-node YAML does.
         let peers: Vec<PeerConfig> = (0..n)
             .filter(|j| *j != i)
             .map(|j| PeerConfig {
@@ -1017,13 +831,6 @@ async fn cold_cluster_nodes(
     (engines, handles, faults)
 }
 
-/// The start-up sequence `serve` performs on one node: wait until the cluster
-/// can accept this node's start-up writes, then build the app stack over the
-/// cluster adapter. Returns the global signing key's ID.
-///
-/// Like `serve`, it holds the read gate's start-up exemption throughout: a
-/// leader accepts writes as soon as it is elected, but its gate opens only
-/// once the lag monitor has seen a quorum acknowledgement (#953).
 async fn serve_start_sequence(
     node_id: usize,
     engine: &Arc<ClusterEngine>,
@@ -1070,9 +877,6 @@ async fn a_cold_three_node_cluster_starts_every_node_without_a_manual_bootstrap(
     let tempdir = tempfile::tempdir().unwrap();
     let (engines, handles, _faults) = cold_cluster_nodes(&tempdir, 3, 30_000).await;
 
-    // Deliberately absent: the guide's step 3. Nothing calls
-    // `initialize_cluster` or `POST /admin/cluster/bootstrap`.
-
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1101,9 +905,6 @@ async fn a_cold_three_node_cluster_starts_every_node_without_a_manual_bootstrap(
         }
     }
 
-    // One global signing key, not three: every node either wrote it as leader
-    // or read the leader's replicated copy. A "make that write local-only"
-    // fix would produce three different key IDs and silently fork JWKS.
     assert_eq!(
         key_ids
             .iter()
@@ -1118,31 +919,12 @@ async fn a_cold_three_node_cluster_starts_every_node_without_a_manual_bootstrap(
     }
 }
 
-/// `serve` holds the read gate's start-up exemption
-/// ([`ClusterEngine::start_up_reads`]) from before the cold-start window until
-/// its listeners start, so its own start-up reads need no contact
-/// (`cluster-consistency` R2). [`serve_start_sequence`] must hold it too. It
-/// did not, and the cold test above failed in CI (#953) on the node that had
-/// just won the election: `await_cold_start_window` let it through as soon as
-/// its metrics said leader, and the identity engine's first read reached the
-/// gate before the lag monitor had recorded a quorum acknowledgement.
-///
-/// That window is tens of milliseconds wide. This test holds it open: after a
-/// cold start, the leader is cut off from both followers in both directions.
-/// openraft 0.9 keeps it leader (docs/dev/CONSISTENCY.md G1), so it still
-/// accepts writes by its own metrics, but its read gate closes. Its start-up
-/// write set is already applied, so the start-up sequence of a restart only
-/// reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn the_start_up_sequence_completes_on_a_leader_whose_read_gate_is_closed() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tempdir = tempfile::tempdir().unwrap();
-    // The default threshold, so the gate closes 1250 ms after the last quorum
-    // acknowledgement.
     let threshold = hearth::config::ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS;
     let (engines, handles, faults) = cold_cluster_nodes(&tempdir, 3, threshold).await;
-    // The cold test above covers the cold start; here every gate is open
-    // before it, so only the start-up after the cut depends on the exemption.
     wait_for_leader(&engines, Duration::from_secs(20)).await;
     wait_ready(&engines, Duration::from_secs(20)).await;
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
@@ -1208,21 +990,6 @@ async fn the_start_up_sequence_completes_on_a_leader_whose_read_gate_is_closed()
     }
 }
 
-// ── Test 3: the cache the analytical pass missed ─────────────────────────────
-
-/// An RBAC grant revoked on the leader must stop resolving on every follower.
-///
-/// `ShardedResolutionCache::generations` is bumped only by
-/// `EmbeddedRbacEngine::invalidate_realm`, which only the node that served the
-/// mutation runs. On a follower the revocation arrives as a replicated `rba:`
-/// storage write that touches no generation, so a warm entry keeps serving the
-/// pre-revocation permission set — and `/ui/admin`'s authorization gate
-/// (`src/protocol/web/admin/mod.rs`) resolves through exactly this cache on a
-/// plain GET, which a follower is free to serve.
-///
-/// The control epoch does not cover this: `sync_control_epoch` reloads the
-/// identity engine's caches and never touches RBAC, and no RBAC mutation bumps
-/// the epoch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_rbac_grant_revoked_on_the_leader_stops_resolving_on_both_followers() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1257,7 +1024,6 @@ async fn an_rbac_grant_revoked_on_the_leader_stops_resolving_on_both_followers()
         .unwrap();
     cluster.converge().await;
 
-    // Warm every follower's resolution cache with the pre-revocation answer.
     for node in cluster.followers() {
         let resolved = node
             .rbac
@@ -1270,7 +1036,6 @@ async fn an_rbac_grant_revoked_on_the_leader_stops_resolving_on_both_followers()
         );
     }
 
-    // Revoke on the leader.
     leader
         .rbac
         .unassign_role(&realm_id, &assignment.id)
@@ -1293,24 +1058,6 @@ async fn an_rbac_grant_revoked_on_the_leader_stops_resolving_on_both_followers()
     cluster.shutdown();
 }
 
-// ── Test 4: a follower can persist and clear its own trackers (task 26.49) ──
-
-/// The rate-limit trackers are per-node by design — each node counts what it
-/// saw — but their durable rehydration rows were written with
-/// `self.storage.put(...)` / `self.storage.delete(...)` and discarded with
-/// `let _ =`. In cluster mode both are Raft proposals, so on a follower both
-/// fail with `NotLeader` and the discard hides it: the follower can persist
-/// nothing, and — the dangerous half — a lockout row that reached it by
-/// replication can never be deleted there, so the next restart of that node
-/// rehydrates a lockout for a user who has already proved their password.
-///
-/// `put_node_local` / `delete_node_local` write straight to the node's own
-/// engine, which is what per-node state needed all along. The row no longer
-/// replicates at all, so the stale-lockout case cannot arise either.
-///
-/// Both directions are asserted, and each has its own mutation: reverting the
-/// persist to `storage.put` fails the first assertion, reverting the clear to
-/// `storage.delete` fails the second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_persists_and_clears_its_own_rate_limit_tracker_rows() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1348,15 +1095,11 @@ async fn a_follower_persists_and_clears_its_own_rate_limit_tracker_rows() {
         .unwrap();
     cluster.converge().await;
 
-    // `keys::encode_attempt_tracker` is `pub(crate)`; this mirrors its
-    // documented `rl:user:{user_uuid}` format. Drift makes the first assertion
-    // fail loudly rather than quietly asserting about a key nobody writes.
     let tracker_key = format!("rl:user:{}", user.id().as_uuid()).into_bytes();
 
     let follower = cluster.followers()[0];
     let follower_id = follower.id();
 
-    // Two failed verifications served by the follower must persist there.
     let bad = CleartextPassword::new(b"wrong-horse-battery-staple".to_vec());
     for _ in 0..2 {
         let _ = follower
@@ -1371,7 +1114,6 @@ async fn a_follower_persists_and_clears_its_own_rate_limit_tracker_rows() {
          so the durable half of the rate limiter does not exist off the leader (26.49)"
     );
 
-    // A successful verification on the same follower must clear it there.
     assert!(
         follower
             .identity
@@ -1390,23 +1132,14 @@ async fn a_follower_persists_and_clears_its_own_rate_limit_tracker_rows() {
     cluster.shutdown();
 }
 
-// ── Owed control-epoch bumps across a real leader change ─────────────────────
-
-/// A node's cluster storage handle whose `increment_u64` — the control-epoch
-/// bump — can be made to fail, standing in for a bump lost between the
-/// control row's Raft proposal and its own, and which counts the bumps that
-/// succeed. Every other call passes through.
 struct IncrementFault {
     inner: Arc<dyn StorageEngine>,
     probe: Arc<IncrementProbe>,
 }
 
-/// The test's side of one node's [`IncrementFault`].
 #[derive(Default)]
 struct IncrementProbe {
-    /// While set, every `increment_u64` fails.
     fail: std::sync::atomic::AtomicBool,
-    /// How many `increment_u64` calls succeeded.
     made: std::sync::atomic::AtomicU64,
 }
 
@@ -1479,22 +1212,6 @@ fn owed_gauge() -> f64 {
     hearth::metrics::metrics().control_epoch_bumps_owed.get()
 }
 
-/// A control whose epoch bump failed on the leader must still bind on every
-/// other node after leadership moves.
-///
-/// Before follower write forwarding, once the leader stepped down the bump it
-/// owed could never succeed: it retried every 5 s for as long as it lived, and
-/// nothing else bumped the epoch, so the other two nodes enforced the stale
-/// control (here: kept validating a suspended realm's token) until an
-/// unrelated control was asserted somewhere.
-///
-/// Now the node that wins the election bumps the epoch once, which orders
-/// after every row the old leader committed, so every node reloads; and the
-/// old leader either makes its owed bump through the new leader (forwarded)
-/// or, refused as `NotLeader` while none is elected, drops it.
-///
-/// Real sockets, a real step-down (`transfer_leadership`), no shortcut: the
-/// injected fault is only the loss of the one bump.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1512,20 +1229,6 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         })
     };
 
-    // No follower may be due a control reload when the suspension lands. A
-    // reload reads the latest rows, whatever epoch asked for it, so one
-    // still pending then — for the leader's election bump, which its bump
-    // thread makes on its own schedule and can land after a follower
-    // exists, or for `create_realm`'s bump, held back up to
-    // `RELOAD_MIN_SPACING` (real time) behind that one — either scans the
-    // suspended realm row (`RealmSuspended`) or drops the session cache
-    // warmed below, after which the follower reads the session the
-    // suspension revoked (`InvalidToken`). That is correct behaviour, but
-    // it made the precondition below a wall-clock race. So the leader
-    // makes its election bump and seeds the realm first, and the followers'
-    // engines are built afterwards: each constructor loads every control
-    // there is, no reload is outstanding anywhere, and only an epoch bump
-    // can tell a follower about the suspension.
     let partial = LeaderOnly::start(&clock, &wrap, None).await;
     let old_leader_id = partial.leader_id;
     let probe = Arc::clone(&probes.lock().unwrap()[&old_leader_id]);
@@ -1541,16 +1244,12 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     partial.converge().await;
     let bumps_before_followers = probe.made.load(std::sync::atomic::Ordering::SeqCst);
     let cluster = partial.attach_followers(&clock, &wrap);
-    // Also warms each follower's session cache, which is what keeps a
-    // follower accepting the token once the suspension has revoked the
-    // session in storage.
     for node in &cluster.nodes {
         node.identity
             .validate_token(&seeded.realm_id, &seeded.access_token)
             .unwrap_or_else(|e| panic!("node {} rejected a valid token: {e:?}", node.id()));
     }
 
-    // The leader suspends the realm; the row commits, its epoch bump is lost.
     let fail = &probe.fail;
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     cluster
@@ -1584,9 +1283,6 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
             });
     }
 
-    // Leadership moves. The fault clears, so the old leader's retries reach
-    // real cluster storage — which, on a follower, forwards them to the new
-    // leader, or refuses them as NotLeader (dropped) while none is elected.
     let new_leader_id = cluster
         .leader()
         .cluster
@@ -1612,7 +1308,6 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         );
     }
 
-    // The old leader dropped the bumps it can no longer make.
     poll::eventually(RELOAD_DEADLINE, async || match owed_gauge() {
         owed if owed < 0.5 => Ok(()),
         owed => Err(format!(
@@ -1623,8 +1318,6 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
 
     cluster.shutdown();
 }
-
-// ── Rebuilding a cluster from an offline-restored data directory ─────────────
 
 fn copy_dir(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
@@ -1639,14 +1332,7 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
-/// Seeds `{root}/restored` the way the upgrading guide does: a store holding
-/// a realm, a user and an operator, exported with `hearth backup create`
-/// (unfiltered, so the system realm is in it) and restored with `hearth backup
-/// restore` into a new empty directory — one shared `HEARTH_MASTER_KEY`, no
-/// KEK file. Returns the restored directory, the realm and the user.
 fn seed_by_offline_restore(clock: &Arc<FakeClock>, root: &Path) -> (PathBuf, RealmId, UserId) {
-    // One HEARTH_MASTER_KEY for the source store, the CLI children and the
-    // nodes, as the guide requires. nextest runs each test in its own process.
     const MASTER_KEY: &str = "0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed";
     #[allow(unused_unsafe)]
     unsafe {
@@ -1699,7 +1385,6 @@ fn seed_by_offline_restore(clock: &Arc<FakeClock>, root: &Path) -> (PathBuf, Rea
             .unwrap();
         (realm.id().clone(), user.id().clone())
     };
-    // The source's storage lock is per-process; the CLI reads a copy.
     let source_copy = root.join("source-copy");
     copy_dir(&source, &source_copy);
 
@@ -1729,7 +1414,7 @@ fn seed_by_offline_restore(clock: &Arc<FakeClock>, root: &Path) -> (PathBuf, Rea
         archive.as_os_str(),
     ]);
     let seed = root.join("restored");
-    std::fs::create_dir(&seed).unwrap(); // new and empty, as the guide's `mkdir`
+    std::fs::create_dir(&seed).unwrap();
     hearth(&[
         os("backup"),
         os("restore"),
@@ -1747,35 +1432,6 @@ fn seed_by_offline_restore(clock: &Arc<FakeClock>, root: &Path) -> (PathBuf, Rea
     (seed, realm_id, user_id)
 }
 
-/// The upgrading guide rebuilds a cluster whose Raft logs were purged by
-/// restoring the backup OFFLINE into one empty data directory and copying
-/// that directory to every node before the new cluster first starts.
-///
-/// Restoring into each node separately would not do: each restore builds its
-/// own engines on a cold store, and each writes its own random keys and
-/// timestamps, so the nodes would start with different state machines. A
-/// copy is byte-identical, and the fresh Raft log then applies the same
-/// entries on top of the same bytes everywhere. A restore through the new
-/// leader over HTTP is not a substitute either: realms come from
-/// `hearth.yaml`, so start-up has already created every declared realm under
-/// a new id (see `a_rebuild_restores_offline_before_the_first_start` in
-/// `src/main.rs`).
-///
-/// Here the seed goes through the real binary, as the guide does: a store
-/// holding a realm, a user and an operator is exported with `hearth backup
-/// create` (unfiltered, so it carries the system realm) and restored with
-/// `hearth backup restore` into an EMPTY directory — one shared
-/// `HEARTH_MASTER_KEY`, no KEK file. That directory (which must hold no
-/// `raft.db`) is copied to three new directories and the cluster started.
-/// Every node must start (a copied store has no persisted Raft state, which
-/// must not be mistaken for a purged log), see the realm under the same id and
-/// the operator in the system realm, keep both through realm reconciliation
-/// from `hearth.yaml` (what `serve` runs at start-up), and validate a token
-/// the leader signs with that realm's key; a write after start-up must
-/// replicate.
-///
-/// Not covered: the nodes are in-process `ClusterEngine`s, not `hearth serve`
-/// processes, and the source store is this build's, not a v1.6.11 one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_seeded_from_one_offline_restored_directory_serves_it_on_every_node() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1787,8 +1443,6 @@ async fn a_cluster_seeded_from_one_offline_restored_directory_serves_it_on_every
 
     let cluster = ThreeNodeCluster::build_seeded(&clock, &seed).await;
 
-    // Start-up reconciliation from `hearth.yaml`, which declares the same
-    // realm name: it must find the restored realm, not create a new one.
     let config = hearth::config::Config {
         realms: Some(std::collections::HashMap::from([(
             "rebuilt".to_string(),
@@ -1834,8 +1488,6 @@ async fn a_cluster_seeded_from_one_offline_restored_directory_serves_it_on_every
         );
     }
 
-    // Sessions are not restored: sign in again on the leader. The realm
-    // `hearth.yaml` declares requires MFA, so the sign-in proves TOTP.
     let leader = cluster.leader();
     let session = leader
         .identity
@@ -1871,19 +1523,9 @@ async fn a_cluster_seeded_from_one_offline_restored_directory_serves_it_on_every
     cluster.shutdown();
 }
 
-// ── Single-use redemption across a leader change (G4) ────────────────────────
-
-/// Pauses a node's first read of a key under an armed prefix, AFTER the read
-/// returned, until the test opens the gate.
-///
-/// It stands in for a request that loaded a single-use artifact (a PAR
-/// `request_uri`, an authorization code, a device code) and is still in
-/// flight when leadership moves — the window in which a check-then-write
-/// redemption let two nodes spend the same artifact.
 #[derive(Default)]
 struct ReadGate {
     prefix: std::sync::Mutex<Option<Vec<u8>>>,
-    /// `(reads parked so far, gate open)`.
     state: std::sync::Mutex<(usize, bool)>,
     cv: std::sync::Condvar,
 }
@@ -1918,7 +1560,6 @@ impl ReadGate {
         assert!(!timeout.timed_out(), "a parked read was never released");
     }
 
-    /// Blocks until `n` reads are parked; `false` on timeout.
     fn wait_parked(&self, n: usize, timeout: Duration) -> bool {
         let state = self.state.lock().unwrap();
         let (state, _) = self
@@ -1934,7 +1575,6 @@ impl ReadGate {
     }
 }
 
-/// A node's storage handle whose reads pass through a [`ReadGate`].
 struct GatedReads {
     inner: Arc<dyn StorageEngine>,
     gate: Arc<ReadGate>,
@@ -2017,14 +1657,6 @@ async fn gated_cluster(clock: &Arc<FakeClock>) -> (ThreeNodeCluster, GateRegistr
 
 type Redeem = Arc<dyn Fn(&EmbeddedIdentityEngine) -> bool + Send + Sync>;
 
-/// Races one single-use artifact across a leader change and returns how many
-/// redemptions succeeded.
-///
-/// Both followers load the artifact (it is live) and park. The leader then
-/// redeems it. Leadership moves to one of the followers and the parked
-/// redemptions resume: the one on the new leader can now write through Raft,
-/// so only a check the Raft log itself evaluates can stop it spending the
-/// artifact a second time.
 async fn redemptions_across_a_leader_change(
     cluster: &ThreeNodeCluster,
     gates: &GateRegistry,
@@ -2101,9 +1733,6 @@ fn register_client(
         .clone()
 }
 
-/// A PAR `request_uri` (RFC 9126 §2.2: single use) is consumed exactly once
-/// across the cluster, even when a redemption loaded it before another node
-/// consumed it and resumes after leadership moved to its own node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2153,8 +1782,6 @@ async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// An authorization code (RFC 6749 §4.1.2: MUST NOT be used more than once)
-/// is redeemed exactly once across the cluster under the same interleaving.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_authorization_code_is_redeemed_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2220,8 +1847,6 @@ async fn an_authorization_code_is_redeemed_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// An approved device code (RFC 8628 §3.5) is redeemed exactly once across
-/// the cluster under the same interleaving.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_device_code_is_redeemed_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2271,8 +1896,6 @@ fn seeded_email(realm_name: &str) -> String {
     format!("coherence@{realm_name}.test")
 }
 
-/// A magic link signs its holder in once across the cluster under the same
-/// interleaving.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_magic_link_is_redeemed_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2299,12 +1922,6 @@ async fn a_magic_link_is_redeemed_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// A password-reset link sets a password once across the cluster.
-///
-/// The follower parks on its read of the reset watermark — the last thing it
-/// reads before setting the password — and the clock moves before the leader
-/// resets, so a follower that re-read the watermark afterwards would already
-/// refuse. Only a stale read that the Raft log does not re-check gets through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_password_reset_link_is_redeemed_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2336,7 +1953,6 @@ async fn a_password_reset_link_is_redeemed_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// An email-verification link is redeemed once across the cluster.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_email_verification_link_is_redeemed_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2366,8 +1982,6 @@ async fn an_email_verification_link_is_redeemed_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// Runs the authorization-code flow for `client` on `node` and returns the
-/// refresh token it issued.
 fn issue_refresh_token(
     node: &Node,
     seeded: &SeededRealm,
@@ -2416,9 +2030,6 @@ fn issue_refresh_token(
         .to_string()
 }
 
-/// A refresh token rotates once across the cluster: a presentation that read
-/// the grant family before another node rotated it must not mint a second
-/// pair after leadership moves to its own node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_refresh_token_rotates_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2434,7 +2045,6 @@ async fn a_refresh_token_rotates_once_across_a_leader_change() {
         "refresh-racer",
         &["authorization_code", "refresh_token"],
     );
-    // A third-party client refreshes only under a stored consent.
     leader
         .identity
         .grant_consent(
@@ -2477,17 +2087,8 @@ async fn a_refresh_token_rotates_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-// ── Monotonic state across a leader change (G6) ──────────────────────────────
-
 type Racer<T> = Arc<dyn Fn(&EmbeddedIdentityEngine) -> T + Send + Sync>;
 
-/// Races `racer` on both followers against `on_leader` across a leader change,
-/// and returns the new leader's id with each racer's outcome.
-///
-/// Both followers run `racer` until it has read a key under `key_prefix`, and
-/// park there. The leader then runs `on_leader`. Leadership moves to one of
-/// the followers and the parked racers resume: the one on the new leader can
-/// now write through Raft with whatever it read before `on_leader` ran.
 async fn raced_against_the_leader_across_a_leader_change<T: Send + 'static>(
     cluster: &ThreeNodeCluster,
     gates: &GateRegistry,
@@ -2534,9 +2135,6 @@ fn node_by_id(cluster: &ThreeNodeCluster, id: u64) -> &Node {
     cluster.nodes.iter().find(|n| n.id() == id).unwrap()
 }
 
-/// Withdrawing consent revokes the grant family for good: a rotation that read
-/// the family before the revocation and resumes after leadership moved to its
-/// own node must neither mint a pair nor write the family back live.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_consent_revocation_is_not_undone_by_a_rotation_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2637,8 +2235,6 @@ async fn a_consent_revocation_is_not_undone_by_a_rotation_across_a_leader_change
     cluster.shutdown();
 }
 
-/// An organization with an owner, and a pending invitation for a new address;
-/// returns the org, the invitee's address, the invitation's id and its token.
 fn pending_invitation(
     node: &Node,
     seeded: &SeededRealm,
@@ -2687,7 +2283,6 @@ fn pending_invitation(
     (org.id().clone(), invitee, invitation.id().clone(), token)
 }
 
-/// Whether `email` is a member of `org` on `node`.
 fn is_member(
     node: &Node,
     realm: &RealmId,
@@ -2705,9 +2300,6 @@ fn is_member(
         })
 }
 
-/// A revoked invitation stays revoked: an acceptance that read it while still
-/// pending, and resumes after leadership moved to its own node, must not
-/// admit the invitee.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_revoked_invitation_is_not_accepted_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2757,8 +2349,6 @@ async fn a_revoked_invitation_is_not_accepted_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// An invitation admits once: after it was accepted and the member removed,
-/// an acceptance that read it while still pending must not re-admit them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_invitation_is_accepted_once_across_a_leader_change() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2811,9 +2401,6 @@ async fn an_invitation_is_accepted_once_across_a_leader_change() {
     cluster.shutdown();
 }
 
-/// scope-trim-trusted-core, task 6.8: the leader and both followers reach the
-/// same MFA decision for the same user, before and after an organization's
-/// requirement changes on the leader (spec `mfa-policy`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn every_node_reaches_the_same_mfa_decision() {
     let _ = rustls::crypto::ring::default_provider().install_default();

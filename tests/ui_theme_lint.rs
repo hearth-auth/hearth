@@ -1,18 +1,6 @@
-//! Theme-token lint fence (HEA-2074).
-//!
-//! `docs/dev/THEME.md` bans pure `#ffffff`; primary text is `graphite-50`. Tailwind's
-//! `text-white` compiles to pure white and is therefore forbidden in the UI
-//! templates. axe has no theme-token rule, so this cheap repo-level walk is the
-//! regression fence for finding #1 — it needs no browser and no running server.
-//!
-//! If this ever needs to allow a genuine exception, prefer a scoped
-//! `graphite-*` token from `ui/tailwind.config.js` over re-introducing
-//! `text-white`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Recursively collects every `.html` file under `dir`.
 fn collect_html(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;

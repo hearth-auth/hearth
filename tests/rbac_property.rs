@@ -1,10 +1,3 @@
-//! Property-based tests for the RBAC engine.
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` §"Authorization (RBAC) Engine" — Property:
-//! - Random role DAGs (no cycles) produce correct reachability
-//! - Random group graphs (no cycles) produce correct transitive membership
-//! - Random assign/unassign sequences maintain invariants
-
 mod common;
 
 use hearth::core::{RealmId, UserId};
@@ -26,19 +19,12 @@ fn make_rt() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
-/// Returns the proptest case count: `PROPTEST_CASES` env var if set, else 256.
-/// CI sets `PROPTEST_CASES=10000` to satisfy the ≥10k requirement (HEA-330).
 fn proptest_cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(256)
 }
-
-// ---------------------------------------------------------------------------
-// Strategy: random DAG as topological-order node list.
-// Node i may reference any subset of nodes in 0..i as parents — no cycles.
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct RoleNode {
@@ -107,10 +93,6 @@ fn arb_group_dag(size: usize) -> BoxedStrategy<Vec<GroupNode>> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Property 1: Random role DAG — resolved permissions == union of all reachable
-// ---------------------------------------------------------------------------
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: proptest_cases(), ..Default::default() })]
 
@@ -166,7 +148,6 @@ proptest! {
                 .expect("assign leaf");
         });
 
-        // Expected: all permissions reachable from leaf via DAG parent edges.
         let mut reachable: BTreeSet<usize> = BTreeSet::new();
         let mut stack = vec![leaf];
         while let Some(idx) = stack.pop() {
@@ -191,10 +172,6 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Property 2: Random group graph — transitive membership resolves role
-// ---------------------------------------------------------------------------
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: proptest_cases(), ..Default::default() })]
 
@@ -207,7 +184,6 @@ proptest! {
 
         let mut gids: Vec<hearth::rbac::GroupId> = Vec::new();
 
-        // Create groups in topological order and wire parent edges.
         for (i, node) in dag.iter().enumerate() {
             let gid = rt.block_on(async {
                 h.rbac()
@@ -222,8 +198,6 @@ proptest! {
                     .expect("create group")
                     .id
             });
-            // "This group is a member of each parent group" means adding gid
-            // as a member of each parent group.
             for &pi in &node.parent_indices {
                 rt.block_on(async {
                     h.rbac()
@@ -234,14 +208,12 @@ proptest! {
             gids.push(gid);
         }
 
-        // User joins group 0 (the leaf with no parents it introduces cycles).
         rt.block_on(async {
             h.rbac()
                 .add_group_member(&realm, &gids[0], &GroupMember::User(user.clone()))
                 .expect("user in g0");
         });
 
-        // Compute groups reachable from group 0 upward through parent edges.
         let mut reachable: BTreeSet<usize> = BTreeSet::new();
         let mut stack = vec![0usize];
         while let Some(idx) = stack.pop() {
@@ -252,7 +224,6 @@ proptest! {
             }
         }
 
-        // Create a single role and assign it to every reachable group.
         let perm = p("grp.access");
         let role = rt.block_on(async {
             h.rbac()
@@ -301,25 +272,12 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Property 3: Random assign/unassign sequences maintain invariants
-//   - Resolved permissions match the set of currently-assigned roles
-//   - No duplicate permissions (BTreeSet-deduplicated output)
-//   - Realm isolation: realm B unaffected by realm A operations
-//
-// Each case: assign a random subset of 5 roles, then unassign a random
-// sub-subset. Final resolved permissions must equal the remaining subset's
-// permissions exactly.
-// ---------------------------------------------------------------------------
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: proptest_cases(), ..Default::default() })]
 
     #[test]
     fn random_assign_unassign_sequence_maintains_invariants(
-        // assign_mask: bitmask of which of 5 roles to assign (bits 0-4)
         assign_mask in 0u8..32,
-        // unassign_mask: bitmask of which assigned roles to then unassign
         unassign_mask in 0u8..32,
     ) {
         let rt = make_rt();
@@ -328,7 +286,6 @@ proptest! {
         let realm_b = RealmId::generate();
         let user = UserId::generate();
 
-        // Create 5 roles, each with one distinct permission.
         let role_data: Vec<(hearth::rbac::RoleId, String)> = (0..5usize)
             .map(|i| {
                 let pname = format!("seq{i}.act");
@@ -350,7 +307,6 @@ proptest! {
             })
             .collect();
 
-        // Phase 1: assign roles selected by assign_mask.
         let mut assigned_ids: BTreeSet<usize> = BTreeSet::new();
         for i in 0..5usize {
             if assign_mask & (1u8 << i) != 0 {
@@ -372,8 +328,6 @@ proptest! {
             }
         }
 
-        // Phase 2: unassign roles selected by the intersection of
-        // unassign_mask and assign_mask (can only unassign what was assigned).
         let to_unassign: BTreeSet<usize> = (0..5usize)
             .filter(|&i| unassign_mask & (1u8 << i) != 0 && assigned_ids.contains(&i))
             .collect();
@@ -390,12 +344,10 @@ proptest! {
             });
         }
 
-        // Expected: permissions from roles that were assigned but not unassigned.
         let active: BTreeSet<usize> = assigned_ids.difference(&to_unassign).copied().collect();
         let expected: BTreeSet<String> =
             active.iter().map(|&i| role_data[i].1.clone()).collect();
 
-        // Invariant 1: resolved set matches active assignments exactly.
         let resolved = rt.block_on(async {
             h.rbac().resolve_permissions(&user, &realm_a, None, None).expect("resolve A")
         });
@@ -403,13 +355,11 @@ proptest! {
             resolved.permissions.iter().map(|p| p.as_str().to_string()).collect();
         prop_assert_eq!(&got, &expected, "resolved permissions must match active assignment set");
 
-        // Invariant 2: no duplicate permissions in the resolved Vec.
         let perm_vec: Vec<String> =
             resolved.permissions.iter().map(|p| p.as_str().to_string()).collect();
         let perm_set: BTreeSet<String> = perm_vec.iter().cloned().collect();
         prop_assert_eq!(perm_vec.len(), perm_set.len(), "no duplicate permissions");
 
-        // Invariant 3: realm B sees nothing regardless of realm A operations.
         let in_b = rt.block_on(async {
             h.rbac().resolve_permissions(&user, &realm_b, None, None).expect("resolve B")
         });

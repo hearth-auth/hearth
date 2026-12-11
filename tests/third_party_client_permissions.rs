@@ -1,19 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 2026-09-28 B1 — a third-party client must never receive the
-//! user's RBAC permissions, on any grant.
-//!
-//! The default claim profile marks `permissions` as `first_party_only`, so
-//! `apply_claim_profile` returns an empty list for a third-party client. The
-//! authorization-code exchange honoured that. The refresh grant and the device
-//! grant then fell back to the user's full permission set whenever the
-//! filtered list was empty (`if permissions.is_empty() { perm_strs }`), so the
-//! first refresh handed a third-party app everything the user held — up to
-//! `hearth.admin` — and that token passed the admin API gate.
-//!
-//! The access token also named no client, so the admin API could not tell a
-//! token held by a third-party app from the user's own session token. Access
-//! tokens issued for a client now carry the RFC 9068 §2.2 `client_id` claim,
-//! and the admin API refuses a token whose client is not first-party.
 
 mod common;
 
@@ -63,7 +48,6 @@ fn create_user(h: &common::TestHarness, realm: &RealmId) -> hearth::identity::Us
         .expect("create user")
 }
 
-/// Grants `user` a custom role carrying `docs.view` + `docs.edit`.
 fn grant_docs_role(h: &common::TestHarness, realm: &RealmId, user: &UserId) {
     let role = h
         .rbac()
@@ -94,8 +78,6 @@ fn grant_docs_role(h: &common::TestHarness, realm: &RealmId, user: &UserId) {
         .expect("assign role");
 }
 
-/// Grants `user` the seeded `realm.admin` role (which carries admin
-/// permissions the admin API gate accepts).
 fn grant_realm_admin(h: &common::TestHarness, realm: &RealmId, user: &UserId) {
     h.rbac().seed_realm(realm).expect("seed realm");
     let role = h
@@ -139,7 +121,6 @@ fn register(
         .clone()
 }
 
-/// Runs the authorization-code grant and returns `(access, refresh)`.
 fn code_grant(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -287,7 +268,6 @@ async fn third_party_device_token_carries_no_permissions() {
     );
 }
 
-/// Control: the fix must not strip permissions from first-party clients.
 #[tokio::test]
 async fn first_party_refresh_and_device_tokens_keep_permissions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -325,8 +305,6 @@ async fn first_party_refresh_and_device_tokens_keep_permissions() {
     }
 }
 
-/// Every access token minted for a client names that client (RFC 9068 §2.2
-/// `client_id`), on the code, refresh and device grants alike.
 #[tokio::test]
 async fn access_tokens_name_the_client_they_were_issued_to() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -387,12 +365,6 @@ async fn get_admin_users(h: &common::TestHarness, realm: &RealmId, token: &str) 
 
 #[tokio::test]
 async fn admin_api_refuses_a_token_held_by_a_third_party_client() {
-    // Defence in depth: a third-party token can no longer carry permissions
-    // (the `permissions` claim is first-party only, and a claim profile cannot
-    // re-target a Tier 1 claim). To hold a permission-bearing token whose
-    // client is third-party, the token is issued while the client is
-    // first-party, and the client is then demoted. Only the client gate is
-    // left to refuse it.
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     let user = create_user(&h, &realm);

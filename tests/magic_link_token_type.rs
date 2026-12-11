@@ -1,10 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 2026-09-28 L7 — the magic-link grant answered `token_type: "DPoP"`
-//! whenever the request carried a DPoP proof, but the tokens it issued carry
-//! no `cnf` binding. A client told "DPoP" sends proofs a resource server never
-//! checks and believes the token is sender-constrained when a thief can
-//! replay it as a plain bearer. The grant must answer `Bearer` for an unbound
-//! token.
 
 mod common;
 
@@ -19,7 +13,6 @@ use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use tower::ServiceExt as _;
 
-/// Builds a token-endpoint DPoP proof (no `ath`) with a fresh ES256 key.
 #[allow(clippy::similar_names)]
 fn token_endpoint_proof(key: &EcdsaKeyPair, htu: &str, nonce: Option<&str>) -> String {
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -102,8 +95,6 @@ async fn magic_link_grant_answers_bearer_for_its_unbound_tokens() {
         )
     };
 
-    // Step 1: the server issues its DPoP nonce (RFC 9449 §9) before any grant
-    // runs, so the magic link is not consumed here.
     let first = send(token_endpoint_proof(&key, &htu, None)).await.unwrap();
     let nonce = first
         .headers()

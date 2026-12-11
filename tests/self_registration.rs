@@ -1,9 +1,3 @@
-//! Integration and adversarial tests for self-service registration (Gap #1).
-//!
-//! Black box tests via `TestHarness` — exercises `register_user`, registration
-//! policy enforcement, email verification, rate limiting, and enumeration
-//! resistance through the public `IdentityEngine` trait.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -12,7 +6,6 @@ use hearth::identity::{
     RegistrationPolicy, SessionContext, UserStatus,
 };
 
-/// Creates a realm with the given registration policy.
 fn create_realm_with_policy(
     harness: &common::TestHarness,
     policy: Option<RegistrationPolicy>,
@@ -42,8 +35,6 @@ fn default_request(email: &str) -> RegisterUserRequest {
     }
 }
 
-// ===== Scenario 1: full signup → verify → login =====
-
 #[tokio::test]
 async fn full_signup_verify_login_flow() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -59,7 +50,6 @@ async fn full_signup_verify_login_flow() {
         "token must be returned"
     );
 
-    // User is created but pending verification.
     let user = harness
         .identity()
         .get_user(&realm, &resp.user_id)
@@ -67,7 +57,6 @@ async fn full_signup_verify_login_flow() {
         .expect("user exists");
     assert_eq!(user.status(), UserStatus::PendingVerification);
 
-    // Unverified user cannot create a session.
     let pre_verify =
         harness
             .identity()
@@ -77,14 +66,12 @@ async fn full_signup_verify_login_flow() {
         "unverified user must not be able to log in, got: {pre_verify:?}"
     );
 
-    // Verify the email.
     let verified_user_id = harness
         .identity()
         .verify_email_token(&realm, &resp.verification_token)
         .expect("verify token");
     assert_eq!(verified_user_id, resp.user_id);
 
-    // Now the user is Active and can authenticate.
     let user = harness
         .identity()
         .get_user(&realm, &resp.user_id)
@@ -103,12 +90,9 @@ async fn full_signup_verify_login_flow() {
     assert!(verified, "password must verify after registration");
 }
 
-// ===== Scenario 2: Disabled policy (default) rejects registration =====
-
 #[tokio::test]
 async fn signup_rejected_when_policy_disabled() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    // None → Disabled (safe default).
     let realm = create_realm_with_policy(&harness, None);
 
     let email = format!("blocked-{}@example.com", uuid::Uuid::new_v4());
@@ -120,8 +104,6 @@ async fn signup_rejected_when_policy_disabled() {
         "expected RegistrationDisabled, got: {result:?}"
     );
 }
-
-// ===== Scenario 3: Domain-restricted policy =====
 
 #[tokio::test]
 async fn signup_domain_restricted_accepts_allowed_domain() {
@@ -163,8 +145,6 @@ async fn signup_domain_restricted_rejects_other_domain() {
     );
 }
 
-// ===== Scenario 4: Enumeration resistance on duplicate email =====
-
 #[tokio::test]
 async fn signup_duplicate_email_returns_generic_success() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -176,15 +156,11 @@ async fn signup_duplicate_email_returns_generic_success() {
         .register_user(&realm, &default_request(&email))
         .expect("first register");
 
-    // Second request for the same email must return success (non-empty token)
-    // without leaking whether the email already exists.
     let second = harness
         .identity()
         .register_user(&realm, &default_request(&email))
         .expect("second register must not error");
     assert_ne!(second.verification_token, "");
-    // The real user's verification token MUST NOT be usable via the
-    // duplicate-email response path (the fake token should fail verification).
     let verify_fake = harness
         .identity()
         .verify_email_token(&realm, &second.verification_token);
@@ -192,15 +168,12 @@ async fn signup_duplicate_email_returns_generic_success() {
         matches!(verify_fake, Err(IdentityError::VerificationTokenInvalid)),
         "fake token from duplicate signup must not verify, got: {verify_fake:?}"
     );
-    // Sanity: first token still works.
     let verified = harness
         .identity()
         .verify_email_token(&realm, &first.verification_token)
         .expect("first token must verify");
     assert_eq!(verified, first.user_id);
 }
-
-// ===== Scenario 5: Verification token is single-use =====
 
 #[tokio::test]
 async fn verification_link_single_use() {
@@ -212,13 +185,11 @@ async fn verification_link_single_use() {
         .register_user(&realm, &default_request(&email))
         .expect("register");
 
-    // First consumption succeeds.
     harness
         .identity()
         .verify_email_token(&realm, &resp.verification_token)
         .expect("first verify");
 
-    // Second attempt must fail.
     let second = harness
         .identity()
         .verify_email_token(&realm, &resp.verification_token);
@@ -228,16 +199,12 @@ async fn verification_link_single_use() {
     );
 }
 
-// ===== Scenario 6: Per-email rate limiting =====
-
 #[tokio::test]
 async fn signup_rate_limited_per_email() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm = create_realm_with_policy(&harness, Some(RegistrationPolicy::Open));
 
     let email = format!("burst-{}@example.com", uuid::Uuid::new_v4());
-    // 3 registration attempts for the same email in an hour are allowed;
-    // the 4th must be rate-limited (same bucket as magic-link: 3/hr).
     for attempt in 0..3 {
         let _ = harness
             .identity()
@@ -253,15 +220,12 @@ async fn signup_rate_limited_per_email() {
     );
 }
 
-// ===== Scenario 7: Per-IP rate limiting =====
-
 #[tokio::test]
 async fn signup_rate_limited_per_ip() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm = create_realm_with_policy(&harness, Some(RegistrationPolicy::Open));
 
     let ip = "198.51.100.42".to_string();
-    // IP bucket is 10/hr; 11th must be rate-limited across distinct emails.
     for attempt in 0..10 {
         let email = format!("ip-{attempt}-{}@example.com", uuid::Uuid::new_v4());
         let mut req = default_request(&email);
@@ -280,8 +244,6 @@ async fn signup_rate_limited_per_ip() {
         "11th attempt from same IP must be rate-limited, got: {overflow:?}"
     );
 }
-
-// ===== Scenario 8: Password policy enforced at registration =====
 
 #[tokio::test]
 async fn signup_enforces_realm_password_policy() {
@@ -318,8 +280,6 @@ async fn signup_enforces_realm_password_policy() {
     );
 }
 
-// ===== Scenario: blank display_name synthesized from first+last =====
-
 #[tokio::test]
 async fn blank_display_name_synthesized_from_first_last() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -344,7 +304,6 @@ async fn blank_display_name_synthesized_from_first_last() {
         "verification token must be issued"
     );
 
-    // Verify the user was created with the synthesized display name.
     let user = harness
         .identity()
         .get_user(&realm, &resp.user_id)

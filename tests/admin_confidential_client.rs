@@ -1,13 +1,3 @@
-//! Creating a confidential OAuth client through the admin API.
-//!
-//! The admin REST create paths (`POST /admin/applications`, `POST /clients`)
-//! dropped a `client_secret` from the body ("Hearth mints secrets itself") and
-//! minted none, so they could only create public clients. Now `token_endpoint_auth_method` =
-//! `client_secret_basic` / `client_secret_post` makes Hearth generate the
-//! secret, return it exactly once in the create response, and store only its
-//! hash. A caller-chosen secret on REST is refused
-//! rather than silently dropped.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -94,7 +84,6 @@ impl Fx {
         )
     }
 
-    /// POSTs a client-create body to an admin route.
     async fn create(
         &self,
         route: &str,
@@ -113,8 +102,6 @@ impl Fx {
         .await
     }
 
-    /// `client_credentials` at `/token`, authenticated by `client_secret_basic`
-    /// or `client_secret_post`.
     async fn client_credentials(&self, id: &str, secret: &str, basic: bool) -> StatusCode {
         let mut body = serde_json::json!({"grant_type": "client_credentials"});
         let mut req = Request::builder()
@@ -150,15 +137,11 @@ fn confidential_body(method: &str) -> serde_json::Value {
         "client_name": "Backend service",
         "redirect_uris": ["https://svc.example.com/cb"],
         "grant_types": ["client_credentials"],
-        // First-party: `client_credentials` without a scope.
         "trust_level": "CLIENT_TRUST_LEVEL_FIRST_PARTY",
         "token_endpoint_auth_method": method,
     })
 }
 
-/// Both REST routes create a confidential client for both secret methods:
-/// the secret is in the create response once, authenticates at `/token` in
-/// the requested way, is never read back, and only its hash is stored.
 #[tokio::test]
 async fn rest_admin_create_returns_a_generated_secret_once() {
     let fx = fixture().await;
@@ -212,7 +195,6 @@ async fn rest_admin_create_returns_a_generated_secret_once() {
     }
 }
 
-/// Without a method the admin routes still create a public client.
 #[tokio::test]
 async fn rest_admin_create_without_method_stays_public() {
     let fx = fixture().await;
@@ -230,9 +212,6 @@ async fn rest_admin_create_without_method_stays_public() {
     }
 }
 
-/// A caller-chosen secret was silently dropped (creating a PUBLIC client the
-/// operator believed confidential); now it is refused. So are an unknown
-/// method and `private_key_jwt` without keys.
 #[tokio::test]
 async fn rest_admin_create_refuses_what_it_cannot_honour() {
     let fx = fixture().await;
@@ -293,9 +272,6 @@ impl Fx {
     }
 }
 
-/// `POST /admin/applications/{id}/regenerate-secret` returns a new secret
-/// once; the old one stops working at once; the change is audited with the
-/// acting admin.
 #[tokio::test]
 async fn rest_regenerate_secret_replaces_it_at_once() {
     let fx = fixture().await;
@@ -325,7 +301,6 @@ async fn rest_regenerate_secret_replaces_it_at_once() {
     assert_eq!(fx.client_credentials(&id, &new, true).await, StatusCode::OK);
     assert_eq!(fx.regeneration_events(&id), 1, "one audited regeneration");
 
-    // A public client has no secret to regenerate; an unknown one is 404.
     let mut public = confidential_body("none");
     public["grant_types"] = serde_json::json!(["authorization_code"]);
     let (_, public) = fx.create("/admin/applications", public).await;
@@ -337,7 +312,6 @@ async fn rest_regenerate_secret_replaces_it_at_once() {
 }
 
 impl Fx {
-    /// PATCHes `/admin/applications/{id}`.
     async fn patch(&self, id: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
         self.send(
             Request::builder()
@@ -362,7 +336,6 @@ impl Fx {
     }
 }
 
-/// An authorization-code client body; `method` `None` makes a public client.
 fn code_client_body(method: Option<&str>) -> serde_json::Value {
     let mut body = confidential_body(method.unwrap_or("none"));
     body["grant_types"] = serde_json::json!(["authorization_code"]);
@@ -374,8 +347,6 @@ fn code_client_body(method: Option<&str>) -> serde_json::Value {
     body
 }
 
-/// #780: `require_pkce` defaults to `true` and shows in the response. An admin
-/// can set it to `false` at create for a confidential client only.
 #[tokio::test]
 async fn rest_admin_create_sets_require_pkce_for_a_confidential_client_only() {
     let fx = fixture().await;
@@ -399,8 +370,6 @@ async fn rest_admin_create_sets_require_pkce_for_a_confidential_client_only() {
         let mut public = code_client_body(None);
         public["require_pkce"] = serde_json::json!(false);
         let (status, body) = fx.create(route, public).await;
-        // The engine refuses it; the admin API keeps engine reasons out of
-        // its error bodies.
         assert_eq!(
             status,
             StatusCode::BAD_REQUEST,
@@ -418,8 +387,6 @@ async fn rest_admin_create_sets_require_pkce_for_a_confidential_client_only() {
     }
 }
 
-/// #780: PATCH changes `require_pkce` on a confidential client and refuses
-/// `false` on a public client.
 #[tokio::test]
 async fn rest_admin_patch_sets_require_pkce_for_a_confidential_client_only() {
     let fx = fixture().await;

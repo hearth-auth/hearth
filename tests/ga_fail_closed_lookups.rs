@@ -1,16 +1,3 @@
-//! GA audit 2026-09-28 — two lookups that failed OPEN on an error.
-//!
-//! - **L12**: the authorization-code exchange (originally gRPC
-//!   `TokenExchange`, now pinned on REST `POST /token`) skipped client
-//!   authentication entirely when the client lookup returned an error, and
-//!   went on to redeem (and burn) the code.
-//! - **L13**: SCIM `is_admin_principal` answered "not an admin" on an RBAC
-//!   read error, so a SCIM provisioning token could delete or modify an admin
-//!   principal whenever the RBAC read failed.
-//!
-//! Both are driven by a corrupted storage record, which makes the engine's
-//! deserialisation fail on every read.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -37,8 +24,6 @@ fn challenge() -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
-
-// ─── L12 ────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn code_exchange_fails_closed_when_the_client_lookup_errors() {
@@ -94,7 +79,6 @@ async fn code_exchange_fails_closed_when_the_client_lookup_errors() {
         .code()
         .to_string();
 
-    // Corrupt the client record: every lookup now errors.
     let client_key = format!("oauth:client:{}", client.client_id().as_uuid()).into_bytes();
     let original = h.storage().get(&realm, &client_key).unwrap().unwrap();
     h.storage().put(&realm, &client_key, b"{not json").unwrap();
@@ -120,10 +104,6 @@ async fn code_exchange_fails_closed_when_the_client_lookup_errors() {
     );
     assert!(body.get("access_token").is_none(), "{body}");
 
-    // Failing closed means the grant was never attempted: with the record
-    // restored, the very same request redeems the still-unspent code.
-    // (Failing open ran the exchange, which burns the code before it reads
-    // the client.)
     h.storage().put(&realm, &client_key, &original).unwrap();
     let (status, body) = post_token(&app, &realm, &exchange).await;
     assert_eq!(
@@ -162,8 +142,6 @@ async fn post_token(
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
     )
 }
-
-// ─── L13 ────────────────────────────────────────────────────────────────────
 
 fn sha256_hex(s: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -238,7 +216,6 @@ async fn scim_delete_fails_closed_when_the_admin_check_cannot_read_rbac() {
             },
         )
         .unwrap();
-    // Corrupt the role: resolving the user's permissions now errors.
     let role_key = format!("rba:role:{}", role.id.as_uuid()).into_bytes();
     h.storage().put(&realm, &role_key, b"{not json").unwrap();
     assert!(

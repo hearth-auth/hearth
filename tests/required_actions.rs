@@ -1,8 +1,3 @@
-//! Integration tests for `required_actions` on users and realm default config.
-//!
-//! Covers AC-5 (no required actions = unaffected), AC-6 (field visible on GET),
-//! and AC-7 (realm defaults applied to new users).
-
 mod common;
 
 use hearth::identity::{
@@ -20,10 +15,6 @@ fn make_user_request(prefix: &str) -> CreateUserRequest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// AC-5: users with no required actions are unaffected
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn new_user_in_realm_with_no_defaults_has_empty_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -40,10 +31,6 @@ async fn new_user_in_realm_with_no_defaults_has_empty_required_actions() {
         user.required_actions()
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-7: realm defaults applied to new users
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn new_user_inherits_realm_default_required_actions() {
@@ -76,10 +63,6 @@ async fn new_user_inherits_realm_default_required_actions() {
         "expected realm defaults to be copied onto new user"
     );
 }
-
-// ---------------------------------------------------------------------------
-// AC-6: required_actions visible on GET user
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn required_actions_visible_on_get_user() {
@@ -115,10 +98,6 @@ async fn required_actions_visible_on_get_user() {
         "required_actions must survive a round-trip through storage"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Update: required_actions can be cleared via UpdateUserRequest
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn update_user_can_clear_required_actions() {
@@ -161,11 +140,6 @@ async fn update_user_can_clear_required_actions() {
         "required_actions should be empty after clearing"
     );
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// AC-7: realm defaults applied on self-service registration (register_user)
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn register_user_inherits_realm_default_required_actions() {
@@ -220,13 +194,8 @@ async fn register_user_inherits_realm_default_required_actions() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Deserialization migration: missing field → empty vec (serde default)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn user_without_required_actions_field_deserializes_as_empty() {
-    // Simulates a stored user record from before this field existed.
     let json = r#"{
         "id": "01900000-0000-0000-0000-000000000001",
         "email": "old@example.com",

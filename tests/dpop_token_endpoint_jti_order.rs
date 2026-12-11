@@ -1,19 +1,3 @@
-//! #624 — the token endpoint spends a DPoP proof's `jti` only after the grant's
-//! key-binding check passes (OpenSpec `dpop`, "A proof with the wrong key does
-//! not burn the jti"; RFC 9449 §11.1).
-//!
-//! The endpoint recorded the `jti` before the refresh grant compared the proof
-//! key with the grant family's key, and before the token-exchange grant
-//! compared it with the subject token's `cnf.jkt`. A proof that failed that
-//! check still spent its `jti`, so a later proof from the right key with the
-//! same `jti` was refused as a replay.
-//!
-//! Each test runs on both token routes (`/token` with `X-Realm-ID`, and
-//! `/realms/{name}/token`) and shows three things:
-//! - a proof from the wrong key is refused by the binding check;
-//! - a proof from the right key with the same `jti` then succeeds;
-//! - that `jti` is then spent: the next proof that carries it is a replay.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -44,7 +28,6 @@ fn now_secs() -> i64 {
     .unwrap()
 }
 
-/// An Ed25519 DPoP key.
 struct DpopKey(Ed25519KeyPair);
 
 impl DpopKey {
@@ -57,7 +40,6 @@ impl DpopKey {
         URL_SAFE_NO_PAD.encode(self.0.public_key().as_ref())
     }
 
-    /// RFC 7638 thumbprint, computed by the server's own function.
     fn thumbprint(&self) -> String {
         hearth::identity::dpop::compute_jwk_thumbprint(&hearth::identity::dpop::DPopJwk {
             kty: "OKP".to_string(),
@@ -70,7 +52,6 @@ impl DpopKey {
         .unwrap()
     }
 
-    /// A proof for `POST htu` that carries `jti` and the server `nonce`.
     fn proof(&self, htu: &str, nonce: &str, jti: &str) -> String {
         let header = serde_json::json!({
             "alg": "EdDSA", "typ": "dpop+jwt",
@@ -105,8 +86,6 @@ struct Fx {
     user: UserId,
 }
 
-/// A server, a realm, a user, and a confidential first-party client that holds
-/// the refresh-token and token-exchange grants.
 async fn fixture() -> Fx {
     let h = common::TestHarness::server().await.unwrap();
     let realm_name = format!("jti-order-{}", uuid::Uuid::new_v4());
@@ -163,8 +142,6 @@ async fn fixture() -> Fx {
 }
 
 impl Fx {
-    /// A token pair bound to `key`: the access token carries `cnf.jkt`, and the
-    /// refresh token's grant family is bound to the same key.
     fn bound_pair(&self, key: &DpopKey) -> (String, String) {
         let session = self
             .h
@@ -217,7 +194,6 @@ impl Fx {
         }
     }
 
-    /// POSTs `form` with a proof from `key` that carries `jti`.
     async fn post(
         &self,
         route: Route,
@@ -281,7 +257,6 @@ async fn a_refresh_proof_from_the_wrong_key_does_not_spend_its_jti() {
         let wrong = DpopKey::new();
         let (_, refresh) = fx.bound_pair(&right);
 
-        // Control: the bound refresh token rotates with the right key.
         let (status, body) = fx
             .post(route, &fx.refresh_form(&refresh), &right, &new_jti())
             .await;
@@ -327,7 +302,6 @@ async fn a_token_exchange_proof_from_the_wrong_key_does_not_spend_its_jti() {
         let (access, _) = fx.bound_pair(&right);
         let form = fx.exchange_form(&access);
 
-        // Control: the bound subject token is exchanged with the right key.
         let (status, body) = fx.post(route, &form, &right, &new_jti()).await;
         assert_eq!(status, 200, "{route:?}: control exchange: {body}");
 

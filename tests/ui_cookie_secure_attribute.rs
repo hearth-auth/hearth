@@ -1,19 +1,3 @@
-//! `hearth_ui_flash` must carry `Secure` when the request arrived over TLS
-//! (production-readiness task 21.6, audit §4.23#5).
-//!
-//! The session, CSRF, MFA-pending and required-action cookies already took a
-//! `secure: bool` and appended `; Secure`. Two did not: `hearth_ui_flash`
-//! (`templates.rs`) and `hearth_ui_sms_mfa` (`sms_challenge.rs`) hard-coded
-//! their attribute list with no `Secure` on *any* path — neither when set nor
-//! when cleared. A cookie without `Secure` is sent over plaintext, so a
-//! downgrade or a mixed-content sub-resource leaks it.
-//!
-//! Both producers of each cookie (set + clear) are covered by in-crate unit
-//! tests next to the code (`templates.rs`, `sms_challenge.rs`); those two pairs
-//! are the *only* places either cookie is written. This file proves the wiring
-//! end-to-end: a TLS-served `/ui` response that really sets `hearth_ui_flash`
-//! carries `Secure` on the wire.
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -55,9 +39,7 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Boots the `/ui` router with `tls_enabled`, which is what makes
-/// `WebState::is_secure_request` true for every request.
-#[allow(clippy::too_many_lines)] // mirrors the shared admin-UI rig
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -186,10 +168,6 @@ fn admin_cookie(rig: &Rig) -> String {
     )
 }
 
-/// A TLS-served `/ui` response that sets `hearth_ui_flash` must carry `Secure`.
-///
-/// `POST .../groups/{gid}/roles/assign` with an unparseable `role_id` takes the
-/// shortest branch to `redirect_with_flash` and needs no pre-existing group.
 #[tokio::test]
 async fn flash_cookie_on_the_wire_carries_secure() {
     let rig = build_rig();

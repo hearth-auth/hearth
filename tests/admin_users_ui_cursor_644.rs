@@ -1,12 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! #644: the admin UI user list pages with a key cursor (prev / next), not
-//! page numbers.
-//!
-//! Before, the list paged by page number (an offset). A user deleted while an
-//! admin paged moved the next user onto a page already shown, so the admin
-//! never saw it, and a deep page walked every index key before it. The
-//! unsorted list was in user-id order, which has no reverse index for a
-//! "previous" link; it is now in email order.
 
 use std::sync::Arc;
 
@@ -47,9 +39,7 @@ struct Rig {
     admin_session_id: SessionId,
     system_realm_id: RealmId,
     tenant_realm_name: String,
-    /// Identity engine handle, to seed and delete users.
     identity: Arc<dyn IdentityEngine>,
-    /// The tenant realm whose user list the tests page through.
     tenant_realm_id: RealmId,
 }
 
@@ -192,11 +182,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// User list pager
-// ---------------------------------------------------------------------------
-
-/// The emails of the rows of a user list page, in page order.
 fn row_emails(html: &str) -> Vec<String> {
     let mut emails = Vec::new();
     let mut rest = html;
@@ -209,7 +194,6 @@ fn row_emails(html: &str) -> Vec<String> {
     emails
 }
 
-/// The `href` of the pager link with this `aria-label`, if the page has it.
 fn pager_href(html: &str, label: &str) -> Option<String> {
     let mut rest = html;
     while let Some(i) = rest.find("<a ") {
@@ -249,7 +233,6 @@ async fn get_page(rig: &Rig, cookie: &str, uri: &str) -> String {
 fn create_users(rig: &Rig, n: usize) -> Vec<(String, hearth::core::UserId)> {
     (0..n)
         .map(|i| {
-            // Names run the other way from emails, so the two orders differ.
             let email = format!("user{i:02}@pager.test");
             let user = rig
                 .identity
@@ -269,8 +252,6 @@ fn create_users(rig: &Rig, n: usize) -> Vec<(String, hearth::core::UserId)> {
         .collect()
 }
 
-/// Follows "Next page" from `first` until the last page, and returns the
-/// rows in walk order. `between` runs after the first page.
 async fn walk_next(
     rig: &Rig,
     cookie: &str,
@@ -344,7 +325,6 @@ async fn a_sorted_walk_follows_the_sort_and_previous_returns_the_page_before() {
         "page 3 is the last"
     );
 
-    // Names run the other way from emails: name descending is email ascending.
     let walked: Vec<String> = [&page1, &page2, &page3]
         .iter()
         .flat_map(|p| row_emails(p))
@@ -392,9 +372,6 @@ async fn the_pager_has_no_page_number_links() {
     assert!(html.contains("of 30"), "the pager shows the exact total");
 }
 
-/// A glob with no 3 characters in a row and no start is too broad for the
-/// search index (#644): the list page shows why, with no users, and is not
-/// a server error.
 #[tokio::test]
 async fn a_too_broad_search_shows_a_message_not_an_error_page() {
     let rig = build_rig();
@@ -411,7 +388,6 @@ async fn a_too_broad_search_shows_a_message_not_an_error_page() {
     assert!(html.contains("too broad"), "the page names the reason");
     assert_eq!(row_emails(&html), Vec::<String>::new());
 
-    // One character matches the start of the email.
     let html = get_page(
         &rig,
         &cookie,
