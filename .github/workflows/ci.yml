@@ -230,6 +230,7 @@ jobs:
               - 'openspec/specs/abuse-prevention/spec.md'
               - 'tests/abuse_*.rs'
               - 'scripts/check-abuse-coverage.sh'
+              - 'scripts/tests/check-abuse-coverage.test.sh'
               - '.github/workflows/ci.yml'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -1402,6 +1403,9 @@ jobs:
         # To bypass temporarily: set SKIP_ABUSE_COVERAGE_CHECK: '1' in the env
         # block above. Document the reason and the tracking issue in the PR.
         run: bash scripts/check-abuse-coverage.sh
+
+      - name: §3.41 gate self-test (the gate refuses ids in comments or strings)
+        run: bash scripts/tests/check-abuse-coverage.test.sh
 
   # ── Raft cluster chaos validation (Gap C-1, HEA-1323) ───────────────────────
   #

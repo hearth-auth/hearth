@@ -25,7 +25,7 @@ fn make_config_with_pepper(version: u32, byte: u8) -> CredentialConfig {
 
 /// A-46 — backward-compat: no pepper on either side.
 #[test]
-fn no_pepper_both_sides_verifies_unchanged() {
+fn a46_no_pepper_both_sides_verifies_unchanged() {
     let config = CredentialConfig::fast_for_testing();
     let pw = CleartextPassword::from_string("plain-legacy".to_string());
     let cred = hash_password(&pw, &config, 0).expect("hash");
@@ -37,7 +37,7 @@ fn no_pepper_both_sides_verifies_unchanged() {
 
 /// A-46 — happy path: active pepper hashes and verifies correctly.
 #[test]
-fn active_pepper_hash_verify_roundtrip() {
+fn a46_active_pepper_hash_verify_roundtrip() {
     let config = make_config_with_pepper(1, 0xAA);
     let pw = CleartextPassword::from_string("peppered-password".to_string());
     let cred = hash_password(&pw, &config, 0).expect("hash");
@@ -51,7 +51,7 @@ fn active_pepper_hash_verify_roundtrip() {
 
 /// A-46 — grace window: previous pepper is accepted, rehash is flagged.
 #[test]
-fn previous_pepper_accepted_flags_rehash() {
+fn a46_previous_pepper_accepted_flags_rehash() {
     // Hash with old pepper (version 1).
     let config_v1 = make_config_with_pepper(1, 0x11);
     let pw = CleartextPassword::from_string("my-password".to_string());
@@ -79,7 +79,7 @@ fn previous_pepper_accepted_flags_rehash() {
 
 /// A-46 — grace window: wrong password against previous pepper does NOT flag rehash.
 #[test]
-fn previous_pepper_wrong_password_no_rehash() {
+fn a46_previous_pepper_wrong_password_no_rehash() {
     let config_v1 = make_config_with_pepper(1, 0x11);
     let pw = CleartextPassword::from_string("my-password".to_string());
     let cred = hash_password(&pw, &config_v1, 0).expect("hash v1");
@@ -103,7 +103,7 @@ fn previous_pepper_wrong_password_no_rehash() {
 
 /// A-46 — closed grace window: unrecognised pepper version is rejected.
 #[test]
-fn closed_grace_window_rejects_old_pepper() {
+fn a46_closed_grace_window_rejects_old_pepper() {
     // Hash with version 1.
     let config_v1 = make_config_with_pepper(1, 0x11);
     let pw = CleartextPassword::from_string("old-password".to_string());
@@ -119,7 +119,7 @@ fn closed_grace_window_rejects_old_pepper() {
 
 /// A-46 — legacy upgrade: credential without pepper_version is lazily upgraded.
 #[test]
-fn legacy_credential_flags_rehash_when_pepper_introduced() {
+fn a46_legacy_credential_flags_rehash_when_pepper_introduced() {
     let no_pepper_cfg = CredentialConfig::fast_for_testing();
     let pw = CleartextPassword::from_string("pre-pepper-password".to_string());
     let cred = hash_password(&pw, &no_pepper_cfg, 0).expect("hash");
@@ -143,7 +143,7 @@ fn legacy_credential_flags_rehash_when_pepper_introduced() {
 
 /// A-46 adversarial — different pepper key does not verify even with correct password.
 #[test]
-fn adversarial_different_pepper_key_rejected() {
+fn a46_adversarial_different_pepper_key_rejected() {
     let config_a = make_config_with_pepper(1, 0xAA);
     let config_b = make_config_with_pepper(1, 0xBB); // same version, different key
 
@@ -160,7 +160,7 @@ fn adversarial_different_pepper_key_rejected() {
 /// A-46 adversarial — pepper prevents offline dictionary attacks:
 /// same password with different peppers produces different PHC strings.
 #[test]
-fn adversarial_pepper_produces_unique_hashes_per_key() {
+fn a46_adversarial_pepper_produces_unique_hashes_per_key() {
     let pw = CleartextPassword::from_string("common-password".to_string());
 
     let hashes: Vec<String> = (0u8..5)
@@ -185,7 +185,7 @@ fn adversarial_pepper_produces_unique_hashes_per_key() {
 /// cannot be used to forge a bypass (i.e., a credential from no-pepper config
 /// does not verify against a config that expects pepper version 1).
 #[test]
-fn adversarial_forged_pepper_version_does_not_bypass() {
+fn a46_adversarial_forged_pepper_version_does_not_bypass() {
     // Hash with NO pepper.
     let cfg_no_pepper = CredentialConfig::fast_for_testing();
     let pw = CleartextPassword::from_string("secret".to_string());

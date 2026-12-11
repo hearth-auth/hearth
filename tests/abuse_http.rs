@@ -403,3 +403,67 @@ async fn sec33_rest_api_responses_include_minimal_security_headers() {
         "no-referrer"
     );
 }
+
+async fn connect_and_reset(
+    resets: usize,
+) -> (
+    h2::client::SendRequest<axum::body::Bytes>,
+    tokio::task::JoinHandle<Result<(), h2::Error>>,
+    std::net::SocketAddr,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+    tokio::spawn(hearth::protocol::http::serve_router_on(
+        listener,
+        app,
+        std::future::pending(),
+    ));
+    let tcp = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let (mut client, connection) = h2::client::handshake(tcp).await.expect("h2 handshake");
+    let connection = tokio::spawn(connection);
+    for _ in 0..resets {
+        client = client.ready().await.expect("stream capacity");
+        let request = axum::http::Request::get(format!("http://{addr}/"))
+            .body(())
+            .expect("request");
+        let (_response, mut stream) = client.send_request(request, false).expect("send request");
+        stream.send_reset(h2::Reason::CANCEL);
+    }
+    (client, connection, addr)
+}
+
+#[tokio::test]
+async fn a39_rapid_reset_past_the_budget_closes_the_connection() {
+    let (_client, connection, _) = connect_and_reset(15).await;
+
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(10), connection)
+        .await
+        .expect("the server must close the connection")
+        .expect("connection task");
+    let error = closed.expect_err("the server must end the connection with an error");
+    assert_eq!(
+        error.reason(),
+        Some(h2::Reason::ENHANCE_YOUR_CALM),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a39_resets_within_the_budget_keep_the_connection() {
+    let (client, connection, addr) = connect_and_reset(5).await;
+
+    let mut client = client.ready().await.expect("stream capacity");
+    let request = axum::http::Request::get(format!("http://{addr}/"))
+        .body(())
+        .expect("request");
+    let (response, _) = client.send_request(request, true).expect("send request");
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), response)
+        .await
+        .expect("the server must answer")
+        .expect("response");
+    assert_eq!(response.status(), 200);
+    assert!(!connection.is_finished());
+}

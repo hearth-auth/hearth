@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 
 /// Correct `iss` value must be accepted.
 #[test]
-fn a29a_iss_param_matches_expected_ok() {
+fn a29_a29a_iss_param_matches_expected_ok() {
     verify_iss_param(
         Some("https://accounts.google.com"),
         "https://accounts.google.com",
@@ -42,7 +42,7 @@ fn a29a_iss_param_matches_expected_ok() {
 
 /// Mismatched `iss` value must be rejected (IdP-mixup attack vector).
 #[test]
-fn a29a_iss_param_mismatch_rejected() {
+fn a29_a29a_iss_param_mismatch_rejected() {
     let result = verify_iss_param(
         Some("https://attacker.example"),
         "https://accounts.google.com",
@@ -56,7 +56,7 @@ fn a29a_iss_param_mismatch_rejected() {
 /// Absent `iss` must be accepted — fail-open (not all authorization servers
 /// include it; RFC 9207 makes it optional for the AS side).
 #[test]
-fn a29a_iss_param_absent_allowed() {
+fn a29_a29a_iss_param_absent_allowed() {
     verify_iss_param(None, "https://accounts.google.com")
         .expect("absent iss must be allowed (fail-open)");
 }
@@ -64,7 +64,7 @@ fn a29a_iss_param_absent_allowed() {
 /// `iss` must be compared exactly — trailing slashes and near-matches must
 /// not satisfy the check.
 #[test]
-fn a29a_iss_param_trailing_slash_rejected() {
+fn a29_a29a_iss_param_trailing_slash_rejected() {
     let result = verify_iss_param(
         Some("https://accounts.google.com/"),
         "https://accounts.google.com",
@@ -77,7 +77,7 @@ fn a29a_iss_param_trailing_slash_rejected() {
 
 /// Empty string `iss` must not match a non-empty issuer.
 #[test]
-fn a29a_iss_param_empty_string_rejected() {
+fn a29_a29a_iss_param_empty_string_rejected() {
     let result = verify_iss_param(Some(""), "https://accounts.google.com");
     assert!(
         matches!(result, Err(IdentityError::FederationIdpMixup)),
@@ -87,7 +87,7 @@ fn a29a_iss_param_empty_string_rejected() {
 
 /// `FederationIdpMixup` must have a non-empty, human-readable Display.
 #[test]
-fn a29a_federation_idp_mixup_display() {
+fn a29_a29a_federation_idp_mixup_display() {
     let display = format!("{}", IdentityError::FederationIdpMixup);
     assert!(!display.is_empty(), "FederationIdpMixup must have Display");
     assert!(
@@ -98,7 +98,7 @@ fn a29a_federation_idp_mixup_display() {
 
 /// `FederationIdpMixup` must carry the HEARTH_FEDERATION_IDP_MIXUP error code.
 #[test]
-fn a29a_federation_idp_mixup_wire_error_code() {
+fn a29_a29a_federation_idp_mixup_wire_error_code() {
     assert_eq!(
         IdentityError::FederationIdpMixup.wire_error_code(),
         Some("HEARTH_FEDERATION_IDP_MIXUP"),
@@ -126,7 +126,7 @@ fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
 /// When `email_verified = false`, `is_linkable_by_email()` MUST return false,
 /// preventing any email-based auto-link regardless of realm `LinkMode`.
 #[test]
-fn a29b_unverified_email_not_linkable_by_email() {
+fn a29_a29b_unverified_email_not_linkable_by_email() {
     let identity = sample_identity(false, "victim@example.com");
     assert!(
         !identity.is_linkable_by_email(),
@@ -136,7 +136,7 @@ fn a29b_unverified_email_not_linkable_by_email() {
 
 /// Verified email with a non-empty address is linkable.
 #[test]
-fn a29b_verified_email_is_linkable_by_email() {
+fn a29_a29b_verified_email_is_linkable_by_email() {
     let identity = sample_identity(true, "user@example.com");
     assert!(
         identity.is_linkable_by_email(),
@@ -146,7 +146,7 @@ fn a29b_verified_email_is_linkable_by_email() {
 
 /// Verified but empty email is not linkable (no address to match on).
 #[test]
-fn a29b_verified_empty_email_not_linkable() {
+fn a29_a29b_verified_empty_email_not_linkable() {
     let identity = sample_identity(true, "");
     assert!(
         !identity.is_linkable_by_email(),
@@ -157,7 +157,7 @@ fn a29b_verified_empty_email_not_linkable() {
 /// Adversarial: attacker sets `email_verified = false` with a known victim
 /// email address — must not be linkable.
 #[test]
-fn a29b_adversarial_unverified_victim_email_blocked() {
+fn a29_a29b_adversarial_unverified_victim_email_blocked() {
     // An upstream IdP controlled by the attacker returns a token with
     // email="victim@corp.com" but email_verified=false.  The attacker
     // hopes this links to the existing corp account.
@@ -195,7 +195,7 @@ fn sample_builder_params() -> (String, BTreeMap<String, Vec<String>>) {
 /// A response with more than one assertion MUST be rejected (multi-assertion
 /// XSW class: attacker injects a second unsigned assertion into the document).
 #[test]
-fn a29c_saml_multiple_assertions_rejected() {
+fn a29_a29c_saml_multiple_assertions_rejected() {
     let (xml, _) = sample_builder_params();
     // Inject a second (evil) assertion after the first by splicing XML.
     // The evil assertion shares the same <Assertion> element name but has a
@@ -242,7 +242,7 @@ fn a29c_saml_multiple_assertions_rejected() {
 /// element ID that does NOT exist in the document; it must return `None`,
 /// which `verify_signed_element` maps to `SamlSignature`.
 #[test]
-fn a29c_saml_find_element_range_nonexistent_id_returns_none() {
+fn a29_a29c_saml_find_element_range_nonexistent_id_returns_none() {
     let (xml, _) = sample_builder_params();
     // Search for an ID that is not present in the document.
     let range = find_element_range(
@@ -260,7 +260,7 @@ fn a29c_saml_find_element_range_nonexistent_id_returns_none() {
 
 /// `find_element_range` must find an assertion by its exact ID.
 #[test]
-fn a29c_saml_find_element_range_finds_correct_assertion() {
+fn a29_a29c_saml_find_element_range_finds_correct_assertion() {
     let (xml, _) = sample_builder_params();
     let range = find_element_range(
         xml.as_bytes(),
@@ -293,7 +293,7 @@ fn a29c_saml_find_element_range_finds_correct_assertion() {
 /// This sentinel asserts the shared constant value so any change forces an
 /// explicit update of openspec/specs/abuse-prevention/spec.md §A-29d and §A-35b together.
 #[test]
-fn a29d_saml_entity_expansion_cap_constant_sentinel() {
+fn a29_a29d_saml_entity_expansion_cap_constant_sentinel() {
     assert_eq!(
         MAX_SAML_XML_EVENTS, 10_000,
         "MAX_SAML_XML_EVENTS changed — update openspec/specs/abuse-prevention/spec.md §A-29d and §A-35b"
@@ -303,7 +303,7 @@ fn a29d_saml_entity_expansion_cap_constant_sentinel() {
 /// DOCTYPE in a document passed to `find_element_range` must be rejected
 /// (XXE regression guard complementing `abuse_scim_saml.rs::a35c`).
 #[test]
-fn a29d_saml_doctype_in_find_element_range_rejected() {
+fn a29_a29d_saml_doctype_in_find_element_range_rejected() {
     let xml = b"<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\
           <samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
           ID=\"_r1\"></samlp:Response>";
@@ -357,7 +357,7 @@ fn validate_saml_at(
 
 /// Sanity: the sample response validates in the middle of its window.
 #[test]
-fn a29e_sample_response_validates_in_window() {
+fn a29_a29e_sample_response_validates_in_window() {
     let (xml, _) = sample_builder_params();
     // noa = 1_700_000_300, nb = 1_699_999_990; now = 1_700_000_000 is well inside.
     validate_saml_at(&xml, 1_700_000_000, 60, None)
@@ -370,7 +370,7 @@ fn a29e_sample_response_validates_in_window() {
 /// `now - skew == noa` → reject. This is the case a `<`-instead-of-`<=`
 /// regression would wrongly accept.
 #[test]
-fn a29e_not_on_or_after_at_skew_boundary_expired() {
+fn a29_a29e_not_on_or_after_at_skew_boundary_expired() {
     let (xml, _) = sample_builder_params();
     let res = validate_saml_at(&xml, 1_700_000_360, 60, None);
     assert!(
@@ -382,7 +382,7 @@ fn a29e_not_on_or_after_at_skew_boundary_expired() {
 /// One second inside the upper edge (`now - skew < noa`) the assertion is still
 /// valid — proves the window is not over-strict.
 #[test]
-fn a29e_not_on_or_after_just_inside_skew_boundary_ok() {
+fn a29_a29e_not_on_or_after_just_inside_skew_boundary_ok() {
     let (xml, _) = sample_builder_params();
     // now = 1_700_000_359 → now - skew = 1_700_000_299 < noa(1_700_000_300) → valid.
     validate_saml_at(&xml, 1_700_000_359, 60, None)
@@ -391,7 +391,7 @@ fn a29e_not_on_or_after_just_inside_skew_boundary_ok() {
 
 /// Solicited flow: a matching `InResponseTo` is accepted.
 #[test]
-fn a29e_in_response_to_match_ok() {
+fn a29_a29e_in_response_to_match_ok() {
     let (xml, _) = sample_builder_params();
     validate_saml_at(&xml, 1_700_000_000, 60, Some("_req1"))
         .expect("matching InResponseTo must validate");
@@ -400,7 +400,7 @@ fn a29e_in_response_to_match_ok() {
 /// Forged `InResponseTo`: the Response names a request ID we never issued.
 /// Must be rejected as `InvalidAuthnRequest` (not silently accepted).
 #[test]
-fn a29e_in_response_to_forged_rejected() {
+fn a29_a29e_in_response_to_forged_rejected() {
     let (xml, _) = sample_builder_params();
     let res = validate_saml_at(&xml, 1_700_000_000, 60, Some("_never_issued"));
     assert!(
@@ -416,7 +416,7 @@ fn a29e_in_response_to_forged_rejected() {
 /// solicited request (we expected a specific ID) must be rejected — an
 /// unsolicited assertion cannot satisfy a solicited-only SP flow.
 #[test]
-fn a29e_unsolicited_response_rejected_when_request_expected() {
+fn a29_a29e_unsolicited_response_rejected_when_request_expected() {
     let attrs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let xml = build_response_xml(&ResponseBuilder {
         response_id: "_resp1",

@@ -4,9 +4,8 @@
 # Fails if any A-N guard id in openspec/specs/abuse-prevention/spec.md lacks at
 # least one negative-scenario test in tests/abuse_*.rs.
 #
-# Each guard id (e.g. "A-2") must appear somewhere in a test file
-# — typically in a test function name (fn a2_rate_limit_exceeded) or a
-# comment (// A-2: ...).
+# Each guard id (e.g. "A-2") must have a test function whose name starts
+# with the id: fn a2_rate_limit_exceeded. Comments and strings do not count.
 #
 # Rollback: set SKIP_ABUSE_COVERAGE_CHECK=1 in the environment or as a GitHub
 # Actions secret/env var. The flag is logged visibly in CI so bypass is
@@ -76,8 +75,7 @@ fi
 # ── Check coverage per id ─────────────────────────────────────────────────────
 FAILURES=()
 for id in "${IDENTIFIERS[@]}"; do
-  # -q: suppress output  -l: print filename (ensures grep stops at first match)
-  if ! grep -qlP "\b${id}\b" "${TEST_FILES[@]}" 2>/dev/null; then
+  if ! grep -qP "\bfn a${id#A-}_\w" "${TEST_FILES[@]}" 2>/dev/null; then
     FAILURES+=("$id")
   fi
 done
@@ -89,10 +87,9 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
   for id in "${FAILURES[@]}"; do
     printf "    %s\n" "$id" >&2
   done
-  printf "\n  Each guard id must be referenced in at least one test.\n" >&2
-  printf "  Example: a test function named \`fn %s_rate_limit_exceeded()\`\n" \
-    "$(echo "${FAILURES[0]}" | tr '[:upper:]-' '[:lower:]_')" >&2
-  printf "  or a comment \`// %s: <description>\`.\n" "${FAILURES[0]}" >&2
+  printf "\n  Each guard id needs a test function whose name starts with the id.\n" >&2
+  printf "  Example: \`fn a%s_rate_limit_exceeded()\`. Comments and strings do not count.\n" \
+    "${FAILURES[0]#A-}" >&2
   printf "\n  Full guard list: %s\n" "$SPEC_DOC" >&2
   printf "  To bypass temporarily: SKIP_ABUSE_COVERAGE_CHECK=1 (document the reason).\n" >&2
   exit 1

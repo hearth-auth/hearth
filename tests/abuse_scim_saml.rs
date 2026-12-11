@@ -17,7 +17,7 @@ use hearth::identity::IdentityError;
 /// Verifies the constant is the expected sentinel value so tests that build
 /// payloads from it stay accurate.
 #[test]
-fn a35a_max_scim_operations_is_1000() {
+fn a35_a35a_max_scim_operations_is_1000() {
     assert_eq!(
         MAX_SCIM_OPERATIONS, 1_000,
         "constant changed — update all dependent tests"
@@ -38,7 +38,7 @@ fn a35a_max_scim_operations_is_1000() {
 
 /// A well-formed minimal SAML AuthnResponse is parsed without hitting the cap.
 #[test]
-fn a35b_normal_saml_response_parses_without_hitting_cap() {
+fn a35_a35b_normal_saml_response_parses_without_hitting_cap() {
     // A real SAML response has O(20) elements — well within the 10 000 cap.
     let xml = include_str!("fixtures/saml_authn_response_minimal.xml");
     let result = parse_response(xml.as_bytes());
@@ -50,7 +50,7 @@ fn a35b_normal_saml_response_parses_without_hitting_cap() {
 
 /// A crafted SAML response with > MAX_SAML_XML_EVENTS elements must be rejected.
 #[test]
-fn a35b_oversized_saml_xml_rejected() {
+fn a35_a35b_oversized_saml_xml_rejected() {
     // Build an XML document with more elements than MAX_SAML_XML_EVENTS inside
     // a dummy wrapper. We wrap in a minimal Response skeleton so the reader
     // gets to the element loop; the count limit fires well before any semantic
@@ -82,7 +82,7 @@ fn a35b_oversized_saml_xml_rejected() {
 /// DOCTYPE declarations are still rejected (regression guard — this was
 /// implemented in the original xml.rs hardening and must not regress).
 #[test]
-fn a35c_doctype_in_saml_response_rejected() {
+fn a35_a35c_doctype_in_saml_response_rejected() {
     let xml = b"<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\
                 <samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
                 ID=\"_r1\" Version=\"2.0\" IssueInstant=\"2024-01-01T00:00:00Z\">\
@@ -102,7 +102,7 @@ fn a35c_doctype_in_saml_response_rejected() {
 /// DOCTYPE parses cleanly. Paired with `a35c_doctype_in_saml_response_rejected`
 /// this proves the rejection is caused by the DOCTYPE, not the skeleton itself.
 #[test]
-fn a35c_response_without_doctype_parses() {
+fn a35_a35c_response_without_doctype_parses() {
     let xml = b"<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
                 ID=\"_r1\" Version=\"2.0\" IssueInstant=\"2024-01-01T00:00:00Z\">\
                 <samlp:Status><samlp:StatusCode \
@@ -115,7 +115,7 @@ fn a35c_response_without_doctype_parses() {
 /// (classic file-disclosure XXE payload) must reject as Parse — the external
 /// entity must never be resolved or expanded.
 #[test]
-fn a35c_external_entity_reference_rejected() {
+fn a35_a35c_external_entity_reference_rejected() {
     let xml = b"<!DOCTYPE samlp:Response [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\
                 <samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
                 ID=\"_r1\" Version=\"2.0\" IssueInstant=\"2024-01-01T00:00:00Z\">\

@@ -22,7 +22,7 @@ use hearth::identity::oidc::{ClientCredentialsRequest, RegisterClientRequest};
 /// A `dpop_bound_access_tokens` client — `client_credentials` without
 /// `dpop_jkt` must be rejected with `InvalidDPopProof`.
 #[tokio::test]
-async fn a38a_dpop_bound_client_credentials_without_dpop_rejected() {
+async fn a38_a38a_dpop_bound_client_credentials_without_dpop_rejected() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
@@ -75,7 +75,7 @@ async fn a38a_dpop_bound_client_credentials_without_dpop_rejected() {
 /// A `dpop_bound_access_tokens` client — `client_credentials` WITH a dummy
 /// `dpop_jkt` thumbprint must succeed (the token carries `cnf.jkt`).
 #[tokio::test]
-async fn a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
+async fn a38_a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
@@ -150,7 +150,7 @@ async fn a38a_dpop_bound_client_credentials_with_dpop_jkt_accepted() {
 /// A client without `dpop_bound_access_tokens` — `client_credentials` without
 /// `dpop_jkt` must succeed (DPoP is optional for it).
 #[tokio::test]
-async fn a38c_unbound_client_credentials_without_dpop_ok() {
+async fn a38_a38c_unbound_client_credentials_without_dpop_ok() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
@@ -212,7 +212,7 @@ fn prod_yaml(security_extra: &str) -> String {
 
 /// Scenario "The default delegation chain depth ceiling is 3".
 #[test]
-fn a38d_the_default_ceiling_is_3() {
+fn a38_a38d_the_default_ceiling_is_3() {
     let config = Config::from_yaml_str(&prod_yaml("")).expect("config without the key loads");
     assert_eq!(config.security.max_act_chain_depth, 3);
 }
@@ -220,7 +220,7 @@ fn a38d_the_default_ceiling_is_3() {
 /// Scenario "A ceiling out of range": `0` and `33` fail and name the key;
 /// the bounds `1` and `32` load.
 #[test]
-fn a38d_a_ceiling_out_of_range_is_refused() {
+fn a38_a38d_a_ceiling_out_of_range_is_refused() {
     for bad in [0, 33] {
         let err = Config::from_yaml_str(&prod_yaml(&format!("  max_act_chain_depth: {bad}\n")))
             .expect_err("a ceiling outside 1..=32 is refused");

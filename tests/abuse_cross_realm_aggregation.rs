@@ -15,7 +15,7 @@ fn realm(n: u32) -> String {
 // ── Integration: basic lifecycle ──────────────────────────────────────────────
 
 #[test]
-fn integration_under_thresholds_sends_allowed() {
+fn a50_integration_under_thresholds_sends_allowed() {
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
         alert_threshold: 5,
         email_realm_soft_cap: 10,
@@ -33,7 +33,7 @@ fn integration_under_thresholds_sends_allowed() {
 }
 
 #[test]
-fn integration_alert_then_soft_then_hard_cap_escalation() {
+fn a50_integration_alert_then_soft_then_hard_cap_escalation() {
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
         alert_threshold: 2,
         email_realm_soft_cap: 4,
@@ -78,7 +78,7 @@ fn integration_alert_then_soft_then_hard_cap_escalation() {
 }
 
 #[test]
-fn integration_distinct_targets_counted_independently() {
+fn a50_integration_distinct_targets_counted_independently() {
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
         alert_threshold: 2,
         email_realm_soft_cap: 3,
@@ -107,7 +107,7 @@ fn integration_distinct_targets_counted_independently() {
 }
 
 #[test]
-fn integration_window_rotation_resets_cap() {
+fn a50_integration_window_rotation_resets_cap() {
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
         alert_threshold: 2,
         email_realm_soft_cap: 3,
@@ -143,7 +143,7 @@ fn integration_window_rotation_resets_cap() {
 // ── Adversarial: §3.53 — 50-realm bypass attempt ─────────────────────────────
 
 #[test]
-fn adversarial_fifty_realm_bypass_blocked() {
+fn a50_adversarial_fifty_realm_bypass_blocked() {
     // §3.53: an attacker splits sends across 50 distinct realms to slip past
     // A-4's per-realm budget.  A-50 must detect and block this pattern.
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
@@ -168,7 +168,7 @@ fn adversarial_fifty_realm_bypass_blocked() {
 // ── Adversarial: single-realm high volume must not trigger cross-realm cap ────
 
 #[test]
-fn adversarial_single_realm_high_volume_not_penalised() {
+fn a50_adversarial_single_realm_high_volume_not_penalised() {
     // A legitimate high-volume sender from one realm must never be penalized by
     // the cross-realm cap (A-4 per-realm cap handles that use-case).
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
@@ -191,7 +191,7 @@ fn adversarial_single_realm_high_volume_not_penalised() {
 // ── Adversarial: realm_count in outcome is plausible ─────────────────────────
 
 #[test]
-fn adversarial_realm_count_in_hard_cap_is_plausible() {
+fn a50_adversarial_realm_count_in_hard_cap_is_plausible() {
     let cap = CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
         alert_threshold: 2,
         email_realm_soft_cap: 3,
