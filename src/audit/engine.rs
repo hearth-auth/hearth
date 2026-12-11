@@ -1,8 +1,3 @@
-//! Embedded audit engine implementation.
-//!
-//! Stores audit events in the storage engine with hash chain integrity.
-//! Events are append-only: no update or delete operations exist.
-
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
@@ -20,20 +15,8 @@ use super::keys;
 use super::types::{AuditAction, AuditEvent, AuditQuery, AuditRetentionConfig, CreateAuditEvent};
 use super::AuditEngine;
 
-/// The genesis hash used as the "previous hash" for the first event in a realm.
 const GENESIS_HASH: &str = "genesis";
 
-/// Compact binary storage record for an audit event (HEA-1899).
-///
-/// Fields mirror [`AuditEvent`] except:
-/// - `integrity_hash` is 32 raw HMAC-SHA256 bytes instead of 64-char hex (saves 32 B).
-/// - `metadata` is raw JSON bytes instead of `serde_json::Value` (avoids the
-///   postcard-encoding a recursive JSON enum, keeps the exact JSON bytes needed
-///   for HMAC verification on re-read).
-///
-/// Serialised with `postcard` via [`crate::codec`].  The format is NOT
-/// self-describing; field order matches declaration order and must not change
-/// without a storage-format migration note (greenfield = no compat required).
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredAuditEvent {
     id: AuditEventId,
@@ -43,9 +26,7 @@ struct StoredAuditEvent {
     resource_type: String,
     resource_id: String,
     timestamp: Timestamp,
-    /// Raw JSON bytes of the metadata object, or `None`.
     metadata_json: Option<Vec<u8>>,
-    /// HMAC-SHA256 integrity hash as 32 raw bytes.
     integrity_hash: [u8; 32],
 }
 
@@ -103,105 +84,41 @@ impl StoredAuditEvent {
     }
 }
 
-/// Serialises an audit event for storage using compact binary encoding.
 fn encode_event(event: &AuditEvent) -> Result<Vec<u8>, AuditError> {
     let record = StoredAuditEvent::from_event(event)?;
     codec::encode(&record).map_err(|e| AuditError::Serialization { reason: e })
 }
 
-/// Deserialises an audit event from its compact binary storage representation.
 fn decode_event(bytes: &[u8]) -> Result<AuditEvent, AuditError> {
     let record: StoredAuditEvent =
         codec::decode(bytes).map_err(|e| AuditError::Serialization { reason: e })?;
     record.into_event()
 }
 
-/// Persisted, HMAC-signed summary of a realm's audit chain (HEA-1756).
-///
-/// Per-event hashing alone cannot detect two attacks:
-///
-/// * **Tail truncation (U3):** deleting the newest events leaves a chain that
-///   is still internally consistent. `count` and `last_hash` pin the expected
-///   end of the chain, so a shortened log is detected.
-/// * **Prune invalidation (U2):** retention pruning removes the events that
-///   later events chain from. `anchor` records the `prev_hash` that the first
-///   *surviving* event chains from, so verification re-anchors instead of
-///   failing.
-///
-/// The `mac` is `HMAC-SHA256(realm_key, canonical_fields)`, so a storage-layer
-/// attacker who cannot recover the per-realm key cannot forge a head to match a
-/// truncated or reordered log.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChainHead {
-    /// The `prev_hash` the first live event chains from: `GENESIS_HASH` for an
-    /// un-pruned chain, or the last-pruned event's hash after a prune.
     anchor: String,
-    /// Integrity hash of the most recent live event, or `anchor` when the chain
-    /// currently holds no events.
     last_hash: String,
-    /// Monotonic per-realm sequence: the value assigned to the most recent
-    /// append. Never decreases, even across prunes; the next append uses
-    /// `seq + 1`. Embedded in each event's primary key to force deterministic
-    /// scan order (U1).
     seq: u64,
-    /// Number of live events currently retained in the chain.
     count: u64,
-    /// HMAC-SHA256 tag (hex) over `anchor|last_hash|seq|count`.
     mac: String,
 }
 
-/// Events an audit import writes per atomic chunk. The realm's chain lock is
-/// held for one chunk's hash-chain work and WAL enqueue at a time — never
-/// across a chunk's fsync, nor across the whole import — so a live audit
-/// write waits at most for one chunk, however large the archive.
 pub(crate) const IMPORT_CHUNK: usize = 512;
 
-/// Events a prune deletes per atomic batch (#735). Each batch streams its
-/// events, re-anchors the chain head and commits its own `write_batch`, and
-/// the realm's chain lock is held for one batch at a time. So a prune of a
-/// large log needs memory for one batch, writes WAL records of bounded size,
-/// and makes a live audit write wait for one batch at most.
 const PRUNE_BATCH: usize = 10_000;
 
-/// Embedded audit engine backed by the storage layer.
-///
-/// Thread-safe via the underlying `StorageEngine`. Hash-chain correctness
-/// requires that appends within a single realm be serialized; a per-realm
-/// mutex ensures each `append` observes the previous event's hash before
-/// computing its own. The hash chain is inherently sequential, so this is
-/// correctness, not just a performance cache.
-///
-/// Each realm gets a unique 32-byte HMAC-SHA256 key stored under
-/// `audit:hmac:key` (KEK-wrapped when a key-encryption key is configured).
-/// This prevents a storage-layer attacker from recomputing a valid chain
-/// without knowledge of the key.
 pub struct EmbeddedAuditEngine {
-    /// Storage backend.
     storage: Arc<dyn StorageEngine>,
-    /// Clock for timestamps.
     clock: Arc<dyn Clock>,
-    /// Per-realm serialization of the hash-chain read-modify-write cycle,
-    /// with an optional cached [`ChainHead`] to avoid re-reading the persisted
-    /// head (and the `O(n)` scan) on every append after the first.
     chain_locks: Mutex<HashMap<RealmId, Arc<Mutex<Option<ChainHead>>>>>,
-    /// Per-realm serialization of audit imports (backup restores), so two
-    /// imports of one realm never interleave their chunks. Contended only by
-    /// another import: live appends never take it.
     import_locks: Mutex<HashMap<RealmId, Arc<Mutex<()>>>>,
-    /// Optional key-encryption key; when set, per-realm HMAC keys are
-    /// AES-256-GCM-wrapped at rest.
     kek: Option<[u8; 32]>,
-    /// Cached per-realm HMAC key material (32 bytes each). Lazy-initialized
-    /// on first access per realm; removed when the realm is deleted
-    /// ([`AuditEngine::forget_realm`]).
     hmac_key_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
-    /// Refuse an event whose realm does not exist (see
-    /// [`Self::with_known_realms_only`]).
     known_realms_only: bool,
 }
 
 impl EmbeddedAuditEngine {
-    /// Creates a new audit engine.
     pub fn new(storage: Arc<dyn StorageEngine>, clock: Arc<dyn Clock>) -> Self {
         Self {
             storage,
@@ -214,34 +131,18 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    /// Configures a KEK so that per-realm audit HMAC keys are wrapped at rest.
-    ///
-    /// Must be called before any `append` or `verify_integrity` — keys are
-    /// generated on first use and the wrapping applied at generation time.
     #[must_use]
     pub fn with_kek(mut self, kek: Option<[u8; 32]>) -> Self {
         self.kek = kek;
         self
     }
 
-    /// Refuses an event whose realm does not exist, with
-    /// [`AuditError::UnknownRealm`] (#581).
-    ///
-    /// Each realm that gets an event gets a chain lock and an HMAC key in
-    /// memory, and an HMAC key and the events in storage. Without this check,
-    /// a request that names an unknown realm ID and reaches an audit append
-    /// adds that state for the ID, and nothing removes it.
-    ///
-    /// The server sets it. Tests that append for a bare `RealmId` do not.
     #[must_use]
     pub fn with_known_realms_only(mut self) -> Self {
         self.known_realms_only = true;
         self
     }
 
-    /// Whether `realm_id` names a realm: the system realm, a realm with a chain
-    /// lock in this process (checked at its first append), or a realm whose
-    /// record is stored.
     fn realm_is_known(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
         let system = crate::identity::keys::system_realm_id();
         if *realm_id == system
@@ -259,7 +160,6 @@ impl EmbeddedAuditEngine {
             .is_some())
     }
 
-    /// Returns (or lazily creates) the per-realm HMAC key.
     fn get_realm_hmac_key(&self, realm_id: &RealmId) -> Result<[u8; 32], AuditError> {
         {
             let cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
@@ -271,13 +171,6 @@ impl EmbeddedAuditEngine {
         let storage_key = keys::audit_hmac_key();
         let key_bytes: [u8; 32] = match self.storage.get(realm_id, &storage_key)? {
             Some(raw) => {
-                // Strict: on a deployment with a KEK configured, an
-                // unenveloped chain key is not a legacy row — the KEK
-                // enrolment sweep re-wraps this key at startup — it is
-                // corruption or an attacker with storage write access
-                // stripping the envelope and substituting an HMAC key of
-                // their own, which would let them rewrite the audit log and
-                // re-chain it (audit 2026-08-28 §25.21).
                 let plaintext =
                     crate::identity::key_encryption::unwrap_key_strict(&raw, self.kek.as_ref())
                         .map_err(|e| AuditError::Serialization {
@@ -315,12 +208,6 @@ impl EmbeddedAuditEngine {
         Ok(key_bytes)
     }
 
-    /// Reads the realm's audit HMAC key without creating one.
-    ///
-    /// [`Self::get_realm_hmac_key`] generates and persists a key when none
-    /// exists, which is right on the append path and wrong on the verify path:
-    /// verifying an erased log would mint the very key whose absence is the
-    /// evidence (audit 2026-08-28 §4.14#4).
     fn peek_realm_hmac_key(&self, realm_id: &RealmId) -> Result<Option<[u8; 32]>, AuditError> {
         {
             let cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
@@ -331,9 +218,6 @@ impl EmbeddedAuditEngine {
         let Some(raw) = self.storage.get(realm_id, &keys::audit_hmac_key())? else {
             return Ok(None);
         };
-        // Strict for the same reason as the append path: an unenveloped chain
-        // key under a configured KEK is a downgrade, and accepting one here
-        // would let a tampered log verify clean (§25.21).
         let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, self.kek.as_ref())
             .map_err(|e| AuditError::Serialization {
                 reason: format!("audit HMAC key unwrap failed: {e}"),
@@ -350,15 +234,10 @@ impl EmbeddedAuditEngine {
         Ok(Some(key_bytes))
     }
 
-    /// The system realm, where per-realm audit-chain anchors live.
     fn anchor_realm() -> RealmId {
         RealmId::new(uuid::Uuid::nil())
     }
 
-    /// Reports whether this realm has ever had an audit chain.
-    ///
-    /// Read from the system realm, so a wipe of the target realm's `audit:`
-    /// prefix cannot erase the answer (§4.14#4).
     fn chain_was_established(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
         Ok(self
             .storage
@@ -366,10 +245,6 @@ impl EmbeddedAuditEngine {
             .is_some())
     }
 
-    /// Records that this realm has an audit chain, if not already recorded.
-    ///
-    /// Called only after an append is durable, so the anchor can never claim a
-    /// chain that no event ever reached.
     fn record_chain_anchor(storage: &dyn StorageEngine, realm_id: &RealmId) {
         let anchor_realm = Self::anchor_realm();
         let key = keys::chain_anchor_key(realm_id);
@@ -391,8 +266,6 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    /// Whether this engine holds a chain lock or an HMAC key in memory for
-    /// `realm_id` (tests only).
     #[cfg(test)]
     pub(crate) fn holds_realm_state(&self, realm_id: &RealmId) -> bool {
         let lock = self
@@ -408,7 +281,6 @@ impl EmbeddedAuditEngine {
         lock || key
     }
 
-    /// Returns the per-realm chain lock, creating it on first access.
     fn realm_chain_lock(&self, realm_id: &RealmId) -> Arc<Mutex<Option<ChainHead>>> {
         let mut map = self.chain_locks.lock().expect("chain_locks mutex poisoned");
         if let Some(lock) = map.get(realm_id) {
@@ -420,12 +292,6 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    /// Returns the per-realm import lock, creating it on first access.
-    ///
-    /// First drops the locks that no import holds (#581): the map keeps the
-    /// running imports' locks and at most one finished one, not a lock for
-    /// each realm ever imported. A lock that an import holds, or is about to
-    /// take, has a second reference and stays.
     fn realm_import_lock(&self, realm_id: &RealmId) -> Arc<Mutex<()>> {
         let mut map = self
             .import_locks
@@ -438,13 +304,6 @@ impl EmbeddedAuditEngine {
         )
     }
 
-    /// Computes the HMAC-SHA256 integrity hash for an event.
-    ///
-    /// `Hash = HMAC-SHA256(realm_hmac_key, prev_hash || event_data_json)`
-    ///
-    /// The keyed MAC prevents a storage-layer attacker from recomputing a valid
-    /// chain after deleting or modifying events — they would need the per-realm
-    /// HMAC key (KEK-protected when configured) to forge a tag.
     pub(crate) fn compute_hmac_hash(
         hmac_key_bytes: &[u8],
         prev_hash: &str,
@@ -471,12 +330,6 @@ impl EmbeddedAuditEngine {
         hex_encode(tag.as_ref())
     }
 
-    /// Computes the HMAC-SHA256 tag (hex) over the chain-head fields.
-    ///
-    /// The canonical input `anchor|last_hash|seq|count` binds every field that
-    /// verification relies on, so a storage-layer attacker cannot alter the
-    /// recorded end-of-chain, re-anchor value, or event count without the
-    /// per-realm key.
     fn compute_head_mac(
         hmac_key: &[u8],
         anchor: &str,
@@ -490,12 +343,10 @@ impl EmbeddedAuditEngine {
         hex_encode(tag.as_ref())
     }
 
-    /// Canonical byte-string fed to the chain-head MAC.
     fn head_mac_input(anchor: &str, last_hash: &str, seq: u64, count: u64) -> String {
         format!("{anchor}|{last_hash}|{seq}|{count}")
     }
 
-    /// Builds a [`ChainHead`] with a freshly computed MAC.
     fn signed_head(
         hmac_key: &[u8],
         anchor: String,
@@ -513,18 +364,12 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    /// Serializes a chain head for storage.
     fn head_bytes(head: &ChainHead) -> Result<Vec<u8>, AuditError> {
         serde_json::to_vec(head).map_err(|e| AuditError::Serialization {
             reason: e.to_string(),
         })
     }
 
-    /// Loads and MAC-verifies the persisted chain head, if any.
-    ///
-    /// Returns `Ok(None)` when no head has been persisted yet, and
-    /// [`AuditError::IntegrityViolation`] when a head exists but its MAC does
-    /// not match — i.e. the head record itself was tampered.
     fn load_head(
         &self,
         realm_id: &RealmId,
@@ -537,10 +382,6 @@ impl EmbeddedAuditEngine {
                     serde_json::from_slice(&bytes).map_err(|e| AuditError::Serialization {
                         reason: e.to_string(),
                     })?;
-                // Constant-time verification via `hmac::verify`: recompute the
-                // tag over the canonical fields and compare against the stored
-                // (hex-decoded) tag. A malformed or non-matching tag means the
-                // head record was tampered.
                 let input =
                     Self::head_mac_input(&head.anchor, &head.last_hash, head.seq, head.count);
                 let stored_tag =
@@ -559,9 +400,6 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    /// Loads the chain head, bootstrapping one from existing events when no head
-    /// has been persisted yet (fresh realm or a log written before the head was
-    /// introduced).
     fn load_or_init_head(
         &self,
         realm_id: &RealmId,
@@ -589,14 +427,10 @@ impl EmbeddedAuditEngine {
         ))
     }
 
-    /// The ids of every event `realm_id` holds, and the newest timestamp
-    /// among them — what [`AuditEngine::import_events`] dedupes against and
-    /// the floor for events it re-stamps.
     fn held_event_ids(
         &self,
         realm_id: &RealmId,
     ) -> Result<(std::collections::HashSet<AuditEventId>, Option<Timestamp>), AuditError> {
-        // One event at a time (#867): only the ids are kept, not the events.
         let prefix = keys::event_scan_prefix();
         let mut known = std::collections::HashSet::new();
         let mut newest: Option<Timestamp> = None;
@@ -620,17 +454,6 @@ impl EmbeddedAuditEngine {
         failure.map_or(Ok((known, newest)), Err)
     }
 
-    /// Plans a prune of a chronological prefix of events.
-    ///
-    /// Given the entries to remove (in ascending key order), returns the
-    /// re-anchored [`ChainHead`], the flat list of keys to delete (primary plus
-    /// both secondary indexes per event), and the number of events pruned.
-    ///
-    /// The new `anchor` is the integrity hash of the newest pruned event — i.e.
-    /// the `prev_hash` that the first surviving event chains from — so the
-    /// retained window still verifies (HEA-1756 U2). When every event is pruned
-    /// the head's `last_hash` collapses onto the anchor so the next append
-    /// continues the chain unbroken.
     fn plan_prune<'a, I>(
         &self,
         hmac_key: &[u8],
@@ -652,8 +475,6 @@ impl EmbeddedAuditEngine {
             delete_keys.push(entry.key.clone());
             delete_keys.push(actor_key);
             delete_keys.push(action_key);
-            // Entries are ascending, so the last iteration leaves `anchor` at
-            // the newest pruned event's hash.
             anchor = event.integrity_hash;
             deleted += 1;
         }
@@ -668,12 +489,6 @@ impl EmbeddedAuditEngine {
         Ok((new_head, delete_keys, deleted))
     }
 
-    /// Deletes the oldest events below `end`, at most `max` of them, in one
-    /// atomic batch, and returns how many it deleted (#735).
-    ///
-    /// The batch holds the realm's chain lock, so the head read-modify-write is
-    /// coherent with appends, and releases it when it returns. The events are
-    /// streamed with `visit_entries`, so memory follows `max`, not the log.
     fn prune_batch(&self, realm_id: &RealmId, end: &[u8], max: usize) -> Result<u64, AuditError> {
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
@@ -708,10 +523,6 @@ impl EmbeddedAuditEngine {
         let (new_head, delete_keys, deleted) = self.plan_prune(&hmac_key, &head, entries.iter())?;
         let head_value = Self::head_bytes(&new_head)?;
 
-        // One atomic WAL record per batch: the batch's keys removed and the
-        // re-anchored head written together (HEA-1756 U2). A crash between
-        // batches leaves a shorter log whose head matches it, so verification
-        // never raises a false tamper alarm after a prune.
         self.storage.write_batch(
             realm_id,
             &[(keys::chain_head_key(), head_value)],
@@ -723,9 +534,6 @@ impl EmbeddedAuditEngine {
     }
 }
 
-/// The growing windows of [`AuditEngine::recent`], in microseconds back from
-/// the upper bound: 1 hour, 1 day, 7 days, 30 days and 365 days. The remaining
-/// log is the last window.
 const RECENT_WINDOWS_MICROS: [i64; 5] = [
     3_600_000_000,
     86_400_000_000,
@@ -734,27 +542,17 @@ const RECENT_WINDOWS_MICROS: [i64; 5] = [
     365 * 86_400_000_000,
 ];
 
-/// The number of index entries that the first index read collects before it
-/// reads their events. Each later read doubles it, up to [`INDEX_CHUNK_MAX`],
-/// so a small page reads a small part of the index.
 const INDEX_CHUNK_FIRST: usize = 16;
 
-/// The largest number of index entries that one index read collects.
 const INDEX_CHUNK_MAX: usize = 1024;
 
-/// Where a query reads its events from.
 enum EventSource {
-    /// The primary event keys, `audit:evt:{ts}{seq}{uuid}`.
     Primary,
-    /// The actor index, `audit:actor:{actor}:{ts}{uuid}`; holds the prefix.
     ActorIndex(Vec<u8>),
-    /// The action index, `audit:action:{action}:{ts}{uuid}`; holds the prefix.
     ActionIndex(Vec<u8>),
 }
 
 impl EventSource {
-    /// The actor index when the query names an actor, else the action index
-    /// when it names an action, else the primary keys.
     fn for_query(query: &AuditQuery) -> Self {
         if let Some(actor) = &query.actor {
             Self::ActorIndex(keys::actor_scan_prefix(actor))
@@ -765,8 +563,6 @@ impl EventSource {
         }
     }
 
-    /// The storage window `[start, end)` that holds this source's entries
-    /// with a timestamp in `[lower, upper)`. A `None` bound is open.
     fn bounds(&self, lower: Option<Timestamp>, upper: Option<Timestamp>) -> (Vec<u8>, Vec<u8>) {
         let prefix = match self {
             Self::Primary => keys::event_scan_prefix(),
@@ -790,20 +586,10 @@ impl AuditEngine for EmbeddedAuditEngine {
         }))
     }
 
-    /// Drops this realm's cached chain head when the persisted head arrives
-    /// from another node (task 26.47).
-    ///
-    /// `try_lock`, not `lock`, and both branches are deliberate. Contention on
-    /// the realm's chain lock means an append is in flight *on this node* — so
-    /// this node is the leader and the row applying is its own write coming
-    /// back. Skipping it is correct: the cache is already ahead of the row.
-    /// Blocking instead would stall the Raft apply loop behind an fsync.
     fn on_replicated_row(&self, realm_id: &RealmId, key: &[u8]) {
         if key != keys::chain_head_key() {
             return;
         }
-        // Look the lock up without creating one: a realm this node has never
-        // appended for has nothing cached to invalidate.
         let Ok(map) = self.chain_locks.lock() else {
             return;
         };
@@ -830,12 +616,6 @@ impl AuditEngine for EmbeddedAuditEngine {
         }
     }
 
-    /// Drops the deleted realm's chain lock and HMAC key (#609).
-    ///
-    /// An append that already holds the old chain lock keeps its own `Arc` and
-    /// finishes. A later append for the realm finds no lock, so the realm must
-    /// be known again (see [`Self::with_known_realms_only`]) before it gets new
-    /// state. The cached key is zeroed before its slot is freed.
     fn forget_realm(&self, realm_id: &RealmId) {
         if let Ok(mut map) = self.chain_locks.lock() {
             map.remove(realm_id);
@@ -848,11 +628,6 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn append(&self, request: &CreateAuditEvent) -> Result<AuditEvent, AuditError> {
-        // Delegate to `with_pending_append`, passing a closure that enqueues only
-        // the audit KV pairs (no merged caller data). This preserves the original
-        // one-audit-record semantics while sharing the chain-lock + RMW logic.
-        // An audit-only batch goes through `enqueue_audit_batch`, which a write
-        // limit admits above the limit (#836).
         let storage = Arc::clone(&self.storage);
         let realm_id = request.realm_id.clone();
         let pending = self.with_pending_append(
@@ -860,11 +635,6 @@ impl AuditEngine for EmbeddedAuditEngine {
             Box::new(move |audit_kvs| storage.enqueue_audit_batch(&realm_id, audit_kvs)),
         )?;
 
-        // ── Phase 2: fsync wait (OUTSIDE the chain lock) ─────────────────────
-        //
-        // `with_pending_append` already released the chain lock. Concurrent
-        // appenders can now enqueue their events and pipeline into the same
-        // group-commit batch (HEA-1948).
         let durable_result = self.storage.await_batch_durable(pending.handle);
         if durable_result.is_err() {
             (pending.on_failure)();
@@ -881,25 +651,6 @@ impl AuditEngine for EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         enqueue_fn: super::AuditEnqueueFn<'_>,
     ) -> Result<super::AuditPendingWrite, AuditError> {
-        // ── Phase 1: hash-chain RMW + caller enqueue (under chain lock) ──────
-        //
-        // The chain lock serves two purposes:
-        //
-        // 1. Serialises the hash-chain read-modify-write (read `last_hash` →
-        //    compute new HMAC → produce `new_head`) so no two events can race
-        //    on the same `prev_hash`.
-        //
-        // 2. Serialises the WAL *enqueue* so events reach the WAL queue in the
-        //    same order they appear in the logical chain. Releasing the lock
-        //    before enqueue would let event N+1 reach the WAL ahead of event N,
-        //    breaking chain recovery (a persisted head referencing an event that
-        //    is not yet in the log).
-        //
-        // The lock does NOT need to cover the WAL fsync wait. Releasing it
-        // before `await_batch_durable` allows concurrent appenders to enqueue
-        // within the first writer's fsync window, enabling group-commit
-        // coalescing (HEA-1948, HEA-1954).
-
         if self.known_realms_only && !self.realm_is_known(&request.realm_id)? {
             return Err(AuditError::UnknownRealm);
         }
@@ -912,9 +663,6 @@ impl AuditEngine for EmbeddedAuditEngine {
 
             let hmac_key = self.get_realm_hmac_key(&request.realm_id)?;
 
-            // The signed head is the source of truth for the previous hash and
-            // the monotonic sequence. Prefer the cache; otherwise load (and
-            // MAC-verify) the persisted head so tampering fails fast.
             let head = match cached.as_ref() {
                 Some(h) => h.clone(),
                 None => self.load_or_init_head(&request.realm_id, &hmac_key)?,
@@ -955,15 +703,8 @@ impl AuditEngine for EmbeddedAuditEngine {
             );
             let head_value = Self::head_bytes(&new_head)?;
 
-            // Optimistically advance the cache NOW, while holding the lock, so
-            // the next appender can chain off `new_head.last_hash` immediately
-            // after acquiring the lock — without waiting for our fsync to complete.
             *cached = Some(new_head);
 
-            // Call the caller's enqueue closure UNDER the chain lock so the WAL
-            // record order matches the logical chain order. The closure typically
-            // combines the audit KV pairs with its own KV pairs and calls
-            // `storage.enqueue_batch(...)`.
             let audit_kvs = [
                 (primary_key.clone(), value),
                 (actor_key, primary_key.clone()),
@@ -974,20 +715,14 @@ impl AuditEngine for EmbeddedAuditEngine {
             let durable_handle = match enqueue_fn(&audit_kvs) {
                 Ok(h) => h,
                 Err(e) => {
-                    // Enqueue failed (e.g. WAL fenced). Rollback the optimistic
-                    // cache update so the next append does not chain off a head
-                    // that was never persisted.
                     *cached = None;
                     return Err(AuditError::from(e));
                 }
             };
 
-            // `cached` (the chain lock guard) drops here, releasing the lock.
             (event, durable_handle)
         };
 
-        // Build the rollback closure (captures the lock Arc so it can re-acquire
-        // on failure without holding the lock across the fsync wait).
         let on_failure: Box<dyn FnOnce() + Send> = Box::new(move || {
             let mut c = chain_lock_for_rollback
                 .lock()
@@ -995,10 +730,6 @@ impl AuditEngine for EmbeddedAuditEngine {
             *c = None;
         });
 
-        // Record the chain anchor once the write is durable, so a later
-        // verification can tell an erased log from a realm that never wrote one
-        // (§4.14#4). Deferred to `on_success` so the anchor can never outlive a
-        // chain that was never persisted.
         let anchor_storage = Arc::clone(&self.storage);
         let anchor_realm_id = request.realm_id.clone();
         let on_success: Box<dyn FnOnce() + Send> = Box::new(move || {
@@ -1030,28 +761,13 @@ impl AuditEngine for EmbeddedAuditEngine {
         }))
     }
 
-    #[allow(clippy::too_many_lines)] // one chunk loop, kept whole for its lock discipline
+    #[allow(clippy::too_many_lines)]
     fn import_event_stream(
         &self,
         realm_id: &RealmId,
         plan: &super::AuditImportPlan,
         events: &mut dyn Iterator<Item = AuditEvent>,
     ) -> Result<super::AuditImportOutcome, AuditError> {
-        // Mirrors `with_pending_append`'s chain read-modify-write, one CHUNK at
-        // a time. The realm's `std` chain lock is taken per chunk — for its
-        // hash-chain work and WAL enqueue only, never across its fsync nor
-        // across the whole import — because live audit writes take the same
-        // lock on Tokio workers: an import holding it for a multi-gigabyte
-        // archive pinned every worker that tried to audit this realm until
-        // the runtime froze, token validation for every realm included.
-        //
-        // Imports of one realm run one at a time (the import lock below is
-        // contended only by another import). Live appends between chunks mint
-        // fresh random event ids, so they can never duplicate an archived
-        // event: the dedupe set read before the first chunk stays exact.
-        //
-        // The events come one chunk at a time (#867): the import holds one
-        // chunk, never the archive's whole run.
         let mut outcome = super::AuditImportOutcome::default();
         let mut pending: Option<Vec<AuditEvent>> =
             Some((&mut *events).take(IMPORT_CHUNK).collect());
@@ -1062,27 +778,16 @@ impl AuditEngine for EmbeddedAuditEngine {
         let _import = import_lock.lock().expect("realm import lock poisoned");
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
 
-        // What the realm already holds — the ids (dedupe) and the newest
-        // timestamp (the floor for re-stamped events) — read BEFORE the chain
-        // lock: this walk decodes every event the realm has.
         let (known, newest) = self.held_event_ids(realm_id)?;
 
-        // Original timestamps are kept only where they cannot reorder the
-        // chain: an empty chain, events in ascending time, none in the future
-        // (a later live append must sort after them), and no live append
-        // landing between two chunks. Once anything else is in the chain,
-        // events are stamped no earlier than the newest time it holds. The
-        // plan says what the whole run holds before its first event is here.
         let now = self.clock.now();
         let mut restamp = !plan.ascending() || plan.newest().is_some_and(|n| n > now);
         let mut stamp = newest.map_or(now, |n| n.max(now));
-        // The timestamps this import wrote: the last, and the newest.
         let mut last_written: Option<Timestamp> = None;
         let mut newest_written: Option<Timestamp> = None;
 
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(IMPORT_CHUNK * 3 + 1);
-        // The sequence number our last chunk ended the chain on.
         let mut our_seq: Option<u64> = None;
         let mut anchored = false;
         loop {
@@ -1098,15 +803,10 @@ impl AuditEngine for EmbeddedAuditEngine {
             };
             let (head, written, handle) = {
                 let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
-                // Re-read the head every chunk: live appends may have moved it.
                 let mut head = match cached.as_ref() {
                     Some(h) => h.clone(),
                     None => self.load_or_init_head(realm_id, &hmac_key)?,
                 };
-                // The cached head counts appends still in flight, so the head —
-                // not the scan — says whether anything but this import is in
-                // the chain. Stamping under the lock orders these events after
-                // every append that took its time before them.
                 let interleaved = match our_seq {
                     None => head.count > 0,
                     Some(seq) => head.seq != seq,
@@ -1121,8 +821,6 @@ impl AuditEngine for EmbeddedAuditEngine {
                         outcome.duplicates += 1;
                         continue;
                     }
-                    // A run that does not match its plan: stamp the rest no
-                    // earlier than anything written, so the order holds.
                     if !restamp
                         && (source.timestamp > now
                             || last_written.is_some_and(|last| source.timestamp < last))
@@ -1181,9 +879,6 @@ impl AuditEngine for EmbeddedAuditEngine {
                 if written == 0 {
                     continue;
                 }
-                // Enqueued under the lock, so the WAL holds the chunk in chain
-                // order; the head is advanced optimistically, exactly as an
-                // append does, so a live write chains on it while we fsync.
                 batch.push((keys::chain_head_key(), Self::head_bytes(&head)?));
                 let enqueued = self.storage.enqueue_batch(realm_id, &batch);
                 batch.clear();
@@ -1197,16 +892,12 @@ impl AuditEngine for EmbeddedAuditEngine {
                 *cached = Some(head.clone());
                 (head, written, handle)
             };
-            // The chain lock is released: live appends proceed during the fsync.
             if let Err(e) = self.storage.await_batch_durable(handle) {
                 *chain_lock.lock().expect("realm chain lock poisoned") = None;
                 return Err(AuditError::from(e));
             }
             our_seq = Some(head.seq);
             outcome.imported += written;
-            // The first durable chunk starts (or extends) a chain: record the
-            // anchor now, not after the last chunk, so a later chunk's failure
-            // cannot leave written history without it.
             if !anchored {
                 Self::record_chain_anchor(self.storage.as_ref(), realm_id);
                 anchored = true;
@@ -1217,10 +908,6 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn query(&self, query: &AuditQuery) -> Result<Vec<AuditEvent>, AuditError> {
-        // A reversed time window builds a reversed storage scan window, which
-        // used to abort the whole process (audit §4.9#7). Refuse it here so
-        // every caller — REST and the admin UI — gets the same answer.
-        // Equal bounds are legal and select nothing.
         if let (Some(start), Some(end)) = (query.start_time, query.end_time) {
             if start > end {
                 return Err(AuditError::InvalidQuery {
@@ -1276,15 +963,12 @@ impl AuditEngine for EmbeddedAuditEngine {
             return Ok(newest_first);
         }
         let source = EventSource::for_query(query);
-        // Read back from `top` in growing windows. Each window reads only the
-        // part that the window before did not read, so no event is read twice.
         let top = query.end_time.unwrap_or_else(|| self.clock.now());
         let floor = query.start_time;
         let mut upper = top;
         for window in RECENT_WINDOWS_MICROS.iter().map(Some).chain([None]) {
             let lower =
                 window.map(|width| Timestamp::from_micros(top.as_micros().saturating_sub(*width)));
-            // Clamp the window to the caller's lower bound.
             let (lower, last) = match (lower, floor) {
                 (Some(l), Some(f)) if l <= f => (Some(f), true),
                 (None, f) => (f, true),
@@ -1320,9 +1004,6 @@ impl AuditEngine for EmbeddedAuditEngine {
 
         let entries = self.storage.scan(realm_id, &scan_start, &scan_end)?;
 
-        // Read the chain key; never mint one. A missing key means either the
-        // realm has written no audit event, or the `audit:` namespace was
-        // erased — the system-realm anchor tells the two apart (§4.14#4).
         let Some(hmac_key) = self.peek_realm_hmac_key(realm_id)? else {
             if entries.is_empty() && !self.chain_was_established(realm_id)? {
                 return Ok(true);
@@ -1333,7 +1014,6 @@ impl AuditEngine for EmbeddedAuditEngine {
             return Ok(false);
         };
 
-        // A tampered head (bad MAC) is itself a tamper signal.
         let head = match self.load_head(realm_id, &hmac_key) {
             Ok(h) => h,
             Err(AuditError::IntegrityViolation { .. }) => {
@@ -1345,10 +1025,6 @@ impl AuditEngine for EmbeddedAuditEngine {
             Err(e) => return Err(e),
         };
 
-        // The head is written with the first event and updated with every one
-        // after, so a chain that exists always has one. Its absence is a
-        // deletion, not a fresh realm — and the head-absent branch below would
-        // otherwise skip the truncation check entirely and answer "valid".
         if head.is_none() && (!entries.is_empty() || self.chain_was_established(realm_id)?) {
             crate::metrics::metrics()
                 .audit_integrity_failures_total
@@ -1358,11 +1034,6 @@ impl AuditEngine for EmbeddedAuditEngine {
 
         let full_range = start.is_none() && end.is_none();
 
-        // Determine the starting `prev_hash`. When verifying from the beginning
-        // we chain from the persisted anchor — `GENESIS_HASH` for an un-pruned
-        // chain, or the last-pruned event's hash after a retention prune
-        // (HEA-1756 U2). Sub-range verification chains from the event
-        // immediately before `start`.
         let mut prev_hash = if start.is_none() {
             head.as_ref()
                 .map_or_else(|| GENESIS_HASH.to_string(), |h| h.anchor.clone())
@@ -1407,10 +1078,6 @@ impl AuditEngine for EmbeddedAuditEngine {
             count += 1;
         }
 
-        // Tail-truncation detection (HEA-1756 U3): on a full-range verification
-        // the walked chain must end exactly where the signed head says it does.
-        // Deleting the newest events leaves an internally consistent chain, but
-        // the event count and final hash will no longer match the head.
         if full_range {
             if let Some(head) = head {
                 if count != head.count || !integrity_tag_matches(&prev_hash, &head.last_hash) {
@@ -1461,15 +1128,12 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn count_events(&self, realm_id: &RealmId) -> Result<u64, AuditError> {
-        // Keys only: the daily row-limit check reads no event (#630).
         Ok(self
             .storage
             .count_prefix(realm_id, &keys::event_scan_prefix(), 0)?)
     }
 
     fn prune_oldest(&self, realm_id: &RealmId, n: u64) -> Result<u64, AuditError> {
-        // Keys encode the timestamp then the monotonic sequence, so key order
-        // is append order and each batch takes the oldest events left.
         let end = keys::prefix_end(&keys::event_scan_prefix());
         let mut deleted: u64 = 0;
         while deleted < n {
@@ -1513,9 +1177,6 @@ impl EmbeddedAuditEngine {
         true
     }
 
-    /// True when `event` passes every filter of `query` that the event
-    /// source does not already apply: the time bounds, the action (when the
-    /// actor index is the source) and the metadata filters.
     fn event_matches(event: &AuditEvent, query: &AuditQuery, source: &EventSource) -> bool {
         if query
             .start_time
@@ -1534,12 +1195,6 @@ impl EmbeddedAuditEngine {
         Self::event_matches_metadata_filters(event, query)
     }
 
-    /// Visits, oldest first, the events in `[lower, upper)` that match
-    /// `query`, until `visit` breaks.
-    ///
-    /// The primary source decodes each event inside the storage walk. An
-    /// index source reads its index in chunks and then reads each event, so
-    /// no storage read runs inside another storage walk.
     fn visit_matching_ascending(
         &self,
         query: &AuditQuery,
@@ -1596,8 +1251,6 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    /// Reads at most `size` index entries from `[start, end)`. Each entry's
-    /// value is the key of its event.
     fn index_chunk(
         storage: &dyn StorageEngine,
         realm_id: &RealmId,
@@ -1620,8 +1273,6 @@ impl EmbeddedAuditEngine {
         Ok(chunk)
     }
 
-    /// Returns, newest first, at most `need` events in `[lower, upper)` that
-    /// match `query`.
     fn newest_in(
         &self,
         query: &AuditQuery,
@@ -1636,8 +1287,6 @@ impl EmbeddedAuditEngine {
         }
         let realm_id = &query.realm_id;
         if matches!(source, EventSource::Primary) {
-            // Keys sort by time, but storage has no reverse walk: keep the
-            // last `need` matches of a forward walk over the window.
             let mut tail: std::collections::VecDeque<AuditEvent> =
                 std::collections::VecDeque::new();
             self.visit_matching_ascending(query, source, lower, upper, &mut |event| {
@@ -1649,8 +1298,6 @@ impl EmbeddedAuditEngine {
             })?;
             return Ok(tail.into_iter().rev().collect());
         }
-        // An index entry is small: read the window's index, then read events
-        // newest first until `need` of them match.
         let mut event_keys = Vec::new();
         self.storage
             .visit_entries(realm_id, &start, &end, &mut |_key, value| {
@@ -1673,37 +1320,21 @@ impl EmbeddedAuditEngine {
         Ok(found)
     }
 
-    /// Encodes an [`AuditEvent`] into its postcard storage format.
-    ///
-    /// Only used by integration tests that write tampered bytes directly to
-    /// storage (tamper-detection scenarios) and need the correct binary format.
     pub fn encode_for_test(event: &AuditEvent) -> Result<Vec<u8>, AuditError> {
         encode_event(event)
     }
 
-    /// Decodes postcard storage bytes into an [`AuditEvent`].
-    ///
-    /// Counterpart to [`Self::encode_for_test`] for tamper-detection tests.
     pub fn decode_for_test(bytes: &[u8]) -> Result<AuditEvent, AuditError> {
         decode_event(bytes)
     }
 }
 
-/// Compares a stored HMAC chain tag with the recomputed one in constant time.
-///
-/// Length-blind via [`crate::core::ct_eq_secret_str`]; a plain `!=` returns at
-/// the first differing byte, which is a MAC-forgery oracle wherever the
-/// verdict is observable.
 fn integrity_tag_matches(stored: &str, expected: &str) -> bool {
     crate::core::ct_eq_secret_str(stored, expected)
 }
 
-/// The metadata key marking an event a backup restore imported.
 const RESTORE_MARKER: &str = "backup_restore";
 
-/// `metadata` with the [`RESTORE_MARKER`] entry added, recording the event's
-/// original timestamp. An object gains the key; any other value is kept
-/// under `original_metadata`.
 fn restore_marked_metadata(
     metadata: Option<&serde_json::Value>,
     original_timestamp: Timestamp,
@@ -1720,33 +1351,17 @@ fn restore_marked_metadata(
     }
 }
 
-/// Verifies that `events` form an intact HMAC chain from `anchor` under `key`.
-///
-/// The events must be in the order they were written — which is the order a
-/// realm export writes them. Returns the index of the first event whose stored
-/// `integrity_hash` does not match, or `None` when the whole run checks out.
-///
-/// Used by restore, which otherwise discards every source hash and re-signs the
-/// events under the destination realm's key (audit 2026-08-28 §4.14#5). A
-/// restore checks the events one at a time with [`ChainVerifier`] instead.
 pub fn first_broken_link(events: &[AuditEvent], key: &[u8], anchor: &str) -> Option<usize> {
     let mut verifier = ChainVerifier::new(key, anchor);
     events.iter().position(|event| !verifier.check(event))
 }
 
-/// Checks an exported HMAC chain one event at a time, so that a restore does
-/// not hold the events of a realm in memory to check them (#867).
-///
-/// Give it the events in the order they were written. [`check`](Self::check)
-/// answers `false` for the first event whose stored `integrity_hash` does not
-/// follow from the events before it.
 pub struct ChainVerifier {
     key: Zeroizing<Vec<u8>>,
     prev: String,
 }
 
 impl ChainVerifier {
-    /// A verifier for a chain that starts at `anchor` under the HMAC `key`.
     pub fn new(key: &[u8], anchor: &str) -> Self {
         Self {
             key: Zeroizing::new(key.to_vec()),
@@ -1754,8 +1369,6 @@ impl ChainVerifier {
         }
     }
 
-    /// Whether `event` is the next link of the chain. After `false` the
-    /// verifier is not usable: the chain is broken.
     pub fn check(&mut self, event: &AuditEvent) -> bool {
         if !integrity_tag_matches(
             &event.integrity_hash,
@@ -1768,7 +1381,6 @@ impl ChainVerifier {
     }
 }
 
-/// Encodes bytes as lowercase hexadecimal.
 fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -1778,8 +1390,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-/// Decodes a lowercase/uppercase hex string, returning `None` on any invalid
-/// input (odd length or non-hex digit).
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
@@ -1843,8 +1453,6 @@ mod tests {
         assert!(!integrity_tag_matches("", &tag));
     }
 
-    /// `first_broken_link` must flag a stored tag that was swapped for another
-    /// value — the same length or not — at that event's own index.
     #[test]
     fn first_broken_link_flags_a_substituted_tag_of_any_length() {
         let key = b"chain-key";
@@ -1885,9 +1493,6 @@ mod tests {
         (engine, realm_id)
     }
 
-    // === #581: per-realm state only for realms that exist =================
-
-    /// An engine with `known_realms_only` over its own store, and the store.
     fn known_realms_engine() -> (
         tempfile::TempDir,
         EmbeddedAuditEngine,
@@ -1918,9 +1523,6 @@ mod tests {
 
     #[test]
     fn known_realms_only_refuses_an_event_for_an_unknown_realm() {
-        // An event for a realm ID that names no realm must not create a chain
-        // lock, an HMAC key or stored rows: the map and the store would grow
-        // with each such ID.
         let (_dir, engine, storage) = known_realms_engine();
         let unknown = RealmId::generate();
 
@@ -1959,8 +1561,6 @@ mod tests {
         let (_dir, engine, storage) = known_realms_engine();
         let system = crate::identity::keys::system_realm_id();
         let realm = RealmId::generate();
-        // The identity engine writes this record when it creates the realm;
-        // the audit engine only checks that it exists.
         storage
             .put(
                 &system,
@@ -1999,14 +1599,6 @@ mod tests {
         (engine, realm_id, clock)
     }
 
-    // === Task 26.47: a replicated chain head drops the cached one ===========
-
-    /// Two engines over one storage engine stand in for two cluster nodes
-    /// whose state machines share a replicated key-space. It is deliberately
-    /// the weaker shape — one storage handle cannot distinguish "the row
-    /// replicated" from "there was nothing to replicate" — but the property
-    /// under test is purely about cache invalidation, and this is the shape
-    /// that isolates it.
     fn two_engines_over_one_store() -> (
         EmbeddedAuditEngine,
         EmbeddedAuditEngine,
@@ -2041,33 +1633,15 @@ mod tests {
         }
     }
 
-    /// B-6 / task 26.47 — `chain_locks` caches each realm's signed
-    /// `ChainHead` and the append path prefers the cache, loading the
-    /// persisted head only when the cache is `None`. So once a node has
-    /// appended for a realm it never re-reads the head.
-    ///
-    /// Leadership flapping then forks the chain: node A leads and reaches
-    /// sequence N, leadership moves to B which advances the persisted head to
-    /// N+k, leadership returns to A — whose cache still says N — and A chains
-    /// its next event off a stale `prev_hash` with a sequence number that is
-    /// already taken.
-    ///
-    /// `on_replicated_row` is what the node's replicated-write observer calls
-    /// when the head row arrives from elsewhere; it drops the cache so the
-    /// next append reloads.
     #[test]
     fn a_replicated_chain_head_invalidates_this_node_s_cached_head() {
         let (a, b, realm_id, _dir) = two_engines_over_one_store();
 
-        // A leads: its cache is now warm at sequence 2.
         append_n(&a, &realm_id, 2);
-        // B leads: the persisted head advances well past what A cached.
         append_n(&b, &realm_id, 5);
 
-        // The head row reaches A by replication.
         a.on_replicated_row(&realm_id, &keys::chain_head_key());
 
-        // A leads again.
         append_n(&a, &realm_id, 1);
 
         assert!(
@@ -2084,8 +1658,6 @@ mod tests {
         );
     }
 
-    /// A snapshot install replaces the whole key-space, so every cached head
-    /// must go — not just the realms whose head row happened to be observed.
     #[test]
     fn a_snapshot_install_drops_every_cached_chain_head() {
         let (a, b, realm_id, _dir) = two_engines_over_one_store();
@@ -2103,8 +1675,6 @@ mod tests {
         );
     }
 
-    // === Scenario: Security-critical mutations emit structured audit events ===
-
     #[test]
     fn append_event_returns_correct_fields() {
         let (engine, realm_id) = setup();
@@ -2120,7 +1690,6 @@ mod tests {
 
         let event = engine.append(&request).expect("append");
 
-        // Verify all required fields are present and correct
         assert_eq!(event.realm_id, realm_id);
         assert_eq!(event.actor, "user_abc");
         assert_eq!(event.action, AuditAction::UserCreated);
@@ -2132,7 +1701,6 @@ mod tests {
             !event.integrity_hash.is_empty(),
             "integrity hash must be set"
         );
-        // ID should be non-nil
         assert_ne!(*event.id.as_uuid(), uuid::Uuid::nil());
     }
 
@@ -2150,7 +1718,7 @@ mod tests {
         };
         let e1 = engine.append(&r1).expect("append 1");
 
-        clock.advance(1_000_000); // +1 second
+        clock.advance(1_000_000);
 
         let r2 = CreateAuditEvent {
             realm_id: realm_id.clone(),
@@ -2164,11 +1732,6 @@ mod tests {
 
         assert!(e2.timestamp > e1.timestamp, "second event should be later");
     }
-
-    // === Scenario: Append-only — no update or delete API ===
-    // This is enforced at the type level: AuditEngine trait has no
-    // update/delete methods. The test verifies that appended events
-    // persist and cannot be removed through the engine's API.
 
     #[test]
     fn events_are_persistent_and_immutable() {
@@ -2184,7 +1747,6 @@ mod tests {
         };
         let event = engine.append(&request).expect("append");
 
-        // Query back — the event should still be there
         let query = AuditQuery {
             realm_id: realm_id.clone(),
             ..AuditQuery::for_realm(realm_id.clone())
@@ -2194,13 +1756,10 @@ mod tests {
         assert_eq!(events[0].id, event.id);
     }
 
-    // === Scenario: Query by time range, actor, action type ===
-
     #[test]
     fn query_by_time_range() {
         let (engine, realm_id, clock) = setup_with_clock();
 
-        // Event at t=1s
         engine
             .append(&CreateAuditEvent {
                 realm_id: realm_id.clone(),
@@ -2212,9 +1771,8 @@ mod tests {
             })
             .expect("append");
 
-        clock.advance(2_000_000); // t=3s
+        clock.advance(2_000_000);
 
-        // Event at t=3s
         let e2 = engine
             .append(&CreateAuditEvent {
                 realm_id: realm_id.clone(),
@@ -2226,9 +1784,8 @@ mod tests {
             })
             .expect("append");
 
-        clock.advance(2_000_000); // t=5s
+        clock.advance(2_000_000);
 
-        // Event at t=5s
         engine
             .append(&CreateAuditEvent {
                 realm_id: realm_id.clone(),
@@ -2240,7 +1797,6 @@ mod tests {
             })
             .expect("append");
 
-        // Query: events between t=2s and t=4s (should only get e2)
         let query = AuditQuery {
             realm_id: realm_id.clone(),
             start_time: Some(Timestamp::from_micros(2_000_000)),
@@ -2293,7 +1849,6 @@ mod tests {
             })
             .expect("append");
 
-        // Query for alice only
         let query = AuditQuery {
             realm_id: realm_id.clone(),
             actor: Some("alice".to_string()),
@@ -2345,7 +1900,6 @@ mod tests {
             })
             .expect("append");
 
-        // Query for UserCreated only
         let query = AuditQuery {
             realm_id: realm_id.clone(),
             action: Some(AuditAction::UserCreated),
@@ -2383,14 +1937,11 @@ mod tests {
         assert_eq!(results.len(), 3);
     }
 
-    // === Scenario: Realm-scoped events ===
-
     #[test]
     fn events_scoped_to_realm() {
         let (engine, realm_a) = setup();
         let realm_b = RealmId::generate();
 
-        // Append to realm A
         engine
             .append(&CreateAuditEvent {
                 realm_id: realm_a.clone(),
@@ -2402,7 +1953,6 @@ mod tests {
             })
             .expect("append to A");
 
-        // Append to realm B
         engine
             .append(&CreateAuditEvent {
                 realm_id: realm_b.clone(),
@@ -2414,7 +1964,6 @@ mod tests {
             })
             .expect("append to B");
 
-        // Query realm A — should only see realm A's event
         let results_a = engine
             .query(&AuditQuery::for_realm(realm_a.clone()))
             .expect("query A");
@@ -2422,7 +1971,6 @@ mod tests {
         assert_eq!(results_a[0].realm_id, realm_a);
         assert_eq!(results_a[0].actor, "a");
 
-        // Query realm B — should only see realm B's event
         let results_b = engine
             .query(&AuditQuery::for_realm(realm_b.clone()))
             .expect("query B");
@@ -2430,8 +1978,6 @@ mod tests {
         assert_eq!(results_b[0].realm_id, realm_b);
         assert_eq!(results_b[0].actor, "b");
     }
-
-    // === Integrity hash chain ===
 
     #[test]
     fn integrity_hash_chain_is_valid() {
@@ -2493,7 +2039,6 @@ mod tests {
 
     #[test]
     fn hash_chain_survives_restart() {
-        // Phase 1: write events with the first engine instance.
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
         let realm_id = RealmId::generate();
@@ -2519,9 +2064,8 @@ mod tests {
                     .expect("append before restart");
                 clock.advance(1_000_000);
             }
-        } // engine + storage dropped — simulates server restart; temp_dir stays alive
+        }
 
-        // Phase 2: reopen the same storage directory with a fresh engine.
         let config2 = StorageConfig::dev(temp_dir.path().to_path_buf());
         let storage2 = Arc::new(EmbeddedStorageEngine::open(config2).expect("storage2"));
         let engine2 = EmbeddedAuditEngine::new(
@@ -2543,22 +2087,15 @@ mod tests {
             clock.advance(1_000_000);
         }
 
-        // The full chain (pre-restart events + post-restart events) must be valid.
         let valid = engine2
             .verify_integrity(&realm_id, None, None)
             .expect("verify");
         assert!(valid, "hash chain must survive a server restart");
     }
 
-    // === HEA-1756 R7: audit hash-chain integrity ===
-
-    /// U1: a burst of events sharing the same microsecond timestamp must verify
-    /// cleanly. Before the monotonic sequence was embedded in the primary key,
-    /// the storage scan order (by random UUID) diverged from the append order,
-    /// so the chain verified in the wrong order and raised a false tamper alarm.
     #[test]
     fn same_microsecond_burst_verifies_clean() {
-        let (engine, realm_id) = setup(); // FakeClock is fixed — no advance()
+        let (engine, realm_id) = setup();
 
         for i in 0..40_u32 {
             engine
@@ -2571,11 +2108,8 @@ mod tests {
                     metadata: None,
                 })
                 .expect("append");
-            // Deliberately do NOT advance the clock: every event lands in the
-            // same microsecond.
         }
 
-        // All 40 events share one timestamp; the chain must still be valid.
         let valid = engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify");
@@ -2584,16 +2118,12 @@ mod tests {
             "same-microsecond burst must verify cleanly (deterministic order)"
         );
 
-        // And the scan/query order must be stable across calls.
         let q1 = engine
             .query(&AuditQuery::for_realm(realm_id.clone()))
             .expect("query 1");
         assert_eq!(q1.len(), 40);
     }
 
-    /// U2: the chain must still verify after a retention prune removes the
-    /// oldest events. The prune re-anchors the chain head to the last-pruned
-    /// event's hash so the surviving suffix chains from a known-good anchor.
     #[test]
     fn chain_verifies_after_retention_prune() {
         let (engine, realm_id, clock) = setup_with_clock();
@@ -2614,24 +2144,20 @@ mod tests {
             clock.advance(1_000_000);
         }
 
-        // Prune the three oldest events (cutoff strictly after the 3rd event).
         let cutoff = Timestamp::from_micros(timestamps[3].as_micros());
         let pruned = engine.prune_before(&realm_id, cutoff).expect("prune");
         assert_eq!(pruned, 3, "three oldest events should be pruned");
 
-        // The surviving window must verify against the re-anchored head.
         let valid = engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify");
         assert!(valid, "chain must re-anchor and verify after a prune");
 
-        // Sanity: exactly the surviving events remain.
         let remaining = engine
             .query(&AuditQuery::for_realm(realm_id.clone()))
             .expect("query");
         assert_eq!(remaining.len(), 3);
 
-        // Appending after a prune keeps the chain valid.
         engine
             .append(&CreateAuditEvent {
                 realm_id: realm_id.clone(),
@@ -2648,9 +2174,6 @@ mod tests {
         assert!(valid_after, "chain must stay valid appending after a prune");
     }
 
-    /// U3: deleting the newest events from storage (tail truncation) leaves an
-    /// internally consistent chain, but the persisted signed head still records
-    /// the original count and final hash, so verification must reject it.
     #[test]
     fn tail_truncation_detected_against_persisted_head() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -2677,13 +2200,10 @@ mod tests {
             clock.advance(1_000_000);
         }
 
-        // Baseline: the untouched chain verifies.
         assert!(engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify"));
 
-        // Simulate an attacker truncating the tail: delete the newest primary
-        // event key directly through storage, bypassing the append-only engine.
         let prefix = keys::event_scan_prefix();
         let end = keys::prefix_end(&prefix);
         let entries = storage.scan(&realm_id, &prefix, &end).expect("scan");
@@ -2692,17 +2212,12 @@ mod tests {
             .delete(&realm_id, &newest_key)
             .expect("delete newest event");
 
-        // The remaining events still chain internally, but the signed head
-        // records 5 events ending at the deleted hash — truncation is detected.
         let valid = engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify");
         assert!(!valid, "tail truncation must be detected against the head");
     }
 
-    /// §4.14#4: deleting the chain head along with the events left nothing to
-    /// contradict "this chain is fine". The head-absent branch skipped the
-    /// truncation check entirely, so an erased log verified clean.
     #[test]
     fn deleting_the_chain_head_with_the_events_is_detected() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -2732,8 +2247,6 @@ mod tests {
             .verify_integrity(&realm_id, None, None)
             .expect("verify"));
 
-        // Erase the whole `audit:` namespace for this realm — events, head and
-        // chain key together, the shape a prefix-scoped wipe leaves.
         let prefix = b"audit:".to_vec();
         let end = keys::prefix_end(&prefix);
         for entry in storage.scan(&realm_id, &prefix, &end).expect("scan") {
@@ -2746,9 +2259,6 @@ mod tests {
         assert!(!valid, "a fully erased audit log must not verify clean");
     }
 
-    /// The narrower shape: the head alone is deleted, the events are left. The
-    /// remaining events still chain from genesis, so only the missing head
-    /// gives it away.
     #[test]
     fn deleting_only_the_chain_head_is_detected() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -2785,8 +2295,6 @@ mod tests {
         assert!(!valid, "a missing chain head must not verify clean");
     }
 
-    /// A realm that has never written an audit event has no chain, and that is
-    /// not a tamper signal — the check must not cry wolf on a fresh realm.
     #[test]
     fn a_realm_with_no_audit_events_verifies_clean() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -2806,10 +2314,6 @@ mod tests {
             "a realm with no audit chain has nothing to contradict"
         );
     }
-
-    /// U3 corollary: tampering with the persisted head itself (bad MAC) is a
-    /// tamper signal — verification must fail rather than trusting the forged
-    /// head.
 
     #[test]
     fn forged_chain_head_is_rejected() {
@@ -2837,7 +2341,6 @@ mod tests {
             clock.advance(1_000_000);
         }
 
-        // Overwrite the head with a syntactically valid but unsigned record.
         let forged = serde_json::json!({
             "anchor": GENESIS_HASH,
             "last_hash": "deadbeef",
@@ -2856,9 +2359,6 @@ mod tests {
         assert!(!valid, "a head with an invalid MAC must be rejected");
     }
 
-    /// HEA-1899: a stored event whose value has been silently mutated (e.g. actor
-    /// field overwritten) must be caught by the hash-chain HMAC even after the
-    /// compact binary key encoding change.
     #[test]
     fn tampered_event_value_detected_by_hash_chain() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -2885,7 +2385,6 @@ mod tests {
             clock.advance(1_000_000);
         }
 
-        // Baseline: the untouched chain verifies.
         assert!(
             engine
                 .verify_integrity(&realm_id, None, None)
@@ -2893,8 +2392,6 @@ mod tests {
             "baseline chain must be valid"
         );
 
-        // Simulate an attacker overwriting the first event's actor field in
-        // storage directly, bypassing the append-only engine.
         let prefix = keys::event_scan_prefix();
         let end = keys::prefix_end(&prefix);
         let entries = storage.scan(&realm_id, &prefix, &end).expect("scan");
@@ -2905,17 +2402,14 @@ mod tests {
             .expect("get")
             .expect("event exists");
 
-        // Parse and mutate the actor field (must use binary codec — events are no longer JSON).
         let mut event: AuditEvent = decode_event(&original_bytes).expect("deserialize event");
         event.actor = "attacker".to_string();
         let tampered_bytes = encode_event(&event).expect("serialize tampered event");
 
-        // Write the tampered value back under the same key.
         storage
             .put(&realm_id, &first_key, &tampered_bytes)
             .expect("overwrite event");
 
-        // The chain HMAC must catch the mutation.
         let valid = engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify");
@@ -2929,7 +2423,6 @@ mod tests {
     fn genesis_hash_for_empty_realm() {
         let (engine, realm_id) = setup();
 
-        // First event should chain from genesis
         let event = engine
             .append(&CreateAuditEvent {
                 realm_id: realm_id.clone(),
@@ -2941,27 +2434,16 @@ mod tests {
             })
             .expect("append");
 
-        // Verify the hash was computed using genesis
         assert_ne!(event.integrity_hash, "");
-        // Integrity check should pass
         let valid = engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify");
         assert!(valid);
     }
 
-    // ---------------------------------------------------------------
-    // 25.21 — the audit chain HMAC key is read with the STRICT unwrap
-    // ---------------------------------------------------------------
-
-    /// A KEK distinct from [`OTHER_KEK`], so "wrapped under a different KEK"
-    /// is expressible.
     const ENGINE_KEK: [u8; 32] = [0x11; 32];
-    /// The KEK an attacker (or a mis-restored backup) wrapped the key under.
     const OTHER_KEK: [u8; 32] = [0x22; 32];
 
-    /// Builds an engine over `storage` that wraps its chain key under
-    /// `ENGINE_KEK`.
     fn kek_engine(storage: &Arc<EmbeddedStorageEngine>) -> EmbeddedAuditEngine {
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
         EmbeddedAuditEngine::new(
@@ -2971,7 +2453,6 @@ mod tests {
         .with_kek(Some(ENGINE_KEK))
     }
 
-    /// Fresh storage plus a realm id with no chain key yet.
     fn kek_storage() -> (tempfile::TempDir, Arc<EmbeddedStorageEngine>, RealmId) {
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let config = StorageConfig::dev(temp_dir.path().to_path_buf());
@@ -2979,19 +2460,12 @@ mod tests {
         (temp_dir, storage, RealmId::generate())
     }
 
-    /// Plants `bytes` as the realm's stored chain key, bypassing the engine.
     fn plant_chain_key(storage: &Arc<EmbeddedStorageEngine>, realm_id: &RealmId, bytes: &[u8]) {
         storage
             .put(realm_id, &keys::audit_hmac_key(), bytes)
             .expect("plant chain key");
     }
 
-    /// Site 1 — the append path (`get_realm_hmac_key`).
-    ///
-    /// The lenient unwrap passed any non-`HKEY` blob straight through, so a
-    /// 32-byte plaintext blob written by anyone with storage access became
-    /// *the* chain key: the attacker then knows the HMAC key, can rewrite
-    /// events and re-chain them, and `verify_integrity` reports clean.
     #[test]
     fn append_path_refuses_an_unenveloped_chain_key() {
         let (_dir, storage, realm_id) = kek_storage();
@@ -3006,8 +2480,6 @@ mod tests {
         );
     }
 
-    /// Site 2 — the verify path (`peek_realm_hmac_key`). Same substitution,
-    /// read through the other of the two call sites.
     #[test]
     fn verify_path_refuses_an_unenveloped_chain_key() {
         let (_dir, storage, realm_id) = kek_storage();
@@ -3022,9 +2494,6 @@ mod tests {
         );
     }
 
-    /// A chain key wrapped under a *different* KEK is refused at both sites.
-    /// Pairs with the two tests above: together they cover both ways the
-    /// stored bytes can fail to belong to this deployment's KEK.
     #[test]
     fn both_paths_refuse_a_chain_key_wrapped_under_another_kek() {
         let (_dir, storage, realm_id) = kek_storage();
@@ -3041,9 +2510,6 @@ mod tests {
             .expect_err("verify path must refuse a foreign-KEK chain key");
     }
 
-    /// The refusal is reachable through the public surface, not only through
-    /// the private key loaders: `append` and `verify_integrity` both fail
-    /// rather than silently adopting the substituted key.
     #[test]
     fn public_audit_surface_refuses_a_substituted_chain_key() {
         let (_dir, storage, realm_id) = kek_storage();
@@ -3065,10 +2531,6 @@ mod tests {
             .expect_err("verify_integrity must refuse a substituted chain key");
     }
 
-    /// The companion positive case. A key this engine wrapped itself round
-    /// trips through both sites, so the strict rule cannot be satisfied by
-    /// refusing everything — and a deployment with no KEK at all is
-    /// unaffected.
     #[test]
     fn a_properly_enveloped_chain_key_still_loads() {
         let (_dir, storage, realm_id) = kek_storage();
@@ -3084,8 +2546,6 @@ mod tests {
             "a KEK-configured engine must persist the chain key enveloped"
         );
 
-        // A second engine over the same store reads it back through both
-        // sites without the benefit of the first engine's cache.
         let fresh = kek_engine(&storage);
         assert_eq!(fresh.get_realm_hmac_key(&realm_id).expect("reload"), minted);
         assert_eq!(
@@ -3096,7 +2556,6 @@ mod tests {
             minted
         );
 
-        // No KEK configured: plaintext key material is still legitimate.
         let (_dir2, storage2, realm2) = kek_storage();
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
         let plain = EmbeddedAuditEngine::new(
@@ -3110,9 +2569,6 @@ mod tests {
         );
     }
 
-    // === Restoring archived events (import_events) ==========================
-
-    /// `n` archived events of another store, timestamped `from`, `from + 1`, …
     fn archived_events(realm_id: &RealmId, from: i64, n: i64) -> Vec<AuditEvent> {
         (0..n)
             .map(|i| AuditEvent {
@@ -3135,10 +2591,6 @@ mod tests {
             .expect("query")
     }
 
-    /// Events older than a live realm's own used to be appended with their
-    /// original timestamps, so they sorted before the events they chained
-    /// after and the realm stopped verifying. They now land at the end of the
-    /// chain, stamped with the import time and marked with the original.
     #[test]
     fn importing_older_events_into_a_live_chain_keeps_it_verifiable() {
         let (engine, realm_id, clock) = setup_with_clock();
@@ -3170,14 +2622,12 @@ mod tests {
             assert_eq!(event.id, archived[i].id, "the event id is kept");
         }
 
-        // A live append afterwards still chains on.
         append_n(&engine, &realm_id, 1);
         assert!(engine
             .verify_integrity(&realm_id, None, None)
             .expect("verify"));
     }
 
-    /// Into a realm with no event, archived events keep their original times.
     #[test]
     fn importing_into_an_empty_chain_keeps_original_timestamps() {
         let (engine, realm_id, clock) = setup_with_clock();
@@ -3195,8 +2645,6 @@ mod tests {
             .expect("verify"));
     }
 
-    /// #867: a restore passes the events one at a time. Over several chunks,
-    /// into an empty chain, they keep their times and the chain verifies.
     #[test]
     fn a_streamed_import_takes_the_events_one_chunk_at_a_time() {
         let (engine, realm_id, clock) = setup_with_clock();
@@ -3227,16 +2675,12 @@ mod tests {
             .expect("verify"));
     }
 
-    /// A stream whose events do not match the plan it came with (an older
-    /// event after a newer one) still leaves storage order = chain order: the
-    /// rest of the run is stamped no earlier than what was written.
     #[test]
     fn a_stream_that_breaks_its_plan_keeps_the_chain_in_order() {
         let (engine, realm_id, clock) = setup_with_clock();
         clock.set(Timestamp::from_micros(9_000_000));
         let n = i64::try_from(IMPORT_CHUNK + 3).expect("small");
         let mut archived = archived_events(&realm_id, 1_000, n);
-        // The plan sees an ascending run; the stream swaps two events.
         let plan = crate::audit::AuditImportPlan::of(&archived);
         archived.swap(IMPORT_CHUNK, IMPORT_CHUNK + 1);
         let outcome = engine
@@ -3300,7 +2744,6 @@ mod tests {
         );
     }
 
-    /// Importing the same archive twice adds nothing the second time.
     #[test]
     fn re_importing_the_same_events_adds_no_duplicate() {
         let (engine, realm_id, clock) = setup_with_clock();
@@ -3321,8 +2764,6 @@ mod tests {
             .expect("verify"));
     }
 
-    /// #581: a finished import does not leave its realm's import lock in
-    /// memory, one for each realm that was ever imported.
     #[test]
     fn finished_imports_do_not_keep_one_import_lock_per_realm() {
         let (engine, _, clock) = setup_with_clock();
@@ -3345,8 +2786,6 @@ mod tests {
         );
     }
 
-    /// An imported event is part of the chain like any other: editing it in
-    /// storage afterwards is detected.
     #[test]
     fn a_tampered_imported_event_is_detected() {
         let (engine, realm_id, clock) = setup_with_clock();
@@ -3391,7 +2830,6 @@ mod property_tests {
     use proptest::prelude::*;
     use std::sync::Arc;
 
-    /// Strategy for generating a random `AuditAction`.
     fn arb_action() -> impl Strategy<Value = AuditAction> {
         prop_oneof![
             Just(AuditAction::UserCreated),
@@ -3416,28 +2854,20 @@ mod property_tests {
         ]
     }
 
-    /// Strategy for a random audit event request.
     #[allow(dead_code)]
     fn arb_create_event(realm_id: RealmId) -> impl Strategy<Value = CreateAuditEvent> {
-        (
-            "[a-z]{3,8}", // actor
-            arb_action(),
-            "[a-z]{3,8}",      // resource_type
-            "[a-z0-9_]{3,12}", // resource_id
+        ("[a-z]{3,8}", arb_action(), "[a-z]{3,8}", "[a-z0-9_]{3,12}").prop_map(
+            move |(actor, action, resource_type, resource_id)| CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor,
+                action,
+                resource_type,
+                resource_id,
+                metadata: None,
+            },
         )
-            .prop_map(move |(actor, action, resource_type, resource_id)| {
-                CreateAuditEvent {
-                    realm_id: realm_id.clone(),
-                    actor,
-                    action,
-                    resource_type,
-                    resource_id,
-                    metadata: None,
-                }
-            })
     }
 
-    // Property: event count equals mutation count
     proptest! {
         #[test]
         fn event_count_matches_mutation_count(
@@ -3474,7 +2904,6 @@ mod property_tests {
         }
     }
 
-    // Property: events are strictly ordered by timestamp
     proptest! {
         #[test]
         fn events_strictly_ordered_by_timestamp(
@@ -3501,7 +2930,6 @@ mod property_tests {
                         metadata: None,
                     })
                     .expect("append");
-                // Advance clock between events to ensure distinct timestamps
                 clock.advance(1_000);
             }
 
@@ -3509,7 +2937,6 @@ mod property_tests {
                 .query(&AuditQuery::for_realm(realm_id))
                 .expect("query");
 
-            // Verify strict ordering
             for i in 1..events.len() {
                 prop_assert!(
                     events[i].timestamp > events[i - 1].timestamp,
@@ -3522,10 +2949,6 @@ mod property_tests {
     }
 }
 
-/// A restore's audit import must never stall the realm's live audit writes
-/// for its whole duration: live writes run on Tokio workers and take the
-/// realm's `std` chain lock, so an import holding it across every chunk's
-/// fsync — up to a 4 GiB archive — pinned workers until the runtime froze.
 #[cfg(test)]
 mod import_concurrency_tests {
     use super::*;
@@ -3538,15 +2961,11 @@ mod import_concurrency_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// Parks the first `await_batch_durable` after it is armed — the import's
-    /// first chunk waiting for its fsync — until released.
     struct ParkingStorage {
         inner: Arc<dyn StorageEngine>,
         armed: AtomicBool,
         parked: Mutex<Option<mpsc::Sender<()>>>,
         release: Mutex<Option<mpsc::Receiver<()>>>,
-        /// When set, the number of `enqueue_batch` calls that still succeed;
-        /// the next one fails with an I/O error.
         enqueues_before_failure: Mutex<Option<usize>>,
     }
 
@@ -3674,10 +3093,6 @@ mod import_concurrency_tests {
         }
     }
 
-    /// Runs one import of `IMPORT_CHUNK * 2 + 7` archived events (three
-    /// chunks), parks it on its first chunk's fsync, and appends one live
-    /// event meanwhile: the live append must complete within a bound while
-    /// the import is parked, and the chain must verify afterwards.
     fn live_write_during_import(prime_live_chain: bool) {
         let dir = tempfile::tempdir().expect("temp dir");
         let inner = Arc::new(
@@ -3749,8 +3164,6 @@ mod import_concurrency_tests {
             "every imported event and every live write is stored"
         );
 
-        // A later live write still chains on, and re-importing the archive
-        // adds nothing.
         engine.append(&live_event(&realm_id)).expect("after");
         let again = engine.import_events(&realm_id, &events).expect("re-import");
         assert_eq!((again.imported, again.duplicates), (0, events.len() as u64));
@@ -3759,10 +3172,6 @@ mod import_concurrency_tests {
             .expect("verify"));
     }
 
-    /// A chunk that fails after earlier chunks were written leaves those
-    /// chunks durable and chained — so the realm's chain anchor must record
-    /// that it has a chain, or a later wipe of the realm's audit log could not
-    /// be told from a realm that never had one.
     #[test]
     fn a_failed_later_chunk_still_records_the_chain_anchor() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -3809,22 +3218,17 @@ mod import_concurrency_tests {
             .expect("verify"));
     }
 
-    /// Into a realm with events: every imported event is re-stamped.
     #[test]
     fn a_live_audit_write_is_not_blocked_by_an_import_into_a_live_chain() {
         live_write_during_import(true);
     }
 
-    /// Into an empty realm: the first chunk keeps its original (past)
-    /// timestamps; once a live write lands between chunks, the rest are
-    /// re-stamped after it, so storage order stays chain order.
     #[test]
     fn a_live_audit_write_is_not_blocked_by_an_import_into_an_empty_chain() {
         live_write_during_import(false);
     }
 }
 
-/// #644: the audit list reads only what one page needs.
 #[cfg(test)]
 mod bounded_read_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3837,8 +3241,6 @@ mod bounded_read_tests {
     const HOUR: i64 = 3_600_000_000;
     const DAY: i64 = 24 * HOUR;
 
-    /// Counts every entry that a read returns: one per `get`, one per
-    /// scanned or visited entry. Writes go to the inner engine unchanged.
     struct EntryCountingStorage {
         inner: Arc<dyn StorageEngine>,
         entries_read: AtomicUsize,
@@ -3976,7 +3378,6 @@ mod bounded_read_tests {
     }
 
     impl Fixture {
-        /// Appends one event at `at`, by `actor`, and returns its timestamp.
         fn append_at(&self, at: i64, actor: &str, action: AuditAction) -> Timestamp {
             self.clock.set(Timestamp::from_micros(at));
             self.engine
@@ -3992,9 +3393,6 @@ mod bounded_read_tests {
                 .timestamp
         }
 
-        /// 30 days of events, 4 per hour (2,880 events). Actors and actions
-        /// alternate. Returns the timestamps in append order and leaves the
-        /// clock just after the last event.
         fn thirty_busy_days(&self) -> Vec<Timestamp> {
             let start = 400 * DAY;
             let mut stamps = Vec::new();
@@ -4040,8 +3438,6 @@ mod bounded_read_tests {
         let read = f.storage.take();
 
         assert_eq!(stamps_of(&events), newest_first(&stamps, 50));
-        // The 1-hour window holds 4 events and the 1-day window 96, so the
-        // page comes from the last day: 96 entries, not 2,880.
         assert!(
             read <= 120,
             "one page of 50 read {read} entries of a 2,880-event log"
@@ -4066,7 +3462,6 @@ mod bounded_read_tests {
 
         assert_eq!(stamps_of(&events), newest_first(&alice, 20));
         assert!(events.iter().all(|e| e.actor == "alice"));
-        // One day holds 48 index entries of alice; each hit adds one event read.
         assert!(read <= 120, "an actor page of 20 read {read} entries");
     }
 
@@ -4108,7 +3503,6 @@ mod bounded_read_tests {
             })
             .expect("recent");
 
-        // [stamps[2], stamps[7]) newest first: events 7..=3 by number.
         let expected: Vec<Timestamp> = stamps[2..7].iter().rev().copied().collect();
         assert_eq!(stamps_of(&events), expected);
     }
@@ -4135,8 +3529,6 @@ mod bounded_read_tests {
     #[test]
     fn recent_fills_a_page_across_window_edges_without_repeats() {
         let f = fixture();
-        // One event in each window: 30 min, 12 h, 3 days, 20 days, 200 days
-        // and 600 days before now.
         let now = 1_000 * DAY;
         let ages = [600 * DAY, 200 * DAY, 20 * DAY, 3 * DAY, 12 * HOUR, HOUR / 2];
         let stamps: Vec<Timestamp> = ages
@@ -4205,8 +3597,6 @@ mod bounded_read_tests {
         let forward = f.engine.query(&query).expect("query");
         let newest = f.engine.recent(&query).expect("recent");
 
-        // Events 0 and 3 carry the tool. A limit applied before the filter
-        // would keep events 0 and 1 and return only event 0.
         let ids = |events: &[AuditEvent]| -> Vec<String> {
             events.iter().map(|e| e.resource_id.clone()).collect()
         };
@@ -4258,7 +3648,6 @@ mod bounded_read_tests {
     }
 }
 
-/// #836: an audit append is not refused by the single-node write limit.
 #[cfg(test)]
 mod write_limit_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4271,9 +3660,6 @@ mod write_limit_tests {
         StorageError,
     };
 
-    /// A store whose write limit fills when `full` is set: it then refuses
-    /// every write as the single-node write limit does, except an audit
-    /// batch, which a write limit admits above the limit.
     struct LimitFullStorage {
         inner: Arc<dyn StorageEngine>,
         full: AtomicBool,
@@ -4353,10 +3739,6 @@ mod write_limit_tests {
         }
     }
 
-    /// #836 round A: with the write limit full, `token_refreshed` events were
-    /// lost (`Audit append failed (non-blocking)`) while the refreshes
-    /// succeeded. An append goes through `enqueue_audit_batch`, which a write
-    /// limit admits above the limit.
     #[test]
     fn an_append_uses_the_audit_batch_that_the_write_limit_admits() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -4381,7 +3763,6 @@ mod write_limit_tests {
             resource_id: session.to_string(),
             metadata: None,
         };
-        // The realm's first event writes its HMAC key and chain anchor once.
         engine.append(&refresh("s-0")).expect("first event");
         storage.full.store(true, Ordering::SeqCst);
 

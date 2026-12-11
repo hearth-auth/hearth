@@ -1,74 +1,3 @@
-//! Backup and restore: archive format, manifest, and typed record wrappers.
-//!
-//! # Archive layout
-//!
-//! Archives use the `.hearth-backup` extension. Each archive is a
-//! zstd-compressed tar containing:
-//!
-//! ```text
-//! realms/<realm-slug>/realm.json
-//! realms/<realm-slug>/signing_key.json   (AES-256-GCM encrypted)
-//! realms/<realm-slug>/id_token_signing_key.json           (RS256 ID-token key; encrypted)
-//! realms/<realm-slug>/audit_chain.json   (optional, with audit.ndjson)
-//! realms/<realm-slug>/audit.ndjson       (optional)
-//! realms/<realm-slug>/users.ndjson       (each user with its password credential)
-//! realms/<realm-slug>/mfa_factors.ndjson
-//! realms/<realm-slug>/clients.ndjson
-//! realms/<realm-slug>/permissions.ndjson
-//! realms/<realm-slug>/roles.ndjson
-//! realms/<realm-slug>/groups.ndjson
-//! realms/<realm-slug>/organizations.ndjson
-//! realms/<realm-slug>/assignments.ndjson
-//! realms/<realm-slug>/group_memberships.ndjson
-//! realms/<realm-slug>/organization_memberships.ndjson
-//! realms/<realm-slug>/consents.ndjson
-//! realms/<realm-slug>/agents.ndjson
-//! realms/<realm-slug>/identity_providers.ndjson
-//! realms/<realm-slug>/federation_links.ndjson
-//! realms/<realm-slug>/webhook_subscriptions.ndjson (with signing secrets)
-//! realms/<realm-slug>/saml_signing_key.json     (AES-256-GCM encrypted)
-//! realms/<realm-slug>/scim_mappings.ndjson
-//! realms/<realm-slug>/invitations.ndjson
-//! realms/<realm-slug>/revocations.ndjson   (revoked JTIs, blocked DPoP keys, revoked AAT JTIs, RA generations, spent RA markers)
-//! realms/<realm-slug>/retiring_signing_keys.json (AES-256-GCM encrypted)
-//! realms/<realm-slug>/retiring_id_token_signing_keys.json (encrypted)
-//! realms/<realm-slug>/scopes.ndjson
-//! manifest.json
-//! ```
-//!
-//! The members of a realm come in the order a restore imports them (#867),
-//! so that a restore reads the archive in one pass after its check pass.
-//!
-//! Empty sections are omitted, so an absent member means "none of these
-//! existed".
-//!
-//! Every member is encrypted with the archive DEK in chunks of 64 KiB (see
-//! [`EncryptWriter`] for the layout), so that a backup holds one chunk of a
-//! member in memory and not the whole member (#866). See [`UNEXPORTED_FAMILIES`] for the entity families this list
-//! deliberately or accidentally leaves out.
-//!
-//! The manifest is always the **last** entry so that checksums for all
-//! preceding files can be included in it.
-//!
-//! # Usage
-//!
-//! ```no_run
-//! use std::path::Path;
-//! use hearth::backup::{BackupArchive, BackupManifest, RealmManifest};
-//!
-//! let path = Path::new("snapshot.hearth-backup");
-//!
-//! // Write
-//! let mut writer = BackupArchive::create(path).unwrap();
-//! writer.add_file("realms/acme/users.ndjson", b"{\"id\":\"user_1\"}\n").unwrap();
-//! let manifest = BackupManifest::new(vec![]);
-//! writer.finish(manifest).unwrap();
-//!
-//! // Read
-//! let reader = BackupArchive::open(path).unwrap();
-//! println!("{} realms", reader.realms().len());
-//! ```
-
 mod encryption;
 mod error;
 mod export;
@@ -105,34 +34,13 @@ use std::path::{Path, PathBuf};
 use hex::encode as hex_encode;
 use sha2::{Digest, Sha256};
 
-/// One entity family a `.hearth-backup` archive does **not** carry.
-///
-/// See [`UNEXPORTED_FAMILIES`].
 #[derive(Clone, Copy, Debug)]
 pub struct UnexportedFamily {
-    /// Human name of the family, as an operator would say it.
     pub family: &'static str,
-    /// The archive member it would occupy if it were exported. Nothing writes
-    /// this member today; the name is what the liveness test in this module
-    /// checks against the importer's allowlist.
     pub member: &'static str,
-    /// What a restore loses because the family is absent.
     pub consequence: &'static str,
 }
 
-/// Every entity family an archive does not carry, and what a restore loses.
-///
-/// The importer fails closed on an *unrecognized* member but has nothing to say
-/// about a *missing category*: its allowlist is the union of what the exporter
-/// writes, so a family nobody exports is a family nobody misses (audit re-run
-/// 23.5). Until each family round-trips, `backup create` and `backup restore`
-/// print this list, so an operator is told what the archive does not hold at
-/// the moment it matters rather than discovering it after a disaster.
-///
-/// This is a *disclosure*, not a fix. Closing a family means adding an export
-/// and an import for it; when that happens, delete its row here and the
-/// liveness test `unexported_families_are_really_unexported` will confirm the
-/// list and the archive still agree.
 pub const UNEXPORTED_FAMILIES: &[UnexportedFamily] = &[UnexportedFamily {
     family: "sessions",
     member: "sessions.ndjson",
@@ -152,22 +60,11 @@ pub const UNEXPORTED_FAMILIES: &[UnexportedFamily] = &[UnexportedFamily {
                       key) after restoring an older archive.",
 }];
 
-/// Entry point for creating and opening `.hearth-backup` archives.
-///
-/// Archives are zstd-compressed tarballs. Use [`create`](Self::create) to
-/// build a new archive and [`open`](Self::open) to inspect an existing one.
 pub struct BackupArchive;
 
 impl BackupArchive {
-    /// Creates a new archive at `path` and returns a streaming [`ArchiveWriter`].
-    ///
-    /// The caller adds realm data files with [`ArchiveWriter::add_file`], then
-    /// calls [`ArchiveWriter::finish`] to write `manifest.json` (including the
-    /// computed checksums) as the final tar entry and close the zstd stream.
     pub fn create(path: &Path) -> Result<ArchiveWriter, BackupError> {
         let file = std::fs::File::create(path)?;
-        // Synced as it is written, so that the archive never queues more
-        // than one window in front of a WAL sync on the same disk (#891).
         let file = synced_writer::SyncedWriter::for_file(file)?;
         let encoder = zstd::Encoder::new(file, 0)?;
         let builder = tar::Builder::new(encoder);
@@ -177,20 +74,6 @@ impl BackupArchive {
         })
     }
 
-    /// Opens an existing archive at `path` and reads its `manifest.json`.
-    ///
-    /// Returns an [`ArchiveReader`] whose [`manifest`](ArchiveReader::manifest)
-    /// field is populated. Use [`ArchiveReader::verify_checksums`] to validate
-    /// file integrity.
-    ///
-    /// Returns [`BackupError::UnsupportedVersion`] when the archive's
-    /// `format_version` is not exactly [`MANIFEST_VERSION`] — an *older*
-    /// archive is rejected by the same branch as a newer one.
-    ///
-    /// The reader reopens `path` for every read, so two reads may see two
-    /// different files. That is fine for inspecting or verifying an archive;
-    /// anything that verifies and then imports must use
-    /// [`open_private_copy`](Self::open_private_copy) instead.
     pub fn open(path: &Path) -> Result<ArchiveReader, BackupError> {
         let manifest = read_manifest(path)?;
         if manifest.format_version != MANIFEST_VERSION {
@@ -202,24 +85,6 @@ impl BackupArchive {
         })
     }
 
-    /// Copies the archive at `path` into an anonymous temporary file and opens
-    /// the copy. Every later read comes from that copy, never from `path`.
-    ///
-    /// Use this — not [`open`](Self::open) — whenever the archive is checked
-    /// and then acted on, as a restore is: the signature and checksums are
-    /// verified in one pass and the members imported in another. A reader from
-    /// [`open`](Self::open) reopens `path` for each pass, so anyone able to
-    /// write `path` could replace the archive after it was verified and have
-    /// the replacement imported. The copy is unlinked from the moment it is
-    /// created (`tempfile::tempfile`), so nothing else can name it, let alone
-    /// change it.
-    ///
-    /// The copy lives in the system temporary directory and needs as much free
-    /// space there as the (compressed) archive occupies.
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open), plus any I/O error making the copy.
     pub fn open_private_copy(path: &Path) -> Result<ArchiveReader, BackupError> {
         let mut source = std::fs::File::open(path)?;
         let mut copy = tempfile::tempfile()?;
@@ -227,16 +92,6 @@ impl BackupArchive {
         Self::from_file(copy)
     }
 
-    /// Opens an archive held in `file`, reading it from the start.
-    ///
-    /// Every read goes through this handle; no path is ever reopened. The
-    /// caller must make sure nothing else can write the file while the reader
-    /// lives — an anonymous `tempfile::tempfile()` the caller filled itself is
-    /// the intended source (see [`open_private_copy`](Self::open_private_copy)).
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open).
     pub fn from_file(mut file: std::fs::File) -> Result<ArchiveReader, BackupError> {
         file.seek(SeekFrom::Start(0))?;
         let manifest = manifest_from(&mut file)?;
@@ -250,45 +105,21 @@ impl BackupArchive {
     }
 }
 
-/// Streaming writer for a `.hearth-backup` archive.
-///
-/// Obtained via [`BackupArchive::create`]. Add realm data files with
-/// [`add_file`](Self::add_file), then call [`finish`](Self::finish) to
-/// write the manifest and seal the archive.
 pub struct ArchiveWriter {
     builder: tar::Builder<zstd::Encoder<'static, synced_writer::SyncedWriter<std::fs::File>>>,
     checksums: BTreeMap<String, String>,
 }
 
 impl ArchiveWriter {
-    /// Bytes of the archive file written since its last sync.
     #[cfg(test)]
     fn unsynced(&self) -> u64 {
         self.builder.get_ref().get_ref().unsynced()
     }
 
-    /// Appends `data` at `archive_path` inside the archive.
-    ///
-    /// The SHA-256 checksum of `data` is recorded and later written into
-    /// `manifest.json` by [`finish`](Self::finish).
-    ///
-    /// `archive_path` must be an archive-relative POSIX path, e.g.
-    /// `realms/my-realm/users.ndjson`.
     pub fn add_file(&mut self, archive_path: &str, data: &[u8]) -> Result<(), BackupError> {
         self.add_reader(archive_path, data.len() as u64, data)
     }
 
-    /// Appends `size` bytes from `data` at `archive_path` inside the archive,
-    /// without holding them in memory (#866).
-    ///
-    /// The SHA-256 checksum is computed while the bytes are copied, and
-    /// written into `manifest.json` by [`finish`](Self::finish).
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Io`] when `data` cannot be read, gives other than
-    /// `size` bytes, or the archive cannot be written. The archive is not
-    /// usable after an error.
     pub fn add_reader(
         &mut self,
         archive_path: &str,
@@ -301,9 +132,6 @@ impl ArchiveWriter {
         header.set_mtime(0);
         header.set_cksum();
 
-        // `take`: never more than the header says. `tar` does not check that
-        // it got as many bytes as the header says, so the count is checked
-        // here.
         let mut hashing = HashingReader::new(data.take(size));
         self.builder
             .append_data(&mut header, archive_path, &mut hashing)?;
@@ -321,25 +149,10 @@ impl ArchiveWriter {
         Ok(())
     }
 
-    /// Writes `manifest.json` with accumulated checksums and finalises the archive.
-    ///
-    /// The `manifest`'s `checksums` field is replaced with the checksums
-    /// accumulated from all prior [`add_file`](Self::add_file) calls, so
-    /// the caller need not populate it manually.
-    ///
-    /// Returns [`BackupError::Crypto`] when `sections_encrypted=true` but the
-    /// required DEK fields are absent or inconsistent.
     pub fn finish(self, manifest: BackupManifest) -> Result<(), BackupError> {
         self.finish_inner(manifest, None)
     }
 
-    /// Like [`finish`](Self::finish), but signs the manifest with `key` once
-    /// its checksums are known, so a restore can authenticate the archive
-    /// against `security.backup.verify_key` (A-30).
-    ///
-    /// # Errors
-    ///
-    /// As [`finish`](Self::finish).
     pub fn finish_signed(
         self,
         manifest: BackupManifest,
@@ -366,8 +179,6 @@ impl ArchiveWriter {
             ));
         }
         manifest.checksums = self.checksums;
-        // The signature covers the checksums, so it must be computed after
-        // they are set — and any stale signature must not survive.
         manifest.detached_signature_b64 = None;
         if let Some(key) = signer {
             key.sign_manifest(&mut manifest)?;
@@ -384,41 +195,26 @@ impl ArchiveWriter {
         self.builder
             .append_data(&mut header, "manifest.json", manifest_bytes.as_slice())?;
 
-        // Finalise tar (writes EOF blocks), then flush the zstd frame.
         let encoder = self.builder.into_inner()?;
         encoder.finish()?;
         Ok(())
     }
 }
 
-/// The visitor of [`ArchiveReader::visit_realm_members`] and
-/// [`ArchiveReader::visit_members_in_order`]: it gets the archive path of a
-/// member and a stream of the member's raw bytes.
 pub type MemberVisitor<'a> = dyn FnMut(&str, &mut dyn Read) -> Result<(), BackupError> + 'a;
 
-/// Reader for an existing `.hearth-backup` archive.
-///
-/// Obtained via [`BackupArchive::open`], [`BackupArchive::open_private_copy`]
-/// or [`BackupArchive::from_file`]. The `manifest` field is populated
-/// on construction from the embedded `manifest.json`.
 #[derive(Debug)]
 pub struct ArchiveReader {
-    /// The parsed manifest from `manifest.json`.
     pub manifest: BackupManifest,
     source: ArchiveSource,
 }
 
-/// Where an [`ArchiveReader`] reads its bytes from.
 #[derive(Debug)]
 enum ArchiveSource {
-    /// Reopened by path on every read ([`BackupArchive::open`]).
     Path(PathBuf),
-    /// One handle, rewound for every read ([`BackupArchive::from_file`]). The
-    /// lock serialises passes, which would otherwise share the file offset.
     Pinned(std::sync::Mutex<std::fs::File>),
 }
 
-/// A [`Read`] over a pinned archive file, holding its lock for one pass.
 struct PinnedRead<'a>(std::sync::MutexGuard<'a, std::fs::File>);
 
 impl Read for PinnedRead<'_> {
@@ -428,7 +224,6 @@ impl Read for PinnedRead<'_> {
 }
 
 impl ArchiveSource {
-    /// Returns a reader positioned at the start of the archive.
     fn reader(&self) -> Result<Box<dyn Read + '_>, BackupError> {
         match self {
             Self::Path(path) => Ok(Box::new(std::fs::File::open(path)?)),
@@ -444,16 +239,10 @@ impl ArchiveSource {
 }
 
 impl ArchiveReader {
-    /// Returns the realm entries from the manifest.
     pub fn realms(&self) -> &[RealmManifest] {
         &self.manifest.realms
     }
 
-    /// Reads the raw bytes of a single file from the archive by its archive-relative path.
-    ///
-    /// Returns `None` when no entry with that path exists. Opens a fresh
-    /// decoder on every call — use [`read_all_realm_files`](Self::read_all_realm_files)
-    /// when reading multiple files for the same realm.
     pub fn read_file(&self, archive_path: &str) -> Result<Option<Vec<u8>>, BackupError> {
         let decoder = zstd::Decoder::new(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
@@ -469,13 +258,6 @@ impl ArchiveReader {
         Ok(None)
     }
 
-    /// Reads all files for a realm in a single archive pass.
-    ///
-    /// Returns a map from archive-relative path to raw bytes for every entry
-    /// under `realms/<slug>/`. The map holds the whole realm, so it is for
-    /// tests and tools that inspect small archives: a restore streams the
-    /// members with [`visit_realm_members`](Self::visit_realm_members) and
-    /// [`visit_members_in_order`](Self::visit_members_in_order) (#867).
     pub fn read_all_realm_files(
         &self,
         slug: &str,
@@ -496,16 +278,6 @@ impl ArchiveReader {
         Ok(out)
     }
 
-    /// Calls `visit` with the path and the raw bytes of every member under
-    /// `realms/<slug>/`, in archive order, in one pass over the archive.
-    ///
-    /// `visit` reads the member as a stream: nothing is held in memory but
-    /// the decompression buffers. A member that `visit` does not read to its
-    /// end is skipped.
-    ///
-    /// # Errors
-    ///
-    /// The first error of `visit`, or of reading the archive.
     pub fn visit_realm_members(
         &self,
         slug: &str,
@@ -524,19 +296,6 @@ impl ArchiveReader {
         Ok(())
     }
 
-    /// Calls `visit` with the raw bytes of each member in `paths`, in the
-    /// order of `paths`, as streams (#867).
-    ///
-    /// One pass over the archive visits the members that come in the archive
-    /// in the order of `paths`; a member that comes before the one visited
-    /// last starts a new pass. An archive written in the order of `paths`
-    /// is read once. Each path must be in the archive once.
-    ///
-    /// # Errors
-    ///
-    /// The first error of `visit` or of reading the archive, and
-    /// [`BackupError::MissingMembers`] when a pass from the start of the
-    /// archive does not find the next path.
     pub fn visit_members_in_order(
         &self,
         paths: &[String],
@@ -567,25 +326,6 @@ impl ArchiveReader {
         Ok(())
     }
 
-    /// Reads every non-manifest entry from the archive, validates its SHA-256
-    /// checksum against the manifest, and reconciles the manifest's file list
-    /// with the archive's contents **in both directions**.
-    ///
-    /// Returns the number of files actually read and verified — not the size of
-    /// the manifest's checksum map, which is what the CLI used to print.
-    ///
-    /// # Errors
-    ///
-    /// - [`BackupError::ChecksumMismatch`] — a file's content changed.
-    /// - [`BackupError::MissingMembers`] — the manifest checksums a file the
-    ///   archive does not carry. This walked past silently before: the loop
-    ///   iterated the tar, so a *deleted* member was never visited and never
-    ///   missed. `hearth backup verify` answered "OK — all checksums match"
-    ///   over an archive whose `users.ndjson` had been removed, and `restore`
-    ///   then exited 0 having created zero users (audit re-run 23.5, B-3).
-    /// - [`BackupError::UnchecksummedMember`] — the archive carries a file the
-    ///   manifest does not list. [`ArchiveWriter::add_file`] checksums every
-    ///   member it appends, so an unlisted one was added after sealing.
     pub fn verify_checksums(&self) -> Result<usize, BackupError> {
         let decoder = zstd::Decoder::new(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
@@ -602,7 +342,6 @@ impl ArchiveReader {
             let Some(expected) = self.manifest.checksums.get(&entry_path) else {
                 return Err(BackupError::UnchecksummedMember { path: entry_path });
             };
-            // Hashed as it is read: a member is never held whole (#866).
             let mut hashing = HashingReader::new(&mut entry);
             std::io::copy(&mut hashing, &mut std::io::sink())?;
             let actual = hashing.hex_digest();
@@ -635,12 +374,10 @@ impl ArchiveReader {
     }
 }
 
-/// Extracts and parses `manifest.json` from the archive at `path`.
 fn read_manifest(path: &Path) -> Result<BackupManifest, BackupError> {
     manifest_from(std::fs::File::open(path)?)
 }
 
-/// Extracts and parses `manifest.json` from an archive stream.
 fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
     let decoder = zstd::Decoder::new(source)?;
     let mut archive = tar::Archive::new(decoder);
@@ -658,14 +395,11 @@ fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
     Err(BackupError::ManifestNotFound)
 }
 
-/// Returns the lowercase hex-encoded SHA-256 digest of `data`.
 #[cfg(test)]
 fn sha256_hex(data: &[u8]) -> String {
     hex_encode(Sha256::digest(data))
 }
 
-/// A [`Read`] that computes the SHA-256 digest and the count of the bytes
-/// read through it.
 struct HashingReader<R: Read> {
     inner: R,
     hasher: Sha256,
@@ -681,7 +415,6 @@ impl<R: Read> HashingReader<R> {
         }
     }
 
-    /// The lowercase hex-encoded SHA-256 digest of the bytes read so far.
     fn hex_digest(&self) -> String {
         hex_encode(self.hasher.clone().finalize())
     }
@@ -724,7 +457,6 @@ mod tests {
         }
     }
 
-    /// `len` bytes that zstd cannot compress, as encrypted members are.
     fn incompressible(len: usize) -> Vec<u8> {
         let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
         (0..len)
@@ -737,9 +469,6 @@ mod tests {
             .collect()
     }
 
-    // #891: an archive left to the kernel's writeback put gigabytes in front
-    // of every WAL sync on the same disk, and the write limit refused the
-    // writes of other requests. The archive is synced as it is written.
     #[test]
     fn an_archive_is_synced_as_it_is_written() {
         use super::synced_writer::SYNC_WINDOW;
@@ -810,10 +539,6 @@ mod tests {
         reader.verify_checksums().expect("checksums valid");
     }
 
-    /// Rewrites the archive at `src` into `dst`, passing every member through
-    /// `transform`. Returning `None` drops that member. `manifest.json` is
-    /// passed through like any other entry, so a caller can leave it stale on
-    /// purpose — which is exactly what an archive tamperer does.
     fn repack<F>(src: &Path, dst: &Path, transform: F)
     where
         F: Fn(&str, Vec<u8>) -> Option<Vec<u8>>,
@@ -847,8 +572,6 @@ mod tests {
             .expect("finish");
     }
 
-    /// Rewrites the archive at `path` in place with `name` appended, leaving
-    /// `manifest.json` untouched.
     fn append_member(path: &Path, name: &str, bytes: &[u8]) {
         let mut all: Vec<(String, Vec<u8>)> = Vec::new();
         let decoder = zstd::Decoder::new(std::fs::File::open(path).expect("open")).expect("dec");
@@ -881,7 +604,6 @@ mod tests {
             .expect("finish");
     }
 
-    /// Writes a two-member archive at `path` and returns it sealed.
     fn two_member_archive(path: &Path) {
         let mut writer = BackupArchive::create(path).expect("create");
         writer
@@ -893,14 +615,6 @@ mod tests {
         writer.finish(sample_manifest()).expect("finish");
     }
 
-    /// A member deleted from the archive must be an integrity failure.
-    ///
-    /// `verify_checksums` walked the entries *present in the tar*, so a file
-    /// that was not there was never iterated and its absence was not an error.
-    /// Removing `users.ndjson` from a real archive left `hearth backup verify`
-    /// printing `OK — all checksums match (15 files verified)` and `restore`
-    /// exiting 0 with `users — created: 0`: two commands in a row reporting
-    /// success over a realm nobody can log in to (audit re-run 23.5, B-3).
     #[test]
     fn verify_rejects_an_archive_missing_a_file_the_manifest_lists() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -908,8 +622,6 @@ mod tests {
         let elided = dir.path().join("elided.hearth-backup");
         two_member_archive(&good);
 
-        // Control: the unmodified archive verifies, so any failure below is
-        // attributable to the elision and not to the repack.
         let verified = BackupArchive::open(&good)
             .expect("open good")
             .verify_checksums()
@@ -939,11 +651,6 @@ mod tests {
         );
     }
 
-    /// An archive member the manifest does not checksum must be refused.
-    ///
-    /// `add_file` records a checksum for every member it appends, so an
-    /// unlisted member was added after the archive was sealed. The old loop
-    /// silently ignored it: `if let Some(expected) = …` simply fell through.
     #[test]
     fn verify_rejects_an_archive_member_the_manifest_does_not_list() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -951,8 +658,6 @@ mod tests {
         let padded = dir.path().join("padded.hearth-backup");
         two_member_archive(&good);
 
-        // Smuggle a member in without touching the manifest, exactly as an
-        // editor of a sealed archive would.
         std::fs::copy(&good, &padded).expect("copy");
         append_member(
             &padded,
@@ -970,14 +675,6 @@ mod tests {
         );
     }
 
-    /// Every family [`UNEXPORTED_FAMILIES`] warns about must still be absent.
-    ///
-    /// The list is a promise to operators about what their archive does not
-    /// hold. When someone teaches the exporter to write one of these members,
-    /// the warning becomes a lie — so the member names are checked against the
-    /// importer's allowlist, which is kept in step with what the exporter
-    /// writes. A failure here means: delete that row from
-    /// `UNEXPORTED_FAMILIES`, because the family now round-trips.
     #[test]
     fn unexported_families_are_really_unexported() {
         for family in UNEXPORTED_FAMILIES {
@@ -1003,7 +700,6 @@ mod tests {
 
     #[test]
     fn sha256_hex_is_stable() {
-        // SHA-256 of the empty string is well-known.
         let digest = sha256_hex(b"");
         assert_eq!(
             digest,
@@ -1016,7 +712,6 @@ mod tests {
         let tmp = NamedTempFile::new().expect("tempfile");
         let path = tmp.path();
 
-        // Write an archive with no manifest.json entry.
         let file = std::fs::File::create(path).expect("create");
         let encoder = zstd::Encoder::new(file, 0).expect("encoder");
         let builder = tar::Builder::new(encoder);
@@ -1027,7 +722,6 @@ mod tests {
         assert!(matches!(err, BackupError::ManifestNotFound));
     }
 
-    /// Writes a one-member archive at `path` whose `users.ndjson` is `users`.
     fn write_one_member(path: &Path, users: &[u8]) {
         let mut writer = BackupArchive::create(path).expect("create");
         writer
@@ -1036,10 +730,6 @@ mod tests {
         writer.finish(sample_manifest()).expect("finish");
     }
 
-    /// A restore authenticates an archive, then reads it again to import it.
-    /// `ArchiveReader` used to reopen the source path on every read, so anyone
-    /// able to write that path could swap the file between the check and the
-    /// import. A private copy pins the bytes that were checked.
     #[test]
     fn private_copy_is_unaffected_by_later_changes_to_the_source() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1048,8 +738,6 @@ mod tests {
 
         let reader = BackupArchive::open_private_copy(&path).expect("open copy");
 
-        // Replace the source, in place, with a different but internally
-        // consistent archive — the swap an attacker would make.
         write_one_member(&path, b"{\"id\":\"swapped\"}\n");
         assert_eq!(reader.verify_checksums().expect("copy intact"), 1);
         let files = reader
@@ -1063,7 +751,6 @@ mod tests {
             "reads must come from the bytes that were opened, not the path"
         );
 
-        // Removing the source does not matter either.
         std::fs::remove_file(&path).expect("remove source");
         assert_eq!(
             reader

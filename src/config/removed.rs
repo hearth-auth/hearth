@@ -1,36 +1,14 @@
-//! Configuration keys of features removed from Hearth.
-//!
-//! Every config struct uses `deny_unknown_fields`, so a deleted field already
-//! stops startup — but with serde's generic "unknown field" message. An
-//! operator who upgrades with `sms:` still in `hearth.yaml` must learn that
-//! SMS OTP is gone, not that a field is misspelled. This module names the
-//! removed feature instead (scope-trim-trusted-core, design decision 2).
-//!
-//! The check runs on the post-substitution YAML text, before the typed parse,
-//! in both [`super::Config::from_yaml_str`] and
-//! [`super::Config::from_yaml_str_unchecked`] (the `--dev` path).
-
 use super::error::ConfigError;
 
-/// The release that removed every key in [`REMOVED_KEYS`].
-///
-/// A constant, not `CARGO_PKG_VERSION`: `build.rs` overrides that with the
-/// running version, which is not the version that removed the key.
 pub const REMOVED_IN: &str = "3.0.0";
 
-/// One configuration key that belonged to a removed feature.
 #[derive(Debug, Clone, Copy)]
 pub struct RemovedKey {
-    /// Dotted key path. `*` matches any one segment: a realm or client name,
-    /// or a sequence element.
     pub path: &'static str,
-    /// Human-readable name of the removed feature.
     pub feature: &'static str,
-    /// What to use instead, when there is a replacement.
     pub replacement: Option<&'static str>,
 }
 
-/// Keys of features removed in [`REMOVED_IN`]. Each removal adds its own keys.
 pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "realms.*.saml_service_providers",
@@ -140,10 +118,6 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     },
 ];
 
-/// Returns the error for the first removed key present in `yaml`.
-///
-/// `yaml` is the post-substitution config text. Invalid YAML returns `None`;
-/// the caller's own parse reports the real error.
 pub(crate) fn removed_key_issue(yaml: &str, table: &[RemovedKey]) -> Option<ConfigError> {
     if table.is_empty() {
         return None;
@@ -160,8 +134,6 @@ pub(crate) fn removed_key_issue(yaml: &str, table: &[RemovedKey]) -> Option<Conf
     })
 }
 
-/// Returns the concrete dotted path of the first match of `segments` under
-/// `value`, where `*` matches any mapping key or sequence index.
 fn find_path(value: &serde_norway::Value, segments: &[&str], prefix: String) -> Option<String> {
     let Some((head, rest)) = segments.split_first() else {
         return Some(prefix);
@@ -273,9 +245,7 @@ mod tests {
 
     #[test]
     fn prefix_of_a_removed_path_is_not_reported() {
-        // `server` itself is kept; only `server.grpc_port` is removed.
         assert!(removed_key_issue("server:\n  port: 8420\n", FIXTURE).is_none());
-        // A sibling with a shared name prefix is not the removed key.
         assert!(removed_key_issue("server:\n  grpc_port_note: x\n", FIXTURE).is_none());
     }
 

@@ -1,43 +1,25 @@
-//! Configuration error types.
-
 use std::fmt;
 
-/// Errors originating from configuration loading and validation.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ConfigError {
-    /// Failed to read the configuration file from disk.
     FileRead(std::io::Error),
-    /// The YAML content could not be parsed.
     ParseError(String),
-    /// An environment variable referenced in the config is not set.
     MissingEnvVar {
-        /// The name of the missing environment variable.
         var_name: String,
     },
-    /// A line in a `.env` file could not be parsed.
     DotenvParse {
-        /// 1-based line number in the `.env` file.
         line: usize,
-        /// Description of the parse failure.
         message: String,
     },
-    /// A configuration value failed validation.
     ValidationError {
-        /// The config field that failed validation.
         field: String,
-        /// Description of why the value is invalid.
         reason: String,
     },
-    /// The configuration sets a key of a feature that was removed.
     RemovedKey {
-        /// The full dotted path of the key, with concrete realm/client names.
         key: String,
-        /// The removed feature the key belonged to.
         feature: &'static str,
-        /// The release that removed the feature.
         removed_in: &'static str,
-        /// What to use instead, when there is a replacement.
         replacement: Option<&'static str>,
     },
 }
@@ -129,10 +111,8 @@ mod tests {
         assert!(display4.contains("server.port"), "got: {display4}");
         assert!(display4.contains("65535"), "got: {display4}");
 
-        // Verify it implements std::error::Error
         let _: &dyn std::error::Error = &err4;
 
-        // Verify source chaining for FileRead
         let io_err = ConfigError::FileRead(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "access denied",

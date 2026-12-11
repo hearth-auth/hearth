@@ -1,44 +1,3 @@
-//! Chunked AEAD encryption for archive members (#866).
-//!
-//! An archive member is encrypted as a stream of chunks, so that neither the
-//! export nor the restore holds a whole member in memory.
-//!
-//! # Member layout
-//!
-//! ```text
-//! magic         ( 8 bytes, "HBKSTRM1")
-//! nonce prefix  ( 7 bytes, random, one per member)
-//! chunk*        (one or more)
-//! ```
-//!
-//! Each chunk is:
-//!
-//! ```text
-//! last flag     ( 1 byte, 0 or 1)
-//! length        ( 4 bytes, little-endian u32: the length of the sealed bytes)
-//! sealed bytes  (AES-256-GCM ciphertext of at most CHUNK_LEN bytes + 16-byte tag)
-//! ```
-//!
-//! The nonce of chunk `i` is `prefix (7) || i as big-endian u32 (4) || last
-//! flag (1)`, and the additional authenticated data is the member's archive
-//! path. This is the STREAM construction of Hoang, Reyhanitabar, Rogaway and
-//! Vizár ("Online authenticated-encryption and its nonce-reuse
-//! misuse-resistance", CRYPTO 2015), as `aead::stream::StreamBE32` uses it.
-//!
-//! - A changed chunk fails its tag.
-//! - A reordered, repeated or removed chunk has a different index in its
-//!   nonce, so it fails its tag.
-//! - A member cut after a chunk that is not the last ends without a chunk that
-//!   was sealed as last, and the reader refuses it. Bytes after the last chunk
-//!   are refused too.
-//! - A changed last flag gives a different nonce, so the chunk fails its tag.
-//! - A member moved to another path fails the tag of its first chunk, because
-//!   the path is the additional authenticated data.
-//!
-//! Every chunk except the last holds exactly [`CHUNK_LEN`] plaintext bytes.
-//! The last chunk holds 0 to [`CHUNK_LEN`] bytes, so an empty member is one
-//! empty last chunk.
-
 use std::io::{self, BufRead, Read, Write};
 
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
@@ -47,26 +6,19 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::BackupError;
 
-/// Plaintext bytes in each chunk except the last one.
 pub const CHUNK_LEN: usize = 64 * 1024;
 
-/// The first bytes of every encrypted member.
 const MAGIC: &[u8; 8] = b"HBKSTRM1";
-/// Bytes of the random nonce prefix of a member.
 const PREFIX_LEN: usize = 7;
-/// Bytes of the AES-GCM tag of each chunk.
 const TAG_LEN: usize = 16;
-/// Bytes of the frame header before each chunk (last flag + length).
 const FRAME_LEN: usize = 5;
 
-/// Makes the AES-256-GCM key for `dek`.
 fn aead_key(dek: &[u8; 32]) -> Result<LessSafeKey, BackupError> {
     let unbound = UnboundKey::new(&AES_256_GCM, dek)
         .map_err(|_| BackupError::Crypto("key initialisation failed".into()))?;
     Ok(LessSafeKey::new(unbound))
 }
 
-/// The nonce of chunk `index` of the member with nonce prefix `prefix`.
 fn chunk_nonce(prefix: [u8; PREFIX_LEN], index: u32, last: bool) -> Nonce {
     let mut nonce = [0u8; 12];
     nonce[..PREFIX_LEN].copy_from_slice(&prefix);
@@ -75,30 +27,16 @@ fn chunk_nonce(prefix: [u8; PREFIX_LEN], index: u32, last: bool) -> Nonce {
     Nonce::assume_unique_for_key(nonce)
 }
 
-/// A [`Write`] that encrypts what it gets into chunks and writes them to an
-/// inner writer.
-///
-/// It holds one chunk of plaintext at a time. Call
-/// [`finish`](Self::finish) to seal the last chunk: a member that is dropped
-/// without `finish` has no last chunk, and a restore refuses it.
 pub struct EncryptWriter<W: Write> {
     inner: W,
     key: LessSafeKey,
     aad: Vec<u8>,
     prefix: [u8; PREFIX_LEN],
     index: u32,
-    /// The plaintext of the current chunk, then its ciphertext and tag.
     buf: Zeroizing<Vec<u8>>,
 }
 
 impl<W: Write> EncryptWriter<W> {
-    /// Writes the member header to `inner` and returns a writer that encrypts
-    /// with `dek` for the member at `archive_path`.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Crypto`] when the random nonce prefix cannot be made,
-    /// and [`BackupError::Io`] when `inner` refuses the header.
     pub fn new(mut inner: W, dek: &[u8; 32], archive_path: &str) -> Result<Self, BackupError> {
         let mut prefix = [0u8; PREFIX_LEN];
         SystemRandom::new()
@@ -116,7 +54,6 @@ impl<W: Write> EncryptWriter<W> {
         })
     }
 
-    /// Seals the bytes in `buf` as chunk `index` and writes the chunk.
     fn seal_chunk(&mut self, last: bool) -> io::Result<()> {
         let nonce = chunk_nonce(self.prefix, self.index, last);
         self.key
@@ -127,8 +64,6 @@ impl<W: Write> EncryptWriter<W> {
         self.inner.write_all(&[u8::from(last)])?;
         self.inner.write_all(&len.to_le_bytes())?;
         self.inner.write_all(&self.buf)?;
-        // The buffer now holds ciphertext, but clear it the same way as
-        // plaintext: the next chunk starts empty.
         self.buf.zeroize();
         self.buf.clear();
         self.index = self
@@ -138,17 +73,11 @@ impl<W: Write> EncryptWriter<W> {
         Ok(())
     }
 
-    /// The inner writer.
     #[cfg(test)]
     pub(crate) fn get_ref(&self) -> &W {
         &self.inner
     }
 
-    /// Seals the last chunk and returns the inner writer, flushed.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Io`] when the chunk cannot be sealed or written.
     pub fn finish(mut self) -> Result<W, BackupError> {
         self.seal_chunk(true)?;
         self.inner.flush()?;
@@ -161,9 +90,6 @@ impl<W: Write> Write for EncryptWriter<W> {
         if data.is_empty() {
             return Ok(0);
         }
-        // A full chunk is sealed only when more bytes follow it, so that the
-        // chunk `finish` seals is never an extra empty one after a full one
-        // unless the member is empty.
         if self.buf.len() == CHUNK_LEN {
             self.seal_chunk(false)?;
         }
@@ -173,43 +99,23 @@ impl<W: Write> Write for EncryptWriter<W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // A chunk is sealed only when it is full or the member ends, so a
-        // flush cannot write the partial chunk.
         self.inner.flush()
     }
 }
 
-/// A [`Read`] that decrypts a member written by [`EncryptWriter`].
-///
-/// It holds one chunk at a time. It returns an error, and no more bytes, for
-/// a chunk that fails its tag, a member that ends before its last chunk, and
-/// bytes after the last chunk. Bytes of earlier chunks were already returned
-/// when such an error comes, so a caller that acts on the bytes must not keep
-/// the result of a read that ended in an error.
 pub struct DecryptReader<R: Read> {
     inner: R,
     key: LessSafeKey,
     aad: Vec<u8>,
     prefix: [u8; PREFIX_LEN],
     index: u32,
-    /// The plaintext of the current chunk.
     buf: Zeroizing<Vec<u8>>,
-    /// The next byte of `buf` to return.
     pos: usize,
-    /// The last chunk was read and checked.
     done: bool,
-    /// A chunk was refused: every later read is an error.
     failed: bool,
 }
 
 impl<R: Read> DecryptReader<R> {
-    /// Reads the member header from `inner` and returns a reader that
-    /// decrypts with `dek` the member at `archive_path`.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Crypto`] when the header is absent or is not the header
-    /// of a chunked member (an archive from an older Hearth).
     pub fn new(mut inner: R, dek: &[u8; 32], archive_path: &str) -> Result<Self, BackupError> {
         let mut header = [0u8; MAGIC.len() + PREFIX_LEN];
         read_exact_or(&mut inner, &mut header, || {
@@ -238,12 +144,10 @@ impl<R: Read> DecryptReader<R> {
         })
     }
 
-    /// The archive path, for error messages.
     fn path(&self) -> String {
         String::from_utf8_lossy(&self.aad).into_owned()
     }
 
-    /// Reads, checks and decrypts the next chunk into `buf`.
     fn next_chunk(&mut self) -> Result<(), BackupError> {
         let truncated = || {
             BackupError::Crypto(format!(
@@ -314,15 +218,6 @@ impl<R: Read> DecryptReader<R> {
         Ok(())
     }
 
-    /// Reads the whole member into memory.
-    ///
-    /// For small members only (keys, `realm.json`): the result grows with the
-    /// member.
-    ///
-    /// # Errors
-    ///
-    /// As [`next_chunk`](Self::next_chunk), with the [`BackupError::Crypto`]
-    /// variant kept.
     pub fn read_all(mut self) -> Result<Zeroizing<Vec<u8>>, BackupError> {
         let mut out = Zeroizing::new(Vec::new());
         while !self.done {
@@ -343,13 +238,7 @@ impl<R: Read> Read for DecryptReader<R> {
     }
 }
 
-/// Reads lines straight from the chunk buffer, which is zeroed after each
-/// chunk: a `BufReader` around the reader would keep a copy of the plaintext
-/// in a buffer that is not zeroed.
 impl<R: Read> BufRead for DecryptReader<R> {
-    /// The error of a refused chunk is an [`io::ErrorKind::InvalidData`]
-    /// error that carries the [`BackupError`]; [`BackupError::from_read`]
-    /// takes it back out.
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         while self.pos == self.buf.len() {
             if self.failed {
@@ -365,7 +254,6 @@ impl<R: Read> BufRead for DecryptReader<R> {
                 return Ok(&[]);
             }
             if let Err(e) = self.next_chunk() {
-                // Drop the refused chunk: no byte of it is returned later.
                 self.failed = true;
                 self.buf.zeroize();
                 self.buf.clear();
@@ -381,7 +269,6 @@ impl<R: Read> BufRead for DecryptReader<R> {
     }
 }
 
-/// Reads `buf.len()` bytes, or returns `short()` when the input ends first.
 fn read_exact_or(
     inner: &mut impl Read,
     buf: &mut [u8],
@@ -394,7 +281,6 @@ fn read_exact_or(
     }
 }
 
-/// Reads into `buf` once, retrying on interruption.
 fn read_some(inner: &mut impl Read, buf: &mut [u8]) -> Result<usize, BackupError> {
     loop {
         match inner.read(buf) {
@@ -405,14 +291,6 @@ fn read_some(inner: &mut impl Read, buf: &mut [u8]) -> Result<usize, BackupError
     }
 }
 
-/// Encrypts `plaintext` as the member at `archive_path` and returns the
-/// whole encrypted member.
-///
-/// For small members and tests: the result grows with `plaintext`.
-///
-/// # Errors
-///
-/// As [`EncryptWriter::new`] and [`EncryptWriter::finish`].
 pub fn encrypt_member(
     archive_path: &str,
     plaintext: &[u8],
@@ -423,16 +301,6 @@ pub fn encrypt_member(
     writer.finish()
 }
 
-/// Decrypts the whole member at `archive_path`, written by
-/// [`EncryptWriter`] or [`encrypt_member`].
-///
-/// Returns a [`Zeroizing`] buffer, because members carry key material and
-/// credentials. For small members only: the result grows with the member.
-///
-/// # Errors
-///
-/// [`BackupError::Crypto`] when the member is not a chunked member, a chunk
-/// fails its tag, or the member is truncated or has extra bytes.
 pub fn decrypt_member(
     archive_path: &str,
     encrypted: &[u8],
@@ -453,12 +321,10 @@ mod tests {
         dek
     }
 
-    /// Deterministic plaintext of `len` bytes.
     fn plaintext(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i % 251) as u8).collect()
     }
 
-    /// The byte ranges of each chunk (frame included) of an encrypted member.
     fn chunk_ranges(member: &[u8]) -> Vec<std::ops::Range<usize>> {
         let mut ranges = Vec::new();
         let mut at = MAGIC.len() + PREFIX_LEN;
@@ -471,7 +337,6 @@ mod tests {
         ranges
     }
 
-    /// Rebuilds a member from its header and the chunks at `order`.
     fn reassemble(member: &[u8], order: &[usize]) -> Vec<u8> {
         let ranges = chunk_ranges(member);
         let mut out = member[..MAGIC.len() + PREFIX_LEN].to_vec();
@@ -507,7 +372,6 @@ mod tests {
             let back = decrypt_member(PATH, &member, &dek).expect("decrypt");
             assert_eq!(&*back, &plain, "a member of {len} bytes round-trips");
 
-            // The streaming reader returns the same bytes in small reads.
             let mut reader = DecryptReader::new(member.as_slice(), &dek, PATH).expect("reader");
             let mut streamed = Vec::new();
             let mut piece = [0u8; 1000];
@@ -528,7 +392,6 @@ mod tests {
     #[test]
     fn lines_are_read_from_the_chunk_buffer() {
         let dek = dek();
-        // Lines that cross chunk boundaries.
         let lines: Vec<String> = (0..20_000).map(|i| format!("{{\"n\":{i}}}")).collect();
         let plain = lines.join("\n") + "\n";
         assert!(plain.len() > 2 * CHUNK_LEN, "the member has several chunks");
@@ -569,13 +432,10 @@ mod tests {
     fn a_member_cut_after_a_whole_chunk_is_refused() {
         let dek = dek();
         let member = encrypt_member(PATH, &plaintext(3 * CHUNK_LEN + 5), &dek).expect("encrypt");
-        // Drop the last chunk: every chunk left is whole and authentic.
         let cut = reassemble(&member, &[0, 1, 2]);
         let err = decrypt_member(PATH, &cut, &dek).expect_err("truncated member");
         assert!(crypto_message(&err).contains("ends before"), "got: {err}");
 
-        // The streaming reader refuses it too, after the authentic chunks,
-        // and the error still says why.
         let mut reader = DecryptReader::new(cut.as_slice(), &dek, PATH).expect("reader");
         let mut sink = Vec::new();
         let err = reader.read_to_end(&mut sink).expect_err("truncated member");
@@ -606,7 +466,6 @@ mod tests {
     fn a_chunk_marked_last_too_early_is_refused() {
         let dek = dek();
         let member = encrypt_member(PATH, &plaintext(2 * CHUNK_LEN + 5), &dek).expect("encrypt");
-        // Set the last flag of the first chunk and drop the rest.
         let first = chunk_ranges(&member)[0].clone();
         let mut early = reassemble(&member, &[0]);
         early[first.start] = 1;
@@ -635,8 +494,6 @@ mod tests {
         decrypt_member(PATH, &member, &dek).expect_err("changed byte");
     }
 
-    /// After a refused chunk, every later read is an error too: it returns
-    /// no bytes of the refused chunk and does not panic.
     #[test]
     fn a_read_after_a_refused_chunk_is_an_error() {
         let dek = dek();

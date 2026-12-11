@@ -1,12 +1,3 @@
-//! Storage key encoding for webhook subscriptions and delivery logs.
-//!
-//! Key layout:
-//!
-//! - **Subscription primary**: `wh:sub:{webhook_uuid}` → JSON `WebhookSubscription`
-//! - **Delivery log**:         `wh:dlv:{webhook_uuid}:{timestamp_19d}:{delivery_uuid}` → JSON `WebhookDelivery`
-//!
-//! Both namespaces are realm-scoped via the storage engine's `RealmId` requirement.
-
 use crate::core::{Timestamp, WebhookDeliveryId, WebhookId};
 
 const SUB_PREFIX: &str = "wh:sub:";
@@ -16,23 +7,14 @@ fn pad_ts(ts: Timestamp) -> String {
     format!("{:019}", ts.as_micros())
 }
 
-/// Primary key for a webhook subscription.
-///
-/// Format: `wh:sub:{uuid}`
 pub(crate) fn sub_key(id: &WebhookId) -> Vec<u8> {
     format!("{SUB_PREFIX}{}", id.as_uuid()).into_bytes()
 }
 
-/// Scan prefix for all subscriptions in a realm.
-///
-/// Format: `wh:sub:`
 pub(crate) fn sub_scan_prefix() -> Vec<u8> {
     SUB_PREFIX.as_bytes().to_vec()
 }
 
-/// Primary key for a delivery log entry.
-///
-/// Format: `wh:dlv:{webhook_uuid}:{timestamp_19d}:{delivery_uuid}`
 pub(crate) fn dlv_key(
     webhook_id: &WebhookId,
     ts: Timestamp,
@@ -47,21 +29,14 @@ pub(crate) fn dlv_key(
     .into_bytes()
 }
 
-/// Scan prefix for all delivery log entries for a specific webhook.
-///
-/// Format: `wh:dlv:{webhook_uuid}:`
 pub(crate) fn dlv_scan_prefix_for_webhook(webhook_id: &WebhookId) -> Vec<u8> {
     format!("{DLV_PREFIX}{}:", webhook_id.as_uuid()).into_bytes()
 }
 
-/// Scan prefix for all delivery log entries in a realm.
-///
-/// Format: `wh:dlv:`
 pub(crate) fn dlv_scan_prefix() -> Vec<u8> {
     DLV_PREFIX.as_bytes().to_vec()
 }
 
-/// Returns an exclusive end bound for a prefix scan.
 pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
     let mut end = prefix.to_vec();
     if let Some(last) = end.last_mut() {

@@ -1,9 +1,3 @@
-//! Backup restore engine — `BackupImporter`.
-//!
-//! Reads a [`BackupArchive`] and drives the existing `import_*` engine
-//! methods to restore realm entities. All writes go through the engine
-//! trait; no raw storage access.
-
 use std::io::{BufRead, Read};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,12 +27,6 @@ use zeroize::{Zeroize, Zeroizing};
 use super::progress::{RestoreProgress, RESTORE_PROGRESS_INTERVAL};
 use super::{decrypt_member, unwrap_dek, ArchiveReader, BackupError, DecryptReader};
 
-/// Every archive member (relative to `realms/<slug>/`) the importer knows how
-/// to restore. A member NOT in this list is a hard error — see the fail-closed
-/// check in [`BackupImporter::import_realm`] (HEA-2160).
-///
-/// Keep in sync with the members written by
-/// [`BackupExporter::export_realm`](super::BackupExporter::export_realm).
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "realm.json",
     "users.ndjson",
@@ -56,8 +44,6 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "agents.ndjson",
     "identity_providers.ndjson",
     "federation_links.ndjson",
-    // Older archives only: the identity engine's webhook store, which never
-    // delivered (#617). Recognised so that the restore can skip and count it.
     "webhooks.ndjson",
     "webhook_subscriptions.ndjson",
     "saml_signing_key.json",
@@ -72,15 +58,6 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "audit_chain.json",
 ];
 
-/// The members of `realms/<slug>/` that the import pass of a restore reads,
-/// in the order it imports them (#867). It is the order the exporter writes
-/// them, so the import pass reads the archive once.
-///
-/// The audit events come first: into an EMPTY realm they keep their original
-/// timestamps ahead of the fresh events the other imports emit. Records come
-/// after the records they reference. `realm.json`, `signing_key.json`,
-/// `id_token_signing_key.json` and `audit_chain.json` are not in this list:
-/// the check pass keeps them.
 const RESTORE_ORDER: &[&str] = &[
     "audit.ndjson",
     "users.ndjson",
@@ -108,7 +85,6 @@ const RESTORE_ORDER: &[&str] = &[
     "scopes.ndjson",
 ];
 
-/// The members the check pass keeps instead of the import pass reading them.
 #[cfg(test)]
 const CHECKED_MEMBERS: &[&str] = &[
     "realm.json",
@@ -117,179 +93,72 @@ const CHECKED_MEMBERS: &[&str] = &[
     "audit_chain.json",
 ];
 
-// ── Public types ─────────────────────────────────────────────────────────────
-
-/// What to do when a record already exists in the target.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RestoreMode {
-    /// Skip records that already exist (default). The originals are untouched.
     #[default]
     Skip,
-    /// Delete the existing record then re-import from the archive.
     Overwrite,
-    /// Add new records; skip on conflict. Alias for `Skip` in this version.
     Merge,
 }
 
-/// Controls how `BackupImporter::import_realm` behaves.
 #[derive(Clone, Debug, Default)]
 pub struct ImportOptions {
-    /// Conflict resolution strategy (default: `Skip`).
     pub mode: RestoreMode,
-    /// When `true`, parse and validate all records but write nothing.
     pub dry_run: bool,
-    /// Remap the realm to a different slug/name on restore.
-    ///
-    /// When set, the restored realm is created with this name instead of the
-    /// one stored in the archive. Has no effect if the realm already exists.
     pub realm_target: Option<String>,
-    /// Passphrase used to unwrap the DEK when `manifest.sections_encrypted = true`.
-    ///
-    /// Must be `Some` for any archive produced by format v2+.
     pub dek_passphrase: Option<SecretString>,
-    /// Allow restore to proceed when the archive carries no restorable signing
-    /// key (unencrypted archive, pre-signing-key export, or opened without the
-    /// DEK). Defaults to `false`: restore fails closed with
-    /// [`BackupError::SigningKeyMissing`] rather than silently generating a
-    /// fresh key that invalidates every pre-restore JWT and session (HEA-2168).
-    ///
-    /// When `true`, the operator has explicitly accepted that a new signing key
-    /// will be generated and all previously issued tokens will stop validating.
     pub allow_missing_signing_key: bool,
-    /// Restrict the restore to a single realm.
-    ///
-    /// When `Some`, an archive whose `realm.json` carries any other realm ID is
-    /// refused with [`BackupError::RealmNotPermitted`] before anything is
-    /// written. `None` means the caller may restore every realm the archive
-    /// contains — the system realm and the CLI, which run with full operator
-    /// authority.
-    ///
-    /// The check reads the decrypted `realm.json`, not the manifest: the
-    /// manifest is caller-supplied and may name one realm while the archive
-    /// carries another (audit 2026-08-28 §3 B1, §4.1#1).
     pub allowed_realm: Option<RealmId>,
-    /// Allow an `Overwrite` restore of the system realm to replace a **live**
-    /// system signing key — the key every live operator token is signed with.
-    ///
-    /// `Overwrite` alone replaces the system realm's operators but keeps its
-    /// live key; replacing it too takes this explicit opt-in (the CLI's
-    /// `--replace-system-signing-key`; the HTTP route never sets it). A seeded
-    /// system realm with no operator (a rebuilt data directory) takes the
-    /// archived key regardless: its key has signed nothing. Either way, a key
-    /// the target's system realm has rotated away from is never reinstalled.
     pub replace_live_system_signing_key: bool,
 }
 
-/// Per-entity-type outcome counts for a single realm restore operation.
 #[derive(Clone, Debug, Default)]
 pub struct EntityCounts {
-    /// Records written successfully.
     pub created: u64,
-    /// Records skipped because they already existed (Skip / Merge mode).
     pub skipped: u64,
-    /// Records that replaced an existing entry (Overwrite mode).
     pub overwritten: u64,
-    /// Records that could not be imported due to an error.
     pub errored: u64,
 }
 
-/// A conflict observed during restore.
 #[derive(Clone, Debug)]
 pub struct Conflict {
-    /// Entity type — e.g. `"user"`, `"client"`, `"realm"`.
     pub entity_type: String,
-    /// Human-readable identifier (email, slug, etc.).
     pub identifier: String,
-    /// Why the conflict occurred.
     pub reason: String,
 }
 
-/// Full outcome report for a realm import operation.
-///
-/// Every archive member has its own [`EntityCounts`] field so an operator can
-/// see per-member results (created / skipped / overwritten / errored) rather
-/// than a single boolean. Prior to HEA-2160 only `realms`, `users`, and
-/// `clients` were populated — the RBAC and organization members were dropped
-/// silently while restore reported success.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ImportReport {
-    /// Outcome counts for realm records (0 or 1 per call).
     pub realms: EntityCounts,
-    /// Outcome counts for user records.
     pub users: EntityCounts,
-    /// Outcome counts for second-factor records — TOTP state and `WebAuthn`
-    /// passkeys (audit 2026-08-28 §4.18#5).
     pub mfa_factors: EntityCounts,
-    /// Outcome counts for OAuth client records.
     pub clients: EntityCounts,
-    /// Outcome counts for RBAC role records.
     pub roles: EntityCounts,
-    /// Outcome counts for permission-registry records.
     pub permissions: EntityCounts,
-    /// Outcome counts for RBAC group records.
     pub groups: EntityCounts,
-    /// Outcome counts for group-membership edges (OpenSpec 26.40). Before
-    /// this member existed, groups restored empty and every permission a user
-    /// held *through* a group silently vanished.
     pub group_memberships: EntityCounts,
-    /// Outcome counts for role-assignment records.
     pub assignments: EntityCounts,
-    /// Outcome counts for OAuth scope records.
     pub scopes: EntityCounts,
-    /// Outcome counts for organization records.
     pub organizations: EntityCounts,
-    /// Outcome counts for organization-membership records (OpenSpec 26.40).
     pub organization_memberships: EntityCounts,
-    /// Outcome counts for OAuth consent records (OpenSpec 26.40).
     pub consents: EntityCounts,
-    /// Outcome counts for agents, credentials included (OpenSpec 26.40).
     pub agents: EntityCounts,
-    /// Outcome counts for external IdP connectors (OpenSpec 26.40).
     pub identity_providers: EntityCounts,
-    /// Outcome counts for federation account links (OpenSpec 26.40).
     pub federation_links: EntityCounts,
-    /// Webhooks from the identity engine's old webhook store, in archives
-    /// written before #654. Those webhooks never delivered (#617), so every
-    /// one is counted as skipped and none is restored.
     pub webhooks: EntityCounts,
-    /// Outcome counts for webhook subscriptions, with their signing
-    /// secrets (#654).
     pub webhook_subscriptions: EntityCounts,
-    /// Outcome counts for SCIM `externalId` mappings (OpenSpec 26.40).
     pub scim_mappings: EntityCounts,
-    /// Outcome counts for organization invitations (OpenSpec 26.40).
     pub invitations: EntityCounts,
-    /// Outcome counts for token revocations: revoked JTIs, blocked DPoP keys
-    /// and revoked AAT JTIs. `skipped` includes JTIs whose token had already
-    /// expired by the time of the restore (audit GA 2026-09-28 M3).
     pub revocations: EntityCounts,
-    /// Outcome counts for retiring signing keys. `skipped` counts keys whose
-    /// grace window had already closed by the time of the restore
-    /// (OpenSpec 26.40).
     pub retiring_signing_keys: EntityCounts,
-    /// Outcome for the realm's RS256 ID-token signing key (0 or 1), task 26.55.
     pub id_token_signing_key: EntityCounts,
-    /// Outcome counts for retiring RS256 ID-token signing keys (task 26.55).
     pub retiring_id_token_signing_keys: EntityCounts,
-    /// Outcome counts for restored audit events.
     pub audit_events: EntityCounts,
-    /// Whether the archive's audit hashes were checked against the source
-    /// chain before being re-signed under the destination realm's key.
-    ///
-    /// `false` when the realm carried no audit events, or when the archive
-    /// predates `audit_chain.json` — in which case the restore logs a warning
-    /// and the restored chain attests only to the restore, not to the source
-    /// (audit 2026-08-28 §4.14#5).
     pub audit_chain_verified: bool,
-    /// Conflicts encountered in Skip / Merge mode, and every client that was
-    /// refused rather than restored weaker than its source (a missing or
-    /// unverifiable credential), each with its reason.
     pub conflicts: Vec<Conflict>,
 }
 
-/// Records the outcome of a single record import into the matching
-/// [`EntityCounts`] bucket.
 fn tally(counts: &mut EntityCounts, outcome: ImportOutcome) {
     match outcome {
         ImportOutcome::Created => counts.created += 1,
@@ -298,14 +167,6 @@ fn tally(counts: &mut EntityCounts, outcome: ImportOutcome) {
     }
 }
 
-// ── Internal archive record types ────────────────────────────────────────────
-//
-// These match the NDJSON line format written by `BackupExporter` (HEA-619).
-// They use the exact serde field names emitted by the domain types so the
-// exporter can serialize `User`, `Realm`, and `OAuthClient` directly.
-
-/// One line of `users.ndjson` (format v4, #867): the user record, with its
-/// password credential in the field `credential` when it has one.
 #[derive(Deserialize)]
 struct BackupUserLine {
     #[serde(flatten)]
@@ -315,11 +176,6 @@ struct BackupUserLine {
 }
 
 impl BackupUserLine {
-    /// The import request that restores this line.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Engine`] when the credential names another user.
     fn into_request(self) -> Result<ImportUserRequest, BackupError> {
         let BackupUserLine { user, credential } = self;
         let credential = credential.map(|c| c.into_raw(&user)).transpose()?;
@@ -343,34 +199,17 @@ impl BackupUserLine {
     }
 }
 
-/// Most lines of `users.ndjson` a restore reads before it imports them
-/// together (#887).
-///
-/// [`IdentityEngine::restore_users`] shares each fsync among the users of a
-/// batch, up to 512 of them (#903). The batch also bounds the users the import
-/// pass holds: the restore streams the archive (#867), so its memory must not
-/// grow with the realm.
 const RESTORE_USER_BATCH: usize = 512;
 
-/// The password credential on a line of `users.ndjson`.
 #[derive(Deserialize)]
 struct BackupCredential {
-    /// The user ID, bare or prefixed (`"user_<uuid>"`). It must be the ID of
-    /// the user on the same line.
     user_id: String,
-    /// PHC-formatted password hash.
     phc_string: String,
-    /// Original creation timestamp in Unix microseconds, if known.
     #[serde(default)]
     created_at_micros: Option<i64>,
 }
 
 impl BackupCredential {
-    /// Refuses a credential that names a user other than `user`.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Engine`] when the credential names another user.
     fn check_owner(&self, user: &User) -> Result<(), BackupError> {
         let owner = self.user_id.strip_prefix("user_").unwrap_or(&self.user_id);
         if owner != user.id().as_uuid().to_string() {
@@ -381,12 +220,6 @@ impl BackupCredential {
         Ok(())
     }
 
-    /// The credential to restore for `user`.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Engine`] when the credential names another user: the
-    /// line is not one an export writes.
     fn into_raw(self, user: &User) -> Result<RawCredential, BackupError> {
         self.check_owner(user)?;
         Ok(RawCredential {
@@ -396,13 +229,6 @@ impl BackupCredential {
     }
 }
 
-/// The client fields a restore carries, read from an `OAuthClient` JSON line
-/// (`clients.ndjson`). Field names match `OAuthClient`'s serde output.
-///
-/// Every credential and security field is read: the stored secret hash, the
-/// assertion key, the JWKS / `jwks_uri`, the DPoP requirement. A restore that dropped
-/// them re-created every confidential and `private_key_jwt` client as a
-/// PUBLIC client — one anyone knowing its `client_id` could act as.
 #[derive(Deserialize)]
 struct BackupClient {
     client_id: String,
@@ -413,10 +239,6 @@ struct BackupClient {
     redirect_uris: Vec<String>,
     #[serde(default)]
     grant_types: Vec<String>,
-    /// `false` on a record written before `grant_types` governed the
-    /// refresh-token grant (GA audit M7): such a client received refresh
-    /// tokens whatever it listed, and is restored with `refresh_token` added
-    /// so the restore does not silently take them away.
     #[serde(default)]
     grant_types_enforced: bool,
     #[serde(default)]
@@ -425,12 +247,8 @@ struct BackupClient {
     declared_scopes: Vec<String>,
     #[serde(default)]
     consent_spans_orgs: bool,
-    /// `"RS256"` / `"EdDSA"`; absent in archives written before task 26.55
-    /// (and on legacy client records), which restore as EdDSA.
     #[serde(default)]
     id_token_signed_response_alg: Option<String>,
-    /// The stored hash (`$argon2id$…` or `$hearth-sha256$v=1$…`), restored
-    /// verbatim.
     #[serde(default)]
     client_secret_hash: Option<String>,
     #[serde(default = "default_true")]
@@ -459,12 +277,8 @@ struct BackupClient {
     dpop_bound_access_tokens: bool,
     #[serde(default)]
     mfa_required: Option<bool>,
-    /// When the client was registered (#675). `None` only for a line that
-    /// has no `created_at`; the restore then stamps the restore time.
     #[serde(default)]
     created_at: Option<crate::core::Timestamp>,
-    /// #780. Absent in archives written before the field, which restore as
-    /// `true`.
     #[serde(default = "default_true")]
     require_pkce: bool,
 }
@@ -473,14 +287,12 @@ fn default_true() -> bool {
     true
 }
 
-/// Grants only ever issued to a client that authenticates.
 const AUTHENTICATED_ONLY_GRANTS: [&str; 2] = [
     "client_credentials",
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
 
 impl BackupClient {
-    /// Whether the record holds any client credential.
     fn holds_a_credential(&self) -> bool {
         self.client_secret_hash.is_some()
             || self.assertion_public_key.is_some()
@@ -488,14 +300,6 @@ impl BackupClient {
             || self.jwks_uri.is_some()
     }
 
-    /// Why this record must not be restored, if it cannot be restored as
-    /// strong as its source.
-    ///
-    /// A record with no credential whose grants are only issued to an
-    /// authenticating client is one whose credential the archive did not
-    /// carry (a hand-built or pre-release archive; every 1.x export writes the
-    /// full record). Restoring it would create a PUBLIC client in place of a
-    /// confidential one, so it is refused and reported instead.
     fn missing_credential(&self) -> Option<String> {
         if self.holds_a_credential() {
             return None;
@@ -513,27 +317,15 @@ impl BackupClient {
     }
 }
 
-// ── BackupImporter ────────────────────────────────────────────────────────────
-
-/// Restores realm data from a [`BackupArchive`](super::BackupArchive) using
-/// the existing engine `import_*` methods.
-///
-/// All writes are mediated through [`IdentityEngine`] and [`RbacEngine`]
-/// traits — no raw storage is accessed.
 pub struct BackupImporter {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
     audit: Arc<dyn AuditEngine>,
     webhooks: Arc<dyn WebhookEngine>,
-    /// How often each pass of a restore logs its progress (#912).
     progress_interval: Duration,
 }
 
 impl BackupImporter {
-    /// Creates a new importer backed by the given engine instances.
-    ///
-    /// `webhooks` must be the engine that the dispatcher reads, so that the
-    /// restored subscriptions deliver events (#654).
     pub fn new(
         identity: Arc<dyn IdentityEngine>,
         rbac: Arc<dyn RbacEngine>,
@@ -549,22 +341,12 @@ impl BackupImporter {
         }
     }
 
-    /// The importer, logging the progress of each pass every `interval`.
     #[cfg(test)]
     fn with_progress_interval(mut self, interval: Duration) -> Self {
         self.progress_interval = interval;
         self
     }
 
-    /// Refuses, before anything is written, an archive that carries a realm
-    /// outside `opts.allowed_realm` among the realms `slugs` names.
-    ///
-    /// [`import_realm`](Self::import_realm) makes the same check for its own
-    /// realm, but a caller restoring several realms one `import_realm` at a
-    /// time would have written every realm listed before the refused one.
-    /// Call this first with every slug the restore will import. Each realm's
-    /// ID is read from its decrypted `realm.json`, never from the
-    /// caller-supplied manifest. A no-op when `opts.allowed_realm` is `None`.
     pub fn authorize_realms(
         &self,
         slugs: &[String],
@@ -595,8 +377,6 @@ impl BackupImporter {
         Ok(())
     }
 
-    /// Unwraps the archive's data-encryption key, or `None` for an archive
-    /// whose sections are not encrypted.
     fn archive_dek(
         reader: &ArchiveReader,
         opts: &ImportOptions,
@@ -624,34 +404,6 @@ impl BackupImporter {
         Ok(Some(unwrap_dek(wrapped_b64, params, passphrase)?))
     }
 
-    /// Restores one realm from `reader` using the archive slug `realm_slug`.
-    ///
-    /// The realm slug identifies which directory inside the archive to read
-    /// (e.g. `realms/<realm_slug>/`). `opts.realm_target` can remap it to a
-    /// different name in the target system.
-    ///
-    /// For v2+ archives (`manifest.sections_encrypted = true`), `opts.dek_passphrase`
-    /// must be set so the DEK can be unwrapped before decrypting sections.
-    ///
-    /// The restore streams the archive (#867): it holds one decrypted chunk
-    /// and one record at a time, whatever the size of the realm. It reads the
-    /// archive twice. The first pass checks every member before anything is
-    /// written (see [`check_realm`](Self::check_realm)); the second imports the
-    /// members in [`RESTORE_ORDER`], which is the order the exporter writes
-    /// them, so the second pass also reads the archive once.
-    ///
-    /// The two passes must read the same bytes: give a reader on a private
-    /// copy of the archive (the CLI copies the file, the HTTP route spools
-    /// the upload to an anonymous temporary file). An encrypted member is
-    /// authenticated again in the second pass, but an unencrypted archive
-    /// that changes between the passes is imported as it is then.
-    ///
-    /// The extra memory does not grow with the archive. It grows with the
-    /// target realm in two places: the ids of the audit events that the
-    /// realm already holds (for the deduplication), and the conflicts of
-    /// the report.
-    ///
-    /// Returns an [`ImportReport`] with counts and any conflicts encountered.
     #[allow(clippy::too_many_lines)]
     pub fn import_realm(
         &self,
@@ -661,17 +413,9 @@ impl BackupImporter {
     ) -> Result<ImportReport, BackupError> {
         let mut report = ImportReport::default();
 
-        // ── Unwrap DEK (v2+ archives) ─────────────────────────────────────
         let dek = Self::archive_dek(reader, opts)?;
         let dek = dek.as_deref();
 
-        // ── Check pass: every member, before any write ─────────────────────
-        //
-        // Fail closed on any unrecognized member (HEA-2160), authenticate
-        // every chunk of every member, keep the small members the checks
-        // below need, find RS256 clients and check the audit chain. Nothing
-        // is written until the whole archive passed, so a changed, cut or
-        // unknown member leaves the target untouched.
         let chain_declared = reader
             .realms()
             .iter()
@@ -685,33 +429,13 @@ impl BackupImporter {
             self.progress_interval,
         )?;
 
-        // ── Signing key (decrypted, optional) ──────────────────────────────
-        //
-        // The archive's signing_key.json is decrypted *before* creating the
-        // realm so that `import_realm` can install the original key atomically
-        // with the realm record (preserving the create_realm invariant that a
-        // realm always has a usable key). A decrypt failure is fatal: silently
-        // generating a fresh key would invalidate every JWT issued under this
-        // realm prior to backup (the bug HEA-745 fixes).
-        //
-        // The fail-closed check runs BEFORE any writes (audit events, realm
-        // record, users, …) so a refusal leaves the target untouched — no
-        // partial restore (HEA-2168).
         let signing_key_pkcs8 = checked.signing_key.as_ref();
         if signing_key_pkcs8.is_none() && !opts.allow_missing_signing_key {
-            // Fail closed. The archive is unencrypted, predates signing-key
-            // export, or was opened without the DEK — restoring anyway would
-            // mint a fresh key and invalidate every pre-restore token. Refuse
-            // with an actionable error rather than a `warn` on the default path
-            // (HEA-2168). Nothing has been written yet.
             return Err(BackupError::SigningKeyMissing {
                 slug: realm_slug.to_string(),
             });
         }
         if signing_key_pkcs8.is_none() {
-            // Operator explicitly opted in via `allow_missing_signing_key`. A
-            // fresh key will be generated; pre-restore JWTs will fail to
-            // validate — log loudly so this shows up in restore audit trails.
             warn!(
                 slug = realm_slug,
                 "signing_key not restored — archive missing signing_key.json or wrapped_dek_b64; \
@@ -722,12 +446,6 @@ impl BackupImporter {
             debug!(slug = realm_slug, "signing_key restored from archive");
         }
 
-        // ── RS256 ID-token key (task 26.55), same fail-closed rule ──────────
-        //
-        // An archive whose clients receive RS256 ID tokens must carry the key
-        // that signed them. Restoring without it would provision a fresh RSA
-        // key on the first RS256 client import, and every ID token issued
-        // before the backup would stop verifying. Checked before any write.
         let id_token_rsa_pkcs8 = checked.id_token_key.as_ref();
         if id_token_rsa_pkcs8.is_none() && checked.has_rs256_clients {
             if !opts.allow_missing_signing_key {
@@ -743,13 +461,6 @@ impl BackupImporter {
             );
         }
 
-        // Parse realm.json — required.
-        //
-        // This runs BEFORE any write so the realm-authorization check below can
-        // refuse with nothing written. The realm ID is taken from the decrypted
-        // `realm.json`, never from the manifest: the manifest is caller-supplied
-        // and an archive may name one realm in its manifest and carry another
-        // (audit 2026-08-28 §3 B1, §4.1#1).
         let realm_bytes = checked.realm_json.as_ref().ok_or_else(|| {
             BackupError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -758,11 +469,6 @@ impl BackupImporter {
         })?;
         let realm: Realm = serde_json::from_slice(realm_bytes)?;
 
-        // ── Realm authorization (fail closed, before any write) ─────────────
-        //
-        // When the caller is scoped to a single realm, the archive may only
-        // restore that realm. Nothing has been written at this point, so a
-        // refusal leaves the target untouched.
         if let Some(allowed) = &opts.allowed_realm {
             if realm.id() != allowed {
                 return Err(BackupError::RealmNotPermitted {
@@ -771,15 +477,6 @@ impl BackupImporter {
             }
         }
 
-        // ── Keys the realm rotated away from (before any write) ─────────────
-        //
-        // A realm restored as new (absent here, or deleted since the archive
-        // was made) takes the archive's active keys. The target may have
-        // rotated away from them — above all by a revoking rotation after a
-        // leak — and its record of that outlives the realm, so a refusal here
-        // leaves the target untouched instead of failing half-way through.
-        // A realm that exists keeps its own active keys (skip/merge) or is
-        // refused (overwrite); the retiring-key importers below check theirs.
         if !realm.id().as_uuid().is_nil()
             && self
                 .identity
@@ -796,16 +493,6 @@ impl BackupImporter {
                 .map_err(identity_to_backup_err)?;
         }
 
-        // ── System realm signing key (before any other write) ───────────────
-        //
-        // The system realm (operator-console accounts) exists in every store —
-        // engine construction seeds it — so there is no realm record to
-        // create; its contents are imported into it below, with the same
-        // member importers and validation as any other realm. Only its signing
-        // key needs its own path, and it runs first so that a key the engine
-        // refuses (one the target rotated away from) fails the restore with
-        // nothing written. Reaching this point already required system-realm
-        // authority: a caller scoped to a tenant realm was refused just above.
         if realm.id().as_uuid().is_nil() {
             self.restore_system_realm_key(
                 signing_key_pkcs8.map(|z| z.as_slice()),
@@ -821,7 +508,6 @@ impl BackupImporter {
             }
         }
 
-        // ── Import pass ─────────────────────────────────────────────────────
         let target_name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
         let mut restore = RealmRestore {
             importer: self,
@@ -844,7 +530,6 @@ impl BackupImporter {
         let paths: Vec<String> = RESTORE_ORDER
             .iter()
             .filter(|member| checked.present.contains(*member))
-            // A dry run counted the audit events in the check pass.
             .filter(|member| !(opts.dry_run && **member == "audit.ndjson"))
             .map(|member| format!("{prefix}{member}"))
             .collect();
@@ -852,27 +537,11 @@ impl BackupImporter {
             let name = path.strip_prefix(&prefix).unwrap_or(path);
             restore.member(name, path, raw)
         })?;
-        // A realm with no member after its audit events.
         restore.restored_realm()?;
         restore.progress.finish();
         Ok(restore.report)
     }
 
-    /// The check pass of [`import_realm`](Self::import_realm): one pass over
-    /// every member of the realm, before anything is written (#867).
-    ///
-    /// - A member this version does not know, or a member that is in the
-    ///   archive twice, is refused (HEA-2160).
-    /// - Every chunk of every member is decrypted and authenticated, so a
-    ///   changed, reordered or cut chunk is refused before any record of the
-    ///   archive is written. (A restore that decrypted each member whole had
-    ///   that promise for one member at a time.)
-    /// - `realm.json`, the signing keys and the audit chain material are kept:
-    ///   they are small, and the checks before the first write need them.
-    /// - Every client line is parsed, to find clients that receive RS256 ID
-    ///   tokens.
-    /// - Every audit event is checked against the archive's chain material,
-    ///   one at a time (audit 2026-08-28 §4.14#5), and counted.
     fn check_realm(
         realm_slug: &str,
         reader: &ArchiveReader,
@@ -884,7 +553,6 @@ impl BackupImporter {
         let mut checked = CheckedRealm::default();
         let mut progress = RestoreProgress::new("check", progress_interval);
         let mut chain: Option<AuditChainCheck> = None;
-        // The audit events came before the chain material: check them again.
         let mut recheck_audit = false;
         reader.visit_realm_members(realm_slug, &mut |path, raw| {
             let name = path.strip_prefix(&prefix).unwrap_or(path);
@@ -903,7 +571,6 @@ impl BackupImporter {
             let mut member = open_member(path, raw, dek)?;
             match name {
                 "realm.json" => checked.realm_json = Some(read_small(&mut *member, path)?),
-                // Without the DEK the keys cannot be read (HEA-2168).
                 "signing_key.json" => {
                     let key = read_small(&mut *member, path)?;
                     checked.signing_key = dek.map(|_| key);
@@ -942,8 +609,6 @@ impl BackupImporter {
         if let Some(audit) = checked.audit.as_mut() {
             match &chain {
                 Some(chain) if recheck_audit => {
-                    // A hand-built archive with audit_chain.json after
-                    // audit.ndjson: one more pass, over the events only.
                     let path = format!("{prefix}audit.ndjson");
                     reader.visit_members_in_order(
                         std::slice::from_ref(&path),
@@ -961,8 +626,6 @@ impl BackupImporter {
                 }
                 Some(_) => {}
                 None if chain_declared => {
-                    // The manifest says the file was written. Its absence is
-                    // tampering, not an old archive.
                     return Err(BackupError::Engine(format!(
                         "manifest declares audit chain material for realm '{realm_slug}' but \
                          audit_chain.json is missing from the archive"
@@ -983,20 +646,6 @@ impl BackupImporter {
         Ok(checked)
     }
 
-    // ── Private helpers ───────────────────────────────────────────────────────
-
-    /// Restores the system realm's signing key, reported in `report.realms`
-    /// (the system realm's record is implicit, so its key IS its realm-level
-    /// outcome).
-    ///
-    /// The engine replaces the key only when the target's system realm holds
-    /// no operator account (the freshly seeded state of a rebuilt data
-    /// directory), or when `opts.mode` is `Overwrite` **and**
-    /// `opts.replace_live_system_signing_key` is set; otherwise the live key is
-    /// kept and the conflict reported. A key the target rotated away from is
-    /// refused outright (an error: nothing has been written yet). With no
-    /// archived key (possible only under `allow_missing_signing_key`, checked
-    /// by the caller) the target's key is kept.
     fn restore_system_realm_key(
         &self,
         pkcs8: Option<&[u8]>,
@@ -1016,8 +665,6 @@ impl BackupImporter {
         };
         let replace_live =
             opts.mode == RestoreMode::Overwrite && opts.replace_live_system_signing_key;
-        // A dry run reports what the real run would do — the same outcome, or
-        // the same refusal — without writing.
         let outcome = if opts.dry_run {
             self.identity
                 .preview_system_realm_signing_key(pkcs8, replace_live)
@@ -1068,39 +715,20 @@ impl BackupImporter {
                 report.realms.created += 1;
                 Ok(r.id().clone())
             }
-            Err(IdentityError::DuplicateRealmName) => {
-                match opts.mode {
-                    RestoreMode::Skip | RestoreMode::Merge => {
-                        report.realms.skipped += 1;
-                        report.conflicts.push(Conflict {
-                            entity_type: "realm".to_string(),
-                            identifier: req.name.clone(),
-                            reason: "realm with this id already exists".to_string(),
-                        });
-                        // Return the original ID so child entities are still imported.
-                        Ok(realm_id)
-                    }
-                    RestoreMode::Overwrite => {
-                        // B3: refuse rather than half-execute. This arm used to
-                        // `delete_realm` and then re-import. `delete_realm`
-                        // backgrounds its cascade for a realm above
-                        // `cascade_background_threshold` and returns `Ok` while
-                        // it is still running, so the re-import raced its own
-                        // deletion: the cascade then removed the realm record,
-                        // the name index, the signing key and the freshly
-                        // written user, credential and session keys underneath
-                        // it (audit 2026-08-28 §3 B3, §4.9#2).
-                        //
-                        // Nothing has been deleted at this point, so the target
-                        // is untouched. Restoring into an instance where the
-                        // realm is absent is unaffected — the `import_realm`
-                        // above succeeds and this arm is never reached.
-                        Err(BackupError::RealmExists {
-                            slug: req.name.clone(),
-                        })
-                    }
+            Err(IdentityError::DuplicateRealmName) => match opts.mode {
+                RestoreMode::Skip | RestoreMode::Merge => {
+                    report.realms.skipped += 1;
+                    report.conflicts.push(Conflict {
+                        entity_type: "realm".to_string(),
+                        identifier: req.name.clone(),
+                        reason: "realm with this id already exists".to_string(),
+                    });
+                    Ok(realm_id)
                 }
-            }
+                RestoreMode::Overwrite => Err(BackupError::RealmExists {
+                    slug: req.name.clone(),
+                }),
+            },
             Err(e) => {
                 report.realms.errored += 1;
                 Err(identity_to_backup_err(e))
@@ -1108,15 +736,6 @@ impl BackupImporter {
         }
     }
 
-    /// Restores a batch of lines of `users.ndjson`: the users and their
-    /// password credentials (#867).
-    ///
-    /// A tenant realm's batch goes to [`IdentityEngine::restore_users`], which
-    /// shares each fsync among many users: one user per durable write took
-    /// about 18 hours for 10M users (#887), and 64 users per durable write
-    /// (the live import API's depth) about 22 minutes locally (#903).
-    /// Operator accounts go through `import_admin_user` one by one — the only
-    /// import path into the system realm, with `import_user`'s validation.
     fn import_user_batch(
         &self,
         requests: &[ImportUserRequest],
@@ -1152,9 +771,6 @@ impl BackupImporter {
         Ok(())
     }
 
-    /// Counts the outcome of one user import into `report`. A user whose
-    /// email is already stored is skipped and reported, or in overwrite mode
-    /// replaces the stored user.
     fn settle_user_import(
         &self,
         req: &ImportUserRequest,
@@ -1165,43 +781,40 @@ impl BackupImporter {
     ) -> Result<(), BackupError> {
         match result {
             Ok(_) => report.users.created += 1,
-            Err(IdentityError::DuplicateEmail) => {
-                match opts.mode {
-                    RestoreMode::Skip | RestoreMode::Merge => {
-                        report.users.skipped += 1;
-                        report.conflicts.push(Conflict {
-                            entity_type: "user".to_string(),
-                            identifier: req.email.clone(),
-                            reason: "email already exists".to_string(),
-                        });
-                    }
-                    RestoreMode::Overwrite => {
-                        // Look up existing user by email to get their ID.
-                        match self.identity.get_user_by_email(realm_id, &req.email) {
-                            Ok(Some(existing)) => {
-                                self.identity
-                                    .delete_user(realm_id, existing.id())
-                                    .map_err(identity_to_backup_err)?;
-                                let again = if realm_id.as_uuid().is_nil() {
-                                    self.identity.import_admin_user(req)
-                                } else {
-                                    self.identity.import_user(realm_id, req)
-                                };
-                                again.map_err(identity_to_backup_err)?;
-                                report.users.overwritten += 1;
-                            }
-                            Ok(None) => {
-                                warn!(email = %crate::identity::email::mask_email_address(&req.email), "overwrite: user not found by email after DuplicateEmail");
-                                report.users.errored += 1;
-                            }
-                            Err(e) => {
-                                warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "overwrite: could not look up existing user");
-                                report.users.errored += 1;
-                            }
+            Err(IdentityError::DuplicateEmail) => match opts.mode {
+                RestoreMode::Skip | RestoreMode::Merge => {
+                    report.users.skipped += 1;
+                    report.conflicts.push(Conflict {
+                        entity_type: "user".to_string(),
+                        identifier: req.email.clone(),
+                        reason: "email already exists".to_string(),
+                    });
+                }
+                RestoreMode::Overwrite => {
+                    match self.identity.get_user_by_email(realm_id, &req.email) {
+                        Ok(Some(existing)) => {
+                            self.identity
+                                .delete_user(realm_id, existing.id())
+                                .map_err(identity_to_backup_err)?;
+                            let again = if realm_id.as_uuid().is_nil() {
+                                self.identity.import_admin_user(req)
+                            } else {
+                                self.identity.import_user(realm_id, req)
+                            };
+                            again.map_err(identity_to_backup_err)?;
+                            report.users.overwritten += 1;
+                        }
+                        Ok(None) => {
+                            warn!(email = %crate::identity::email::mask_email_address(&req.email), "overwrite: user not found by email after DuplicateEmail");
+                            report.users.errored += 1;
+                        }
+                        Err(e) => {
+                            warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "overwrite: could not look up existing user");
+                            report.users.errored += 1;
                         }
                     }
                 }
-            }
+            },
             Err(e) => {
                 warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "import_user failed");
                 report.users.errored += 1;
@@ -1210,8 +823,7 @@ impl BackupImporter {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // one field mapping per archived client field
-    /// Restores one line of `clients.ndjson`.
+    #[allow(clippy::too_many_lines)]
     fn import_client_line(
         &self,
         client: BackupClient,
@@ -1232,19 +844,16 @@ impl BackupImporter {
             return Ok(());
         }
 
-        // Parse the prefixed client ID into a `ClientId`.
         let parsed_id: Option<ClientId> = client.client_id.parse().ok();
 
         let req = ImportClientRequest {
             id: parsed_id,
             client_name: client.client_name.clone(),
             redirect_uris: client.redirect_uris,
-            // No plaintext exists; the stored hash is restored verbatim.
             client_secret: None,
             client_secret_hash: client.client_secret_hash,
             grant_types: {
                 let mut grants = client.grant_types;
-                // Only the grants that ever minted refresh tokens.
                 let minted_refresh = grants.iter().any(|g| {
                     g == crate::identity::oidc::GRANT_AUTHORIZATION_CODE
                         || g == crate::identity::oidc::GRANT_DEVICE_CODE
@@ -1285,10 +894,6 @@ impl BackupImporter {
             require_pkce: Some(client.require_pkce),
         };
 
-        // Validate before anything is written or deleted — with exactly
-        // the rules `import_client` applies. A dry run reports what the
-        // real restore would refuse, and an overwrite never deletes a live
-        // client for a record that cannot replace it.
         if let Err(e) = self.identity.validate_import_client(realm_id, &req) {
             warn!(client_id = %client_id_str, err = %e, "refusing to restore client");
             report.clients.errored += 1;
@@ -1318,14 +923,6 @@ impl BackupImporter {
                         });
                     }
                     RestoreMode::Overwrite => {
-                        // Delete by client_id then re-import. The record
-                        // was validated above — its fields, and for an
-                        // RS256 client that the realm's RSA key loads — so
-                        // the re-import can fail only on storage, or on
-                        // provisioning a realm RSA key that did not exist
-                        // yet (the restore imports the archived key before
-                        // any client), not on a rule that would have
-                        // refused it before the live client was deleted.
                         if let Some(ref cid) = req.id {
                             if let Ok(()) = self.identity.delete_client(realm_id, cid) {
                                 match self.identity.import_client(realm_id, &req) {
@@ -1350,9 +947,6 @@ impl BackupImporter {
                 }
             }
             Err(e) => {
-                // A client whose credential or profile does not validate
-                // is refused rather than restored without it; the
-                // operator sees why.
                 warn!(client_id = %client_id_str, err = %e, "import_client failed");
                 report.clients.errored += 1;
                 report.conflicts.push(Conflict {
@@ -1366,40 +960,23 @@ impl BackupImporter {
     }
 }
 
-// ── Free helpers ─────────────────────────────────────────────────────────────
-
-// ── Streaming restore (#867) ─────────────────────────────────────────────────
-
-/// What the check pass of a restore learned about the members of a realm.
 #[derive(Default)]
 struct CheckedRealm {
-    /// The members the archive carries, by name.
     present: std::collections::HashSet<&'static str>,
-    /// The plaintext of `realm.json`.
     realm_json: Option<Zeroizing<Vec<u8>>>,
-    /// The archived signing key (PKCS#8), when the archive carries one and
-    /// the DEK is known.
     signing_key: Option<Zeroizing<Vec<u8>>>,
-    /// The archived RS256 ID-token key (PKCS#8), under the same conditions.
     id_token_key: Option<Zeroizing<Vec<u8>>>,
-    /// A client receives RS256 ID tokens.
     has_rs256_clients: bool,
-    /// The audit events, when the archive carries them.
     audit: Option<CheckedAudit>,
 }
 
-/// What the check pass learned about `audit.ndjson`.
 #[derive(Clone, Copy, Default)]
 struct CheckedAudit {
-    /// The number of events.
     events: u64,
-    /// What the audit import must know about the whole run.
     plan: AuditImportPlan,
-    /// The events were checked against the archive's chain material.
     chain_verified: bool,
 }
 
-/// The chain material of `audit_chain.json`, decoded.
 struct AuditChainCheck {
     key: Zeroizing<Vec<u8>>,
     anchor: String,
@@ -1422,13 +999,6 @@ impl AuditChainCheck {
     }
 }
 
-/// Reads every event of `audit.ndjson`, checks each against `verifier` (when
-/// there is chain material), and returns their count and import plan.
-///
-/// # Errors
-///
-/// [`BackupError::Engine`] at the first event that breaks the chain, or the
-/// error of a line that does not parse.
 fn check_audit_events(
     member: &mut dyn BufRead,
     mut verifier: Option<&mut ChainVerifier>,
@@ -1439,10 +1009,6 @@ fn check_audit_events(
         let event = event?;
         audit.events += 1;
         progress.add(1);
-        // Check the source hashes BEFORE re-signing them. Re-chaining under
-        // the destination key discards whatever the archive said, so a
-        // tampered audit log used to restore into a chain that verifies clean
-        // — a false attestation (audit 2026-08-28 §4.14#5).
         if let Some(verifier) = verifier.as_deref_mut() {
             if !verifier.check(&event) {
                 return Err(BackupError::Engine(format!(
@@ -1457,34 +1023,22 @@ fn check_audit_events(
     Ok(audit)
 }
 
-/// The import pass of one realm: imports each member as
-/// [`ArchiveReader::visit_members_in_order`] passes it.
 struct RealmRestore<'a> {
     importer: &'a BackupImporter,
     opts: &'a ImportOptions,
     dek: Option<&'a [u8; 32]>,
     realm_slug: &'a str,
-    /// The archived realm record.
     realm: &'a Realm,
     create_req: CreateRealmRequest,
     signing_key_pkcs8: Option<&'a [u8]>,
     id_token_rsa_pkcs8: Option<&'a [u8]>,
     audit: Option<CheckedAudit>,
-    /// The ID of the realm the records go to, once its record is restored.
     restored_realm_id: Option<RealmId>,
     report: ImportReport,
-    /// The records the import pass has restored (#912).
     progress: RestoreProgress,
 }
 
 impl RealmRestore<'_> {
-    /// Restores the realm record and its RS256 ID-token key the first time
-    /// it is called, and returns the ID of the realm the records go to.
-    ///
-    /// Called before the first member after the audit events: the audit
-    /// events are restored before any other write, so that, into an EMPTY
-    /// realm, they keep their original timestamps ahead of the fresh events
-    /// the identity/RBAC `import_*` calls emit.
     fn restored_realm(&mut self) -> Result<RealmId, BackupError> {
         if let Some(id) = &self.restored_realm_id {
             return Ok(id.clone());
@@ -1493,14 +1047,8 @@ impl RealmRestore<'_> {
         let opts = self.opts;
         let realm_id = self.realm.id().clone();
         let restored_realm_id = if realm_id.as_uuid().is_nil() {
-            // Its signing key was restored before any other write; there is
-            // no record to create.
             realm_id
         } else if opts.dry_run {
-            // A dry run reports what the real restore would do. An overwrite
-            // over a live realm is refused (B3), so the dry run must refuse
-            // too rather than report a success the restore would not deliver
-            // (audit 2026-08-28 §9 item 1).
             if matches!(opts.mode, RestoreMode::Overwrite)
                 && importer
                     .identity
@@ -1524,11 +1072,6 @@ impl RealmRestore<'_> {
             )?
         };
 
-        // ── RS256 ID-token signing key (task 26.55) ─────────────────────────
-        //
-        // Restored BEFORE the clients: importing an RS256 client provisions the
-        // realm's RSA key when none exists, so the archived key must already be
-        // in place or a freshly generated one would take its slot.
         if let Some(pkcs8) = self.id_token_rsa_pkcs8 {
             if opts.dry_run {
                 self.report.id_token_signing_key.created += 1;
@@ -1539,7 +1082,6 @@ impl RealmRestore<'_> {
                     opts.mode == RestoreMode::Overwrite,
                 ) {
                     Ok(outcome) => tally(&mut self.report.id_token_signing_key, outcome),
-                    // Reported, not fatal: the system realm never holds one.
                     Err(e @ IdentityError::SystemRealmProtected { .. }) => {
                         warn!(realm = %self.realm_slug, err = %e, "RS256 ID-token key refused");
                         self.report.id_token_signing_key.errored += 1;
@@ -1557,8 +1099,7 @@ impl RealmRestore<'_> {
         Ok(restored_realm_id)
     }
 
-    /// Restores the member `name` (at archive path `path`) from its raw bytes.
-    #[allow(clippy::too_many_lines)] // one arm per member
+    #[allow(clippy::too_many_lines)]
     fn member(&mut self, name: &str, path: &str, raw: &mut dyn Read) -> Result<(), BackupError> {
         self.progress.member(name);
         let mut member = open_member(path, raw, self.dek)?;
@@ -1586,9 +1127,6 @@ impl RealmRestore<'_> {
                 importer.import_user_batch(&batch, &realm_id, opts, report)?;
                 progress.add(batch.len() as u64);
             }
-            // After users so the owning records exist. TOTP state is
-            // re-encrypted under the destination realm's MFA DEK inside
-            // `import_mfa_factor` (audit 2026-08-28 §4.18#5).
             "mfa_factors.ndjson" => restore_records(
                 member,
                 path,
@@ -1609,11 +1147,6 @@ impl RealmRestore<'_> {
                     progress.add(1);
                 }
             }
-            // ── Authorization model (HEA-2160) ─────────────────────────────
-            //
-            // Order is chosen so referenced records exist first (permissions →
-            // roles → groups → assignments), though the engine `import_*`
-            // methods write verbatim and do not re-validate references.
             "permissions.ndjson" => restore_records(
                 member,
                 path,
@@ -1686,10 +1219,6 @@ impl RealmRestore<'_> {
                     ))
                 },
             )?,
-            // Group memberships come AFTER groups and users so the records they
-            // reference already exist. `import_group_membership` writes both the
-            // forward and the reverse index; the reverse one is what permission
-            // resolution scans (OpenSpec 26.40).
             "group_memberships.ndjson" => restore_records(
                 member,
                 path,
@@ -1732,11 +1261,6 @@ impl RealmRestore<'_> {
                     ))
                 },
             )?,
-            // Agents come after users and organizations so their owner exists.
-            // `import_agent` writes the agent, its owner index and every
-            // credential in one batch: an agent whose credentials did not come
-            // back has lost the only way to exercise the authority it describes
-            // (OpenSpec 26.40).
             "agents.ndjson" => restore_records(
                 member,
                 path,
@@ -1751,8 +1275,6 @@ impl RealmRestore<'_> {
                     ))
                 },
             )?,
-            // IdP connectors BEFORE federation links: a link is keyed by the
-            // connector's id, so the connector must be back under that same id.
             "identity_providers.ndjson" => restore_records(
                 member,
                 path,
@@ -1780,10 +1302,6 @@ impl RealmRestore<'_> {
                     ))
                 },
             )?,
-            // An older archive's webhooks.ndjson holds the identity engine's
-            // webhook store, which the dispatcher never read (#617): those
-            // webhooks never delivered. Count them as skipped instead of
-            // bringing them back as if they worked (#654).
             "webhooks.ndjson" => {
                 let mut skipped = 0u64;
                 for record in NdjsonRecords::<serde::de::IgnoredAny>::new(member) {
@@ -1814,11 +1332,6 @@ impl RealmRestore<'_> {
                         .map_err(|e| BackupError::Engine(e.to_string()))
                 }),
             )?,
-            // The SAML signing key is restored BEFORE the SPs it authenticates
-            // to, and is re-sealed under THIS node's KEK inside
-            // `import_realm_saml_key` — the archive carries the unsealed form
-            // precisely because the destination's KEK is a different key
-            // (OpenSpec 26.40).
             "saml_signing_key.json" => {
                 let plaintext = read_small(member, path)?;
                 if !opts.dry_run {
@@ -1827,8 +1340,6 @@ impl RealmRestore<'_> {
                         .import_realm_saml_key(&realm_id, &plaintext)
                     {
                         Ok(()) => {}
-                        // Reported, not fatal: the rest of the realm still comes
-                        // back (the system realm never holds a SAML key).
                         Err(e @ IdentityError::SystemRealmProtected { .. }) => {
                             warn!(member = %path, err = %e, "record refused");
                             report.conflicts.push(Conflict {
@@ -1922,7 +1433,6 @@ impl RealmRestore<'_> {
                         .map_err(|e| BackupError::Engine(e.to_string()))
                 }),
             )?,
-            // Every name in RESTORE_ORDER has an arm above.
             other => {
                 return Err(BackupError::UnrecognizedMember {
                     path: format!("realms/{}/{other}", self.realm_slug),
@@ -1932,18 +1442,6 @@ impl RealmRestore<'_> {
         Ok(())
     }
 
-    /// Restores the audit events of `audit.ndjson`, one import chunk at a
-    /// time.
-    ///
-    /// Audit events are re-chained under the destination realm's HMAC key
-    /// (the source key is not portable), so the integrity hash changes but
-    /// the event content is preserved and each event is marked as restored.
-    /// `import_event_stream` appends them at the END of the destination chain:
-    /// a realm that already holds events (a live system realm, a tenant
-    /// merged into itself) gets them stamped with the import time, the
-    /// original kept in the marker, so storage order stays chain order. The
-    /// exporter writes events in ascending-timestamp scan order, so NDJSON
-    /// line order is the source chain order.
     fn audit_events(&mut self, member: &mut dyn BufRead) -> Result<(), BackupError> {
         let Some(audit) = self.audit else {
             return Ok(());
@@ -1960,9 +1458,6 @@ impl RealmRestore<'_> {
                 None
             }
         });
-        // Appended at the END of the target realm's chain, marked as
-        // restored, deduplicated by event id — so a live realm keeps a
-        // verifiable chain and a repeated restore adds nothing.
         let outcome =
             self.importer
                 .audit
@@ -1974,13 +1469,8 @@ impl RealmRestore<'_> {
                 self.report.audit_events.skipped += outcome.duplicates;
                 Ok(())
             }
-            // The check pass parsed every line of this member, from the same
-            // private copy; a line that does not parse now is an I/O fault.
             (_, Some(e)) => Err(e),
             (Err(e), None) => {
-                // Chunks written before the failure are durable and chained;
-                // the count cannot tell which, so every event is reported as
-                // not restored.
                 warn!(err = %e, "import audit events failed");
                 self.report.audit_events.errored += audit.events;
                 Ok(())
@@ -1989,16 +1479,6 @@ impl RealmRestore<'_> {
     }
 }
 
-/// Parses every record of the record member `name` into the type that the
-/// import pass reads, and drops it (#867). The check pass calls it, so a
-/// malformed line stops the restore before the first write. A member that
-/// is not a record member (the SAML key) is only read to its end, which
-/// authenticates it.
-///
-/// # Errors
-///
-/// The first read, authentication or parse error, or a user line whose
-/// credential names another user.
 fn check_records(
     name: &str,
     member: &mut dyn BufRead,
@@ -2050,22 +1530,8 @@ fn check_records(
     }
 }
 
-/// Most records of one member a restore reads before it imports them
-/// together (#896).
-///
-/// The engines' batch imports share each fsync among the records of a batch.
-/// The batch also bounds the records the import pass holds: the restore
-/// streams the archive (#867), so its memory must not grow with the realm.
 const RESTORE_RECORD_BATCH: usize = 512;
 
-/// Restores every record of the NDJSON `member`, read [`RESTORE_RECORD_BATCH`]
-/// records at a time and imported with `import_batch`, tallying outcomes into
-/// `counts`.
-///
-/// `import_batch` returns one result per record, in order. A malformed line
-/// is a hard error (propagated, after the records before it are imported); a
-/// per-record engine error is counted in `counts.errored` and logged,
-/// matching the user/client import behavior.
 fn restore_records<T, F>(
     member: &mut dyn BufRead,
     path: &str,
@@ -2101,10 +1567,8 @@ where
     import_record_batch(&batch, path, counts, progress, &mut import_batch)
 }
 
-/// The results of a batch import, one per record, in order.
 type BatchResults = Vec<Result<ImportOutcome, BackupError>>;
 
-/// Imports one batch of [`restore_records`] and tallies its results.
 fn import_record_batch<T>(
     batch: &[T],
     path: &str,
@@ -2136,16 +1600,12 @@ fn import_record_batch<T>(
     Ok(())
 }
 
-/// A batch import for [`restore_records`] that imports each record of a
-/// member with the one-record import `import_one`: for the members a realm
-/// holds few records of.
 fn each<T>(
     import_one: impl Fn(&T) -> Result<ImportOutcome, BackupError>,
 ) -> impl FnMut(&[T]) -> BatchResults {
     move |batch| batch.iter().map(&import_one).collect()
 }
 
-/// The results of an engine's batch import, as [`restore_records`] takes them.
 fn engine_results<E: std::fmt::Display>(results: Vec<Result<ImportOutcome, E>>) -> BatchResults {
     results
         .into_iter()
@@ -2153,14 +1613,8 @@ fn engine_results<E: std::fmt::Display>(results: Vec<Result<ImportOutcome, E>>) 
         .collect()
 }
 
-/// The records of an NDJSON member, read and parsed one line at a time.
-///
-/// Blank lines are skipped. The first error (reading or parsing) is the last
-/// item.
 struct NdjsonRecords<'a, T> {
     member: &'a mut dyn BufRead,
-    /// The current line. Members carry credentials and key material, so it
-    /// is zeroed when dropped.
     line: Zeroizing<Vec<u8>>,
     done: bool,
     _record: std::marker::PhantomData<fn() -> T>,
@@ -2204,13 +1658,8 @@ impl<T: serde::de::DeserializeOwned> Iterator for NdjsonRecords<'_, T> {
     }
 }
 
-/// The largest member a restore reads whole: `realm.json` and the key
-/// members. They do not grow with the records of a realm.
 const SMALL_MEMBER_LIMIT: u64 = 16 * 1024 * 1024;
 
-/// Opens the plaintext of the member at `path` over its raw bytes:
-/// decrypted chunk by chunk with `dek`, or as it is in an archive whose
-/// sections are not encrypted.
 fn open_member<'r>(
     path: &str,
     raw: &'r mut dyn Read,
@@ -2222,12 +1671,6 @@ fn open_member<'r>(
     }
 }
 
-/// Reads the whole small member `member` at `path`.
-///
-/// # Errors
-///
-/// [`BackupError::Engine`] when the member is larger than
-/// [`SMALL_MEMBER_LIMIT`], or the error of the read.
 fn read_small(member: &mut dyn BufRead, path: &str) -> Result<Zeroizing<Vec<u8>>, BackupError> {
     let mut out = Zeroizing::new(Vec::new());
     member
@@ -2242,8 +1685,6 @@ fn read_small(member: &mut dyn BufRead, path: &str) -> Result<Zeroizing<Vec<u8>>
     Ok(out)
 }
 
-/// Reads `member` to its end without keeping it: for a member that the
-/// check pass only authenticates.
 fn drain(member: &mut dyn BufRead) -> Result<(), BackupError> {
     loop {
         let n = member.fill_buf().map_err(BackupError::from_read)?.len();
@@ -2254,12 +1695,10 @@ fn drain(member: &mut dyn BufRead) -> Result<(), BackupError> {
     }
 }
 
-/// Converts an [`IdentityError`] into a [`BackupError::Io`] for propagation.
 fn identity_to_backup_err(e: IdentityError) -> BackupError {
     BackupError::Io(std::io::Error::other(e.to_string()))
 }
 
-/// Trims leading/trailing ASCII whitespace from a byte slice.
 fn trim_bytes(s: &[u8]) -> &[u8] {
     let start = s
         .iter()
@@ -2277,8 +1716,6 @@ fn trim_bytes(s: &[u8]) -> &[u8] {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2294,17 +1731,12 @@ mod tests {
     use crate::rbac::EmbeddedRbacEngine;
     use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-    // ── Test harness ──────────────────────────────────────────────────────────
-
     struct TestRig {
         identity: Arc<dyn IdentityEngine>,
         rbac: Arc<dyn RbacEngine>,
         audit: Arc<dyn AuditEngine>,
         webhooks: Arc<dyn WebhookEngine>,
-        /// The store under the engines: its WAL sync count is the number of
-        /// durable writes.
         storage: Arc<EmbeddedStorageEngine>,
-        // Held to keep the temp directory alive for the duration of the test.
         _dir: TempDir,
     }
 
@@ -2312,7 +1744,6 @@ mod tests {
         make_rig_with(crate::storage::wal::SyncMode::None)
     }
 
-    /// A rig on storage that fsyncs every durable write, as in production.
     fn make_durable_rig() -> TestRig {
         make_rig_with(crate::storage::wal::SyncMode::EveryWrite)
     }
@@ -2356,18 +1787,10 @@ mod tests {
         }
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
-
-    /// Returns the shared test passphrase used by all test archives.
     fn test_passphrase() -> SecretString {
         SecretString::new("hearth-import-test-passphrase".into())
     }
 
-    /// Returns `ImportOptions` with the test passphrase pre-filled.
-    ///
-    /// `allow_missing_signing_key` is set because the shared `make_test_archive`
-    /// helper writes keyless archives; the dedicated signing-key tests build
-    /// their own options to exercise the fail-closed default (HEA-2168).
     fn opts_with_passphrase() -> ImportOptions {
         ImportOptions {
             dek_passphrase: Some(test_passphrase()),
@@ -2376,13 +1799,10 @@ mod tests {
         }
     }
 
-    /// Creates a v2 encrypted test archive with two users.
     fn make_test_archive(tmp: &TempDir, slug: &str, realm_uuid: &str) -> std::path::PathBuf {
         make_test_archive_with(tmp, slug, realm_uuid, &[])
     }
 
-    /// [`make_test_archive`], plus `extra` members (name under the realm,
-    /// plaintext) encrypted under the same DEK.
     fn make_test_archive_with(
         tmp: &TempDir,
         slug: &str,
@@ -2392,8 +1812,6 @@ mod tests {
         make_test_archive_raw(tmp, slug, realm_uuid, extra, &[])
     }
 
-    /// [`make_test_archive_with`], plus `raw` members (name under the realm,
-    /// bytes) written as they are, after the encrypted ones.
     fn make_test_archive_raw(
         tmp: &TempDir,
         slug: &str,
@@ -2401,7 +1819,6 @@ mod tests {
         extra: &[(&str, &str)],
         raw: &[(&str, &[u8])],
     ) -> std::path::PathBuf {
-        // Two test users — bare UUIDs for serde.
         let user1_json = serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000001",
             "email": "alice@example.com",
@@ -2430,7 +1847,6 @@ mod tests {
         make_archive(tmp, slug, realm_uuid, &users_ndjson, extra, raw)
     }
 
-    /// A user line of `users.ndjson` for user number `i` of a test archive.
     fn numbered_user_line(i: u32) -> String {
         let user = serde_json::json!({
             "id": format!("00000000-0000-0000-0001-{i:012}"),
@@ -2445,9 +1861,6 @@ mod tests {
         serde_json::to_string(&user).expect("serialize user")
     }
 
-    /// An archive of one realm whose `users.ndjson` is `users_ndjson`, plus
-    /// `extra` members (plaintext, encrypted under the archive DEK) and `raw`
-    /// members (written as they are).
     fn make_archive(
         tmp: &TempDir,
         slug: &str,
@@ -2458,9 +1871,6 @@ mod tests {
     ) -> std::path::PathBuf {
         let archive_path = tmp.path().join("test.hearth-backup");
 
-        // Realm's serde Deserialize goes through the inner Uuid, so IDs must be
-        // bare UUIDs here (no "realm_" / "user_" prefix). The prefixed form only
-        // appears in Display/FromStr — not in serde JSON round-trips.
         let realm_json = serde_json::json!({
             "id": realm_uuid,
             "name": slug,
@@ -2473,7 +1883,6 @@ mod tests {
         let realm_bytes = serde_json::to_vec(&realm_json).expect("serialize realm");
         let users_bytes = users_ndjson.as_bytes();
 
-        // Generate a DEK and wrap it with the test passphrase.
         let dek = BackupExporter::generate_dek().expect("generate DEK");
         let passphrase = test_passphrase();
         let (wrapped_dek_b64, dek_wrapping_params) = wrap_dek(&dek, &passphrase).expect("wrap DEK");
@@ -2485,7 +1894,6 @@ mod tests {
             encrypt_member(&format!("realms/{slug}/users.ndjson"), users_bytes, &dek)
                 .expect("encrypt users");
 
-        // RealmManifest.realm_id is a plain String, so the prefixed form is fine.
         let realm_id_str = format!("realm_{realm_uuid}");
         let mut manifest = BackupManifest {
             format_version: crate::backup::MANIFEST_VERSION,
@@ -2529,15 +1937,10 @@ mod tests {
                 .add_file(&format!("realms/{slug}/{member}"), bytes)
                 .expect("add raw member");
         }
-        // Manually set checksums (finish guard requires sections_encrypted fields to be set)
         manifest.checksums = std::collections::BTreeMap::new();
-        // Use a raw finish path that bypasses the guard by finishing directly.
-        // The manifest already has sections_encrypted=true + wrapped_dek_b64 set.
         writer.finish(manifest).expect("finish archive");
         archive_path
     }
-
-    // ── Tests ─────────────────────────────────────────────────────────────────
 
     #[test]
     fn roundtrip_import_creates_realm_and_users() {
@@ -2567,8 +1970,6 @@ mod tests {
         assert!(report.conflicts.is_empty());
     }
 
-    /// Restores `users_ndjson` into a new realm with `mode`, and returns the
-    /// report, the realm and the number of WAL fsyncs of the restore.
     fn restore_users(
         rig: &TestRig,
         users_ndjson: &str,
@@ -2592,19 +1993,9 @@ mod tests {
         (report, realm, syncs)
     }
 
-    /// A restore wrote one user per durable write, and each user waited for
-    /// two fsyncs: one for its rows, one for its audit event. On a cloud disk
-    /// that is about 175 users/s: a restore of 10M users took about 18 hours
-    /// (#887). A restore must share each fsync among many users.
-    ///
-    /// With 64 users per fsync, the live import API's depth, users were still
-    /// the slowest member of a restore, about 7,000/s locally: a restore
-    /// shares each fsync among as many users as the other members share it
-    /// among records, [`RESTORE_USER_BATCH`] (#903).
     #[test]
     fn a_restore_shares_each_durable_write_among_many_users() {
         let rig = make_durable_rig();
-        // More than one batch of users, and a partial last batch.
         let batch = RESTORE_USER_BATCH as u32;
         let n: u32 = 3 * batch + 100;
         let users: String = (0..n).map(|i| numbered_user_line(i) + "\n").collect();
@@ -2627,8 +2018,6 @@ mod tests {
                 "{email} keeps its archived id"
             );
         }
-        // The realm itself takes the durable writes of a restore of one user,
-        // less the one of that user. Each batch of users takes one more.
         let (_, _, one_user) = restore_users(
             &make_durable_rig(),
             &(numbered_user_line(0) + "\n"),
@@ -2642,7 +2031,6 @@ mod tests {
         );
     }
 
-    /// The `info` lines that `f` logs, as the CLI prints them.
     fn capture_info_logs(f: impl FnOnce()) -> String {
         #[derive(Clone, Default)]
         struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -2672,11 +2060,6 @@ mod tests {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// A restore of a large realm ran 46 minutes with no line between the
-    /// integrity check and the summary: an operator could not tell a slow
-    /// restore from a stuck one (#912). Each pass logs the records it handled,
-    /// the rate and the elapsed time at a fixed interval, and its totals at
-    /// the end: counts only, never a record's content.
     #[test]
     fn a_restore_logs_its_progress_at_a_fixed_interval() {
         let rig = make_rig();
@@ -2693,7 +2076,6 @@ mod tests {
             &[],
         );
         let reader = BackupArchive::open(&archive_path).expect("open");
-        // An interval of zero: a line after every batch.
         let importer = importer(&rig).with_progress_interval(std::time::Duration::ZERO);
 
         let logs = capture_info_logs(|| {
@@ -2740,8 +2122,6 @@ mod tests {
         );
     }
 
-    /// A user line whose email an earlier line of the archive already holds
-    /// is skipped and reported, also when both lines go in the same batch.
     #[test]
     fn a_repeated_email_in_the_archive_is_skipped_and_reported() {
         let rig = make_rig();
@@ -2773,8 +2153,6 @@ mod tests {
         );
     }
 
-    /// In overwrite mode a repeated email replaces the user of the earlier
-    /// line, as the lines come one after the other in the archive.
     #[test]
     fn a_repeated_email_in_the_archive_is_overwritten_in_overwrite_mode() {
         let rig = make_rig();
@@ -2814,8 +2192,6 @@ mod tests {
         );
     }
 
-    /// A user line that fails validation is counted as errored; the other
-    /// users of its batch are restored.
     #[test]
     fn an_invalid_user_line_is_counted_and_the_rest_of_its_batch_restored() {
         let rig = make_rig();
@@ -2842,10 +2218,6 @@ mod tests {
         }
     }
 
-    /// A `webhooks.ndjson` member holds the identity engine's webhook store,
-    /// which the dispatcher never read (#617): those webhooks never delivered.
-    /// A restore skips and counts them instead of bringing them back as if
-    /// they worked (#654).
     #[test]
     fn identity_store_webhooks_from_an_older_archive_are_skipped_and_counted() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -2913,33 +2285,20 @@ mod tests {
             ..Default::default()
         };
 
-        // First import — everything should be created.
         let r1 = importer
             .import_realm(slug, &reader, &opts)
             .expect("first import");
         assert_eq!(r1.realms.created, 1);
         assert_eq!(r1.users.created, 2);
 
-        // Second import with same archive — realm and users already exist.
         let r2 = importer
             .import_realm(slug, &reader, &opts)
             .expect("second import");
         assert_eq!(r2.realms.skipped, 1, "realm should be skipped");
-        // Users may be skipped (DuplicateEmail) or re-imported under a new realm.
-        // Because the realm was skipped, the same realm_id is used → duplicate emails.
         assert_eq!(r2.users.skipped, 2, "users should be skipped on second run");
         assert_eq!(r2.conflicts.len(), 3, "1 realm + 2 user conflicts");
     }
 
-    /// B3 (audit 2026-08-28 §3 B3, §4.9#2): `RestoreMode::Overwrite` over a
-    /// realm that is already present is refused, and nothing is deleted.
-    ///
-    /// This test previously asserted that overwrite cascaded a realm delete and
-    /// re-created the users. That is the behaviour that destroyed the realm:
-    /// `delete_realm` backgrounds its cascade above
-    /// `cascade_background_threshold` and returns while it is still running, so
-    /// the re-import raced its own deletion. Of 1,160 recorded CLI runs none
-    /// completed and 975 left the realm destroyed or truncated.
     #[test]
     fn overwrite_mode_refuses_over_a_live_realm() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -2957,12 +2316,10 @@ mod tests {
             Arc::clone(&rig.webhooks),
         );
 
-        // First import with Skip.
         importer
             .import_realm(slug, &reader, &opts_with_passphrase())
             .expect("first import");
 
-        // Second import with Overwrite.
         let opts = ImportOptions {
             mode: RestoreMode::Overwrite,
             dek_passphrase: Some(test_passphrase()),
@@ -2977,7 +2334,6 @@ mod tests {
             "expected RealmExists, got: {err:?}"
         );
 
-        // Fail closed: the realm and its users must all survive the refusal.
         let realm_id = RealmId::new(uuid::Uuid::parse_str(realm_uuid).expect("parse uuid"));
         assert!(
             rig.identity
@@ -2988,9 +2344,6 @@ mod tests {
         );
     }
 
-    /// A dry run reports what the real restore would do. An overwrite over a
-    /// live realm is refused, so the dry run must refuse too rather than report
-    /// a success the restore would not deliver (audit 2026-08-28 §9 item 1).
     #[test]
     fn dry_run_overwrite_over_a_live_realm_predicts_the_refusal() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -3057,7 +2410,6 @@ mod tests {
         assert_eq!(report.realms.created, 1);
         assert_eq!(report.users.created, 2);
 
-        // Now do a real import — should succeed (nothing was written by dry run).
         let r2 = importer
             .import_realm(slug, &reader, &opts_with_passphrase())
             .expect("real import after dry run");
@@ -3085,7 +2437,6 @@ mod tests {
             Arc::clone(&rig.webhooks),
         );
 
-        // No passphrase — must fail with a clear error.
         let result = importer.import_realm(slug, &reader, &ImportOptions::default());
         result.expect_err("import of encrypted archive without passphrase must fail");
     }
@@ -3115,9 +2466,6 @@ mod tests {
         result.expect_err("import with wrong passphrase must fail");
     }
 
-    /// Fail-closed (HEA-2160): an archive containing a member this version does
-    /// not recognize must abort the restore with a hard error — never a silent
-    /// skip — and must not create the realm (no partial restore).
     #[test]
     fn unrecognized_member_is_hard_error() {
         let dir = TempDir::new().expect("tmpdir");
@@ -3143,7 +2491,6 @@ mod tests {
             &dek,
         )
         .expect("enc realm");
-        // A member with a name the importer has never heard of.
         let surprise_enc = encrypt_member(
             &format!("realms/{slug}/future_feature.ndjson"),
             b"{}\n",
@@ -3198,7 +2545,6 @@ mod tests {
             "expected UnrecognizedMember, got: {err:?}"
         );
 
-        // Fail-closed: no realm may have been created.
         let realm_id = RealmId::new(uuid::Uuid::parse_str(realm_uuid).expect("parse uuid"));
         assert!(
             rig.identity
@@ -3209,9 +2555,6 @@ mod tests {
         );
     }
 
-    /// Builds a v2 encrypted archive containing `realm.json` and an encrypted
-    /// `signing_key.json` carrying `signing_key_pkcs8`. Used to prove the
-    /// signing key round-trips on restore (HEA-2168).
     fn make_archive_with_signing_key(
         tmp: &TempDir,
         slug: &str,
@@ -3275,10 +2618,6 @@ mod tests {
         archive_path
     }
 
-    /// HEA-2168 (red at af4edb59): an archive with no restorable signing key
-    /// must be REFUSED by default — not silently restored with a fresh key that
-    /// invalidates every pre-restore JWT. The refusal must also be fail-closed:
-    /// no realm may be created.
     #[test]
     fn missing_signing_key_refused_by_default() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -3296,7 +2635,6 @@ mod tests {
             Arc::clone(&rig.webhooks),
         );
 
-        // Default options: allow_missing_signing_key = false.
         let opts = ImportOptions {
             dek_passphrase: Some(test_passphrase()),
             ..Default::default()
@@ -3310,7 +2648,6 @@ mod tests {
             "expected SigningKeyMissing, got: {err:?}"
         );
 
-        // Fail-closed: nothing may have been written.
         let realm_id = RealmId::new(uuid::Uuid::parse_str(realm_uuid).expect("parse uuid"));
         assert!(
             rig.identity
@@ -3321,8 +2658,6 @@ mod tests {
         );
     }
 
-    /// The explicit `allow_missing_signing_key` override lets an operator
-    /// restore a keyless archive anyway, accepting a freshly generated key.
     #[test]
     fn missing_signing_key_allowed_with_override() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -3353,17 +2688,12 @@ mod tests {
         assert_eq!(report.users.created, 2, "two users should be created");
     }
 
-    /// The signing key round-trips when the archive carries it: the restored
-    /// realm's PKCS#8 signing key must byte-for-byte equal the original, so
-    /// every pre-backup JWT keeps validating (HEA-2168, HEA-745).
     #[test]
     fn signing_key_round_trips_when_present() {
         let realm_uuid = "00000000-0000-0000-0000-0000000000c3";
         let slug = "key-roundtrip-realm";
         let realm_id = RealmId::new(uuid::Uuid::parse_str(realm_uuid).expect("parse uuid"));
 
-        // Produce a valid PKCS#8 signing key by creating a realm in a source
-        // engine and exporting its key.
         let source = make_rig();
         let create_req = CreateRealmRequest {
             name: slug.to_string(),
@@ -3378,7 +2708,6 @@ mod tests {
             .export_realm_signing_key_pkcs8(&realm_id)
             .expect("export source signing key");
 
-        // Bake it into an archive and restore into a fresh engine.
         let archive_dir = TempDir::new().expect("archive tmpdir");
         let archive_path =
             make_archive_with_signing_key(&archive_dir, slug, realm_uuid, &original_pkcs8);
@@ -3392,8 +2721,6 @@ mod tests {
             Arc::clone(&dest.webhooks),
         );
 
-        // Default options (allow_missing_signing_key = false) must succeed here
-        // because the key is present — the fail-closed guard must not fire.
         let opts = ImportOptions {
             dek_passphrase: Some(test_passphrase()),
             ..Default::default()
@@ -3413,10 +2740,6 @@ mod tests {
         );
     }
 
-    // ── Client credentials (a restore never yields a weaker client) ──────────
-
-    /// Restores one `clients.ndjson` line into a fresh realm and returns the
-    /// report, the realm, and the client id the line named.
     fn restore_client_line(line: &serde_json::Value) -> (TestRig, RealmId, ClientId, ImportReport) {
         let rig = make_rig();
         let realm = rig
@@ -3457,11 +2780,6 @@ mod tests {
         line
     }
 
-    /// An archived client record that carries no credential although its
-    /// grants need one — `client_credentials` is only ever issued to a client
-    /// that authenticates — is what an archive that lost the credential looks
-    /// like. Restoring it would create a PUBLIC client for a confidential
-    /// one, so it is refused and reported, never restored.
     #[test]
     fn a_client_record_missing_the_credential_its_grants_need_is_refused() {
         let (rig, realm, cid, report) = restore_client_line(&client_line(&serde_json::json!({})));
@@ -3486,9 +2804,6 @@ mod tests {
         );
     }
 
-    /// A stored hash in a format Hearth cannot verify is refused rather than
-    /// stored (it could never authenticate) or dropped (that would make the
-    /// client public).
     #[test]
     fn a_client_record_with_an_unknown_secret_hash_format_is_refused() {
         for bad in [
@@ -3516,10 +2831,6 @@ mod tests {
         }
     }
 
-    /// A stored Argon2id hash chooses its own cost. One above the password
-    /// verifier's ceilings (a four-terabyte `m`, four billion passes) would
-    /// make every authentication attempt for the client an allocation request
-    /// the attacker sized, so the restore refuses it and reports why.
     #[test]
     fn a_client_record_with_an_extreme_argon2_cost_is_refused() {
         let hash = "$argon2id$v=19$m=4294967295,t=4294967295,p=1\
@@ -3547,7 +2858,6 @@ mod tests {
         );
     }
 
-    /// Restores one `clients.ndjson` line into an existing realm with `opts`.
     fn restore_client_line_into(
         rig: &TestRig,
         realm: &RealmId,
@@ -3568,8 +2878,6 @@ mod tests {
         report
     }
 
-    /// A realm holding one live confidential client whose secret is
-    /// `live-secret`; returns the rig, the realm and the client's id.
     fn realm_with_live_client() -> (TestRig, RealmId, ClientId) {
         let rig = make_rig();
         let realm = rig
@@ -3600,8 +2908,6 @@ mod tests {
         (rig, realm, cid)
     }
 
-    /// An archived record for `cid` that validates in every respect but its
-    /// JWKS, which is not a JWK set.
     fn invalid_jwks_line(cid: &ClientId) -> serde_json::Value {
         let mut line = client_line(&serde_json::json!({
             "client_secret_hash": "$hearth-sha256$v=1$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -3611,11 +2917,6 @@ mod tests {
         line
     }
 
-    /// Overwrite mode used to delete the live client and only then try to
-    /// import the archived record, so a record that failed validation left
-    /// the realm with neither. The record is now validated first: the live
-    /// client survives, still authenticates, and the report says why the
-    /// archived record was refused.
     #[test]
     fn overwrite_keeps_the_live_client_when_the_archived_record_is_refused() {
         let (rig, realm, cid) = realm_with_live_client();
@@ -3648,8 +2949,6 @@ mod tests {
         );
     }
 
-    /// Control for the test above: a VALID archived record does replace the
-    /// live one in overwrite mode.
     #[test]
     fn overwrite_replaces_the_live_client_with_a_valid_archived_record() {
         let (rig, realm, cid) = realm_with_live_client();
@@ -3671,9 +2970,6 @@ mod tests {
         assert_eq!(restored.client_name(), "Nightly M2M");
     }
 
-    /// A dry run used to count every client as created before validating it,
-    /// so it promised a restore the real run would refuse. It now runs the
-    /// same validation, reports the refusal, and still writes nothing.
     #[test]
     fn dry_run_reports_a_client_the_real_restore_would_refuse() {
         let rig = make_rig();
@@ -3707,7 +3003,6 @@ mod tests {
             report.conflicts
         );
 
-        // Control: a valid record is still counted, and nothing is written.
         let good = client_line(&serde_json::json!({
             "client_secret_hash": "$hearth-sha256$v=1$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         }));
@@ -3722,7 +3017,6 @@ mod tests {
         }
     }
 
-    /// Both stored formats come back verbatim; the client is not public.
     #[test]
     fn a_client_record_with_a_supported_hash_is_restored_verbatim() {
         for hash in [
@@ -3743,7 +3037,6 @@ mod tests {
         }
     }
 
-    /// An archived (soft-deleted) client stays archived.
     #[test]
     fn an_archived_client_record_is_restored_archived() {
         let (rig, realm, cid, _report) = restore_client_line(&client_line(&serde_json::json!({
@@ -3761,11 +3054,6 @@ mod tests {
         );
     }
 
-    // ── Streaming restore (#867) ──────────────────────────────────────────────
-
-    /// The import pass reads every recognized member the check pass does not
-    /// keep, and the two lists do not overlap: a member in neither would be
-    /// accepted by the check pass and then never restored.
     #[test]
     fn every_recognized_member_is_kept_or_imported_once() {
         let mut covered: Vec<&str> = RESTORE_ORDER
@@ -3791,10 +3079,6 @@ mod tests {
         )
     }
 
-    /// A member whose chunk does not authenticate is refused before anything
-    /// is written, even when it comes after the members that would be
-    /// restored first. A restore that decrypted one member at a time had
-    /// written the realm and its users by then.
     #[test]
     fn a_member_that_does_not_authenticate_is_refused_before_any_write() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -3825,8 +3109,6 @@ mod tests {
         );
     }
 
-    /// A member that is in the archive twice is refused: an export writes
-    /// each member once, so the second copy was added afterwards.
     #[test]
     fn a_member_in_the_archive_twice_is_refused_before_any_write() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -3865,14 +3147,9 @@ mod tests {
             .is_none());
     }
 
-    /// The check pass parses every record member that the import pass
-    /// reads. A member that only drained would let a malformed line through
-    /// to the import pass, after the first write.
     #[test]
     fn the_check_pass_parses_every_record_member() {
-        // Checked by their own arms of the check pass.
         let own_arm = ["audit.ndjson", "clients.ndjson"];
-        // Raw key bytes: the identity layer validates them.
         let not_records = ["saml_signing_key.json"];
         for name in RESTORE_ORDER {
             if own_arm.contains(name) || not_records.contains(name) {
@@ -3891,10 +3168,6 @@ mod tests {
         }
     }
 
-    /// A malformed line in a record member is refused before anything is
-    /// written, even when the member comes after the realm and its users in
-    /// the restore order. A check pass that only authenticated the members
-    /// let the import pass write the realm and its users first.
     #[test]
     fn a_malformed_record_line_is_refused_before_any_write() {
         let archive_dir = TempDir::new().expect("archive tmpdir");
@@ -3924,9 +3197,6 @@ mod tests {
         );
     }
 
-    /// The password credential travels on the line of its user. A line whose
-    /// credential names another user is not one an export writes, and is
-    /// refused rather than giving that hash to the user on the line.
     #[test]
     fn a_user_line_with_the_credential_of_another_user_is_refused() {
         let line: BackupUserLine = serde_json::from_value(serde_json::json!({
@@ -3953,8 +3223,6 @@ mod tests {
         assert!(err.to_string().contains("another user"), "got {err}");
     }
 
-    /// A line whose credential names its own user, bare or prefixed, keeps
-    /// the hash.
     #[test]
     fn a_user_line_keeps_its_own_credential() {
         for owner in [
@@ -3982,13 +3250,8 @@ mod tests {
         }
     }
 
-    // ── Members that can be large (#896) ──────────────────────────────────────
-
-    /// The realm the batched-member tests restore.
     const BATCH_REALM: &str = "00000000-0000-0000-0000-000000000896";
 
-    /// The members a realm can hold millions of. A restore must share each
-    /// durable write among many of their records (#896).
     const LARGE_MEMBERS: &[&str] = &[
         "mfa_factors.ndjson",
         "groups.ndjson",
@@ -4004,28 +3267,21 @@ mod tests {
         "revocations.ndjson",
     ];
 
-    /// A UUID of kind `kind`, number `i`.
     fn test_uuid(kind: u16, i: u32) -> String {
         format!("00000000-0000-0000-{kind:04x}-{i:012}")
     }
 
-    /// A 64-character lowercase hex digest, distinct per `i`.
     fn test_digest(i: u32) -> String {
         format!("{i:064x}")
     }
 
-    /// Record `i` of the archive member `member`, as the exporter writes it.
-    /// Records reference users, roles, groups, orgs, clients and IdPs that
-    /// need not exist: the importers write them verbatim.
-    #[allow(clippy::too_many_lines)] // one arm per member
+    #[allow(clippy::too_many_lines)]
     fn large_member_record(member: &str, i: u32) -> serde_json::Value {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use base64::Engine as _;
         use serde_json::json;
         let user = test_uuid(0x0001, i);
         match member {
-            // Every other factor is a passkey; every other passkey is
-            // discoverable, so it has two index entries.
             "mfa_factors.ndjson" if i.is_multiple_of(2) => json!({
                 "kind": "totp",
                 "user_id": user,
@@ -4153,8 +3409,6 @@ mod tests {
                 "invited_by": test_uuid(0x0001, 0),
                 "created_at": 1
             }),
-            // Every kind of revocation. The rig's clock is at 1,000 s, so
-            // the expiries are in the future.
             "revocations.ndjson" => match i % 5 {
                 0 => json!({ "kind": "jti", "jti": format!("jti-{i}"), "exp": 10_000 }),
                 1 => json!({ "kind": "dpop_jkt", "jkt": format!("jkt-{i}") }),
@@ -4171,14 +3425,12 @@ mod tests {
         }
     }
 
-    /// `n` records of `member`, one NDJSON line each.
     fn large_member_lines(member: &str, n: u32) -> String {
         (0..n)
             .map(|i| large_member_record(member, i).to_string() + "\n")
             .collect()
     }
 
-    /// The counts of `member` in `report`.
     fn member_counts<'r>(report: &'r ImportReport, member: &str) -> &'r EntityCounts {
         match member {
             "mfa_factors.ndjson" => &report.mfa_factors,
@@ -4197,9 +3449,6 @@ mod tests {
         }
     }
 
-    /// Restores the realm [`BATCH_REALM`] with the members `extra` and no
-    /// user, and returns the report and the number of WAL fsyncs of the
-    /// restore.
     fn restore_members(
         rig: &TestRig,
         extra: &[(&str, &str)],
@@ -4220,13 +3469,8 @@ mod tests {
         (report, rig.storage.wal_sync_count() - before)
     }
 
-    /// The restore wrote the records of every member but users one per
-    /// durable write. On a cloud disk that is about 175–300 records/s: 10M
-    /// role assignments took 10–16 hours (#896). A restore must share each
-    /// fsync among many records of every member that can be large.
     #[test]
     fn a_restore_shares_each_durable_write_among_many_records_of_every_large_member() {
-        // More than one batch, and a partial last batch.
         let n: u32 = 600;
         let mut failures = Vec::new();
         for member in LARGE_MEMBERS {
@@ -4248,10 +3492,6 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In overwrite mode, a record that an earlier line of the same archive
-    /// wrote is replaced, also when both lines are in the same batch. A
-    /// required-action generation is only ever raised, so its repeat is
-    /// skipped; so is a spent marker, which is the fact itself.
     #[test]
     fn a_repeated_record_in_the_archive_is_overwritten_in_overwrite_mode() {
         let n: u32 = 20;
@@ -4263,7 +3503,6 @@ mod tests {
 
             let counts = member_counts(&report, member);
             let expected = if *member == "revocations.ndjson" {
-                // 4 of every 5 kinds can be overwritten.
                 (u64::from(n), u64::from(n) * 2 / 5, u64::from(n) * 3 / 5, 0)
             } else {
                 (u64::from(n), 0, u64::from(n), 0)
@@ -4281,13 +3520,10 @@ mod tests {
         }
     }
 
-    /// A record whose engine import fails is counted as errored and logged,
-    /// and the other records of its batch are still restored, as one by one.
     #[test]
     fn a_refused_record_is_counted_and_the_rest_of_its_batch_restored() {
         let rig = make_rig();
         let mut lines = large_member_lines("consents.ndjson", 10);
-        // A consent at a key outside the consent key space is refused.
         lines.push_str(
             &serde_json::json!({
                 "storage_key": "user:elsewhere",
@@ -4300,7 +3536,6 @@ mod tests {
 
         let (report, _) = restore_members(&rig, &[("consents.ndjson", &lines)], RestoreMode::Skip);
 
-        // Records 0..10 are in the archive twice: the second copy is skipped.
         assert_eq!(
             (
                 report.consents.created,
@@ -4311,8 +3546,6 @@ mod tests {
         );
     }
 
-    /// A restore into a realm that already holds the records skips each of
-    /// them, in skip and in merge mode.
     #[test]
     fn a_second_restore_skips_every_record_of_every_large_member() {
         let n: u32 = 40;
@@ -4339,9 +3572,6 @@ mod tests {
         }
     }
 
-    /// Every record of every large member comes back as it was archived: an
-    /// export of the restored realm holds exactly the archived records, over
-    /// more than one batch of each member (#896).
     #[test]
     fn every_large_member_round_trips_through_a_restore() {
         let n: u32 = 600;
@@ -4361,7 +3591,6 @@ mod tests {
             );
         }
 
-        // Export the restored realm and read the members back.
         let realm = RealmId::new(uuid::Uuid::parse_str(BATCH_REALM).expect("uuid"));
         let out_dir = TempDir::new().expect("export tmpdir");
         let out_path = out_dir.path().join("export.hearth-backup");

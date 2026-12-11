@@ -9,3 +9,9 @@ src/main.rs
 src/cluster_cli.rs
 src/cluster
 src/rbac
+src/abuse
+src/audit
+src/backup
+src/config
+src/telemetry
+src/webhook
