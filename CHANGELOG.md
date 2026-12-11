@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Security
+- **Realm-wide session invalidation is now superuser-only.** `POST /admin/realms/{id}/sv-bump-all`
+  invalidates every session in the realm at once. It now requires `hearth.admin`, which matches its
+  documented contract. Before, a realm admin that holds only `hearth.realm.admin` could force a
+  logout of every session in the realm, including other admins' and the realm owner's. The
+  single-session bump path is unchanged.
+
 ## [4.18.3] — 2026-12-11
 
 ### Security

@@ -6267,7 +6267,11 @@ async fn admin_sv_bump_all(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
+    // Realm-wide session invalidation is superuser-only (see this function's
+    // doc). Unlike the single-session bump, it hits every session in the realm
+    // — the realm owner's and every other admin's included — so no per-session
+    // owner ceiling can gate it. `hearth.admin` is the ceiling.
+    if let Err(e) = require_admin_permission(&auth, "hearth.admin") {
         return e.into_response();
     }
 
