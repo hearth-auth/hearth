@@ -1,6 +1,3 @@
-//! Unit tests of [`plan_membership_change`]: one per refusal rule of design
-//! decision 7, and one per accepted plan (task 2.1).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use openraft::{ChangeMembers, Membership};
@@ -16,7 +13,6 @@ fn ids(list: &[u64]) -> BTreeSet<u64> {
     list.iter().copied().collect()
 }
 
-/// A uniform membership: `voters` and `learners`, each at [`addr`].
 fn uniform(voters: &[u64], learners: &[u64]) -> Membership<u64, HearthNode> {
     let nodes: BTreeMap<u64, HearthNode> = voters
         .iter()
@@ -33,8 +29,6 @@ fn committed(membership: &Membership<u64, HearthNode>) -> CurrentMembership<'_> 
     }
 }
 
-/// Node 1 leads; `acknowledged` acked it recently; `ready` are ready
-/// learners.
 fn led_by_1(acknowledged: &[u64], ready: &[u64]) -> Leadership {
     Leadership::Leader(LeaderView {
         leader_id: 1,
@@ -62,7 +56,6 @@ fn replace(dead: u64, new: u64) -> MembershipRequest {
     MembershipRequest::Replace { dead, new }
 }
 
-/// Plans `request` on `membership`, led by node 1.
 fn plan(
     membership: &Membership<u64, HearthNode>,
     leadership: &Leadership,
@@ -78,8 +71,6 @@ fn voter_change(plan: Result<Plan, Refusal>) -> VoterChange {
         other => panic!("expected a voter change, got {other:?}"),
     }
 }
-
-// ── Accepted plans ───────────────────────────────────────────────────────────
 
 #[test]
 fn add_plans_a_learner_at_its_address() {
@@ -136,8 +127,6 @@ fn removing_a_learner_retires_it_and_leaves_the_voters() {
     assert_eq!(got.as_ref().map(Plan::retires), Ok(Some(4)));
 }
 
-/// The spec's "Replacing a dead voter": voters 1, 2 and 3, 3 dead, 4 a
-/// ready learner.
 #[test]
 fn replace_plans_one_joint_change_and_retires_the_dead_voter() {
     let m = uniform(&[1, 2, 3], &[4]);
@@ -153,9 +142,6 @@ fn replace_plans_one_joint_change_and_retires_the_dead_voter() {
     );
 }
 
-/// Design decision 6: a crash between retiring an ID and removing it leaves
-/// it retired but a member, "which only blocks re-adding it". The removal
-/// can be issued again.
 #[test]
 fn a_retired_id_that_is_still_a_member_can_still_be_removed() {
     let m = uniform(&[1, 2, 3, 4], &[5]);
@@ -171,30 +157,19 @@ fn a_retired_id_that_is_still_a_member_can_still_be_removed() {
     assert_eq!(change.new_voters(), &ids(&[1, 2, 4]));
 }
 
-// ── Idempotent calls (design decision 1) ─────────────────────────────────────
-
 #[test]
 fn a_call_whose_target_state_holds_changes_nothing() {
     let m = uniform(&[1, 2, 4], &[]);
     let ack = led_by_1(&[2, 4], &[]);
-    // The spec's "A promote is repeated".
     assert_eq!(plan(&m, &ack, &[3], &promote(4)), Ok(Plan::Unchanged));
-    // Removing a retired ID.
     assert_eq!(plan(&m, &ack, &[3], &remove(3)), Ok(Plan::Unchanged));
-    // The replace of 3 by 4 has committed.
     assert_eq!(plan(&m, &ack, &[3], &replace(3, 4)), Ok(Plan::Unchanged));
 }
 
-/// Owner decision on planner gap 1 (2026-11-29): an add whose node is a
-/// member at the same address, as a learner or as a voter, is a retry of an
-/// add that committed, and changes nothing. The same ID at another address,
-/// and a retired ID, are still used.
 #[test]
 fn an_add_of_a_member_at_its_own_address_changes_nothing() {
     let m = uniform(&[1, 2, 3], &[4]);
     let ack = led_by_1(&[2, 3, 4], &[4]);
-    // A learner (an add retried after its commit) and a voter (an add
-    // retried after the node was also promoted).
     for id in [4, 2] {
         assert_eq!(
             plan(&m, &ack, &[], &add(id)),
@@ -213,11 +188,8 @@ fn an_add_of_a_member_at_its_own_address_changes_nothing() {
             "add {id} at another address"
         );
     }
-    // A learner whose removal was interrupted after its ID was retired.
     assert_eq!(plan(&m, &ack, &[4], &add(4)), Err(Refusal::NodeIdUsed));
 }
-
-// ── Refusal rules, in the table's order ──────────────────────────────────────
 
 fn every_kind() -> [MembershipRequest; 4] {
     [add(4), promote(4), remove(3), replace(3, 4)]
@@ -249,8 +221,6 @@ fn a_follower_that_knows_the_leader_sends_the_call_there() {
     }
 }
 
-/// Includes the spec's "Two changes at once": a second call while a promote
-/// is in its joint phase.
 #[test]
 fn an_uncommitted_or_joint_membership_is_a_change_in_progress() {
     let leader = led_by_1(&[2, 3, 4], &[4]);
@@ -274,10 +244,6 @@ fn an_uncommitted_or_joint_membership_is_a_change_in_progress() {
     }
 }
 
-/// The spec's "Shrinking a 3-voter cluster", and a 2-voter cluster that
-/// would shrink to 1: the floor refuses a change that leaves fewer voters
-/// than before and fewer than 3 (owner decision on planner gap 3,
-/// 2026-11-29).
 #[test]
 fn a_change_that_leaves_fewer_than_three_voters_is_refused() {
     let m = uniform(&[1, 2, 3], &[]);
@@ -291,9 +257,6 @@ fn a_change_that_leaves_fewer_than_three_voters_is_refused() {
     );
 }
 
-/// Owner decision on planner gap 3 (2026-11-29): a cluster formed with 1 or
-/// 2 voters may add learners, promote them, remove learners and replace a
-/// voter, since none of these leaves fewer voters than before.
 #[test]
 fn a_cluster_with_fewer_than_three_voters_may_grow() {
     let one = uniform(&[1], &[2]);
@@ -327,8 +290,6 @@ fn a_cluster_with_fewer_than_three_voters_may_grow() {
     assert_eq!(change.new_voters(), &ids(&[1, 3]));
 }
 
-/// The spec's "Removing a live voter while another is dead": 5 voters, 4 and
-/// 5 dead, remove 3.
 #[test]
 fn a_new_voter_set_without_a_live_majority_is_refused() {
     let m = uniform(&[1, 2, 3, 4, 5], &[]);
@@ -336,8 +297,6 @@ fn a_new_voter_set_without_a_live_majority_is_refused() {
     assert_eq!(got, Err(Refusal::NoQuorumAfterChange));
 }
 
-/// The new set {1, 2, 4} has a live majority, but the joint configuration
-/// also needs one of the old set {1, 2, 3}, where only the leader is live.
 #[test]
 fn a_joint_configuration_without_a_live_majority_of_the_old_voters_is_refused() {
     let m = uniform(&[1, 2, 3], &[4]);
@@ -345,7 +304,6 @@ fn a_joint_configuration_without_a_live_majority_of_the_old_voters_is_refused() 
     assert_eq!(got, Err(Refusal::NoQuorumAfterChange));
 }
 
-/// A learner change keeps the voters, so their set needs a live majority.
 #[test]
 fn a_learner_change_without_a_live_majority_is_refused() {
     let m = uniform(&[1, 2, 3], &[4]);
@@ -359,8 +317,6 @@ fn a_learner_change_without_a_live_majority_is_refused() {
     }
 }
 
-/// The leader counts itself as acknowledged: {1, 2} of {1, 2, 3} is a
-/// majority although only 2 is listed.
 #[test]
 fn the_leader_counts_towards_the_live_majority() {
     let m = uniform(&[1, 2, 3], &[]);
@@ -371,9 +327,6 @@ fn the_leader_counts_towards_the_live_majority() {
     );
 }
 
-/// Includes the spec's "A replacement reuses the dead node's ID". A member
-/// is added at an address that is not its own (at its own address the add
-/// changes nothing, see `an_add_of_a_member_at_its_own_address_changes_nothing`).
 #[test]
 fn an_id_that_is_a_member_or_retired_is_used() {
     let m = uniform(&[1, 2, 4], &[5]);
@@ -390,8 +343,6 @@ fn an_id_that_is_a_member_or_retired_is_used() {
         );
     }
     assert_eq!(plan(&m, &ack, &[3], &add(3)), Err(Refusal::NodeIdUsed));
-    // A learner whose removal was interrupted after its ID was retired is
-    // promoted to nothing, and replaces nothing.
     assert_eq!(
         plan(&m, &ack, &[3, 5], &promote(5)),
         Err(Refusal::NodeIdUsed)
@@ -402,8 +353,6 @@ fn an_id_that_is_a_member_or_retired_is_used() {
     );
 }
 
-/// The spec's "A new node at a member's address", for a voter's and a
-/// learner's address.
 #[test]
 fn another_members_address_is_in_use() {
     let m = uniform(&[1, 2, 3], &[4]);
@@ -421,8 +370,6 @@ fn another_members_address_is_in_use() {
     }
 }
 
-/// A retired node's address is free: a replacement often takes the dead
-/// node's address.
 #[test]
 fn a_retired_nodes_address_is_free() {
     let m = uniform(&[1, 2, 4], &[]);
@@ -440,7 +387,6 @@ fn a_retired_nodes_address_is_free() {
 #[test]
 fn a_learner_that_is_not_ready_is_refused_with_its_reason() {
     let m = uniform(&[1, 2, 3], &[4]);
-    // Not listed: no metrics report says it caught up.
     let unknown = led_by_1(&[2, 3, 4], &[]);
     for request in [promote(4), replace(3, 4)] {
         assert_eq!(
@@ -472,8 +418,6 @@ fn a_learner_that_is_not_ready_is_refused_with_its_reason() {
     }
 }
 
-/// The spec's "The operator removes the leader", on a cluster large enough
-/// that no earlier rule refuses it.
 #[test]
 fn removing_or_replacing_the_leader_is_refused() {
     let m = uniform(&[1, 2, 3, 4], &[5]);
@@ -487,20 +431,18 @@ fn removing_or_replacing_the_leader_is_refused() {
     }
 }
 
-/// Design decision 7 gives no answer for a request whose node ID does not
-/// have the role it acts on; the planner refuses it.
 #[test]
 fn a_node_id_without_the_role_the_request_acts_on_is_refused() {
     let m = uniform(&[1, 2, 3], &[4]);
     let ack = led_by_1(&[2, 3, 4], &[4]);
     let cases = [
-        (promote(9), 9),    // not a member
-        (remove(9), 9),     // never a member, not retired
-        (replace(4, 3), 4), // replaces a learner
-        (replace(9, 4), 9), // replaces a non-member
-        (replace(3, 2), 2), // the replacement is a voter
-        (replace(3, 9), 9), // the replacement is not a member
-        (replace(3, 3), 3), // replaces a voter by itself
+        (promote(9), 9),
+        (remove(9), 9),
+        (replace(4, 3), 4),
+        (replace(9, 4), 9),
+        (replace(3, 2), 2),
+        (replace(3, 9), 9),
+        (replace(3, 3), 3),
     ];
     for (request, node_id) in cases {
         assert_eq!(
@@ -511,14 +453,6 @@ fn a_node_id_without_the_role_the_request_acts_on_is_refused() {
     }
 }
 
-// ── Property: request sequences on a model cluster (task 2.2) ────────────────
-
-/// A model cluster of up to seven nodes, some of them dead, that applies the
-/// plans the planner accepts. Every accepted plan must leave no fewer voters
-/// than before unless it leaves at least [`MIN_VOTERS`], reuse no node ID,
-/// and have a live majority in both the joint and the new voter set. A plan
-/// refused as too few voters must be one that shrinks the voters below
-/// [`MIN_VOTERS`] (owner decision on planner gap 3, 2026-11-29).
 mod model {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -532,20 +466,12 @@ mod model {
     };
     use crate::cluster::types::HearthNode;
 
-    /// Node IDs `1..=NODES`.
     const NODES: u64 = 7;
 
-    /// What becomes of a plan once the planner accepted it.
     #[derive(Debug, Clone, Copy)]
     enum Outcome {
-        /// Every step commits.
         Done,
-        /// The leader dies after the ID is retired and before the
-        /// membership change commits (design decision 6), or the change's
-        /// entry is lost with it.
         Interrupted,
-        /// The joint entry commits, then the leader dies: the cluster stays
-        /// joint until a leader finishes it (design decision 8).
         Joint,
     }
 
@@ -554,15 +480,10 @@ mod model {
         Request(MembershipRequest, Outcome),
         Kill(u64),
         Revive(u64),
-        /// Leadership moves to this node, if it is a live voter.
         Elect(u64),
-        /// A leader finishes a joint configuration.
         Finish,
     }
 
-    /// An event, with the live nodes that acknowledged the leader and the
-    /// learners that are ready when a request is planned (bit `n - 1` for
-    /// node `n`).
     #[derive(Debug, Clone)]
     struct Step {
         event: Event,
@@ -574,22 +495,18 @@ mod model {
         mask & (1_u8 << (id - 1)) != 0
     }
 
-    /// Whether a majority of `voters` is live.
     fn live_majority(voters: &BTreeSet<u64>, alive: &BTreeSet<u64>) -> bool {
         voters.intersection(alive).count() * 2 > voters.len()
     }
 
     #[derive(Debug)]
     struct Cluster {
-        /// One voter set, or two while joint.
         configs: Vec<BTreeSet<u64>>,
         nodes: BTreeMap<u64, HearthNode>,
         retired: BTreeSet<u64>,
         alive: BTreeSet<u64>,
         leader: Option<u64>,
-        /// Every node ID that was ever a member.
         ever: BTreeSet<u64>,
-        /// The most voters the newest configuration ever had.
         most_voters: usize,
     }
 
@@ -631,8 +548,6 @@ mod model {
                 .collect()
         }
 
-        /// A dead or removed leader is followed by the lowest live voter, if
-        /// any; whether it has a live majority is the planner's to check.
         fn keep_a_leader(&mut self) {
             let voters = self.voters();
             let leads = |id: &u64| voters.contains(id) && self.alive.contains(id);
@@ -739,8 +654,6 @@ mod model {
             Ok(())
         }
 
-        /// The properties of an accepted plan, on the settled membership it
-        /// was planned on.
         fn check_plan(
             &self,
             plan: &Plan,
@@ -792,7 +705,6 @@ mod model {
             Ok(())
         }
 
-        /// Design decision 1's target state of `request`.
         fn target_holds(&self, request: &MembershipRequest) -> bool {
             let gone = |id: &u64| !self.members().contains(id) && self.retired.contains(id);
             match request {
@@ -837,7 +749,6 @@ mod model {
         }
 
         fn check_invariants(&self) -> Result<(), TestCaseError> {
-            // The older set of a joint configuration was the newest before.
             let newest = self.configs.last().map_or(0, BTreeSet::len);
             prop_assert!(
                 newest >= MIN_VOTERS.min(self.most_voters),
@@ -851,7 +762,6 @@ mod model {
         }
     }
 
-    /// The voters `request` asks for, from `voters`.
     fn requested_voters(voters: &BTreeSet<u64>, request: &MembershipRequest) -> BTreeSet<u64> {
         let mut next = voters.clone();
         match *request {
@@ -901,7 +811,6 @@ mod model {
         ]
     }
 
-    /// Everyone, half the time; any subset otherwise.
     fn mask() -> impl Strategy<Value = u8> {
         prop_oneof![Just(u8::MAX), any::<u8>()]
     }

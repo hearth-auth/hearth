@@ -1,24 +1,3 @@
-//! The Raft snapshot record stream (`cluster-file-snapshots`, design decision 2).
-//!
-//! This is what openraft sends between nodes, so it is the same on every
-//! node. Each node keeps it on disk inside a sealed file
-//! ([`crate::storage::SealedFiles`]).
-//!
-//! ```text
-//! magic   (8 bytes, "HRSNAP01")
-//! zstd frame of records:
-//!   0x01 META   u32 length, JSON SnapshotMeta          exactly once, first
-//!   0x02 REALM  16-byte realm UUID
-//!   0x03 ROW    u32 key length, key, u32 value length, value    only after a REALM
-//!   0x04 END    u64 realms, u64 rows, SHA-256 of every record byte before END
-//! ```
-//!
-//! Integers are little-endian. The reader holds one row at a time and
-//! refuses anything else: an unknown tag, a ROW before a REALM, a key or
-//! value over [`MAX_ROW_PART`], a second META, an END whose counts or digest
-//! do not match, and any byte after END. Error messages never carry key or
-//! value bytes.
-
 use std::io::{self, BufReader, Read, Write};
 
 use openraft::SnapshotMeta;
@@ -27,7 +6,6 @@ use sha2::{Digest, Sha256};
 use crate::cluster::types::HearthNode;
 use crate::core::RealmId;
 
-/// The first bytes of every snapshot stream.
 const MAGIC: &[u8; 8] = b"HRSNAP01";
 
 const TAG_META: u8 = 0x01;
@@ -35,19 +13,12 @@ const TAG_REALM: u8 = 0x02;
 const TAG_ROW: u8 = 0x03;
 const TAG_END: u8 = 0x04;
 
-/// The longest key or value a snapshot carries (16 MiB, the peer message
-/// limit). The builder refuses a longer one, so every snapshot it writes can
-/// be read back.
 pub(crate) const MAX_ROW_PART: usize = crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 
-/// Longest META record body accepted.
 const MAX_META: usize = 1024 * 1024;
 
-/// zstd level: speed first, because a build holds its storage read snapshot
-/// until it ends.
 const ZSTD_LEVEL: i32 = 1;
 
-/// The snapshot's metadata as openraft knows it.
 pub(crate) type Meta = SnapshotMeta<u64, HearthNode>;
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -60,9 +31,6 @@ fn len_u32(len: usize) -> io::Result<[u8; 4]> {
         .map_err(|_| invalid("snapshot record field is too long"))
 }
 
-// ── Writer ───────────────────────────────────────────────────────────────────
-
-/// Writes a snapshot stream into `W`.
 pub(crate) struct StreamWriter<W: Write> {
     zstd: zstd::stream::write::Encoder<'static, W>,
     digest: Sha256,
@@ -72,11 +40,6 @@ pub(crate) struct StreamWriter<W: Write> {
 }
 
 impl<W: Write> StreamWriter<W> {
-    /// Writes the magic and the META record for `meta`.
-    ///
-    /// # Errors
-    ///
-    /// Any error of `inner`, or a META that does not encode.
     pub(crate) fn new(mut inner: W, meta: &Meta) -> io::Result<Self> {
         inner.write_all(MAGIC)?;
         let mut writer = Self {
@@ -91,11 +54,6 @@ impl<W: Write> StreamWriter<W> {
         Ok(writer)
     }
 
-    /// Starts the rows of `realm`.
-    ///
-    /// # Errors
-    ///
-    /// Any error of the inner writer.
     pub(crate) fn begin_realm(&mut self, realm: &RealmId) -> io::Result<()> {
         self.record(&[&[TAG_REALM], realm.as_uuid().as_bytes()])?;
         self.realms += 1;
@@ -103,12 +61,6 @@ impl<W: Write> StreamWriter<W> {
         Ok(())
     }
 
-    /// Writes one row of the current realm.
-    ///
-    /// # Errors
-    ///
-    /// [`io::ErrorKind::InvalidInput`] for a row before any realm or a key or
-    /// value over [`MAX_ROW_PART`], and any error of the inner writer.
     pub(crate) fn row(&mut self, key: &[u8], value: &[u8]) -> io::Result<()> {
         if !self.in_realm {
             return Err(io::Error::new(
@@ -133,12 +85,6 @@ impl<W: Write> StreamWriter<W> {
         Ok(())
     }
 
-    /// Writes the END record and the end of the zstd frame, and returns the
-    /// inner writer.
-    ///
-    /// # Errors
-    ///
-    /// Any error of the inner writer.
     pub(crate) fn finish(mut self) -> io::Result<W> {
         let digest: [u8; 32] = self.digest.clone().finalize().into();
         self.zstd.write_all(&[TAG_END])?;
@@ -157,29 +103,19 @@ impl<W: Write> StreamWriter<W> {
     }
 }
 
-// ── Reader ───────────────────────────────────────────────────────────────────
-
-/// One record of a snapshot stream after META.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Record {
-    /// The rows that follow belong to this realm.
     Realm(RealmId),
-    /// One row of the current realm.
     Row(Vec<u8>, Vec<u8>),
 }
 
-/// What [`verify`] found in a whole stream.
 #[derive(Debug)]
 pub(crate) struct Summary {
-    /// The stream's META.
     pub(crate) meta: Meta,
-    /// Realms in the stream.
     pub(crate) realms: u64,
-    /// Rows in the stream.
     pub(crate) rows: u64,
 }
 
-/// Reads a snapshot stream from `R`, one record at a time.
 pub(crate) struct StreamReader<R: Read> {
     zstd: zstd::stream::read::Decoder<'static, BufReader<R>>,
     digest: Sha256,
@@ -191,12 +127,6 @@ pub(crate) struct StreamReader<R: Read> {
 }
 
 impl<R: Read> StreamReader<R> {
-    /// Reads the magic and the META record.
-    ///
-    /// # Errors
-    ///
-    /// [`io::ErrorKind::InvalidData`] for a stream that is not a snapshot or
-    /// does not start with META, and any error of `inner`.
     pub(crate) fn new(mut inner: R) -> io::Result<Self> {
         let mut magic = [0u8; MAGIC.len()];
         inner
@@ -227,26 +157,16 @@ impl<R: Read> StreamReader<R> {
         })
     }
 
-    /// The stream's META.
     pub(crate) fn meta(&self) -> &Meta {
         &self.meta
     }
 
-    /// The next record, or `None` after a valid END with nothing after it.
-    ///
-    /// # Errors
-    ///
-    /// [`io::ErrorKind::InvalidData`] for anything the module docs list as
-    /// refused, and any error of the inner reader (a sealed file's chunk that
-    /// fails its tag comes back as one).
     pub(crate) fn next_record(&mut self) -> io::Result<Option<Record>> {
         if self.ended {
             return Ok(None);
         }
         let tag =
             read_tag(&mut self.zstd).map_err(|e| eof_as(e, "snapshot stream ends without END"))?;
-        // The digest covers every record byte before END, so END's own tag
-        // is left out of it.
         if tag != TAG_END {
             self.digest.update([tag]);
         }
@@ -298,11 +218,6 @@ impl<R: Read> StreamReader<R> {
     }
 }
 
-/// Reads a whole stream and checks it (design decision 5).
-///
-/// # Errors
-///
-/// As [`StreamReader::new`] and [`StreamReader::next_record`].
 pub(crate) fn verify<R: Read>(inner: R) -> io::Result<Summary> {
     let mut reader = StreamReader::new(inner)?;
     while reader.next_record()?.is_some() {}
@@ -350,8 +265,6 @@ fn read_bytes(r: &mut impl Read, digest: &mut Sha256, len: usize) -> io::Result<
     Ok(buf)
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -370,7 +283,6 @@ mod tests {
         RealmId::new(uuid::Uuid::from_u128(n))
     }
 
-    /// A stream with two realms: three rows, then one.
     fn sample() -> Vec<u8> {
         let mut w = StreamWriter::new(Vec::new(), &meta(42)).unwrap();
         w.begin_realm(&realm(1)).unwrap();
@@ -391,12 +303,10 @@ mod tests {
         Ok((r.meta().clone(), out))
     }
 
-    /// The plaintext record bytes (magic stripped, zstd undone).
     fn plain(bytes: &[u8]) -> Vec<u8> {
         zstd::decode_all(&bytes[MAGIC.len()..]).unwrap()
     }
 
-    /// `records` as a stream again, with the same magic and compression.
     fn repack(records: &[u8]) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         out.extend(zstd::encode_all(records, 1).unwrap());
@@ -445,8 +355,6 @@ mod tests {
         bad[0] = b'X';
         assert_invalid(&bad, "bad magic");
         assert_invalid(&good[..4], "cut inside the magic");
-        // Cut the plaintext at every record boundary class: inside META,
-        // inside a row, just before END, inside END.
         let p = plain(&good);
         for cut in [3, 40, p.len() - 49, p.len() - 1] {
             assert!(
@@ -460,7 +368,6 @@ mod tests {
     #[test]
     fn a_changed_byte_fails_the_digest() {
         let p = plain(&sample());
-        // A byte inside the 100 KB value: the structure still parses.
         let at = p.len() / 2;
         let mut bad = p.clone();
         bad[at] ^= 0x01;
@@ -472,10 +379,10 @@ mod tests {
         let p = plain(&sample());
         let end = p.len() - 48;
         let mut bad = p.clone();
-        bad[end] = 9; // realm count
+        bad[end] = 9;
         assert_invalid(&repack(&bad), "a wrong realm count");
         let mut bad = p.clone();
-        bad[end + 8] = 9; // row count
+        bad[end + 8] = 9;
         assert_invalid(&repack(&bad), "a wrong row count");
     }
 
@@ -489,7 +396,6 @@ mod tests {
         assert_invalid(&two_frames, "a second zstd frame after END");
     }
 
-    /// Replaces the records after META in `sample()`'s plaintext with `body`.
     fn with_body(body: &[u8]) -> Vec<u8> {
         let p = plain(&sample());
         let meta_len =

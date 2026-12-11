@@ -1,72 +1,32 @@
-//! Peer wire encoding and message-size limits for the cluster transport.
-//!
-//! Every peer RPC payload (`AppendEntries`, `Vote`, `InstallSnapshot`,
-//! `ForwardWrite`, and their answers) is CBOR. Byte strings — keys, values,
-//! snapshot chunks — are written as CBOR byte strings, one byte per byte.
-//!
-//! The transport used to be JSON, where serde writes a `Vec<u8>` as an array
-//! of decimal numbers (about 3.6 bytes per byte), under tonic's default 4 MiB
-//! decode limit. A follower that fell a few MiB behind, a single write over
-//! ~1 MiB, or any snapshot over ~1 MiB produced a message the receiver
-//! refused on every retry, and replication to it stalled for good.
-//!
-//! The limits below fit together so that no message the transport builds can
-//! exceed what the receiver accepts:
-//!
-//! * a single command is at most [`MAX_COMMAND_BYTES`] (checked when it is
-//!   proposed, on the leader or on a forwarding follower);
-//! * `AppendEntries` batches are cut to [`APPEND_BATCH_BYTES`] (openraft's
-//!   `PartialSuccess`), but always carry at least one entry;
-//! * snapshot chunks are [`SNAPSHOT_CHUNK_BYTES`];
-//! * the peer server and client accept messages up to [`MAX_PEER_MESSAGE_BYTES`],
-//!   which exceeds each of the above plus its envelope.
-//!
-//! Raft log entries persisted in `raft.db` stay JSON: the byte-string helpers
-//! below write exactly the number arrays the derived encoding wrote, and read
-//! both forms.
-
 use std::fmt;
 
 use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Largest gRPC message a node sends to or accepts from a peer (16 MiB).
 pub const MAX_PEER_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Largest single replicated command, estimated by
-/// [`RaftCommand::wire_size_estimate`](crate::cluster::RaftCommand::wire_size_estimate)
-/// (4 MiB). A larger write is refused before it is proposed, on the leader
-/// and on a forwarding follower alike, instead of stalling replication.
 pub const MAX_COMMAND_BYTES: usize = 4 * 1024 * 1024;
 
-/// Target size of one `AppendEntries` message (2 MiB). A batch openraft
-/// hands the transport is cut to fit and reported as a partial success, so
-/// openraft sends the rest next; an entry larger than this travels alone.
 pub const APPEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
 
-/// Snapshot chunk size configured into openraft (4 MiB).
 pub const SNAPSHOT_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Encodes a peer payload as CBOR.
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     ciborium::into_writer(value, &mut out).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
-/// Decodes a CBOR peer payload.
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     ciborium::from_reader(bytes).map_err(|e| e.to_string())
 }
 
-/// The CBOR-encoded size of `value`, without building the encoding.
 pub(crate) fn encoded_len<T: Serialize>(value: &T) -> Result<usize, String> {
     let mut counter = ByteCounter(0);
     ciborium::into_writer(value, &mut counter).map_err(|e| e.to_string())?;
     Ok(counter.0)
 }
 
-/// An `io::Write` that only counts.
 struct ByteCounter(usize);
 
 impl std::io::Write for ByteCounter {
@@ -80,7 +40,6 @@ impl std::io::Write for ByteCounter {
     }
 }
 
-/// A borrowed byte string, serialised as one (not as a sequence of numbers).
 struct ByteStr<'a>(&'a [u8]);
 
 impl Serialize for ByteStr<'_> {
@@ -89,8 +48,6 @@ impl Serialize for ByteStr<'_> {
     }
 }
 
-/// An owned byte string read from either a byte string or a sequence of
-/// numbers (the pre-CBOR JSON form).
 struct ByteBuf(Vec<u8>);
 
 impl<'de> Deserialize<'de> for ByteBuf {
@@ -125,29 +82,24 @@ impl<'de> Visitor<'de> for ByteBufVisitor {
     }
 }
 
-/// `#[serde(with = "…")]` for a `Vec<u8>` field.
 pub(crate) mod bytes {
     use super::{ByteBuf, ByteStr};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    /// Serialises the field as a byte string.
     pub(crate) fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
         ByteStr(v).serialize(s)
     }
 
-    /// Reads a byte string or a sequence of numbers.
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         ByteBuf::deserialize(d).map(|b| b.0)
     }
 }
 
-/// `#[serde(with = "…")]` for a `Vec<Vec<u8>>` field.
 pub(crate) mod byte_list {
     use super::{ByteBuf, ByteStr};
     use serde::ser::SerializeSeq;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    /// Serialises each element as a byte string.
     pub(crate) fn serialize<S: Serializer>(v: &[Vec<u8>], s: S) -> Result<S::Ok, S::Error> {
         let mut seq = s.serialize_seq(Some(v.len()))?;
         for item in v {
@@ -156,22 +108,18 @@ pub(crate) mod byte_list {
         seq.end()
     }
 
-    /// Reads each element as a byte string or a sequence of numbers.
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
         Vec::<ByteBuf>::deserialize(d).map(|v| v.into_iter().map(|b| b.0).collect())
     }
 }
 
-/// Key/value pairs as the replicated commands carry them.
 type BytePairs = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// `#[serde(with = "…")]` for a `Vec<(Vec<u8>, Vec<u8>)>` field.
 pub(crate) mod byte_pairs {
     use super::{ByteBuf, ByteStr};
     use serde::ser::SerializeSeq;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    /// Serialises each pair as a two-element sequence of byte strings.
     pub(crate) fn serialize<S: Serializer>(
         v: &[(Vec<u8>, Vec<u8>)],
         s: S,
@@ -183,7 +131,6 @@ pub(crate) mod byte_pairs {
         seq.end()
     }
 
-    /// Reads each pair's halves as byte strings or sequences of numbers.
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<super::BytePairs, D::Error> {
@@ -192,9 +139,6 @@ pub(crate) mod byte_pairs {
     }
 }
 
-/// `InstallSnapshotRequest` as it travels between peers: openraft's struct
-/// with the chunk written as one byte string (openraft derives it as a
-/// sequence of numbers).
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireInstallSnapshot {
     vote: openraft::Vote<u64>,
@@ -251,8 +195,6 @@ mod tests {
         }
     }
 
-    /// Byte strings cost one byte per byte on the wire: a 1 MiB value is
-    /// ~1 MiB of CBOR, where the old JSON encoding made it ~3.6 MiB.
     #[test]
     fn cbor_encodes_byte_fields_as_byte_strings() {
         let cmd = RaftCommand::Put {
@@ -285,9 +227,6 @@ mod tests {
         assert_eq!((back.success, back.payload), (false, vec![1, 2, 3]));
     }
 
-    /// `raft.db` keeps log entries as JSON. The byte helpers must write the
-    /// same number arrays the derived encoding wrote, and read them back, so
-    /// a log written before this change still replays.
     #[test]
     fn json_log_entries_keep_their_encoding_and_still_decode() {
         let json = serde_json::to_string(&sample()).unwrap();

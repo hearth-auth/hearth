@@ -1,27 +1,3 @@
-//! The drift check (`cluster-membership-changes` design decision 9).
-//!
-//! `cluster.peers` seeds a new cluster's first membership only. After that a
-//! node takes its membership and every peer address from Raft, so a restart
-//! works whatever its file says. A cold re-bootstrap from a backup would
-//! read the file, though, so a node compares its `cluster.peers` with its
-//! Raft membership at start and after each membership change it applies.
-//! On a difference it logs a `WARN` naming both sets, and
-//! `/admin/cluster/status` reports `peers_drift: true`.
-//!
-//! Only the voter IDs of a uniform configuration are compared: a joint
-//! configuration lasts one change, and a learner counts towards no quorum.
-//! A node that is not a voter itself (a learner, or a node still to be
-//! added) has nothing to compare yet and reports no drift.
-//!
-//! Addresses are named in the warning but not compared. A member keeps its
-//! address for life (a repeated add at another address is refused, and a
-//! removed ID is retired), so every membership change changes the voter
-//! IDs. An address can differ only in how it is written: the initialiser
-//! records its own `cluster.peer_address`, the address it binds, while the
-//! other nodes' files may name it by host name.
-//!
-//! Not on the hot path: once per membership change.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,22 +9,14 @@ use tracing::warn;
 use crate::cluster::types::{HearthNode, HearthRaftConfig};
 use crate::config::ClusterConfig;
 
-/// What the check finds in one membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    /// A joint configuration: the change is still running. The previous
-    /// verdict stands.
     Joint,
-    /// This node is not a voter of the membership: nothing to compare.
     NotAVoter,
-    /// `cluster.peers` and this node name the membership's voters.
     InStep,
-    /// `cluster.peers` and this node name other voters.
     Drift,
 }
 
-/// Compares the voters that node `id` and its `cluster.peers` (`peers`, ID
-/// to address) name with the voters of `membership`.
 pub(crate) fn judge(
     id: u64,
     peers: &BTreeMap<u64, String>,
@@ -69,8 +37,6 @@ pub(crate) fn judge(
     }
 }
 
-/// Node `id` and `entries` (ID to address) as the warning names a set:
-/// `{1: this node, 2: 10.0.0.2:8421}`.
 fn describe<'a>(id: u64, entries: impl Iterator<Item = (u64, &'a str)>) -> String {
     let mut set = BTreeMap::new();
     set.insert(id, "this node");
@@ -88,8 +54,6 @@ fn describe<'a>(id: u64, entries: impl Iterator<Item = (u64, &'a str)>) -> Strin
     out
 }
 
-/// Spawns the check for the node `config` configures, and returns the flag
-/// it keeps: whether the last membership it judged drifted.
 pub(crate) fn start(
     raft: &openraft::Raft<HearthRaftConfig>,
     config: &ClusterConfig,
@@ -109,8 +73,6 @@ pub(crate) fn start(
     drift
 }
 
-/// Judges each membership once this node has applied it: the one it starts
-/// with, then each change. Exits when the Raft instance shuts down.
 async fn watch(
     raft: openraft::Raft<HearthRaftConfig>,
     id: u64,
@@ -189,10 +151,6 @@ mod tests {
         ids.iter().map(|id| (*id, addr(*id))).collect()
     }
 
-    /// Design decision 9: `cluster.peers` is in step when it and this node
-    /// name the voters; naming a voter the cluster has replaced, or missing
-    /// one, is drift. Addresses are not compared: the initialiser records its
-    /// bind address, which other files may write as a host name.
     #[test]
     fn peers_naming_other_voters_drift() {
         let current = membership(&[&[1, 2, 4]], &[], at);
@@ -224,8 +182,6 @@ mod tests {
         assert_eq!(judge(1, &BTreeMap::new(), &current), Verdict::Drift);
     }
 
-    /// A joint configuration is not judged, nor a membership in which this
-    /// node is no voter; learners are not compared.
     #[test]
     fn only_a_voter_of_a_uniform_configuration_is_judged() {
         assert_eq!(
@@ -257,8 +213,6 @@ mod tests {
         );
     }
 
-    /// The warning names each set by ID and address, this node first by
-    /// name.
     #[test]
     fn the_warning_names_both_sets() {
         assert_eq!(

@@ -1,10 +1,3 @@
-//! Outgoing Raft peer transport: implements openraft's `RaftNetworkFactory` and
-//! `RaftNetwork` traits over tonic gRPC with mutual TLS.
-//!
-//! Each peer gets its own lazy `tonic::Channel` (created on first use and
-//! cached thereafter). On any transport failure the channel is invalidated so
-//! the next call attempts a fresh connection.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -40,14 +33,8 @@ use crate::cluster::rpc::{
 use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
-/// How long the leader waits for the answer to a snapshot chunk other than
-/// the last: one 4 MiB write into the follower's snapshot file
-/// (`cluster-file-snapshots`).
 const SNAPSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
-// ── TLS credential bundle ────────────────────────────────────────────────────
-
-/// PEM-encoded TLS credentials shared by all peer connections from this node.
 #[allow(clippy::struct_field_names)]
 pub(crate) struct TlsCredentials {
     pub(crate) cert_pem: Vec<u8>,
@@ -55,40 +42,6 @@ pub(crate) struct TlsCredentials {
     pub(crate) ca_pem: Vec<u8>,
 }
 
-// ── Fault injection ──────────────────────────────────────────────────────────
-
-/// Drop-and-delay control over this node's **outbound** Raft RPCs, per peer.
-///
-/// This is the seam that lets a test partition a real, socket-backed cluster.
-/// It exists because a failover test cannot be written any other way: killing
-/// a leader's own gRPC server does not depose it (the leader is the one that
-/// *dials*, so it keeps reaching its followers and keeps their leases alive),
-/// and killing the followers' servers leaves nobody able to elect. What has to
-/// be cut is the leader's outbound edge, which is exactly what this cuts. It
-/// is the `FaultFs` pattern from `simulation/src/lib.rs` moved one layer up:
-/// a real transport with a controllable failure surface, not a mock.
-///
-/// A partition is directional. To sever a link both ways, isolate each end
-/// from the other:
-///
-/// ```text
-/// leader_faults.isolate(follower_id);
-/// follower_faults.isolate(leader_id);
-/// ```
-///
-/// An isolated peer's RPCs are failed with
-/// [`TransportError::InjectedPartition`] *before* the channel is touched, so
-/// nothing reaches the socket and openraft sees the same `RPCError::Network`
-/// it would see from an unreachable host. A delay is applied before the drop
-/// check, so a peer can be both slow and reachable.
-///
-/// A peer's log can also be cut at a membership entry, so a test holds a
-/// membership change between its joint and its uniform entry on the peers
-/// it picks, however slow the host is: see
-/// [`Self::withhold_after_next_membership`].
-///
-/// Production never constructs one: [`HearthNetworkFactory::new`] leaves the
-/// slot `None` and the gate is a null check on an `Option`.
 #[derive(Debug, Default)]
 pub struct PeerFaults {
     state: Mutex<FaultState>,
@@ -98,49 +51,35 @@ pub struct PeerFaults {
 struct FaultState {
     isolated: HashSet<u64>,
     delays: HashMap<u64, Duration>,
-    /// Peers whose replies to a forwarded write are discarded after they
-    /// arrive, as if the connection dropped once the leader had answered.
     lost_forward_replies: HashSet<u64>,
-    /// Forwarded writes put on the wire, per peer.
     forwards_sent: HashMap<u64, u64>,
-    /// Peers whose log is cut at a membership entry.
     cuts: HashMap<u64, LogCut>,
 }
 
-/// Where a peer's log is cut: at the next membership entry this node sends
-/// it, or just after that entry.
 #[derive(Debug, Clone, Copy)]
 struct LogCut {
-    /// Whether the peer still gets the membership entry itself.
     keeps_membership: bool,
-    /// The index of the first entry withheld, once the membership entry
-    /// has been sent.
     from: Option<u64>,
 }
 
 impl PeerFaults {
-    /// A fresh injector with no faults armed.
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    /// Drop every outbound RPC to `peer` until [`Self::heal`] is called.
     pub fn isolate(&self, peer: u64) {
         self.with_state(|s| {
             s.isolated.insert(peer);
         });
     }
 
-    /// Stop dropping outbound RPCs to `peer`.
     pub fn heal(&self, peer: u64) {
         self.with_state(|s| {
             s.isolated.remove(&peer);
         });
     }
 
-    /// Clear every drop, every delay, every log cut and every lost-reply
-    /// fault.
     pub fn heal_all(&self) {
         self.with_state(|s| {
             s.isolated.clear();
@@ -150,23 +89,10 @@ impl PeerFaults {
         });
     }
 
-    /// Withhold from `peer` every log entry after the next membership entry
-    /// this node sends it, until [`Self::heal_all`]: `peer` gets that entry
-    /// and every entry before it. Arm it once `peer` holds every membership
-    /// entry already in this node's log.
-    ///
-    /// Each `AppendEntries` to `peer` is cut before the first entry
-    /// withheld. One with no entry left still goes, empty, so `peer` keeps
-    /// hearing from its leader and starts no election; openraft is then told
-    /// `peer` is unreachable, and backs off before it sends the entries
-    /// again. Snapshots are not cut.
     pub fn withhold_after_next_membership(&self, peer: u64) {
         self.cut_at_next_membership(peer, true);
     }
 
-    /// Withhold from `peer` the next membership entry this node sends it,
-    /// and every entry after it, until [`Self::heal_all`]. Otherwise as
-    /// [`Self::withhold_after_next_membership`].
     pub fn withhold_from_next_membership(&self, peer: u64) {
         self.cut_at_next_membership(peer, false);
     }
@@ -181,11 +107,8 @@ impl PeerFaults {
         });
     }
 
-    /// Cuts `entries`, bound for `peer`, before the first entry withheld
-    /// from it, and reports whether it cut any.
     fn withhold(&self, peer: u64, entries: &mut Vec<openraft::Entry<HearthRaftConfig>>) -> bool {
         let Ok(mut s) = self.state.lock() else {
-            // Fail closed, as `plan` does: a poisoned injector withholds all.
             let cut = !entries.is_empty();
             entries.clear();
             return cut;
@@ -208,19 +131,12 @@ impl PeerFaults {
         cut_any
     }
 
-    /// Discard the reply to every write this node forwards to `peer`, after
-    /// the peer has sent it: the request is delivered and served, and the
-    /// forwarding node sees the connection fail. This is the one case where a
-    /// forwarded write's outcome is unknowable, which is what makes it the
-    /// case an exactly-once test has to exercise.
     pub fn lose_forward_replies(&self, peer: u64) {
         self.with_state(|s| {
             s.lost_forward_replies.insert(peer);
         });
     }
 
-    /// How many writes this node has put on the wire to `peer` as a
-    /// forwarded write (lost replies included, isolated attempts excluded).
     #[must_use]
     pub fn forwards_sent(&self, peer: u64) -> u64 {
         match self.state.lock() {
@@ -229,35 +145,24 @@ impl PeerFaults {
         }
     }
 
-    /// Delay every outbound RPC to `peer` by `delay` before sending it.
     pub fn delay(&self, peer: u64, delay: Duration) {
         self.with_state(|s| {
             s.delays.insert(peer, delay);
         });
     }
 
-    /// Whether outbound RPCs to `peer` are currently being dropped.
     #[must_use]
     pub fn is_isolated(&self, peer: u64) -> bool {
         self.plan(peer).0
     }
 
-    /// Reads the fault plan for `peer` under one short lock. The guard is
-    /// dropped before the caller awaits anything.
     fn plan(&self, peer: u64) -> (bool, Option<Duration>) {
         match self.state.lock() {
             Ok(s) => (s.isolated.contains(&peer), s.delays.get(&peer).copied()),
-            // A poisoned injector must not silently become "no faults": that
-            // would make a partition test pass for the wrong reason. Fail
-            // closed — treat the peer as isolated.
             Err(_) => (true, None),
         }
     }
 
-    /// Applies any injected delay to `peer`, then fails with
-    /// [`TransportError::InjectedPartition`] if it is isolated once the delay
-    /// is over: a peer isolated while an RPC waits gets nothing more. The
-    /// lock is released before the delay is awaited.
     async fn gate(&self, peer: u64) -> Result<(), TransportError> {
         if let (_, Some(d)) = self.plan(peer) {
             tokio::time::sleep(d).await;
@@ -270,15 +175,12 @@ impl PeerFaults {
         Ok(())
     }
 
-    /// Records a forwarded write put on the wire to `peer` and reports
-    /// whether its reply is to be discarded.
     fn on_forward_sent(&self, peer: u64) -> bool {
         match self.state.lock() {
             Ok(mut s) => {
                 *s.forwards_sent.entry(peer).or_insert(0) += 1;
                 s.lost_forward_replies.contains(&peer)
             }
-            // Fail closed, as `plan` does: a poisoned injector loses the reply.
             Err(_) => true,
         }
     }
@@ -290,16 +192,12 @@ impl PeerFaults {
     }
 }
 
-// ── LocalIdentity ────────────────────────────────────────────────────────────
-
-/// This node's side of every peer RPC's identity metadata.
 struct LocalIdentity {
     node_id: u64,
     cluster_identity: Arc<ClusterIdentity>,
 }
 
 impl LocalIdentity {
-    /// `body` as a request to `target`, carrying this node's claim.
     fn request<T>(&self, target: u64, body: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(body);
         PeerClaim {
@@ -312,10 +210,6 @@ impl LocalIdentity {
     }
 }
 
-/// Logs a peer's refusal of this node's RPCs at `WARN` when its code differs
-/// from the last one logged for that peer, so a peer that refuses every
-/// heartbeat logs once, not every 250 ms. A `REMOVED` refusal also tells
-/// this node's [`Removal`] (`cluster-membership-changes` design decision 6).
 struct RefusalReporter {
     last: Mutex<Option<PeerRefusal>>,
     removal: Option<Arc<Removal>>,
@@ -354,26 +248,12 @@ impl RefusalReporter {
     }
 }
 
-// ── Peer acknowledgements ────────────────────────────────────────────────────
-
-/// When each peer last acknowledged this node as leader: the send time of
-/// the latest `AppendEntries` it answered, and the vote that request
-/// carried.
-///
-/// openraft 0.9 reports only when a quorum last acknowledged the leader, not
-/// each follower; the membership planner needs each member's
-/// (`cluster-membership-changes` design decision 7, "acknowledged the
-/// leader"). Every peer client of this node writes it; the membership
-/// operations read it. Off the hot path: a write per `AppendEntries` answer.
 #[derive(Debug, Default)]
 pub(crate) struct PeerAcks {
     acks: Mutex<HashMap<u64, (Vote<u64>, Instant)>>,
 }
 
 impl PeerAcks {
-    /// Records that `peer` answered an `AppendEntries` sent at `sent` under
-    /// `vote`. Keeps the newest vote, and under it the latest send time: a
-    /// late answer never moves the record back.
     pub(crate) fn record(&self, peer: u64, vote: Vote<u64>, sent: Instant) {
         let Ok(mut acks) = self.acks.lock() else {
             return;
@@ -388,8 +268,6 @@ impl PeerAcks {
         }
     }
 
-    /// The peers whose latest acknowledgement is of `vote`, for a request
-    /// sent at or after `since`.
     pub(crate) fn acknowledged_since(&self, vote: &Vote<u64>, since: Instant) -> BTreeSet<u64> {
         let Ok(acks) = self.acks.lock() else {
             return BTreeSet::new();
@@ -400,8 +278,6 @@ impl PeerAcks {
             .collect()
     }
 
-    /// Each peer's latest acknowledgement of `vote`: the send time of the
-    /// latest `AppendEntries` under it that the peer answered.
     pub(crate) fn latest(&self, vote: &Vote<u64>) -> BTreeMap<u64, Instant> {
         let Ok(acks) = self.acks.lock() else {
             return BTreeMap::new();
@@ -413,47 +289,20 @@ impl PeerAcks {
     }
 }
 
-/// Whether a follower's answer to an `AppendEntries` acknowledges the leader
-/// that sent it: any answer but a higher vote. A conflict still accepted the
-/// leader's vote; only its log did not match.
 fn acknowledges(resp: &AppendEntriesResponse<u64>) -> bool {
     !matches!(resp, AppendEntriesResponse::HigherVote(_))
 }
 
-// ── HearthNetworkFactory ─────────────────────────────────────────────────────
-
-/// Creates per-peer gRPC connections on demand.
-///
-/// Implements [`openraft::network::RaftNetworkFactory`] — openraft calls
-/// `new_client(target, node)` whenever it needs a connection to a peer.
 pub struct HearthNetworkFactory {
     creds: Arc<TlsCredentials>,
-    /// Who this node is: every RPC carries its node ID and cluster ID.
     local: Arc<LocalIdentity>,
-    /// Test-only outbound-RPC fault injector. `None` on every node built by
-    /// `ClusterEngine::build_clustered`, which is the only constructor
-    /// `serve` reaches.
     faults: Option<Arc<PeerFaults>>,
-    /// This node's read gate: the source of the quorum-acknowledgement age
-    /// every `AppendEntries` carries. `None` sends no age, which a follower
-    /// counts as no contact.
     read_gate: Option<Arc<ReadGate>>,
-    /// Each peer's latest acknowledgement of this node as leader, written by
-    /// every peer client this factory makes.
     acks: Arc<PeerAcks>,
-    /// Told when a peer answers this node `REMOVED`. `None` tells nothing.
     removal: Option<Arc<Removal>>,
 }
 
 impl HearthNetworkFactory {
-    /// Creates a new factory for node `node_id` from PEM-encoded certificate
-    /// material.
-    ///
-    /// `cert_pem` and `key_pem` are this node's identity presented to peers;
-    /// the certificate must name `node_id` (URI SAN `urn:hearth:node:<id>`).
-    /// `ca_pem` is the CA used to verify peer certificates. Every RPC carries
-    /// `node_id`, the target's node ID and `cluster_identity`'s cluster ID
-    /// (`cluster-membership-changes` design decision 5).
     pub fn new(
         node_id: u64,
         cluster_identity: Arc<ClusterIdentity>,
@@ -478,37 +327,27 @@ impl HearthNetworkFactory {
         }
     }
 
-    /// Each peer's latest acknowledgement of this node as leader (see
-    /// [`PeerAcks`]).
     pub(crate) fn peer_acks(&self) -> Arc<PeerAcks> {
         Arc::clone(&self.acks)
     }
 
-    /// Routes every outbound RPC this factory's peers send through `faults`.
-    ///
-    /// Test-only. See [`PeerFaults`].
     #[must_use]
     pub fn with_peer_faults(mut self, faults: Arc<PeerFaults>) -> Self {
         self.faults = Some(faults);
         self
     }
-    /// Sends `gate`'s quorum-acknowledgement age with every `AppendEntries`.
     #[must_use]
     pub(crate) fn with_read_gate(mut self, gate: Arc<ReadGate>) -> Self {
         self.read_gate = Some(gate);
         self
     }
 
-    /// Tells `removal` when a peer answers any RPC of this node `REMOVED`.
     #[must_use]
     pub(crate) fn with_removal(mut self, removal: Arc<Removal>) -> Self {
         self.removal = Some(removal);
         self
     }
 
-    /// A client for forwarding this node's writes to the leader, over the
-    /// same mTLS identity (and, in tests, the same fault injector) as the
-    /// Raft peer RPCs.
     pub(crate) fn leader_forwarder(&self) -> LeaderForwarder {
         LeaderForwarder {
             creds: Arc::clone(&self.creds),
@@ -519,9 +358,6 @@ impl HearthNetworkFactory {
         }
     }
 
-    /// A client for forwarding this node's `/admin/cluster/members` calls
-    /// to the leader (`ForwardMembershipChange`), over the same mTLS
-    /// identity and fault injector as the Raft peer RPCs.
     pub(crate) fn members_forwarder(&self) -> MembersForwarder {
         MembersForwarder {
             creds: Arc::clone(&self.creds),
@@ -531,9 +367,6 @@ impl HearthNetworkFactory {
         }
     }
 
-    /// A client for asking a learner about itself before a promotion
-    /// (`GetNodeInfo`), over the same mTLS identity and fault injector as
-    /// the Raft peer RPCs.
     pub(crate) fn node_info_client(&self) -> NodeInfoClient {
         NodeInfoClient {
             creds: Arc::clone(&self.creds),
@@ -565,47 +398,21 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
     }
 }
 
-// ── HearthPeerNetwork ────────────────────────────────────────────────────────
-
-/// gRPC connection to a single Raft peer.
-///
-/// Implements [`openraft::network::RaftNetwork`] — openraft calls the RPC
-/// methods on this struct when it needs to replicate entries or vote.
-///
-/// The underlying [`Channel`] is lazily established and cached. Any transport
-/// error invalidates the cache so the next call attempts a reconnect.
 pub struct HearthPeerNetwork {
     target: u64,
     addr: String,
     creds: Arc<TlsCredentials>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     local: Arc<LocalIdentity>,
-    /// Cached tonic `Channel`.
-    ///
-    /// Lock is held only long enough to clone the channel value — NEVER across
-    /// an `.await`. Drop the guard, then await the cloned channel.
     channel: Mutex<Option<Channel>>,
-    /// Test-only fault injector; `None` in production. See [`PeerFaults`].
     faults: Option<Arc<PeerFaults>>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     read_gate: Option<Arc<ReadGate>>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     acks: Arc<PeerAcks>,
-    /// Set once this peer has been reported as unable to decode our log.
     reported_older_build: std::sync::atomic::AtomicBool,
-    /// The last refusal code this peer answered with that was logged.
     refusals: RefusalReporter,
-    /// The [`FollowerStamp`] of the peer's latest `AppendEntries` answer to
-    /// this client, echoed in each request it sends next. openraft builds a
-    /// request on one client only after the previous call returned, so the
-    /// echo is older than the request and the commit index it carries (#957).
-    /// A new client (a new leadership) has none: the peer counts no contact
-    /// until one round trip.
     echo: Option<FollowerStamp>,
 }
 
 impl HearthPeerNetwork {
-    /// Returns the cached channel, or establishes a fresh mTLS connection.
     async fn get_or_connect(&self) -> Result<Channel, TransportError> {
         let cached = self
             .channel
@@ -617,24 +424,18 @@ impl HearthPeerNetwork {
             return Ok(ch);
         }
 
-        // Lock fully dropped before this await.
         let ch = self.connect_mtls().await?;
 
-        // Store for next call; concurrent connections are harmless.
         if let Ok(mut guard) = self.channel.lock() {
             *guard = Some(ch.clone());
         }
         Ok(ch)
     }
 
-    /// Opens a new mTLS-secured tonic channel to this peer.
     async fn connect_mtls(&self) -> Result<Channel, TransportError> {
         connect_mtls(&self.creds, self.target, &self.addr).await
     }
 
-    /// Applies any injected delay, then fails the call if this peer is
-    /// currently isolated. A no-op (one `Option` check) when no injector is
-    /// installed, which is every production node.
     async fn gate(&self) -> Result<(), TransportError> {
         match self.faults.as_ref() {
             Some(faults) => faults.gate(self.target).await,
@@ -642,10 +443,6 @@ impl HearthPeerNetwork {
         }
     }
 
-    /// Logs, once per peer, that `status` shows the peer runs an older build
-    /// that cannot decode a Raft command this build writes. Replication to it
-    /// retries for ever and never succeeds; a rolling upgrade is not
-    /// supported (see `docs/guides/upgrading.md`).
     fn report_older_build(&self, status: &tonic::Status) {
         if is_unknown_command_refusal(status)
             && !self
@@ -663,7 +460,6 @@ impl HearthPeerNetwork {
         }
     }
 
-    /// Drops the cached channel so the next call reconnects.
     fn invalidate_channel(&self) {
         if let Ok(mut guard) = self.channel.lock() {
             *guard = None;
@@ -672,14 +468,7 @@ impl HearthPeerNetwork {
     }
 }
 
-// ── RaftNetwork impl ─────────────────────────────────────────────────────────
-
 impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
-    /// Sends `rpc`, or — when its entries would make the message larger than
-    /// [`APPEND_BATCH_BYTES`] — the longest prefix that fits (at least one
-    /// entry), reporting the rest as openraft's `PartialSuccess` so it sends
-    /// them next. A follower clamps its commit index to the entries it has
-    /// accepted, so `leader_commit` needs no adjustment.
     async fn append_entries(
         &mut self,
         mut rpc: AppendEntriesRequest<HearthRaftConfig>,
@@ -701,7 +490,6 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
 
-        // Read last, just before sending: the age is never younger than it is.
         let leader_quorum_ack_age_ms = self
             .read_gate
             .as_ref()
@@ -745,7 +533,6 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             (AppendEntriesResponse::Success, Some(last)) => {
                 AppendEntriesResponse::PartialSuccess(Some(last))
             }
-            // Every entry was withheld, so the request went as a heartbeat.
             (AppendEntriesResponse::Success, None) if withheld => {
                 return Err(unreachable(TransportError::InjectedPartition(self.target)));
             }
@@ -769,10 +556,6 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
 
-        // openraft bounds every chunk by `install_snapshot_timeout`, sized
-        // for the last chunk, whose answer waits for the follower's check
-        // and restore. Any other chunk is one write: a follower that does not
-        // answer it within `SNAPSHOT_CHUNK_TIMEOUT` is not waited for.
         let call = client.install_snapshot(self.local.request(self.target, GrpcIsr { payload }));
         let answer = if last_chunk {
             call.await
@@ -819,9 +602,6 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
     }
 }
 
-/// Cuts `rpc`'s entries to the longest prefix whose encoding fits
-/// [`APPEND_BATCH_BYTES`] (never fewer than one entry). Returns the last
-/// entry kept when anything was cut.
 fn fit_append_batch(
     rpc: &mut AppendEntriesRequest<HearthRaftConfig>,
 ) -> Result<Option<openraft::LogId<u64>>, TransportError> {
@@ -841,7 +621,6 @@ fn fit_append_batch(
     Ok(rpc.entries.last().map(|e| e.log_id))
 }
 
-/// Encodes a peer payload, refusing one the receiver would not accept.
 fn encode_bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, TransportError> {
     let payload = wire::encode(value).map_err(TransportError::Serialize)?;
     if payload.len() > MAX_PEER_MESSAGE_BYTES {
@@ -850,52 +629,22 @@ fn encode_bounded<T: Serialize>(value: &T) -> Result<Vec<u8>, TransportError> {
     Ok(payload)
 }
 
-// ── Leader forwarding (follower side) ────────────────────────────────────────
-
-/// Why a forwarded write produced no answer from the leader.
-///
-/// The split is the whole point: only a write that provably never left this
-/// node may be retried against another leader. Once the request may have been
-/// delivered, the leader may have proposed it, and a conditional command
-/// (`PutIfAbsent`, `IncrementU64`) applied twice is a different result.
 #[derive(Debug)]
 pub(crate) enum ForwardFailure {
-    /// The request never left this node: the connection could not be
-    /// established (or a test partition dropped it before the socket).
     NotSent(TransportError),
-    /// The request may have reached the leader; its outcome is unknown.
     Unknown(TransportError),
-    /// The leader does not serve `ForwardWrite` at all (gRPC
-    /// `UNIMPLEMENTED`): it runs an older build. Nothing was proposed, but a
-    /// retry cannot help — mixed-version clusters are unsupported.
     Unsupported(TransportError),
 }
 
-/// Follower-side client of the `ForwardWrite` peer RPC.
-///
-/// Holds one cached mTLS channel, to the leader it last forwarded to; a
-/// change of leader or any failed call replaces it. It is authenticated
-/// exactly like the Raft RPCs: this node's certificate, verified by the
-/// leader against the cluster CA, and the leader's, verified against it here.
 pub(crate) struct LeaderForwarder {
     creds: Arc<TlsCredentials>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     local: Arc<LocalIdentity>,
     faults: Option<Arc<PeerFaults>>,
-    /// `(leader node id, address, channel)`. Lock held only to clone or
-    /// replace the value — never across an `.await`.
     channel: Mutex<Option<(u64, String, Channel)>>,
-    /// The last refusal code a leader answered with that was logged.
     refusals: RefusalReporter,
 }
 
 impl LeaderForwarder {
-    /// Sends one serialized [`RaftCommand`](crate::cluster::types::RaftCommand)
-    /// to `leader_id` at `addr` and returns the serialized
-    /// [`ForwardedWriteOutcome`](crate::cluster::types::ForwardedWriteOutcome).
-    ///
-    /// `timeout` bounds the whole call; a call that exceeds it may still be
-    /// served by the leader, so it is [`ForwardFailure::Unknown`].
     pub(crate) async fn forward(
         &self,
         leader_id: u64,
@@ -947,7 +696,6 @@ impl LeaderForwarder {
         Ok(reply)
     }
 
-    /// The cached channel to `leader_id`, or a fresh mTLS connection to it.
     async fn channel_to(&self, leader_id: u64, addr: &str) -> Result<Channel, TransportError> {
         let cached = self
             .channel
@@ -966,7 +714,6 @@ impl LeaderForwarder {
         Ok(ch)
     }
 
-    /// Drops the cached channel if it points at `leader_id`.
     fn invalidate(&self, leader_id: u64) {
         if let Ok(mut guard) = self.channel.lock() {
             if guard.as_ref().is_some_and(|(id, _, _)| *id == leader_id) {
@@ -976,30 +723,14 @@ impl LeaderForwarder {
     }
 }
 
-// ── MembersForwarder ─────────────────────────────────────────────────────────
-
-/// Follower-side client of the `ForwardMembershipChange` peer RPC: an
-/// operator's `/admin/cluster/members` call, sent to the leader. A fresh
-/// mTLS connection for each call: an operator makes them one at a time, so
-/// there is no channel to keep. Its failures split as a forwarded write's
-/// do ([`ForwardFailure`]): only a call that provably never left this node
-/// may be sent to another leader.
 pub(crate) struct MembersForwarder {
     creds: Arc<TlsCredentials>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     local: Arc<LocalIdentity>,
     faults: Option<Arc<PeerFaults>>,
-    /// The last refusal code a leader answered with that was logged.
     refusals: RefusalReporter,
 }
 
 impl MembersForwarder {
-    /// Sends one serialized [`MembersCall`](crate::cluster::members::MembersCall)
-    /// to `leader_id` at `addr` and returns the serialized
-    /// [`ForwardedMembersOutcome`](crate::cluster::members::ForwardedMembersOutcome).
-    ///
-    /// `timeout` bounds the call once it is sent; a call that exceeds it may
-    /// still be served by the leader, so it is [`ForwardFailure::Unknown`].
     pub(crate) async fn forward(
         &self,
         leader_id: u64,
@@ -1035,18 +766,10 @@ impl MembersForwarder {
     }
 }
 
-// ── NodeInfoClient ───────────────────────────────────────────────────────────
-
-/// Why a node gave no usable answer to `GetNodeInfo`.
 #[derive(Debug)]
 pub(crate) enum NodeInfoFailure {
-    /// The node refused the call in its peer identity checks.
     Refused(PeerRefusal),
-    /// The node does not serve `GetNodeInfo` (gRPC `UNIMPLEMENTED`): it runs
-    /// an older build.
     Unsupported,
-    /// No answer: the node could not be reached, did not answer in time,
-    /// failed the call, or sent an answer that does not decode.
     NoAnswer(String),
 }
 
@@ -1062,21 +785,14 @@ impl std::fmt::Display for NodeInfoFailure {
     }
 }
 
-/// Leader-side client of the `GetNodeInfo` peer RPC (the promotion
-/// preflight). A fresh mTLS connection for each call: an operator's promote
-/// or replace calls it once, so there is no channel to keep.
 pub(crate) struct NodeInfoClient {
     creds: Arc<TlsCredentials>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     local: Arc<LocalIdentity>,
     faults: Option<Arc<PeerFaults>>,
-    /// See [`HearthNetworkFactory`]'s field of the same name.
     removal: Option<Arc<Removal>>,
 }
 
 impl NodeInfoClient {
-    /// Asks node `target` at `addr` about itself. `timeout` bounds the
-    /// connection and the call together.
     pub(crate) async fn get(
         &self,
         target: u64,
@@ -1113,8 +829,6 @@ impl NodeInfoClient {
             })
     }
 
-    /// What a failed `GetNodeInfo` call answered. A `REMOVED` refusal also
-    /// tells this node's [`Removal`], as it does for every other peer RPC.
     fn failure(&self, status: &tonic::Status) -> NodeInfoFailure {
         if status.code() == tonic::Code::Unimplemented {
             return NodeInfoFailure::Unsupported;
@@ -1131,17 +845,12 @@ impl NodeInfoClient {
     }
 }
 
-/// Opens a new mTLS-secured tonic channel to peer `target` at `addr`.
 async fn connect_mtls(
     creds: &TlsCredentials,
     target: u64,
     addr: &str,
 ) -> Result<Channel, TransportError> {
     let identity = Identity::from_pem(&creds.cert_pem, &creds.key_pem);
-    // Verifies the chain to the cluster CA and the dialled address as
-    // tonic's default does, and also that the certificate names `target`
-    // (URI SAN `urn:hearth:node:<id>`): a node now listening at a dead
-    // node's address is not taken for it.
     let verifier = NodeIdServerVerifier::new(&creds.ca_pem, target).map_err(TransportError::Tls)?;
     let tls = ClientTlsConfig::new().identity(identity);
 
@@ -1155,17 +864,12 @@ async fn connect_mtls(
         .connect()
         .await
         .map_err(|e| {
-            // tonic's error says only "transport error"; the cause (here a
-            // refused certificate) is in its source chain.
             let error = error_chain(&e);
             warn!(node_id = target, addr = %endpoint, %error, "peer connection failed");
             TransportError::Connect(error.into())
         })
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-/// `e` and each of its sources, joined by `": "`.
 fn error_chain(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut source = e.source();
@@ -1180,28 +884,20 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     text
 }
 
-/// Whether `status` is a peer refusing an entry because it does not know one of
-/// its [`RaftCommand`](crate::cluster::types::RaftCommand) variants — the peer
-/// runs an older build. The receiving side maps its decode error to
-/// `Status::internal` carrying serde's message verbatim.
 fn is_unknown_command_refusal(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::Internal && status.message().contains("unknown variant")
 }
 
-/// Wraps a [`TransportError`] as `RPCError::Network` for non-snapshot RPCs.
 fn net_err<E: std::error::Error>(e: TransportError) -> RPCError<u64, HearthNode, E> {
     let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
     RPCError::Network(OraftNetworkError::new(&io))
 }
 
-/// Wraps a [`TransportError`] as `RPCError::Unreachable`, after which
-/// openraft backs off before it calls the peer again.
 fn unreachable<E: std::error::Error>(e: TransportError) -> RPCError<u64, HearthNode, E> {
     let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
     RPCError::Unreachable(Unreachable::new(&io))
 }
 
-/// Wraps a [`TransportError`] as `RPCError::Network` for `install_snapshot`.
 fn net_err_ise(
     e: TransportError,
 ) -> RPCError<u64, HearthNode, RaftError<u64, InstallSnapshotError>> {
@@ -1209,14 +905,11 @@ fn net_err_ise(
     RPCError::Network(OraftNetworkError::new(&io))
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use openraft::LogId;
 
-    /// What a recording peer saw of each RPC's identity metadata.
     #[allow(clippy::expect_used)]
     mod recording_peer {
         use std::sync::Mutex;
@@ -1231,7 +924,6 @@ mod tests {
             InstallSnapshotResponse, VoteRequest, VoteResponse,
         };
 
-        /// A peer that records each RPC's claim and refuses it.
         #[derive(Default)]
         pub(super) struct RecordingPeer {
             pub(super) seen: Mutex<Vec<(&'static str, Result<PeerClaim, String>)>>,
@@ -1286,7 +978,6 @@ mod tests {
         }
     }
 
-    /// A follower stand-in for the contact-dating echo (#957).
     #[allow(clippy::expect_used)]
     mod stamping_peer {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1302,12 +993,8 @@ mod tests {
         };
         use crate::cluster::wire;
 
-        /// The epoch of every stamp a [`StampingPeer`] answers with.
         pub(super) const EPOCH: u64 = 0x5EED;
 
-        /// Answers each `AppendEntries` with `Success` and a stamp 100 ms
-        /// later than the one before, and records the echo each carried and
-        /// the indexes of the entries each carried.
         #[derive(Default)]
         pub(super) struct StampingPeer {
             answers: AtomicU64,
@@ -1371,8 +1058,6 @@ mod tests {
         }
     }
 
-    /// A [`stamping_peer::StampingPeer`] served as node 2 over mTLS, node 1's
-    /// network factory, node 2's address, and the server task.
     #[allow(clippy::unwrap_used)]
     fn serve_stamping_peer() -> (
         Arc<stamping_peer::StampingPeer>,
@@ -1416,10 +1101,6 @@ mod tests {
         (peer, factory, HearthNode { addr }, server)
     }
 
-    /// #957 (`cluster-read-echo-dating` 2.3), over mTLS: the leader's peer
-    /// client echoes, in each `AppendEntries`, the stamp of the answer before
-    /// it. Its first request echoes none, and so does a new client (a new
-    /// leadership): the follower then counts no contact until one round trip.
     #[tokio::test]
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
@@ -1464,10 +1145,6 @@ mod tests {
         );
     }
 
-    /// A peer whose log is cut gets each batch up to the cut, and openraft
-    /// hears the last entry sent (`PartialSuccess`). A batch with nothing
-    /// before the cut still goes, empty, as a heartbeat, and openraft hears
-    /// the peer is unreachable, so it backs off before it sends it again.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_batch_past_a_log_cut_goes_as_a_heartbeat_and_reads_as_unreachable() {
@@ -1502,8 +1179,6 @@ mod tests {
         );
     }
 
-    /// Task 1.4: every outgoing RPC (the three Raft RPCs and `ForwardWrite`)
-    /// carries this node's cluster ID, its node ID and the target's node ID.
     #[tokio::test]
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     async fn every_outgoing_rpc_carries_the_identity_metadata() {
@@ -1607,8 +1282,6 @@ mod tests {
         }
     }
 
-    /// A peer gRPC server for `node`, serving `service` over mTLS. Returns
-    /// its address and its task.
     #[allow(clippy::unwrap_used)]
     fn serve_test_peer<S>(
         ca: &crate::cluster::peer_identity::test_pki::TestCa,
@@ -1639,10 +1312,6 @@ mod tests {
         (addr, tokio::spawn(server))
     }
 
-    /// `cluster-membership-changes` 2.4 (planner gap 5): a peer that answers
-    /// an `AppendEntries` is recorded as having acknowledged the vote the
-    /// request carried, at the time the request was sent. A peer that
-    /// refuses the RPC is not.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_peer_that_answers_an_append_entries_has_acknowledged_its_vote() {
@@ -1713,8 +1382,6 @@ mod tests {
         );
     }
 
-    /// Any answer but a higher vote acknowledges the leader: the follower
-    /// accepted its vote, whether or not its log matched.
     #[test]
     fn every_append_entries_answer_but_a_higher_vote_acknowledges_the_leader() {
         assert!(acknowledges(&AppendEntriesResponse::Success));
@@ -1725,9 +1392,6 @@ mod tests {
         )));
     }
 
-    /// A delay is applied before the drop check: an RPC that waits out its
-    /// delay while its peer is isolated is dropped, so a test that cuts a
-    /// slowed link off knows nothing more leaves on it.
     #[tokio::test]
     async fn a_peer_isolated_during_an_rpc_delay_gets_nothing() {
         let faults = PeerFaults::new();
@@ -1755,9 +1419,6 @@ mod tests {
         entries.iter().map(|e| e.log_id.index).collect()
     }
 
-    /// A peer cut after the next membership entry gets that entry and every
-    /// entry before it, also when a batch is sent again, and no entry after
-    /// it. Heartbeats and other peers are untouched, and `heal_all` ends it.
     #[test]
     fn a_cut_after_the_next_membership_entry_withholds_only_the_entries_after_it() {
         let faults = PeerFaults::new();
@@ -1800,8 +1461,6 @@ mod tests {
         assert_eq!(indexes(&healed), [5, 6], "heal_all ends the cut");
     }
 
-    /// A peer cut at the next membership entry gets every entry before it,
-    /// and neither that entry nor any after it.
     #[test]
     fn a_cut_at_the_next_membership_entry_withholds_it_and_every_entry_after_it() {
         let faults = PeerFaults::new();
@@ -1820,9 +1479,6 @@ mod tests {
         assert!(resent.is_empty(), "the membership entry is withheld");
     }
 
-    /// A peer's record keeps its newest vote, and the latest send time under
-    /// it: an answer that arrives late, from an earlier request or an earlier
-    /// leadership, never moves it back.
     #[test]
     fn a_peer_ack_record_keeps_the_latest_ack_of_the_newest_vote() {
         let acks = PeerAcks::default();
@@ -1841,9 +1497,6 @@ mod tests {
         assert_eq!(acks.acknowledged_since(&older, t0), BTreeSet::new());
     }
 
-    /// `latest` reports, for one vote, each peer's latest acknowledgement of
-    /// it, and no peer whose record is of another vote: the last contact
-    /// `GET /admin/cluster/members` shows.
     #[test]
     fn latest_reports_each_peers_latest_ack_of_one_vote() {
         let acks = PeerAcks::default();
@@ -1859,9 +1512,6 @@ mod tests {
         assert_eq!(acks.latest(&older), BTreeMap::from([(3, t1)]));
     }
 
-    /// A peer on an older build refuses an entry it cannot decode with serde's
-    /// "unknown variant" message; that is recognised so the operator is told
-    /// the cluster is mixed-version rather than seeing a bare RPC error.
     #[test]
     fn an_older_peer_refusing_an_unknown_command_is_recognised() {
         let refused = tonic::Status::internal(
@@ -1910,9 +1560,6 @@ mod tests {
         }
     }
 
-    /// A batch whose entries exceed `APPEND_BATCH_BYTES` is cut to the
-    /// longest prefix that fits and reports the last entry kept, which the
-    /// caller turns into openraft's `PartialSuccess`.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn an_oversized_append_batch_is_cut_to_the_budget() {
@@ -1923,14 +1570,11 @@ mod tests {
         assert!((1..10).contains(&kept), "kept {kept} of 10");
         assert_eq!(last.map(|l| l.index), Some(kept as u64));
         assert!(wire::encode(&rpc).unwrap().len() <= APPEND_BATCH_BYTES);
-        // One more entry would not have fitted.
         let mut one_more = request((1..=kept as u64 + 1).map(|i| entry(i, size)).collect());
         assert!(wire::encode(&one_more.entries).unwrap().len() > APPEND_BATCH_BYTES);
         assert!(fit_append_batch(&mut one_more).unwrap().is_some());
     }
 
-    /// A batch that fits is sent whole, and an entry larger than the budget
-    /// still travels (alone) rather than never.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn a_fitting_batch_is_untouched_and_a_huge_entry_travels_alone() {
@@ -1945,8 +1589,6 @@ mod tests {
         assert!(encode_bounded(&huge).unwrap().len() <= MAX_PEER_MESSAGE_BYTES);
     }
 
-    /// A `REMOVED` answer to `GetNodeInfo` tells this node's [`Removal`], as
-    /// an answer to any other peer RPC does; another refusal does not.
     #[tokio::test]
     async fn a_removed_answer_to_get_node_info_tells_the_removal() {
         let removal = Arc::new(Removal::new(false));
@@ -1978,7 +1620,6 @@ mod tests {
             .expect("a REMOVED answer to GetNodeInfo tells the removal");
     }
 
-    /// Verifies factory produces a peer network with the expected address.
     #[tokio::test]
     async fn factory_creates_peer_with_correct_addr() {
         let mut factory = HearthNetworkFactory::new(
@@ -1996,8 +1637,6 @@ mod tests {
         assert_eq!(peer.target, 2);
     }
 
-    /// Confirms that a connection failure surfaces as `RPCError::Network`
-    /// (no panic) so openraft can handle retries gracefully.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn append_entries_returns_network_error_on_connection_failure() {
@@ -2034,7 +1673,6 @@ mod tests {
         );
     }
 
-    /// Same guarantee for Vote.
     #[tokio::test]
     async fn vote_returns_network_error_on_connection_failure() {
         let mut factory = HearthNetworkFactory::new(
@@ -2057,9 +1695,6 @@ mod tests {
             .vote(dummy, RPCOption::new(std::time::Duration::from_millis(100)))
             .await;
 
-        // Pin the variant (matching the AppendEntries sibling): a bare is_err()
-        // would also pass on an unrelated failure (e.g. a serialization error),
-        // masking a regression where connection loss stopped mapping to Network.
         let e = result.expect_err("expected error on unreachable peer, got Ok");
         assert!(
             matches!(e, RPCError::Network(_)),

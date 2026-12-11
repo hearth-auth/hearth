@@ -1,21 +1,3 @@
-//! Online membership changes on the leader (`cluster-membership-changes`
-//! design decisions 6 to 8, tasks 2.4 to 2.7).
-//!
-//! Each call reads what the leader knows (its membership, the retired IDs,
-//! which members acknowledged it, which learners are caught up), asks
-//! [`plan_membership_change`] what to do, and runs the plan: retire the ID
-//! the plan removes, then propose the membership change. A child module of
-//! the engine, so it reads the engine's Raft handle and retired-ID set.
-//! Before an add, a leader whose log was never purged purges it up to a
-//! snapshot ([`purge_before_add`], task 3.11).
-//!
-//! A leader that wins a term while the configuration is joint finishes the
-//! change a previous leader left (design decision 8), and records it in the
-//! audit log with the system as its actor: see
-//! [`MembershipOps::finish_joint`].
-//!
-//! Not on the hot path: an operator call, or once per won term.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -37,57 +19,27 @@ use crate::cluster::network::{HearthNetworkFactory, MembersForwarder, PeerAcks};
 use crate::cluster::types::{HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::MembershipAuditor;
 
-/// What a membership call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MembershipChange {
-    /// The request's target state already held: nothing was proposed.
     Unchanged,
-    /// The change committed. For a voter change this is the uniform
-    /// configuration, after the joint one.
-    Committed {
-        /// The log index of the membership entry that committed last.
-        log_index: u64,
-    },
+    Committed { log_index: u64 },
 }
 
-/// How many entries a learner may trail the leader's last log index and
-/// still count as caught up (design decision 6).
 const CAUGHT_UP_ENTRIES: u64 = 100;
 
-/// A member acknowledged the leader when it answered an `AppendEntries`
-/// sent within this window: two election timeouts (design decision 7).
 const ACK_WINDOW: Duration = Duration::from_millis(2 * ELECTION_TIMEOUT_MAX_MS);
 
-/// How long a promote or replace waits for the second of the two metrics
-/// reports that must both show the learner caught up. openraft reports
-/// metrics at least once a heartbeat; a leader that reports nothing for an
-/// election timeout cannot show a learner caught up.
 const NEXT_REPORT_WAIT: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX_MS);
 
-/// The leader-side state of membership changes. Absent in single-node mode.
 #[derive(Clone)]
 pub(super) struct MembershipOps {
-    /// Each peer's latest acknowledgement of this node as leader, recorded
-    /// by the peer clients.
     acks: Arc<PeerAcks>,
-    /// One change at a time on this node. The permit moves into the task
-    /// that runs the change, so it is held until the change ends, even when
-    /// the caller stopped waiting.
     permit: Arc<Semaphore>,
-    /// Sends an `/admin/cluster/members` call that reached this node as a
-    /// follower to the leader.
     forwarder: Arc<MembersForwarder>,
-    /// Records each committed change an operator's call made, and each
-    /// joint configuration this node finished. Installed by the protocol
-    /// layer ([`ClusterEngine::set_membership_auditor`]); until then nothing
-    /// is recorded.
     auditor: Arc<OnceLock<Arc<dyn MembershipAuditor>>>,
 }
 
 impl MembershipOps {
-    /// The membership state of a node whose peer clients `network` makes:
-    /// they record each peer's acknowledgements, and forward this node's
-    /// members calls to the leader.
     pub(super) fn new(network: &HearthNetworkFactory) -> Self {
         Self {
             acks: network.peer_acks(),
@@ -97,35 +49,20 @@ impl MembershipOps {
         }
     }
 
-    /// Installs `auditor`; a second one is ignored with a warning.
     pub(super) fn set_auditor(&self, auditor: Arc<dyn MembershipAuditor>) {
         if self.auditor.set(auditor).is_err() {
             warn!("membership auditor already set; ignoring second registration");
         }
     }
 
-    /// Each peer's latest acknowledgement of this node as leader.
     pub(super) fn acks(&self) -> &PeerAcks {
         &self.acks
     }
 
-    /// The client that forwards a members call to the leader.
     pub(super) fn forwarder(&self) -> &MembersForwarder {
         &self.forwarder
     }
 
-    /// Finishes, in its own task, a joint configuration this node finds as
-    /// the leader of `term` (design decision 8): once the joint entry has
-    /// committed, it proposes the joint configuration's newest voter set,
-    /// never the older one. Each proposal waits at most `bound` for its
-    /// commit. The task holds this node's change permit, so an operator
-    /// change meanwhile answers [`Refusal::InProgress`]. It ends when the
-    /// configuration is uniform or this node no longer leads in `term`.
-    ///
-    /// Once its entry commits, it records the change with the installed
-    /// [`MembershipAuditor`] as [`ChangeOrigin::Finisher`] (owner decision
-    /// 2026-11-30): the call that started the change answered that its
-    /// outcome is unknown and recorded nothing.
     pub(super) fn finish_joint(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
@@ -143,24 +80,6 @@ impl MembershipOps {
 }
 
 impl ClusterEngine {
-    /// Adds `node_id`, at peer address `addr`, as a learner
-    /// (`add_learner(.., blocking: false)`, design decision 6). Returns once
-    /// the membership entry that adds it commits; the learner then catches
-    /// up by snapshot, then by log. A leader whose Raft log was never purged
-    /// first takes a snapshot and purges its log up to it, so the learner
-    /// also gets the rows written before the log began (design decision 10).
-    /// An add of a member at the same address answers
-    /// [`MembershipChange::Unchanged`].
-    ///
-    /// # Errors
-    ///
-    /// [`ClusterError::MembershipRefused`] when a refusal rule fails (design
-    /// decision 7), another change is running on this node, or the snapshot
-    /// and purge an add needs first were not done within
-    /// `cluster.write_timeout_ms` ([`Refusal::Unavailable`]; nothing was
-    /// proposed); [`ClusterError::MembershipOutcomeUnknown`] when the change
-    /// was proposed and its commit was not seen within
-    /// `cluster.write_timeout_ms` or leadership changed during it.
     pub async fn add_learner(
         &self,
         node_id: u64,
@@ -170,53 +89,21 @@ impl ClusterEngine {
             .await
     }
 
-    /// Makes the learner `node_id` a voter (`AddVoterIds`, joint then
-    /// uniform). Refused unless the learner is caught up on two metrics
-    /// reports in a row. A voter answers [`MembershipChange::Unchanged`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_learner`].
     pub async fn promote(&self, node_id: u64) -> Result<MembershipChange, ClusterError> {
         self.change_membership(MembershipRequest::Promote { node_id }, None)
             .await
     }
 
-    /// Removes the voter or learner `node_id` and retires its ID: the ID is
-    /// written to the retired set first, then `RemoveVoters` (joint then
-    /// uniform) or `RemoveNodes` is proposed. A retired ID that is no longer
-    /// a member answers [`MembershipChange::Unchanged`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_learner`].
     pub async fn remove(&self, node_id: u64) -> Result<MembershipChange, ClusterError> {
         self.change_membership(MembershipRequest::Remove { node_id }, None)
             .await
     }
 
-    /// Replaces the voter `dead` by the caught-up learner `new` in one joint
-    /// change (`ReplaceAllVoters`), after retiring `dead` (design decision
-    /// 6). Answers [`MembershipChange::Unchanged`] once `dead` is retired
-    /// and gone and `new` is a voter.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_learner`].
     pub async fn replace(&self, dead: u64, new: u64) -> Result<MembershipChange, ClusterError> {
         self.change_membership(MembershipRequest::Replace { dead, new }, None)
             .await
     }
 
-    /// Plans `request` and runs the plan. The plan runs in its own task:
-    /// openraft drives a voter change's second step (the uniform
-    /// configuration) from the caller's future, so a caller that stops
-    /// waiting must not leave the cluster joint.
-    ///
-    /// With a `caller`, the task then records the committed change with the
-    /// installed [`MembershipAuditor`] (task 3.3), so a change whose caller
-    /// stopped waiting is recorded too. A change that proposed nothing
-    /// records nothing.
     pub(super) async fn change_membership(
         &self,
         request: MembershipRequest,
@@ -255,9 +142,6 @@ impl ClusterEngine {
         if plan == Plan::Unchanged {
             return Ok(MembershipChange::Unchanged);
         }
-        // The snapshot an add may need first and the commit wait share one
-        // bound, so a follower that forwarded the call still hears this
-        // node's answer before it gives up (`members_forward_timeout`).
         let deadline = Instant::now() + self.write_timeout;
         if matches!(plan, Plan::AddLearner { .. }) {
             purge_before_add(raft, deadline).await?;
@@ -289,9 +173,6 @@ impl ClusterEngine {
     }
 }
 
-/// What the node knows about leadership, for the planner: on the leader, the
-/// members that acknowledged it within [`ACK_WINDOW`] and, for a promote or
-/// a replace, each learner's readiness.
 async fn leadership(
     raft: &openraft::Raft<HearthRaftConfig>,
     acks: &PeerAcks,
@@ -304,7 +185,6 @@ async fn leadership(
             leader: first.current_leader,
         };
     }
-    // A process that started less than one window ago counts no ack.
     let since = Instant::now()
         .checked_sub(ACK_WINDOW)
         .unwrap_or_else(Instant::now);
@@ -327,12 +207,6 @@ async fn leadership(
     })
 }
 
-/// Each learner's readiness: caught up on `first` and on the report after it
-/// (design decision 6). Without a second report, none is ready.
-///
-/// A caught-up learner is ready here; the preflight (decision 3,
-/// `engine_preflight.rs`) then asks the learner a promote or a replace
-/// would make a voter.
 fn readiness(
     first: &RaftMetrics<u64, HearthNode>,
     next: Option<&RaftMetrics<u64, HearthNode>>,
@@ -353,9 +227,6 @@ fn readiness(
         .collect()
 }
 
-/// Whether the leader's report shows learner `id` within
-/// [`CAUGHT_UP_ENTRIES`] of its last log index. A learner the leader has
-/// matched nothing on yet is not caught up, however short the log.
 fn is_caught_up(report: &RaftMetrics<u64, HearthNode>, id: u64) -> bool {
     let matched = report
         .replication
@@ -366,34 +237,10 @@ fn is_caught_up(report: &RaftMetrics<u64, HearthNode>, id: u64) -> bool {
     matched.is_some_and(|m| last.saturating_sub(m) <= CAUGHT_UP_ENTRIES)
 }
 
-/// Whether this node's Raft log was never purged. openraft 0.9.25 reports in
-/// `RaftMetrics::purged` the last log ID removed from the log; `raft.db`
-/// persists it (`HearthLogStore::purge`) and openraft reads it back at
-/// start-up. `None` means the log still starts at the cluster's first entry:
-/// a learner with an empty data directory is sent that log, never a
-/// snapshot, and gets no row written before the log began (a cluster formed
-/// from copies of a seeded or restored store). `Some` means openraft sends a
-/// learner that lacks the purged entries a snapshot, and every snapshot holds
-/// the whole store.
 fn log_never_purged(report: &RaftMetrics<u64, HearthNode>) -> bool {
     report.purged.is_none()
 }
 
-/// Before an add (design decision 10, owner decision 2026-11-30): when this
-/// node's log was never purged ([`log_never_purged`]), takes a snapshot,
-/// waits until it is built, and purges the log up to it, so the learner
-/// installs a snapshot that holds every row of the store, including rows
-/// written before the log began. A log purged already needs nothing.
-///
-/// A snapshot this node already holds is used as it is: every snapshot
-/// holds the whole store, and a retry then finishes once a build that
-/// outlasted an earlier call's bound is done, without starting another.
-///
-/// # Errors
-///
-/// [`Refusal::Unavailable`] when the snapshot or the purge is not seen by
-/// `deadline` (the learner is not added; the build and the purge go on, so a
-/// retry finds them done); [`ClusterError::Raft`] when the Raft core stopped.
 async fn purge_before_add(
     raft: &openraft::Raft<HearthRaftConfig>,
     deadline: Instant,
@@ -443,9 +290,6 @@ async fn purge_before_add(
     Ok(())
 }
 
-/// The answer for an add whose snapshot or purge was not seen in time
-/// ([`purge_before_add`]). Nothing was proposed, so the add is refused as
-/// unavailable and the learner is not added.
 fn not_prepared(e: WaitError) -> ClusterError {
     match &e {
         WaitError::Timeout(..) => {
@@ -460,9 +304,6 @@ fn not_prepared(e: WaitError) -> ClusterError {
     }
 }
 
-/// Runs `plan` ([`run_plan`]) and, once it has committed, records it with
-/// `audit`'s auditor under its caller, on the blocking pool (an audit append
-/// syncs to disk).
 async fn run_plan_and_audit(
     raft: openraft::Raft<HearthRaftConfig>,
     plan: Plan,
@@ -485,8 +326,6 @@ async fn run_plan_and_audit(
     outcome
 }
 
-/// Runs an accepted plan on the leader: retires the ID it removes, then
-/// proposes the membership change. Holds `_permit` until it ends.
 async fn run_plan(
     raft: openraft::Raft<HearthRaftConfig>,
     plan: Plan,
@@ -519,27 +358,16 @@ async fn run_plan(
     })
 }
 
-/// What the leader finds of its newest membership when it comes to finish a
-/// joint configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JointState {
-    /// The newest configuration is uniform: nothing to finish.
     Uniform,
-    /// The newest configuration is joint and not committed yet. The first
-    /// entry of the leader's term commits it.
     Uncommitted,
-    /// The newest configuration is joint and committed: `newest` is its
-    /// newest voter set, the one the change was heading for.
     Committed {
-        /// The voter set the change started from.
         previous: BTreeSet<u64>,
-        /// The voter set to propose.
         newest: BTreeSet<u64>,
     },
 }
 
-/// Reads [`JointState`] from the leader's newest membership `effective`, and
-/// whether that membership is the committed one.
 fn joint_state(effective: &Membership<u64, HearthNode>, committed: bool) -> JointState {
     match effective.get_joint_config().as_slice() {
         [.., previous, newest] if committed => JointState::Committed {
@@ -551,10 +379,6 @@ fn joint_state(effective: &Membership<u64, HearthNode>, committed: bool) -> Join
     }
 }
 
-/// The change a joint configuration from `previous` to `newest` makes, for
-/// its audit event: one voter added is a promote, one removed a remove, one
-/// of each a replace. `None` for any other shape, which no Hearth call
-/// makes: each changes one voter (design decision 6).
 fn finished_change(previous: &BTreeSet<u64>, newest: &BTreeSet<u64>) -> Option<MembershipRequest> {
     let added: Vec<u64> = newest.difference(previous).copied().collect();
     let removed: Vec<u64> = previous.difference(newest).copied().collect();
@@ -569,8 +393,6 @@ fn finished_change(previous: &BTreeSet<u64>, newest: &BTreeSet<u64>) -> Option<M
     }
 }
 
-/// The body of [`MembershipOps::finish_joint`]. Reads the membership on
-/// every metrics report of this node until there is nothing left to do.
 async fn finish_joint_configuration(
     raft: openraft::Raft<HearthRaftConfig>,
     term: u64,
@@ -583,7 +405,6 @@ async fn finish_joint_configuration(
     if !leads(&reports.borrow_and_update()) {
         return;
     }
-    // An operator change of an earlier term may still hold the permit.
     let _permit = loop {
         tokio::select! {
             held = Arc::clone(&permit).acquire_owned() => match held {
@@ -633,10 +454,7 @@ async fn finish_joint_configuration(
                         return;
                     }
                     Ok(Err(e)) => match change_failed(e) {
-                        // A proposal of this term is still uncommitted: read
-                        // again on the next report.
                         ClusterError::MembershipRefused(Refusal::InProgress) => {}
-                        // No longer leading: the next leader finishes it.
                         ClusterError::MembershipOutcomeUnknown { .. } => return,
                         other => {
                             warn!(
@@ -646,8 +464,6 @@ async fn finish_joint_configuration(
                             return;
                         }
                     },
-                    // The uniform entry, once proposed, is read on the next
-                    // report: it commits, or a later leader finishes it.
                     Err(_) => warn!(
                         timeout_ms = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX),
                         "membership change: the finishing entry was not committed within the \
@@ -662,11 +478,6 @@ async fn finish_joint_configuration(
     }
 }
 
-/// Records, with the installed auditor, the change whose joint configuration
-/// from `previous` to `voters` this leader finished, its entry committed at
-/// `log_index` (owner decision 2026-11-30). The system made it: the call
-/// that started it answered that its outcome is unknown. On the blocking
-/// pool, as an operator's change is recorded.
 async fn audit_finished(
     auditor: &OnceLock<Arc<dyn MembershipAuditor>>,
     previous: &BTreeSet<u64>,
@@ -696,10 +507,6 @@ async fn audit_finished(
     }
 }
 
-/// The answer for a retire write that failed. openraft refused it before it
-/// entered the log when this node no longer leads; anything else is a Raft
-/// failure. A retire whose outcome is unknown is harmless: it only blocks
-/// re-adding the ID (design decision 6).
 fn retire_failed(e: RaftError<u64, ClientWriteError<u64, HearthNode>>) -> ClusterError {
     match e {
         RaftError::APIError(ClientWriteError::ForwardToLeader(fwd)) => {
@@ -711,10 +518,6 @@ fn retire_failed(e: RaftError<u64, ClientWriteError<u64, HearthNode>>) -> Cluste
     }
 }
 
-/// The answer for a membership change that failed. openraft checks a
-/// change in progress before it proposes anything; a lost leadership can
-/// come after the joint entry was proposed, or after it committed, so its
-/// outcome is unknown.
 fn change_failed(e: RaftError<u64, ClientWriteError<u64, HearthNode>>) -> ClusterError {
     match e {
         RaftError::APIError(ClientWriteError::ChangeMembershipError(
@@ -738,8 +541,6 @@ mod tests {
         LogId::new(LeaderId::new(1, 1), index)
     }
 
-    /// A leader's report: voters `{1,2,3}`, learner `4`, the last log index
-    /// `last`, and learner 4 matched at `matched`.
     fn report(last: u64, matched: Option<u64>) -> RaftMetrics<u64, HearthNode> {
         let node = |n: u64| HearthNode {
             addr: format!("10.0.0.{n}:8421"),
@@ -763,9 +564,6 @@ mod tests {
         m
     }
 
-    /// Design decision 8: a new leader proposes the newest voter set of a
-    /// committed joint configuration, never the older one, and waits while
-    /// the joint entry is uncommitted.
     #[test]
     fn a_committed_joint_configuration_is_finished_with_its_newest_voter_set() {
         let nodes = || {
@@ -790,10 +588,6 @@ mod tests {
         assert_eq!(joint_state(&uniform, false), JointState::Uniform);
     }
 
-    /// Owner decision 2026-11-30: the finisher audits the change a joint
-    /// configuration was heading for, read from its two voter sets. One
-    /// voter added is a promote, one removed is a remove, one of each is a
-    /// replace. No Hearth call makes any other joint configuration.
     #[test]
     fn a_joint_configuration_names_the_change_it_finishes() {
         let set = |ids: &[u64]| ids.iter().copied().collect::<BTreeSet<u64>>();
@@ -823,9 +617,6 @@ mod tests {
         }
     }
 
-    /// Design decision 10 (owner decision 2026-11-30): a leader whose report
-    /// names no purged log ID purges its log up to a snapshot before an add;
-    /// a leader that purged any entry, even only the first, does not.
     #[test]
     fn only_a_log_never_purged_is_purged_before_an_add() {
         let mut m = report(50, None);
@@ -834,8 +625,6 @@ mod tests {
         assert!(!log_never_purged(&m));
     }
 
-    /// An add whose snapshot or purge was not seen in time proposed nothing:
-    /// it is refused as unavailable, not answered as an unknown outcome.
     #[test]
     fn an_add_whose_snapshot_was_not_ready_in_time_is_refused_as_unavailable() {
         let timeout = WaitError::Timeout(Duration::from_secs(10), "a snapshot".to_string());
@@ -849,9 +638,6 @@ mod tests {
         ));
     }
 
-    /// Design decision 6: a learner is ready when its matched index is
-    /// within 100 entries of the leader's last log index on two reports in
-    /// a row.
     #[test]
     fn a_learner_is_ready_when_caught_up_on_two_reports_in_a_row() {
         let ready = BTreeMap::from([(4, Readiness::Ready)]);

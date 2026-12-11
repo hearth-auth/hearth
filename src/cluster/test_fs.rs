@@ -1,6 +1,3 @@
-//! A test [`Fs`] over the real file system that can run out of space and
-//! records which thread removed a file and which directories were synced.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,21 +6,14 @@ use std::thread::ThreadId;
 
 use crate::storage::{Fs, FsFile, RealFs};
 
-/// See the module documentation.
 pub(crate) struct TestFs {
-    /// Bytes file writes may still write before they fail with
-    /// [`io::ErrorKind::StorageFull`].
     space: Arc<AtomicU64>,
-    /// Writes refused for lack of space.
     full: Arc<AtomicU64>,
-    /// Every removed path and the thread that removed it.
     pub(crate) removed: Mutex<Vec<(PathBuf, ThreadId)>>,
-    /// Every directory synced.
     pub(crate) synced_dirs: Mutex<Vec<PathBuf>>,
 }
 
 impl TestFs {
-    /// A file system with no space limit.
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             space: Arc::new(AtomicU64::new(u64::MAX)),
@@ -33,17 +23,14 @@ impl TestFs {
         })
     }
 
-    /// Lets file writes write `bytes` more bytes, then fail.
     pub(crate) fn set_space(&self, bytes: u64) {
         self.space.store(bytes, Ordering::SeqCst);
     }
 
-    /// How many writes were refused for lack of space.
     pub(crate) fn refused_writes(&self) -> u64 {
         self.full.load(Ordering::SeqCst)
     }
 
-    /// The threads that removed `path`.
     #[allow(clippy::unwrap_used)]
     pub(crate) fn removers_of(&self, path: &Path) -> Vec<ThreadId> {
         self.removed
@@ -65,8 +52,6 @@ struct TestFile {
 impl FsFile for TestFile {
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         let len = buf.len() as u64;
-        // A compare-exchange loop: `fetch_update` is deprecated on newer
-        // toolchains and its replacement is newer than the MSRV.
         let mut left = self.space.load(Ordering::SeqCst);
         let fits = loop {
             let Some(after) = left.checked_sub(len) else {
@@ -174,7 +159,6 @@ impl Fs for TestFs {
     }
 }
 
-/// Waits up to 5 s for `done`.
 pub(crate) async fn eventually(mut done: impl FnMut() -> bool) -> bool {
     for _ in 0..500 {
         if done() {
