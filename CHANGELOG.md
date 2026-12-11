@@ -7,15 +7,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 ## [Unreleased]
 
 ### Security
-- **Realm-wide session invalidation is now superuser-only.** `POST /admin/realms/{id}/sv-bump-all`
-  invalidates every session in the realm at once. It now requires `hearth.admin`, which matches its
-  documented contract. Before, a realm admin that holds only `hearth.realm.admin` could force a
-  logout of every session in the realm, including other admins' and the realm owner's. The
-  single-session bump path is unchanged.
-
-## [4.18.3] — 2026-12-11
-
-### Security
 - **lettre 0.11.26** (RUSTSEC-2026-0665 to RUSTSEC-2026-0669): the SMTP email library moves from
   0.11.24, and its dependency email-encoding from 0.4.3 to 0.4.4. The one on Hearth's path is
   RUSTSEC-2026-0666: lettre converted the line endings of an email body in quadratic time, so a
@@ -28,6 +19,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   including a permission the group inherits from a group it belongs to (REST
   `POST /admin/groups/{id}/members`). This matches the ceiling already applied to role assignment
   and to group-member removal. A `hearth.admin` superuser is unaffected.
+- **Realm-wide session invalidation is now superuser-only.** `POST /admin/realms/{id}/sv-bump-all`
+  invalidates every session in the realm at once. It now requires `hearth.admin`, which matches its
+  documented contract. Before, a realm admin that holds only `hearth.realm.admin` could force a
+  logout of every session in the realm, including other admins' and the realm owner's. The
+  single-session bump path is unchanged.
+
+## [4.18.3] — 2026-12-11
+
+Maintenance release: internal refactors only, no operator-visible changes.
 
 ## [4.18.2] — 2026-12-09
 
