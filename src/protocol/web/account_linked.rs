@@ -1,14 +1,3 @@
-//! Self-service federation management: `/ui/account/linked-accounts`.
-//!
-//! Lets a signed-in user list their linked external IdPs and unlink
-//! any of them. Mirrors the pattern used by
-//! [`super::account_consents`].
-//!
-//! # Routes
-//! * `GET  /ui/account/linked-accounts` — list the signed-in user's
-//!   linked IdPs.
-//! * `POST /ui/account/linked-accounts/{idp_id}/unlink` — unlink one.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -50,7 +39,6 @@ struct LinkedAccountsPage {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/account/linked-accounts`
 pub async fn linked_accounts_index(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -97,7 +85,6 @@ pub struct CsrfOnlyForm {
     pub csrf: String,
 }
 
-/// `POST /ui/account/linked-accounts/{idp_id}/unlink`
 pub async fn unlink(
     State(state): State<Arc<WebState>>,
     session: UiSession,

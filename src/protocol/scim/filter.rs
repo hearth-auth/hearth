@@ -1,78 +1,28 @@
-//! Minimal SCIM filter parser (RFC 7644 §3.4.2.2).
-//!
-//! This is a deliberately narrow subset — the operators and attributes
-//! that Okta and Azure AD actually emit against provisioning endpoints.
-//! Anything else (bracketed value filters, `gt`/`lt`/`ge`/`le`, `not`,
-//! nested parenthesized groups) is rejected with `invalidFilter`.
-//!
-//! Supported grammar:
-//!
-//! ```text
-//! filter    ::= term (" or " term)*
-//! term      ::= factor (" and " factor)*
-//! factor    ::= attr "pr" | attr op literal
-//! attr      ::= [a-zA-Z][a-zA-Z0-9_.]*
-//! op        ::= "eq" | "ne" | "co" | "sw" | "ew"
-//! literal   ::= "\"" string "\"" | "true" | "false" | number
-//! ```
-//!
-//! Attribute names are case-insensitive but retain their input casing so
-//! the evaluator can match SCIM's documented attribute names (`userName`,
-//! `externalId`, `displayName`, `active`).
-
 use crate::protocol::scim::error::ScimError;
 use crate::protocol::scim::types::{ScimGroup, ScimUser};
 
-/// A parsed filter expression, evaluable against a resource.
 #[derive(Debug, Clone)]
 pub enum FilterExpr {
-    /// `attr eq value` — strict equality.
     Eq(String, Value),
-    /// `attr ne value` — strict inequality.
     Ne(String, Value),
-    /// `attr co value` — substring-contains.
     Co(String, String),
-    /// `attr sw value` — starts-with.
     Sw(String, String),
-    /// `attr ew value` — ends-with.
     Ew(String, String),
-    /// `attr pr` — attribute is present (non-empty).
     Pr(String),
-    /// Logical AND.
     And(Box<FilterExpr>, Box<FilterExpr>),
-    /// Logical OR.
     Or(Box<FilterExpr>, Box<FilterExpr>),
 }
 
-/// A parsed literal value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
-    /// Quoted string literal.
     Str(String),
-    /// Boolean literal (`true` or `false`).
     Bool(bool),
 }
 
-/// Maximum accepted length of a filter string, in bytes.
-///
-/// The parser builds a left-deep tree for `and` / `or` chains, and the
-/// evaluator walks that tree recursively. Bounding the input bounds the chain,
-/// and so bounds the evaluator's recursion depth. The shortest term the
-/// grammar admits is 8 bytes (`a pr or `), so this cap holds the tree under
-/// ~512 nodes. Real IdP filters are two orders of magnitude shorter.
 pub const MAX_FILTER_LEN: usize = 4096;
 
-/// Maximum accepted nesting depth of parenthesized groups.
-///
-/// Each `(` costs one `parse_factor` -> `parse_or` recursion, and one level of
-/// evaluator recursion. Without this cap a ~6 KB filter of bare `(`
-/// characters exhausts the stack and aborts the whole multi-tenant process
-/// (audit §4.6#1).
 pub const MAX_FILTER_DEPTH: usize = 20;
 
-/// Parses a SCIM filter string. Returns `invalidFilter` on any parse or
-/// unsupported-operator error, on a filter longer than [`MAX_FILTER_LEN`], and
-/// on parentheses nested deeper than [`MAX_FILTER_DEPTH`].
 pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
     if input.len() > MAX_FILTER_LEN {
         return Err(ScimError::invalid_filter(format!(
@@ -93,7 +43,6 @@ pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
     Ok(expr)
 }
 
-/// Evaluates the filter against a SCIM user.
 pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
     match expr {
         FilterExpr::Eq(attr, v) => user_attr(u, attr).map_or(false, |s| match v {
@@ -120,7 +69,6 @@ pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
     }
 }
 
-/// Evaluates the filter against a SCIM group.
 pub fn matches_group(expr: &FilterExpr, g: &ScimGroup) -> bool {
     match expr {
         FilterExpr::Eq(attr, v) => group_attr(g, attr).map_or(false, |s| match v {
@@ -183,8 +131,6 @@ fn group_attr(g: &ScimGroup, attr: &str) -> Option<String> {
     }
 }
 
-// ------------ tokenizer ------------
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Ident(String),
@@ -225,7 +171,6 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, ScimError> {
             let mut lit = String::new();
             while i < bytes.len() && bytes[i] != b'"' {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    // Minimal escape handling for \" and \\.
                     let next = bytes[i + 1];
                     lit.push(next as char);
                     i += 2;
@@ -237,7 +182,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, ScimError> {
             if i >= bytes.len() {
                 return Err(ScimError::invalid_filter("unterminated string literal"));
             }
-            i += 1; // consume closing quote
+            i += 1;
             let _ = start;
             out.push(Tok::Str(lit));
             continue;
@@ -267,12 +212,9 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, ScimError> {
     Ok(out)
 }
 
-// ------------ parser ------------
-
 struct Parser {
     tokens: Vec<Tok>,
     pos: usize,
-    /// Current parenthesis nesting depth, checked against [`MAX_FILTER_DEPTH`].
     depth: usize,
 }
 
@@ -452,15 +394,11 @@ mod tests {
 
     #[test]
     fn deeply_nested_parens_are_rejected_without_exhausting_the_stack() {
-        // A run of opening parentheses — the shape reported by the audit
-        // (§4.6#1). Each one used to add a `parse_factor` -> `parse_or` frame.
-        // Kept under MAX_FILTER_LEN so the depth guard is what refuses it.
         let input = "(".repeat(MAX_FILTER_LEN - 1);
         let err = parse(&input).expect_err("reject");
         assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
         assert!(err.detail.contains("nested"), "detail: {}", err.detail);
 
-        // The audit's own ~6 KB request is refused too, by the length guard.
         let audit_shape = "(".repeat(6 * 1024);
         assert_eq!(
             parse(&audit_shape).expect_err("reject").status,
@@ -498,8 +436,6 @@ mod tests {
 
     #[test]
     fn a_long_but_permitted_or_chain_still_evaluates() {
-        // 4 KB of left-deep `or` nodes: accepted, and evaluated without
-        // exhausting the stack.
         let term = "userName eq \"bob\" or ";
         let count = (MAX_FILTER_LEN - 32) / term.len();
         let input = format!("{}userName pr", term.repeat(count));

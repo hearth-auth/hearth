@@ -1,10 +1,3 @@
-//! Mailcatcher browser UI routes (`/dev/mail/*`).
-//!
-//! Registered only when `email.transport = mailcatcher`. Guarded by an
-//! HMAC-signed session cookie (`mcauth`) so the inbox is not world-readable.
-//! Routes are never registered in production — the guard is `dev_mode` at
-//! startup in `main.rs`.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -18,15 +11,12 @@ use crate::identity::email::mailcatcher::MailcatcherState;
 
 const COOKIE_NAME: &str = "mcauth";
 
-// ── Templates ────────────────────────────────────────────────────────────────
-
 #[derive(Template)]
 #[template(path = "dev/mail_login.html")]
 struct MailLoginTemplate {
     error: Option<String>,
 }
 
-/// A row in the inbox list.
 #[derive(Debug, Clone)]
 struct EmailSummary {
     id: String,
@@ -41,7 +31,6 @@ struct MailInboxTemplate {
     emails: Vec<EmailSummary>,
 }
 
-/// Full email view for the detail page.
 #[derive(Debug, Clone)]
 struct EmailDetailView {
     id: String,
@@ -57,8 +46,6 @@ struct EmailDetailView {
 struct MailDetailTemplate {
     email: EmailDetailView,
 }
-
-// ── Cookie helpers ────────────────────────────────────────────────────────────
 
 fn extract_cookie(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
     headers
@@ -83,8 +70,6 @@ fn set_cookie_header(value: &str) -> String {
     format!("{COOKIE_NAME}={value}; Path=/dev/mail; HttpOnly; SameSite=Lax")
 }
 
-// ── Render helper ─────────────────────────────────────────────────────────────
-
 fn render<T: askama::Template>(template: &T) -> Response {
     match template.render() {
         Ok(body) => axum::response::Html(body).into_response(),
@@ -95,9 +80,6 @@ fn render<T: askama::Template>(template: &T) -> Response {
     }
 }
 
-// ── Login handlers ────────────────────────────────────────────────────────────
-
-/// Renders the mailcatcher login form.
 pub async fn login_form(
     headers: HeaderMap,
     State(state): State<Arc<MailcatcherState>>,
@@ -113,7 +95,6 @@ pub struct LoginForm {
     password: String,
 }
 
-/// Validates the submitted password and issues the session cookie.
 pub async fn login_submit(
     State(state): State<Arc<MailcatcherState>>,
     Form(form): Form<LoginForm>,
@@ -136,9 +117,6 @@ pub async fn login_submit(
     }
 }
 
-// ── Inbox handler ─────────────────────────────────────────────────────────────
-
-/// Lists all captured emails, newest first.
 pub async fn inbox(headers: HeaderMap, State(state): State<Arc<MailcatcherState>>) -> Response {
     if !is_authenticated(&state, &headers) {
         return Redirect::to("/dev/mail/login").into_response();
@@ -159,9 +137,6 @@ pub async fn inbox(headers: HeaderMap, State(state): State<Arc<MailcatcherState>
     render(&MailInboxTemplate { emails })
 }
 
-// ── Email detail handler ──────────────────────────────────────────────────────
-
-/// Renders the detail view for a single captured email.
 pub async fn email_detail(
     headers: HeaderMap,
     State(state): State<Arc<MailcatcherState>>,
@@ -190,9 +165,6 @@ pub async fn email_detail(
     }
 }
 
-// ── Delete handlers ───────────────────────────────────────────────────────────
-
-/// Deletes a single email by id and redirects to the inbox.
 pub async fn delete_email(
     headers: HeaderMap,
     State(state): State<Arc<MailcatcherState>>,
@@ -214,7 +186,6 @@ pub async fn delete_email(
     }
 }
 
-/// Clears all captured emails and redirects to the inbox.
 pub async fn clear_inbox(
     headers: HeaderMap,
     State(state): State<Arc<MailcatcherState>>,
@@ -230,11 +201,6 @@ pub async fn clear_inbox(
     Redirect::to("/dev/mail").into_response()
 }
 
-// ── Router ────────────────────────────────────────────────────────────────────
-
-/// Builds the `/dev/mail/*` router for the mailcatcher inbox browser.
-///
-/// Only call this when `email.transport = mailcatcher` and `dev_mode = true`.
 pub fn mailcatcher_router(state: Arc<MailcatcherState>) -> Router {
     Router::new()
         .route("/dev/mail", axum::routing::get(inbox).delete(clear_inbox))

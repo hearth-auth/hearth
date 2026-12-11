@@ -1,59 +1,29 @@
-//! Admin UI handlers for the agent approval-request queue (Phase C.6 — openspec/specs/agent-approvals/spec.md).
-//!
-//! Routes:
-//!   GET  /ui/admin/realms/{realm}/approvals          — pending queue
-//!   GET  /ui/admin/realms/{realm}/approvals/{id}     — request detail
-//!   POST /ui/admin/realms/{realm}/approvals/{id}/approve
-//!   POST /ui/admin/realms/{realm}/approvals/{id}/deny
-
 use super::*;
 use crate::identity::{ApprovalRequest, ApprovalRequestStatus, IdentityError};
 
-// ---------------------------------------------------------------------------
-// View models
-// ---------------------------------------------------------------------------
-
-/// One row in the approval-request queue table.
 pub struct ApprovalRow {
-    /// UUID string for this request.
     pub request_id: String,
-    /// UUID string for the requesting agent.
     pub agent_id: String,
-    /// Tool name being requested (e.g. `"send_email"`).
     pub tool: String,
-    /// Action being requested (e.g. `"invoke"`).
     pub action: String,
-    /// Truncated preview of the invocation context JSON.
     pub context_preview: String,
-    /// Number of entries in the delegation chain.
     pub delegation_depth: usize,
-    /// Status label: `"pending"`, `"approved"`, `"denied"`, or `"expired"`.
     pub status: &'static str,
-    /// Tailwind badge classes for the status chip.
     pub status_badge_class: &'static str,
-    /// Absolute UTC timestamp for when the request was created.
     pub requested_display: String,
-    /// ISO-8601 requested-at for `<time datetime>`.
     pub requested_iso: String,
-    /// Relative timestamp (e.g. `"5m ago"`).
     pub requested_ago: String,
-    /// Absolute UTC timestamp for when the request expires.
     pub expires_display: String,
-    /// ISO-8601 expires-at for `<time datetime>`.
     pub expires_iso: String,
-    /// `true` when the request is still actionable (status = Pending).
     pub is_pending: bool,
 }
 
-/// Full approval-request detail, used by the detail page and action forms.
 pub struct ApprovalDetail {
     pub request_id: String,
     pub agent_id: String,
     pub tool: String,
     pub action: String,
-    /// Pretty-printed JSON of the invocation context.
     pub context_json: String,
-    /// Ordered delegation chain (agent IDs as strings, outermost first).
     pub delegation_chain: Vec<String>,
     pub status: &'static str,
     pub status_badge_class: &'static str,
@@ -63,16 +33,11 @@ pub struct ApprovalDetail {
     pub expires_display: String,
     pub expires_iso: String,
     pub is_pending: bool,
-    /// Populated when the request has been approved or denied.
     pub resolved_display: Option<String>,
     pub resolved_iso: Option<String>,
     pub resolved_ago: Option<String>,
     pub denial_reason: Option<String>,
 }
-
-// ---------------------------------------------------------------------------
-// Askama templates
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/approvals/queue.html")]
@@ -112,11 +77,6 @@ struct ApprovalDetailTemplate {
     inline_theme_css: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Query / form types
-// ---------------------------------------------------------------------------
-
-/// Query parameters for the approval queue list page.
 #[derive(Debug, serde::Deserialize)]
 pub struct ApprovalQueueParams {
     pub status: Option<String>,
@@ -124,26 +84,19 @@ pub struct ApprovalQueueParams {
     pub flash: Option<String>,
 }
 
-/// POST body for approving a request via the UI form.
 #[derive(Debug, serde::Deserialize)]
 pub struct ApproveForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    /// Optional override for capability token TTL in seconds.
     pub capability_ttl_secs: Option<String>,
 }
 
-/// POST body for denying a request via the UI form.
 #[derive(Debug, serde::Deserialize)]
 pub struct DenyForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
     pub reason: Option<String>,
 }
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
 
 fn status_label(s: &ApprovalRequestStatus) -> &'static str {
     match s {
@@ -228,11 +181,6 @@ fn parse_status_filter(s: &str) -> Option<ApprovalRequestStatus> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/realms/{realm}/approvals` — approval-request queue.
 pub async fn admin_approvals_queue(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -288,7 +236,6 @@ pub async fn admin_approvals_queue(
     })
 }
 
-/// `GET /ui/admin/realms/{realm}/approvals/{id}` — single request detail.
 pub async fn admin_approval_detail(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -335,7 +282,6 @@ pub async fn admin_approval_detail(
     })
 }
 
-/// `POST /ui/admin/realms/{realm}/approvals/{id}/approve`
 pub async fn admin_approval_approve(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -376,7 +322,6 @@ pub async fn admin_approval_approve(
     }
 }
 
-/// `POST /ui/admin/realms/{realm}/approvals/{id}/deny`
 pub async fn admin_approval_deny(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,

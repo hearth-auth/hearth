@@ -1,14 +1,3 @@
-//! Self-service agent-delegation consent management (`/ui/consent/delegations`).
-//!
-//! Surfaces the RFC 8693 delegation grants the signed-in user has approved,
-//! letting them revoke individual delegations. Revocation adds the bound JTI
-//! to the token blocklist, immediately invalidating the issued access token.
-//!
-//! # Routes
-//!
-//! * `GET  /ui/consent/delegations` — list active agent delegations for the user.
-//! * `POST /ui/consent/delegations/{delegation_id}/revoke` — revoke one delegation.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -22,10 +11,6 @@ use super::auth::{verify_csrf_form_field, UiSession};
 use super::handlers_common;
 use super::templates::{render, Flash};
 use super::WebState;
-
-// ---------------------------------------------------------------------------
-// Template data types
-// ---------------------------------------------------------------------------
 
 struct DelegationRow {
     delegation_id: String,
@@ -55,12 +40,6 @@ struct ConsentDelegationsTemplate {
     inline_theme_css: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/consent/delegations` — lists active agent delegations for the
-/// signed-in user, with per-row revoke actions.
 pub async fn delegations_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
     let rows = load_delegations(&state, &session);
     let admin = super::handlers::is_admin(state.as_ref(), &session);
@@ -80,10 +59,6 @@ pub async fn delegations_index(State(state): State<Arc<WebState>>, session: UiSe
     })
 }
 
-/// `POST /ui/consent/delegations/{delegation_id}/revoke`.
-///
-/// Revokes a single delegation grant and redirects back to the index.
-/// Returns 404 when `delegation_id` is unknown or belongs to a different user.
 pub async fn revoke_delegation(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -93,7 +68,6 @@ pub async fn revoke_delegation(
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
-    // The JWT sub claim uses the prefixed Display format ("user_{uuid}").
     let user_sub = session.user_id.to_string();
     match state
         .identity
@@ -109,10 +83,6 @@ pub async fn revoke_delegation(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn load_delegations(state: &Arc<WebState>, session: &UiSession) -> Vec<DelegationRow> {
     let user_sub = session.user_id.to_string();

@@ -1,11 +1,6 @@
-//! Audit type conversions: domain <-> proto wire types.
-
 use crate::audit::{self as domain};
 use crate::protocol::proto::events::v1 as pb;
 
-// ==================== AuditAction ====================
-
-/// Converts domain `AuditAction` to proto enum value.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::AuditAction {
     match a {
@@ -65,55 +60,43 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         domain::AuditAction::RoleAssigned => pb::AuditAction::RoleAssigned,
         domain::AuditAction::RoleRevoked => pb::AuditAction::RoleRevoked,
         domain::AuditAction::Cleanup => pb::AuditAction::Cleanup,
-        // RBAC group management
         domain::AuditAction::GroupCreated => pb::AuditAction::GroupCreated,
         domain::AuditAction::GroupUpdated => pb::AuditAction::GroupUpdated,
         domain::AuditAction::GroupDeleted => pb::AuditAction::GroupDeleted,
         domain::AuditAction::GroupMemberAdded => pb::AuditAction::GroupMemberAdded,
         domain::AuditAction::GroupMemberRemoved => pb::AuditAction::GroupMemberRemoved,
         domain::AuditAction::GroupMemberRoleChanged => pb::AuditAction::GroupMemberRoleChanged,
-        // Permission management
         domain::AuditAction::OrphanedReferenceSkipped => pb::AuditAction::OrphanedReferenceSkipped,
         domain::AuditAction::UserPermissionGranted => pb::AuditAction::UserPermissionGranted,
         domain::AuditAction::UserPermissionRevoked => pb::AuditAction::UserPermissionRevoked,
         domain::AuditAction::ClientConsentGranted => pb::AuditAction::ClientConsentGranted,
         domain::AuditAction::ClientConsentRevoked => pb::AuditAction::ClientConsentRevoked,
         domain::AuditAction::ConsentRequiredOnRefresh => pb::AuditAction::ConsentRequiredOnRefresh,
-        // Login events
         domain::AuditAction::LoginFailed => pb::AuditAction::LoginFailed,
         domain::AuditAction::LoginLocked => pb::AuditAction::LoginLocked,
         domain::AuditAction::IpLoginLimitExceeded => pb::AuditAction::IpLoginLimitExceeded,
-        // Backup and export
         domain::AuditAction::BackupCreated => pb::AuditAction::BackupCreated,
         domain::AuditAction::BackupRestored => pb::AuditAction::BackupRestored,
         domain::AuditAction::RealmExportWatermarked => pb::AuditAction::RealmExportWatermarked,
-        // Required actions
         domain::AuditAction::RequiredActionAssigned => pb::AuditAction::RequiredActionAssigned,
         domain::AuditAction::RequiredActionRemoved => pb::AuditAction::RequiredActionRemoved,
         domain::AuditAction::RequiredActionCompleted => pb::AuditAction::RequiredActionCompleted,
         domain::AuditAction::RequiredActionAutoCleared => {
             pb::AuditAction::RequiredActionAutoCleared
         }
-        // Password security
         domain::AuditAction::PasswordCompromisedRejected => {
             pb::AuditAction::PasswordCompromisedRejected
         }
         domain::AuditAction::BreachCheckUnavailable => pb::AuditAction::BreachCheckUnavailable,
-        // MFA lifecycle
         domain::AuditAction::MfaEnabled => pb::AuditAction::MfaEnabled,
         domain::AuditAction::MfaDisabled => pb::AuditAction::MfaDisabled,
-        // Session management
         domain::AuditAction::SessionLimitEnforced => pb::AuditAction::SessionLimitEnforced,
         domain::AuditAction::SessionsRevoked => pb::AuditAction::SessionsRevoked,
         domain::AuditAction::SessionEvicted => pb::AuditAction::SessionEvicted,
-        // Abuse detection
         domain::AuditAction::AbuseDetected => pb::AuditAction::AbuseDetected,
-        // Email change
         domain::AuditAction::EmailChangeInitiated => pb::AuditAction::EmailChangeInitiated,
         domain::AuditAction::EmailChangeConfirmed => pb::AuditAction::EmailChangeConfirmed,
-        // OIDC silent auth
         domain::AuditAction::OidcSilentAuthProbed => pb::AuditAction::OidcSilentAuthProbed,
-        // Agent lifecycle
         domain::AuditAction::AgentCreated => pb::AuditAction::AgentCreated,
         domain::AuditAction::AgentUpdated => pb::AuditAction::AgentUpdated,
         domain::AuditAction::AgentSuspended => pb::AuditAction::AgentSuspended,
@@ -122,7 +105,6 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         domain::AuditAction::AgentDeleted => pb::AuditAction::AgentDeleted,
         domain::AuditAction::AgentCredentialCreated => pb::AuditAction::AgentCredentialCreated,
         domain::AuditAction::AgentCredentialRevoked => pb::AuditAction::AgentCredentialRevoked,
-        // Agent delegation and MCP (M2)
         domain::AuditAction::AgentDelegation => pb::AuditAction::AgentDelegation,
         domain::AuditAction::AgentToolInvocation => pb::AuditAction::AgentToolInvocation,
         domain::AuditAction::ApprovalRequested => pb::AuditAction::ApprovalRequested,
@@ -136,7 +118,6 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         }
         domain::AuditAction::ProtectedResourceUpdated => pb::AuditAction::ProtectedResourceUpdated,
         domain::AuditAction::ProtectedResourceDeleted => pb::AuditAction::ProtectedResourceDeleted,
-        // Phase D actions — proto variants now available.
         domain::AuditAction::AatIssued => pb::AuditAction::AatIssued,
         domain::AuditAction::AatRevoked => pb::AuditAction::AatRevoked,
         domain::AuditAction::TransactionTokenIssued => pb::AuditAction::TransactionTokenIssued,
@@ -144,22 +125,16 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         domain::AuditAction::SpiffeIdMapped => pb::AuditAction::SpiffeIdMapped,
         domain::AuditAction::SpiffeAuthSuccess => pb::AuditAction::SpiffeAuthSuccess,
         domain::AuditAction::AuditLogPruned => pb::AuditAction::AuditLogPruned,
-        // Organization invitation lifecycle (subsystem audit 2026-09-21, O-4).
         domain::AuditAction::InvitationCreated => pb::AuditAction::InvitationCreated,
         domain::AuditAction::InvitationAccepted => pb::AuditAction::InvitationAccepted,
         domain::AuditAction::InvitationRevoked => pb::AuditAction::InvitationRevoked,
         domain::AuditAction::MfaRequirementChanged => pb::AuditAction::MfaRequirementChanged,
-        // Cluster membership changes (cluster-membership-changes 3.3).
         domain::AuditAction::ClusterMemberAdded => pb::AuditAction::ClusterMemberAdded,
         domain::AuditAction::ClusterMemberPromoted => pb::AuditAction::ClusterMemberPromoted,
         domain::AuditAction::ClusterMemberRemoved => pb::AuditAction::ClusterMemberRemoved,
         domain::AuditAction::ClusterMemberReplaced => pb::AuditAction::ClusterMemberReplaced,
     }
 }
-
-// ==================== Reverse mapping ====================
-
-// ==================== AuditEvent ====================
 
 impl From<&domain::AuditEvent> for pb::AuditEvent {
     fn from(e: &domain::AuditEvent) -> Self {
@@ -201,15 +176,12 @@ mod tests {
         assert_eq!(proto.actor, "user_123");
         assert_eq!(proto.action, pb::AuditAction::UserCreated as i32);
 
-        // Verify JSON serialization
         let json: serde_json::Value = serde_json::to_value(&proto).expect("serialize");
         assert_eq!(json["action"], "AUDIT_ACTION_USER_CREATED");
     }
 
     #[test]
     fn audit_action_all_variants_map_no_unspecified() {
-        // Every domain variant must map to a real proto value — none may fall
-        // through to Unspecified, which would silently lose information on the wire.
         for variant in domain::AuditAction::all() {
             let proto = domain_audit_action_to_proto(&variant);
             assert_ne!(
@@ -222,8 +194,6 @@ mod tests {
 
     #[test]
     fn audit_action_proto_mapping_is_injective() {
-        // Two domain variants on one proto value would make them
-        // indistinguishable on the wire.
         let mut seen = std::collections::HashMap::new();
         for variant in domain::AuditAction::all() {
             let proto = domain_audit_action_to_proto(&variant);

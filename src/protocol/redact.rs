@@ -1,43 +1,5 @@
-//! PII / token redaction for `tracing` span fields (A-27).
-//!
-//! Wrap any sensitive value in [`Redact`] before passing it to a tracing
-//! macro. Both `Display` and `Debug` emit the literal string `[REDACTED]`
-//! so the inner value is never formatted into a log record or span field.
-//!
-//! # Default-redacted field names
-//!
-//! Per §3.28 of the abuse-prevention plan the following span-field names
-//! MUST always be wrapped in [`Redact`] (or dropped entirely):
-//!
-//! - `reset_url` — one-shot password-reset URLs carry a bearer-equivalent token.
-//! - `magic_link_url` — same token-in-URL risk.
-//! - `password` — plaintext credential.
-//! - `token` — opaque bearer token.
-//! - `cookie` — session cookie value.
-//! - raw email addresses — PII under most data-protection regulations.
-//!
-//! Per-deployment overrides are not yet wired (Phase 0 ships the newtype only).
-//! Future work: `HEARTH_LOG_INCLUDE_PII=1` env toggle and per-realm config.
-//!
-//! # Example
-//!
-//! ```rust,ignore
-//! use crate::protocol::redact::Redact;
-//!
-//! tracing::warn!(
-//!     reset_url = %Redact(&url),
-//!     "password reset URL (no email transport configured)"
-//! );
-//! ```
-
 use std::fmt;
 
-/// Wraps a value so that both `Display` and `Debug` emit `[REDACTED]`.
-///
-/// The inner value is never accessed by either formatter and therefore never
-/// written into any tracing subscriber, span exporter, or log record.
-///
-/// The wrapper is zero-cost: no heap allocation, no cloning.
 pub struct Redact<T>(pub T);
 
 impl<T> fmt::Display for Redact<T> {
@@ -52,15 +14,10 @@ impl<T> fmt::Debug for Redact<T> {
     }
 }
 
-/// Longest message [`sanitize_log_text`] keeps, in characters, so one error
-/// cannot flood the log.
 const MAX_LOGGED_CHARS: usize = 1024;
 
-/// Shortest run of token-alphabet characters treated as a possible secret
-/// (an API key, a JWT segment, a hex or base64 key).
 const MIN_OPAQUE_RUN: usize = 24;
 
-/// Keys whose value, after `=` or `:`, is masked.
 const SECRET_KEYS: &[&str] = &[
     "password",
     "passwd",
@@ -74,22 +31,12 @@ const SECRET_KEYS: &[&str] = &[
     "dpop",
 ];
 
-/// HTTP authorization schemes: followed by whitespace, then the credential.
 const AUTH_SCHEMES: &[&str] = &["bearer", "basic", "dpop"];
 
-/// A PII-safe rendering of an [`IdentityError`](crate::identity::IdentityError)
-/// for an ERROR log line: the error's kind (its variant name) and its message
-/// passed through [`sanitize_log_text`].
-///
-/// An error's `Display` text is not safe to log as-is: an internal error can
-/// wrap text Hearth did not write — an SMTP server's rejection names the
-/// recipient's address, an upstream's body can echo a credential.
 pub(crate) struct LogSafeError<'a>(pub &'a crate::identity::IdentityError);
 
 impl fmt::Display for LogSafeError<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The derived `Debug` starts with the variant name; nothing else of it
-        // is written.
         let debug = format!("{:?}", self.0);
         let kind = debug
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -99,11 +46,6 @@ impl fmt::Display for LogSafeError<'_> {
     }
 }
 
-/// Masks what a log line must not carry (CLAUDE.md: no passwords, tokens,
-/// keys or PII) in free text: e-mail addresses become `[email]`; the value
-/// after a secret-looking key (`password=`, `token:`, `Bearer `, …) and any
-/// run of at least 24 token-alphabet characters that is not a UUID become
-/// `[REDACTED]`. The result is capped at 1024 characters.
 pub(crate) fn sanitize_log_text(text: &str) -> String {
     let masked = mask_opaque_runs(&mask_secret_values(&mask_emails(text)));
     if masked.chars().count() <= MAX_LOGGED_CHARS {
@@ -122,7 +64,6 @@ fn is_email_domain(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-')
 }
 
-/// Replaces every `local@domain.tld` with `[email]`.
 fn mask_emails(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -150,8 +91,6 @@ fn mask_emails(text: &str) -> String {
     out
 }
 
-/// Replaces the value after a [`SECRET_KEYS`] key followed by `=`, `:` or
-/// (for `bearer`) whitespace.
 fn mask_secret_values(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
@@ -186,8 +125,6 @@ fn mask_secret_values(text: &str) -> String {
                 if value_len == 0 {
                     continue;
                 }
-                // `Authorization: Bearer <credential>`: the scheme is not the
-                // secret — resume at it, so its own rule masks the credential.
                 let value = lower[value_start..value_start + value_len].to_string();
                 if AUTH_SCHEMES.contains(&value.as_str()) {
                     out.push_str(&text[i..value_start]);
@@ -222,8 +159,6 @@ fn is_uuid(run: &str) -> bool {
         })
 }
 
-/// Replaces every run of at least [`MIN_OPAQUE_RUN`] token-alphabet characters
-/// that is not a UUID with `[REDACTED]`.
 fn mask_opaque_runs(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut run = String::new();

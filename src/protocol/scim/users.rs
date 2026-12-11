@@ -1,5 +1,3 @@
-//! SCIM 2.0 `/Users` handlers (RFC 7644 §3.4).
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -25,14 +23,10 @@ use crate::protocol::scim::types::{
     ListResponse, Meta, PatchRequest, ScimEmail, ScimName, ScimUser, USER_SCHEMA,
 };
 
-/// The path of a user resource under the request's SCIM base, for example
-/// `/realms/acme/scim/v2/Users/{id}`.
 fn user_location(base: &ScimBase, user: &User) -> String {
     format!("{}/{}", base.collection("Users"), user.id().as_uuid())
 }
 
-/// Converts a stored `User` to a SCIM wire resource. `meta.location` is built
-/// from `base`, the base path the request was addressed to.
 fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> ScimUser {
     let location = user_location(base, user);
     let version = format!("W/\"{}\"", user.updated_at().as_micros());
@@ -84,8 +78,6 @@ fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> Sc
     }
 }
 
-/// Current ETag validator for a user — the weak form of its last-modified
-/// micros, matching the `meta.version` emitted in the resource body.
 fn user_version(user: &User) -> String {
     format!("W/\"{}\"", user.updated_at().as_micros())
 }
@@ -101,9 +93,6 @@ fn iso8601(micros: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
-/// Primary email from a SCIM user payload: first entry with `primary: true`,
-/// else first email, else None. SCIM clients that send `userName` = email
-/// hit the fallback at the end.
 fn primary_email(u: &ScimUser) -> String {
     u.emails
         .iter()
@@ -119,12 +108,7 @@ fn require_name(u: &ScimUser) -> Result<(String, String), ScimError> {
             n.given_name.clone().unwrap_or_default(),
             n.family_name.clone().unwrap_or_default(),
         )),
-        None => {
-            // Synthesize from displayName when SCIM client omits structured
-            // name. Real-world IdPs always send `name`, but some test
-            // clients don't.
-            Ok((String::new(), String::new()))
-        }
+        None => Ok((String::new(), String::new())),
     }
 }
 
@@ -153,27 +137,6 @@ fn audit(
     );
 }
 
-/// The privilege ceiling on user administration, applied to SCIM: refuses
-/// (`403`, with `refusal` as the detail) when the target user holds an admin
-/// permission the caller lacks
-/// ([`crate::protocol::admin_auth::check_user_admin_ceiling`], the rule REST
-/// `/admin/users*` calls too).
-///
-/// Runs on both credential paths:
-///
-/// - The provisioning token acts with no permissions, so it may not modify or
-///   delete any principal holding an admin permission — a compromised
-///   integration token must not reach realm takeover. (This guard used to
-///   carry its own two-entry list, which left realm, clients and agents
-///   sub-admins exposed: GA audit round 3, G-6.)
-/// - The admin-JWT fallback acts with its token's permissions, so a
-///   `hearth.users.admin` sub-admin may not rewrite a superuser's email and
-///   reset the password.
-///
-/// Fails CLOSED on an RBAC read error (GA audit L13): the error is a `503`
-/// the caller returns instead of mutating. A user with no assignments (or an
-/// unseeded realm) resolves to an empty set, not an error, so provisioning of
-/// ordinary users is unaffected.
 fn admin_principal_guard(
     state: &AppState,
     auth: &ScimAuth,
@@ -190,9 +153,6 @@ fn admin_principal_guard(
     .map_err(|e| from_ceiling_error(e, refusal).into_response())
 }
 
-// ================== Handlers ==================
-
-/// `POST /scim/v2/Users`
 pub async fn create_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -203,9 +163,6 @@ pub async fn create_user(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // A SCIM sync is a provisioning burst: each create takes a user-create
-    // permit and runs on the blocking pool (#446). Past the queue wait it is
-    // shed with `503` + `Retry-After`, which SCIM clients retry.
     match crate::identity::user_create_gate()
         .run(move || create_user_admitted(&state, &auth, &base, &body))
         .await
@@ -230,7 +187,6 @@ pub async fn create_user(
     }
 }
 
-/// The blocking body of `POST /scim/v2/Users`, run under a user-create permit.
 fn create_user_admitted(
     state: &AppState,
     auth: &ScimAuth,
@@ -244,8 +200,6 @@ fn create_user_admitted(
     )
     .entered();
 
-    // Idempotency: if the client supplies an externalId already seen in
-    // this realm, refuse with 409 uniqueness (rather than create a dup).
     if let Some(ext) = &body.external_id {
         match state
             .identity
@@ -279,7 +233,6 @@ fn create_user_admitted(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    // Apply active=false (create_user returns Active by default).
     if !body.active {
         let _ = state.identity.update_user(
             &auth.realm_id,
@@ -291,7 +244,6 @@ fn create_user_admitted(
         );
     }
 
-    // Register externalId.
     if let Some(ext) = &body.external_id {
         if let Err(e) = state
             .identity
@@ -301,7 +253,6 @@ fn create_user_admitted(
         }
     }
 
-    // Re-read to pick up status change (refresh `updated_at`).
     let refreshed = state
         .identity
         .get_user(&auth.realm_id, user.id())
@@ -320,8 +271,6 @@ fn create_user_admitted(
 
     let scim = user_to_scim(&refreshed, body.external_id.clone(), base);
     let mut resp = (StatusCode::CREATED, Json(scim.clone())).into_response();
-    // The path is built from a UUID and a realm name of ASCII letters, digits,
-    // `-` and `_`, so it is always a valid header value.
     if let Ok(location) = HeaderValue::from_str(&user_location(base, &refreshed)) {
         resp.headers_mut()
             .insert(axum::http::header::LOCATION, location);
@@ -338,7 +287,6 @@ fn create_user_admitted(
     resp
 }
 
-/// `GET /scim/v2/Users/{id}`
 pub async fn get_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -386,7 +334,6 @@ pub struct ListQuery {
     pub count: Option<usize>,
 }
 
-/// `GET /scim/v2/Users`
 pub async fn list_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -409,7 +356,6 @@ pub async fn list_users(
     let start = q.start_index.unwrap_or(1).max(1);
     let count = q.count.unwrap_or(100).min(200);
 
-    // No filter: one page of users and the exact total (#644).
     let Some(expr) = filter_expr else {
         let position = u64::try_from(start - 1).unwrap_or(u64::MAX);
         let limit = u32::try_from(count).unwrap_or(crate::core::MAX_PAGE_LIMIT);
@@ -438,7 +384,6 @@ pub async fn list_users(
     Json(ListResponse::new(total, start, slice)).into_response()
 }
 
-/// The SCIM form of `user`, with its `externalId` when it has one.
 fn scim_user_with_external_id(
     state: &AppState,
     realm_id: &RealmId,
@@ -453,18 +398,12 @@ fn scim_user_with_external_id(
     user_to_scim(user, ext, base)
 }
 
-/// An `eq` comparison that an index serves.
 enum IndexedEq<'a> {
-    /// `userName` or `emails.value`: the email index.
     Email(&'a str),
-    /// `externalId`: the SCIM external-id index.
     ExternalId(&'a str),
-    /// `id`: the user record itself.
     Id(&'a str),
 }
 
-/// The indexed `eq` of `expr`: the filter itself, or one side of an `and`.
-/// An index then gives the only user that can match the whole filter.
 fn indexed_eq(expr: &FilterExpr) -> Option<IndexedEq<'_>> {
     match expr {
         FilterExpr::Eq(attr, filter::Value::Str(value)) => {
@@ -480,7 +419,6 @@ fn indexed_eq(expr: &FilterExpr) -> Option<IndexedEq<'_>> {
     }
 }
 
-/// The user that an indexed `eq` names, if any.
 fn indexed_user(
     state: &AppState,
     realm_id: &RealmId,
@@ -488,7 +426,6 @@ fn indexed_user(
 ) -> Result<Option<User>, crate::identity::IdentityError> {
     match eq {
         IndexedEq::Email(email) => match state.identity.get_user_by_email(realm_id, email) {
-            // A value that is not an email address names no user.
             Err(crate::identity::IdentityError::InvalidInput { .. }) => Ok(None),
             other => other,
         },
@@ -502,12 +439,6 @@ fn indexed_user(
     }
 }
 
-/// The users that match `expr`, in user-id order (#644).
-///
-/// An indexed `eq` (alone or in an `and`) reads its index. Any other filter
-/// reads every user of the realm, so a realm with more than
-/// [`SCIM_FILTER_SCAN_LIMIT`] users gets `400` `tooMany` (RFC 7644 §3.12),
-/// not the matches of part of the realm.
 fn filtered_users(
     state: &AppState,
     realm_id: &RealmId,
@@ -543,7 +474,6 @@ fn filtered_users(
 
     let mut matches = Vec::new();
     let mut position = 0u64;
-    // The bound holds when users are created during the walk.
     while position < scan_limit {
         let page = state
             .identity
@@ -558,7 +488,6 @@ fn filtered_users(
     Ok(matches)
 }
 
-/// `PUT /scim/v2/Users/{id}` — full replace.
 pub async fn replace_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -575,23 +504,16 @@ pub async fn replace_user(
     };
     let user_id = UserId::new(uuid);
 
-    // Ensure user exists first so 404 comes from the existence check, not
-    // from a field mismatch downstream.
     let existing = match state.identity.get_user(&auth.realm_id, &user_id) {
         Ok(Some(u)) => u,
         Ok(None) => return ScimError::not_found("user not found").into_response(),
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    // Optimistic concurrency: reject if the caller's `If-Match` validator is
-    // stale, so a replace built against an out-of-date copy fails loudly
-    // instead of silently clobbering a newer write (HEA-2172).
     if let Err(e) = check_if_match(&headers, &user_version(&existing)) {
         return e.into_response();
     }
 
-    // Privilege ceiling: neither a provisioning token nor a sub-admin may
-    // replace a principal that outranks it (HEA-2032, GA audit round 3).
     if let Err(resp) = admin_principal_guard(
         &state,
         &auth,
@@ -669,8 +591,7 @@ pub async fn replace_user(
     resource_response(&scim, &version)
 }
 
-/// `PATCH /scim/v2/Users/{id}`
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -682,8 +603,6 @@ pub async fn patch_user(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // A-35a: bound PATCH work per request to avoid a single call fanning out
-    // into unbounded per-operation processing.
     if body.operations.len() > MAX_SCIM_OPERATIONS {
         return ScimError::payload_too_large(format!(
             "PATCH Operations count exceeds maximum of {MAX_SCIM_OPERATIONS}"
@@ -701,14 +620,10 @@ pub async fn patch_user(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    // Optimistic concurrency: reject a stale `If-Match` before mutating
-    // (HEA-2172).
     if let Err(e) = check_if_match(&headers, &user_version(&existing)) {
         return e.into_response();
     }
 
-    // Privilege ceiling: neither a provisioning token nor a sub-admin may
-    // patch a principal that outranks it (HEA-2032, GA audit round 3).
     if let Err(resp) = admin_principal_guard(
         &state,
         &auth,
@@ -750,8 +665,6 @@ pub async fn patch_user(
         required_actions: None,
         email_otp_enabled: None,
     };
-    // `display_name` Some("") would clear it — but `validate_display_name`
-    // rejects empty. Re-synthesize if empty.
     let display_name_final = req
         .display_name
         .clone()
@@ -783,7 +696,6 @@ pub async fn patch_user(
         return from_identity_error(&e).into_response();
     }
 
-    // Sync externalId.
     if scim.external_id != current_ext {
         match scim.external_id.as_deref() {
             Some(ext) if !ext.is_empty() => {
@@ -827,7 +739,6 @@ pub async fn patch_user(
     resource_response(&scim, &version)
 }
 
-/// `DELETE /scim/v2/Users/{id}`
 pub async fn delete_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -842,9 +753,6 @@ pub async fn delete_user(
     };
     let user_id = UserId::new(uuid);
 
-    // Optimistic concurrency: when the caller supplies `If-Match`, reject a
-    // stale validator so a delete built against an out-of-date copy fails
-    // loudly (HEA-2172). Only pay the extra read when the header is present.
     if headers.contains_key(axum::http::header::IF_MATCH) {
         match state.identity.get_user(&auth.realm_id, &user_id) {
             Ok(Some(user)) => {
@@ -857,8 +765,6 @@ pub async fn delete_user(
         }
     }
 
-    // Privilege ceiling: neither a provisioning token nor a sub-admin may
-    // delete a principal that outranks it (HEA-2032, GA audit round 3).
     if let Err(resp) = admin_principal_guard(
         &state,
         &auth,

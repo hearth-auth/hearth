@@ -1,12 +1,3 @@
-//! `/admin/organizations` — organization CRUD and per-member extra roles.
-//!
-//! These operations existed only over the public gRPC API until 3.0.0
-//! (scope-trim-trusted-core). They follow the REST admin conventions, which
-//! are stricter than the gRPC handlers were in four places: a suspension is
-//! checked against the admin privilege ceiling like a delete, a `slug` in an
-//! update is refused instead of ignored, `granted_by` is the caller rather
-//! than a body field, and a missing organization answers `404`.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -30,21 +21,16 @@ use crate::identity::{
     UpdateOrganizationRequest,
 };
 
-/// An organization as the REST admin API returns it.
 #[derive(Debug, Serialize)]
 struct OrganizationDto {
     id: String,
     slug: String,
     display_name: String,
-    /// `active`, `suspended` or `archived`.
     status: &'static str,
     member_limit: Option<u32>,
-    /// Whether members need MFA even where the realm does not require it.
     mfa_required: OrgMfaSetting,
     attributes: BTreeMap<String, String>,
-    /// Microseconds since the Unix epoch.
     created_at: i64,
-    /// Microseconds since the Unix epoch.
     updated_at: i64,
 }
 
@@ -68,7 +54,6 @@ impl From<&Organization> for OrganizationDto {
     }
 }
 
-/// Body of `POST /admin/organizations`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CreateOrganizationBody {
@@ -76,36 +61,29 @@ pub(super) struct CreateOrganizationBody {
     display_name: String,
     #[serde(default)]
     member_limit: Option<u32>,
-    /// Members need MFA even where the realm does not require it. Default
-    /// `false`; it can only tighten the realm's policy.
     #[serde(default)]
     mfa_required: bool,
     #[serde(default)]
     attributes: BTreeMap<String, String>,
 }
 
-/// Body of `PATCH /admin/organizations/{id}`. Absent fields are unchanged.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UpdateOrganizationBody {
-    /// Present only to be refused: the slug is immutable.
     #[serde(default)]
     slug: Option<serde_json::Value>,
     #[serde(default)]
     display_name: Option<String>,
-    /// `active` or `suspended`.
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     member_limit: Option<u32>,
     #[serde(default)]
     mfa_required: Option<bool>,
-    /// Replaces the whole attribute map.
     #[serde(default)]
     attributes: Option<BTreeMap<String, String>>,
 }
 
-/// Body of `POST /admin/organizations/{id}/members/{user_id}/roles`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AddAdditionalRoleBody {
@@ -135,7 +113,6 @@ fn parse_org_id(raw: &str) -> Result<OrganizationId, Response> {
         .map_err(|_| bad_request("invalid organization id"))
 }
 
-/// Authenticates a realm administrator; `write` also refuses the system realm.
 fn realm_admin(headers: &HeaderMap, state: &AppState, write: bool) -> Result<AdminAuth, Response> {
     let auth = extract_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
     require_admin_permission(&auth, "hearth.realm.admin").map_err(IntoResponse::into_response)?;
@@ -145,7 +122,6 @@ fn realm_admin(headers: &HeaderMap, state: &AppState, write: bool) -> Result<Adm
     Ok(auth)
 }
 
-/// Loads an organization of the caller's realm, or answers `404`.
 fn require_org(
     state: &AppState,
     auth: &AdminAuth,
@@ -158,7 +134,6 @@ fn require_org(
     }
 }
 
-/// `GET /admin/organizations` — `cursor` is a decimal offset.
 pub(super) async fn admin_list_organizations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -184,7 +159,6 @@ pub(super) async fn admin_list_organizations(
     }
 }
 
-/// `POST /admin/organizations`.
 pub(super) async fn admin_create_organization(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -210,7 +184,6 @@ pub(super) async fn admin_create_organization(
     }
 }
 
-/// `GET /admin/organizations/{id}`.
 pub(super) async fn admin_get_organization(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -230,11 +203,6 @@ pub(super) async fn admin_get_organization(
     }
 }
 
-/// `PATCH /admin/organizations/{id}`.
-///
-/// Suspending an organization strips every admin permission its members hold
-/// only inside it, exactly as deleting it does, so a status change away from
-/// `active` passes the same admin privilege ceiling as a delete.
 pub(super) async fn admin_update_organization(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -277,7 +245,6 @@ pub(super) async fn admin_update_organization(
         name: body.display_name,
         description: None,
         status,
-        // Start from the stored config: a field the body leaves out is kept.
         config: (body.member_limit.is_some() || body.mfa_required.is_some()).then(|| {
             OrganizationConfig {
                 max_members: body.member_limit.or(current.config().max_members),
@@ -297,7 +264,6 @@ pub(super) async fn admin_update_organization(
     }
 }
 
-/// `DELETE /admin/organizations/{id}`.
 pub(super) async fn admin_delete_organization(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -314,8 +280,6 @@ pub(super) async fn admin_delete_organization(
     if let Err(e) = require_org(&state, &auth, &org_id) {
         return e;
     }
-    // Deleting the organization strips every admin permission its members
-    // hold only in it (GA sweep 4).
     if let Err(e) = crate::protocol::admin_auth::check_org_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -331,7 +295,6 @@ pub(super) async fn admin_delete_organization(
     }
 }
 
-/// Parses the `{id}/members/{user_id}` pair and confirms both exist.
 fn member_target(
     state: &AppState,
     auth: &AdminAuth,
@@ -345,7 +308,6 @@ fn member_target(
     Ok((org_id, user_id))
 }
 
-/// `GET /admin/organizations/{id}/members/{user_id}/roles`.
 pub(super) async fn admin_list_additional_roles(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -368,10 +330,6 @@ pub(super) async fn admin_list_additional_roles(
     }
 }
 
-/// `POST /admin/organizations/{id}/members/{user_id}/roles`.
-///
-/// The user must already be a member: an extra role on a non-member would be
-/// org-scoped authority the membership list does not show (GA sweep 4).
 pub(super) async fn admin_add_additional_role(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -439,7 +397,6 @@ pub(super) async fn admin_add_additional_role(
     }
 }
 
-/// `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`.
 pub(super) async fn admin_remove_additional_role(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -453,7 +410,6 @@ pub(super) async fn admin_remove_additional_role(
         Ok(t) => t,
         Err(e) => return e,
     };
-    // Removing a role demotes the user: the ceiling applies.
     if let Err(e) = crate::protocol::admin_auth::check_user_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),

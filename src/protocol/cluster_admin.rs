@@ -1,31 +1,3 @@
-//! Cluster admin HTTP handlers.
-//!
-//! Implements the operator-facing endpoints that expose the Raft consensus
-//! layer to cluster administrators:
-//!
-//! | Method | Route | Purpose |
-//! |--------|-------|---------|
-//! | `POST` | `/admin/cluster/bootstrap` | Initialize cluster membership |
-//! | `GET`  | `/admin/cluster/status`    | Node role, term, peer health |
-//! | `POST` | `/admin/cluster/transfer-leadership` | Graceful leader handoff |
-//! | `GET`  | `/admin/cluster/members` | Voters, learners, voter sets, retired IDs |
-//! | `POST` | `/admin/cluster/members` | Add a learner (`202`) |
-//! | `POST` | `/admin/cluster/members/{node_id}/promote` | Learner to voter |
-//! | `DELETE` | `/admin/cluster/members/{node_id}` | Remove a voter or learner; retires its ID |
-//! | `POST` | `/admin/cluster/members/{node_id}/replace` | Replace a voter by a learner in one joint change |
-//!
-//! The `/admin/cluster/members` routes are `cluster-membership-changes`
-//! design decision 1. Each call is idempotent on its target state: a call
-//! whose target state already holds answers success and changes nothing. A
-//! refused call answers `409` (or `503`) with an `error_code`: design
-//! decision 7's table, and `HEARTH_CLUSTER_WRONG_ROLE` for a node ID without
-//! the role the call acts on.
-//!
-//! All endpoints require a valid admin token (`hearth.admin` permission) via
-//! `Authorization: Bearer <token>` and `X-Realm-ID: <nil-uuid>` headers.
-//! The realm ID **must** be the system (nil) realm; tenant-realm tokens are
-//! rejected with 403 to prevent privilege escalation (HEA-763).
-
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -45,18 +17,6 @@ use crate::core::RealmId;
 use crate::protocol::http::{extract_cluster_admin_auth, AppState};
 use crate::protocol::{audit_log, error_codes};
 
-// ── Bootstrap ─────────────────────────────────────────────────────────────────
-
-/// `POST /admin/cluster/bootstrap`
-///
-/// Initializes Raft membership from the node's configured `cluster.peers`.
-/// Only the designated initialiser, the lowest node ID in that membership,
-/// may call it (it also initialises itself at start-up); any other node
-/// answers 409 and writes nothing. On an initialised node it writes nothing
-/// either, no cluster ID included, and answers 409. A node with
-/// `cluster.join_existing` answers 409 too: it never initialises a cluster.
-///
-/// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_bootstrap(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -89,7 +49,6 @@ pub(crate) async fn admin_cluster_bootstrap(
         return (status, Json(serde_json::json!({"error": e.to_string()}))).into_response();
     }
 
-    // Wait up to 3 s for this node to confirm leadership after the election.
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(3);
     loop {
         if let Some(m) = cluster.raft_metrics() {
@@ -119,18 +78,6 @@ pub(crate) async fn admin_cluster_bootstrap(
         .into_response()
 }
 
-// ── Status ────────────────────────────────────────────────────────────────────
-
-/// `GET /admin/cluster/status`
-///
-/// Returns the current Raft state for this node: role, term,
-/// last-applied log index, and per-peer health. Peer health is derived from
-/// the leader's replication map; on a follower all peers show
-/// `is_healthy: false` (the follower has no replication state).
-/// `peers_drift` is `true` when this node's `cluster.peers` names other
-/// voters than its Raft membership (see `ClusterEngine::peers_drift`).
-///
-/// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -171,7 +118,6 @@ pub(crate) async fn admin_cluster_status(
         .nodes()
         .filter(|(id, _)| **id != self_id)
         .map(|(id, node)| {
-            // Replication map is only present on the leader.
             let is_healthy = metrics
                 .replication
                 .as_ref()
@@ -197,70 +143,20 @@ pub(crate) async fn admin_cluster_status(
         .into_response()
 }
 
-// ── Transfer leadership ───────────────────────────────────────────────────────
-
-/// Request body for `POST /admin/cluster/transfer-leadership`.
-// A-47: admin request bodies use deny_unknown_fields. Here it also closes the
-// task 26.60 hole from the other side: a target sent under any other spelling
-// (`targetNodeId`, `target`, `node_id`) is refused with 400 instead of being
-// dropped and followed by a step-down that answers 200.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TransferLeadershipRequest {
-    /// Node the caller wants to become leader.
-    ///
-    /// **Not supported; a request that sets it is refused with 422** (task
-    /// 26.60). openraft 0.9.25 has no targeted-transfer API, so the winner of
-    /// the election this node stands down from is whichever voter's timer
-    /// fires first. Accepting the field and stepping down anyway would report
-    /// success for a request the server did not carry out. The field stays in
-    /// the schema so its refusal names the reason (422) rather than the
-    /// generic unknown-field 400 every other key gets; `null` is treated as
-    /// absent.
     pub target_node_id: Option<u64>,
 }
 
-/// Error returned when a caller names a `target_node_id`.
 pub(crate) const TARGETED_TRANSFER_UNSUPPORTED: &str =
     "targeted leadership transfer is not supported: the Raft library Hearth pins (openraft \
      0.9.25) cannot hand leadership to a chosen node. Omit target_node_id to step this node \
      down; the response's new_leader_id reports which voter won the election";
 
-/// `POST /admin/cluster/transfer-leadership`
-///
-/// Steps this node down so another voter takes over. This node must be the
-/// current leader; returns 409 otherwise.
-///
-/// This is a **step-down, not a targeted transfer.** openraft 0.9.25 exposes
-/// no API for handing leadership to a chosen peer (`Trigger::transfer_leader`
-/// arrived in 0.10). A body naming a `target_node_id` is therefore refused
-/// with **422** before anything is changed, rather than answered with a
-/// step-down to whichever voter happens to win, and any other body field is
-/// refused with **400**. The response reports the winner in `new_leader_id`
-/// (plus the deprecated, always-`false` `exact_target`).
-///
-/// Why no targeted transfer can be built from the 0.9.25 public API: asking
-/// the target to `trigger().elect()` fails while the followers' leader
-/// leases are live (`Engine::handle_vote_req` rejects every vote inside the
-/// lease), and once the leases lapse every other follower's election timer
-/// races the target's. Only suppressing elections cluster-wide would make the
-/// outcome deterministic, and a lost "re-enable" would leave a voter that can
-/// never stand again.
-///
-/// **Availability note:** this deliberately lets the followers' leader leases
-/// expire, so the cluster is without a leader for
-/// `leader_lease + election_timeout` — 4.5–6 s under Hearth's Raft config —
-/// and writes fail with `NoLeader`/`NotLeader` throughout. Do not call it
-/// during a write burst. The call itself waits up to 20 s (task 26.57; the
-/// previous 5 s bound was *below* openraft's own floor, so it reported
-/// failure on transfers that were about to succeed).
-///
-/// Returns 503 when the server is running in single-node mode.
 pub(crate) async fn admin_cluster_transfer_leadership(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    // Use Bytes (no content-type check) so auth/cluster checks fire before
-    // body parsing — otherwise Json<T> returns 415 before the handler runs.
     raw: axum::body::Bytes,
 ) -> Response {
     if let Err(e) = extract_cluster_admin_auth(&headers, &state) {
@@ -284,9 +180,6 @@ pub(crate) async fn admin_cluster_transfer_leadership(
         }
     };
 
-    // Refuse a named target before touching Raft: the step-down below cannot
-    // choose its winner, so going ahead would report success for a request
-    // the server did not carry out (task 26.60).
     if body.target_node_id.is_some() {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -318,43 +211,23 @@ pub(crate) async fn admin_cluster_transfer_leadership(
     }
 }
 
-/// JSON body of a successful `POST /admin/cluster/transfer-leadership`.
-///
-/// `exact_target` is **deprecated** and always `false`. 1.0.0 documented the
-/// body as `{new_leader_id, exact_target}`, and dropping a documented field is
-/// a breaking change under VERSIONING.md, so it stays until 2.0. It is still
-/// accurate: a request naming a target is refused with 422 and never gets
-/// here, so no request reaching this body had its target matched.
 fn step_down_body(new_leader_id: u64) -> serde_json::Value {
     serde_json::json!({ "new_leader_id": new_leader_id, "exact_target": false })
 }
 
-// ── Members ───────────────────────────────────────────────────────────────────
-
-/// Request body for `POST /admin/cluster/members`.
-// A-47: admin request bodies use deny_unknown_fields.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AddMemberRequest {
-    /// The new node's `cluster.node_id`.
     pub node_id: u64,
-    /// The new node's peer address, `host:port`, as the members dial it.
     pub address: String,
 }
 
-/// Request body for `POST /admin/cluster/members/{node_id}/replace`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReplaceMemberRequest {
-    /// The learner that takes the replaced voter's place.
     pub new_node_id: u64,
 }
 
-/// `GET /admin/cluster/members`
-///
-/// The membership as the leader sees it: voters and learners, each with its
-/// address, matched index, lag and last contact; whether a voter change is
-/// joint, and its voter sets; the retired IDs; and `peers_drift`.
 pub(crate) async fn admin_cluster_members(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -369,15 +242,9 @@ pub(crate) async fn admin_cluster_members(
     }
 }
 
-/// `POST /admin/cluster/members`
-///
-/// Adds a learner (`add_learner(.., blocking: false)`): answers `202` with
-/// its member record once the entry that adds it commits; it then catches
-/// up. An add of a member at the same address answers the same.
 pub(crate) async fn admin_cluster_add_member(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    // Bytes, so the auth and cluster checks answer before the body parse.
     raw: axum::body::Bytes,
 ) -> Response {
     let (caller, cluster) = match members_cluster(&state, &headers) {
@@ -415,10 +282,6 @@ pub(crate) async fn admin_cluster_add_member(
     }
 }
 
-/// `POST /admin/cluster/members/{node_id}/promote`
-///
-/// Makes a caught-up learner a voter; answers `200` with the membership
-/// once the uniform configuration commits. A voter answers the same.
 pub(crate) async fn admin_cluster_promote_member(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -430,11 +293,6 @@ pub(crate) async fn admin_cluster_promote_member(
     .await
 }
 
-/// `DELETE /admin/cluster/members/{node_id}`
-///
-/// Removes a voter or a learner and retires its ID for the life of the
-/// cluster; answers `200` with the membership once the change commits. A
-/// retired ID answers the same.
 pub(crate) async fn admin_cluster_remove_member(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -446,11 +304,6 @@ pub(crate) async fn admin_cluster_remove_member(
     .await
 }
 
-/// `POST /admin/cluster/members/{node_id}/replace`
-///
-/// Replaces the voter `node_id` by the caught-up learner `new_node_id` in
-/// one joint change and retires `node_id`; answers `200` with the
-/// membership once the uniform configuration commits.
 pub(crate) async fn admin_cluster_replace_member(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -467,8 +320,6 @@ pub(crate) async fn admin_cluster_replace_member(
     .await
 }
 
-/// Runs the change `request` builds from the path's node ID, after the
-/// auth and cluster checks, and answers the membership after it.
 async fn member_change(
     state: &AppState,
     headers: &HeaderMap,
@@ -492,10 +343,6 @@ async fn member_change(
     }
 }
 
-/// The checks every members route makes first: a system-realm admin
-/// (`403` otherwise, even on a single node), then cluster mode (`503`).
-/// Answers the admin's user ID, the caller a change is audited under, and
-/// the cluster engine.
 fn members_cluster<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
@@ -511,13 +358,8 @@ fn members_cluster<'a>(
     Ok((auth.user_id.as_uuid().to_string(), cluster))
 }
 
-/// The largest members request body, in bytes. A body holds a node ID and
-/// at most a peer address (255 bytes or fewer), so 1 KiB leaves room for
-/// whitespace and nothing more.
 const MEMBERS_BODY_LIMIT: usize = 1024;
 
-/// Parses a JSON request body of at most [`MEMBERS_BODY_LIMIT`] bytes
-/// (`413` otherwise), or answers `400`.
 fn parse_body<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Response> {
     if raw.len() > MEMBERS_BODY_LIMIT {
         return Err((
@@ -529,7 +371,6 @@ fn parse_body<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Response> {
     serde_json::from_slice(raw).map_err(|e| bad_request(&e.to_string()))
 }
 
-/// A `400` with `HEARTH_INVALID_INPUT`.
 fn bad_request(error: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -538,8 +379,6 @@ fn bad_request(error: &str) -> Response {
         .into_response()
 }
 
-/// Whether `addr` is a peer address the members can dial: `host:port`, the
-/// port from 1 to 65535, an IPv6 host in brackets.
 fn is_peer_address(addr: &str) -> bool {
     if addr.len() > 255
         || addr
@@ -560,39 +399,22 @@ fn is_peer_address(addr: &str) -> bool {
     host_ok && port.parse::<u16>().is_ok_and(|p| p != 0)
 }
 
-/// Records each committed membership change in the system realm's audit
-/// log (`cluster-membership-changes` task 3.3). [`AppState::with_cluster`]
-/// installs one on the engine it attaches, so the node records the changes
-/// it makes as the leader, whichever node took the operator's call.
 pub(crate) struct ClusterMemberAudit {
     audit: Arc<dyn AuditEngine>,
 }
 
 impl ClusterMemberAudit {
-    /// An auditor that appends to `audit`.
     pub(crate) fn new(audit: Arc<dyn AuditEngine>) -> Self {
         Self { audit }
     }
 }
 
 impl MembershipAuditor for ClusterMemberAudit {
-    /// Appends the event best-effort ([`audit_log::record`]): the change has
-    /// committed, so a lost event is logged at the severity its action's
-    /// failure policy gives, and the call still answers success.
     fn record(&self, change: &MembershipAudit) {
         audit_log::record(&*self.audit, &member_audit_event(change));
     }
 }
 
-/// The system-realm audit event of a committed membership change: actor
-/// the caller's user ID, resource the node it changed (for a replace, the
-/// replaced voter), metadata the node IDs, the address of an added node,
-/// and the log index of the entry that committed last.
-///
-/// A change the leader finished for a previous leader (design decision 8)
-/// has no caller: its actor is the system ([`Actor::System`], as for other
-/// system-initiated events), and its metadata adds `voters`, the voter set
-/// the finishing entry committed.
 fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
     let log_index = change.log_index;
     let (action, node_id, mut metadata) = match &change.request {
@@ -634,8 +456,6 @@ fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
     }
 }
 
-/// The JSON body of `GET /admin/cluster/members`, and of a promote, remove
-/// or replace. `peers_drift` is the answering node's own.
 fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
     json!({
         "leader_id": view.leader_id,
@@ -648,7 +468,6 @@ fn members_body(view: &MembersView, cluster: &ClusterEngine) -> Value {
     })
 }
 
-/// The JSON member record: in the membership body, and the `202` of an add.
 fn member_body(member: &MemberView) -> Value {
     json!({
         "node_id": member.node_id,
@@ -663,7 +482,6 @@ fn member_body(member: &MemberView) -> Value {
     })
 }
 
-/// The answer to a membership call that failed.
 fn membership_error(e: &ClusterError) -> Response {
     let (status, body) = match e {
         ClusterError::MembershipRefused(refusal) => refusal_answer(*refusal),
@@ -685,8 +503,6 @@ fn membership_error(e: &ClusterError) -> Response {
     (status, Json(body)).into_response()
 }
 
-/// The status and JSON body of a refused membership call (design decision
-/// 7's table; `HEARTH_CLUSTER_WRONG_ROLE` for [`Refusal::WrongRole`]).
 fn refusal_answer(refusal: Refusal) -> (StatusCode, Value) {
     use error_codes as c;
     let conflict = |code: &str, error: &str| {
@@ -752,7 +568,6 @@ fn refusal_answer(refusal: Refusal) -> (StatusCode, Value) {
     }
 }
 
-/// The `reason` of a `HEARTH_CLUSTER_LEARNER_NOT_READY` answer.
 fn not_ready_reason(reason: NotReady) -> &'static str {
     match reason {
         NotReady::NotCaughtUp => "not_caught_up",
@@ -769,10 +584,6 @@ mod tests {
 
     #[test]
     fn step_down_body_keeps_the_documented_exact_target_field() {
-        // 1.0.0 documented the 200 body as `{new_leader_id, exact_target}`
-        // (VERSIONING.md: dropping a documented response field is breaking).
-        // Every request reaching the 200 path names no target, so the field
-        // is always `false` — deprecated, but still present.
         assert_eq!(
             step_down_body(2),
             serde_json::json!({ "new_leader_id": 2, "exact_target": false })
@@ -781,8 +592,6 @@ mod tests {
 
     #[test]
     fn transfer_request_refuses_unknown_fields() {
-        // A-47: a target under any other spelling must not be dropped
-        // silently and then followed by a step-down (task 26.60).
         for body in [
             r#"{"targetNodeId": 2}"#,
             r#"{"target": 2}"#,
@@ -799,9 +608,6 @@ mod tests {
             serde_json::from_str(r#"{"target_node_id": null}"#).expect("known field");
         assert_eq!(ok.target_node_id, None);
     }
-    /// Each refusal answers decision 7's status and code; a node ID without
-    /// the role answers `409` `HEARTH_CLUSTER_WRONG_ROLE` naming it; a
-    /// learner that is not ready names the failed check.
     #[test]
     fn each_refusal_answers_its_status_and_code() {
         let cases = [
@@ -862,9 +668,6 @@ mod tests {
         }
     }
 
-    /// 3.3: each committed change becomes one system-realm event naming the
-    /// caller and the node it changed; a replace names the dead node and
-    /// its replacement.
     #[test]
     fn each_committed_change_becomes_one_system_realm_audit_event() {
         let caller = "0190d6b6-5e2c-7c3e-8a51-4f2f3d9a1b2c";
@@ -917,10 +720,6 @@ mod tests {
         }
     }
 
-    /// Owner decision 2026-11-30 (design decision 8): a change the next
-    /// leader finished has no caller. Its event names the system as the
-    /// actor, as other system-initiated events do, and the voter set the
-    /// finishing entry committed.
     #[test]
     fn a_finished_change_is_audited_with_the_system_as_actor_and_its_voters() {
         let event = member_audit_event(&MembershipAudit {

@@ -1,10 +1,4 @@
-//! OAuth client (application) registration and management.
-
 use super::*;
-
-// ---------------------------------------------------------------------------
-// Application list
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/applications/list.html")]
@@ -25,7 +19,6 @@ struct AppListTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/applications`.
 pub async fn admin_apps_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -65,10 +58,6 @@ pub async fn admin_apps_list(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Application detail (read-only — apps managed via hearth.yaml)
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/applications/detail.html")]
 struct AppDetailTemplate {
@@ -88,7 +77,6 @@ struct AppDetailTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/applications/:id`.
 pub async fn admin_app_detail(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -104,8 +92,6 @@ pub async fn admin_app_detail(
         Ok(Some(app)) => render(&AppDetailTemplate {
             app,
             realm_name: target.0.name().to_string(),
-            // A secret this session's create or regenerate just minted is
-            // shown here, once (post/redirect/get; HTML is `no-store`).
             client_secret: state
                 .secret_reveals
                 .take(&session.session_id, &client_id)
@@ -130,10 +116,6 @@ pub async fn admin_app_detail(
     }
 }
 
-/// `POST /ui/admin/applications/:id/regenerate-secret`.
-///
-/// Generates a new client secret for a confidential OAuth client.
-/// Redirects back to the detail page with the new secret displayed once.
 pub async fn admin_app_regenerate_secret(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -156,9 +138,6 @@ pub async fn admin_app_regenerate_secret(
     {
         Ok(new_secret) => {
             audit_app_event(&state, &session, &target.0, &client_id, "update");
-            // Post/redirect/get: the application's page shows the new secret
-            // once, from the server-side reveal, so a reload cannot rotate it
-            // again.
             state.secret_reveals.stash(
                 &session.session_id,
                 &client_id,
@@ -184,7 +163,6 @@ pub async fn admin_app_regenerate_secret(
     }
 }
 
-/// Best-effort audit for application operations.
 fn audit_app_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -211,18 +189,6 @@ fn audit_app_event(
     }
 }
 
-// ---------------------------------------------------------------------------
-// ID-token signing algorithm (task 26.55)
-// ---------------------------------------------------------------------------
-
-/// The ID-token algorithm an edit-form post changes a client to, if any.
-///
-/// The edit form always posts the radio's value, so getting the stored value
-/// back is no change, just as an omitted field is none on the REST update.
-/// Forwarding it anyway would re-validate a choice nobody made. An empty value (no radio posted,
-/// as when the selected one is disabled) is no change either. `stored` is
-/// `None` when the client could not be read; the value is then forwarded and
-/// the engine answers for the client.
 fn changed_id_token_alg(
     submitted: &str,
     stored: Option<crate::identity::IdTokenSigningAlg>,
@@ -232,10 +198,6 @@ fn changed_id_token_alg(
     }
     Some(submitted.to_string())
 }
-
-// ---------------------------------------------------------------------------
-// Application create
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/applications/new.html")]
@@ -255,7 +217,6 @@ struct AppNewTemplate {
     form_declared_scopes: String,
     form_client_logo_url: String,
     form_access_token_authorization: String,
-    /// `"EdDSA"` or `"RS256"` — the client's ID-token signing algorithm.
     form_id_token_signed_response_alg: String,
     chrome: bool,
     active: &'static str,
@@ -288,7 +249,6 @@ impl AppNewTemplate {
             form_declared_scopes: String::new(),
             form_client_logo_url: String::new(),
             form_access_token_authorization: "embedded".to_string(),
-            // Hearth's administrative default; RS256 is opt-in (task 26.55).
             form_id_token_signed_response_alg: "EdDSA".to_string(),
             chrome: true,
             active: "applications",
@@ -305,7 +265,6 @@ impl AppNewTemplate {
     }
 }
 
-/// `GET /ui/admin/realms/{realm}/applications/new`
 pub async fn admin_app_create_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -343,8 +302,6 @@ pub struct AppCreateForm {
     pub client_logo_url: String,
     #[serde(default)]
     pub access_token_authorization: String,
-    /// `"EdDSA"` or `"RS256"`; empty keeps the default (create) or the
-    /// current value (edit). The engine refuses anything else.
     #[serde(default)]
     pub id_token_signed_response_alg: String,
     #[serde(rename = "_csrf", default)]
@@ -376,9 +333,6 @@ fn parse_app_create_form(form: &AppCreateForm) -> RegisterClientRequest {
         grant_types.push("authorization_code".to_string());
     }
 
-    // A confidential client's secret is minted here, by Hearth: 256 CSPRNG
-    // bits (it used to be a 122-bit UUID v4), carried as a
-    // `GeneratedClientSecret` so the engine stores it in the fast format.
     let generated_client_secret =
         (form.client_type == "confidential").then(crate::identity::GeneratedClientSecret::generate);
 
@@ -437,7 +391,6 @@ fn parse_app_create_form(form: &AppCreateForm) -> RegisterClientRequest {
     }
 }
 
-/// `POST /ui/admin/realms/{realm}/applications/new`
 pub async fn admin_app_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -455,12 +408,6 @@ pub async fn admin_app_create_submit(
     match state.identity.register_client(target.id(), &req) {
         Ok(client) => {
             audit_app_event(&state, &session, &target.0, client.client_id(), "create");
-            // A confidential client's secret exists only in this request:
-            // storage keeps its hash. It is held server-side for this session
-            // and shown once by the page this redirect lands on — never in a
-            // URL, a redirect or a log. Post/redirect/get matters: answering
-            // this POST with the secret meant a reload re-submitted the form
-            // (the CSRF token is per session) and registered a duplicate.
             if let Some(secret) = &req.generated_client_secret {
                 state.secret_reveals.stash(
                     &session.session_id,
@@ -475,7 +422,6 @@ pub async fn admin_app_create_submit(
             ))
             .into_response()
         }
-        // Invalid input is the operator's to fix: say why.
         Err(IdentityError::InvalidInput { reason }) => {
             let mut tpl = AppNewTemplate::blank(&target.0, &session, &state);
             tpl.error = Some(reason);
@@ -492,7 +438,6 @@ pub async fn admin_app_create_submit(
             tpl.form_declared_scopes = form.declared_scopes.clone();
             tpl.form_client_logo_url = form.client_logo_url.clone();
             tpl.form_access_token_authorization = form.access_token_authorization.clone();
-            // No radio posted keeps the default rather than selecting none.
             if !form.id_token_signed_response_alg.is_empty() {
                 tpl.form_id_token_signed_response_alg = form.id_token_signed_response_alg.clone();
             }
@@ -506,10 +451,6 @@ pub async fn admin_app_create_submit(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Application edit
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/applications/edit.html")]
@@ -529,7 +470,6 @@ struct AppEditTemplate {
     form_declared_scopes: String,
     form_client_logo_url: String,
     form_access_token_authorization: String,
-    /// `"EdDSA"` or `"RS256"` — the client's ID-token signing algorithm.
     form_id_token_signed_response_alg: String,
     chrome: bool,
     active: &'static str,
@@ -613,7 +553,6 @@ impl AppEditTemplate {
     }
 }
 
-/// `GET /ui/admin/realms/{realm}/applications/{id}/edit`
 pub async fn admin_app_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -621,7 +560,6 @@ pub async fn admin_app_edit_form(
     AxumPath((_realm_name, cid)): AxumPath<(String, String)>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     let client_id = match cid.parse::<uuid::Uuid>() {
         Ok(u) => ClientId::new(u),
@@ -679,16 +617,13 @@ pub struct AppEditForm {
     pub client_logo_url: String,
     #[serde(default)]
     pub access_token_authorization: String,
-    /// `"EdDSA"` or `"RS256"`; empty keeps the default (create) or the
-    /// current value (edit). The engine refuses anything else.
     #[serde(default)]
     pub id_token_signed_response_alg: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/admin/realms/{realm}/applications/{id}/edit`
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_app_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -697,7 +632,6 @@ pub async fn admin_app_edit_submit(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<AppEditForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -746,9 +680,6 @@ pub async fn admin_app_edit_submit(
     if form.grant_device_code == "1" {
         grant_types.push("urn:ietf:params:oauth:grant-type:device_code".to_string());
     }
-    // Grants this form has no toggle for (jwt-bearer, token-exchange) are
-    // kept: every grant is enforced against `grant_types` (GA audit M7), so
-    // saving the form must not silently withdraw one.
     if let Some(app) = existing.as_ref() {
         for grant in app.grant_types() {
             let managed = matches!(
@@ -846,7 +777,6 @@ pub async fn admin_app_edit_submit(
         Err(IdentityError::InvalidClient) => {
             super::handlers_common::not_found("Application not found")
         }
-        // Invalid input is the operator's to fix: say why.
         Err(IdentityError::InvalidInput { reason }) => {
             match state.identity.get_client(target.id(), &client_id) {
                 Ok(Some(app)) => {
@@ -854,7 +784,6 @@ pub async fn admin_app_edit_submit(
                     tpl.error = Some(reason);
                     tpl.form_client_name = form.client_name.clone();
                     tpl.form_access_token_authorization = form.access_token_authorization.clone();
-                    // No radio posted keeps the stored value selected.
                     if !form.id_token_signed_response_alg.is_empty() {
                         tpl.form_id_token_signed_response_alg =
                             form.id_token_signed_response_alg.clone();
@@ -871,7 +800,6 @@ pub async fn admin_app_edit_submit(
     }
 }
 
-/// `POST /ui/admin/realms/{realm}/applications/{id}/delete`
 pub async fn admin_app_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -880,7 +808,6 @@ pub async fn admin_app_delete(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -893,9 +820,6 @@ pub async fn admin_app_delete(
 
     let realm_name = target.0.name().to_string();
 
-    // The YAML-managed gate lives in `delete_client`, so every adapter gets it
-    // (audit 2026-08-28 §4.20#10). This handler renders the refusal as a flash
-    // message; it does not decide it.
     match state.identity.delete_client(target.id(), &client_id) {
         Ok(()) => {
             audit_app_event(&state, &session, &target.0, &client_id, "delete");
@@ -929,9 +853,6 @@ mod tests {
         serde_urlencoded::from_str(body).expect("create form parses")
     }
 
-    /// Task 26.55: the console's ID-token algorithm radio reaches the engine
-    /// verbatim — the engine validates it — and an unset radio keeps the
-    /// administrative default (EdDSA) rather than inventing a value.
     #[test]
     fn create_form_carries_the_id_token_signing_algorithm() {
         let base = "client_name=Console+App&redirect_uris=https%3A%2F%2Fapp.example.com%2Fcb";
@@ -944,9 +865,6 @@ mod tests {
         assert_eq!(unset.id_token_signed_response_alg, None);
     }
 
-    /// Task 26.55: the edit form always posts the ID-token radio, so only a
-    /// value that differs from the stored one is a change. Re-posting the
-    /// stored RS256 must not reach the engine as a change.
     #[test]
     fn edit_form_forwards_only_a_changed_id_token_algorithm() {
         use crate::identity::IdTokenSigningAlg::{EdDsa, Rs256};
@@ -961,21 +879,13 @@ mod tests {
             changed_id_token_alg("EdDSA", Some(Rs256)).as_deref(),
             Some("EdDSA")
         );
-        // No radio posted is no change.
         assert_eq!(changed_id_token_alg("", Some(Rs256)), None);
-        // An unreadable client: forward, and let the engine answer for it,
-        // including a value it refuses.
         assert_eq!(
             changed_id_token_alg("HS256", None).as_deref(),
             Some("HS256")
         );
     }
 
-    /// The console mints a confidential client's secret itself, so it must be
-    /// a [`crate::identity::GeneratedClientSecret`] — 256 CSPRNG bits, stored
-    /// as a fast SHA-256 digest — never a caller-chosen `client_secret` (which
-    /// the engine must store as Argon2id). The old code minted a UUID v4:
-    /// 122 bits, and on the Argon2id path.
     #[test]
     fn confidential_create_form_uses_a_generated_client_secret() {
         let base = "client_name=Console+App&redirect_uris=https%3A%2F%2Fapp.example.com%2Fcb";

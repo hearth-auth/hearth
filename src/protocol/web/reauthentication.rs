@@ -1,24 +1,3 @@
-//! Forced sign-in for `prompt=login` and `max_age` (OIDC Core §3.1.2.1, #782).
-//!
-//! A browser authorization request with `prompt=login`, or with a `max_age`
-//! shorter than the time since the session's last completed interactive
-//! sign-in, sends the user to the sign-in page before the code is issued.
-//! With `prompt=none` such a request gets `login_required` instead.
-//!
-//! The forced sign-in is a normal sign-in: it opens a new session and revokes
-//! the old one (session-id rotation, task 24.1). The sign-in page then returns
-//! the browser to the same authorize request with a `hearth_reauth` marker.
-//! The marker lets that one request through without a second forced sign-in.
-//! It is:
-//!
-//! * signed with the cookie secret (HMAC-SHA256);
-//! * bound to the realm and to every other parameter of the authorize request;
-//! * short-lived ([`MARKER_TTL_SECS`]);
-//! * accepted only when the session's sign-in completed after the marker was
-//!   issued;
-//! * single-use: its nonce is burned in durable storage when it is accepted,
-//!   so a replay forces a sign-in again.
-
 use std::sync::Arc;
 
 use axum::http::{header, HeaderValue, StatusCode};
@@ -35,29 +14,19 @@ use super::authorize_gate::{refuse_if_silent, AuthorizeParams};
 use super::oauth_consent::{authorization_error_redirect, ErrorReturn};
 use super::{handlers_common, WebState};
 
-/// The query parameter that carries the marker back to the authorize request.
 pub(super) const MARKER_PARAM: &str = "hearth_reauth";
 
-/// How long a marker stays valid: the time the user has to sign in again.
 pub(super) const MARKER_TTL_SECS: i64 = 600;
 
-/// The prefix of a burned marker nonce in the single-use nonce store. It
-/// keeps the marker nonces apart from the MFA pending-cookie nonces that
-/// share the store.
 const BURN_PREFIX: &str = "reauth:";
 
-/// What the authorize request asks about the age of the sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SignInFreshness {
-    /// `prompt` contains `login`.
     pub prompt_login: bool,
-    /// The `max_age` parameter, in seconds.
     pub max_age: Option<i64>,
 }
 
 impl SignInFreshness {
-    /// Reads `prompt` and the raw `max_age` value. `Err` when `max_age` is
-    /// not a non-negative integer (OIDC Core §3.1.2.1).
     pub(super) fn parse(prompt: &str, max_age: Option<&str>) -> Result<Self, ()> {
         let max_age = match max_age.map(str::trim).filter(|v| !v.is_empty()) {
             None => None,
@@ -69,8 +38,6 @@ impl SignInFreshness {
         })
     }
 
-    /// `true` when a session whose last sign-in completed at `authenticated_at`
-    /// must sign in again before a code is issued at `now`.
     fn needs_sign_in(self, authenticated_at: Timestamp, now: Timestamp) -> bool {
         self.prompt_login
             || self.max_age.is_some_and(|secs| {
@@ -80,11 +47,6 @@ impl SignInFreshness {
     }
 }
 
-/// The fresh-entry sign-in freshness gate. `None` lets the request go on to
-/// the other gates. `Some` is the response: `login_required` for a silent
-/// request, else a `303` to the sign-in page.
-///
-/// `raw_query` is the authorize request's query string, the marker included.
 pub(super) fn reauthentication_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -118,9 +80,6 @@ pub(super) fn reauthentication_gate(
     Some(sign_in_redirect(state, realm, &binding, now))
 }
 
-/// Splits the marker out of `raw_query`. Returns the other parameters,
-/// encoded again in their order (the value the marker is bound to), and the
-/// marker.
 fn split_marker(raw_query: &str) -> (String, Option<String>) {
     let mut marker = None;
     let mut rest = form_urlencoded::Serializer::new(String::new());
@@ -134,9 +93,6 @@ fn split_marker(raw_query: &str) -> (String, Option<String>) {
     (rest.finish(), marker)
 }
 
-/// The marker's MAC over the realm, its nonce, its issue time and the
-/// request it is bound to. `None` only if HMAC refuses the key, which
-/// HMAC-SHA256 never does for a 32-byte key.
 fn marker_mac(
     secret: &CookieSecret,
     realm: &RealmId,
@@ -156,7 +112,6 @@ fn marker_mac(
     Some(BASE64URL_NOPAD.encode(&mac.finalize().into_bytes()))
 }
 
-/// A new marker `{nonce}.{issued_micros}.{mac}` for the request `binding`.
 fn issue_marker(
     secret: &CookieSecret,
     realm: &RealmId,
@@ -169,10 +124,6 @@ fn issue_marker(
     Some(format!("{nonce}.{issued}.{mac}"))
 }
 
-/// `Ok(true)` when `marker` lets this request through: a valid signature
-/// for this realm and request, not expired, issued before the session's last
-/// sign-in completed, and not used before (the nonce is burned here).
-/// `Ok(false)` for any other marker. `Err` when the nonce store fails.
 fn admit_marker(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -199,7 +150,6 @@ fn admit_marker(
     if now.as_micros() > expires || issued > now.as_micros() {
         return Ok(false);
     }
-    // The user must have signed in after the marker was issued.
     if session.authenticated_at.as_micros() < issued {
         return Ok(false);
     }
@@ -216,8 +166,6 @@ fn admit_marker(
     }
 }
 
-/// `303` to the realm's sign-in page. After the sign-in the page returns the
-/// browser to the realm-scoped authorize request `binding` with a new marker.
 fn sign_in_redirect(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -262,8 +210,6 @@ fn sign_in_redirect(
         .into_response()
 }
 
-/// The `invalid_request` error redirect for a `max_age` that is not a
-/// non-negative integer.
 pub(super) fn invalid_max_age(
     state: &Arc<WebState>,
     realm: &RealmId,

@@ -1,17 +1,3 @@
-//! Self-service OAuth consent management (`/ui/account/applications`).
-//!
-//! This surface mirrors the session management module shape: listing,
-//! per-item revoke, and "revoke all". Every action requires a valid
-//! [`UiSession`] and a CSRF token on mutations. Revocation emits
-//! [`AuditAction::ConsentRevoked`] with `metadata.via = "self"` so
-//! operators can distinguish user-initiated revocation from admin-driven.
-//!
-//! # Routes
-//!
-//! * `GET  /ui/account/applications` — list the signed-in user's consents.
-//! * `POST /ui/account/applications/{client_id}/revoke` — revoke one.
-//! * `POST /ui/account/applications/revoke-all` — revoke every consent.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -27,10 +13,6 @@ use super::auth::{verify_csrf_form_field, UiSession};
 use super::handlers_common;
 use super::templates::{render, Flash};
 use super::WebState;
-
-// ---------------------------------------------------------------------------
-// Templates
-// ---------------------------------------------------------------------------
 
 struct ConsentRow {
     client_id: String,
@@ -86,7 +68,6 @@ impl ConsentsIndexTemplate {
     }
 }
 
-/// Template for the `GET /ui/account/applications` Connected Applications view.
 #[derive(Template)]
 #[template(path = "ui/account/applications.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -105,12 +86,6 @@ struct AccountApplicationsTemplate {
     inline_theme_css: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/account/applications` — Connected Applications page showing every
-/// OAuth client the signed-in user has granted consent to, with per-row revoke.
 pub async fn account_applications(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -133,8 +108,6 @@ pub async fn account_applications(
     })
 }
 
-/// `GET /ui/account/applications` (legacy) — lists every OAuth client the signed-in
-/// user has granted consent to, with per-row revoke actions.
 pub async fn consents_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
     let rows = load_consents(&state, &session);
     let admin = super::handlers::is_admin(state.as_ref(), &session);
@@ -149,17 +122,12 @@ pub async fn consents_index(State(state): State<Arc<WebState>>, session: UiSessi
     render(&tmpl)
 }
 
-/// CSRF-only form body.
 #[derive(Debug, Deserialize)]
 pub struct CsrfOnlyForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/account/applications/{client_id}/revoke`.
-///
-/// Revokes the signed-in user's consent for a single OAuth client and
-/// redirects back to the index. Unknown client id returns 404.
 pub async fn revoke_consent(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -188,11 +156,6 @@ pub async fn revoke_consent(
     }
 }
 
-/// `POST /ui/account/applications/revoke-all`.
-///
-/// Revokes every consent the signed-in user has granted in the current
-/// realm. Each individual record revoked emits a `ConsentRevoked` event
-/// with `metadata.batch = true`.
 pub async fn revoke_all_consents(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -201,7 +164,6 @@ pub async fn revoke_all_consents(
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
-    // List first to enumerate client ids for auditing, then delete each.
     let entries = match state
         .identity
         .list_consents_by_user(&session.realm_id, &session.user_id)
@@ -225,18 +187,6 @@ pub async fn revoke_all_consents(
     }
     Redirect::to("/ui/account/applications").into_response()
 }
-
-// ---------------------------------------------------------------------------
-// JSON/REST handlers (axum, under `/oauth/consents`)
-// ---------------------------------------------------------------------------
-//
-// These are wired onto the main HTTP router (not the web UI) and expect
-// a Bearer access token whose subject matches the user whose consents
-// are being accessed.
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<ConsentRow> {
     state

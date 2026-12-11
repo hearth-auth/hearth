@@ -1,15 +1,8 @@
-//! Administrative OAuth-client operations kept in one place so the admin
-//! surfaces cannot drift (a per-surface copy is how the since-removed gRPC
-//! create path came to accept caller-chosen secrets that REST refused).
-
 use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{IdentityEngine, IdentityError, OAuthClient, RegisterClientRequest};
 use crate::protocol::proto::identity::v1 as pb;
 
-/// The admin create response for `client`: the client record plus — for a
-/// confidential client whose secret Hearth generated from `request` — that
-/// secret, the one time it is returned. Only its hash is stored.
 pub(crate) fn created_client_record(
     client: &OAuthClient,
     request: &RegisterClientRequest,
@@ -22,14 +15,6 @@ pub(crate) fn created_client_record(
     record
 }
 
-/// Regenerates a confidential client's secret for an authenticated admin and
-/// audits it (`client_updated`, `change: client_secret_regenerated`, with the
-/// acting admin). The record returned carries the new secret, once; the old
-/// secret stops authenticating as soon as the new hash is stored.
-///
-/// # Errors
-/// [`IdentityError::ClientNotFound`] for an unknown client;
-/// [`IdentityError::InvalidInput`] for a public client.
 pub(crate) fn regenerate_client_secret(
     identity: &dyn IdentityEngine,
     audit: &dyn AuditEngine,

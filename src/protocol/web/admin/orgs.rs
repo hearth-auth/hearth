@@ -1,69 +1,31 @@
-//! Organization management, membership, roles, and invitations.
-
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Org-member types (moved here because MemberView lives in this module)
-// ---------------------------------------------------------------------------
-/// A single org-scoped RBAC role held by a member (embedded in `MemberWithAccess`).
 pub struct MemberRbacRole {
-    /// `AssignmentId` UUID string — used in the unassign POST URL.
     pub assignment_id: String,
-    /// `RoleId` UUID string.
     pub role_id: String,
-    /// Human-readable role name.
     pub role_name: String,
-    /// Permissions granted by this role (sorted, deduplicated). Empty if the
-    /// role lookup failed or the role grants no permissions.
     pub permissions: Vec<String>,
 }
 
-/// A single org-scoped direct permission held by a member (embedded in `MemberWithAccess`).
 pub struct MemberPermGrant {
-    /// Permission string (e.g. `billing.read`).
     pub permission: String,
-    /// Wire value sent back in the revoke form ("org:{uuid}").
     pub scope_raw: String,
 }
 
-/// A member view enriched with their org-scoped RBAC roles and direct permissions.
 pub struct MemberWithAccess {
-    /// Core member identity and membership info.
     pub view: MemberView,
-    /// True when this member is the *only* Owner of the org. The remove
-    /// button and role-downgrade dropdown are rendered disabled in the UI
-    /// to keep admins from learning the engine's `LastOwner` guard the
-    /// hard way.
     pub is_last_owner: bool,
-    /// RBAC roles assigned to this member within this org.
     pub rbac_roles: Vec<MemberRbacRole>,
-    /// Direct permissions granted to this member within this org.
     pub extra_perms: Vec<MemberPermGrant>,
-    /// Permission strings still grantable to this member at this org scope:
-    /// the union of org-applicable permissions minus any already granted
-    /// directly or inherited via this member's org-scoped role assignments.
     pub available_permissions: Vec<String>,
 }
 
-// Organizations
-// =========================================================================
-
-// ---------------------------------------------------------------------------
-// Organization list
-// ---------------------------------------------------------------------------
-
-/// Query params for `GET /ui/admin/organizations`.
 #[derive(Debug, Default, Deserialize)]
 pub struct OrgListParams {
-    /// 1-based page number.
     pub page: Option<u32>,
-    /// Items per page (allowlist: 5/10/25/50/100; defaults to 25).
     pub per_page: Option<u32>,
-    /// Search query (name or slug). Supports exact (`"…"`) and glob (`*`/`?`) syntax.
     pub q: Option<String>,
-    /// Column to sort by: `name` | `slug`. Unknown values ignored.
     pub sort: Option<String>,
-    /// Sort direction: `asc` | `desc`. Defaults to `asc`.
     pub dir: Option<String>,
 }
 
@@ -94,7 +56,6 @@ impl OrgListParams {
     }
 }
 
-/// Template for `GET /ui/admin/organizations`.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/list.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -119,7 +80,6 @@ struct OrgListTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/organizations`.
 pub async fn admin_orgs_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -219,11 +179,6 @@ pub async fn admin_orgs_list(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Create organization
-// ---------------------------------------------------------------------------
-
-/// Template for `GET /ui/admin/organizations/new`.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/new.html")]
 struct OrgNewTemplate {
@@ -234,7 +189,6 @@ struct OrgNewTemplate {
     form_description: String,
     form_max_members: Option<u32>,
     form_mfa_required: bool,
-    /// Realm-level org attribute definitions (empty = free-form mode).
     attr_definitions: Vec<crate::identity::AttributeDefinition>,
     chrome: bool,
     active: &'static str,
@@ -249,7 +203,6 @@ struct OrgNewTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/organizations/new`.
 pub async fn admin_org_create_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -286,7 +239,6 @@ pub async fn admin_org_create_form(
     })
 }
 
-/// Form data for `POST /ui/admin/organizations/new`.
 #[derive(Debug, Deserialize)]
 pub struct CreateOrgForm {
     #[serde(default)]
@@ -300,17 +252,14 @@ pub struct CreateOrgForm {
         deserialize_with = "super::handlers_common::empty_string_as_none"
     )]
     pub max_members: Option<u32>,
-    /// The "members need MFA" checkbox: present (`1`) when ticked.
     #[serde(default)]
     pub mfa_required: bool,
-    /// Attribute keys submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_key",
         deserialize_with = "super::handlers_common::string_or_vec"
     )]
     pub attr_keys: Vec<String>,
-    /// Attribute values submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_val",
@@ -342,8 +291,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for CreateOrgForm {
     }
 }
 
-/// `POST /ui/admin/organizations/new`.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_org_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -396,11 +344,6 @@ pub async fn admin_org_create_submit(
     ) {
         Ok(org) => {
             audit_org_event(&state, &session, &target.0, org.id(), "create");
-            // Auto-add the creator as Owner when they live in the target realm.
-            // Cross-realm system admins (creator in `hearth#admin`, org in a
-            // tenant realm) are not realm users — skip silently and rely on
-            // the cross-realm "Initial owner email" affordance to seed the
-            // first owner via invitation.
             if session.realm_id == *target.id() {
                 match state.identity.add_member(
                     target.id(),
@@ -482,40 +425,23 @@ pub async fn admin_org_create_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Organization detail
-// ---------------------------------------------------------------------------
-
-/// A member with resolved user details for display.
 pub struct MemberView {
-    /// The membership record.
     pub membership: OrganizationMembership,
-    /// User's display name (fallback to email if unavailable).
     pub user_name: String,
-    /// User's email address.
     pub user_email: String,
 }
 
-/// Template for `GET /ui/admin/organizations/:id`.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/detail.html")]
 struct OrgDetailTemplate {
     org: Organization,
     realm_name: String,
-    /// Org UUID string — shared with embedded partials via `{% include %}`.
     org_id: String,
     members: Vec<MemberWithAccess>,
-    /// Member count (length of `members`) — surfaced separately so the
-    /// header can display "N members" without iterating the list in
-    /// templating logic.
     member_count: usize,
     invitations: Vec<OrganizationInvitation>,
     max_members: Option<u32>,
-    /// All realm roles for the per-member assign form.
     available_roles: Vec<AvailableRole>,
-    /// Active sub-tab name (`overview`, `members`, `invitations`,
-    /// `danger`). Driven by `?tab=` query string. Defaults to
-    /// `overview`. Shareable URLs surface the right tab on first paint.
     active_subtab: &'static str,
     chrome: bool,
     active: &'static str,
@@ -530,23 +456,17 @@ struct OrgDetailTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Query params for org detail page (flash messages via PRG).
 #[derive(Debug, Deserialize)]
 pub struct OrgDetailParams {
-    /// Flash message text (URL-encoded).
     #[serde(default)]
     pub flash: Option<String>,
-    /// Flash kind: "success" or "error".
     #[serde(default)]
     pub flash_kind: Option<String>,
-    /// Active sub-tab. One of `overview`, `members`, `invitations`,
-    /// `danger`. Anything else is treated as `overview`.
     #[serde(default)]
     pub tab: Option<String>,
 }
 
-/// `GET /ui/admin/organizations/:id`.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_org_detail(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -578,14 +498,11 @@ pub async fn admin_org_detail(
     let available_roles = build_org_available_roles(&state, target.id());
     let org_id_str = org_id.as_uuid().to_string();
 
-    // Pre-count owners once so each member row can decide whether it's the
-    // last-owner — saving N redundant scans.
     let owner_count = memberships
         .iter()
         .filter(|m| m.role() == OrganizationRole::Owner)
         .count();
 
-    // Resolve user details and RBAC access for each membership
     let members: Vec<MemberWithAccess> = memberships
         .into_iter()
         .map(|m| {
@@ -614,10 +531,6 @@ pub async fn admin_org_detail(
         .map(|p| p.items)
         .unwrap_or_default();
 
-    // Cookie-based flash: read once, render, then clear via Set-Cookie
-    // on the response. Falls back to legacy `?flash=…` query params for
-    // a single release so any in-flight redirects already in transit
-    // when this binary boots still display correctly.
     let flash = super::templates::take_flash_cookie(&headers).or_else(|| {
         params.flash.clone().map(|msg| {
             let kind = params.flash_kind.as_deref().unwrap_or("success");
@@ -674,11 +587,6 @@ pub async fn admin_org_detail(
     response
 }
 
-// ---------------------------------------------------------------------------
-// Edit organization
-// ---------------------------------------------------------------------------
-
-/// Template for `GET /ui/admin/organizations/:id/edit`.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/edit.html")]
 struct OrgEditTemplate {
@@ -690,9 +598,7 @@ struct OrgEditTemplate {
     form_status: String,
     form_max_members: Option<u32>,
     form_mfa_required: bool,
-    /// Current attribute values as sorted (key, value) pairs — used in free-form mode.
     form_attributes: Vec<(String, String)>,
-    /// Schema-defined attributes paired with their current values (empty = free-form mode).
     attr_fields: Vec<(crate::identity::AttributeDefinition, String)>,
     chrome: bool,
     active: &'static str,
@@ -707,7 +613,6 @@ struct OrgEditTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/organizations/:id/edit`.
 pub async fn admin_org_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -776,7 +681,6 @@ pub async fn admin_org_edit_form(
     }
 }
 
-/// Form data for `POST /ui/admin/organizations/:id/edit`.
 #[derive(Debug, Deserialize)]
 pub struct EditOrgForm {
     #[serde(default)]
@@ -790,17 +694,14 @@ pub struct EditOrgForm {
         deserialize_with = "super::handlers_common::empty_string_as_none"
     )]
     pub max_members: Option<u32>,
-    /// The "members need MFA" checkbox: present (`1`) when ticked.
     #[serde(default)]
     pub mfa_required: bool,
-    /// Attribute keys submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_key",
         deserialize_with = "super::handlers_common::string_or_vec"
     )]
     pub attr_keys: Vec<String>,
-    /// Attribute values submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_val",
@@ -832,7 +733,6 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditOrgForm {
     }
 }
 
-/// `POST /ui/admin/organizations/:id/edit`.
 pub async fn admin_org_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -906,11 +806,6 @@ pub async fn admin_org_edit_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Delete organization
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/organizations/:id/delete`.
 pub async fn admin_org_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -944,16 +839,6 @@ pub async fn admin_org_delete(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Bulk-delete organizations
-// ---------------------------------------------------------------------------
-
-/// Form data for `POST /ui/admin/organizations/bulk-delete`.
-///
-/// `ids` is a comma-separated list of organization UUIDs. We use a
-/// single string rather than `Vec<String>` because axum's default form
-/// extractor (`serde_urlencoded`) does not handle repeated keys; the
-/// client builds the list via vanilla JS before submitting.
 #[derive(Debug, Deserialize)]
 pub struct BulkDeleteOrgsForm {
     #[serde(default)]
@@ -962,12 +847,6 @@ pub struct BulkDeleteOrgsForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/organizations/bulk-delete`.
-///
-/// Deletes each selected organization and audits each as its own event.
-/// Mid-batch failures are logged but do not abort the rest — the user
-/// can retry; cascade deletion is idempotent (see
-/// `MEMORY.md: Idempotent delete_realm`).
 pub async fn admin_orgs_bulk_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1001,14 +880,8 @@ pub async fn admin_orgs_bulk_delete(
     Redirect::to(&format!("/ui/admin/realms/{realm_name}/organizations")).into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Add member
-// ---------------------------------------------------------------------------
-
-/// Form data for `POST /ui/admin/organizations/:id/members`.
 #[derive(Debug, Deserialize)]
 pub struct AddMemberForm {
-    /// User UUID selected from search results.
     #[serde(default)]
     pub user_id: String,
     #[serde(default)]
@@ -1017,7 +890,6 @@ pub struct AddMemberForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/organizations/:id/members`.
 pub async fn admin_org_add_member(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1026,7 +898,6 @@ pub async fn admin_org_add_member(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<AddMemberForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1086,13 +957,6 @@ pub async fn admin_org_add_member(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Member picker modal (HTMX)
-// ---------------------------------------------------------------------------
-
-/// Template for the inline picker rows partial. Rendered as the response
-/// to `GET /ui/admin/organizations/:id/members/picker` and swapped into
-/// `#member-picker-results` on the org detail page.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/_member_picker_rows.html")]
 #[allow(dead_code)]
@@ -1103,7 +967,6 @@ struct MemberPickerRowsTemplate {
     query: String,
     next_cursor: Option<String>,
     csrf: Option<String>,
-    /// All realm roles for the per-row role dropdown (replaces hardcoded Member/Admin/Owner).
     available_roles: Vec<AvailableRole>,
     product_name: String,
     logo_url: String,
@@ -1111,9 +974,6 @@ struct MemberPickerRowsTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Template for a single member row (`<tbody>`). Included by `detail.html` in the
-/// member loop, and returned standalone as an HTMX partial from role/perm handlers
-/// so the row block swaps in place without a full-page reload.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/_member_row.html")]
 #[allow(dead_code)]
@@ -1121,18 +981,14 @@ struct MemberRowTemplate {
     realm_name: String,
     org_id: String,
     m: MemberWithAccess,
-    /// All realm roles for the assign-role inline form.
     available_roles: Vec<AvailableRole>,
     csrf: Option<String>,
 }
 
-/// Query params for member picker.
 #[derive(Debug, Deserialize)]
 pub struct MemberPickerParams {
-    /// Search query.
     #[serde(default)]
     pub q: String,
-    /// Decimal offset for the next page.
     #[serde(default)]
     pub cursor: Option<String>,
 }
@@ -1148,10 +1004,6 @@ impl MemberPickerParams {
     }
 }
 
-/// `GET /ui/admin/organizations/:id/members/picker` — inline search results.
-///
-/// Rendered into `#member-picker-results` on the org detail page via HTMX.
-/// Always returns the rows partial; there is no modal wrapper.
 pub async fn admin_org_member_picker(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1200,9 +1052,6 @@ pub async fn admin_org_member_picker(
 
     let org_id_str = org_id.as_uuid().to_string();
 
-    // The picker is always rendered inline into `#member-picker-results`
-    // on the org detail page — no modal wrapper. CSRF is threaded in so
-    // each per-row Add form can echo the token.
     let available_roles = build_org_available_roles(&state, target.id());
     render(&MemberPickerRowsTemplate {
         realm_name: target.0.name().to_string(),
@@ -1219,16 +1068,6 @@ pub async fn admin_org_member_picker(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Remove member
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/organizations/:id/members/:uid/remove`.
-///
-/// HTMX caller (confirm-to-remove button in the members table) gets an
-/// empty body + `HX-Trigger: showToast`, which the `hx-swap="outerHTML"`
-/// on the row form interprets as "replace the row with nothing." Plain
-/// form POST (curl, no-JS) gets the familiar redirect-with-flash.
 pub async fn admin_org_remove_member(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1237,7 +1076,6 @@ pub async fn admin_org_remove_member(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1255,8 +1093,6 @@ pub async fn admin_org_remove_member(
 
     let is_htmx = is_htmx_request(&headers);
 
-    // Capture the role before removal so we can emit the matching
-    // audit event. If lookup fails, we still proceed with the remove.
     let prior_role = state
         .identity
         .get_membership(target.id(), &org_id, &user_id)
@@ -1285,10 +1121,6 @@ pub async fn admin_org_remove_member(
             tracing::warn!(error = %e, "remove_member failed");
             let msg = format!("{e}");
             if is_htmx {
-                // Return the row unchanged so HTMX's outerHTML swap puts
-                // the member back — the server is the source of truth.
-                // Re-render by fetching the membership; if that fails,
-                // fall back to an empty error toast.
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
@@ -1312,8 +1144,6 @@ pub async fn admin_org_remove_member(
     }
 }
 
-/// Returns `true` when the request carries the `HX-Request: true` header
-/// that HTMX attaches to every fetch it initiates.
 fn is_htmx_request(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get("HX-Request")
@@ -1321,9 +1151,6 @@ fn is_htmx_request(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| v == "true")
 }
 
-/// Re-renders a single member `<tbody>` block with an attached `HX-Trigger: showToast`.
-/// Used by role-update, perm grant/revoke, and RBAC assign/unassign handlers
-/// to swap the row block in place while firing a client-side toast.
 pub(super) fn render_member_row_with_toast(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -1374,11 +1201,6 @@ pub(super) fn render_member_row_with_toast(
     response
 }
 
-// ---------------------------------------------------------------------------
-// Update member role
-// ---------------------------------------------------------------------------
-
-/// Form data for `POST /ui/admin/organizations/:id/members/:uid/role`.
 #[derive(Debug, Deserialize)]
 pub struct UpdateRoleForm {
     #[serde(default)]
@@ -1387,13 +1209,6 @@ pub struct UpdateRoleForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/organizations/:id/members/:uid/role`.
-///
-/// HTMX caller (role dropdown with `hx-trigger="change"`) receives the
-/// refreshed member row partial + `HX-Trigger: showToast` so the row
-/// updates in place and a toast confirms the change. Plain-form caller
-/// (curl, no-JS) gets the familiar redirect-with-flash so scripted
-/// integrations keep working.
 pub async fn admin_org_update_role(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1402,7 +1217,6 @@ pub async fn admin_org_update_role(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<UpdateRoleForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1420,8 +1234,6 @@ pub async fn admin_org_update_role(
 
     let new_role = parse_org_role(&form.role);
     let is_htmx = is_htmx_request(&headers);
-    // Capture the old role before update so we can emit paired
-    // role-removed / role-added audit events.
     let old_role = state
         .identity
         .get_membership(target.id(), &org_id, &user_id)
@@ -1445,9 +1257,6 @@ pub async fn admin_org_update_role(
                     new_role,
                 );
             } else {
-                // Legacy record existed before our lookup but lookup failed
-                // — fall back to treating this as a fresh add so the tuple
-                // at least lands for the new role.
                 mirror_org_member_added(&state, &session, target.id(), &org_id, &user_id, new_role);
             }
             if is_htmx {
@@ -1499,11 +1308,6 @@ pub async fn admin_org_update_role(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Create invitation
-// ---------------------------------------------------------------------------
-
-/// Form data for `POST /ui/admin/organizations/:id/invite`.
 #[derive(Debug, Deserialize)]
 pub struct InviteForm {
     #[serde(default)]
@@ -1514,7 +1318,6 @@ pub struct InviteForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/organizations/:id/invite`.
 pub async fn admin_org_invite(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1523,7 +1326,6 @@ pub async fn admin_org_invite(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<InviteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1546,7 +1348,6 @@ pub async fn admin_org_invite(
         },
     ) {
         Ok((_invitation, token)) => {
-            // Send invitation email if email service is configured
             let mut delivery = InviteDelivery::NoTransport;
             if let Some(ref email_service) = state.email {
                 let org_name = state
@@ -1614,11 +1415,6 @@ pub async fn admin_org_invite(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Revoke invitation
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/organizations/:id/invitations/:iid/revoke`.
 pub async fn admin_org_revoke_invite(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1658,24 +1454,14 @@ pub async fn admin_org_revoke_invite(
     .into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Toggle organization status (Active <-> Suspended)
-// ---------------------------------------------------------------------------
-
-/// Form data for `POST /ui/admin/organizations/:id/status`.
 #[derive(Debug, Deserialize)]
 pub struct StatusToggleForm {
-    /// Target status — must be `"Active"` or `"Suspended"`.
     #[serde(default)]
     pub status: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/admin/organizations/:id/status`.
-///
-/// One-click status toggle exposed in the org detail header so admins
-/// can suspend or resume an organization without opening the edit form.
 pub async fn admin_org_status_toggle(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1684,7 +1470,6 @@ pub async fn admin_org_status_toggle(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<StatusToggleForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1752,18 +1537,7 @@ pub async fn admin_org_status_toggle(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Resend invitation
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/organizations/:id/invitations/:iid/resend`.
-///
-/// Rotates an invitation: revokes the existing record (if pending) and
-/// creates a fresh one for the same email + role, re-emitting the email
-/// with a brand-new accept link. Existing tokens are invalidated — only
-/// the fresh link works. The cleartext token is not stored, so a true
-/// "re-send the same link" is not implementable.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_org_resend_invite(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1772,7 +1546,6 @@ pub async fn admin_org_resend_invite(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1815,10 +1588,6 @@ pub async fn admin_org_resend_invite(
     let email = existing.email().to_string();
     let role = existing.role();
 
-    // Revoke first so we don't leave two pending invites for the same
-    // address. If revoke fails (already-revoked, expired) we still try
-    // the re-create — the worst case is two records but the new token
-    // is what the user receives.
     if let Err(e) = state
         .identity
         .revoke_invitation(target.id(), &invitation_id)
@@ -1900,19 +1669,12 @@ pub async fn admin_org_resend_invite(
     }
 }
 
-// ---------------------------------------------------------------------------
-// User search API (HTMX partial)
-// ---------------------------------------------------------------------------
-
-/// Query params for `GET /ui/admin/api/users/search`.
 #[derive(Debug, Deserialize)]
 pub struct UserSearchParams {
-    /// Search query (min 2 chars).
     #[serde(default)]
     pub q: String,
 }
 
-/// Template for HTMX user search result partial.
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/_user_search_results.html")]
 #[allow(dead_code)]
@@ -1925,7 +1687,6 @@ struct UserSearchResultsTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/api/users/search?q=...` — returns HTML fragment for HTMX.
 pub async fn admin_api_user_search(
     State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
@@ -1960,11 +1721,6 @@ pub async fn admin_api_user_search(
     })
 }
 
-/// HTMX partial for the RBAC debug page autocomplete. Same backend
-/// search as [`admin_api_user_search`] but renders a click-to-fill
-/// dropdown instead of the org member-picker variant. Kept separate so
-/// the partial template can be self-contained (no shared parent state
-/// assumed beyond `userId` + `showDropdown`).
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/_user_search_options.html")]
 struct RbacUserSearchOptionsTemplate {
@@ -1972,7 +1728,6 @@ struct RbacUserSearchOptionsTemplate {
     query: String,
 }
 
-/// `GET /ui/admin/rbac/api/users/search?q=...` — RBAC-debug autocomplete.
 pub async fn admin_api_rbac_user_search(
     State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
@@ -1999,19 +1754,6 @@ pub async fn admin_api_rbac_user_search(
     render(&RbacUserSearchOptionsTemplate { users, query })
 }
 
-// ---------------------------------------------------------------------------
-// Config reload API
-// ---------------------------------------------------------------------------
-
-/// `POST /admin/api/config/reload` — triggers config hot-reload.
-///
-/// `GET /ui/admin/_nav/realms.json` — returns the realm list used by the
-/// sidebar navigation tree. Fetched client-side via `RealmNav` so we don't need
-/// to thread the list through every admin template struct.
-///
-/// Filters out the system realm (which is reachable via separate top-level
-/// links: `Admin Users`, `Realms`, `System Info`). Includes archived realms
-/// with a flag so the sidebar can dim them.
 pub async fn admin_api_nav_realms(
     State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
@@ -2057,8 +1799,6 @@ pub async fn admin_api_nav_realms(
     axum::response::Json(serde_json::json!({ "realms": items })).into_response()
 }
 
-/// Notifies the SIGHUP handler loop to re-read the config file and run
-/// reconciliation. Returns a JSON acknowledgement.
 pub async fn admin_api_config_reload(
     State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
@@ -2083,17 +1823,6 @@ pub async fn admin_api_config_reload(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Organization helpers
-// ---------------------------------------------------------------------------
-
-/// Redirects to an org detail page with a flash message stored in a
-/// short-lived `hearth_ui_flash` cookie.
-///
-/// `realm_name` is included so the redirect preserves the realm context
-/// across the post-redirect-get cycle. Without it, drilling into an org
-/// detail page after a member action would silently switch to the
-/// default realm.
 pub(super) fn org_redirect_flash(
     org_id: &OrganizationId,
     realm_name: &str,
@@ -2101,9 +1830,6 @@ pub(super) fn org_redirect_flash(
     kind: &str,
     secure: bool,
 ) -> Response {
-    // Cookie-based flash: redirect URL stays clean (no `?flash=…`)
-    // so refreshes / bookmarks / back-button traversals don't replay the
-    // banner, and there is no reflected-text surface in the URL.
     let url = format!(
         "/ui/admin/realms/{realm_name}/organizations/{}",
         org_id.as_uuid()
@@ -2111,17 +1837,6 @@ pub(super) fn org_redirect_flash(
     super::templates::redirect_with_flash(&url, message, kind, secure)
 }
 
-/// Builds the flash for an invitation whose record was created, reporting what
-/// actually happened to the *email*.
-///
-/// The two invite handlers used to answer `"Invitation sent to {email}"` with
-/// `kind = "success"` on every path that reached them: when the transport
-/// rejected the message (the failure was logged at WARN and swallowed), and
-/// when no `email.transport` was configured at all, so nothing was ever
-/// attempted. The admin was told the invitation had gone out, the invitee
-/// never received it, and nothing on the screen said so (task 23.12 — the
-/// same class as audit §4.24#10, which reached the reset/bulk-invite actions
-/// but not these two).
 fn invite_flash(email: &str, verb: &str, delivery: InviteDelivery) -> (String, &'static str) {
     match delivery {
         InviteDelivery::Delivered => (format!("Invitation {verb} to {email}"), "success"),
@@ -2142,18 +1857,13 @@ fn invite_flash(email: &str, verb: &str, delivery: InviteDelivery) -> (String, &
     }
 }
 
-/// What became of an invitation email.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InviteDelivery {
-    /// The transport accepted the message.
     Delivered,
-    /// A transport is configured and refused the message.
     TransportFailed,
-    /// No `email.transport` is configured; nothing was attempted.
     NoTransport,
 }
 
-/// Parses an organization role string from a form field.
 fn parse_org_role(s: &str) -> OrganizationRole {
     match s {
         "Owner" => OrganizationRole::Owner,
@@ -2162,7 +1872,6 @@ fn parse_org_role(s: &str) -> OrganizationRole {
     }
 }
 
-/// Best-effort audit for organization operations.
 fn audit_org_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2173,15 +1882,6 @@ fn audit_org_event(
     audit_org_event_with(state, session, target_realm, org_id, op, None);
 }
 
-/// Appends an attributed organization audit event, optionally carrying extra
-/// metadata (for example the new status on a status change).
-///
-/// The `op` → [`AuditAction`] map used to end in a silent `_ => return`, which
-/// meant `audit_org_event(.., "status_change")` — the call at the end of the
-/// suspend/resume handler — appended nothing. The engine's own
-/// `update_organization` still wrote an unattributed `OrgUpdated`, so the
-/// change was visible but the acting administrator was not. An unknown `op` is
-/// now logged rather than dropped, so the same mistake cannot be silent again.
 fn audit_org_event_with(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2220,11 +1920,6 @@ fn audit_org_event_with(
     }
 }
 
-// =========================================================================
-// Groups (RBAC)
-// ---------------------------------------------------------------------------
-// Org-role audit helpers (live here; only used by org handlers)
-// ---------------------------------------------------------------------------
 fn org_role_to_relation(role: OrganizationRole) -> &'static str {
     match role {
         OrganizationRole::Owner => "owner",
@@ -2233,11 +1928,6 @@ fn org_role_to_relation(role: OrganizationRole) -> &'static str {
     }
 }
 
-/// Records an org-membership-added audit event.
-///
-/// Under the RBAC model, organization membership and role live on the
-/// identity-engine `OrganizationMembership` record. This helper emits
-/// the audit event for the membership change.
 fn mirror_org_member_added(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2259,7 +1949,6 @@ fn mirror_org_member_added(
     );
 }
 
-/// Emits paired revoke/assign audit events for an org role change.
 fn mirror_org_role_changed(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2296,7 +1985,6 @@ fn mirror_org_role_changed(
     );
 }
 
-/// Emits a member-removed audit event.
 fn mirror_org_member_removed(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2318,9 +2006,6 @@ fn mirror_org_member_removed(
     );
 }
 
-// ---------------------------------------------------------------------------
-// Org member helpers (build_member_with_access, count_org_owners, build_org_available_roles)
-// ---------------------------------------------------------------------------
 fn build_member_with_access(
     state: &Arc<WebState>,
     realm_id: &RealmId,
@@ -2340,8 +2025,6 @@ fn build_member_with_access(
         .filter(|a| a.scope == org_scope)
         .filter_map(|a| {
             let role = state.rbac.get_role(realm_id, &a.role_id).ok().flatten();
-            // Skip roles defined as Realm-only scope — they don't belong on
-            // the org page even if an assignment exists at org scope.
             if let Some(ref r) = role {
                 if r.scope_kind == crate::rbac::RoleScopeKind::Realm {
                     return None;
@@ -2380,8 +2063,6 @@ fn build_member_with_access(
             scope_raw: scope_raw.clone(),
         })
         .collect();
-    // Per-member grantable permissions: org-applicable perms minus any
-    // already granted directly or inherited via this member's org roles.
     let mut already_held: std::collections::HashSet<String> =
         extra_perms.iter().map(|p| p.permission.clone()).collect();
     for r in &rbac_roles {
@@ -2402,12 +2083,6 @@ fn build_member_with_access(
     }
 }
 
-/// Counts how many members of `org_id` hold the `Owner` role.
-///
-/// Used by every code path that rebuilds a member row so the UI can
-/// disable destructive controls on the only owner. Cheap: a single
-/// `list_members` scan capped at 1000 entries (orgs are not expected to
-/// hold thousands of owners specifically; we'd revisit if proven wrong).
 fn count_org_owners(state: &Arc<WebState>, realm_id: &RealmId, org_id: &OrganizationId) -> usize {
     state
         .identity
@@ -2421,8 +2096,6 @@ fn count_org_owners(state: &Arc<WebState>, realm_id: &RealmId, org_id: &Organiza
         .unwrap_or(0)
 }
 
-/// Loads roles appropriate for org-scope assignment: `Organization` and `Any` only.
-/// Excludes `Realm`-scoped roles, which have no meaning at org context.
 fn build_org_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac

@@ -1,23 +1,3 @@
-//! The dev console (`/dev`): one page that signs a developer in.
-//!
-//! `make dev` logs its URL. The first visit creates the dev accounts
-//! ([`crate::protocol::dev_accounts`]), so a fresh data directory needs no
-//! bootstrap call. The page lists each account with:
-//!
-//! - a **Sign in** button that opens a browser session counted as having
-//!   proved a second factor, so no TOTP code is typed;
-//! - its password, TOTP secret (text and QR code) and the current code, for
-//!   testing the real sign-in path;
-//! - a fresh API access token and the realm ID for the admin API.
-//!
-//! `GET /dev/credentials` returns the same data in the `POST /admin/bootstrap`
-//! response shape, for scripts and the UI test harness.
-//!
-//! Three gates, as for every dev endpoint (`protocol::http`): the routes are
-//! compiled only into `dev-endpoints` builds, mounted only under `--dev`, and
-//! answer only a loopback peer. A cross-site form post cannot sign the browser
-//! in: [`sign_in`] refuses a request whose `Origin` names another site.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -36,19 +16,15 @@ use super::handlers::append_cookie;
 use super::templates::render;
 use super::WebState;
 
-/// One dev account as the page shows it.
 struct AccountView {
-    /// Path segment of its sign-in route.
     key: &'static str,
     title: &'static str,
     email: &'static str,
     password: &'static str,
     realm_id: String,
-    /// Where the account signs in with a password.
     login_url: String,
     totp_secret: String,
     totp_code: String,
-    /// Inline SVG of the `otpauth://` URI; empty when there is no factor.
     totp_qr_svg: String,
     access_token: String,
 }
@@ -61,7 +37,6 @@ struct ConsoleTemplate {
     error: Option<String>,
 }
 
-/// The `/dev` routes, behind the loopback guard. Mounted only under `--dev`.
 pub(super) fn routes() -> Router<Arc<WebState>> {
     Router::new()
         .route("/dev", axum::routing::get(console))
@@ -79,12 +54,10 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Seconds until the current 30-second TOTP step ends.
 fn seconds_left(now: u64) -> u64 {
     30 - now % 30
 }
 
-/// The account behind a sign-in route segment: its realm and user.
 fn account_target(accounts: &DevAccounts, key: &str) -> Option<(RealmId, UserId)> {
     match key {
         "console" => Some((
@@ -96,9 +69,6 @@ fn account_target(accounts: &DevAccounts, key: &str) -> Option<(RealmId, UserId)
     }
 }
 
-/// A fresh `(access, refresh)` token pair for the account, from a session
-/// that proved its second factor. Empty on failure; the page still works
-/// without it.
 fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (String, String) {
     let ctx = crate::identity::SessionContext {
         mfa_proof: MfaProof::Proved,
@@ -120,7 +90,6 @@ fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (String
         })
 }
 
-/// The account's TOTP secret, or empty.
 fn totp_secret(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> String {
     state
         .identity
@@ -179,7 +148,6 @@ fn account_view(
     })
 }
 
-/// `GET /dev` — creates the dev accounts when missing, then lists them.
 async fn console(State(state): State<Arc<WebState>>) -> Response {
     let now = unix_now();
     let (accounts, error) = match dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref())
@@ -207,14 +175,12 @@ async fn console(State(state): State<Arc<WebState>>) -> Response {
         seconds_left: seconds_left(now),
         error,
     });
-    // Passwords and tokens: never cached.
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
-/// `GET /dev/codes` — the current TOTP codes, for the page's live refresh.
 async fn codes(State(state): State<Arc<WebState>>) -> Response {
     let now = unix_now();
     let Ok(accounts) = dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref()) else {
@@ -238,10 +204,6 @@ async fn codes(State(state): State<Arc<WebState>>) -> Response {
     response
 }
 
-/// `GET /dev/credentials` — the page's data in the `POST /admin/bootstrap`
-/// response shape, for scripts and test harnesses. A token-less re-bootstrap
-/// answers `401` once the accounts exist; this is how a harness gets tokens and
-/// TOTP secrets for accounts that a visit to `/dev` set up.
 async fn credentials(State(state): State<Arc<WebState>>) -> Response {
     let accounts = match dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref()) {
         Ok(accounts) => accounts,
@@ -272,12 +234,8 @@ async fn credentials(State(state): State<Arc<WebState>>) -> Response {
     response
 }
 
-/// Whether the request's `Origin` is this server. A browser sends `Origin` on
-/// every form post; one that names another site is a cross-site post that
-/// would sign the victim's browser in as the dev admin.
 fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        // Not a browser form post (curl, a test client).
         return true;
     };
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
@@ -286,9 +244,6 @@ fn same_origin(headers: &HeaderMap) -> bool {
     origin == format!("http://{host}") || origin == format!("https://{host}")
 }
 
-/// `POST /dev/sign-in/{account}` — signs the browser in as a dev account
-/// (`console` or `realm`), with the second factor counted as proved, and
-/// redirects to where that account lands after a normal sign-in.
 async fn sign_in(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer): PeerAddr,
@@ -311,7 +266,6 @@ async fn sign_in(
 
     let mut ctx = build_session_context(&headers, peer, &state.trusted_proxies);
     ctx.mfa_proof = MfaProof::Proved;
-    // A-41: end the browser's previous session before issuing a new one.
     revoke_prior_session_cookie(state.identity.as_ref(), &headers, &state.cookie_secret);
     let session = match state.identity.create_session(&realm_id, &user_id, &ctx) {
         Ok(session) => session,

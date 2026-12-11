@@ -1,16 +1,3 @@
-//! Admin console: short-lived system-realm API tokens (GA audit 3 DOC-2).
-//!
-//! `GET /ui/admin/api-tokens` shows the form; `POST` verifies a fresh
-//! two-factor step-up ([`crate::identity::verify_operator_step_up`]) and mints
-//! the token through [`IdentityEngine::issue_operator_token`], which writes
-//! through the normal storage path — Raft in cluster mode. This is the source
-//! of the `$SYSTEM_TOKEN` the realm and cluster runbooks need on a running
-//! server.
-//!
-//! The token appears exactly once, in the body of the `POST` response, which
-//! carries `Cache-Control: no-store`. It is never put in a URL, a redirect, a
-//! log line or the audit record.
-
 use std::time::Duration;
 
 use axum::http::{header, HeaderMap, HeaderValue};
@@ -70,10 +57,6 @@ struct ApiTokenIssuedTemplate<'a> {
     inline_theme_css: Option<String>,
 }
 
-/// The fields of the token form.
-///
-/// Implements neither `Debug` nor `Serialize`: `password` and the assertion
-/// are live credentials.
 #[derive(Deserialize)]
 pub struct ApiTokenForm {
     #[serde(rename = "_csrf", default)]
@@ -101,16 +84,12 @@ fn non_blank(value: Option<String>) -> Option<String> {
 }
 
 fn decode_b64url(value: &str) -> Vec<u8> {
-    // A field that does not decode becomes empty bytes, which the ceremony
-    // refuses: a malformed proof is a failed proof, never an absent one.
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(value.trim())
         .unwrap_or_default()
 }
 
 impl ApiTokenForm {
-    /// The second factor the form carries. A TOTP code wins over an
-    /// assertion; `origin` is the server-pinned expected origin.
     fn second_factor(&mut self, origin: &str) -> SecondFactorProof {
         if let Some(code) = non_blank(self.totp_code.take()) {
             return SecondFactorProof::TotpCode(code.trim().to_string());
@@ -130,7 +109,6 @@ impl ApiTokenForm {
     }
 }
 
-/// Parses the lifetime field (whole minutes). Absent means the default.
 fn parse_ttl(raw: Option<&str>) -> Result<Duration, String> {
     let (min, max) = (
         minutes(OPERATOR_TOKEN_MIN_TTL),
@@ -147,8 +125,6 @@ fn parse_ttl(raw: Option<&str>) -> Result<Duration, String> {
     }
 }
 
-/// Renders the form with `status`, an optional error and the account's
-/// factors (which inputs to show).
 fn form_page(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -188,7 +164,6 @@ fn form_page(
     )
 }
 
-/// `GET /ui/admin/api-tokens` — the token form.
 pub async fn admin_api_token_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -202,8 +177,6 @@ pub async fn admin_api_token_form(
     )
 }
 
-/// Verifies the form's fresh two-factor step-up for the signed-in operator.
-/// On refusal, returns the page to send instead (the form with an error).
 async fn check_step_up(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -274,7 +247,6 @@ async fn check_step_up(
     ))
 }
 
-/// The one page the token is ever shown on: `no-store`, `no-referrer`.
 fn issued_page(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -299,8 +271,6 @@ fn issued_page(
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
     });
-    // The page holds a bearer credential: never cache it, never leak the
-    // URL it was shown on.
     let headers = resp.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
@@ -311,8 +281,6 @@ fn issued_page(
     resp
 }
 
-/// `POST /ui/admin/api-tokens` — verifies the step-up and shows a new
-/// system-realm token once.
 pub async fn admin_api_token_issue(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,

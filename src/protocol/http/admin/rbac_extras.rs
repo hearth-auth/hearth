@@ -1,11 +1,3 @@
-//! RBAC admin routes that existed only over the public gRPC API until 3.0.0
-//! (scope-trim-trusted-core): group role assignment, role members, direct
-//! user permissions, the realm permission registry and audit integrity.
-//!
-//! Unassigning a group's role needs no new route: `DELETE
-//! /admin/assignments/{id}` already accepts a group assignment and applies the
-//! admin privilege ceiling to every member.
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -28,43 +20,34 @@ use crate::rbac::{
     AssignRoleRequest, Permission, RoleSubject, Scope, Subject, UserPermissionGrant,
 };
 
-/// Body of `POST /admin/groups/{id}/roles`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssignGroupRoleBody {
     role_id: String,
-    /// Optional org ID for an org-scoped assignment; omit for realm scope.
     #[serde(default)]
     org_id: Option<String>,
 }
 
-/// Body of `POST /admin/users/{id}/permissions`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GrantPermissionBody {
     permission: String,
-    /// Optional org ID for an org-scoped grant; omit for realm scope.
     #[serde(default)]
     org_id: Option<String>,
 }
 
-/// Query of `DELETE /admin/users/{id}/permissions/{permission}`.
 #[derive(Debug, Deserialize)]
 pub(super) struct RevokePermissionQuery {
-    /// The org of an org-scoped grant; omit for a realm-scoped one.
     #[serde(default)]
     org_id: Option<String>,
 }
 
-/// One direct permission grant, as the REST admin API returns it.
 #[derive(Debug, Serialize)]
 struct PermissionGrantDto {
     permission: String,
-    /// `realm` or `org`.
     scope_type: &'static str,
     org_id: Option<String>,
     granted_by: Option<String>,
-    /// Microseconds since the Unix epoch.
     granted_at: i64,
 }
 
@@ -84,7 +67,6 @@ impl From<&UserPermissionGrant> for PermissionGrantDto {
     }
 }
 
-/// Authenticates a realm administrator; `write` also refuses the system realm.
 fn realm_admin(headers: &HeaderMap, state: &AppState, write: bool) -> Result<AdminAuth, Response> {
     let auth = extract_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
     require_admin_permission(&auth, "hearth.realm.admin").map_err(IntoResponse::into_response)?;
@@ -102,8 +84,6 @@ fn bad_request(message: &str) -> Response {
         .into_response()
 }
 
-/// Appends a permission grant or revocation to the audit log. A failed append
-/// is logged, not fatal: the grant already happened (same as the console).
 fn audit_permission_change(
     state: &AppState,
     auth: &AdminAuth,
@@ -132,7 +112,6 @@ fn audit_permission_change(
     }
 }
 
-/// `POST /admin/groups/{id}/roles` — assigns a role to every group member.
 pub(super) async fn admin_assign_group_role(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -185,7 +164,6 @@ pub(super) async fn admin_assign_group_role(
     }
 }
 
-/// `GET /admin/roles/{id}/members` — the users and groups holding a role.
 pub(super) async fn admin_list_role_members(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -231,7 +209,6 @@ pub(super) async fn admin_list_role_members(
     }
 }
 
-/// `GET /admin/users/{id}/permissions` — the user's direct grants.
 pub(super) async fn admin_list_user_permissions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -257,10 +234,6 @@ pub(super) async fn admin_list_user_permissions(
     }
 }
 
-/// `POST /admin/users/{id}/permissions` — grants a permission directly.
-///
-/// A sub-admin may grant only a permission it holds itself (HEA-SEC-13);
-/// `hearth.admin` may grant any.
 pub(super) async fn admin_grant_user_permission(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -325,9 +298,6 @@ pub(super) async fn admin_grant_user_permission(
     }
 }
 
-/// `DELETE /admin/users/{id}/permissions/{permission}[?org_id=…]`.
-///
-/// Revoking demotes the user: the admin privilege ceiling applies.
 pub(super) async fn admin_revoke_user_permission(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -374,7 +344,6 @@ pub(super) async fn admin_revoke_user_permission(
     }
 }
 
-/// `GET /admin/permissions` — the realm's permission registry.
 pub(super) async fn admin_list_permissions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -400,7 +369,6 @@ pub(super) async fn admin_list_permissions(
     }
 }
 
-/// `POST /admin/audit/verify` — walks the realm's audit hash chain.
 pub(super) async fn admin_verify_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

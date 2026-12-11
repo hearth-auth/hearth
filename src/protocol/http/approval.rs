@@ -1,12 +1,3 @@
-//! Approval request endpoints (Phase C.4–C.5 — openspec/specs/agent-approvals/spec.md).
-//!
-//! Routes (all require admin bearer token):
-//!   POST /v1/approval-requests              — create approval request
-//!   GET  /v1/approval-requests              — list (optional ?status= filter)
-//!   GET  /v1/approval-requests/{id}         — get single request
-//!   POST /v1/approval-requests/{id}/approve — approve → returns capability token
-//!   POST /v1/approval-requests/{id}/deny    — deny
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -23,9 +14,6 @@ use super::{
     identity_error_to_response, AppState,
 };
 
-/// Registers all approval-request routes (Phase C).
-///
-/// Called from the main router only when `agent_auth.capabilities.approval = true`.
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{get, post};
     axum::Router::new()
@@ -44,9 +32,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
-// ── Wire types ───────────────────────────────────────────────────────────────
-
-/// JSON body for creating an approval request.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateApprovalRequestBody {
@@ -65,21 +50,18 @@ fn default_action() -> String {
     "invoke".to_string()
 }
 
-/// JSON body for denying an approval request.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DenyBody {
     reason: Option<String>,
 }
 
-/// JSON body for approving an approval request.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApproveBody {
     capability_ttl_secs: Option<i64>,
 }
 
-/// Query parameters for listing approval requests.
 #[derive(Debug, Deserialize)]
 struct ListQuery {
     status: Option<String>,
@@ -92,7 +74,6 @@ fn default_limit() -> usize {
     25
 }
 
-/// JSON representation of an approval request.
 #[derive(Debug, Serialize)]
 struct ApprovalRequestJson {
     request_id: String,
@@ -128,8 +109,6 @@ fn parse_status(s: &str) -> Option<ApprovalRequestStatus> {
         _ => None,
     }
 }
-
-// ── Handlers ─────────────────────────────────────────────────────────────────
 
 async fn create_approval_request(
     State(state): State<Arc<AppState>>,

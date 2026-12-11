@@ -1,5 +1,3 @@
-//! OAuth 2.0, OIDC, and related endpoints.
-
 #![allow(clippy::too_many_lines)]
 
 use std::sync::Arc;
@@ -26,12 +24,6 @@ use super::{
     proto_to_rest_json, resolve_realm_by_name, validate_user_token_with_dpop, AppState,
 };
 
-/// Adds `Access-Control-Allow-Origin: *` to a public metadata response —
-/// discovery, the JWKS and the protected-resource metadata — so a browser
-/// page on another origin can read it (`oidc-provider`, "Public metadata
-/// answers cross-origin reads"). The TypeScript SDK fetches these documents
-/// from the page to verify tokens. They are public and read without
-/// credentials, and the response never allows credentials.
 async fn allow_any_origin(mut response: Response) -> Response {
     response.headers_mut().insert(
         axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -40,7 +32,6 @@ async fn allow_any_origin(mut response: Response) -> Response {
     response
 }
 
-/// Registers global OAuth/OIDC routes.
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::extract::DefaultBodyLimit;
     use axum::routing::{get, post};
@@ -92,7 +83,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
             "/device_authorization",
             post(device_authorization).options(token_preflight),
         )
-        // OIDC Core §5.3.1: the UserInfo Endpoint MUST support GET and POST.
         .route("/userinfo", get(userinfo).post(userinfo))
         .route("/v1/me/permissions", get(me_permissions))
         .route(
@@ -107,20 +97,10 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
-/// The one administratively-authenticated route in the OAuth family.
-///
-/// `POST /clients` is the only handler here that goes through
-/// `extract_admin_auth`, so it is the only one that needs the DPoP
-/// sender-constraint layer (task 25.17). It is split out of [`routes`] rather
-/// than layered in place because the rest of that router must **not** get the
-/// layer: those handlers call `validate_user_token_with_dpop` themselves, and
-/// validating the proof twice would record its `jti` on the first pass and then
-/// reject the second as a replay (RFC 9449 §11.1).
 pub(super) fn admin_routes() -> axum::Router<Arc<AppState>> {
     axum::Router::new().route("/clients", axum::routing::post(register_client))
 }
 
-/// Registers realm-scoped OAuth/OIDC routes (mounted under `/realms/{realm_name}`).
 pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
     use axum::extract::DefaultBodyLimit;
     use axum::routing::{get, post};
@@ -172,7 +152,6 @@ pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
-/// Response body for `GET /v1/me/permissions`.
 #[derive(Debug, Serialize)]
 struct MePermissionsResponse {
     roles: Vec<String>,
@@ -181,15 +160,11 @@ struct MePermissionsResponse {
     scope: Option<String>,
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Handler implementations extracted verbatim from src/protocol/http.rs
-// ─────────────────────────────────────────────────────────────────────────────
 async fn oidc_discovery(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    // A-10: per-IP rate cap on all key-discovery endpoints.
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
     let now_micros = now_micros();
     if !state.jwks_rate_limiter.check(&client_ip, now_micros) {
@@ -200,17 +175,10 @@ async fn oidc_discovery(
         )
             .into_response();
     }
-    // Serialize the domain type directly so optional fields like
-    // end_session_endpoint are included without proto schema changes.
     let doc = state.identity.oidc_discovery();
     (StatusCode::OK, Json(doc)).into_response()
 }
 
-/// Protected Resource Metadata endpoint (RFC 9728 §3, openspec/specs/mcp-authorization/spec.md / B.3).
-///
-/// Returns Hearth's own PRM document at `/.well-known/oauth-protected-resource`.
-/// MCP clients use this to discover which authorization server to use and
-/// which scopes Hearth itself exposes.
 async fn protected_resource_metadata(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let discovery = state.identity.oidc_discovery();
     let doc = serde_json::json!({
@@ -233,33 +201,11 @@ async fn protected_resource_metadata(State(state): State<Arc<AppState>>) -> impl
     (StatusCode::OK, Json(doc))
 }
 
-/// JWKS endpoint (`/jwks`, `/certs`, and `/.well-known/jwks.json`).
-///
-/// Returns the JSON Web Key Set containing the server's public signing
-/// keys for external token verification, per RFC 7517.
-///
-/// **Ed25519 (`EdDSA`) only** — this global document carries the global key
-/// and the system realm's keys, and the system realm never holds an RS256
-/// ID-token key (it has no OAuth clients). A realm whose clients selected RS256
-/// ID tokens publishes its RSA key in the realm-scoped JWKS instead
-/// (`/realms/{realm}/.well-known/jwks.json`, task 26.55). RSA-2048
-/// (`RS256`) and EC P-256 (`ES256`) entries were once published here "for
-/// ecosystem compatibility"; Hearth signed with neither, and the ES256 private
-/// key was regenerated on every process start, so a relying party that
-/// selected that entry cached — for the `max-age=3600` below — a public key
-/// whose private half no longer existed (audit 2026-08-28 §4.2#4, §4.15#5).
-///
-/// Renders the domain [`crate::identity::tokens::JwksDocument`] directly
-/// as JSON rather than through the proto `JsonWebKey` type, which carries
-/// only a subset of the RFC 7517 field set.
-///
-/// A-10: subject to the per-IP JWKS rate cap (default 60 rps).
 async fn jwks(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    // A-10: per-IP rate cap.
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
     let now_micros = now_micros();
     if !state.jwks_rate_limiter.check(&client_ip, now_micros) {
@@ -282,9 +228,6 @@ async fn jwks(
         .into_response()
 }
 
-/// True when the request's `Content-Type` is
-/// `application/x-www-form-urlencoded` (any letter case, any parameters such
-/// as `charset`).
 fn is_form_urlencoded(headers: &HeaderMap) -> bool {
     headers
         .get(axum::http::header::CONTENT_TYPE)
@@ -296,20 +239,6 @@ fn is_form_urlencoded(headers: &HeaderMap) -> bool {
         })
 }
 
-/// Request-body extractor that accepts **either** JSON or
-/// `application/x-www-form-urlencoded`.
-///
-/// RFC 6749 §4.1.3, RFC 7009 §2.1, and RFC 7662 §2.1 mandate that the token,
-/// revocation, and introspection endpoints accept form-encoded bodies — a
-/// spec-compliant OAuth client or off-the-shelf library sends
-/// `application/x-www-form-urlencoded`, and a bare [`Json`] extractor rejects
-/// that with `415 Unsupported Media Type` (HEA-2077). Hearth additionally keeps
-/// accepting JSON for SDK/programmatic convenience.
-///
-/// The `Content-Type` header selects the decoder: form-encoded bodies are
-/// parsed with `serde_urlencoded`; everything else falls through to the JSON
-/// decoder, preserving the historical JSON behaviour (and its rejection
-/// responses) for existing clients.
 pub(super) struct JsonOrForm<T>(pub(super) T);
 
 impl<T, S> axum::extract::FromRequest<S> for JsonOrForm<T>
@@ -344,32 +273,8 @@ where
     }
 }
 
-/// Hearth's private grant type for redeeming a magic link at `/token`.
-///
-/// All seven SDKs post this value; the endpoint had no arm for it, so the
-/// passwordless flow could not complete (audit 2026-08-28 §4.24#6).
 const MAGIC_LINK_GRANT_TYPE: &str = "urn:hearth:grant-type:magic-link";
 
-/// Redeems a magic-link token and issues an access/refresh pair.
-///
-/// Single use is enforced by `validate_magic_link`, which marks the record
-/// consumed before returning. The resulting session is a normal browserless
-/// session, so revocation and the session-version feed behave as usual.
-///
-/// The link proves control of the mailbox — one factor — and this grant has
-/// no challenge surface. So it refuses (GA audit B4, M11, M13):
-///
-/// * a user with pending required actions (`required_actions_pending`),
-///   exactly as the password grant does;
-/// * a user who holds a second factor: the engine's session gate answers
-///   `MfaRequired` for a session that proved none, and the link is already
-///   spent, so it cannot be replayed;
-/// * a client address the realm's `cidr_policy` denies, via the same gate.
-///
-/// The tokens are never sender-constrained — `issue_tokens` binds no `cnf` —
-/// so the response always says `Bearer`, whether or not the request carried a
-/// DPoP proof. Answering `DPoP` for an unbound token told the client its token
-/// was bound when a thief could replay it as a plain bearer (GA audit L7).
 fn exchange_magic_link(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
@@ -415,19 +320,8 @@ fn exchange_magic_link(
     }))
 }
 
-/// HTTP request body for token exchange.
-///
-/// Uses a flat struct because the proto `TokenExchangeRequest` doesn't cover
-/// the multi-grant-type dispatch (`authorization_code` vs `refresh_token`).
-// A-47 exception: RFC 6749 §3.1 — unknown request parameters are ignored, not refused.
 #[derive(Deserialize)]
 struct HttpTokenRequest {
-    /// RFC 6749 §3.2.1: REQUIRED only "if the client is not authenticating
-    /// with the authorization server" — a strict `client_secret_basic` client
-    /// omits it, so the handlers backfill it from the Basic username via
-    /// [`backfill_client_id`] before any dispatch (HEA-2112). A
-    /// `private_key_jwt` client may omit it too: it is then taken from the
-    /// assertion (#785).
     #[serde(default)]
     client_id: String,
     #[serde(default)]
@@ -440,27 +334,20 @@ struct HttpTokenRequest {
     code_verifier: Option<FormSecret>,
     #[serde(default)]
     refresh_token: Option<FormSecret>,
-    // Client credentials fields
     #[serde(default)]
     client_secret: Option<FormSecret>,
     #[serde(default)]
     scope: Option<String>,
-    // Device code field
     #[serde(default)]
     device_code: Option<FormSecret>,
-    // JWT Bearer assertion (RFC 7523)
     #[serde(default)]
     assertion: Option<FormSecret>,
-    // private_key_jwt client authentication (RFC 7523 §2.2)
     #[serde(default)]
     client_assertion_type: Option<String>,
     #[serde(default)]
     client_assertion: Option<FormSecret>,
-    // Magic-link grant (`urn:hearth:grant-type:magic-link`) — the opaque
-    // single-use token from the emailed link (audit 2026-08-28 §4.24#6).
     #[serde(default)]
     token: Option<FormSecret>,
-    // RFC 8693 Token Exchange fields
     #[serde(default)]
     subject_token: Option<FormSecret>,
     #[serde(default)]
@@ -477,8 +364,6 @@ struct HttpTokenRequest {
     audience: Option<String>,
 }
 
-/// Prints the grant's shape, never a credential: codes, verifiers, tokens,
-/// secrets, passwords and assertions are redacted (GA audit L20).
 impl std::fmt::Debug for HttpTokenRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpTokenRequest")
@@ -506,13 +391,6 @@ impl std::fmt::Debug for HttpTokenRequest {
     }
 }
 
-/// HTTP request body for token revocation (RFC 7009).
-///
-/// Extends the proto type with optional client credentials for HTTP endpoints.
-/// Clients may authenticate via HTTP Basic Auth or via these body fields
-/// per RFC 6749 §2.3.1, or with a `private_key_jwt` assertion (RFC 7523
-/// §2.2) — the only method a secretless `private_key_jwt` client has.
-// A-47 exception: RFC 6749 §3.1 — unknown request parameters are ignored, not refused.
 #[derive(Debug, Deserialize)]
 struct HttpRevocationBody {
     token: FormSecret,
@@ -528,17 +406,8 @@ struct HttpRevocationBody {
     client_assertion: Option<FormSecret>,
 }
 
-/// HTTP request body for device authorization (RFC 8628 §3.1).
-///
-/// Carries the same fields as the proto `DeviceAuthorizationRequest`
-/// (including its `clientId` / `clientSecret` JSON spellings), but as a plain
-/// serde struct: the proto's JSON decoder refuses unknown fields, and this is
-/// a protocol endpoint.
-// A-47 exception: RFC 6749 §3.1 — unknown request parameters are ignored, not refused.
 #[derive(Debug, Deserialize)]
 struct HttpDeviceAuthorizationBody {
-    /// Optional when the client authenticates (Basic or an assertion): it is
-    /// then backfilled by [`backfill_client_id`] (RFC 8628 §3.1, #785).
     #[serde(default, alias = "clientId")]
     client_id: String,
     #[serde(default)]
@@ -551,13 +420,6 @@ struct HttpDeviceAuthorizationBody {
     client_assertion: Option<FormSecret>,
 }
 
-/// HTTP request body for token introspection (RFC 7662).
-///
-/// Extends the proto type with optional client credentials for HTTP endpoints.
-/// Clients may authenticate via HTTP Basic Auth or via these body fields
-/// per RFC 6749 §2.3.1, or with a `private_key_jwt` assertion (RFC 7523 §2.2).
-/// Only confidential clients are served (RFC 7662 §2.1, task 26.43).
-// A-47 exception: RFC 6749 §3.1 — unknown request parameters are ignored, not refused.
 #[derive(Debug, Deserialize)]
 struct HttpIntrospectionBody {
     token: FormSecret,
@@ -573,12 +435,6 @@ struct HttpIntrospectionBody {
     client_assertion: Option<FormSecret>,
 }
 
-/// Parses HTTP Basic Auth credentials from the `Authorization` header.
-///
-/// Returns `Some((client_id, client_secret))` on success, `None` if the header
-/// is absent or not Basic Auth. Both values are form-urldecoded per RFC 6749
-/// §2.3.1, which requires clients to apply the `application/x-www-form-urlencoded`
-/// encoding to the userid and password before base64 (HEA-2112).
 fn parse_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let value = headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -594,7 +450,6 @@ fn parse_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     Some((form_urldecode_lenient(id), form_urldecode_lenient(secret)))
 }
 
-/// Returns the numeric value of an ASCII hex digit, or `None`.
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -604,12 +459,6 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Decodes an `application/x-www-form-urlencoded` value per RFC 6749
-/// Appendix B: `+` becomes a space and `%XX` a percent-encoded octet.
-///
-/// Lenient on malformed input so legacy clients that never encoded keep
-/// authenticating: a `%` not followed by two hex digits passes through
-/// unchanged, and invalid UTF-8 after decoding falls back to the raw input.
 fn form_urldecode_lenient(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -639,18 +488,10 @@ fn form_urldecode_lenient(input: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
-/// Returns `true` when a body `client_secret` is absent or equals the Basic
-/// one. The comparison is constant-time and length-blind
-/// ([`crate::core::ct_eq_secret_str`]) because the operands are client
-/// secrets, even though both arrive in the same request.
 fn body_secret_agrees(body_secret: Option<&str>, basic_secret: &str) -> bool {
     body_secret.is_none_or(|b| crate::core::ct_eq_secret_str(b, basic_secret))
 }
 
-/// Builds the RFC 6749 §5.2 `invalid_request` rejection for a request that
-/// supplies both Basic and body client credentials that disagree — using
-/// more than one client authentication mechanism per request is forbidden
-/// by RFC 6749 §2.3.1 (HEA-2112).
 fn basic_body_mismatch_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -663,41 +504,15 @@ fn basic_body_mismatch_response() -> Response {
         .into_response()
 }
 
-/// Resolves the one effective client credential pair for a request, applying
-/// RFC 6749 §2.3.1 to the `client_secret_basic` header and the
-/// `client_secret_post` body fields.
-///
-/// This is the single place the two mechanisms are reconciled. `Authorization:
-/// Basic` wins when present; when both are supplied they must agree, because
-/// §2.3.1 forbids using more than one client authentication mechanism per
-/// request. An explicitly empty body field (`client_id=` / `client_secret=`)
-/// normalizes to absent so it cannot read as a disagreeing credential
-/// (HEA-2112).
-///
-/// Returns `(None, None)` when the request carries no client identity at all —
-/// each caller decides whether that is an error, since the token grant arms and
-/// the endpoint-auth helper report it differently. Audit §4.22#5 (task 22.14):
-/// the `client_credentials` arm previously read `body` alone, so a client
-/// following the `client_secret_basic` method that discovery and DCR advertise
-/// arrived with an empty secret and could never authenticate.
 fn resolve_client_credentials(
     headers: &HeaderMap,
     body_client_id: Option<&str>,
     body_client_secret: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), Response> {
-    // Normalize at the helper boundary so every endpoint that authenticates
-    // through here gets the empty-field-is-absent rule by construction —
-    // applying it callsite-by-callsite is how /introspect and /revoke were
-    // missed (HEA-2112).
     let body_client_id = body_client_id.and_then(non_empty_credential);
     let body_client_secret = body_client_secret.and_then(non_empty_credential);
 
     if let Some((id, sec)) = parse_basic_auth(headers) {
-        // `Basic base64("<id>:")` carries an identifier and NO secret: an
-        // empty password is absent, as an empty body field is. Returned as
-        // `Some("")` it read as a (wrong) secret, so a public client that
-        // identified itself this way was refused at `/as/par` and `/revoke`
-        // while the code exchange accepted it.
         let sec = non_empty_credential(&sec).map(str::to_string);
         let agrees = match (&sec, body_client_secret) {
             (Some(basic), body) => body_secret_agrees(body, basic),
@@ -714,15 +529,6 @@ fn resolve_client_credentials(
     ))
 }
 
-/// Extracts client credentials from HTTP Basic Auth or body parameters and
-/// verifies them against the stored client record.
-///
-/// Returns the authenticated `ClientId` on success, or a 401 response if
-/// client_id is missing, the client does not exist, or the secret is wrong.
-/// Confidential clients require a secret; clients with no stored secret are
-/// accepted with client_id alone — including a `private_key_jwt` client, so
-/// `/revoke` layers [`verify_revocation_client`] on top, and `/introspect`
-/// uses [`verify_introspection_client`] instead (task 26.43).
 async fn verify_endpoint_client(
     state: &AppState,
     realm_id: &RealmId,
@@ -730,20 +536,12 @@ async fn verify_endpoint_client(
     body_client_id: Option<&str>,
     body_client_secret: Option<&str>,
 ) -> Result<ClientId, Response> {
-    // Prefer Basic Auth (RFC 6749 §2.3.1); fall back to body parameters.
     let (raw_id, secret) =
         match resolve_client_credentials(headers, body_client_id, body_client_secret)? {
             (Some(id), secret) => (id, secret),
-            // No credential names a client (RFC 6749 §5.2).
             (None, _) => return Err(invalid_client_response()),
         };
 
-    // RFC 6749 §5.2: the `error` field MUST be a registered code. Use
-    // `invalid_client` uniformly across every arm that authenticates the
-    // endpoint client (client_credentials, token-exchange, revoke, introspect)
-    // so strict OAuth clients recognize the failure and so this path matches the
-    // code/refresh arms — a single opaque code also avoids the enumeration
-    // oracle documented in `http::auth::identity_error_to_response`.
     let client_uuid = raw_id.parse::<uuid::Uuid>().map_err(|_| {
         (
             StatusCode::UNAUTHORIZED,
@@ -764,9 +562,6 @@ async fn verify_endpoint_client(
     .map_err(|e| client_auth_refusal(&e))
 }
 
-/// The response for a failed client authentication: a shed Argon2id
-/// verification is `503` + `Retry-After`; anything else is the uniform `401
-/// invalid_client` (RFC 6749 §5.2), which reveals nothing about the client.
 fn client_auth_refusal(err: &crate::identity::IdentityError) -> Response {
     match err {
         crate::identity::IdentityError::KdfOverloaded { retry_after } => {
@@ -776,21 +571,12 @@ fn client_auth_refusal(err: &crate::identity::IdentityError) -> Response {
     }
 }
 
-/// Which per-client budget an endpoint draws on.
 #[derive(Clone, Copy)]
 enum ClientBudget {
-    /// The `/token` bucket (`/introspect`, `/revoke`).
     Token,
-    /// `/as/par`'s own bucket, same limit.
     Par,
 }
 
-/// Checks the per-client rate limit for an endpoint that authenticates a
-/// client (`/as/par`, `/introspect`, `/revoke` and their twins) BEFORE the
-/// client is verified, as `/token` does: keyed on the CLAIMED client (body
-/// `client_id`, else the Basic username) or, when none parses, on the client
-/// IP. Limiting only after verification let a flood of wrong secrets through
-/// unbounded — each one hashed.
 fn check_claimed_client_rate_limit(
     state: &AppState,
     realm_id: &RealmId,
@@ -826,10 +612,6 @@ fn check_claimed_client_rate_limit(
     }
 }
 
-/// Authenticates a client by its `private_key_jwt` assertion when the request
-/// carries one, else as [`verify_endpoint_client`] does (a secret, or a
-/// public client's `client_id`). For the token-endpoint arms that the engine
-/// does not authenticate itself (`refresh_token`, token exchange).
 async fn verify_endpoint_client_or_assertion(
     state: &AppState,
     realm_id: &RealmId,
@@ -855,8 +637,6 @@ async fn verify_endpoint_client_or_assertion(
     verify_endpoint_client(state, realm_id, headers, body_client_id, body_client_secret).await
 }
 
-/// The uniform RFC 6749 §5.2 `invalid_client` refusal for introspection and
-/// revocation.
 fn invalid_client_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -866,18 +646,6 @@ fn invalid_client_response() -> Response {
         .into_response()
 }
 
-/// Authenticates the caller of the token-introspection endpoint, which serves
-/// CONFIDENTIAL clients only (RFC 7662 §2.1 and §4, task 26.43).
-///
-/// A public client is refused with `401 invalid_client`: its `client_id` is
-/// public by construction — it travels in every browser authorization request
-/// and dynamic registration hands it out — so accepting it alone made the
-/// endpoint an anonymous token-information oracle. Accepted methods are
-/// `client_secret_basic`, `client_secret_post` and `private_key_jwt`, matching
-/// `introspection_endpoint_auth_methods_supported` in discovery.
-///
-/// `/revoke` uses [`verify_revocation_client`], which accepts a public client:
-/// RFC 7009 §2.1 lets public clients revoke.
 async fn verify_introspection_client(
     state: &AppState,
     realm_id: &RealmId,
@@ -927,15 +695,6 @@ async fn verify_introspection_client(
     )
 }
 
-/// Authenticates the revocation caller (RFC 7009 §2.1).
-///
-/// A public client is accepted on its `client_id` alone and a secret-bearing
-/// confidential client by its secret, exactly as [`verify_endpoint_client`]
-/// does. A `private_key_jwt` client authenticates with its assertion — and,
-/// because its `client_id` is as public as anyone's, is REFUSED when it
-/// presents no assertion: [`verify_endpoint_client`] treats any client with no
-/// stored secret as public, so a `private_key_jwt` client (which holds no
-/// secret) could otherwise be impersonated here by anyone who knew its identifier.
 async fn verify_revocation_client(
     state: &AppState,
     realm_id: &RealmId,
@@ -977,20 +736,15 @@ async fn verify_revocation_client(
     }
 }
 
-/// The `private_key_jwt` fields of a request, and who verifies them.
 #[derive(Clone, Copy)]
 pub(super) struct ClientAssertion<'a> {
-    /// `client_assertion_type`, if present.
     pub(super) assertion_type: Option<&'a str>,
-    /// `client_assertion`, if present.
     pub(super) assertion: Option<&'a str>,
-    /// Who verifies a presented assertion.
     pub(super) check: AssertionCheck,
 }
 
 #[cfg(test)]
 impl ClientAssertion<'_> {
-    /// A request shape that has no assertion fields.
     pub(super) const NONE: Self = ClientAssertion {
         assertion_type: None,
         assertion: None,
@@ -998,17 +752,12 @@ impl ClientAssertion<'_> {
     };
 }
 
-/// Who verifies a `private_key_jwt` assertion presented to a grant arm.
 #[derive(Clone, Copy)]
 pub(super) enum AssertionCheck {
-    /// The engine's grant verifies it (the `authorization_code` exchange).
     ByEngine,
-    /// The protocol layer verifies it before the grant runs.
     Here,
 }
 
-/// `400 invalid_request`: more than one client authentication method (RFC
-/// 6749 §2.3).
 fn multiple_auth_methods_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -1020,9 +769,6 @@ fn multiple_auth_methods_response() -> Response {
         .into_response()
 }
 
-/// RFC 6749 §5.1: every token endpoint response carries
-/// `Cache-Control: no-store` and `Pragma: no-cache`, so no cache keeps a
-/// token (#639). Success and error responses alike.
 async fn token_response_not_cached(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -1040,10 +786,6 @@ async fn token_response_not_cached(
     resp
 }
 
-/// [`identity_error_to_response`] for the token endpoint (#626). There a DPoP
-/// proof error is an RFC 6749 §5.2 error response, so `invalid_dpop_proof` and
-/// `use_dpop_nonce` answer `400` (RFC 9449 §5 and §8). Resource endpoints keep
-/// the `401` that [`identity_error_to_response`] gives them.
 fn token_error_to_response(
     err: &crate::identity::IdentityError,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -1057,10 +799,6 @@ fn token_error_to_response(
     }
 }
 
-/// [`token_error_to_response`] for the `refresh_token` grant (#783). A refresh
-/// token that is not valid, has expired or was revoked is an
-/// `invalid_grant` (RFC 6749 §5.2): `400`, not the `401` that a bearer token
-/// gets at a resource endpoint. The stable `error_code` stays the same.
 fn refresh_error_to_response(
     err: &crate::identity::IdentityError,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -1075,18 +813,11 @@ fn refresh_error_to_response(
     }
 }
 
-/// Token-endpoint grants that check the DPoP proof key against a key the grant
-/// is bound to: the grant family's key, or the subject token's `cnf.jkt`. The
-/// engine spends the proof's `jti` after that check (#624), so the endpoint
-/// does not spend it first; a proof from the wrong key keeps its `jti`.
 const GRANTS_CHECKING_DPOP_BINDING: [&str; 2] = [
     "refresh_token",
     "urn:ietf:params:oauth:grant-type:token-exchange",
 ];
 
-/// Token-endpoint grants whose arm authenticates the client itself, and so
-/// verifies a presented `private_key_jwt` assertion (directly or in the
-/// engine's grant).
 const GRANTS_AUTHENTICATING_CLIENT: [&str; 5] = [
     "authorization_code",
     "refresh_token",
@@ -1095,20 +826,6 @@ const GRANTS_AUTHENTICATING_CLIENT: [&str; 5] = [
     "urn:ietf:params:oauth:grant-type:token-exchange",
 ];
 
-/// Screens the `private_key_jwt` fields of a request (RFC 7523 §2.2) before
-/// anything else authenticates the client.
-///
-/// A request that carries EITHER `client_assertion` or `client_assertion_type`
-/// has attempted `private_key_jwt`, whatever the values: it never falls
-/// through to a secret, to `none`, or to "no client authentication". So:
-///
-/// - neither field (blank counts as absent) → `Ok(None)`;
-/// - a field plus a secret, Basic or body → `400 invalid_request` (RFC 6749
-///   §2.3: one authentication method per request);
-/// - a type other than the jwt-bearer URN, no type, or no assertion → `401
-///   invalid_client`;
-/// - otherwise `Ok(Some(assertion))`, which the caller MUST verify (here via
-///   [`verify_assertion_client`], or by the engine's grant).
 fn screen_presented_assertion<'a>(
     headers: &HeaderMap,
     body_client_secret: Option<&str>,
@@ -1120,8 +837,6 @@ fn screen_presented_assertion<'a>(
     if matches!(presented, Ok(None)) {
         return Ok(None);
     }
-    // RFC 6749 §2.3 / §5.2: a client MUST NOT use more than one
-    // authentication mechanism in a request.
     if parse_basic_auth(headers).is_some()
         || body_client_secret.and_then(non_empty_credential).is_some()
     {
@@ -1130,12 +845,6 @@ fn screen_presented_assertion<'a>(
     presented.map_err(|_| invalid_client_response())
 }
 
-/// Authenticates a client by its `private_key_jwt` assertion (RFC 7523 §2.2)
-/// at an endpoint that also accepts secrets (`/introspect`, `/revoke`).
-///
-/// The request is screened by [`screen_presented_assertion`] (a secret beside
-/// the assertion is `400 invalid_request`); any other failure — including a
-/// request with no assertion at all — is `401 invalid_client`.
 fn verify_assertion_client(
     state: &AppState,
     realm_id: &RealmId,
@@ -1150,9 +859,6 @@ fn verify_assertion_client(
     else {
         return Err(invalid_client_response());
     };
-    // The assertion's `iss`/`sub` must equal this id — the engine checks it.
-    // With no body `client_id`, the assertion names the client (RFC 7523 §3,
-    // #785); that unverified name only selects whose keys verify it.
     let client_id = match body_client_id.and_then(non_empty_credential) {
         Some(raw) => raw.parse::<uuid::Uuid>().ok().map(ClientId::new),
         None => crate::identity::client_auth::assertion_named_client(
@@ -1168,20 +874,6 @@ fn verify_assertion_client(
         .map_err(|_| invalid_client_response())
 }
 
-/// Backfills an absent or empty body `client_id` from the Basic Auth
-/// username, else from the `private_key_jwt` assertion's `sub`.
-///
-/// RFC 6749 §3.2.1 requires body `client_id` only when the client is not
-/// authenticating with the authorization server; a strictly compliant
-/// `client_secret_basic` client carries its identity solely in the
-/// Authorization header, and an assertion client in the assertion's `sub`
-/// (RFC 7521 §4.2, RFC 7523 §3; #785). Running this before dispatch gives
-/// per-client rate limiting, CORS, client-auth enforcement, and every grant
-/// arm one effective client identity. The §2.3.1 disagreement checks
-/// downstream are unaffected: a backfilled id always equals the Basic
-/// username. An id taken from the assertion is not trusted: it only selects
-/// whose keys verify the assertion, which is then verified in full (`iss` and
-/// `sub` must equal this id).
 fn backfill_client_id(
     headers: &HeaderMap,
     client_id: &mut String,
@@ -1200,52 +892,11 @@ fn backfill_client_id(
     }
 }
 
-/// Treats an explicitly empty form credential (`client_id=` /
-/// `client_secret=`) as absent so it cannot read as a disagreeing credential
-/// next to Basic auth — RFC 6749 §2.3.1 rejects conflicting credentials, not
-/// empty fields. Applied inside `verify_endpoint_client` and
-/// `enforce_confidential_client_auth`, so every endpoint authenticating
-/// through them gets the rule without per-callsite plumbing (HEA-2112).
 fn non_empty_credential(field: &str) -> Option<&str> {
     let trimmed = field.trim();
     (!trimmed.is_empty()).then_some(field)
 }
 
-/// Enforces confidential-client authentication on the `authorization_code`
-/// exchange arm (O2, HEA-1755).
-///
-/// The code-exchange path never verified `client_secret`, so a confidential
-/// client's authorization code could be redeemed without proving possession of
-/// the secret. This checks the secret when — and only when — the request names a
-/// registered confidential client:
-/// - unparseable or unknown `client_id` → `Ok(())`, so the exchange itself
-///   surfaces `invalid_grant` for the (bad) code rather than leaking client
-///   existence via a differing error;
-/// - public clients (no secret, no assertion key, no JWKS) → `Ok(())`, since
-///   PKCE alone authenticates them (RFC 9700 §2.1.1);
-/// - every other client → the secret (HTTP Basic Auth preferred, body
-///   `client_secret` fallback) must verify, else `Err` with a 401. A client
-///   that holds keys instead of a secret authenticates only with its
-///   assertion.
-///
-/// A request carrying a `private_key_jwt` assertion must use no other method
-/// (`400 invalid_request`); the assertion is verified by the engine's grant
-/// ([`AssertionCheck::ByEngine`], `authorization_code`) or here
-/// ([`AssertionCheck::Here`]: the `device_code` grant and
-/// `/device_authorization`, both routes, which read `client_assertion` /
-/// `client_assertion_type` from a form or JSON body).
-///
-/// 22.25 (audit 2026-08-28 §4.25#3): the *decision* above is unchanged, but the
-/// *work* is no longer a function of what the lookup found. Equalising
-/// `IdentityEngine::authenticate_client` alone did not close the oracle,
-/// because this gate short-circuits on the unknown and public arms before ever
-/// reaching the engine — so `POST /token` still answered an unknown
-/// `client_id` in microseconds and a registered confidential one in
-/// Argon2id-milliseconds. Hashing now depends only on the caller's own input:
-/// a presented secret costs exactly one verification on every arm (against a
-/// realm-parameterised dummy hash when there is no stored one), and presenting
-/// no secret costs none, which keeps the public-client browser flow off the
-/// Argon2id path entirely.
 pub(super) async fn enforce_confidential_client_auth(
     state: &AppState,
     realm_id: &RealmId,
@@ -1254,14 +905,8 @@ pub(super) async fn enforce_confidential_client_auth(
     body_client_secret: Option<&str>,
     assertion: ClientAssertion<'_>,
 ) -> Result<(), Response> {
-    // Same boundary normalization as `verify_endpoint_client` (HEA-2112).
     let body_client_secret = body_client_secret.and_then(non_empty_credential);
 
-    // A presented assertion field is a `private_key_jwt` attempt: screened
-    // here (one method, the jwt-bearer type, an assertion present) and then
-    // verified — never read as "no assertion" and waved on to the secret
-    // check, which let a secret-holding client redeem a code with a junk
-    // assertion and no secret.
     if screen_presented_assertion(
         headers,
         body_client_secret,
@@ -1271,7 +916,6 @@ pub(super) async fn enforce_confidential_client_auth(
     .is_some()
     {
         return match assertion.check {
-            // The grant verifies the (well-formed) assertion itself.
             AssertionCheck::ByEngine => Ok(()),
             AssertionCheck::Here => verify_assertion_client(
                 state,
@@ -1286,17 +930,9 @@ pub(super) async fn enforce_confidential_client_auth(
         };
     }
 
-    // RFC 6749 §2.3.1: a request must not use more than one client
-    // authentication mechanism. If a Basic header is present, its username
-    // must name the same client as the body `client_id` (previously the
-    // Basic secret was verified against the *body's* client id) and any
-    // body `client_secret` must match the Basic one (HEA-2112).
-    // An empty Basic password is no secret, as in `resolve_client_credentials`.
     let basic = parse_basic_auth(headers)
         .map(|(id, secret)| (id, non_empty_credential(&secret).map(str::to_string)));
     if let Some((basic_id, basic_secret)) = &basic {
-        // An absent/empty body client_id is fine — RFC 6749 §4.1.3 only
-        // requires it when the client is not otherwise authenticating.
         let secrets_agree = match basic_secret {
             Some(basic_secret) => body_secret_agrees(body_client_secret, basic_secret),
             None => body_client_secret.is_none(),
@@ -1313,19 +949,10 @@ pub(super) async fn enforce_confidential_client_auth(
         Ok(c) => c,
         Err(e) => return Err(identity_error_to_response(&e).into_response()),
     };
-    // A valid secret is mandatory for a confidential client. Prefer HTTP Basic
-    // Auth credentials (RFC 6749 §2.3.1), fall back to the body
-    // `client_secret`.
     let secret = basic
         .and_then(|(_, s)| s)
         .or_else(|| body_client_secret.map(str::to_string));
 
-    // 22.25: run the verification before the outcome is decided, on every arm,
-    // whenever the caller presented a secret. `authenticate_client` performs
-    // exactly one Argon2id verification for a presented secret regardless of
-    // whether the client exists or holds a hash, so the unknown and public arms
-    // below now cost what the confidential arm costs. The result is discarded
-    // on the arms that do not consult it — the work is the point.
     let verified = match secret.as_deref() {
         Some(s) => Some(
             crate::identity::client_auth::authenticate_client(
@@ -1339,8 +966,6 @@ pub(super) async fn enforce_confidential_client_auth(
         None => None,
     };
 
-    // A shed Argon2id verification answers 503 on every arm: the caller's
-    // own request cost the gate a slot either way.
     if let Some(Err(e @ crate::identity::IdentityError::KdfOverloaded { .. })) = &verified {
         return Err(client_auth_refusal(e));
     }
@@ -1364,12 +989,6 @@ pub(super) async fn enforce_confidential_client_auth(
     }
 }
 
-/// Returns the CORS `Access-Control-Allow-Origin` value for `origin` if it
-/// matches an entry in the client's dedicated `cors_origins` allowlist.
-///
-/// Deliberately does NOT fall back to `redirect_uris` — those serve a
-/// different security purpose (post-auth redirect target validation) and must
-/// not implicitly grant cross-origin token-endpoint access.
 fn cors_origin_for_client(
     state: &AppState,
     realm_id: &RealmId,
@@ -1390,9 +1009,7 @@ fn cors_origin_for_client(
     }
 }
 
-/// Extracts `scheme://host[:port]` from a URI string.
 fn extract_origin_base(uri: &str) -> Option<String> {
-    // Fast path: find "://" then take up to the next "/"
     let after_scheme = uri.find("://")?;
     let rest = &uri[after_scheme + 3..];
     let host_end = rest.find('/').unwrap_or(rest.len());
@@ -1400,8 +1017,6 @@ fn extract_origin_base(uri: &str) -> Option<String> {
     Some(format!("{}://{host}", &uri[..after_scheme]))
 }
 
-/// Appends CORS headers to `response` when the request `Origin` is authorised
-/// for the given authenticated client.
 fn apply_cors_to_response(
     resp: &mut Response,
     state: &AppState,
@@ -1421,24 +1036,9 @@ fn apply_cors_to_response(
             axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
             allow_origin,
         );
-        // Deliberately omit Access-Control-Allow-Credentials: PKCE token flows
-        // use authorization codes, not cookies.
     }
 }
 
-/// Handles `OPTIONS` preflight for token endpoints.
-///
-/// Always returns `204 No Content` with the same CORS preflight headers
-/// regardless of whether the requesting `Origin` is registered. This closes
-/// the CORS-oracle information-disclosure: previously the presence or absence
-/// of `Access-Control-Allow-Origin` in the 204 revealed which origins have
-/// registered clients (OAUTH-10 / HEA-SEC-28).
-///
-/// The actual origin-allowlist check lives in `append_cors_headers`, which is
-/// called on every POST /token response. The browser's Same-Origin Policy
-/// enforces the real boundary: an unregistered origin receives a 204 preflight
-/// here but then gets no `Access-Control-Allow-Origin` on the actual response,
-/// so the browser blocks it. Non-browser clients bypass preflights entirely.
 async fn token_options_preflight(
     State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1447,11 +1047,6 @@ async fn token_options_preflight(
     build_cors_preflight_response(headers.get(axum::http::header::ORIGIN))
 }
 
-/// Constructs a uniform CORS preflight 204 response.
-///
-/// Reflects the requesting `Origin` back as `Access-Control-Allow-Origin` when
-/// present and valid. Response structure is identical for registered and
-/// unregistered origins, preventing origin enumeration (HEA-SEC-28 / OAUTH-10).
 fn build_cors_preflight_response(origin: Option<&axum::http::HeaderValue>) -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
     let h = resp.headers_mut();
@@ -1463,14 +1058,10 @@ fn build_cors_preflight_response(origin: Option<&axum::http::HeaderValue>) -> Re
         axum::http::HeaderName::from_static("access-control-allow-headers"),
         axum::http::HeaderValue::from_static("Authorization, Content-Type"),
     );
-    // Deliberately omit Access-Control-Allow-Credentials: PKCE token flows
-    // use authorization codes, not cookies.
     h.insert(
         axum::http::HeaderName::from_static("access-control-max-age"),
         axum::http::HeaderValue::from_static("86400"),
     );
-    // Reflect the requesting origin unconditionally. The actual enforcement
-    // (allowlist check) happens in append_cors_headers on POST /token.
     if let Some(origin_hv) = origin {
         if let Ok(hv) = axum::http::HeaderValue::try_from(origin_hv.as_bytes()) {
             h.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
@@ -1483,12 +1074,6 @@ fn build_cors_preflight_response(origin: Option<&axum::http::HeaderValue>) -> Re
 mod tests {
     use super::*;
 
-    /// CORS oracle fix (HEA-SEC-28 / OAUTH-10): OPTIONS preflight MUST return
-    /// identical header structure regardless of origin registration status.
-    ///
-    /// Before this fix the handler returned a bare 204 for unregistered origins
-    /// and a 204 + CORS headers for registered ones, leaking which origins have
-    /// clients.
     #[test]
     fn preflight_identical_for_any_origin() {
         let registered = axum::http::HeaderValue::from_static("https://registered.example.com");
@@ -1537,8 +1122,6 @@ mod tests {
         );
     }
 
-    // ===== HEA-2112: RFC 6749 §2.3.1 form-urldecoding of Basic credentials =====
-
     #[test]
     fn form_urldecode_decodes_escapes_and_plus() {
         assert_eq!(
@@ -1551,7 +1134,6 @@ mod tests {
 
     #[test]
     fn form_urldecode_passes_invalid_escapes_through() {
-        // `%` not followed by two hex digits is not an escape.
         assert_eq!(form_urldecode_lenient("100%legit"), "100%legit");
         assert_eq!(form_urldecode_lenient("trailing%"), "trailing%");
         assert_eq!(form_urldecode_lenient("short%2"), "short%2");
@@ -1559,8 +1141,6 @@ mod tests {
 
     #[test]
     fn form_urldecode_falls_back_to_raw_on_invalid_utf8() {
-        // %FF decodes to a lone 0xFF byte — invalid UTF-8, so the raw
-        // input is returned unchanged.
         assert_eq!(form_urldecode_lenient("bad%FFseq"), "bad%FFseq");
     }
 
@@ -1622,7 +1202,6 @@ mod tests {
     }
 }
 
-/// `OPTIONS /token` — CORS preflight.
 async fn token_preflight(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let Ok(realm_id) = extract_realm_id(&headers) else {
         return StatusCode::NO_CONTENT.into_response();
@@ -1630,7 +1209,6 @@ async fn token_preflight(State(state): State<Arc<AppState>>, headers: HeaderMap)
     token_options_preflight(State(state), headers, realm_id).await
 }
 
-/// `OPTIONS /realms/{realm}/token` — CORS preflight.
 async fn realm_token_preflight(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
@@ -1643,25 +1221,14 @@ async fn realm_token_preflight(
     token_options_preflight(State(state), headers, realm_id).await
 }
 
-/// Registration metadata the proto `RegisterClientRequest` does not carry,
-/// taken out of a registration request's raw JSON body before the rest is
-/// decoded as the proto (which refuses unknown fields).
 #[derive(Default)]
 struct RegistrationExtras {
-    /// `jwks` (RFC 7591 §2) as the JSON the engine stores.
     jwks: Option<String>,
-    /// `jwks_uri` (RFC 7591 §2).
     jwks_uri: Option<String>,
-    /// `dpop_bound_access_tokens` (RFC 9449 §5.2); absent means `false`.
     dpop_bound_access_tokens: bool,
-    /// `token_endpoint_auth_method` (RFC 7591 §2).
     token_endpoint_auth_method: Option<String>,
 }
 
-/// Splits a registration body into the proto request and the
-/// [`RegistrationExtras`]. `jwks` may be the RFC 7591 JSON object or a JSON
-/// string holding one (the form the admin API documented). `Err` is a
-/// description for the caller's error body.
 fn split_registration_body(
     raw: serde_json::Value,
 ) -> Result<(pb::RegisterClientRequest, RegistrationExtras), String> {
@@ -1689,8 +1256,6 @@ fn split_registration_body(
         map.remove("token_endpoint_auth_method"),
         "token_endpoint_auth_method",
     )?;
-    // RFC 7591 `response_types`: only `code` is served; accept it and refuse
-    // anything else.
     if let Some(types) = map.remove("response_types") {
         let only_code = types
             .as_array()
@@ -1712,22 +1277,6 @@ fn split_registration_body(
     ))
 }
 
-/// Decodes an administrative registration body (`POST /clients`, `POST
-/// /admin/applications`) into the domain request, including `jwks`,
-/// `jwks_uri`, `dpop_bound_access_tokens` and `require_pkce` — without which an operator
-/// could not register a `private_key_jwt` or DPoP-bound client over REST.
-///
-/// `token_endpoint_auth_method` `client_secret_basic` / `client_secret_post`
-/// makes Hearth generate the client's secret: it is in the returned request's
-/// `generated_client_secret`, for the handler to return once
-/// ([`admin_created_client_json`]). A caller-chosen `client_secret` is
-/// refused — it used to be dropped silently, which registered a PUBLIC
-/// client the operator believed confidential.
-///
-/// # Errors
-///
-/// `422` with a description when the body does not decode, carries a
-/// `client_secret`, or names a method it cannot honour.
 pub(super) fn admin_registration_request(
     raw: serde_json::Value,
 ) -> Result<crate::identity::RegisterClientRequest, Response> {
@@ -1738,9 +1287,6 @@ pub(super) fn admin_registration_request(
         )
             .into_response()
     };
-    // #780: `require_pkce` is an admin setting, not RFC 7591 metadata, so it is
-    // taken out here and never by `split_registration_body` (the dynamic
-    // registration path refuses it as an unknown field).
     let mut raw = raw;
     let require_pkce = match raw.as_object_mut().and_then(|m| m.remove("require_pkce")) {
         None | Some(serde_json::Value::Null) => true,
@@ -1770,8 +1316,6 @@ pub(super) fn admin_registration_request(
     Ok(request)
 }
 
-/// The admin create response for `client` as REST JSON
-/// ([`crate::protocol::client_admin::created_client_record`]).
 pub(super) fn admin_created_client_json(
     client: &crate::identity::OAuthClient,
     request: &crate::identity::RegisterClientRequest,
@@ -1781,22 +1325,15 @@ pub(super) fn admin_created_client_json(
     ))
 }
 
-/// The response for an identity error on an admin client route.
 pub(super) fn admin_client_error(err: &crate::identity::IdentityError) -> Response {
     identity_error_to_response(err).into_response()
 }
 
-/// How a dynamically registered client authenticates at the token endpoint
-/// (RFC 7591 §2 `token_endpoint_auth_method`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DcrAuthMethod {
-    /// `client_secret_basic`: Hearth mints a secret.
     SecretBasic,
-    /// `client_secret_post`: Hearth mints a secret.
     SecretPost,
-    /// `private_key_jwt` with the registered inline `jwks`.
     PrivateKeyJwt,
-    /// `none`: a public client (PKCE).
     None,
 }
 
@@ -1815,16 +1352,6 @@ impl DcrAuthMethod {
     }
 }
 
-/// Resolves and checks a dynamic registration's client authentication.
-///
-/// - `jwks` (validated: public signing keys only) and `jwks_uri` are mutually
-///   exclusive (RFC 7591 §2);
-/// - an omitted method is `private_key_jwt` when the client registered a
-///   `jwks`, else `default`;
-/// - `private_key_jwt` needs an inline `jwks` — a `jwks_uri` is never
-///   fetched, so such a client could never authenticate.
-///
-/// `Err` is the RFC 7591 §3.2.2 `invalid_client_metadata` response.
 fn resolve_dcr_auth_method(
     extras: &RegistrationExtras,
     default: DcrAuthMethod,
@@ -1862,9 +1389,6 @@ fn resolve_dcr_auth_method(
     Ok(method)
 }
 
-/// Maps an engine refusal of a dynamic registration: metadata the engine
-/// will not accept (invalid input) is RFC 7591 §3.2.2
-/// `invalid_client_metadata`; anything else keeps its usual response.
 fn dcr_engine_refusal(err: &crate::identity::IdentityError) -> Response {
     match err {
         crate::identity::IdentityError::InvalidInput { reason } => dcr_invalid_metadata(reason),
@@ -1872,14 +1396,6 @@ fn dcr_engine_refusal(err: &crate::identity::IdentityError) -> Response {
     }
 }
 
-/// Register an OAuth 2.0 client (privileged admin API).
-///
-/// Requires `X-Realm-ID` header and an admin bearer token carrying
-/// `hearth.clients.admin` (or `hearth.admin`). Unauthenticated dynamic
-/// registration is served by `POST /register`, which is gated by the realm's
-/// `dcr_policy`. HEA-1750 (A1): this handler previously skipped both gates,
-/// letting anyone mint OAuth clients — it now enforces the same authorization
-/// as the `/admin/clients` handler.
 async fn register_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1921,43 +1437,27 @@ async fn register_client(
     }
 }
 
-/// RFC 7591 Dynamic Client Registration response.
 #[derive(Debug, Serialize)]
 struct DcrResponse {
     client_id: String,
-    /// Minted only for a `client_secret_*` method.
     #[serde(skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
     client_name: String,
     redirect_uris: Vec<String>,
     grant_types: Vec<String>,
-    /// Present with `client_secret` (RFC 7591 §3.2.1).
     #[serde(skip_serializing_if = "Option::is_none")]
     client_secret_expires_at: Option<u64>,
     token_endpoint_auth_method: String,
-    /// The registered key set, echoed (RFC 7591 §3.2.1).
     #[serde(skip_serializing_if = "Option::is_none")]
     jwks: Option<serde_json::Value>,
-    /// RFC 9449 §5.2: echoed when `true` (omitted means `false`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     dpop_bound_access_tokens: bool,
     client_id_issued_at: i64,
-    /// The registered ID-token algorithm — RFC 7591 §3.2.1 returns every
-    /// registered value, including one the server defaulted (task 26.55).
     id_token_signed_response_alg: String,
 }
 
-/// Error description for an `id_token_signed_response_alg` this server cannot
-/// honour. The rejected value is deliberately not echoed.
 const DCR_UNSUPPORTED_ID_TOKEN_ALG: &str = "id_token_signed_response_alg must be RS256 or EdDSA";
 
-/// Resolves a dynamic registration's `id_token_signed_response_alg`.
-///
-/// Omitted means RS256 — the default OpenID Connect Dynamic Client
-/// Registration 1.0 §2 prescribes, and what a certification client registering
-/// without the parameter expects (task 26.55). Anything but `RS256`/`EdDSA`
-/// (notably `none` and every `HS*`) is refused. `Err` carries the `error_description` for RFC 7591 §3.2.2
-/// `invalid_client_metadata`.
 fn resolve_dcr_id_token_alg(requested: Option<&str>) -> Result<String, &'static str> {
     use crate::identity::IdTokenSigningAlg;
     let alg = match requested {
@@ -1967,24 +1467,8 @@ fn resolve_dcr_id_token_alg(requested: Option<&str>) -> Result<String, &'static 
     Ok(alg.as_str().to_string())
 }
 
-/// Dynamic Client Registration (RFC 7591) endpoint.
-///
-/// Accepts `POST /register` with `X-Realm-ID` header. The realm's
-/// `dcr_policy` must be `Open` — returns 403 otherwise. The server
-/// generates a random client secret and slug; the client does not
-/// supply these. Returns an RFC 7591-compatible JSON response.
-/// The permission an RFC 7591 §3.1 initial access token must carry under the
-/// `authenticated` DCR policy (GA audit M9), besides `hearth.admin`: the same
-/// authority the admin `POST /clients` API requires. Any valid realm token
-/// used to be enough, so any end user could register clients.
 const DCR_INITIAL_ACCESS_PERMISSION: &str = "hearth.clients.admin";
 
-/// Refuses (`403 insufficient_scope`, RFC 6750 §3.1) a valid bearer token that
-/// is not an initial access token: one without `hearth.clients.admin` or
-/// `hearth.admin` in its `permissions` claim, or one held by a third-party
-/// client — which never registers clients for the realm even when a claim
-/// profile releases those permissions to it, exactly as the admin
-/// `POST /clients` API refuses it (GA audit 3 I-14).
 fn require_dcr_initial_access(
     state: &AppState,
     realm_id: &RealmId,
@@ -2025,7 +1509,6 @@ async fn register_client_dynamic(
         Err(e) => return e.into_response(),
     };
 
-    // Look up the realm to check DCR policy.
     let realm = match state.identity.get_realm(&realm_id) {
         Ok(Some(r)) => r,
         Ok(None) => {
@@ -2060,10 +1543,6 @@ async fn register_client_dynamic(
                 Ok(t) => t,
                 Err((status, body)) => return (status, body).into_response(),
             };
-            // Enforce the DPoP sender-constraint (RFC 9449 §7.2) for cnf-bound
-            // initial-access-tokens, so a stolen bound token cannot be replayed
-            // as a plain Bearer to register clients in this realm (HEA-2039).
-            // Global route ⇒ plain `Uri` yields the full request path.
             let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
             let claims = match validate_user_token_with_dpop(
                 &headers,
@@ -2074,7 +1553,6 @@ async fn register_client_dynamic(
                 &htu,
             ) {
                 Ok(claims) => claims,
-                // A node out of contact answers `503`, not `401` (V2).
                 Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
                     return unavailable.into_response();
                 }
@@ -2099,19 +1577,12 @@ async fn register_client_dynamic(
         Ok(split) => split,
         Err(description) => return dcr_invalid_metadata(&description),
     };
-    // RFC 7591 §2: the client says how it will authenticate; the default
-    // (no keys, no method) stays `client_secret_basic` on this route.
     let auth_method = match resolve_dcr_auth_method(&extras, DcrAuthMethod::SecretBasic) {
         Ok(m) => m,
         Err(resp) => return resp,
     };
 
-    // RFC 7591 §2: omitted `grant_types` means `authorization_code` alone —
-    // the realm DCR twin's default. Refresh tokens now follow `grant_types`
-    // (GA audit M7), so a DCR client that wants them registers for them.
     let grant_types_omitted = body.grant_types.is_empty();
-    // Strip any client-supplied secret — the server generates its own.
-    // RFC 7591 DCR is anonymous; callers cannot self-grant first-party trust.
     let mut request = crate::identity::RegisterClientRequest::from(body);
     if grant_types_omitted {
         request.grant_types = vec![crate::identity::oidc::GRANT_AUTHORIZATION_CODE.to_string()];
@@ -2122,16 +1593,11 @@ async fn register_client_dynamic(
     request.jwks_uri = extras.jwks_uri.clone();
     request.dpop_bound_access_tokens = extras.dpop_bound_access_tokens;
 
-    // OIDC Registration §2: omitted means RS256 (task 26.55).
     match resolve_dcr_id_token_alg(request.id_token_signed_response_alg.as_deref()) {
         Ok(alg) => request.id_token_signed_response_alg = Some(alg),
         Err(description) => return dcr_invalid_metadata(description),
     }
 
-    // Generate a server-side random secret (256 CSPRNG bits) for a secret
-    // method only. It travels as a `GeneratedClientSecret`, which is what lets
-    // the engine store it as a fast SHA-256 digest rather than an Argon2id
-    // hash. A `private_key_jwt` or `none` client gets no secret.
     let generated_secret = if auth_method.mints_secret() {
         let generated = crate::identity::GeneratedClientSecret::generate();
         let exposed = generated.expose().to_string();
@@ -2141,11 +1607,9 @@ async fn register_client_dynamic(
         None
     };
 
-    // Force ThirdParty trust and consent for DCR-registered clients.
     request.trust_level = crate::identity::ClientTrustLevel::ThirdParty;
     request.require_consent = true;
 
-    // Generate a unique slug: base name + random hex suffix.
     let base_slug = request.client_name.to_lowercase().replace(' ', "-");
     let slug = generate_unique_slug(state.clone(), &realm_id, &base_slug).await;
     request.slug = Some(slug);
@@ -2192,16 +1656,12 @@ async fn register_client_dynamic(
     }
 }
 
-/// Generates a unique client slug for DCR by appending a random suffix to the
-/// base name. Scans existing clients to avoid collisions, retrying up to 5
-/// times.
 #[allow(dead_code)]
 async fn generate_unique_slug(state: Arc<AppState>, realm_id: &RealmId, base: &str) -> String {
     for _ in 0..5 {
         let suffix = uuid::Uuid::new_v4().to_string();
         let candidate = format!("{base}-{}", &suffix[..8]);
 
-        // Check for collision against existing clients.
         match state.identity.list_clients(
             realm_id,
             &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
@@ -2213,38 +1673,19 @@ async fn generate_unique_slug(state: Arc<AppState>, realm_id: &RealmId, base: &s
                 }
             }
             Err(_) => {
-                // If listing fails, use the candidate anyway — low collision
-                // probability makes this acceptable.
                 return candidate;
             }
         }
     }
 
-    // After 5 retries, use the last attempt. The 8-hex-char suffix provides
-    // ~2^32 collision space — retries are a belt-and-suspenders guard.
     let suffix = uuid::Uuid::new_v4().to_string();
     format!("{base}-{}", &suffix[..8])
 }
 
-/// `GET /authorize` — browser redirect shim.
-///
-/// OIDC discovery advertises `authorization_endpoint` as `{issuer}/authorize`.
-/// The top-level `POST /authorize` is Hearth's JSON authorization API (Bearer +
-/// `X-Realm-ID`, returns `200 + JSON`) — not an interactive browser endpoint. A
-/// conformant RP that follows the discovery document redirects the user's
-/// browser here via GET, which without this shim hits the POST-only route and
-/// receives a 405. This handler 302-redirects the browser to the interactive
-/// login+consent UI at `/ui/oauth/authorize`, preserving all query parameters
-/// (HEA-2105).
 async fn authorize_browser_redirect(uri: axum::http::Uri) -> Response {
     ui_authorize_redirect("/ui/oauth/authorize", uri.query())
 }
 
-/// `303 See Other` to the UI authorize page `ui_page`, with `query` (the
-/// authorization request) as its query string.
-///
-/// A target that is not a valid header value (a realm name with a control
-/// character) gets `400`, not a panic.
 fn ui_authorize_redirect(ui_page: &str, query: Option<&str>) -> Response {
     let target = match query {
         Some(q) if !q.is_empty() => format!("{ui_page}?{q}"),
@@ -2260,18 +1701,8 @@ fn ui_authorize_redirect(ui_page: &str, query: Option<&str>) -> Response {
     }
 }
 
-/// The body of `POST /authorize` and `POST /realms/{realm}/authorize`. The
-/// `Content-Type` selects the meaning (#781):
-///
-/// * `application/x-www-form-urlencoded`: an OpenID Connect authorization
-///   request from a browser (OIDC Core §3.1.2.1: the authorization endpoint
-///   MUST support GET and POST). It starts the browser flow exactly as a GET.
-/// * anything else: Hearth's JSON authorization API, decoded as before (a
-///   wrong or missing `Content-Type` keeps its `415`).
 enum AuthorizePost {
-    /// The form parameters, encoded again as a query string.
     Browser(String),
-    /// The JSON authorization request.
     Json(pb::AuthorizationRequest),
 }
 
@@ -2291,8 +1722,6 @@ where
         let bytes = axum::body::Bytes::from_request(req, state)
             .await
             .map_err(IntoResponse::into_response)?;
-        // Decode and encode again: the query string the UI page gets is then
-        // always well formed, whatever bytes the form carried.
         let query = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&bytes)
             .ok()
             .and_then(|pairs| serde_urlencoded::to_string(pairs).ok())
@@ -2310,14 +1739,6 @@ where
     }
 }
 
-/// Builds the authorization request of a non-interactive `/authorize` call —
-/// `POST /authorize` and `POST /realms/{realm}/authorize` share it, so the two
-/// cannot drift (the realm twin ignored `request_uri`, GA audit 3 round 2).
-///
-/// With `request_uri` (RFC 9126 PAR) the pushed entry is consumed —
-/// single-use — and supplies every parameter; a `client_id`
-/// in the body must match it. Otherwise the body is the request. Either way
-/// `user_id` is the authenticated caller, never the body's (HEA-1721).
 fn non_interactive_authorization_request(
     state: &AppState,
     realm_id: &RealmId,
@@ -2345,8 +1766,6 @@ fn non_interactive_authorization_request(
             }
         };
 
-        // RFC 9126 §4: if client_id is present in the request body, it MUST
-        // match the client_id stored in the PAR entry.
         if !body.client_id.is_empty() {
             let body_client_id = match uuid::Uuid::parse_str(&body.client_id) {
                 Ok(u) => ClientId::new(u),
@@ -2373,9 +1792,6 @@ fn non_interactive_authorization_request(
             }
         }
 
-        // The PAR endpoint stores `response_mode` unparsed; the browser
-        // refuses an unsupported one when it consumes the request, and so
-        // does this path (#628).
         let Ok(response_mode) = stored
             .response_mode
             .as_deref()
@@ -2419,7 +1835,6 @@ fn non_interactive_authorization_request(
                     .into_response());
             }
         };
-        // Override body-supplied user_id with the authenticated identity (HEA-1721).
         AuthorizationRequest {
             user_id: authenticated_user_id,
             ..r
@@ -2427,15 +1842,6 @@ fn non_interactive_authorization_request(
     })
 }
 
-/// Initiate an OAuth 2.0 authorization code flow.
-///
-/// A form POST (`application/x-www-form-urlencoded`) is a browser
-/// authorization request: it goes to the UI authorize page exactly as
-/// `GET /authorize` does (#781). A JSON POST is Hearth's JSON API below.
-///
-/// Requires `X-Realm-ID` header and a valid Bearer token. The token's `sub`
-/// claim determines the user on whose behalf the code is issued — the caller
-/// cannot supply an arbitrary `user_id` (HEA-1721).
 async fn authorize(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -2454,12 +1860,7 @@ async fn authorize(
         Err(e) => return e.into_response(),
     };
 
-    // HEA-1721: authenticate the caller; their token's `sub` is the authoritative
-    // user identity.  The body's `user_id` field is ignored to prevent unauthenticated
-    // account takeover via caller-supplied user IDs.
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
-    // The bearer token's claims are kept: the engine judges the client it was
-    // issued to (GA audit 3 B-1) and the factor its session proved (B2/B5).
     let (authenticated_user_id, bearer) = match super::auth::extract_user_session_auth(
         &headers,
         &state,
@@ -2478,8 +1879,6 @@ async fn authorize(
             Err(resp) => return resp,
         };
 
-    // No consent screen here: issue only for a client that needs no consent
-    // or one the user already consented to (GA audit B2).
     match state
         .identity
         .authorize_non_interactive(&realm_id, &request, &bearer)
@@ -2495,25 +1894,14 @@ async fn authorize(
     }
 }
 
-/// HTTP request body for a Pushed Authorization Request (RFC 9126).
-///
-/// Carries the client authentication fields the token endpoint accepts
-/// (RFC 9126 §2: "the same method it uses at the token endpoint"). No `Debug`:
-/// the body holds a client secret or assertion.
-// A-47 exception: RFC 6749 §3.1 — unknown request parameters are ignored, not refused.
 #[derive(serde::Deserialize)]
 struct HttpParRequest {
-    /// Optional for a `client_secret_basic` client, which may carry its
-    /// identity in the `Authorization` header alone (RFC 6749 §3.2.1).
     #[serde(default)]
     client_id: String,
-    /// `client_secret_post` (RFC 6749 §2.3.1).
     #[serde(default)]
     client_secret: Option<FormSecret>,
-    /// `private_key_jwt` (RFC 7523 §2.2).
     #[serde(default)]
     client_assertion_type: Option<String>,
-    /// `private_key_jwt` (RFC 7523 §2.2).
     #[serde(default)]
     client_assertion: Option<FormSecret>,
     redirect_uri: String,
@@ -2527,14 +1915,9 @@ struct HttpParRequest {
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
     nonce: Option<String>,
-    /// Signed JAR JWT (RFC 9101).
     request: Option<String>,
     response_mode: Option<String>,
-    /// OIDC `prompt` (`none`, `consent`). The authorize endpoint ignores a
-    /// `prompt` beside `request_uri`, so it must be pushed here.
     prompt: Option<String>,
-    /// The `organization` parameter: an organization ID or slug of the realm
-    /// (`scope-consent-integrity` design §1).
     #[serde(default)]
     organization: Option<String>,
 }
@@ -2543,7 +1926,6 @@ fn default_response_type() -> String {
     "code".to_string()
 }
 
-/// Push authorization parameters (RFC 9126) — header-realm variant.
 async fn pushed_authorization_request(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -2559,7 +1941,6 @@ async fn pushed_authorization_request(
         .into_response()
 }
 
-/// Push authorization parameters (RFC 9126) — realm-scoped via path.
 async fn realm_pushed_authorization_request(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
@@ -2576,30 +1957,6 @@ async fn realm_pushed_authorization_request(
         .into_response()
 }
 
-/// Authenticates the client pushing an authorization request (RFC 9126 §2).
-///
-/// RFC 9126 §2: a confidential client "MUST authenticate itself using the same
-/// method it uses at the token endpoint"; a public client identifies itself
-/// with `client_id` alone. The endpoint accepts exactly the methods discovery
-/// advertises in `token_endpoint_auth_methods_supported` (RFC 9126 §5):
-///
-/// - `private_key_jwt` — [`verify_assertion_client`], the `/introspect` and
-///   `/revoke` rules: the assertion's `iss`/`sub` must be the body
-///   `client_id`, and combining it with a secret is `400 invalid_request`;
-/// - `client_secret_basic` / `client_secret_post` — reconciled by
-///   [`resolve_client_credentials`] (a Basic username naming a different
-///   client than the body is `400 invalid_request`), then verified by
-///   `authenticate_confidential_client`: a public or `private_key_jwt`-only
-///   client presenting a secret it cannot hold is refused, not waved through;
-/// - `none` — accepted only for a public client: no stored secret AND no
-///   assertion key (`OAuthClient::requires_client_assertion`).
-///
-/// Every refusal is the uniform `401 invalid_client` with `WWW-Authenticate:
-/// Basic` (RFC 6749 §5.2). The work follows the caller's input, never the
-/// lookup: a presented secret costs one verification on every arm (unknown,
-/// public, confidential — a dummy hash when none is stored), and no secret
-/// costs none, as at the token endpoint. An Argon2id verification the KDF gate
-/// sheds is `503` + `Retry-After`.
 async fn verify_par_client(
     state: &AppState,
     realm_id: &RealmId,
@@ -2651,8 +2008,6 @@ async fn verify_par_client(
         .map_err(|e| client_auth_refusal(&e));
     }
 
-    // No credential (`none`): only a public client — no secret, no assertion
-    // key, no JWKS — may push on its `client_id` alone.
     match state.identity.get_client(realm_id, &client_id) {
         Ok(Some(client)) if client.is_public() => Ok(client_id),
         Ok(_) => Err(invalid_client_response()),
@@ -2669,8 +2024,6 @@ async fn par_handler(
 ) -> impl IntoResponse {
     use crate::identity::{CodeChallengeMethod, PushedAuthorizationRequest};
 
-    // Rate limit before authenticating the client, as `/token` does — from
-    // PAR's own bucket.
     if let Err(resp) = check_claimed_client_rate_limit(
         state,
         realm_id,
@@ -2682,10 +2035,6 @@ async fn par_handler(
         return resp;
     }
 
-    // RFC 9126 §2: authenticate the client before anything is stored in its
-    // name. The pushed request carries the AUTHENTICATED identity, so the
-    // engine's request-object checks (`iss` and `client_id` must name the
-    // client, RFC 9101 §6.3) bind the request object to it too.
     let client_id = match verify_par_client(state, realm_id, headers, &body).await {
         Ok(id) => id,
         Err(resp) => return resp,
@@ -2735,25 +2084,12 @@ async fn par_handler(
     }
 }
 
-/// Exchange an authorization code or refresh token for tokens.
-///
-/// Requires `X-Realm-ID` header.
-///
-/// Supports multiple grant types:
-/// - `authorization_code` (default): exchange a code for access, ID, and refresh tokens
-/// - `refresh_token`: exchange a refresh token for a new token pair
-/// - `client_credentials`: issue an access token for a confidential client
-/// - `urn:ietf:params:oauth:grant-type:device_code`: poll for device authorization
 async fn token_exchange(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     JsonOrForm(mut body): JsonOrForm<HttpTokenRequest>,
 ) -> Response {
-    // A strict `client_secret_basic` client omits body `client_id`
-    // (RFC 6749 §3.2.1) — adopt the Basic username before anything keys off
-    // the client identity, including the CORS lookup and, inside the impl,
-    // the per-client token rate limit.
     backfill_client_id(
         &headers,
         &mut body.client_id,
@@ -2761,8 +2097,6 @@ async fn token_exchange(
         body.client_assertion.as_deref(),
     );
 
-    // Parse client_id and realm_id before dispatch so CORS can be applied to
-    // every response path, including grant-type-specific error branches.
     let maybe_client_id = body.client_id.parse::<uuid::Uuid>().ok().map(ClientId::new);
     let maybe_realm_id = extract_realm_id(&headers).ok();
 
@@ -2772,7 +2106,6 @@ async fn token_exchange(
         apply_cors_to_response(&mut resp, &state, realm_id, client_id, &headers);
     }
 
-    // RFC 9449 §9: always return DPoP-Nonce so clients can use it in the next proof.
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -2789,10 +2122,6 @@ async fn token_exchange(
     resp
 }
 
-/// Inner implementation of [`token_exchange`].
-///
-/// Separated from the outer handler so that CORS application can wrap all
-/// exit paths without touching every early-return site.
 #[allow(clippy::too_many_lines)]
 async fn token_exchange_impl(
     state: Arc<AppState>,
@@ -2805,19 +2134,8 @@ async fn token_exchange_impl(
         Err(e) => return e.into_response(),
     };
 
-    // Per-IP client address, resolved through the trusted-proxy walk. Needed
-    // before the rate limiter so a request with no client identity still has
-    // a bucket to fall back on.
-    //
-    // The real peer is threaded from the outer handler via `peer_addr`; it
-    // falls back to FALLBACK_PEER only in tests that bypass
-    // `into_make_service_with_connect_info`.
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
 
-    // Rate limit before any grant-type dispatch. Prefer the per-client
-    // bucket; a request with no parseable `client_id` — the clientless
-    // `refresh_token` session-refresh shape — is bucketed by client IP so it
-    // cannot flood the endpoint unbounded (audit 2026-08-28 §4.16#8).
     let rate_limited = match body.client_id.parse::<uuid::Uuid>() {
         Ok(client_uuid) => check_token_rate_limit(&state, &realm_id, &ClientId::new(client_uuid)),
         Err(_) => check_anonymous_token_rate_limit(&state, &realm_id, &client_ip),
@@ -2826,10 +2144,6 @@ async fn token_exchange_impl(
         return resp;
     }
 
-    // A presented `client_assertion` / `client_assertion_type` is a
-    // `private_key_jwt` attempt on EVERY grant: a malformed one is refused
-    // here, before any arm can read it as absent; a well-formed one is
-    // verified by the arm (or its engine grant).
     let assertion_presented = match screen_presented_assertion(
         &headers,
         body.client_secret.as_deref(),
@@ -2842,9 +2156,6 @@ async fn token_exchange_impl(
 
     let grant_type = body.grant_type.as_deref().unwrap_or("authorization_code");
 
-    // A grant that does not authenticate the client (the jwt-bearer and
-    // magic-link grants) still never ignores a presented
-    // assertion: it must verify for the named client.
     if assertion_presented && !GRANTS_AUTHENTICATING_CLIENT.contains(&grant_type) {
         if let Err(resp) = verify_assertion_client(
             &state,
@@ -2859,7 +2170,6 @@ async fn token_exchange_impl(
         }
     }
 
-    // Extract and validate DPoP proof if present (RFC 9449).
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -2873,13 +2183,9 @@ async fn token_exchange_impl(
                 &expected_htu,
                 now_secs,
                 None,
-                None, // token endpoint: no access_token to bind yet
+                None,
             ) {
                 Ok(validated) => {
-                    // RFC 9449 §9.1: nonce is mandatory — server always issues a
-                    // DPoP-Nonce header, so the client must include it on every proof.
-                    // Two-window acceptance (current + previous) handles clock drift
-                    // across the 5-minute rotation boundary.
                     let nonce_valid = match validated.nonce.as_deref() {
                         None => false,
                         Some(n) => state
@@ -2895,8 +2201,6 @@ async fn token_exchange_impl(
                         )
                         .into_response();
                     }
-                    // #624: a grant that checks the proof key against a key
-                    // it is bound to spends the `jti` itself, after that check.
                     let engine_jti = if GRANTS_CHECKING_DPOP_BINDING.contains(&grant_type) {
                         Some(validated.jti)
                     } else {
@@ -2920,9 +2224,6 @@ async fn token_exchange_impl(
 
     match grant_type {
         "authorization_code" => {
-            // O2 (HEA-1755): confidential clients must authenticate on the
-            // code-exchange arm; public (PKCE) clients and unknown clients pass
-            // through unchanged.
             if let Err(resp) = enforce_confidential_client_auth(
                 &state,
                 &realm_id,
@@ -2957,11 +2258,8 @@ async fn token_exchange_impl(
 
             let mut request = match proto_token_exchange_to_domain(&proto_req) {
                 Ok(r) => r,
-                // The only conversion failure is a `client_id` that is not a
-                // client id: the client is not identified (RFC 6749 §5.2).
                 Err(_) => return invalid_client_response(),
             };
-            // RFC 8707: the token request's resource is checked by the grant.
             request.resource.clone_from(&body.resource);
             request.dpop_jkt = dpop_jkt.clone();
             request.client_assertion_type = body.client_assertion_type;
@@ -2998,12 +2296,6 @@ async fn token_exchange_impl(
                     .into_response();
             };
 
-            // O1 (HEA-1755): authenticate the presenting client. Confidential
-            // clients MUST supply a valid secret; public clients are identified
-            // by client_id alone. The engine binds the grant family to this
-            // authenticated identity in rotate_grant_family. Requests with no
-            // client_id and no Basic Auth (legacy session refresh) pass through
-            // unauthenticated — those grant families carry no client binding.
             let authenticated_client_id = if parse_basic_auth(&headers).is_some()
                 || !body.client_id.trim().is_empty()
                 || assertion_presented
@@ -3059,12 +2351,6 @@ async fn token_exchange_impl(
             }
         }
         "client_credentials" => {
-            // Audit §4.22#5: read `client_secret_basic` through the shared
-            // resolver instead of the request body alone. Discovery and DCR
-            // both tell clients to authenticate with the Authorization header,
-            // and this arm used to ignore it. The engine's own `None` arm on
-            // `client_secret` is `InvalidClientSecret`, so an unresolved
-            // credential still fails closed.
             let (cc_client_id, cc_client_secret) = match resolve_client_credentials(
                 &headers,
                 Some(body.client_id.as_str()),
@@ -3081,11 +2367,8 @@ async fn token_exchange_impl(
 
             let mut request = match proto_client_creds_to_domain(&proto_req) {
                 Ok(r) => r,
-                // The only conversion failure is a `client_id` that is not a
-                // client id: the client is not identified (RFC 6749 §5.2).
                 Err(_) => return invalid_client_response(),
             };
-            // RFC 8707: the token request's resource is checked by the grant.
             request.resource.clone_from(&body.resource);
             request.dpop_jkt = dpop_jkt.clone();
             request.client_assertion_type = body.client_assertion_type;
@@ -3124,9 +2407,6 @@ async fn token_exchange_impl(
             }
         }
         "urn:ietf:params:oauth:grant-type:device_code" => {
-            // RFC 8628 §3.4: the device access token request authenticates the
-            // client exactly as the `authorization_code` arm does
-            // (audit §4.19#4, §4.22#6).
             if let Err(resp) = enforce_confidential_client_auth(
                 &state,
                 &realm_id,
@@ -3223,10 +2503,7 @@ async fn token_exchange_impl(
                 Err(e) => token_error_to_response(&e).into_response(),
             }
         }
-        // RFC 8693 Token Exchange (openspec/specs/delegated-authorization/spec.md / B.4)
         "urn:ietf:params:oauth:grant-type:token-exchange" => {
-            // M2: token-exchange MUST authenticate the requesting client (RFC 8693 §2.1).
-            // Derive actor_sub from the authenticated identity, not the unauthenticated body.
             let authenticated_client_id = match verify_endpoint_client_or_assertion(
                 &state,
                 &realm_id,
@@ -3292,9 +2569,6 @@ async fn token_exchange_impl(
                 Err(e) => token_error_to_response(&e).into_response(),
             }
         }
-        // Magic-link grant — completes the passwordless flow the SDKs start
-        // with `requestMagicLink`. Previously unimplemented, so every SDK's
-        // exchange was rejected (audit 2026-08-28 §4.24#6).
         MAGIC_LINK_GRANT_TYPE => {
             let Some(link_token) = body.token.clone() else {
                 return (
@@ -3331,17 +2605,6 @@ async fn token_exchange_impl(
     }
 }
 
-// === Token Revocation (RFC 7009) ===
-
-/// POST /revoke — revokes an OAuth 2.0 token.
-///
-/// Per RFC 7009, returns 200 OK regardless of whether the token was
-/// actually revoked (to prevent information leakage). Requires client
-/// authentication via HTTP Basic Auth, body `client_id`/`client_secret`, or
-/// a `private_key_jwt` assertion (mandatory for a secretless
-/// `private_key_jwt` client), and revokes only a token issued to the
-/// authenticated client (RFC 7009 §2.1); any other token is a silent 200
-/// no-op.
 async fn token_revocation(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -3353,7 +2616,6 @@ async fn token_revocation(
         Err(e) => return e.into_response(),
     };
 
-    // Rate limit the claimed client before verifying it, as `/token` does.
     if let Err(resp) = check_claimed_client_rate_limit(
         &state,
         &realm_id,
@@ -3369,8 +2631,6 @@ async fn token_revocation(
         Err(resp) => return resp,
     };
 
-    // RFC 7009 §2.1: only a token issued to the authenticated client is
-    // revoked; any other token is a silent 200 no-op (task 26.43 follow-up).
     let request = crate::identity::TokenRevocationRequest {
         token: body.token.expose().to_string(),
         token_type_hint: body.token_type_hint,
@@ -3379,27 +2639,16 @@ async fn token_revocation(
 
     let mut resp = match state.identity.revoke_token(&realm_id, &request) {
         Ok(()) => {
-            // A successful revoke ends a session; keep the gauge consistent.
             crate::metrics::metrics().active_sessions.dec();
             StatusCode::OK.into_response()
         }
-        Err(crate::identity::IdentityError::InvalidToken) => {
-            // RFC 7009: always return 200 OK
-            StatusCode::OK.into_response()
-        }
+        Err(crate::identity::IdentityError::InvalidToken) => StatusCode::OK.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
     apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers);
     resp
 }
 
-// === Token Introspection (RFC 7662) ===
-
-/// POST /introspect — introspects an OAuth 2.0 token.
-///
-/// Returns metadata about the token including its active status. Serves
-/// confidential clients only — `client_secret_basic`, `client_secret_post` or
-/// `private_key_jwt`; a public client gets `401 invalid_client` (task 26.43).
 async fn token_introspection(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -3411,7 +2660,6 @@ async fn token_introspection(
         Err(e) => return e.into_response(),
     };
 
-    // Rate limit the claimed client before verifying it, as `/token` does.
     if let Err(resp) = check_claimed_client_rate_limit(
         &state,
         &realm_id,
@@ -3434,10 +2682,6 @@ async fn token_introspection(
     };
 
     let mut resp = match state.identity.introspect_token(&realm_id, &request) {
-        // Use the domain type directly: the domain IntrospectionResponse has
-        // #[derive(Serialize)] and always emits `active: false` for inactive
-        // tokens. The proto-generated serde omits proto3 default values (false)
-        // which would violate RFC 7662 §2.2 by leaving `active` absent.
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
@@ -3445,13 +2689,6 @@ async fn token_introspection(
     resp
 }
 
-// === Decision Endpoint (HEA-922) ===
-
-/// POST `/oauth/authorize` — per-request permission decision for Decision-mode clients.
-///
-/// Validates the bearer token and resolves live RBAC to decide whether the
-/// token holder has the requested permission.  Fail-closed: invalid tokens,
-/// missing permissions, or resolution errors all return `allowed: false`.
 async fn oauth_decide_permission(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -3475,17 +2712,10 @@ async fn oauth_decide_permission(
         }
     };
 
-    // Enforce DPoP sender-constraint for cnf-bound tokens (RFC 9449 §7.2)
-    // before resolving live RBAC. This endpoint is fail-closed: a stolen
-    // DPoP-bound token replayed as a plain Bearer must not yield an authorization
-    // decision, so DPoP failure denies (`allowed: false`) rather than leaking a
-    // distinguishable error (HEA-2031).
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
     match validate_user_token_with_dpop(&headers, &state, &realm_id, &token, method.as_str(), &htu)
     {
         Ok(_) => {}
-        // A node out of contact cannot judge the token: `503`, never a
-        // denial (cluster-consistency V2).
         Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
             return unavailable.into_response();
         }
@@ -3527,11 +2757,6 @@ async fn oauth_decide_permission(
     }
 }
 
-// === Device Authorization (RFC 8628) ===
-
-/// POST `/device_authorization` — initiates a device authorization flow.
-///
-/// Returns a device code, user code, and verification URI.
 async fn device_authorization(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3556,10 +2781,6 @@ async fn device_authorization(
         return resp;
     }
 
-    // RFC 8628 §3.1: a confidential client authenticates here exactly as it
-    // does at the token endpoint. Without this, a party holding only the
-    // client identifier ran the whole flow under that client's identity
-    // (audit §4.19#4, §4.22#6). Public clients pass through unchanged.
     if let Err(resp) = enforce_confidential_client_auth(
         &state,
         &realm_id,
@@ -3594,9 +2815,6 @@ async fn device_authorization(
     }
 }
 
-// === UserInfo endpoint (OIDC Core §5.3) ===
-
-/// GET /userinfo — returns claims about the authenticated user.
 async fn userinfo(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -3608,7 +2826,6 @@ async fn userinfo(
         Err(e) => return e.into_response(),
     };
 
-    // Extract Bearer token from Authorization header
     let Some(token) = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -3621,8 +2838,6 @@ async fn userinfo(
             .into_response();
     };
 
-    // Enforce DPoP sender-constraint for cnf-bound tokens (RFC 9449 §7.2)
-    // before handing the raw token to the identity layer (HEA-2031).
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
     if let Err(e) =
         validate_user_token_with_dpop(&headers, &state, &realm_id, token, method.as_str(), &htu)
@@ -3640,14 +2855,6 @@ async fn userinfo(
     }
 }
 
-// === Claims-based permissions endpoint ===
-
-/// `GET /v1/me/permissions` — resolves and returns the authenticated user's
-/// effective roles, groups, and permissions FRESHLY (not from the JWT).
-///
-/// The organization context is the token's `oid`; an optional `org_id` query
-/// parameter may name another organization the user is a member of (else
-/// `403`). An optional `scope` query parameter narrows the result.
 async fn me_permissions(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -3672,8 +2879,6 @@ async fn me_permissions(
             .into_response();
     };
 
-    // Validate the token AND enforce DPoP sender-constraint for cnf-bound
-    // tokens (RFC 9449 §7.2) before resolving live RBAC (HEA-2031).
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
     let claims = match validate_user_token_with_dpop(
         &headers,
@@ -3687,7 +2892,6 @@ async fn me_permissions(
         Err(e) => return e.into_response(),
     };
 
-    // Only a user's token has a user to answer for.
     let Ok(user_id) = claims.sub.parse::<UserId>() else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -3696,9 +2900,6 @@ async fn me_permissions(
             .into_response();
     };
 
-    // The organization context is the token's `oid`. An explicit `org_id`
-    // may name an organization only if the user is a member of it; otherwise
-    // it is refused, never resolved.
     let parse_org = |raw: &str| {
         uuid::Uuid::parse_str(raw.strip_prefix("org_").unwrap_or(raw))
             .ok()
@@ -3734,18 +2935,9 @@ async fn me_permissions(
         }
     };
 
-    // A suspended or archived organisation grants nothing: drop the org
-    // context so only realm-scoped authority is reported (subsystem audit
-    // 2026-09-21, finding O-2). The rule lives in the engine, so every
-    // surface applies the same one.
     let org_id = state.identity.active_org_context(&realm_id, requested);
     let scope = params.get("scope").cloned();
 
-    // The TOKEN's live authority, not the user's (GA audit 3 B-2/B-5): a
-    // third-party client's token reads only what the claim profile releases
-    // to that client — by default no roles, groups or permissions — and a
-    // scoped or delegated token no more than it carries. `scope` narrows it
-    // further.
     let authority = match state.identity.live_token_authority(
         &realm_id,
         &claims,
@@ -3779,8 +2971,6 @@ async fn self_list_consents(
         Err(e) => return e.into_response(),
     };
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
-    // The user's consents to every app are theirs to read, not a third-party
-    // app's (GA audit 3 B-5): first-party tokens only.
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
@@ -3809,8 +2999,6 @@ async fn self_list_consents(
     }
 }
 
-/// `DELETE /oauth/consents/{client_id}` — revokes the current user's
-/// consent for a specific client.
 async fn self_revoke_consent(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -3841,9 +3029,6 @@ async fn self_revoke_consent(
             .into_response();
     };
     let client_id = crate::core::ClientId::new(uuid);
-    // A third-party app may withdraw the consent the user granted IT
-    // ("disconnect"), never the user's consent to another app (GA audit 3
-    // B-5); a first-party token revokes any of the user's consents.
     let own_consent = claims
         .client_id()
         .and_then(|raw| raw.parse::<crate::core::ClientId>().ok())
@@ -3870,8 +3055,6 @@ async fn self_revoke_consent(
     }
 }
 
-/// `GET /admin/users/{id}/consents` — admin: list any user's consents in
-/// the admin's current realm.
 async fn realm_oidc_discovery(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -3893,14 +3076,11 @@ async fn realm_oidc_discovery(
         Err(e) => return e,
     };
     match state.identity.realm_oidc_discovery(&realm_id) {
-        // Serialize the domain type directly so optional fields like
-        // end_session_endpoint are included without proto schema changes.
         Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
-/// A-10: per-IP rate cap on all key-discovery endpoints.
 async fn realm_jwks(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -3927,13 +3107,6 @@ async fn realm_jwks(
     }
 }
 
-/// `GET /realms/{realm}/authorize` — browser redirect shim.
-///
-/// The OIDC discovery document advertises `authorization_endpoint` as
-/// `{issuer}/authorize`.  Browser-based PKCE clients (SPAs) redirect the
-/// user's browser here via GET.  The interactive login+consent UI lives at
-/// `/ui/realms/{realm}/oauth/authorize`, so this handler 302-redirects the
-/// browser there, preserving all query parameters.
 async fn realm_authorize_browser_redirect(
     Path(realm_name): Path<String>,
     uri: axum::http::Uri,
@@ -3944,15 +3117,9 @@ async fn realm_authorize_browser_redirect(
     )
 }
 
-/// `POST /realms/{realm}/authorize`: the realm twin of [`authorize`]. A form
-/// POST starts the browser flow as `GET /realms/{realm}/authorize` does; a
-/// JSON POST is the machine path.
 async fn realm_authorize(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    // `nest("/realms/{realm_name}")` strips the prefix from `Uri`, so the path
-    // the client signed in its DPoP proof survives only in `OriginalUri`
-    // (GA audit L8; the `realm_userinfo` twin was fixed the same way).
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     Path(realm_name): Path<String>,
@@ -3960,7 +3127,6 @@ async fn realm_authorize(
 ) -> impl IntoResponse {
     let body = match body {
         AuthorizePost::Json(body) => body,
-        // A browser form POST: the same flow as `GET /realms/{realm}/authorize`.
         AuthorizePost::Browser(query) => {
             return ui_authorize_redirect(
                 &format!("/ui/realms/{realm_name}/oauth/authorize"),
@@ -3973,10 +3139,7 @@ async fn realm_authorize(
         Err(e) => return e,
     };
 
-    // HEA-1721: authenticate the caller; their token's `sub` is the authoritative user identity.
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
-    // The bearer token's claims are kept: the engine judges the client it was
-    // issued to (GA audit 3 B-1) and the factor its session proved (B2/B5).
     let (authenticated_user_id, bearer) = match super::auth::extract_user_session_auth(
         &headers,
         &state,
@@ -3988,15 +3151,12 @@ async fn realm_authorize(
         Err(e) => return e.into_response(),
     };
 
-    // PAR (`request_uri`) and the body alike, exactly as `POST /authorize`.
     let request =
         match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
         {
             Ok(r) => r,
             Err(resp) => return resp,
         };
-    // No consent screen here: issue only for a client that needs no consent
-    // or one the user already consented to (GA audit B2).
     match state
         .identity
         .authorize_non_interactive(&realm_id, &request, &bearer)
@@ -4024,9 +3184,6 @@ async fn realm_token_exchange(
         Ok(id) => id,
         Err(e) => return e,
     };
-    // A strict `client_secret_basic` client omits body `client_id`
-    // (RFC 6749 §3.2.1) — adopt the Basic username before the rate limiter
-    // and grant dispatch key off the client identity.
     backfill_client_id(
         &headers,
         &mut body.client_id,
@@ -4034,14 +3191,8 @@ async fn realm_token_exchange(
         body.client_assertion.as_deref(),
     );
 
-    // Real peer threaded from the outer handler; FALLBACK_PEER only in tests
-    // without ConnectInfo. Resolved before the rate limiter so a request with
-    // no client identity still has a bucket.
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
 
-    // Rate limit before any grant-type dispatch — per client when one is
-    // supplied, per client IP for the clientless `refresh_token` shape that
-    // otherwise bypasses the limiter entirely (audit 2026-08-28 §4.16#8).
     let rate_limited = match body.client_id.parse::<uuid::Uuid>() {
         Ok(client_uuid) => check_token_rate_limit(&state, &realm_id, &ClientId::new(client_uuid)),
         Err(_) => check_anonymous_token_rate_limit(&state, &realm_id, &client_ip),
@@ -4050,10 +3201,6 @@ async fn realm_token_exchange(
         return resp;
     }
 
-    // A presented `client_assertion` / `client_assertion_type` is a
-    // `private_key_jwt` attempt on EVERY grant: a malformed one is refused
-    // here, before any arm can read it as absent; a well-formed one is
-    // verified by the arm (or its engine grant).
     let assertion_presented = match screen_presented_assertion(
         &headers,
         body.client_secret.as_deref(),
@@ -4065,9 +3212,6 @@ async fn realm_token_exchange(
     };
     let grant_type = body.grant_type.as_deref().unwrap_or("authorization_code");
 
-    // A grant that does not authenticate the client (the jwt-bearer and
-    // magic-link grants) still never ignores a presented
-    // assertion: it must verify for the named client.
     if assertion_presented && !GRANTS_AUTHENTICATING_CLIENT.contains(&grant_type) {
         if let Err(resp) = verify_assertion_client(
             &state,
@@ -4082,7 +3226,6 @@ async fn realm_token_exchange(
         }
     }
 
-    // Extract and validate DPoP proof if present (RFC 9449).
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -4097,12 +3240,9 @@ async fn realm_token_exchange(
                 &expected_htu,
                 now_secs,
                 None,
-                None, // token endpoint: no access_token to bind yet
+                None,
             ) {
                 Ok(validated) => {
-                    // RFC 9449 §9.1: nonce is mandatory — server always issues a
-                    // DPoP-Nonce header, so the client must include it on every proof.
-                    // Two-window acceptance (current + previous) handles clock drift.
                     let nonce_valid = match validated.nonce.as_deref() {
                         None => false,
                         Some(n) => state
@@ -4113,9 +3253,6 @@ async fn realm_token_exchange(
                             .unwrap_or_else(|| state.dpop.is_valid_nonce(n, now_secs)),
                     };
                     if !nonce_valid {
-                        // Include DPoP-Nonce in the error so the client can retry.
-                        // (The success-path DPoP-Nonce at the bottom of this fn is
-                        //  not reached on early return.)
                         let mut err_resp = token_error_to_response(
                             &crate::identity::error::IdentityError::DPopNonceInvalid,
                         )
@@ -4131,8 +3268,6 @@ async fn realm_token_exchange(
                         }
                         return err_resp;
                     }
-                    // #624: a grant that checks the proof key against a key
-                    // it is bound to spends the `jti` itself, after that check.
                     let engine_jti = if GRANTS_CHECKING_DPOP_BINDING.contains(&grant_type) {
                         Some(validated.jti)
                     } else {
@@ -4156,9 +3291,6 @@ async fn realm_token_exchange(
 
     let mut resp = match grant_type {
         "authorization_code" => {
-            // O2 (HEA-1755): confidential clients must authenticate on the
-            // code-exchange arm; public (PKCE) clients and unknown clients pass
-            // through unchanged.
             if let Err(resp) = enforce_confidential_client_auth(
                 &state,
                 &realm_id,
@@ -4190,11 +3322,8 @@ async fn realm_token_exchange(
             };
             let mut request = match proto_token_exchange_to_domain(&proto_req) {
                 Ok(r) => r,
-                // The only conversion failure is a `client_id` that is not a
-                // client id: the client is not identified (RFC 6749 §5.2).
                 Err(_) => return invalid_client_response(),
             };
-            // RFC 8707: the token request's resource is checked by the grant.
             request.resource.clone_from(&body.resource);
             request.dpop_jkt = dpop_jkt.clone();
             request.client_assertion_type = body.client_assertion_type;
@@ -4221,9 +3350,6 @@ async fn realm_token_exchange(
                 )
                     .into_response();
             };
-            // O1 (HEA-1755): authenticate the presenting client (see the
-            // header-realm handler for rationale). The engine binds the grant
-            // family to this authenticated identity in rotate_grant_family.
             let authenticated_client_id = if parse_basic_auth(&headers).is_some()
                 || !body.client_id.trim().is_empty()
                 || assertion_presented
@@ -4270,8 +3396,6 @@ async fn realm_token_exchange(
             }
         }
         "client_credentials" => {
-            // Audit §4.22#5 — same shared credential resolution as the global
-            // `/token` arm above.
             let (cc_client_id, cc_client_secret) = match resolve_client_credentials(
                 &headers,
                 Some(body.client_id.as_str()),
@@ -4287,11 +3411,8 @@ async fn realm_token_exchange(
             };
             let mut request = match proto_client_creds_to_domain(&proto_req) {
                 Ok(r) => r,
-                // The only conversion failure is a `client_id` that is not a
-                // client id: the client is not identified (RFC 6749 §5.2).
                 Err(_) => return invalid_client_response(),
             };
-            // RFC 8707: the token request's resource is checked by the grant.
             request.resource.clone_from(&body.resource);
             request.dpop_jkt = dpop_jkt.clone();
             request.client_assertion_type = body.client_assertion_type;
@@ -4321,8 +3442,6 @@ async fn realm_token_exchange(
             }
         }
         "urn:ietf:params:oauth:grant-type:device_code" => {
-            // RFC 8628 §3.4 — same rule as the header-routed twin
-            // (audit §4.19#4, §4.22#6).
             if let Err(resp) = enforce_confidential_client_auth(
                 &state,
                 &realm_id,
@@ -4405,13 +3524,7 @@ async fn realm_token_exchange(
                 Err(e) => token_error_to_response(&e).into_response(),
             }
         }
-        // RFC 8693 Token Exchange (openspec/specs/delegated-authorization/spec.md / B.4)
         "urn:ietf:params:oauth:grant-type:token-exchange" => {
-            // HEA-2024 (F1): token-exchange MUST authenticate the requesting client
-            // (RFC 8693 §2.1), exactly as the header-realm handler does. Without this
-            // the actor identity is unverified, letting any subject-token holder mint a
-            // token with an attacker-controlled `aud`/`resource`/`cnf.jkt`. Derive the
-            // `ClientId` from the authenticated identity, not the unauthenticated body.
             let authenticated_client_id = match verify_endpoint_client_or_assertion(
                 &state,
                 &realm_id,
@@ -4478,9 +3591,6 @@ async fn realm_token_exchange(
                 Err(e) => token_error_to_response(&e).into_response(),
             }
         }
-        // Magic-link grant — completes the passwordless flow the SDKs start
-        // with `requestMagicLink`. Previously unimplemented, so every SDK's
-        // exchange was rejected (audit 2026-08-28 §4.24#6).
         MAGIC_LINK_GRANT_TYPE => {
             let Some(link_token) = body.token.clone() else {
                 return (
@@ -4506,8 +3616,6 @@ async fn realm_token_exchange(
                 Err(e) => token_error_to_response(&e).into_response(),
             }
         }
-        // The same answer as the global endpoint: the RFC 6749 §5.2 code, and
-        // never the caller's own `grant_type` echoed back.
         _ => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -4518,7 +3626,6 @@ async fn realm_token_exchange(
             .into_response(),
     };
 
-    // RFC 9449 §9: always return DPoP-Nonce so clients can use it in the next proof.
     let nonce = state
         .identity
         .get_realm_dpop_nonce_secret(&realm_id)
@@ -4532,13 +3639,6 @@ async fn realm_token_exchange(
     resp
 }
 
-/// `POST /realms/{realm}/revoke` — realm-scoped twin of `/revoke`.
-///
-/// Requires client authentication and applies the same rate limit, RFC 7009
-/// semantics and §2.1 token-ownership check as the header-form twin. Before this the route read no
-/// client credentials at all, so an anonymous internet caller could destroy
-/// any session it held a token string for (audit 2026-08-28 §4.1#3,
-/// §4.19#2, §4.22#1, §4.25#1).
 async fn realm_token_revocation(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
@@ -4550,7 +3650,6 @@ async fn realm_token_revocation(
         Ok(id) => id,
         Err(e) => return e,
     };
-    // Rate limit the claimed client before verifying it, as `/token` does.
     if let Err(resp) = check_claimed_client_rate_limit(
         &state,
         &realm_id,
@@ -4566,8 +3665,6 @@ async fn realm_token_revocation(
         Err(resp) => return resp,
     };
 
-    // RFC 7009 §2.1: only a token issued to the authenticated client is
-    // revoked; any other token is a silent 200 no-op (task 26.43 follow-up).
     let request = crate::identity::TokenRevocationRequest {
         token: body.token.expose().to_string(),
         token_type_hint: body.token_type_hint,
@@ -4575,28 +3672,16 @@ async fn realm_token_revocation(
     };
     let mut resp = match state.identity.revoke_token(&realm_id, &request) {
         Ok(()) => {
-            // A successful revoke ends a session; keep the gauge consistent.
             crate::metrics::metrics().active_sessions.dec();
             StatusCode::OK.into_response()
         }
-        Err(crate::identity::IdentityError::InvalidToken) => {
-            // RFC 7009: always return 200 OK
-            StatusCode::OK.into_response()
-        }
+        Err(crate::identity::IdentityError::InvalidToken) => StatusCode::OK.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
     apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers);
     resp
 }
 
-/// `POST /realms/{realm}/introspect` — realm-scoped twin of `/introspect`.
-///
-/// Requires confidential-client authentication (task 26.43), applies the
-/// RFC 7662 §2 audience restriction via `introspecting_client_id`, and
-/// answers with the same
-/// wire format as the header-form twin — the domain type always emits
-/// `active: false` for inactive tokens, where the previous proto3
-/// serialization omitted it (audit 2026-08-28 §4.1#3, §4.1#4).
 async fn realm_token_introspection(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
@@ -4608,7 +3693,6 @@ async fn realm_token_introspection(
         Ok(id) => id,
         Err(e) => return e,
     };
-    // Rate limit the claimed client before verifying it, as `/token` does.
     if let Err(resp) = check_claimed_client_rate_limit(
         &state,
         &realm_id,
@@ -4641,9 +3725,6 @@ async fn realm_userinfo(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
     method: axum::http::Method,
-    // Realm routes are nested under `/realms/{realm_name}`; the plain `Uri`
-    // extractor strips that prefix, so use `OriginalUri` to reconstruct the
-    // full request path a DPoP client signs into its `htu` claim.
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
@@ -4662,8 +3743,6 @@ async fn realm_userinfo(
         )
             .into_response();
     };
-    // Enforce DPoP sender-constraint for cnf-bound tokens (RFC 9449 §7.2)
-    // before handing the raw token to the identity layer (HEA-2031).
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
     if let Err(e) =
         validate_user_token_with_dpop(&headers, &state, &realm_id, token, method.as_str(), &htu)
@@ -4708,8 +3787,6 @@ async fn realm_device_authorization(
     if let Err(resp) = check_token_rate_limit(&state, &realm_id, &client_id) {
         return resp;
     }
-    // RFC 8628 §3.1 — same confidential-client rule as the header-routed twin
-    // (audit §4.19#4, §4.22#6).
     if let Err(resp) = enforce_confidential_client_auth(
         &state,
         &realm_id,
@@ -4745,8 +3822,6 @@ async fn realm_device_authorization(
     }
 }
 
-/// Builds the RFC 7591 §3.2.2 `invalid_client_metadata` rejection for a
-/// dynamic registration whose metadata this server cannot honour.
 fn dcr_invalid_metadata(description: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -4802,10 +3877,6 @@ async fn realm_register_client_dynamic(
                 Ok(t) => t,
                 Err((status, body)) => return (status, body).into_response(),
             };
-            // Enforce the DPoP sender-constraint (RFC 9449 §7.2) for cnf-bound
-            // initial-access-tokens (HEA-2039). Nested route ⇒ `OriginalUri`
-            // preserves the `/realms/{name}` prefix so a legitimate proof's
-            // `htu` matches the full request path.
             let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
             let claims = match validate_user_token_with_dpop(
                 &headers,
@@ -4816,7 +3887,6 @@ async fn realm_register_client_dynamic(
                 &htu,
             ) {
                 Ok(claims) => claims,
-                // A node out of contact answers `503`, not `401` (V2).
                 Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
                     return unavailable.into_response();
                 }
@@ -4836,8 +3906,6 @@ async fn realm_register_client_dynamic(
             }
         }
     }
-    // RFC 7591 §2 key and client-authentication metadata. This route
-    // registers a public (`none`) client by default, as it always has.
     let mut body = body;
     let extras = {
         let mut keys_only = serde_json::Map::new();
@@ -4880,12 +3948,6 @@ async fn realm_register_client_dynamic(
                 .collect()
         })
         .unwrap_or_default();
-    // Audit §4.22#9: honour the RFC 7591 `grant_types` metadata instead of
-    // silently overwriting it with `authorization_code`. A grant type this
-    // deployment does not support is refused with `invalid_client_metadata`
-    // (RFC 7591 §3.2.2) rather than narrowed to something the caller did not
-    // ask for — silent narrowing hands back a client that cannot run the flow
-    // it registered for.
     let grant_types: Vec<String> = match body.get("grant_types") {
         None | Some(serde_json::Value::Null) => vec!["authorization_code".to_string()],
         Some(serde_json::Value::Array(items)) => {
@@ -4911,8 +3973,6 @@ async fn realm_register_client_dynamic(
         }
         Some(_) => return dcr_invalid_metadata("grant_types must be an array of strings"),
     };
-    // OIDC Registration §2: omitted (or null) means RS256; anything but
-    // RS256/EdDSA is refused rather than narrowed (task 26.55).
     let requested_id_token_alg = match body.get("id_token_signed_response_alg") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(alg)) => Some(alg.as_str()),
@@ -4951,23 +4011,15 @@ async fn realm_register_client_dynamic(
         id_token_signed_response_alg: Some(id_token_signed_response_alg),
         dpop_bound_access_tokens: extras.dpop_bound_access_tokens,
         mfa_required: None,
-        // RFC 7591 has no such metadata: a registered client always needs
-        // PKCE (#780).
         require_pkce: true,
     };
     match state.identity.register_client(&realm_id, &request) {
         Ok(client) => {
-            // Audit §4.22#9: every token-endpoint arm parses `client_id` with
-            // `uuid::Uuid::parse_str`. The `ClientId` `Display` impl prefixes
-            // the UUID (`client_<uuid>`), so rendering it here handed back an
-            // id that could never authenticate. Emit the bare UUID, matching
-            // the global `POST /register` response.
             let mut resp = serde_json::json!({
                 "client_id": client.client_id().as_uuid().to_string(),
                 "client_name": client.client_name(),
                 "redirect_uris": client.redirect_uris(),
                 "grant_types": client.grant_types(),
-                // RFC 7591 §3.2.1: echo registered metadata, defaults included.
                 "id_token_signed_response_alg": client.id_token_signed_response_alg().as_str(),
                 "token_endpoint_auth_method": auth_method.as_str(),
             });
@@ -4990,8 +4042,6 @@ async fn realm_register_client_dynamic(
     }
 }
 
-/// Tokens, client secrets, passwords and assertions in OAuth request bodies
-/// are wiped on drop and never printed by `Debug` (GA audit L20).
 #[cfg(test)]
 mod secret_field_tests {
     use super::*;
@@ -5057,7 +4107,6 @@ mod secret_field_tests {
 
     #[test]
     fn par_request_client_credentials_are_zeroized() {
-        // `HttpParRequest` implements no `Debug`; only the wipe needs pinning.
         let body: HttpParRequest = serde_urlencoded::from_str(&format!(
             "redirect_uri=https%3A%2F%2Fapp.test%2Fcb&{CLIENT_AUTH}"
         ))

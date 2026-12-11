@@ -1,9 +1,3 @@
-//! Webhook management handlers for the admin UI.
-//!
-//! The pages use the webhook engine: the same store as the REST API
-//! (`/admin/webhooks`) and the webhook dispatcher. They used the identity
-//! engine's webhook store, which nothing delivers from (#617).
-
 use super::*;
 use crate::audit::AuditAction;
 use crate::core::{FormSecret, WebhookId};
@@ -13,11 +7,6 @@ use crate::webhook::{
     MIN_SECRET_LEN,
 };
 
-// ---------------------------------------------------------------------------
-// View models
-// ---------------------------------------------------------------------------
-
-/// A row in the webhooks list table.
 pub struct WebhookRow {
     pub id: String,
     pub url: String,
@@ -26,16 +15,11 @@ pub struct WebhookRow {
     pub last_delivery: Option<DeliveryRow>,
 }
 
-/// Summary of the most recent delivery attempt for a webhook.
 pub struct DeliveryRow {
     pub success: bool,
     pub status_code: String,
     pub timestamp_display: String,
 }
-
-// ---------------------------------------------------------------------------
-// List
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/webhooks/list.html")]
@@ -61,25 +45,18 @@ struct WebhookListTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Query params accepted by the webhook list page.
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct WebhookListParams {
     pub flash: Option<String>,
-    /// 1-based page number.
     pub page: Option<u32>,
-    /// Items per page (allowlist: 5/10/25/50/100; defaults to 25).
     pub per_page: Option<u32>,
-    /// Search query over webhook URL. Supports exact/glob/substring.
     pub q: Option<String>,
-    /// Column to sort by: `url`. Unknown values → no sort.
     pub sort: Option<String>,
-    /// Sort direction: `asc` | `desc`. Defaults to `asc`.
     pub dir: Option<String>,
 }
 
 impl WebhookListParams {}
 
-/// `GET /ui/admin/realms/{realm}/webhooks` — lists registered webhooks.
 pub async fn admin_webhooks_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -117,7 +94,6 @@ pub async fn admin_webhooks_list(
     subscriptions.sort_by_key(|s| s.created_at);
 
     let base_url = format!("/ui/admin/realms/{realm_name}/webhooks");
-    // Collect into owned rows before slicing.
     let mut webhook_rows: Vec<WebhookRow> = subscriptions
         .into_iter()
         .map(|sub| WebhookRow {
@@ -155,7 +131,6 @@ pub async fn admin_webhooks_list(
     let offset = ((params.page.unwrap_or(1).saturating_sub(1)) as usize) * per;
     let start = offset.min(webhook_rows.len());
     let end_idx = (start + per).min(webhook_rows.len());
-    // Drain the slice window out of the vec to avoid requiring Clone on WebhookRow.
     let page_webhooks: Vec<WebhookRow> = webhook_rows.drain(start..end_idx).collect();
     let mock_page = crate::core::PagedResult::new(page_webhooks, total, offset as u64, per as u32);
     let preserved = super::pagination::join_params(&[
@@ -189,23 +164,13 @@ pub async fn admin_webhooks_list(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Event type constants (shown as checkboxes in the create form)
-// ---------------------------------------------------------------------------
-
 pub struct WebhookEventType {
     pub value: String,
     pub description: Option<String>,
-    /// Whether this event type is already in the form's subscription list.
-    /// Precomputed so templates avoid runtime `contains` with borrowed args.
     pub is_subscribed: bool,
 }
 
-/// The event types that the create and edit forms offer: the form name, the
-/// audit action that the subscription matches, and a description. The
-/// dispatcher matches audit actions, so each form name must map to one.
 const EVENT_TYPES: &[(&str, AuditAction, &str)] = &[
-    // ── Identity events ──────────────────────────────────────────────────
     ("user.created", AuditAction::UserCreated, "User was created"),
     (
         "user.updated",
@@ -238,9 +203,6 @@ const EVENT_TYPES: &[(&str, AuditAction, &str)] = &[
         AuditAction::CredentialChanged,
         "User changed their password",
     ),
-    // ── Security events (A-7) ────────────────────────────────────────────
-    // Wire these to SIEM, Slack, or a custom WAF via `security.*`. The
-    // audit actions are the ones the `abuse-prevention` spec (A-7) names.
     (
         "security.login_failed",
         AuditAction::LoginFailed,
@@ -268,9 +230,6 @@ const EVENT_TYPES: &[(&str, AuditAction, &str)] = &[
     ),
 ];
 
-/// The form checkboxes. A subscribed name that the form does not offer (an
-/// audit action's wire key, from a subscription that the REST API made)
-/// gets a checked box of its own, so an edit keeps it.
 fn available_event_types(subscribed: &[String]) -> Vec<WebhookEventType> {
     let offered = EVENT_TYPES.iter().map(|(value, _, desc)| WebhookEventType {
         is_subscribed: subscribed.iter().any(|s| s == value),
@@ -288,8 +247,6 @@ fn available_event_types(subscribed: &[String]) -> Vec<WebhookEventType> {
     offered.chain(kept).collect()
 }
 
-/// The audit actions for the form's event names. A name that the form does
-/// not offer must be an audit action's wire key.
 fn parse_events(names: &[String]) -> Result<Vec<AuditAction>, String> {
     let mut actions = Vec::with_capacity(names.len());
     for name in names {
@@ -306,8 +263,6 @@ fn parse_events(names: &[String]) -> Result<Vec<AuditAction>, String> {
     Ok(actions)
 }
 
-/// The form names of a subscription's audit actions: the event type that
-/// the form offers for the action, else the action's wire key.
 fn event_names(actions: &[AuditAction]) -> Vec<String> {
     actions
         .iter()
@@ -322,10 +277,6 @@ fn event_names(actions: &[AuditAction]) -> Vec<String> {
         })
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// Create form
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/webhooks/new.html")]
@@ -351,7 +302,6 @@ struct WebhookNewTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/realms/{realm}/webhooks/new` — render create form.
 pub async fn admin_webhook_create_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -380,24 +330,16 @@ pub async fn admin_webhook_create_form(
     })
 }
 
-/// Form body for creating or editing a webhook.
 #[derive(Debug, Default)]
 pub struct WebhookForm {
     pub url: String,
     pub secret: FormSecret,
-    /// Checked event type checkboxes — may appear multiple times.
     pub events: Vec<String>,
-    /// Checkbox: present means enabled.
     pub enabled: Option<String>,
     pub csrf: String,
 }
 
 impl WebhookForm {
-    /// Reads the form body. Each ticked event checkbox repeats the `events`
-    /// key, which `serde_urlencoded` refuses, so the form answered `400`
-    /// whenever a box was ticked. The secret's value moves into the
-    /// `FormSecret`, so no plain copy of it is left behind. For each other
-    /// field the first value counts.
     fn read(body: &[u8]) -> Self {
         let mut form = Self::default();
         for (key, value) in form_urlencoded::parse(body).into_owned() {
@@ -425,7 +367,6 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for WebhookForm {
     }
 }
 
-/// `POST /ui/admin/realms/{realm}/webhooks/new` — create a webhook.
 pub async fn admin_webhook_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -511,11 +452,6 @@ pub async fn admin_webhook_create_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Delete
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/realms/{realm}/webhooks/{id}/delete` — delete a webhook.
 pub async fn admin_webhook_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -564,11 +500,6 @@ pub async fn admin_webhook_delete(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Test (fire event to existing webhook)
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/realms/{realm}/webhooks/{id}/test` — fire a test event to an existing webhook.
 pub async fn admin_webhook_test(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -607,11 +538,6 @@ pub async fn admin_webhook_test(
     .into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Test-ping JSON endpoint (pre-save test from the create form)
-// ---------------------------------------------------------------------------
-
-/// Minimal JSON body for the pre-save test-ping endpoint.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestPingBody {
@@ -620,22 +546,12 @@ pub struct TestPingBody {
     pub secret: Option<FormSecret>,
 }
 
-/// `POST /ui/admin/realms/{realm}/webhooks/test-ping` — fires a synthetic ping
-/// to an arbitrary URL (used by the new-webhook form before saving).
-///
-/// Returns `application/json` with `{"success": bool, "message": "..."}` so
-/// the caller can display the result inline.
-///
-/// Returns HTTP 422 when the SSRF guard rejects the URL (non-`https://` scheme
-/// or destination resolves to a private/reserved IP).
 pub async fn admin_webhook_test_ping(
     RequireAdmin(_session): RequireAdmin,
     _csrf: RequireCsrf,
     AxumPath(_realm_name): AxumPath<String>,
     axum::Json(body): axum::Json<TestPingBody>,
 ) -> Response {
-    // SSRF guard: enforce https-only and block private/reserved destinations.
-    // Runs in spawn_blocking because check_webhook_url does DNS resolution.
     let url_to_check = body.url.clone();
     let ssrf_result =
         tokio::task::spawn_blocking(move || crate::webhook::ssrf::check_webhook_url(&url_to_check))
@@ -665,10 +581,6 @@ pub async fn admin_webhook_test_ping(
     .into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Edit
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/webhooks/edit.html")]
 #[allow(dead_code)]
@@ -694,7 +606,6 @@ struct WebhookEditTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/realms/{realm}/webhooks/{id}/edit` — pre-populated edit form.
 pub async fn admin_webhook_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -724,8 +635,6 @@ pub async fn admin_webhook_edit_form(
         webhook_id: sub.id.as_uuid().to_string(),
         realm_name: target.0.name().to_string(),
         form_url: sub.url.clone(),
-        // The stored secret is never sent back to the browser. An empty
-        // field keeps it.
         form_secret: String::new(),
         form_enabled: sub.enabled,
         available_event_types: available_event_types(&subscribed),
@@ -745,7 +654,6 @@ pub async fn admin_webhook_edit_form(
     })
 }
 
-/// `POST /ui/admin/realms/{realm}/webhooks/{id}/edit` — save webhook changes.
 pub async fn admin_webhook_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -797,7 +705,6 @@ pub async fn admin_webhook_edit_submit(
     if form.url.trim().is_empty() {
         return render_form_error("Endpoint URL is required.".to_string());
     }
-    // An empty secret field keeps the stored secret.
     if !form.secret.is_empty() && form.secret.len() < MIN_SECRET_LEN {
         return render_form_error(secret_too_short());
     }
@@ -841,11 +748,6 @@ pub async fn admin_webhook_edit_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-/// The webhook store, or the error page when the server has none.
 fn webhook_engine(state: &WebState) -> Result<Arc<dyn WebhookEngine>, Response> {
     state.webhook.clone().ok_or_else(|| {
         tracing::warn!("admin UI webhook page: the server has no webhook engine");
@@ -853,8 +755,6 @@ fn webhook_engine(state: &WebState) -> Result<Arc<dyn WebhookEngine>, Response> 
     })
 }
 
-/// Archival is a freeze: webhooks of a realm that is not active do not
-/// change (audit 2026-08-28 §4.20#5).
 fn require_active_realm(target: &TargetRealm) -> Result<(), String> {
     if matches!(target.0.status(), RealmStatus::Active) {
         Ok(())
@@ -863,8 +763,6 @@ fn require_active_realm(target: &TargetRealm) -> Result<(), String> {
     }
 }
 
-/// The SSRF check that the REST API applies at registration (F3/HEA-1651).
-/// It resolves DNS, so it runs on the blocking pool.
 async fn check_url(url: &str) -> Result<(), String> {
     let url = url.to_string();
     match tokio::task::spawn_blocking(move || crate::webhook::ssrf::check_webhook_url(&url)).await {
@@ -896,9 +794,6 @@ async fn fire_test_ping_result(url: &str, secret: Option<&str>) -> (bool, String
     let url = url.to_string();
     let secret = secret.map(ToString::to_string);
     tokio::task::spawn_blocking(move || {
-        // Defense-in-depth: re-check SSRF inside the blocking task so any
-        // future call path that bypasses the handler-level guard is still
-        // protected (e.g. DNS rebinding between the two checks).
         if let Err(e) = crate::webhook::ssrf::check_webhook_url(&url) {
             return (false, format!("Blocked: {e}"));
         }
@@ -912,10 +807,6 @@ async fn fire_test_ping_result(url: &str, secret: Option<&str>) -> (bool, String
             Ok(b) => b,
             Err(e) => return (false, format!("Failed to build payload: {e}")),
         };
-        // ssrf_agent SSRF-validates the connect-time DNS lookup, closing the
-        // DNS-rebinding TOCTOU left open by the pre-flight check_webhook_url
-        // above (W1 residual risk, HEA-1762). This admin test-ping is a fourth
-        // webhook egress path and must be guarded like the other three.
         let config = ureq::config::Config::builder()
             .timeout_connect(Some(std::time::Duration::from_secs(5)))
             .timeout_global(Some(std::time::Duration::from_secs(10)))
@@ -928,7 +819,6 @@ async fn fire_test_ping_result(url: &str, secret: Option<&str>) -> (bool, String
             .header("Content-Type", "application/json")
             .header("User-Agent", "Hearth-Webhook/1.0");
 
-        // Sign with HMAC-SHA256 when a secret is configured.
         if let Some(s) = &secret {
             use hmac::{Hmac, Mac};
             use sha2::Sha256;
@@ -957,8 +847,6 @@ async fn fire_test_ping_result(url: &str, secret: Option<&str>) -> (bool, String
     .unwrap_or((false, "Delivery task panicked".to_string()))
 }
 
-/// Webhook signing secrets are wiped on drop and never printed by `Debug`
-/// (GA audit L20).
 #[cfg(test)]
 mod secret_field_tests {
     use super::*;
@@ -976,8 +864,6 @@ mod secret_field_tests {
         assert_redacted(&format!("{form:?}"));
     }
 
-    /// One ticked box sends `events` once; two send it twice. Both must
-    /// read (#617: the serde form refused both with `400`).
     #[test]
     fn webhook_form_keeps_every_ticked_event() {
         let one = WebhookForm::read(b"url=u&events=security.login_failed&_csrf=c");

@@ -1,19 +1,3 @@
-//! Agent management endpoints (A.3, A.4, A.7 — openspec/specs/agent-identity/spec.md Phase A).
-//!
-//! Routes:
-//!   GET  /.well-known/agent.json          — Agent Card (by `?agent_id=`)
-//!   GET  /v1/agents                       — list agents
-//!   POST /v1/agents                       — create agent
-//!   GET  /v1/agents/{id}                  — get agent
-//!   PATCH /v1/agents/{id}                 — update agent
-//!   DELETE /v1/agents/{id}                — delete agent
-//!   POST /v1/agents/{id}/suspend          — suspend agent (reversible)
-//!   POST /v1/agents/{id}/reactivate       — reactivate a suspended agent
-//!   POST /v1/agents/{id}/revoke           — revoke agent (terminal)
-//!   POST /v1/agents/{id}/credentials/keys — issue API key
-//!   GET  /v1/agents/{id}/credentials      — list credentials
-//!   DELETE /v1/agents/{id}/credentials/{cred_id} — revoke credential
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -33,9 +17,6 @@ use super::{
     identity_error_to_response, AppState,
 };
 
-/// Registers all agent routes (Phase A).
-///
-/// Called from the main router only when `agent_auth.capabilities.identity = true`.
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
@@ -56,9 +37,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
-// ── Wire types ───────────────────────────────────────────────────────────────
-
-/// JSON representation of an agent (no secrets).
 #[derive(Serialize)]
 struct AgentResponse {
     id: String,
@@ -81,7 +59,6 @@ struct AgentOwnerWire {
     id: String,
 }
 
-/// JSON representation of an agent credential (no secret material).
 #[derive(Serialize)]
 struct CredentialResponse {
     id: String,
@@ -92,20 +69,16 @@ struct CredentialResponse {
     revoked_at: Option<i64>,
 }
 
-/// Agent Card per A2A protocol spec (A.4).
 #[derive(Serialize)]
 struct AgentCard {
     name: String,
     description: String,
-    /// The agent's endpoint; left out for an agent that has none (#632).
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     capabilities: Vec<String>,
     authentication: Vec<&'static str>,
     version: u32,
 }
-
-// ── Converters ───────────────────────────────────────────────────────────────
 
 fn agent_to_wire(a: &crate::identity::Agent) -> AgentResponse {
     let (owner_type, owner_id) = match a.owner() {
@@ -149,17 +122,11 @@ fn cred_to_wire(c: &crate::identity::AgentCredential) -> CredentialResponse {
     }
 }
 
-// ── Handlers ─────────────────────────────────────────────────────────────────
-
 #[derive(Deserialize)]
 struct AgentCardQuery {
     agent_id: Option<String>,
 }
 
-/// `GET /.well-known/agent.json?agent_id={id}`
-///
-/// Returns the Agent Card for the specified agent. No secret material.
-/// Requires authentication per HEA-1414 security remediation.
 async fn agent_card(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -169,10 +136,6 @@ async fn agent_card(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // `extract_admin_auth` admits every `hearth.*.admin` sub-admin; every other
-    // handler in this module names `hearth.agents.admin`, this one named
-    // nothing, so a `hearth.clients.admin` token read agent cards
-    // (audit 2026-08-28 §4.1#9).
     if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
         return e.into_response();
     }
@@ -253,7 +216,6 @@ fn default_delegation_depth() -> u8 {
     1
 }
 
-/// `POST /v1/agents`
 async fn create_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -309,31 +271,16 @@ async fn create_agent(
     }
 }
 
-/// Query parameters for `GET /v1/agents`.
-///
-/// openspec/specs/agent-identity/spec.md requires the list endpoint to filter by `owner_id`,
-/// `status` and capability, and to paginate with the same cursor pattern as
-/// every other list endpoint. The handler previously passed
-/// `ListAgentsQuery::default()` and a fixed limit of 100 with no extractor at
-/// all, so none of that was reachable and a realm with more than 100 agents
-/// could not be enumerated past the first page.
 #[derive(Debug, Default, Deserialize)]
 struct ListAgentsParams {
-    /// `user` or `organization`; defaults to `user` when only `owner_id` is given.
     owner_type: Option<String>,
-    /// UUID of the owning user or organization.
     owner_id: Option<String>,
-    /// `active`, `suspended`, or `revoked`.
     status: Option<String>,
-    /// Exact capability URI the agent must declare.
     capability: Option<String>,
-    /// Opaque cursor from a previous page's `next_cursor`.
     cursor: Option<String>,
-    /// Page size. Defaults to 100; the engine caps it.
     limit: Option<usize>,
 }
 
-/// Parses `?status=` into an [`AgentStatus`].
 fn parse_agent_status(s: &str) -> Option<AgentStatus> {
     match s {
         "active" => Some(AgentStatus::Active),
@@ -343,7 +290,6 @@ fn parse_agent_status(s: &str) -> Option<AgentStatus> {
     }
 }
 
-/// `GET /v1/agents`
 async fn list_agents(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -358,8 +304,6 @@ async fn list_agents(
     }
     let realm_id = auth.realm_id;
 
-    // An unparseable filter is a client error, not a silently wider listing:
-    // answering 200 with every agent in the realm would be the fail-open shape.
     let owner = match &params.owner_id {
         Some(oid) => {
             let kind = params.owner_type.as_deref().unwrap_or("user");
@@ -423,7 +367,6 @@ async fn list_agents(
     }
 }
 
-/// `GET /v1/agents/{id}`
 async fn get_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -478,11 +421,9 @@ struct UpdateAgentBody {
     description: Option<String>,
     capabilities: Option<Vec<String>>,
     max_delegation_depth: Option<u8>,
-    /// An empty string clears the endpoint.
     endpoint_url: Option<String>,
 }
 
-/// `PATCH /v1/agents/{id}`
 async fn update_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -537,7 +478,6 @@ async fn update_agent(
     }
 }
 
-/// `DELETE /v1/agents/{id}`
 async fn delete_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -579,7 +519,6 @@ async fn delete_agent(
     }
 }
 
-/// The `AgentStatus` transitions openspec/specs/agent-identity/spec.md makes normative.
 #[derive(Clone, Copy)]
 enum LifecycleTransition {
     Suspend,
@@ -588,7 +527,6 @@ enum LifecycleTransition {
 }
 
 impl LifecycleTransition {
-    /// Route segment, used for tracing only.
     fn name(self) -> &'static str {
         match self {
             Self::Suspend => "suspend",
@@ -598,27 +536,6 @@ impl LifecycleTransition {
     }
 }
 
-/// Shared body for `POST /v1/agents/{id}/{suspend,reactivate,revoke}`.
-///
-/// openspec/specs/agent-identity/spec.md makes the state machine normative — `Active → Suspended
-/// → Active` (reversible) and `Active|Suspended → Revoked` (terminal) — and
-/// twelve enforcement points in the identity engine refuse a non-`Active`
-/// agent (AAT issue/validate/derive, approval create/approve, SPIFFE SVID
-/// validation, transaction-token requester and target, token-exchange actor
-/// and `act` chain, the delegation-depth ceiling, and API-key issuance).
-/// Until these routes existed no protocol could enter either state: the engine
-/// methods' only production caller was the abuse monitor's auto-suspension, so
-/// an operator whose agent key leaked could revoke one credential or delete the
-/// agent outright and nothing in between (subsystem audit 2026-09-21,
-/// finding A-1).
-///
-/// Gated on `hearth.agents.admin` like every other handler in this module. The
-/// realm is taken from the caller's own token, never from the path, so an
-/// agent in another realm resolves to `AgentNotFound` (404). Each transition
-/// emits its audit event from the engine (`AgentSuspended`,
-/// `AgentReactivated`, `AgentRevoked`); `AgentRevoked` carries the
-/// `FailOperation` failure policy, so an unrecorded revocation fails the
-/// request instead of silently succeeding.
 async fn agent_lifecycle_transition(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -675,7 +592,6 @@ async fn agent_lifecycle_transition(
     }
 }
 
-/// `POST /v1/agents/{id}/suspend` — `Active → Suspended` (reversible).
 async fn suspend_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -684,9 +600,6 @@ async fn suspend_agent(
     agent_lifecycle_transition(&state, &headers, &id, LifecycleTransition::Suspend).await
 }
 
-/// `POST /v1/agents/{id}/reactivate` — `Suspended → Active`.
-///
-/// Refused with `403` for a revoked agent: §1.2 makes revocation terminal.
 async fn reactivate_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -695,9 +608,6 @@ async fn reactivate_agent(
     agent_lifecycle_transition(&state, &headers, &id, LifecycleTransition::Reactivate).await
 }
 
-/// `POST /v1/agents/{id}/revoke` — `Active|Suspended → Revoked` (terminal).
-///
-/// Idempotent: revoking an already-revoked agent answers `200`.
 async fn revoke_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -712,7 +622,6 @@ struct CreateApiKeyBody {
     label: String,
 }
 
-/// `POST /v1/agents/{id}/credentials/keys`
 async fn create_api_key(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -755,7 +664,6 @@ async fn create_api_key(
         Ok(resp) => {
             let body = serde_json::json!({
                 "credential": cred_to_wire(&resp.credential),
-                // Show-once: included only in this response.
                 "key": resp.plaintext_key.expose_once(),
             });
             (StatusCode::CREATED, Json(body)).into_response()
@@ -764,7 +672,6 @@ async fn create_api_key(
     }
 }
 
-/// `GET /v1/agents/{id}/credentials`
 async fn list_credentials(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -807,7 +714,6 @@ async fn list_credentials(
     }
 }
 
-/// `DELETE /v1/agents/{id}/credentials/{cred_id}`
 async fn revoke_credential(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -858,8 +764,6 @@ async fn revoke_credential(
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn parse_owner(owner_type: &str, owner_id: &str) -> Result<AgentOwner, &'static str> {
     let uuid = uuid::Uuid::parse_str(owner_id).map_err(|_| "invalid owner_id: must be a UUID")?;

@@ -1,14 +1,3 @@
-//! SCIM optimistic-concurrency support: `If-Match` precondition checking
-//! and ETag-bearing resource responses (RFC 7644 §3.14, RFC 7232 §3.1).
-//!
-//! Hearth emits weak ETags of the form `W/"<updated_at-micros>"`. A SCIM
-//! client (Okta, Azure AD) echoes the exact validator it last received in
-//! an `If-Match` header on a subsequent `PUT`/`PATCH`/`DELETE`. If the
-//! resource has since changed, its current validator differs and the write
-//! is rejected with `412 Precondition Failed` — so a concurrent update
-//! made against a stale copy fails loudly instead of silently clobbering
-//! the newer state.
-
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -16,10 +5,6 @@ use serde::Serialize;
 
 use crate::protocol::scim::error::ScimError;
 
-/// Reduces an ETag to its opaque tag, stripping the optional weak-validator
-/// prefix (`W/`) and the surrounding double quotes. This lets a weak ETag
-/// compare equal to the same tag echoed back by a client regardless of
-/// quoting, which is the pragmatic comparison SCIM deployments rely on.
 fn normalize(tag: &str) -> &str {
     let t = tag.trim();
     let t = t.strip_prefix("W/").unwrap_or(t);
@@ -27,16 +12,6 @@ fn normalize(tag: &str) -> &str {
     t.strip_suffix('"').unwrap_or(t)
 }
 
-/// Enforces an inbound `If-Match` precondition against a resource's current
-/// version.
-///
-/// * No `If-Match` header → `Ok(())` (the client did not request a
-///   precondition; the write proceeds unconditionally).
-/// * `If-Match: *` → matches any existing resource → `Ok(())`. Callers
-///   MUST have already confirmed the resource exists.
-/// * Any comma-separated validator equal to `current_version` (ignoring the
-///   weak-validator prefix and quoting) → `Ok(())`.
-/// * Otherwise → `Err` with `412 Precondition Failed`.
 pub fn check_if_match(headers: &HeaderMap, current_version: &str) -> Result<(), ScimError> {
     let Some(raw) = headers.get(header::IF_MATCH) else {
         return Ok(());
@@ -57,10 +32,6 @@ pub fn check_if_match(headers: &HeaderMap, current_version: &str) -> Result<(), 
     ))
 }
 
-/// Builds a `200 OK` SCIM resource response carrying the resource's ETag
-/// header and the `application/scim+json` content type. Every single-
-/// resource read/update response goes through here so the ETag a client
-/// needs for its next conditional write is always present.
 pub fn resource_response<T: Serialize>(body: &T, version: &str) -> Response {
     let mut resp = Json(body).into_response();
     if let Ok(v) = HeaderValue::from_str(version) {
@@ -100,7 +71,6 @@ mod tests {
 
     #[test]
     fn strong_form_of_weak_etag_passes() {
-        // Client dropped the `W/` prefix; the opaque tag still matches.
         assert!(check_if_match(&hdrs(Some("\"42\"")), "W/\"42\"").is_ok());
     }
 

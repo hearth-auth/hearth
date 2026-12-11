@@ -1,10 +1,6 @@
-//! OAuth/OIDC type conversions: domain <-> proto wire types.
-
 use crate::core::{ClientId, UserId};
 use crate::identity::{self as domain, CodeChallengeMethod};
 use crate::protocol::proto::identity::v1 as pb;
-
-// ==================== OAuthClient ====================
 
 impl From<&domain::OAuthClient> for pb::OAuthClient {
     fn from(c: &domain::OAuthClient) -> Self {
@@ -27,17 +23,11 @@ impl From<&domain::OAuthClient> for pb::OAuthClient {
             id_token_signed_response_alg: c.id_token_signed_response_alg().as_str().to_string(),
             dpop_bound_access_tokens: c.dpop_bound_access_tokens(),
             require_pkce: Some(c.require_pkce()),
-            // The domain record holds only the secret's hash. The create
-            // paths set the generated plaintext on their response, once.
             client_secret: None,
         }
     }
 }
 
-/// Converts a `PagedResult<OAuthClient>` to a proto `OAuthClientPage`.
-///
-/// Phase 3 will add `total`/`offset`/`limit` to the proto. For now the cursor
-/// encodes the next offset as a decimal string for cursor-aware callers.
 pub(crate) fn client_page_to_proto(
     page: &crate::core::PagedResult<domain::OAuthClient>,
 ) -> pb::OAuthClientPage {
@@ -52,8 +42,6 @@ pub(crate) fn client_page_to_proto(
         next_cursor,
     }
 }
-
-// ==================== RegisterClientRequest ====================
 
 impl From<pb::RegisterClientRequest> for domain::RegisterClientRequest {
     fn from(r: pb::RegisterClientRequest) -> Self {
@@ -70,7 +58,6 @@ impl From<pb::RegisterClientRequest> for domain::RegisterClientRequest {
             client_name: r.client_name,
             redirect_uris: r.redirect_uris,
             cors_origins: Vec::new(),
-            // Caller-chosen over the wire: unknown entropy, so Argon2id.
             client_secret: r.client_secret,
             generated_client_secret: None,
             grant_types: if r.grant_types.is_empty() {
@@ -81,11 +68,6 @@ impl From<pb::RegisterClientRequest> for domain::RegisterClientRequest {
             require_consent: true,
             client_logo_url: None,
             slug: None,
-            // HEA-2111: map the proto field to the domain type.  Unspecified
-            // (proto default 0) or ThirdParty both resolve to ThirdParty so
-            // the DCR path stays safe.  Callers that want FirstParty trust must
-            // pass CLIENT_TRUST_LEVEL_FIRST_PARTY explicitly; the DCR handler
-            // overrides this field to ThirdParty unconditionally.
             trust_level: match pb::ClientTrustLevel::try_from(r.trust_level.unwrap_or(0)) {
                 Ok(pb::ClientTrustLevel::FirstParty) => domain::ClientTrustLevel::FirstParty,
                 _ => domain::ClientTrustLevel::ThirdParty,
@@ -95,25 +77,14 @@ impl From<pb::RegisterClientRequest> for domain::RegisterClientRequest {
             access_token_authorization,
             jwks: None,
             jwks_uri: None,
-            // Passed through verbatim: the engine validates it, and the
-            // dynamic-registration handler resolves an omitted value to RS256
-            // before calling the engine (task 26.55).
             id_token_signed_response_alg: r.id_token_signed_response_alg,
             dpop_bound_access_tokens: false,
             mfa_required: None,
-            // #780: the proto request has no such field. The admin routes set
-            // it from their body; dynamic registration keeps `true`.
             require_pkce: true,
         }
     }
 }
 
-// ==================== AuthorizationRequest ====================
-
-/// Converts a proto `AuthorizationRequest` to a domain `AuthorizationRequest`.
-///
-/// `code_challenge_method` is validated here: only "S256" is accepted.
-/// Returns `Err(String)` if the method is unsupported.
 pub(crate) fn proto_authorize_to_domain(
     r: pb::AuthorizationRequest,
 ) -> Result<domain::AuthorizationRequest, String> {
@@ -134,11 +105,6 @@ pub(crate) fn proto_authorize_to_domain(
         state: r.state,
         resource: None,
         response_type: r.response_type,
-        // `user_id` is optional on the HTTP path: callers that go through
-        // `proto_authorize_to_domain` subsequently override this field with the
-        // authenticated principal from the Bearer token (HEA-1721).  Accept an
-        // absent or empty field (proto default "") by falling back to nil UUID;
-        // callers that supply a well-formed UUID still have it validated here.
         user_id: UserId::new(if r.user_id.is_empty() {
             uuid::Uuid::nil()
         } else {
@@ -153,8 +119,6 @@ pub(crate) fn proto_authorize_to_domain(
     })
 }
 
-// ==================== AuthorizationResponse ====================
-
 impl From<&domain::AuthorizationResponse> for pb::AuthorizationResponse {
     fn from(r: &domain::AuthorizationResponse) -> Self {
         Self {
@@ -164,9 +128,6 @@ impl From<&domain::AuthorizationResponse> for pb::AuthorizationResponse {
     }
 }
 
-// ==================== TokenExchangeRequest ====================
-
-/// Converts a proto `TokenExchangeRequest` to a domain `TokenExchangeRequest`.
 pub(crate) fn proto_token_exchange_to_domain(
     r: &pb::TokenExchangeRequest,
 ) -> Result<domain::TokenExchangeRequest, String> {
@@ -185,8 +146,6 @@ pub(crate) fn proto_token_exchange_to_domain(
     })
 }
 
-// ==================== OidcTokenResponse ====================
-
 impl From<&domain::OidcTokenResponse> for pb::OidcTokenResponse {
     fn from(r: &domain::OidcTokenResponse) -> Self {
         Self {
@@ -199,9 +158,6 @@ impl From<&domain::OidcTokenResponse> for pb::OidcTokenResponse {
     }
 }
 
-// ==================== ClientCredentialsRequest ====================
-
-/// Converts a proto `ClientCredentialsRequest` to domain.
 pub(crate) fn proto_client_creds_to_domain(
     r: &pb::ClientCredentialsRequest,
 ) -> Result<domain::ClientCredentialsRequest, String> {
@@ -223,8 +179,6 @@ pub(crate) fn proto_client_creds_to_domain(
     })
 }
 
-// ==================== ClientCredentialsResponse ====================
-
 impl From<&domain::ClientCredentialsResponse> for pb::ClientCredentialsResponse {
     fn from(r: &domain::ClientCredentialsResponse) -> Self {
         Self {
@@ -235,8 +189,6 @@ impl From<&domain::ClientCredentialsResponse> for pb::ClientCredentialsResponse 
         }
     }
 }
-
-// ==================== DeviceAuthorizationResponse ====================
 
 impl From<&domain::DeviceAuthorizationResponse> for pb::DeviceAuthorizationResponse {
     fn from(r: &domain::DeviceAuthorizationResponse) -> Self {
@@ -249,8 +201,6 @@ impl From<&domain::DeviceAuthorizationResponse> for pb::DeviceAuthorizationRespo
         }
     }
 }
-
-// ==================== UserInfoResponse ====================
 
 impl From<&domain::UserInfoResponse> for pb::UserInfoResponse {
     fn from(r: &domain::UserInfoResponse) -> Self {
@@ -293,7 +243,7 @@ mod tests {
             redirect_uris: vec!["https://app.example.com/cb".to_string()],
             client_secret: Some("secret123".to_string()),
             grant_types: vec![],
-            access_token_authorization: 0, // Embedded
+            access_token_authorization: 0,
             trust_level: None,
             id_token_signed_response_alg: Some("RS256".to_string()),
             token_endpoint_auth_method: None,
@@ -312,8 +262,6 @@ mod tests {
         );
     }
 
-    /// The wire form of a client always names the algorithm its ID tokens are
-    /// signed with (task 26.55).
     #[test]
     fn oauth_client_conversion_reports_the_id_token_signing_alg() {
         let client = domain::OAuthClient::new(
@@ -326,9 +274,6 @@ mod tests {
         assert_eq!(proto.id_token_signed_response_alg, "EdDSA");
     }
 
-    /// HEA-1750 (A2): proto-registered clients must default to `ThirdParty`
-    /// trust so the engine forces `require_consent = true`. A `FirstParty`
-    /// default would silently skip the consent screen.
     #[test]
     fn register_client_request_defaults_to_thirdparty_consent() {
         let proto = pb::RegisterClientRequest {

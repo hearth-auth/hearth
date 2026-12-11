@@ -1,38 +1,17 @@
-//! The dev accounts of a `--dev` server (`dev-endpoints` builds only).
-//!
-//! Two accounts, with fixed passwords and a TOTP factor each:
-//!
-//! - `admin@hearth.test` in the system realm — the admin console;
-//! - `admin@dev.local` in `dev-realm` — a tenant realm admin.
-//!
-//! `POST /admin/bootstrap` and the dev console (`/dev`) both set them up from
-//! here, so the two surfaces cannot drift. Every function is idempotent: an
-//! account that exists is left as it is, password and factor included.
-
 use crate::core::{RealmId, UserId};
 use crate::identity::{IdentityEngine, IdentityError};
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 
-/// The tenant realm the dev accounts live in.
 pub(crate) const DEV_REALM_NAME: &str = "dev-realm";
-/// The `dev-realm` admin.
 pub(crate) const DEV_REALM_ADMIN_EMAIL: &str = "admin@dev.local";
-/// The `dev-realm` admin's password. Compiled into `dev-endpoints` builds only.
 pub(crate) const DEV_REALM_ADMIN_PASSWORD: &str = "HearthDev123!";
-/// The admin-console (system realm) admin.
 pub(crate) const SYSTEM_ADMIN_EMAIL: &str = "admin@hearth.test";
-/// The admin-console admin's password. Compiled into `dev-endpoints` builds
-/// only.
 pub(crate) const SYSTEM_ADMIN_PASSWORD: &str = "HearthTest123!";
 
-/// The two dev accounts, once they exist.
 #[derive(Debug, Clone)]
 pub(crate) struct DevAccounts {
-    /// `admin@hearth.test` in the system realm.
     pub(crate) system_admin: UserId,
-    /// `dev-realm`.
     pub(crate) realm_id: RealmId,
-    /// `admin@dev.local` in `dev-realm`.
     pub(crate) realm_admin: UserId,
 }
 
@@ -42,9 +21,6 @@ fn rbac_internal(context: &str, e: impl std::fmt::Display) -> IdentityError {
     }
 }
 
-/// Enrols TOTP for a dev admin and activates it with a code computed from
-/// the new secret — the step a person makes with an authenticator app.
-/// Returns the base32 secret.
 pub(crate) fn enrol_totp(
     identity: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -63,8 +39,6 @@ pub(crate) fn enrol_totp(
     Ok(enrolment.secret_base32.clone())
 }
 
-/// Grants `realm.admin` in `realm_id`, seeding the realm's RBAC defaults
-/// first. A realm that is already seeded keeps its roles.
 fn grant_realm_admin(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
@@ -91,11 +65,6 @@ fn grant_realm_admin(
     Ok(())
 }
 
-/// Creates the system-realm admin (`admin@hearth.test`) when it does not
-/// exist. Returns its password and TOTP secret on creation, `None` when it
-/// already existed — an existing account is never changed (HEA-1670).
-///
-/// Best-effort: logs a failure and returns `None`.
 pub(crate) fn seed_system_admin(
     identity: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
@@ -115,8 +84,6 @@ pub(crate) fn seed_system_admin(
             display_name: "Dev Admin".to_string(),
             ..Default::default()
         })?;
-        // Active regardless of the server's default status, so a dev sign-in
-        // needs no email verification.
         identity.update_user(
             &sys,
             admin.id(),
@@ -131,7 +98,6 @@ pub(crate) fn seed_system_admin(
             &crate::identity::CleartextPassword::from_string(SYSTEM_ADMIN_PASSWORD.to_string()),
         )?;
         grant_realm_admin(rbac, &sys, admin.id())?;
-        // The system realm always requires MFA.
         enrol_totp(identity, &sys, admin.id())
     })();
     match created {
@@ -143,10 +109,6 @@ pub(crate) fn seed_system_admin(
     }
 }
 
-/// Creates the `dev-realm` admin (`admin@dev.local`) in `realm_id`: the
-/// realm's RBAC defaults, an Active user with the dev password, `realm.admin`
-/// and a TOTP factor (every realm requires MFA by default). Returns the user
-/// and the TOTP secret.
 pub(crate) fn provision_dev_realm_admin(
     identity: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
@@ -174,14 +136,11 @@ pub(crate) fn provision_dev_realm_admin(
         &user_id,
         &crate::identity::CleartextPassword::from_string(DEV_REALM_ADMIN_PASSWORD.to_string()),
     )?;
-    // Before any token is issued, so the token's `permissions` carry the
-    // admin set.
     grant_realm_admin(rbac, realm_id, &user_id)?;
     let secret = enrol_totp(identity, realm_id, &user_id)?;
     Ok((user_id, secret))
 }
 
-/// Creates `dev-realm` (MFA required, as in production).
 pub(crate) fn create_dev_realm(
     identity: &dyn IdentityEngine,
 ) -> Result<crate::identity::Realm, IdentityError> {
@@ -194,9 +153,6 @@ pub(crate) fn create_dev_realm(
     })
 }
 
-/// Makes sure both dev accounts exist, creating what is missing. Existing
-/// accounts keep their password and factor. A `dev-realm` that config
-/// reconciliation archived is made Active again.
 pub(crate) fn ensure(
     identity: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,

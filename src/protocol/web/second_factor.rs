@@ -1,21 +1,3 @@
-//! Second-factor routing after a first factor, and the passkey second-factor
-//! challenge (GA audit 2026-09-28, findings B4 and B5).
-//!
-//! Every browser path that proves a first factor — the password form, a magic
-//! link, a federated login, a passkey that proved possession only — asks
-//! [`second_factor_step`] what the user still owes, and hands the browser to
-//! that factor's challenge with the MFA pending cookie. Each path used to
-//! decide this for itself, and each decided differently: the magic link asked
-//! nothing, federation asked only on `mfa_required` realms and only about
-//! TOTP, and none of them counted a passkey. A passkey-only user was therefore
-//! treated as holding no factor: signed in on the password alone, or — on an
-//! `mfa_required` realm — sent to forced TOTP enrolment, where whoever held
-//! the password enrolled a TOTP of their own.
-//!
-//! The engine's `create_session` is the backstop: it refuses a session whose
-//! `mfa_proof` proves nothing for a user who holds a factor. This module is
-//! what turns that refusal into a challenge the user can answer.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -40,22 +22,15 @@ use super::handlers::{append_cookie, otp_factor_for, OtpFactor, PasskeyLoginComp
 use super::templates::{render, Flash};
 use super::WebState;
 
-/// The second factor a login must clear after proving a first factor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SecondFactorStep {
-    /// Challenge the enrolled TOTP (or a recovery code).
     Totp,
-    /// Challenge an SMS or email OTP.
     Otp(OtpFactor),
-    /// Challenge an enrolled passkey.
     Passkey,
-    /// The realm mandates a second factor and the user holds none: force
-    /// TOTP enrolment. Never chosen for a user who holds any factor.
     EnrolTotp,
 }
 
 impl SecondFactorStep {
-    /// The page that runs this step.
     pub(super) fn path(self) -> &'static str {
         match self {
             Self::Totp => "/ui/mfa-challenge",
@@ -66,15 +41,6 @@ impl SecondFactorStep {
     }
 }
 
-/// The factor a login that ALREADY used a passkey still owes: TOTP, then an
-/// OTP. The passkey itself is not offered again — proving the same
-/// credential twice is still one factor. For the same reason an email OTP is
-/// never the second factor of a login whose first was a magic link
-/// (`first`, GA audit round 3, D-4): both prove the same inbox.
-///
-/// # Errors
-///
-/// A factor lookup failed; the caller must refuse rather than skip the factor.
 pub(super) fn non_passkey_factor_step(
     state: &Arc<WebState>,
     realm: &Realm,
@@ -87,27 +53,6 @@ pub(super) fn non_passkey_factor_step(
     Ok(otp_factor_for(state, realm, user, first).map(SecondFactorStep::Otp))
 }
 
-/// Decides what `user` owes after a first factor that is not a passkey — a
-/// password, a magic link, a federated login. `first` says which: after a
-/// magic link an email OTP does not count (see [`non_passkey_factor_step`]).
-/// A user whose only factor is then out of reach owes nothing here, and the
-/// engine refuses the session (the factor they hold was not proved).
-///
-/// `Ok(None)` means nothing is owed here. A realm that requires MFA but does
-/// not offer TOTP also answers `None`: the required-action gate injects the
-/// OTP enrolment such a realm offers, and the engine's `mfa_required` gate
-/// refuses the session if neither fires.
-///
-/// Order: a passkey first when the realm sets `webauthn_required` (no other
-/// factor satisfies it), then TOTP. Where MFA is required a passkey comes
-/// next, because an email OTP does not satisfy MFA (spec `mfa-policy`); a
-/// user who then still owes a qualifying factor is sent to enrol one by the
-/// required-action gate. Otherwise an OTP, then a passkey. Forced enrolment
-/// only when the user holds no factor at all.
-///
-/// # Errors
-///
-/// A factor lookup failed; the caller must refuse rather than skip the factor.
 pub(super) fn second_factor_step(
     state: &Arc<WebState>,
     realm: &Realm,
@@ -131,7 +76,6 @@ pub(super) fn second_factor_step(
     if holds_passkey {
         return Ok(Some(SecondFactorStep::Passkey));
     }
-    // An absent `mfa_methods` restricts nothing, so TOTP is on offer.
     let realm_offers_totp = realm
         .config()
         .mfa_methods
@@ -146,8 +90,6 @@ pub(super) fn second_factor_step(
     Ok(None)
 }
 
-/// Issues the MFA pending cookie for `user_id` (recording what proved its
-/// first factor) and redirects to `step`.
 pub(super) fn redirect_to_second_factor(
     state: &Arc<WebState>,
     realm_id: &RealmId,
@@ -175,8 +117,6 @@ pub(super) fn redirect_to_second_factor(
     response
 }
 
-/// Loads the realm and user a pending cookie names, and confirms the passkey
-/// is the factor this login owes. `Err` is the response to return.
 fn pending_passkey_login(
     state: &Arc<WebState>,
     pending: &MfaPending,
@@ -190,12 +130,6 @@ fn pending_passkey_login(
             "Your sign-in has expired.",
         ));
     };
-    // The pending cookie does not say which first factor minted it. A login
-    // that already used this passkey (possession only) owes a DIFFERENT
-    // factor and is routed there by `non_passkey_factor_step`; accepting the
-    // same passkey again here would count one factor twice. So the passkey is
-    // accepted only when it is the step this user owes after a first factor
-    // that is not a passkey.
     match second_factor_step(state, &realm, &user, pending.first_factor) {
         Ok(Some(SecondFactorStep::Passkey)) => Ok((realm, user)),
         Ok(_) => Err(json_error(
@@ -216,7 +150,6 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
-/// Reads and verifies the MFA pending cookie. `Err` is a 401 JSON response.
 fn pending_from_headers(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -226,9 +159,6 @@ fn pending_from_headers(
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Your sign-in has expired."))
 }
 
-/// Double-submit CSRF for the JSON endpoints: the `X-CSRF-Token` header must
-/// match the `hearth_ui_csrf` cookie. Fail-closed outside dev mode, like the
-/// sibling challenge forms.
 fn csrf_ok(state: &Arc<WebState>, headers: &HeaderMap) -> bool {
     let submitted = headers
         .get("x-csrf-token")
@@ -240,7 +170,6 @@ fn csrf_ok(state: &Arc<WebState>, headers: &HeaderMap) -> bool {
     }
 }
 
-/// The RP ID for the configured public origin (scheme and port stripped).
 fn rp_id_for(origin: &str) -> String {
     origin
         .trim_start_matches("https://")
@@ -251,7 +180,6 @@ fn rp_id_for(origin: &str) -> String {
         .to_string()
 }
 
-/// Passkey second-factor challenge page.
 #[derive(Template)]
 #[template(path = "ui/mfa_passkey_challenge.html")]
 struct MfaPasskeyChallengeTemplate {
@@ -271,10 +199,6 @@ struct MfaPasskeyChallengeTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/mfa-passkey-challenge` — the page that asks for the passkey.
-///
-/// Requires the MFA pending cookie. Mints a CSRF cookie when the visitor has
-/// none, because the ceremony's two JSON calls carry it back as a header.
 pub async fn mfa_passkey_challenge_form(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -315,8 +239,6 @@ pub async fn mfa_passkey_challenge_form(
     response
 }
 
-/// `POST /ui/mfa-passkey-challenge/begin` — mints an authentication challenge
-/// bound to the pending user and lists that user's credentials.
 pub async fn mfa_passkey_challenge_begin(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -383,8 +305,6 @@ pub async fn mfa_passkey_challenge_begin(
     .into_response()
 }
 
-/// Turns a redirect response (the required-action gate's) into the JSON
-/// `{"redirect": ...}` shape the passkey script follows, keeping its cookies.
 pub(super) fn redirect_as_json(redirect: &Response) -> Response {
     let location = redirect
         .headers()
@@ -404,7 +324,6 @@ pub(super) fn redirect_as_json(redirect: &Response) -> Response {
     response
 }
 
-/// Whether `response` sets the cookie `name` (to any value).
 fn sets_cookie(response: &Response, name: &str) -> bool {
     response
         .headers()
@@ -417,9 +336,7 @@ fn sets_cookie(response: &Response, name: &str) -> bool {
         })
 }
 
-/// `POST /ui/mfa-passkey-challenge/complete` — verifies the assertion against
-/// the pending user's own credentials and completes the login.
-#[allow(clippy::too_many_lines)] // one linear verification sequence
+#[allow(clippy::too_many_lines)]
 pub async fn mfa_passkey_challenge_complete(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -469,16 +386,11 @@ pub async fn mfa_passkey_challenge_complete(
             return json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.");
         }
     };
-    // The assertion must come from the PENDING user's own credential. The
-    // challenge was minted for that user, and the engine checks the owner;
-    // this check makes the binding explicit at the one place a session is
-    // about to be issued.
     if result.user_id() != user.id() {
         tracing::warn!("mfa-passkey-challenge: assertion from another account's passkey");
         return json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.");
     }
 
-    // Single-use pending cookie, exactly as the TOTP and OTP challenges do.
     let exp_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -502,10 +414,6 @@ pub async fn mfa_passkey_challenge_complete(
             .and_then(|d| i64::try_from(d.as_micros()).ok())
             .unwrap_or(0),
     );
-    // A first factor (password, magic link, federated login) plus this
-    // passkey is two factors. It is `ProvedWebAuthn` only when the
-    // authenticator also proved user verification — the one proof a realm
-    // with `webauthn_required` accepts (audit 2026-08-28 §4.18#3, B10).
     let session_ctx = SessionContext {
         mfa_proof: if result.user_verified() {
             MfaProof::ProvedWebAuthn
@@ -527,9 +435,6 @@ pub async fn mfa_passkey_challenge_complete(
     ) {
         state.set_current_realm(realm.id().clone());
         let mut response = redirect_as_json(&ra);
-        // The pending cookie is spent — unless the answer routes this login
-        // back to the passkey with a fresh one (a UV-less assertion on a
-        // realm that requires user verification), which must survive.
         if !sets_cookie(&ra, MFA_PENDING_COOKIE) {
             append_cookie(&mut response, &clear_mfa_pending_cookie(secure));
         }
