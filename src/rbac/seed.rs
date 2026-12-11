@@ -13,10 +13,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{Clock, RealmId, Timestamp};
-use crate::storage::StorageEngine;
 
 use super::error::RbacError;
 use super::keys;
+use super::store::RbacStore;
 use super::types::{Permission, PermissionRecord, PermissionStatus, Role, RoleId, RoleScopeKind};
 
 /// Seed permission identifiers and human-readable descriptions (§ 9.1).
@@ -261,21 +261,21 @@ pub(crate) struct StoredScope {
 /// Idempotent — a second call is a near-no-op (records already present
 /// are left untouched).
 pub(crate) fn seed_realm(
-    storage: &Arc<dyn StorageEngine>,
+    store: &RbacStore,
     clock: &Arc<dyn Clock>,
     realm_id: &RealmId,
 ) -> Result<(), RbacError> {
-    seed_permissions(storage, realm_id)?;
-    seed_roles(storage, clock, realm_id)?;
-    seed_scopes(storage, realm_id)?;
+    seed_permissions(store, realm_id)?;
+    seed_roles(store, clock, realm_id)?;
+    seed_scopes(store, realm_id)?;
     Ok(())
 }
 
-fn seed_permissions(storage: &Arc<dyn StorageEngine>, realm_id: &RealmId) -> Result<(), RbacError> {
+fn seed_permissions(store: &RbacStore, realm_id: &RealmId) -> Result<(), RbacError> {
     for (p, _desc) in SEED_PERMISSIONS {
         let perm = Permission::new(*p).map_err(|reason| RbacError::InvalidPermission { reason })?;
         let key = keys::encode_permission(realm_id, perm.as_str());
-        if storage.get(realm_id, &key)?.is_some() {
+        if store.get(realm_id, &key)?.is_some() {
             continue;
         }
         let record = PermissionRecord {
@@ -285,20 +285,20 @@ fn seed_permissions(storage: &Arc<dyn StorageEngine>, realm_id: &RealmId) -> Res
         let value = serde_json::to_vec(&record).map_err(|e| RbacError::Serialization {
             reason: e.to_string(),
         })?;
-        storage.put(realm_id, &key, &value)?;
+        store.put(realm_id, &key, &value)?;
     }
     Ok(())
 }
 
 fn seed_roles(
-    storage: &Arc<dyn StorageEngine>,
+    store: &RbacStore,
     clock: &Arc<dyn Clock>,
     realm_id: &RealmId,
 ) -> Result<(), RbacError> {
     // Helper: find an existing role ID by name, or None.
     let find_role_id = |name: &str| -> Result<Option<RoleId>, RbacError> {
         let name_key = keys::encode_role_name(realm_id, name);
-        let Some(raw) = storage.get(realm_id, &name_key)? else {
+        let Some(raw) = store.get(realm_id, &name_key)? else {
             return Ok(None);
         };
         let rid: RoleId = serde_json::from_slice(&raw).map_err(|e| RbacError::Serialization {
@@ -316,7 +316,7 @@ fn seed_roles(
         // RoleScopeKind::Realm by default).
         if let Some(existing_id) = find_role_id(spec.name)? {
             let role_key = keys::encode_role(&existing_id);
-            let Some(raw) = storage.get(realm_id, &role_key)? else {
+            let Some(raw) = store.get(realm_id, &role_key)? else {
                 continue;
             };
             let mut role: Role =
@@ -330,7 +330,7 @@ fn seed_roles(
                     serde_json::to_vec(&role).map_err(|e| RbacError::Serialization {
                         reason: e.to_string(),
                     })?;
-                storage.put(realm_id, &role_key, &role_bytes)?;
+                store.put(realm_id, &role_key, &role_bytes)?;
             }
             continue;
         }
@@ -382,16 +382,16 @@ fn seed_roles(
             reason: e.to_string(),
         })?;
 
-        storage.put_batch(realm_id, &[(role_key, role_bytes), (name_key, id_bytes)])?;
+        store.put_batch(realm_id, &[(role_key, role_bytes), (name_key, id_bytes)])?;
     }
 
     Ok(())
 }
 
-fn seed_scopes(storage: &Arc<dyn StorageEngine>, realm_id: &RealmId) -> Result<(), RbacError> {
+fn seed_scopes(store: &RbacStore, realm_id: &RealmId) -> Result<(), RbacError> {
     for (name, perms) in seed_scope_map() {
         let key = keys::encode_scope(realm_id, name);
-        if storage.get(realm_id, &key)?.is_some() {
+        if store.get(realm_id, &key)?.is_some() {
             continue;
         }
         let permissions = match perms {
@@ -411,7 +411,7 @@ fn seed_scopes(storage: &Arc<dyn StorageEngine>, realm_id: &RealmId) -> Result<(
         let value = serde_json::to_vec(&stored).map_err(|e| RbacError::Serialization {
             reason: e.to_string(),
         })?;
-        storage.put(realm_id, &key, &value)?;
+        store.put(realm_id, &key, &value)?;
     }
     Ok(())
 }
@@ -420,9 +420,9 @@ fn seed_scopes(storage: &Arc<dyn StorageEngine>, realm_id: &RealmId) -> Result<(
 mod tests {
     use super::*;
     use crate::core::{FakeClock, Timestamp};
-    use crate::storage::{EmbeddedStorageEngine, StorageConfig};
+    use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-    fn setup() -> (Arc<dyn StorageEngine>, Arc<dyn Clock>, RealmId) {
+    fn setup() -> (RbacStore, Arc<dyn Clock>, RealmId) {
         let tmp = tempfile::tempdir().expect("tmp");
         let storage = Arc::new(
             EmbeddedStorageEngine::open(StorageConfig::dev(tmp.path().to_path_buf()))
@@ -432,7 +432,7 @@ mod tests {
         let realm_id = RealmId::generate();
         // Leak tmp so it outlives the test since storage holds a file handle.
         let _ = tmp.keep(); // not mem::forget: LeakSanitizer reports the path
-        (storage, clock, realm_id)
+        (RbacStore::new(storage), clock, realm_id)
     }
 
     #[test]
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(role.scope_kind, RoleScopeKind::Realm);
     }
 
-    fn load_role_by_name(storage: &Arc<dyn StorageEngine>, realm: &RealmId, name: &str) -> Role {
+    fn load_role_by_name(storage: &RbacStore, realm: &RealmId, name: &str) -> Role {
         let k = keys::encode_role_name(realm, name);
         let v = storage.get(realm, &k).expect("get").expect("some");
         let id: RoleId = serde_json::from_slice(&v).expect("decode id");

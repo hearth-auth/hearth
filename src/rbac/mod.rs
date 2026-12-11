@@ -21,6 +21,7 @@ pub mod registry;
 mod resolution_cache;
 mod resolve;
 mod seed;
+mod store;
 mod types;
 
 pub use engine::EmbeddedRbacEngine;

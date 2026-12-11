@@ -367,13 +367,6 @@ auth-discard-check: ## Lint for discarded authentication results (HEA-1657)
 security-gate: ## Assert the ROPC password grant is unreachable (HEA-1814/1816/1862)
 	@bash scripts/check-ropc-ban.sh
 
-## Guard: RBAC-graph mutations in src/rbac/engine.rs must route through the
-## invalidating write_* helpers so the resolution decision cache is bumped
-## (HEA-1781, follow-up to HEA-1777). A raw self.storage.put/delete call would
-## leave a stale cached resolution live — a privilege-escalation bug.
-rbac-storage-check: ## Lint for un-invalidating RBAC storage writes (HEA-1781)
-	@bash scripts/check-rbac-storage-writes.sh
-
 ## Guard: every "does this sign-in need MFA?" decision goes through the one
 ## resolver, IdentityEngine::effective_mfa_requirement (spec mfa-policy).
 mfa-resolver-check: ## Lint for direct reads of mfa_required outside the resolver
@@ -753,7 +746,6 @@ ci-local-fast: ## Run host-side checks that mirror PR-blocking CI (~5 min)
 	@echo "==> test-quality"              && $(MAKE) test-quality
 	@echo "==> abuse-check (§3.41)"       && $(MAKE) abuse-check
 	@echo "==> auth-discard-check (HEA-1657)" && $(MAKE) auth-discard-check
-	@echo "==> rbac-storage-check (HEA-1781)" && $(MAKE) rbac-storage-check
 	@echo "==> mfa-resolver-check"        && $(MAKE) mfa-resolver-check
 	@echo "==> check (clippy + fmt + structure + nextest)" && $(MAKE) check
 	@echo "==> test-no-dev-endpoints"     && $(MAKE) test-no-dev-endpoints
