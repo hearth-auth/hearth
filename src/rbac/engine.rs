@@ -1696,6 +1696,37 @@ impl RbacEngine for EmbeddedRbacEngine {
             .collect())
     }
 
+    fn group_conferred_permissions(
+        &self,
+        realm_id: &RealmId,
+        group_id: &GroupId,
+    ) -> Result<Vec<Permission>, RbacError> {
+        // The groups whose roles a new member of `group_id` inherits: the
+        // group itself, and every group it is a member of, transitively. The
+        // group membership graph is acyclic and depth/breadth bounded at write
+        // time (`CycleDetected` / `DepthExceeded` / `BreadthExceeded`); the
+        // `visited` set guards the traversal even if that ever regresses.
+        let mut conferred: BTreeSet<Permission> = BTreeSet::new();
+        let mut visited: HashSet<GroupId> = HashSet::new();
+        let mut queue: Vec<GroupId> = vec![group_id.clone()];
+        while let Some(gid) = queue.pop() {
+            if !visited.insert(gid.clone()) {
+                continue;
+            }
+            for assignment in self.group_assignments(realm_id, &gid)? {
+                conferred.extend(resolve::expand_role_permissions(
+                    self,
+                    realm_id,
+                    &assignment.role_id,
+                )?);
+            }
+            for parent in self.parent_groups_of(realm_id, &GroupMember::Group(gid.clone()))? {
+                queue.push(parent);
+            }
+        }
+        Ok(conferred.into_iter().collect())
+    }
+
     fn assign_role(
         &self,
         realm_id: &RealmId,

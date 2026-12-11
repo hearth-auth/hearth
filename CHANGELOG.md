@@ -15,6 +15,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   very long body cost CPU. Hearth does not compile in `FileTransport` (RUSTSEC-2026-0665), does not
   run on wasm (RUSTSEC-2026-0667), adds no custom header names (RUSTSEC-2026-0668), and passes no
   outside text to SMTP commands such as `VRFY` or to a custom `hello_name` (RUSTSEC-2026-0669).
+- **Group-member add now enforces the privilege-grant ceiling.** Adding a member to an RBAC
+  group confers that group's roles on the member. A realm admin that does not hold `hearth.admin`
+  can no longer add a member to a group that grants a permission the admin does not itself hold,
+  including a permission the group inherits from a group it belongs to (REST
+  `POST /admin/groups/{id}/members`). This matches the ceiling already applied to role assignment
+  and to group-member removal. A `hearth.admin` superuser is unaffected.
 
 ## [4.18.2] — 2026-12-09
 

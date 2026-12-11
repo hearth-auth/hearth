@@ -4613,6 +4613,14 @@ async fn admin_add_group_member(
                 .into_response();
         }
     };
+    // Adding a member confers the target group's roles on it. A non-superuser
+    // admin must not place a member into a group that grants a permission the
+    // admin does not hold (the privilege-grant ceiling, the mirror of the
+    // role-assignment guard). The REMOVE path carries the symmetric
+    // member-rank ceiling.
+    if let Some(refusal) = group_grant_ceiling_refusal(&state, &auth, &group_id) {
+        return refusal;
+    }
     match state
         .rbac
         .add_group_member(&auth.realm_id, &group_id, &member)
@@ -4868,6 +4876,50 @@ fn role_permission_ceiling_refusal(
                     .into_response(),
             );
         }
+    }
+    None
+}
+
+/// The privilege-grant ceiling for adding a member to a group: a non-superuser
+/// admin may not place a member into a group that confers a permission the
+/// admin does not already hold. Adding a member grants it every role the group
+/// carries, directly or through a group the target is a member of — the same
+/// grant power as assigning those roles, which [`role_permission_ceiling_refusal`]
+/// already guards. Returns a `403` response to refuse, `None` to allow.
+fn group_grant_ceiling_refusal(
+    state: &AppState,
+    auth: &AdminAuth,
+    group_id: &GroupId,
+) -> Option<Response> {
+    if auth.permissions.iter().any(|p| p == "hearth.admin") {
+        return None;
+    }
+    let conferred = match state
+        .rbac
+        .group_conferred_permissions(&auth.realm_id, group_id)
+    {
+        Ok(perms) => perms,
+        Err(e) => return Some(rbac_error_to_response(&e).into_response()),
+    };
+    let held: std::collections::HashSet<&str> =
+        auth.permissions.iter().map(String::as_str).collect();
+    if let Some(p) = conferred.iter().find(|p| !held.contains(p.as_str())) {
+        tracing::warn!(
+            assigner = %auth.user_id,
+            realm_id = %auth.realm_id,
+            missing_permission = %p,
+            "group member add blocked: group confers a permission the assigner does not hold"
+        );
+        return Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "forbidden",
+                    "error_description": "group confers permissions the assigner does not hold"
+                })),
+            )
+                .into_response(),
+        );
     }
     None
 }
