@@ -348,13 +348,6 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
     let leader = cluster.engine_for(leader_id);
     let realm = RealmId::new(Uuid::new_v4());
 
-    // Snapshot before writes so the convergence target is relative — no need
-    // to know how many prelude entries openraft inserted (membership, NoOp, etc.).
-    let initial_applied = leader
-        .raft_metrics()
-        .and_then(|m| m.last_applied.map(|l| l.index))
-        .unwrap_or(0);
-
     for i in 0..10u32 {
         let key = format!("k{i}");
         let val = format!("v{i}");
@@ -364,34 +357,10 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
             .unwrap_or_else(|e| panic!("put {key} on leader {leader_id} failed: {e}"));
     }
 
-    // Wait for the leader to apply all 10 client writes before pinning the
-    // convergence target for followers.
-    //
-    // `put()` returns after Raft majority commit, but state-machine application
-    // is asynchronous — `last_applied` advances on the apply loop independently.
-    // Reading `leader_target` immediately after the put loop can capture a stale
-    // index that excludes the final write(s); followers then pass the convergence
-    // check prematurely and reads return None for the last key(s).
-    let needed = initial_applied + 10;
-    let leader_target = poll::eventually(Duration::from_secs(5), async || {
-        let idx = leader
-            .raft_metrics()
-            .and_then(|m| m.last_applied.map(|l| l.index))
-            .unwrap_or(0);
-        if idx >= needed {
-            Ok(idx)
-        } else {
-            Err(format!(
-                "leader last_applied {idx} never reached {needed} \
-                 (initial={initial_applied} + 10 puts)"
-            ))
-        }
-    })
-    .await;
-    assert!(
-        leader_target >= needed,
-        "leader last_applied {leader_target} < {needed} after 10 puts"
-    );
+    let leader_target = leader
+        .raft_metrics()
+        .and_then(|m| m.last_log_index)
+        .expect("the leader has a log after 10 committed puts");
 
     poll::eventually(Duration::from_secs(10), async || {
         let all_caught_up = cluster.engines.iter().all(|engine| {
@@ -422,6 +391,10 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
     // node, regardless of leader/follower role.
     for engine in &cluster.engines {
         let node_id = engine.raft_metrics().expect("metrics").id;
+        poll::eventually(Duration::from_secs(10), async || {
+            engine.not_ready_reason().map_or(Ok(()), Err)
+        })
+        .await;
         for i in 0..10u32 {
             let key = format!("k{i}");
             let expected = format!("v{i}");
