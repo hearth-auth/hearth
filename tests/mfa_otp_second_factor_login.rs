@@ -94,7 +94,7 @@ fn build_rig(mfa_required: bool) -> Rig {
         .create_realm(&CreateRealmRequest {
             name: format!("otp-login-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                mfa_required: Some(mfa_required),
+                mfa_required: Some(mfa_required).into(),
                 // Email OTP does not satisfy MFA (spec `mfa-policy`), so a
                 // realm that requires MFA must also offer a factor that does.
                 mfa_methods: Some(vec!["totp".to_string(), "email_otp".to_string()]),

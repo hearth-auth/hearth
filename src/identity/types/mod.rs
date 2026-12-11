@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(realm.updated_at(), now);
 
         // Verify new auth policy fields default to None
-        assert!(config.mfa_required.is_none()); // mfa-resolver-ok: a test
+        assert_eq!(config.mfa_required, crate::identity::MfaSetting::default());
         assert!(config.mfa_methods.is_none());
         assert!(config.allowed_auth_methods.is_none());
         assert!(config.password_policy.is_none());
@@ -234,7 +234,7 @@ mod tests {
         let now = Timestamp::from_micros(1_000_000);
         let config = OrganizationConfig {
             max_members: Some(100),
-            mfa_required: false,
+            mfa_required: false.into(),
         };
         let org = Organization::new(
             id.clone(),
@@ -293,7 +293,7 @@ mod tests {
         org.set_status(OrganizationStatus::Suspended);
         org.set_config(OrganizationConfig {
             max_members: Some(50),
-            mfa_required: false,
+            mfa_required: false.into(),
         });
         org.set_updated_at(Timestamp::from_micros(2_000));
 

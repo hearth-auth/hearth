@@ -498,6 +498,86 @@ async fn edit_org_accepts_empty_max_members() {
     );
 }
 
+async fn org_page(rig: &Rig, cookie: &str, path: &str) -> String {
+    let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(path)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    String::from_utf8(body.to_vec()).expect("utf-8")
+}
+
+fn shown_org_mfa(detail: &str) -> &str {
+    let row = detail
+        .split("Members need MFA</dt>")
+        .nth(1)
+        .expect("the MFA row");
+    let value = row.split("</dd>").next().expect("its value");
+    value[value.find('>').expect("dd tag") + 1..].trim()
+}
+
+fn mfa_checkbox(edit: &str) -> &str {
+    let input = edit
+        .split(r#"id="mfa_required""#)
+        .nth(1)
+        .expect("the MFA checkbox");
+    &input[..input.find('>').expect("input end")]
+}
+
+#[tokio::test]
+async fn org_pages_show_the_stored_mfa_setting() {
+    let rig = build_rig();
+    let csrf = "csrf-org-mfa";
+    let cookie = admin_cookie(&rig, csrf);
+    let detail = format!(
+        "/ui/admin/realms/acme/organizations/{}",
+        rig.org_id.as_uuid()
+    );
+    let edit = format!("{detail}/edit");
+
+    assert_eq!(
+        shown_org_mfa(&org_page(&rig, &cookie, &detail).await),
+        "Only when the realm requires it"
+    );
+    assert!(!mfa_checkbox(&org_page(&rig, &cookie, &edit).await).contains("checked"));
+
+    let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&edit)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "name=Customer+One&description=&status=Active&max_members=&mfa_required=1&_csrf={csrf}"
+                )))
+                .expect("build request"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    assert_eq!(
+        shown_org_mfa(&org_page(&rig, &cookie, &detail).await),
+        "Yes"
+    );
+    assert!(mfa_checkbox(&org_page(&rig, &cookie, &edit).await).contains("checked"));
+}
+
 // ── Organization status change must be audited ──────────────────────────────
 //
 // Subsystem audit 2026-09-21 (task 23.10). `admin_org_status_toggle` called

@@ -26,7 +26,7 @@ use super::{
 };
 use crate::core::OrganizationId;
 use crate::identity::{
-    CreateOrganizationRequest, Organization, OrganizationConfig, OrganizationStatus,
+    CreateOrganizationRequest, OrgMfaSetting, Organization, OrganizationConfig, OrganizationStatus,
     UpdateOrganizationRequest,
 };
 
@@ -40,7 +40,7 @@ struct OrganizationDto {
     status: &'static str,
     member_limit: Option<u32>,
     /// Whether members need MFA even where the realm does not require it.
-    mfa_required: bool,
+    mfa_required: OrgMfaSetting,
     attributes: BTreeMap<String, String>,
     /// Microseconds since the Unix epoch.
     created_at: i64,
@@ -200,7 +200,7 @@ pub(super) async fn admin_create_organization(
         description: None,
         config: Some(OrganizationConfig {
             max_members: body.member_limit,
-            mfa_required: body.mfa_required,
+            mfa_required: body.mfa_required.into(),
         }),
         attributes: body.attributes,
     };
@@ -281,7 +281,9 @@ pub(super) async fn admin_update_organization(
         config: (body.member_limit.is_some() || body.mfa_required.is_some()).then(|| {
             OrganizationConfig {
                 max_members: body.member_limit.or(current.config().max_members),
-                mfa_required: body.mfa_required.unwrap_or(current.config().mfa_required),
+                mfa_required: body
+                    .mfa_required
+                    .map_or(current.config().mfa_required, OrgMfaSetting::from),
             }
         }),
         attributes: body.attributes,

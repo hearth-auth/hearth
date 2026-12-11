@@ -363,7 +363,7 @@ pub async fn admin_org_create_submit(
 
     let config = Some(OrganizationConfig {
         max_members: form.max_members,
-        mfa_required: form.mfa_required,
+        mfa_required: form.mfa_required.into(),
     });
 
     let realm_name = target.0.name().to_string();
@@ -749,7 +749,7 @@ pub async fn admin_org_edit_form(
                 form_description: org.description().to_string(),
                 form_status: format!("{:?}", org.status()),
                 form_max_members: org.config().max_members,
-                form_mfa_required: org.config().mfa_required,
+                form_mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
                 org,
                 realm_name: target.0.name().to_string(),
                 error: None,
@@ -863,7 +863,7 @@ pub async fn admin_org_edit_submit(
 
     let org_config = Some(OrganizationConfig {
         max_members: form.max_members,
-        mfa_required: form.mfa_required,
+        mfa_required: form.mfa_required.into(),
     });
 
     let realm_name = target.0.name().to_string();

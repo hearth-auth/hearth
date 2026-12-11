@@ -32,7 +32,7 @@ pub struct OrganizationConfig {
     /// tighten: `false` never removes a realm, client or role requirement.
     /// Defaults to `false`, also for an organization SCIM creates.
     #[serde(default)]
-    pub mfa_required: bool,
+    pub mfa_required: crate::identity::OrgMfaSetting,
 }
 
 /// An organization within a realm.

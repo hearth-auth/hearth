@@ -1535,7 +1535,7 @@ async fn admin_realm_detail_warns_when_mfa_is_off() {
         .expect("realm")
         .config()
         .clone();
-    config.mfa_required = Some(true);
+    config.mfa_required = Some(true).into();
     rig.identity
         .update_realm(
             &rig.realm_id,
@@ -1550,6 +1550,46 @@ async fn admin_realm_detail_warns_when_mfa_is_off() {
         !body.contains("MFA is disabled for this realm"),
         "no banner when required"
     );
+}
+
+fn shown_mfa_requirement(body: &str) -> String {
+    let row = body
+        .split(">Required</dt>")
+        .nth(1)
+        .expect("the MFA Required row");
+    let value = row.split("</dd>").next().expect("its value");
+    value[value.find('>').expect("dd tag") + 1..]
+        .trim()
+        .to_string()
+}
+
+#[tokio::test]
+async fn admin_realm_detail_shows_the_stored_mfa_setting() {
+    let rig = build_rig();
+    let body = realm_detail_body(&rig, admin_cookie(&rig, "csrf-mfa-unset")).await;
+    assert_eq!(shown_mfa_requirement(&body), "Default");
+
+    for (setting, shown) in [(Some(false), "No"), (Some(true), "Yes")] {
+        let mut config = rig
+            .identity
+            .get_realm(&rig.realm_id)
+            .expect("get")
+            .expect("realm")
+            .config()
+            .clone();
+        config.mfa_required = setting.into();
+        rig.identity
+            .update_realm(
+                &rig.realm_id,
+                &hearth::identity::UpdateRealmRequest {
+                    config: Some(config),
+                    ..Default::default()
+                },
+            )
+            .expect("update realm");
+        let body = realm_detail_body(&rig, admin_cookie(&rig, "csrf-mfa-set")).await;
+        assert_eq!(shown_mfa_requirement(&body), shown, "{setting:?}");
+    }
 }
 
 // NOTE: admin_edit_realm_succeeds removed — realms are now managed

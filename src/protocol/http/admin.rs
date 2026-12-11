@@ -3064,7 +3064,7 @@ async fn admin_update_client(
         require_consent: body.require_consent,
         access_token_authorization,
         trust_level,
-        mfa_required: body.mfa_required.map(Some), // mfa-resolver-ok: a write
+        mfa_required: body.mfa_required.map(Some),
         cors_origins: body.cors_origins,
         // 22.15: the operator surface for `private_key_jwt` / `jwt-bearer`.
         // `update_client_inner` validates the base64url decode and the 32-byte

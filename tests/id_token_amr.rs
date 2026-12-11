@@ -124,7 +124,7 @@ fn seed_realm(identity: &dyn IdentityEngine) -> (RealmId, UserId, OAuthClient) {
         .create_realm(&CreateRealmRequest {
             name: format!("amr-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                mfa_required: Some(false),
+                mfa_required: Some(false).into(),
                 mfa_methods: Some(vec!["totp".to_string()]),
                 ..RealmConfig::default()
             }),

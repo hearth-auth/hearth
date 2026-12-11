@@ -2828,7 +2828,7 @@ async fn every_node_reaches_the_same_mfa_decision() {
         .create_realm(&hearth::identity::CreateRealmRequest {
             name: "mfa-coherence".to_string(),
             config: Some(hearth::identity::RealmConfig {
-                mfa_required: Some(false),
+                mfa_required: Some(false).into(),
                 ..Default::default()
             }),
         })
@@ -2842,7 +2842,7 @@ async fn every_node_reaches_the_same_mfa_decision() {
                 slug: "strict".to_string(),
                 description: None,
                 config: Some(hearth::identity::OrganizationConfig {
-                    mfa_required: true,
+                    mfa_required: true.into(),
                     ..Default::default()
                 }),
                 attributes: Default::default(),

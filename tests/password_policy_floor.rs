@@ -358,7 +358,7 @@ async fn realm_session_requires_mfa_when_explicitly_configured() {
         .create_realm(&hearth::identity::CreateRealmRequest {
             name: format!("mfa-test-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..Default::default()
             }),
         })

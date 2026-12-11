@@ -184,7 +184,7 @@ pub async fn fixture() -> Fx {
         .create_realm(&CreateRealmRequest {
             name: realm_name.clone(),
             config: Some(RealmConfig {
-                mfa_required: Some(false),
+                mfa_required: Some(false).into(),
                 max_failed_logins: Some(3),
                 pre_token_webhook: Some(PreTokenWebhookConfig {
                     url: "https://hooks.example.com/pre-token".to_string(),
@@ -569,7 +569,7 @@ impl Fx {
                 )
                 .expect("archive client");
             }
-            Violation::MfaRequired => self.edit_realm(|c| c.mfa_required = Some(true)),
+            Violation::MfaRequired => self.edit_realm(|c| c.mfa_required = Some(true).into()),
             Violation::WebhookDenies => self.hook.fail.store(true, Ordering::SeqCst),
         }
     }

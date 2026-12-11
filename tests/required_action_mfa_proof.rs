@@ -406,7 +406,7 @@ async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
 #[tokio::test]
 async fn a_required_action_does_not_stand_in_for_the_second_factor_a_realm_requires() {
     let rig = build_rig(RealmConfig {
-        mfa_required: Some(true),
+        mfa_required: Some(true).into(),
         mfa_methods: methods(&["webauthn"]),
         ..Default::default()
     });

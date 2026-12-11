@@ -1406,7 +1406,8 @@ pub(crate) fn reconcile_organizations(
                 .config
                 .as_ref()
                 .and_then(|c| c.mfa_required)
-                .unwrap_or(false),
+                .unwrap_or(false)
+                .into(),
         };
         let description = org_cfg.description.clone().unwrap_or_default();
 

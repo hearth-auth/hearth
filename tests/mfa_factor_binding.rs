@@ -511,7 +511,7 @@ async fn magic_link_and_email_otp_are_one_factor_not_two() {
     let (realm, realm_name) = create_realm(
         &h,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             mfa_methods: Some(vec!["email_otp".to_string(), "totp".to_string()]),
             ..RealmConfig::default()
         },
@@ -654,7 +654,7 @@ async fn an_mfa_required_realm_never_offers_forced_enrolment_to_a_passkey_holder
     let (realm, realm_name) = create_realm(
         &h,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..RealmConfig::default()
         },
     );

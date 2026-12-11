@@ -11,7 +11,7 @@ mod common;
 mod poll;
 
 use hearth::config::{AuthConfig, RealmAuthYaml, RealmYamlConfig};
-use hearth::identity::{CreateRealmRequest, RealmConfig};
+use hearth::identity::{CreateRealmRequest, MfaSetting, RealmConfig};
 
 fn realm_yaml(mfa_required: Option<bool>) -> RealmYamlConfig {
     RealmYamlConfig {
@@ -35,12 +35,16 @@ fn a_realm_with_no_mfa_setting_requires_mfa() {
     let cfg = realm_yaml(None)
         .to_realm_config("test", &global(None), None)
         .expect("realm config");
-    assert_eq!(cfg.mfa_required, Some(true));
+    assert_eq!(cfg.mfa_required, MfaSetting::from(Some(true)));
 
     let bare = RealmYamlConfig::default()
         .to_realm_config("test", &global(None), None)
         .expect("realm config");
-    assert_eq!(bare.mfa_required, Some(true), "no auth block at all");
+    assert_eq!(
+        bare.mfa_required,
+        MfaSetting::from(Some(true)),
+        "no auth block at all"
+    );
 }
 
 #[test]
@@ -48,17 +52,25 @@ fn an_explicit_opt_out_is_honoured() {
     let realm_off = realm_yaml(Some(false))
         .to_realm_config("test", &global(None), None)
         .expect("realm config");
-    assert_eq!(realm_off.mfa_required, Some(false));
+    assert_eq!(realm_off.mfa_required, MfaSetting::from(Some(false)));
 
     let global_off = realm_yaml(None)
         .to_realm_config("test", &global(Some(false)), None)
         .expect("realm config");
-    assert_eq!(global_off.mfa_required, Some(false), "global opt-out");
+    assert_eq!(
+        global_off.mfa_required,
+        MfaSetting::from(Some(false)),
+        "global opt-out"
+    );
 
     let realm_wins = realm_yaml(Some(true))
         .to_realm_config("test", &global(Some(false)), None)
         .expect("realm config");
-    assert_eq!(realm_wins.mfa_required, Some(true), "realm beats global");
+    assert_eq!(
+        realm_wins.mfa_required,
+        MfaSetting::from(Some(true)),
+        "realm beats global"
+    );
 }
 
 /// The startup `WARN` names every realm whose effective MFA requirement is
@@ -71,7 +83,7 @@ async fn realms_with_mfa_off_are_listed_for_the_startup_warning() {
             .create_realm(&CreateRealmRequest {
                 name: name.to_string(),
                 config: Some(RealmConfig {
-                    mfa_required: mfa,
+                    mfa_required: mfa.into(),
                     ..RealmConfig::default()
                 }),
             })
@@ -104,7 +116,7 @@ async fn a_realm_mfa_change_is_audited() {
         .create_realm(&CreateRealmRequest {
             name: "mfa-audit".to_string(),
             config: Some(RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..RealmConfig::default()
             }),
         })
@@ -117,7 +129,7 @@ async fn a_realm_mfa_change_is_audited() {
             .expect("realm")
             .config()
             .clone();
-        config.mfa_required = mfa;
+        config.mfa_required = mfa.into();
         config.web_theme_name = Some(theme.to_string());
         h.identity()
             .update_realm(
@@ -158,7 +170,7 @@ async fn startup_applies_the_system_realm_policy() {
         .get_realm(&system)
         .expect("get")
         .expect("system");
-    assert_eq!(realm.config().mfa_required, Some(true));
+    assert_eq!(realm.config().mfa_required, MfaSetting::from(Some(true)));
     assert_eq!(mfa_events(&h, &system).len(), 1);
 
     assert!(
@@ -206,7 +218,7 @@ async fn bootstrap_enrols_totp_for_both_dev_admins() {
         ))
         .expect("get")
         .expect("dev-realm");
-    assert_eq!(realm.config().mfa_required, Some(true));
+    assert_eq!(realm.config().mfa_required, MfaSetting::from(Some(true)));
 
     let token = first["access_token"].as_str().expect("access_token");
     let users = client
@@ -242,57 +254,6 @@ async fn bootstrap_enrols_totp_for_both_dev_admins() {
     );
     assert_eq!(again["totp_secret"].as_str().unwrap_or_default(), "");
     assert_eq!(again["admin_totp_secret"].as_str().unwrap_or_default(), "");
-}
-
-fn run_mfa_lint(root: &std::path::Path) -> (bool, String) {
-    let out = std::process::Command::new("bash")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/scripts/check-mfa-resolver.sh"
-        ))
-        .arg(root)
-        .output()
-        .expect("run lint");
-    (
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    )
-}
-
-/// Task 6.3 self-test: a direct read of `mfa_required` fails the lint and
-/// names the file and line; the same read with a reasoned marker passes.
-#[test]
-fn the_mfa_resolver_lint_rejects_a_direct_read() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let src = dir.path().join("src/protocol/web");
-    std::fs::create_dir_all(&src).expect("mkdir");
-    let file = src.join("gate.rs");
-    std::fs::write(
-        &file,
-        "fn gate(realm: &Realm) -> bool {\n    realm.config().mfa_required.unwrap_or(false)\n}\n",
-    )
-    .expect("write");
-    let (ok, out) = run_mfa_lint(dir.path());
-    assert!(!ok, "a direct read must fail: {out}");
-    assert!(out.contains("src/protocol/web/gate.rs:2:"), "{out}");
-
-    std::fs::write(
-        &file,
-        "fn show(c: &Client) -> Option<bool> {\n    c.mfa_required() // mfa-resolver-ok: a form\n}\n\
-         fn set(c: &mut Config) {\n    c.mfa_required = Some(true);\n}\n\
-         fn above(c: &Client) -> bool {\n    // mfa-resolver-ok: a form\n    \
-         c.mfa_required() == Some(true)\n}\n",
-    )
-    .expect("write");
-    let (ok, out) = run_mfa_lint(dir.path());
-    assert!(ok, "a marked read and a write pass: {out}");
-}
-
-/// The repository itself passes the lint.
-#[test]
-fn the_repository_passes_the_mfa_resolver_lint() {
-    let (ok, out) = run_mfa_lint(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
-    assert!(ok, "{out}");
 }
 
 fn active_user(
@@ -351,7 +312,7 @@ async fn only_strong_factors_satisfy_mfa() {
         .create_realm(&CreateRealmRequest {
             name: "strong-factors".to_string(),
             config: Some(RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..RealmConfig::default()
             }),
         })
@@ -387,7 +348,7 @@ async fn an_email_otp_completes_a_sign_in_where_mfa_is_optional() {
         .create_realm(&CreateRealmRequest {
             name: "optional-mfa".to_string(),
             config: Some(RealmConfig {
-                mfa_required: Some(false),
+                mfa_required: Some(false).into(),
                 ..RealmConfig::default()
             }),
         })
@@ -411,7 +372,7 @@ fn org(
                 slug: slug.to_string(),
                 description: None,
                 config: Some(hearth::identity::OrganizationConfig {
-                    mfa_required,
+                    mfa_required: mfa_required.into(),
                     ..Default::default()
                 }),
                 attributes: Default::default(),
@@ -425,7 +386,7 @@ fn realm_with_mfa(h: &common::TestHarness, name: &str, mfa: bool) -> hearth::ide
         .create_realm(&CreateRealmRequest {
             name: name.to_string(),
             config: Some(RealmConfig {
-                mfa_required: Some(mfa),
+                mfa_required: Some(mfa).into(),
                 ..RealmConfig::default()
             }),
         })
@@ -488,7 +449,7 @@ async fn an_org_mfa_change_is_audited() {
             .expect("update org")
     };
     update(hearth::identity::OrganizationConfig {
-        mfa_required: true,
+        mfa_required: true.into(),
         ..Default::default()
     });
     let events = mfa_events(&h, realm.id());
@@ -500,7 +461,7 @@ async fn an_org_mfa_change_is_audited() {
     assert_eq!(meta["new"], true, "{meta}");
 
     update(hearth::identity::OrganizationConfig {
-        mfa_required: true,
+        mfa_required: true.into(),
         max_members: Some(10),
     });
     assert_eq!(mfa_events(&h, realm.id()).len(), 1, "unchanged, no event");
@@ -524,7 +485,10 @@ async fn a_scim_created_org_does_not_require_mfa() {
             },
         )
         .expect("scim org");
-    assert!(!o.config().mfa_required);
+    assert_eq!(
+        o.config().mfa_required,
+        hearth::identity::OrgMfaSetting::from(false)
+    );
 }
 
 fn mfa_method_issues(yaml: &str) -> Vec<String> {

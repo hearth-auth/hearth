@@ -593,7 +593,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
                 status: None,
                 config: Some(RealmConfig {
                     federation_link_mode: Some(LinkMode::Auto),
-                    mfa_required: Some(true),
+                    mfa_required: Some(true).into(),
                     ..RealmConfig::default()
                 }),
             },

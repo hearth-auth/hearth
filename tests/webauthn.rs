@@ -1090,7 +1090,7 @@ async fn uv_less_passkey_does_not_satisfy_mfa_required() {
     let realm_id = create_realm_with_config(
         &harness,
         hearth::identity::RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..hearth::identity::RealmConfig::default()
         },
     );
@@ -1221,7 +1221,7 @@ async fn uv_proven_passkey_satisfies_mfa_required() {
     let realm_id = create_realm_with_config(
         &harness,
         hearth::identity::RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..hearth::identity::RealmConfig::default()
         },
     );
@@ -1671,7 +1671,7 @@ fn realm_requiring_webauthn_with_enrolled_user(
     let realm_id = create_realm_with_config(
         harness,
         hearth::identity::RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             webauthn_required,
             ..hearth::identity::RealmConfig::default()
         },

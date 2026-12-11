@@ -58,7 +58,7 @@ async fn mfa_realm_and_user(
         .create_realm(&CreateRealmRequest {
             name: format!("{label}-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..RealmConfig::default()
             }),
         })
