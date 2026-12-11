@@ -66,7 +66,7 @@ async fn call_backup(base: &str, realm_id: &str, token: &str) -> u16 {
 
 /// A fresh limiter allows the first `EXPORT_RATE_LIMIT` calls.
 #[test]
-fn export_rate_limiter_allows_under_limit() {
+fn a30_export_rate_limiter_allows_under_limit() {
     let limiter = ExportRateLimiter::new();
     let u = hearth::core::UserId::new(uuid::Uuid::new_v4());
     for i in 0..EXPORT_RATE_LIMIT {
@@ -80,7 +80,7 @@ fn export_rate_limiter_allows_under_limit() {
 
 /// The `(EXPORT_RATE_LIMIT + 1)`-th call in the same window is rejected.
 #[test]
-fn export_rate_limiter_rejects_at_limit() {
+fn a30_export_rate_limiter_rejects_at_limit() {
     let limiter = ExportRateLimiter::new();
     let u = hearth::core::UserId::new(uuid::Uuid::new_v4());
     for _ in 0..EXPORT_RATE_LIMIT {
@@ -95,7 +95,7 @@ fn export_rate_limiter_rejects_at_limit() {
 
 /// The window resets after `EXPORT_RATE_WINDOW_MICROS`.
 #[test]
-fn export_rate_limiter_resets_after_window() {
+fn a30_export_rate_limiter_resets_after_window() {
     let limiter = ExportRateLimiter::new();
     let u = hearth::core::UserId::new(uuid::Uuid::new_v4());
     for _ in 0..EXPORT_RATE_LIMIT {
@@ -111,7 +111,7 @@ fn export_rate_limiter_resets_after_window() {
 
 /// Different users have independent quota windows.
 #[test]
-fn export_rate_limiter_users_are_independent() {
+fn a30_export_rate_limiter_users_are_independent() {
     let limiter = ExportRateLimiter::new();
     let a = hearth::core::UserId::new(uuid::Uuid::new_v4());
     let b = hearth::core::UserId::new(uuid::Uuid::new_v4());
@@ -136,7 +136,7 @@ fn export_rate_limiter_users_are_independent() {
 
 /// The signed payload must NOT include the signature field itself.
 #[test]
-fn canonical_bytes_excludes_signature_field() {
+fn a30_canonical_bytes_excludes_signature_field() {
     let mut manifest = hearth::backup::BackupManifest::new(vec![]);
     manifest.detached_signature_b64 = Some("aGVsbG8=".to_string());
     let bytes = manifest.canonical_bytes().expect("canonical_bytes");
@@ -149,7 +149,7 @@ fn canonical_bytes_excludes_signature_field() {
 
 /// Two manifests that differ only in their signature field produce the same canonical bytes.
 #[test]
-fn canonical_bytes_is_stable_across_signature_values() {
+fn a30_canonical_bytes_is_stable_across_signature_values() {
     let mut m1 = hearth::backup::BackupManifest::new(vec![]);
     m1.detached_signature_b64 = Some("sig_v1".to_string());
     let mut m2 = m1.clone();
@@ -170,7 +170,7 @@ fn canonical_bytes_is_stable_across_signature_values() {
 /// The backup endpoint should succeed (200) when both are present.
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn backup_endpoint_allows_admin_with_export_capability() {
+async fn a30_backup_endpoint_allows_admin_with_export_capability() {
     #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
@@ -197,7 +197,7 @@ async fn backup_endpoint_allows_admin_with_export_capability() {
 /// The full server-mode gate is covered by `backup_endpoint_allows_admin_with_export_capability`
 /// which bootstraps a user whose role includes both.
 #[test]
-fn permission_set_without_hearth_export_fails_capability_check() {
+fn a30_permission_set_without_hearth_export_fails_capability_check() {
     use hearth::protocol::http::has_export_capability;
 
     let perms_no_export = ["hearth.admin".to_string()];
@@ -223,7 +223,7 @@ fn permission_set_without_hearth_export_fails_capability_check() {
 /// asserts the last call returns 429 Too Many Requests.
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn backup_endpoint_rate_limits_after_quota() {
+async fn a30_backup_endpoint_rate_limits_after_quota() {
     #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
@@ -257,7 +257,7 @@ async fn backup_endpoint_rate_limits_after_quota() {
 /// Every call to the backup endpoint emits a `RealmExportWatermarked` audit event.
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn backup_endpoint_emits_watermark_audit_event() {
+async fn a30_backup_endpoint_emits_watermark_audit_event() {
     #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
@@ -316,7 +316,7 @@ async fn backup_endpoint_emits_watermark_audit_event() {
 /// Verifies that a token with `hearth.admin` but missing `hearth.export`
 /// is blocked on every call — the rate limiter is never reached.
 #[test]
-fn adversarial_admin_only_token_blocked_at_capability_gate() {
+fn a30_adversarial_admin_only_token_blocked_at_capability_gate() {
     use hearth::protocol::http::has_export_capability;
 
     // Simulate an AdminAuth from a token that only has hearth.admin.
@@ -333,7 +333,7 @@ fn adversarial_admin_only_token_blocked_at_capability_gate() {
 
 /// Even with hearth.export, the rate limiter stops an attacker after the quota.
 #[test]
-fn adversarial_rate_limiter_caps_export_blast() {
+fn a30_adversarial_rate_limiter_caps_export_blast() {
     let limiter = ExportRateLimiter::new();
     let attacker = hearth::core::UserId::new(uuid::Uuid::new_v4());
 

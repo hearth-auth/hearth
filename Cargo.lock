@@ -1316,6 +1316,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "fs2",
+ "h2",
  "hashbrown 0.17.1",
  "hex",
  "hmac",
