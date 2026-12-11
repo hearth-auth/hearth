@@ -34,7 +34,6 @@ use hearth::protocol::web::{self, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Hearth — a purpose-built identity database.
 #[derive(Parser)]
 #[command(name = "hearth", version, about)]
 struct Cli {
@@ -42,567 +41,487 @@ struct Cli {
     command: Commands,
 }
 
-/// Top-level subcommands.
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the Hearth identity server.
+    #[command(about = "Start the Hearth identity server")]
     Serve {
-        /// Enable development mode (in-memory storage, relaxed security, debug logging).
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Enable development mode (in-memory storage, relaxed security, debug logging)"
+        )]
         dev: bool,
 
-        /// Path to configuration file (YAML).
-        #[arg(long, short)]
+        #[arg(long, short, help = "Path to configuration file (YAML)")]
         config: Option<PathBuf>,
 
-        /// Port to listen on (overrides config file).
-        #[arg(long)]
+        #[arg(long, help = "Port to listen on (overrides config file)")]
         port: Option<u16>,
 
-        /// Address to bind to (overrides config file).
-        #[arg(long)]
+        #[arg(long, help = "Address to bind to (overrides config file)")]
         bind: Option<String>,
 
-        /// Print debug-level startup diagnostics: resolved config, HTTP route groups,
-        /// realm names, and Ed25519 key fingerprints. Sets log level to debug for
-        /// the startup phase only (respects existing log level for steady-state).
-        #[arg(long, short = 'v')]
+        #[arg(
+            long,
+            short = 'v',
+            help = "Print debug-level startup diagnostics: resolved config, HTTP route groups, realm names, and Ed25519 key fingerprints. Sets log level to debug for the startup phase only (respects existing log level for steady-state)"
+        )]
         verbose: bool,
     },
-    /// Manage realms.
+    #[command(about = "Manage realms")]
     Realm {
         #[command(subcommand)]
         action: RealmAction,
     },
-    /// Manage OAuth 2.0 applications (clients).
+    #[command(about = "Manage OAuth 2.0 applications (clients)")]
     App {
         #[command(subcommand)]
         action: AppAction,
     },
-    /// Import data from another identity provider.
+    #[command(about = "Import data from another identity provider")]
     Migrate {
         #[command(subcommand)]
         source: MigrateSource,
     },
-    /// Configuration management commands.
+    #[command(about = "Configuration management commands")]
     Config {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// RBAC maintenance commands.
+    #[command(about = "RBAC maintenance commands")]
     Rbac {
         #[command(subcommand)]
         action: RbacAction,
     },
-    /// Create, restore, and inspect backup archives.
+    #[command(about = "Create, restore, and inspect backup archives")]
     Backup {
         #[command(subcommand)]
         action: BackupAction,
     },
-    /// Operator tools that run on the host, against a stopped node's data
-    /// directory.
+    #[command(
+        about = "Operator tools that run on the host, against a stopped node's data directory"
+    )]
     Admin {
         #[command(subcommand)]
         action: AdminAction,
     },
-    /// Operate a running cluster through a member's admin API.
+    #[command(about = "Operate a running cluster through a member's admin API")]
     Cluster {
         #[command(subcommand)]
         action: ClusterAction,
     },
-    /// Print a shell completion script to stdout.
-    ///
-    /// Pipe the output to your shell's completions directory.
-    /// Example: `hearth completions zsh > ~/.zsh/completions/_hearth`
+    #[command(
+        about = "Print a shell completion script to stdout",
+        long_about = "Print a shell completion script to stdout.\n\nPipe the output to your shell's completions directory. Example: `hearth completions zsh > ~/.zsh/completions/_hearth`"
+    )]
     Completions {
-        /// Shell to generate completions for.
+        #[arg(help = "Shell to generate completions for")]
         shell: clap_complete::Shell,
     },
 }
 
-/// `hearth cluster` subcommands.
 #[derive(Subcommand)]
 enum ClusterAction {
-    /// Show and change the cluster's members (`/admin/cluster/members`):
-    /// add a learner, promote it, remove a member, or replace a dead voter.
+    #[command(
+        about = "Show and change the cluster's members (`/admin/cluster/members`): add a learner, promote it, remove a member, or replace a dead voter"
+    )]
     Members {
         #[command(subcommand)]
         action: cluster_cli::MembersAction,
     },
 }
 
-/// Host-side operator subcommands.
 #[derive(Subcommand)]
 enum AdminAction {
-    /// Print a short-lived system-realm admin token for an operator account.
-    ///
-    /// For runbooks that need `$SYSTEM_TOKEN` (the realm and cluster admin
-    /// API) in production, where `POST /admin/bootstrap` does not exist:
-    /// `SYSTEM_TOKEN=$(hearth admin token --config /etc/hearth/hearth.yaml
-    /// --user ops@example.com)`. The token is written to stdout and nowhere
-    /// else; logs go to stderr. Its issuance is recorded in the system realm's
-    /// audit trail.
-    ///
-    /// The command opens the data directory itself, so `hearth serve` must be
-    /// stopped on this node while it runs; start it again afterwards and use
-    /// the token within `--ttl`. On a cluster node the session and audit
-    /// record it writes would exist on that node alone, outside Raft, so a
-    /// data directory holding `raft.db` is refused unless
-    /// `--sole-cluster-node` says why that is safe.
+    #[command(
+        about = "Print a short-lived system-realm admin token for an operator account",
+        long_about = "Print a short-lived system-realm admin token for an operator account.\n\nFor runbooks that need `$SYSTEM_TOKEN` (the realm and cluster admin API) in production, where `POST /admin/bootstrap` does not exist: `SYSTEM_TOKEN=$(hearth admin token --config /etc/hearth/hearth.yaml --user ops@example.com)`. The token is written to stdout and nowhere else; logs go to stderr. Its issuance is recorded in the system realm's audit trail.\n\nThe command opens the data directory itself, so `hearth serve` must be stopped on this node while it runs; start it again afterwards and use the token within `--ttl`. On a cluster node the session and audit record it writes would exist on that node alone, outside Raft, so a data directory holding `raft.db` is refused unless `--sole-cluster-node` says why that is safe."
+    )]
     Token {
-        /// Email of the operator account in the system realm. It must hold
-        /// `hearth.admin` (the `realm.admin` role).
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Email of the operator account in the system realm. It must hold `hearth.admin` (the `realm.admin` role)"
+        )]
         user: String,
 
-        /// Token lifetime, `<n>s`, `<n>m` or `<n>h`, from 1m to 1h.
-        #[arg(long, default_value = "15m")]
+        #[arg(
+            long,
+            default_value = "15m",
+            help = "Token lifetime, `<n>s`, `<n>m` or `<n>h`, from 1m to 1h"
+        )]
         ttl: String,
 
-        /// Path to the data directory. Defaults to `storage.data_dir` from
-        /// `--config`, else `data`.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Path to the data directory. Defaults to `storage.data_dir` from `--config`, else `data`"
+        )]
         data_dir: Option<PathBuf>,
 
-        /// Path to `hearth.yaml`, read for `storage.data_dir` and
-        /// `security.key_encryption_key`. `HEARTH_KEK` takes precedence for
-        /// the key.
-        #[arg(long, short)]
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `storage.data_dir` and `security.key_encryption_key`. `HEARTH_KEK` takes precedence for the key"
+        )]
         config: Option<PathBuf>,
 
-        /// Accept a cluster node's data directory. Only for a node that next
-        /// starts as its cluster's ONLY member, with every other node
-        /// rejoining empty and receiving a snapshot of this store (the
-        /// disaster-recovery rebuild). Anywhere else the session and audit
-        /// record exist on this node alone and fork the replicated audit
-        /// chain.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Accept a cluster node's data directory. Only for a node that next starts as its cluster's ONLY member, with every other node rejoining empty and receiving a snapshot of this store (the disaster-recovery rebuild). Anywhere else the session and audit record exist on this node alone and fork the replicated audit chain"
+        )]
         sole_cluster_node: bool,
     },
 }
 
-/// Backup subcommands.
 #[derive(Subcommand)]
 enum BackupAction {
-    /// Export all realm data to a `.hearth-backup` archive.
+    #[command(about = "Export all realm data to a `.hearth-backup` archive")]
     Create {
-        /// Output path for the archive.
-        ///
-        /// Defaults to `./hearth-backup-<timestamp>.hearth-backup` in the
-        /// current directory.
-        #[arg(long, short)]
+        #[arg(
+            long,
+            short,
+            help = "Output path for the archive",
+            long_help = "Output path for the archive.\n\nDefaults to `./hearth-backup-<timestamp>.hearth-backup` in the current directory."
+        )]
         output: Option<PathBuf>,
 
-        /// Restrict export to this realm (by name or UUID).
-        ///
-        /// When omitted, all realms are exported.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Restrict export to this realm (by name or UUID)",
+            long_help = "Restrict export to this realm (by name or UUID).\n\nWhen omitted, all realms are exported."
+        )]
         realm: Option<String>,
 
-        /// Include audit events in the export (may be very large).
-        #[arg(long)]
+        #[arg(long, help = "Include audit events in the export (may be very large)")]
         include_audit: bool,
 
-        /// Protect the signing-key DEK with a passphrase (prompted interactively).
-        ///
-        /// When set, the DEK stored in `manifest.json` is AES-256-GCM encrypted
-        /// with a key derived from the passphrase via Argon2id. Without the
-        /// passphrase the signing keys inside the archive cannot be decrypted.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Protect the signing-key DEK with a passphrase (prompted interactively)",
+            long_help = "Protect the signing-key DEK with a passphrase (prompted interactively).\n\nWhen set, the DEK stored in `manifest.json` is AES-256-GCM encrypted with a key derived from the passphrase via Argon2id. Without the passphrase the signing keys inside the archive cannot be decrypted."
+        )]
         encrypt: bool,
 
-        /// Sign the archive's manifest with this Ed25519 private key (PEM,
-        /// PKCS#8 — as written by `hearth backup keygen`).
-        ///
-        /// Outside dev mode a restore requires a signature that verifies
-        /// against `security.backup.verify_key` (A-30). Without this flag the
-        /// archive is unsigned and must be signed with `hearth backup sign`
-        /// before it can be restored in production.
-        #[arg(long, value_name = "KEY_FILE")]
+        #[arg(
+            long,
+            value_name = "KEY_FILE",
+            help = "Sign the archive's manifest with this Ed25519 private key (PEM, PKCS#8 — as written by `hearth backup keygen`)",
+            long_help = "Sign the archive's manifest with this Ed25519 private key (PEM, PKCS#8 — as written by `hearth backup keygen`).\n\nOutside dev mode a restore requires a signature that verifies against `security.backup.verify_key` (A-30). Without this flag the archive is unsigned and must be signed with `hearth backup sign` before it can be restored in production."
+        )]
         sign_key: Option<PathBuf>,
 
-        /// Path to the data directory.
-        #[arg(long, default_value = "data")]
+        #[arg(long, default_value = "data", help = "Path to the data directory")]
         data_dir: PathBuf,
 
-        /// Path to `hearth.yaml`, read for `security.key_encryption_key`.
-        ///
-        /// Needed whenever the data directory's signing keys are encrypted at
-        /// rest, which production requires. `HEARTH_KEK` takes precedence and
-        /// makes this flag unnecessary (task 26.21).
-        #[arg(long, short)]
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`",
+            long_help = "Path to `hearth.yaml`, read for `security.key_encryption_key`.\n\nNeeded whenever the data directory's signing keys are encrypted at rest, which production requires. `HEARTH_KEK` takes precedence and makes this flag unnecessary (task 26.21)."
+        )]
         config: Option<PathBuf>,
     },
-    /// Restore realm data from a `.hearth-backup` archive.
+    #[command(about = "Restore realm data from a `.hearth-backup` archive")]
     Restore {
-        /// Path to the archive to restore.
-        #[arg(long, short)]
+        #[arg(long, short, help = "Path to the archive to restore")]
         input: PathBuf,
 
-        /// Restore only this realm (by archive slug).
-        ///
-        /// When omitted, all realms in the archive are restored.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Restore only this realm (by archive slug)",
+            long_help = "Restore only this realm (by archive slug).\n\nWhen omitted, all realms in the archive are restored."
+        )]
         realm: Option<String>,
 
-        /// Conflict resolution strategy.
-        ///
-        /// `skip` (default) — keep existing records unchanged.
-        /// `overwrite` — delete and re-import conflicting records.
-        /// `merge` — equivalent to `skip` in this version.
-        /// Any other value is refused.
-        #[arg(long, default_value = "skip", value_parser = ["skip", "overwrite", "merge"])]
+        #[arg(long, default_value = "skip", value_parser = ["skip", "overwrite", "merge"], help = "Conflict resolution strategy", long_help = "Conflict resolution strategy.\n\n`skip` (default) — keep existing records unchanged. `overwrite` — delete and re-import conflicting records. `merge` — equivalent to `skip` in this version. Any other value is refused.")]
         mode: String,
 
-        /// Parse and report without writing any data.
-        #[arg(long)]
+        #[arg(long, help = "Parse and report without writing any data")]
         dry_run: bool,
 
-        /// Skip the SHA-256 integrity check restore now runs before it writes.
-        ///
-        /// Restore verifies the archive against `manifest.json` first — the
-        /// same check `hearth backup verify` runs — and refuses an archive
-        /// whose contents do not match, whose files are missing, or which
-        /// carries a member the manifest does not list. It used to do none of
-        /// that, so an archive `verify` rejected restored cleanly (audit re-run
-        /// 23.5, B-7). Pass this only when re-reading a very large archive is
-        /// genuinely too expensive and it has already been verified out of
-        /// band; a corrupt archive will then be applied without warning.
-        ///
-        /// Refused whenever a verify key is configured (`--verify-key` or
-        /// `security.backup.verify_key`): the signature covers only
-        /// `manifest.json`, and the archive's members are authenticated only
-        /// by the checksums this flag skips. A signed restore therefore always
-        /// verifies every member. The flag is usable only together with
-        /// `--allow-unsigned`, when nothing is being authenticated anyway.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Skip the SHA-256 integrity check restore now runs before it writes",
+            long_help = "Skip the SHA-256 integrity check restore now runs before it writes.\n\nRestore verifies the archive against `manifest.json` first — the same check `hearth backup verify` runs — and refuses an archive whose contents do not match, whose files are missing, or which carries a member the manifest does not list. It used to do none of that, so an archive `verify` rejected restored cleanly (audit re-run 23.5, B-7). Pass this only when re-reading a very large archive is genuinely too expensive and it has already been verified out of band; a corrupt archive will then be applied without warning.\n\nRefused whenever a verify key is configured (`--verify-key` or `security.backup.verify_key`): the signature covers only `manifest.json`, and the archive's members are authenticated only by the checksums this flag skips. A signed restore therefore always verifies every member. The flag is usable only together with `--allow-unsigned`, when nothing is being authenticated anyway."
+        )]
         skip_verify: bool,
 
-        /// Proceed even when the archive carries no restorable signing key.
-        ///
-        /// By default restore REFUSES an archive with no usable signing key
-        /// (unencrypted, pre-signing-key export, or opened without the DEK),
-        /// because restoring would generate a fresh key and invalidate every
-        /// JWT and session issued before the backup. Pass this flag to accept a
-        /// freshly generated key and restore anyway (HEA-2168).
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Proceed even when the archive carries no restorable signing key",
+            long_help = "Proceed even when the archive carries no restorable signing key.\n\nBy default restore REFUSES an archive with no usable signing key (unencrypted, pre-signing-key export, or opened without the DEK), because restoring would generate a fresh key and invalidate every JWT and session issued before the backup. Pass this flag to accept a freshly generated key and restore anyway (HEA-2168)."
+        )]
         allow_missing_signing_key: bool,
 
-        /// With `--mode overwrite`, also replace the system realm's LIVE
-        /// signing key with the archived one.
-        ///
-        /// Overwrite alone replaces a live system realm's operator accounts but
-        /// keeps its signing key: every live operator token is signed with it,
-        /// and replacing it signs every operator out. Pass this to replace it
-        /// too. A system realm with no operator (a rebuilt, empty data
-        /// directory) takes the archived key without it. A key the target's
-        /// system realm has rotated away from is refused either way.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "With `--mode overwrite`, also replace the system realm's LIVE signing key with the archived one",
+            long_help = "With `--mode overwrite`, also replace the system realm's LIVE signing key with the archived one.\n\nOverwrite alone replaces a live system realm's operator accounts but keeps its signing key: every live operator token is signed with it, and replacing it signs every operator out. Pass this to replace it too. A system realm with no operator (a rebuilt, empty data directory) takes the archived key without it. A key the target's system realm has rotated away from is refused either way."
+        )]
         replace_system_signing_key: bool,
 
-        /// Base64url Ed25519 public key the archive's manifest must be signed
-        /// with. Overrides `security.backup.verify_key` from `--config`.
-        #[arg(long, value_name = "BASE64URL")]
+        #[arg(
+            long,
+            value_name = "BASE64URL",
+            help = "Base64url Ed25519 public key the archive's manifest must be signed with. Overrides `security.backup.verify_key` from `--config`"
+        )]
         verify_key: Option<String>,
 
-        /// Restore even though no verify key is configured, so the archive's
-        /// origin is NOT authenticated.
-        ///
-        /// By default restore REFUSES unless the archive's manifest carries a
-        /// signature that verifies against `--verify-key` or
-        /// `security.backup.verify_key` (A-30): encryption and checksums do not
-        /// prove who wrote an archive. Pass this only for an archive whose
-        /// origin you have verified out of band. It never overrides a verify
-        /// key that IS configured — an unsigned or badly signed archive is
-        /// still refused then.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Restore even though no verify key is configured, so the archive's origin is NOT authenticated",
+            long_help = "Restore even though no verify key is configured, so the archive's origin is NOT authenticated.\n\nBy default restore REFUSES unless the archive's manifest carries a signature that verifies against `--verify-key` or `security.backup.verify_key` (A-30): encryption and checksums do not prove who wrote an archive. Pass this only for an archive whose origin you have verified out of band. It never overrides a verify key that IS configured — an unsigned or badly signed archive is still refused then."
+        )]
         allow_unsigned: bool,
 
-        /// Path to the data directory.
-        #[arg(long, default_value = "data")]
+        #[arg(long, default_value = "data", help = "Path to the data directory")]
         data_dir: PathBuf,
 
-        /// Path to `hearth.yaml`, read for `security.key_encryption_key` and
-        /// `security.backup.verify_key`.
-        ///
-        /// Needed whenever the data directory's signing keys are encrypted at
-        /// rest, which production requires. `HEARTH_KEK` takes precedence and
-        /// makes this flag unnecessary for the key-encryption key (task 26.21).
-        #[arg(long, short)]
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key` and `security.backup.verify_key`",
+            long_help = "Path to `hearth.yaml`, read for `security.key_encryption_key` and `security.backup.verify_key`.\n\nNeeded whenever the data directory's signing keys are encrypted at rest, which production requires. `HEARTH_KEK` takes precedence and makes this flag unnecessary for the key-encryption key (task 26.21)."
+        )]
         config: Option<PathBuf>,
     },
-    /// Sign an existing archive's manifest with an Ed25519 private key.
-    ///
-    /// Use this for archives produced without `--sign-key`, including every
-    /// archive downloaded from `POST /admin/backup` (the server holds no
-    /// signing key). The archive's checksums are verified first, but that
-    /// proves only that the archive is internally consistent, not where it came
-    /// from: anyone who rewrote a member can rewrite its checksum in the
-    /// unsigned manifest too. Signing vouches for the archive's origin, so sign
-    /// only archives you produced yourself and moved over a trusted channel
-    /// into a directory nobody else can write.
+    #[command(
+        about = "Sign an existing archive's manifest with an Ed25519 private key",
+        long_about = "Sign an existing archive's manifest with an Ed25519 private key.\n\nUse this for archives produced without `--sign-key`, including every archive downloaded from `POST /admin/backup` (the server holds no signing key). The archive's checksums are verified first, but that proves only that the archive is internally consistent, not where it came from: anyone who rewrote a member can rewrite its checksum in the unsigned manifest too. Signing vouches for the archive's origin, so sign only archives you produced yourself and moved over a trusted channel into a directory nobody else can write."
+    )]
     Sign {
-        /// Path to the archive to sign.
-        #[arg(long, short)]
+        #[arg(long, short, help = "Path to the archive to sign")]
         input: PathBuf,
 
-        /// Ed25519 private key (PEM, PKCS#8) — as written by `backup keygen`.
-        #[arg(long, value_name = "KEY_FILE")]
+        #[arg(
+            long,
+            value_name = "KEY_FILE",
+            help = "Ed25519 private key (PEM, PKCS#8) — as written by `backup keygen`"
+        )]
         key_file: PathBuf,
 
-        /// Where to write the signed archive. Defaults to replacing `--input`.
-        #[arg(long, short)]
+        #[arg(
+            long,
+            short,
+            help = "Where to write the signed archive. Defaults to replacing `--input`"
+        )]
         output: Option<PathBuf>,
     },
-    /// Generate an Ed25519 key pair for signing backup archives.
-    ///
-    /// Writes the private key (PEM, PKCS#8, mode 0600) to `--output` and
-    /// prints the public key to set as `security.backup.verify_key`. Keep the
-    /// private key off the servers that restore; they need only the public
-    /// key.
+    #[command(
+        about = "Generate an Ed25519 key pair for signing backup archives",
+        long_about = "Generate an Ed25519 key pair for signing backup archives.\n\nWrites the private key (PEM, PKCS#8, mode 0600) to `--output` and prints the public key to set as `security.backup.verify_key`. Keep the private key off the servers that restore; they need only the public key."
+    )]
     Keygen {
-        /// Where to write the private key. Refuses to overwrite a file.
-        #[arg(long, short)]
+        #[arg(
+            long,
+            short,
+            help = "Where to write the private key. Refuses to overwrite a file"
+        )]
         output: PathBuf,
     },
-    /// Verify archive integrity by recomputing SHA-256 checksums.
-    ///
-    /// Exits 0 on success, 3 if any checksum does not match.
+    #[command(
+        about = "Verify archive integrity by recomputing SHA-256 checksums",
+        long_about = "Verify archive integrity by recomputing SHA-256 checksums.\n\nExits 0 on success, 3 if any checksum does not match."
+    )]
     Verify {
-        /// Path to the archive to verify.
-        #[arg(long, short)]
+        #[arg(long, short, help = "Path to the archive to verify")]
         input: PathBuf,
     },
-    /// Print the archive manifest as a human-readable table.
-    ///
-    /// Does not decompress entity files.
+    #[command(
+        about = "Print the archive manifest as a human-readable table",
+        long_about = "Print the archive manifest as a human-readable table.\n\nDoes not decompress entity files."
+    )]
     Inspect {
-        /// Path to the archive to inspect.
-        #[arg(long, short)]
+        #[arg(long, short, help = "Path to the archive to inspect")]
         input: PathBuf,
     },
 }
 
-/// Supported migration sources.
 #[derive(Subcommand)]
 enum MigrateSource {
-    /// Import a Keycloak realm export (JSON).
+    #[command(about = "Import a Keycloak realm export (JSON)")]
     Keycloak {
-        /// Path to a Keycloak realm export file (JSON).
-        #[arg(long)]
+        #[arg(long, help = "Path to a Keycloak realm export file (JSON)")]
         file: PathBuf,
 
-        /// Data directory of the target Hearth store. Required unless
-        /// `--dry-run` is set; the store will be created if it does not
-        /// exist.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Data directory of the target Hearth store. Required unless `--dry-run` is set; the store will be created if it does not exist"
+        )]
         data_dir: Option<PathBuf>,
 
-        /// Optional realm UUID to import into. When omitted, the realm
-        /// `id` field from the export is used; if that is also missing
-        /// or malformed, a fresh UUID is generated.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Optional realm UUID to import into. When omitted, the realm `id` field from the export is used; if that is also missing or malformed, a fresh UUID is generated"
+        )]
         realm: Option<String>,
 
-        /// Validate the export and print the report without writing any
-        /// data. `--data-dir` is not required in this mode.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Validate the export and print the report without writing any data. `--data-dir` is not required in this mode"
+        )]
         dry_run: bool,
     },
-    /// Import an Auth0 tenant bundle (JSON).
-    ///
-    /// The bundle is assembled by a separate tool (see
-    /// `examples/auth0-migration-bundler/`) from the Auth0 Management API.
+    #[command(
+        about = "Import an Auth0 tenant bundle (JSON)",
+        long_about = "Import an Auth0 tenant bundle (JSON).\n\nThe bundle is assembled by a separate tool (see `examples/auth0-migration-bundler/`) from the Auth0 Management API."
+    )]
     Auth0 {
-        /// Path to an Auth0 bundle file (JSON).
-        #[arg(long)]
+        #[arg(long, help = "Path to an Auth0 bundle file (JSON)")]
         file: PathBuf,
 
-        /// Data directory of the target Hearth store. Required unless
-        /// `--dry-run` is set; the store will be created if it does not
-        /// exist.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Data directory of the target Hearth store. Required unless `--dry-run` is set; the store will be created if it does not exist"
+        )]
         data_dir: Option<PathBuf>,
 
-        /// Optional realm UUID to import into. When omitted, the bundle's
-        /// `tenant.id` is used (if a valid UUID); otherwise a fresh UUID
-        /// is generated.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Optional realm UUID to import into. When omitted, the bundle's `tenant.id` is used (if a valid UUID); otherwise a fresh UUID is generated"
+        )]
         realm: Option<String>,
 
-        /// Validate the bundle and print the report without writing any
-        /// data. `--data-dir` is not required in this mode.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Validate the bundle and print the report without writing any data. `--data-dir` is not required in this mode"
+        )]
         dry_run: bool,
     },
-    /// Audit and report on credentials that need Argon2 pepper rotation.
-    ///
-    /// After adding or rotating `security.password.pepper` in `hearth.yaml`,
-    /// run this command to see how many credentials still carry an older (or
-    /// absent) pepper version.  Actual re-hashing is performed lazily on each
-    /// user's next successful login — no passwords are modified here.
-    ///
-    /// Exit codes: 0 = all credentials current, 1 = rotation pending,
-    /// 2 = error opening the data store.
+    #[command(
+        about = "Audit and report on credentials that need Argon2 pepper rotation",
+        long_about = "Audit and report on credentials that need Argon2 pepper rotation.\n\nAfter adding or rotating `security.password.pepper` in `hearth.yaml`, run this command to see how many credentials still carry an older (or absent) pepper version.  Actual re-hashing is performed lazily on each user's next successful login — no passwords are modified here.\n\nExit codes: 0 = all credentials current, 1 = rotation pending, 2 = error opening the data store."
+    )]
     RotatePepper {
-        /// Data directory of the Hearth store to audit.
-        #[arg(long)]
+        #[arg(long, help = "Data directory of the Hearth store to audit")]
         data_dir: PathBuf,
 
-        /// Only report totals without listing per-realm details.
-        #[arg(long)]
+        #[arg(long, help = "Only report totals without listing per-realm details")]
         summary_only: bool,
     },
 }
 
-/// Realm management subcommands.
 #[derive(Subcommand)]
 enum RealmAction {
-    /// Create a new realm (generates a UUID).
+    #[command(about = "Create a new realm (generates a UUID)")]
     Create,
 }
 
-/// Configuration management subcommands.
 #[derive(Subcommand)]
 enum ConfigAction {
-    /// Trigger a hot-reload of configuration.
-    ///
-    /// Sends SIGHUP to the running Hearth process, or hits the admin
-    /// reload endpoint if `--url` is provided.
+    #[command(
+        about = "Trigger a hot-reload of configuration",
+        long_about = "Trigger a hot-reload of configuration.\n\nSends SIGHUP to the running Hearth process, or hits the admin reload endpoint if `--url` is provided."
+    )]
     Reload {
-        /// URL of the running Hearth server (e.g. `https://127.0.0.1:8443`).
-        /// When provided, triggers reload via POST /admin/api/config/reload.
-        /// When omitted, sends SIGHUP to the running process via PID file.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "URL of the running Hearth server (e.g. `https://127.0.0.1:8443`). When provided, triggers reload via POST /admin/api/config/reload. When omitted, sends SIGHUP to the running process via PID file"
+        )]
         url: Option<String>,
 
-        /// Path to the PID file (default: `data_dir/hearth.pid`).
-        /// Only used when `--url` is not provided.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Path to the PID file (default: `data_dir/hearth.pid`). Only used when `--url` is not provided"
+        )]
         pid_file: Option<PathBuf>,
     },
-    /// Validate a configuration file without starting the server.
-    ///
-    /// Parses YAML and validates every realm's permission registry
-    /// (permission names, role cross-references, bundle names, claim-profile
-    /// tier enforcement). Exits 1 on any error.
+    #[command(
+        about = "Validate a configuration file without starting the server",
+        long_about = "Validate a configuration file without starting the server.\n\nParses YAML and validates every realm's permission registry (permission names, role cross-references, bundle names, claim-profile tier enforcement). Exits 1 on any error."
+    )]
     Validate {
-        /// Path to configuration file. Defaults to hearth.yaml.
-        #[arg(default_value = "hearth.yaml")]
+        #[arg(
+            default_value = "hearth.yaml",
+            help = "Path to configuration file. Defaults to hearth.yaml"
+        )]
         file: PathBuf,
     },
-    /// Print a complete, annotated example hearth.yaml to stdout.
-    ///
-    /// The output is the same file shipped as `hearth.example.yaml` in the
-    /// repository and is guaranteed to parse as valid configuration. Redirect
-    /// it or use `--output` to bootstrap a new config file.
+    #[command(
+        about = "Print a complete, annotated example hearth.yaml to stdout",
+        long_about = "Print a complete, annotated example hearth.yaml to stdout.\n\nThe output is the same file shipped as `hearth.example.yaml` in the repository and is guaranteed to parse as valid configuration. Redirect it or use `--output` to bootstrap a new config file."
+    )]
     Example {
-        /// Write the example to this path instead of stdout.
-        #[arg(long, short)]
+        #[arg(long, short, help = "Write the example to this path instead of stdout")]
         output: Option<PathBuf>,
     },
 }
 
-/// RBAC maintenance subcommands.
 #[derive(Subcommand)]
 enum RbacAction {
-    /// List or purge orphaned runtime references (role/permission IDs that no
-    /// longer exist in the registry).
+    #[command(
+        about = "List or purge orphaned runtime references (role/permission IDs that no longer exist in the registry)"
+    )]
     Orphans {
         #[command(subcommand)]
         action: OrphansAction,
     },
 }
 
-/// Orphan management subcommands.
 #[derive(Subcommand)]
 enum OrphansAction {
-    /// List orphaned references across all realms (or a specific realm).
+    #[command(about = "List orphaned references across all realms (or a specific realm)")]
     List {
-        /// Restrict scan to a single realm by UUID or name.
-        #[arg(long)]
+        #[arg(long, help = "Restrict scan to a single realm by UUID or name")]
         realm: Option<String>,
-        /// Path to the data directory. Defaults to `data/`.
-        #[arg(long, default_value = "data")]
+        #[arg(
+            long,
+            default_value = "data",
+            help = "Path to the data directory. Defaults to `data/`"
+        )]
         data_dir: PathBuf,
     },
-    /// Purge orphaned references.
+    #[command(about = "Purge orphaned references")]
     Purge {
-        /// Restrict purge to a single realm by UUID or name.
-        #[arg(long)]
+        #[arg(long, help = "Restrict purge to a single realm by UUID or name")]
         realm: Option<String>,
-        /// Path to the data directory. Defaults to `data/`.
-        #[arg(long, default_value = "data")]
+        #[arg(
+            long,
+            default_value = "data",
+            help = "Path to the data directory. Defaults to `data/`"
+        )]
         data_dir: PathBuf,
-        /// Print what would be deleted without writing any changes.
-        #[arg(long)]
+        #[arg(long, help = "Print what would be deleted without writing any changes")]
         dry_run: bool,
     },
 }
 
-/// Application (OAuth client) management subcommands.
 #[derive(Subcommand)]
 enum AppAction {
-    /// Register a new OAuth 2.0 client against a running Hearth server.
+    #[command(about = "Register a new OAuth 2.0 client against a running Hearth server")]
     Create {
-        /// URL of the running Hearth server (e.g. `http://127.0.0.1:8080`).
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "URL of the running Hearth server (e.g. `http://127.0.0.1:8080`)"
+        )]
         server: String,
 
-        /// Realm UUID to register the application under.
-        #[arg(long)]
+        #[arg(long, help = "Realm UUID to register the application under")]
         realm_id: String,
 
-        /// Human-readable name for the application.
-        #[arg(long)]
+        #[arg(long, help = "Human-readable name for the application")]
         name: String,
 
-        /// OAuth 2.0 redirect URI for the application.
-        #[arg(long)]
+        #[arg(long, help = "OAuth 2.0 redirect URI for the application")]
         redirect_uri: String,
 
-        /// Admin bearer token carrying `hearth.clients.admin` (or
-        /// `hearth.admin`). Client registration is a privileged operation;
-        /// obtain a token via `POST /admin/bootstrap` in dev mode.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Admin bearer token carrying `hearth.clients.admin` (or `hearth.admin`). Client registration is a privileged operation; obtain a token via `POST /admin/bootstrap` in dev mode"
+        )]
         token: String,
     },
 }
 
-/// The allocator of every Rust allocation in the binary (#445).
-///
-/// glibc's malloc keeps the memory a program frees in its arenas. Under
-/// sustained load the pages that live objects pinned there made RSS creep for
-/// hours while the live heap stayed bounded, and `malloc_trim` could not give
-/// those pages back. jemalloc packs allocations by size class, and its
-/// background thread returns freed pages to the system a few seconds later.
-/// jemalloc does not support MSVC, so the Windows binary keeps the system
-/// allocator. A build with `cfg(hearth_system_allocator)` keeps it too:
-/// build.rs sets the cfg for a sanitizer build, so that LeakSanitizer sees
-/// every allocation, and a heaptrack build passes it in `RUSTFLAGS`, because
-/// heaptrack hooks only glibc's `malloc`.
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-/// jemalloc's options for the binary (#581), read at its first allocation.
-///
-/// `tcache_max:4096`: each thread's cache keeps freed objects of 4 KiB or less
-/// (jemalloc's default is 32 KiB). The cache is per thread, and under steady
-/// load the Tokio blocking pool keeps its threads, so the cache's size
-/// multiplies by the thread count. Larger objects go back to their arena.
-/// `_RJEM_MALLOC_CONF` (for example `prof:true` in a heap-profile build) adds
-/// to these options.
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 #[allow(non_upper_case_globals)]
 #[export_name = "_rjem_malloc_conf"]
 pub static malloc_conf: &[u8] = b"tcache_max:4096\0";
 
-/// Reads jemalloc's memory figures for `/metrics` (#445). `None` if jemalloc
-/// refuses a read, as it does when it is built without its `stats` feature.
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 fn jemalloc_stats() -> Option<hearth::metrics::AllocatorStats> {
-    // jemalloc caches its statistics; a write to `epoch` refreshes them.
     let mut epoch: u64 = 1;
     // SAFETY: `epoch` is a `uint64_t` control and the new value points at a
     // live `u64` of that size. No old value is read (null pointers).
@@ -624,12 +543,10 @@ fn jemalloc_stats() -> Option<hearth::metrics::AllocatorStats> {
         resident: jemalloc_stat(c"stats.resident")?,
         metadata: jemalloc_stat(c"stats.metadata")?,
         retained: jemalloc_stat(c"stats.retained")?,
-        // Arena 4096 is MALLCTL_ARENAS_ALL: the sum over every arena.
         tcache: jemalloc_stat(c"stats.arenas.4096.tcache_bytes")?,
     })
 }
 
-/// One of jemalloc's `size_t` statistics, by its `mallctl` name.
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 fn jemalloc_stat(name: &std::ffi::CStr) -> Option<u64> {
     let mut value: usize = 0;
@@ -652,9 +569,6 @@ fn jemalloc_stat(name: &std::ffi::CStr) -> Option<u64> {
     u64::try_from(value).ok()
 }
 
-/// The interval between two heap profiles (#445): the value of
-/// `HEARTH_HEAP_PROFILE_INTERVAL_SECS`, or 15 minutes when it is missing,
-/// zero or not a number.
 #[cfg(all(
     feature = "heap-profile",
     not(any(target_env = "msvc", hearth_system_allocator))
@@ -666,10 +580,6 @@ fn heap_profile_interval(secs: Option<&str>) -> std::time::Duration {
         .map_or(DEFAULT, std::time::Duration::from_secs)
 }
 
-/// Writes a jemalloc heap profile at each [`heap_profile_interval`] (#445),
-/// in a `heap-profile` build started with `prof:true` in `_RJEM_MALLOC_CONF`.
-/// jemalloc names each file from `opt.prof_prefix`. A memory soak compares the
-/// profiles from before and after a step in its floor.
 #[cfg(all(
     feature = "heap-profile",
     not(any(target_env = "msvc", hearth_system_allocator))
@@ -727,41 +637,24 @@ fn start_heap_profile_dumps() {
     }
 }
 
-/// What [`cap_malloc_arenas`] did. Kept for the startup log, because tracing
-/// does not exist yet when it runs. Unset on platforms without glibc.
 static MALLOC_ARENA_CAP: std::sync::OnceLock<ArenaCap> = std::sync::OnceLock::new();
 
-/// Outcome of [`cap_malloc_arenas`].
 #[derive(Clone, Copy, Debug)]
 enum ArenaCap {
-    /// Hearth capped glibc at this many arenas.
     Capped(usize),
-    /// The operator's environment sets the limit; Hearth left it alone.
     Operator,
-    /// glibc refused the cap; its default applies.
     Refused,
 }
 
-/// The glibc malloc arena limit for a host with `cores` CPUs: one per core,
-/// at least two.
-///
-/// glibc's default is 8 arenas per core. Each keeps the memory its threads
-/// free, so a 2-vCPU server under steady load held ~3.1 GB for ~0.6 GB of
-/// live heap until the kernel killed it. Two arenas held 575 MB under the
-/// same load, with no slower logins (2026-10-08 soak). Since [`GLOBAL`],
-/// glibc serves only the C libraries Hearth links, such as zstd's contexts.
 fn malloc_arena_limit(cores: usize) -> usize {
     cores.max(2)
 }
 
-/// Whether the operator set glibc's arena limit in the environment, through
-/// `MALLOC_ARENA_MAX` or the `glibc.malloc.arena_max` tunable.
 fn operator_sets_arena_limit(env: impl Fn(&str) -> Option<String>) -> bool {
     env("MALLOC_ARENA_MAX").is_some()
         || env("GLIBC_TUNABLES").is_some_and(|t| t.contains("glibc.malloc.arena_max"))
 }
 
-/// Caps glibc's malloc arenas at `limit`. Returns whether glibc accepted it.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn limit_malloc_arenas(limit: usize) -> bool {
     let Ok(limit) = libc::c_int::try_from(limit) else {
@@ -772,9 +665,6 @@ fn limit_malloc_arenas(limit: usize) -> bool {
     unsafe { libc::mallopt(libc::M_ARENA_MAX, limit) == 1 }
 }
 
-/// Caps glibc's malloc arenas before any thread starts, unless the operator
-/// set the limit. Threads pick their arena on first allocation, so this must
-/// run before the Tokio runtime exists.
 fn cap_malloc_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -802,7 +692,7 @@ fn main() {
         .block_on(async_main());
 }
 
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 async fn async_main() {
     let cli = Cli::parse();
 
@@ -815,13 +705,6 @@ async fn async_main() {
             verbose,
         } => {
             if let Err(e) = run_serve(dev, config_path, port, bind, verbose).await {
-                // Route through report_startup_fatal — tracing may not be
-                // initialized yet if the error occurred during config loading,
-                // in which case a bare `tracing::error!` writes nowhere and the
-                // operator sees only the exit code (HEA-2011).
-                //
-                // HostKeyMismatch requires exit code 2 and an actionable message
-                // so operators know exactly how to recover.
                 match e.downcast::<hearth::storage::StorageError>() {
                     Ok(storage_err) => {
                         if let hearth::storage::StorageError::HostKeyMismatch {
@@ -865,8 +748,6 @@ async fn async_main() {
             }
         },
         Commands::Migrate { source } => {
-            // Without this the whole migration report — realm UUID, counts, and
-            // every warning — is written to a dispatcher that does not exist.
             let _tracing_guard = init_cli_tracing();
             match source {
                 MigrateSource::Keycloak {
@@ -898,21 +779,16 @@ async fn async_main() {
                 MigrateSource::RotatePepper {
                     data_dir,
                     summary_only,
-                } => {
-                    match run_migrate_rotate_pepper(&data_dir, summary_only) {
-                        Ok(true) => {
-                            // All credentials already use the active pepper version.
-                        }
-                        Ok(false) => {
-                            // Some credentials still need rotation.
-                            std::process::exit(1);
-                        }
-                        Err(e) => {
-                            error!("{e}");
-                            std::process::exit(2);
-                        }
+                } => match run_migrate_rotate_pepper(&data_dir, summary_only) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        std::process::exit(1);
                     }
-                }
+                    Err(e) => {
+                        error!("{e}");
+                        std::process::exit(2);
+                    }
+                },
             }
         }
         Commands::Config { action } => match action {
@@ -923,8 +799,6 @@ async fn async_main() {
                 }
             }
             ConfigAction::Validate { file } => {
-                // Errors are already printed with field-level detail inside
-                // run_config_validate; suppress the redundant "error: …" here.
                 if run_config_validate(&file).is_err() {
                     std::process::exit(1);
                 }
@@ -937,11 +811,6 @@ async fn async_main() {
             }
         },
         Commands::Backup { action } => {
-            // Without this every `tracing::error!` below — and every info the
-            // export, restore and verify paths emit — is written to a
-            // dispatcher that does not exist. A failed `verify` exited 3 with
-            // an empty stderr, and a `create` that lost the data-directory lock
-            // said nothing at all (audit 2026-08-28 §4.9#8, §4.14#6).
             let _tracing_guard = init_cli_tracing();
             let code = match action {
                 BackupAction::Create {
@@ -1042,9 +911,6 @@ async fn async_main() {
             }
         }
         Commands::Admin { action } => {
-            // stderr, not the CLI default of stdout: stdout carries the token
-            // alone, so `SYSTEM_TOKEN=$(hearth admin token ...)` captures
-            // nothing else.
             init_cli_stderr_tracing();
             let code = match action {
                 AdminAction::Token {
@@ -1074,7 +940,6 @@ async fn async_main() {
         Commands::Cluster {
             action: ClusterAction::Members { action },
         } => {
-            // Blocking HTTP calls, and sleeps while a learner catches up.
             let code = tokio::task::spawn_blocking(move || cluster_cli::run(action))
                 .await
                 .unwrap_or(2);
@@ -1086,16 +951,12 @@ async fn async_main() {
             clap_complete::generate(shell, &mut Cli::command(), "hearth", &mut std::io::stdout());
         }
         Commands::Rbac { action } => {
-            // Without this every `tracing::error!` below went to a dispatcher
-            // that does not exist: a refused store open (no HEARTH_MASTER_KEY,
-            // the data-directory lock held) exited 1 with no output at all.
             let _tracing_guard = init_cli_tracing();
             run_rbac_command(action);
         }
     }
 }
 
-/// Dispatches `hearth rbac …`. Exits 1 on failure, after reporting it.
 fn run_rbac_command(action: RbacAction) {
     match action {
         RbacAction::Orphans { action } => match action {
@@ -1119,40 +980,14 @@ fn run_rbac_command(action: RbacAction) {
     }
 }
 
-/// Outcome of evaluating the `security.load_test_unthrottled` escape hatch
-/// against the server's bind address.
-///
-/// The rate-limit-disable path (HEA-1796) is prod-gated on TWO conditions
-/// (HEA-1797): the process must run in `--dev` mode **and** the effective HTTP
-/// bind must be loopback. If either check fails the request is refused and
-/// every limiter stays on, so a misconfigured production server — or a
-/// prod-config binary behind a reverse proxy — can never silently ship with
-/// brute-force / abuse protection removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoadtestUnthrottle {
-    /// The flag is unset — limiters stay on (normal operation).
     Off,
-    /// The flag is set, dev mode is on, and every bind is loopback — disable
-    /// all limiters.
     Enabled,
-    /// The flag is set but the effective HTTP bind is non-loopback — refuse,
-    /// keep limiters on.
     RefusedNonLoopback,
-    /// The flag is set but the process is not in `--dev` mode — refuse, keep
-    /// limiters on. Guards the reverse-proxy topology where a prod server binds
-    /// loopback yet is reachable from the internet via nginx.
     RefusedNotDev,
 }
 
-/// Returns whether an effective bind string resolves to a loopback address.
-///
-/// Effective binds arrive as either a bare host (`127.0.0.1`, `::1`,
-/// `localhost`) or a `host:port` pair (`127.0.0.1:8420`, `[::1]:8420`,
-/// `localhost:8420`) once CLI `--bind`/`--port` overrides are folded in. The
-/// full socket-address form is tried first so a legitimate loopback `host:port`
-/// (the HEA-1997 runbook §3A prescribes `--bind 127.0.0.1:8420`) is recognized;
-/// it falls back to a bare IP, then to hostname forms. Anything unparseable
-/// stays fail-closed — treated as non-loopback (HEA-2008).
 fn bind_is_loopback(bind: &str) -> bool {
     if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
         return addr.ip().is_loopback();
@@ -1160,22 +995,10 @@ fn bind_is_loopback(bind: &str) -> bool {
     if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
         return ip.is_loopback();
     }
-    // Hostname forms: `localhost` or `localhost:8420`. Strip a trailing
-    // `:port` if present (a bare `::1` was already handled as an `IpAddr`).
     let host = bind.rsplit_once(':').map_or(bind, |(h, _)| h);
     host.eq_ignore_ascii_case("localhost")
 }
 
-/// Normalizes a `--bind` CLI override into a `(host, embedded_port)` pair.
-///
-/// `--bind` maps to `server.bind_address`, which the listener rebuilds into
-/// `bind_address:port` at startup — so a bare host (`127.0.0.1`, `::1`,
-/// `localhost`) must pass through unchanged. When the operator supplies a full
-/// `host:port` (`127.0.0.1:8422`, `[::1]:8422`), the embedded port is peeled
-/// off so it seeds `server.port` instead of being re-appended into an invalid
-/// `host:port:port` address (HEA-2008 — the HEA-1997 runbook §3A prescribes the
-/// `host:port` form). Anything that does not parse as a socket address is
-/// treated as a bare host with no embedded port.
 fn split_bind_override(bind: &str) -> (String, Option<u16>) {
     match bind.parse::<SocketAddr>() {
         Ok(sock) => (sock.ip().to_string(), Some(sock.port())),
@@ -1183,15 +1006,6 @@ fn split_bind_override(bind: &str) -> (String, Option<u16>) {
     }
 }
 
-/// Decides whether the load-test unthrottle escape hatch applies. Gated on
-/// `--dev` mode AND every effective bind being loopback (HEA-1797). Pure (no
-/// logging / I/O) so the prod-safety gate is unit tested; the caller emits the
-/// operator-facing warn/error log.
-///
-/// `http_bind` is the raw `server.bind_address`, already trimmed by the
-/// caller. A bare `localhost` is treated as loopback; anything that does not
-/// parse to a loopback `IpAddr` (including a wildcard `0.0.0.0` / `::`) is
-/// non-loopback and refuses the request.
 fn loadtest_unthrottle_decision(enabled: bool, dev: bool, http_bind: &str) -> LoadtestUnthrottle {
     if !enabled {
         return LoadtestUnthrottle::Off;
@@ -1206,27 +1020,13 @@ fn loadtest_unthrottle_decision(enabled: bool, dev: bool, http_bind: &str) -> Lo
     }
 }
 
-/// Outcome of the dev-mode loopback startup gate (HEA-1980).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DevBindCheck {
-    /// Not in dev mode — gate does not apply.
     NotDev,
-    /// Dev mode, all effective binds are loopback — server may start.
     Ok,
-    /// Dev mode, at least one bind is non-loopback — refuse to start.
     RefusedNonLoopback,
 }
 
-/// Hard startup gate for `--dev` mode: refuses to start when the effective
-/// HTTP bind is non-loopback (HEA-1980).
-///
-/// Unlike the config-file check in `validate.rs`, this runs **after** CLI
-/// `--bind`/`--port` overrides are applied, so `hearth serve --dev --bind
-/// 0.0.0.0` is caught here even when no config file is present
-/// (`Config::dev()` skips `validate()`).
-///
-/// Pure (no logging / I/O) so the gate is unit-testable; the caller emits the
-/// operator-facing error.
 fn dev_mode_bind_check(dev: bool, http_bind: &str) -> DevBindCheck {
     if !dev {
         return DevBindCheck::NotDev;
@@ -1238,20 +1038,12 @@ fn dev_mode_bind_check(dev: bool, http_bind: &str) -> DevBindCheck {
     }
 }
 
-/// The time between two runs of the search index merger (#644).
 const SEARCH_MERGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The maximum number of outbox entries that one search index merge applies.
 const SEARCH_MERGE_BATCH: usize = 1_024;
 
-/// The longest time between two runs of the search index merger (#889).
 const SEARCH_MERGE_IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Runs the search index merger until `stopped` returns `true`. `run` is one
-/// run of the merger and returns the number of outbox entries it applied.
-///
-/// The first run starts at once: it applies what an earlier process left.
-/// After a run, the wait is [`next_search_merge_wait`].
 async fn pace_search_merges<Run, Fut>(stopped: impl Fn() -> bool, mut run: Run)
 where
     Run: FnMut() -> Fut,
@@ -1268,16 +1060,6 @@ where
     }
 }
 
-/// The wait before the next run of the search index merger, after a run that
-/// applied `applied` outbox entries and came `previous` after the run before.
-///
-/// A run that filled a batch had a backlog: the next run comes after
-/// [`SEARCH_MERGE_INTERVAL`]. Any other run read the outbox prefix to its
-/// end, and with it the tombstone of every outbox key merged since the last
-/// compaction that removed them: after an import of 4M users, a third of a
-/// core at one run per second, on a server without requests (#889). So the
-/// wait doubles, up to [`SEARCH_MERGE_IDLE_MAX`]. A search reads the pending
-/// entries itself, so its result does not depend on the wait.
 fn next_search_merge_wait(previous: std::time::Duration, applied: usize) -> std::time::Duration {
     if applied >= SEARCH_MERGE_BATCH {
         SEARCH_MERGE_INTERVAL
@@ -1288,18 +1070,6 @@ fn next_search_merge_wait(previous: std::time::Duration, applied: usize) -> std:
     }
 }
 
-/// One run of the search index merger: applies the outbox backlog of each
-/// realm in `realms`, `batch` entries per `merge` call, and returns the
-/// number of entries applied.
-///
-/// `stop` is asked before each batch. When it returns `true` (a shutdown
-/// started), the run ends after the batch in progress (#865). The run is a
-/// blocking task, and the runtime waits for each running blocking task
-/// before the process exits: a run through the backlog of a large import
-/// held a clean stop for minutes, and its writes came after the memtable
-/// flush of the shutdown. The next run applies what this one left.
-///
-/// A failed `merge` is logged, and the run moves to the next realm.
 fn merge_search_backlog<E: std::fmt::Display>(
     realms: &[hearth::core::RealmId],
     batch: usize,
@@ -1329,28 +1099,14 @@ fn merge_search_backlog<E: std::fmt::Display>(
     applied
 }
 
-/// Logged at ERROR on every `--dev` start.
-///
-/// Item (3) used to say the setup token was "printed (truncated)"; dev mode in
-/// fact logs the full setup URL, token included (GA audit 2026-09-28 L6).
 const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect: \
      (1) Argon2 parameters weakened to fast_for_testing (256 KiB / 1 iter); \
      (2) CSRF cookie enforcement bypassed on pre-auth forms; \
      (3) the first-run setup URL is logged with its full setup token. \
      DO NOT expose this server on a non-loopback address.";
 
-/// File a production `serve` leaves in its data directory; `serve --dev`
-/// refuses any directory that holds it (GA audit 2026-09-28 OPS-13).
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
 
-/// Opens the node's storage engine. A cluster node first finishes a Raft
-/// snapshot install that a stopped process left torn (#982); a single node
-/// never installs one, so its open refuses such a directory.
-///
-/// # Errors
-///
-/// Any error opening the store, and a torn snapshot install that cannot be
-/// finished.
 fn open_node_storage(
     storage_config: &StorageConfig,
     clustered: bool,
@@ -1365,12 +1121,6 @@ fn open_node_storage(
     }
 }
 
-/// Marks `data_dir` as a production store. Idempotent.
-///
-/// # Errors
-///
-/// Returns an error when the marker cannot be written — a production data
-/// directory the server cannot write to is already a startup failure.
 fn mark_production_data_dir(data_dir: &std::path::Path) -> Result<(), String> {
     let marker = data_dir.join(PRODUCTION_DATA_DIR_MARKER);
     if marker.exists() {
@@ -1385,16 +1135,6 @@ fn mark_production_data_dir(data_dir: &std::path::Path) -> Result<(), String> {
     .map_err(|e| format!("failed to write {}: {e}", marker.display()))
 }
 
-/// Refuses to let `--dev` open a data directory a production server has used.
-///
-/// `--dev` honours `storage.data_dir` from the config file (HEA-1805) and runs
-/// with fsync off and `fast_for_testing` Argon2 costs, so `serve --dev -c
-/// prod.yaml` used to write unsynced records and weakly hashed passwords into
-/// the production store (OPS-13).
-///
-/// # Errors
-///
-/// Returns an error naming the marker when `data_dir` carries it.
 fn refuse_production_data_dir_in_dev(data_dir: &std::path::Path) -> Result<(), String> {
     let marker = data_dir.join(PRODUCTION_DATA_DIR_MARKER);
     if marker.exists() {
@@ -1410,20 +1150,6 @@ fn refuse_production_data_dir_in_dev(data_dir: &std::path::Path) -> Result<(), S
     Ok(())
 }
 
-/// Resolves the dev-mode on-disk data directory, if one is explicitly
-/// configured (HEA-1805).
-///
-/// Precedence: the `HEARTH_DEV_DATA_DIR` env override wins; otherwise a
-/// non-default `storage.data_dir` from the config file is honored. Returns
-/// `None` when neither is set — signalling the caller to fall back to an
-/// ephemeral temp directory (the historical `--dev` default).
-///
-/// Pure (takes the env value as a parameter, no I/O) so the precedence is
-/// unit-testable. A blank env value is treated as unset. An empty
-/// `config_data_dir` (the programmatic `Config::dev()` default) or one equal
-/// to [`StorageSection::DEFAULT_DATA_DIR`] counts as "not explicitly set" — a
-/// dev instance that leaves `storage.data_dir` at its default keeps the
-/// ephemeral-temp behavior rather than silently persisting to `./data`.
 fn resolve_dev_data_dir(env_override: Option<&str>, config_data_dir: &str) -> Option<PathBuf> {
     if let Some(dir) = env_override.map(str::trim).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
@@ -1435,7 +1161,6 @@ fn resolve_dev_data_dir(env_override: Option<&str>, config_data_dir: &str) -> Op
     None
 }
 
-/// Runs the `hearth serve` command.
 #[allow(clippy::too_many_lines)]
 async fn run_serve(
     dev: bool,
@@ -1444,10 +1169,6 @@ async fn run_serve(
     bind_override: Option<String>,
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Load configuration. This runs before `telemetry::init` below, so a
-    // failure here cannot be reported through `tracing` — write the same
-    // field-level diagnostic `hearth config validate` produces to stderr
-    // instead, or `serve` exits 1 with no output at all (HEA-2011).
     let mut config = match load_config(dev, config_path.as_deref()) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -1461,12 +1182,6 @@ async fn run_serve(
     };
     let serve_start = std::time::Instant::now();
 
-    // Apply CLI overrides. `--bind` may be a bare host (`127.0.0.1`) or a
-    // `host:port` pair (`127.0.0.1:8422`); in the latter form the embedded port
-    // seeds `server.port`. An explicit `--port` is applied afterwards so it
-    // always wins over a port embedded in `--bind` (HEA-2008 — the HEA-1997
-    // runbook §3A prescribes `--bind <ip>:<port>`, which the listener builds
-    // back into `bind_address:port` at startup).
     if let Some(bind) = bind_override {
         let (host, embedded_port) = split_bind_override(&bind);
         config.server.bind_address = host;
@@ -1478,13 +1193,10 @@ async fn run_serve(
         config.server.port = port;
     }
 
-    // --verbose: promote log level to debug so startup diagnostics are visible.
     if verbose && config.observability.log_level.as_str() != "trace" {
         config.observability.log_level = "debug".to_string();
     }
 
-    // Safety-net: print config warnings to stderr before tracing initialises
-    // so they are visible even if the subscriber setup fails.
     if !config.config_warnings.is_empty() {
         let n = config.config_warnings.len();
         if n > 3 {
@@ -1508,14 +1220,9 @@ async fn run_serve(
         }
     }
 
-    // Initialize tracing (and optional OTLP export).
-    // The guard must be held for the process lifetime to ensure the batch
-    // exporter is flushed on shutdown.
     config.observability.dev_mode = config.dev_mode;
     let _tracing_guard = hearth::telemetry::init(&config.observability);
 
-    // Single structured warning after tracing init — vars array is JSON-serialisable
-    // in JSON log sinks (HEARTH_LOG_FORMAT=json) and debug-formatted in text sinks.
     if !config.config_warnings.is_empty() {
         let vars = config
             .config_warnings
@@ -1525,10 +1232,6 @@ async fn run_serve(
         warn!(vars = ?vars, "config references unset or empty environment variables");
     }
 
-    // 19.12: advisory server warnings are produced as data by the validator and
-    // logged HERE, after the subscriber exists. They used to be `tracing::warn!`
-    // calls inside `Config::validate`, which runs from `load_config` above —
-    // before `telemetry::init`, so every one of them was discarded.
     for warning in hearth::config::deferred_server_warnings(&config.server) {
         warn!("{warning}");
     }
@@ -1558,7 +1261,6 @@ async fn run_serve(
         }
         None => {}
     }
-    // #445: jemalloc's memory figures on `/metrics`, read at each scrape.
     #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
     if let Err(e) = hearth::metrics::metrics().export_allocator_stats(jemalloc_stats) {
         warn!(error = %e, "the allocator's memory figures are not on /metrics");
@@ -1588,9 +1290,6 @@ async fn run_serve(
         warn!("{notice}");
     }
 
-    // Canary: verify the embedded admin UI CSS contains the Hearth theme layer.
-    // Catches a silent regression where a Tailwind build sheds every `bg-ht-*`
-    // / `btn-ember` class and the admin UI renders as unstyled HTML.
     match web::assert_app_css_sane() {
         Ok(()) => {}
         Err(reason) => {
@@ -1602,24 +1301,13 @@ async fn run_serve(
         }
     }
 
-    // Initialize storage engine
-    //
-    // `inner_storage` is the raw EmbeddedStorageEngine — kept for
-    // maintenance tasks that need concrete methods (e.g. compact_ssts).
-    // `storage` is what the rest of the app uses: in cluster mode it is
-    // wrapped in ClusterStorageAdapter so writes route through Raft quorum
-    // commit; in single-node mode it is a zero-overhead passthrough.
     let (inner_storage, app_storage_config): (Arc<EmbeddedStorageEngine>, StorageConfig) = if config
         .dev_mode
     {
-        // Precedence: HEARTH_DEV_DATA_DIR env override, then a non-default
-        // `storage.data_dir` from config, else an ephemeral temp dir (HEA-1805).
         let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
         let data_path =
             match resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir) {
                 Some(dir) => {
-                    // OPS-13: never open a production store with dev's fsync-off
-                    // WAL and test-strength password hashing.
                     refuse_production_data_dir_in_dev(&dir)?;
                     dir
                 }
@@ -1630,17 +1318,10 @@ async fn run_serve(
             };
         info!(path = %data_path.display(), "using data directory (dev mode)");
         let mut storage_config = StorageConfig::dev(data_path);
-        // `storage.fsync` is a real knob in dev mode: absent leaves
-        // `SyncMode::None` (fast local iteration), an explicit `true` gives the
-        // production group-commit path so a developer can reproduce a
-        // durability bug without editing code (audit §4.11#12).
         if config.storage.fsync_enabled(true) {
             storage_config.wal_config.sync_mode = hearth::storage::wal::SyncMode::EveryWrite;
             info!("storage.fsync: true honoured in dev mode — WAL uses SyncMode::EveryWrite");
         }
-        // Dev mode otherwise uses the default 100k-entry hot tier. An explicit
-        // `storage.hot_tier_capacity` lets a corpus-scale load profile size the
-        // hot tier below the working set so cold/SST tier misses fire (HEA-1800).
         if let Some(cap) = config.storage.hot_tier_capacity {
             storage_config.set_hot_tier_capacity(cap);
             info!(
@@ -1675,10 +1356,6 @@ async fn run_serve(
             cap
         });
 
-        // `storage.fsync: false` outside dev mode is now a hard validation
-        // error (audit §4.11#12), so by the time we get here the knob can only
-        // resolve to `true`. The previous code warned and carried on, which is
-        // how the key stayed ignored in production for as long as it did.
         debug_assert!(
             config.storage.fsync_enabled(false),
             "config validation must reject storage.fsync: false outside dev mode"
@@ -1702,35 +1379,20 @@ async fn run_serve(
             &storage_config,
             config.cluster.is_some(),
         )?);
-        // OPS-13: from now on `serve --dev` refuses this directory.
         mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
         (engine, storage_config)
     };
-    // #648: the data directory's free space on `/metrics`, read at each scrape.
     if let Err(e) =
         hearth::metrics::metrics().export_data_dir_space(app_storage_config.data_dir.clone())
     {
         warn!(error = %e, "the data directory's free space is not on /metrics");
     }
-    // #648: the time of the last online and offline backup, read at each scrape.
     if let Err(e) =
         hearth::metrics::metrics().export_backup_status(app_storage_config.data_dir.clone())
     {
         warn!(error = %e, "the last backup time is not on /metrics");
     }
 
-    // Build cluster-aware storage: wraps inner_storage in ClusterEngine so
-    // all writes (put / delete / put_batch) go through Raft quorum commit
-    // in cluster mode.  In single-node mode ClusterEngine is a zero-overhead
-    // passthrough and the peer server is not started.
-    //
-    // L24 (GA audit 2026-09-28): one shutdown signal for every listener. The
-    // sender is armed by the signal task spawned just before serving; each
-    // listener — HTTP(S), redirect, the Raft peer server — starts
-    // draining the moment it fires, and all of them share one deadline
-    // measured from the signal. gRPC used to be told only after HTTP had
-    // drained (so shutdown could take twice the timeout), and the Raft peer
-    // server was never told at all.
     let (shutdown_signal_tx, shutdown_signal_rx) =
         tokio::sync::watch::channel::<Option<tokio::time::Instant>>(None);
     let mut raft_server: Option<tokio::task::JoinHandle<()>> = None;
@@ -1748,11 +1410,6 @@ async fn run_serve(
                     let rx = shutdown_signal_rx.clone();
                     let handle = spawn_peer_server(cluster_cfg, Arc::clone(&engine), rx).await?;
                     raft_server = Some(handle);
-                    // HEA-2154: multi-node clustering is EXPERIMENTAL. The
-                    // consistency model and its open items (G1–G9) are in
-                    // docs/dev/CONSISTENCY.md. Operators must not learn this
-                    // from the docs alone — enabling `cluster:` warns on every
-                    // startup.
                     warn!(
                         node_id = cluster_cfg.node_id,
                         peer_address = %cluster_cfg.peer_address,
@@ -1779,13 +1436,8 @@ async fn run_serve(
             )))
         };
 
-    // Start-up reads skip the read gate's contact check, so a node that cannot
-    // reach a quorum still starts and reports why on `/readyz`. Dropped just
-    // before the listeners start: every served read needs contact.
     let start_up_reads = cluster_engine.start_up_reads();
 
-    // `storage` is the app-layer storage handle: always a ClusterStorageAdapter,
-    // which routes through Raft in cluster mode and is a thin passthrough otherwise.
     let storage: Arc<dyn StorageEngine> = Arc::new(
         hearth::cluster::ClusterStorageAdapter::with_max_writes_in_flight(
             Arc::clone(&cluster_engine),
@@ -1793,15 +1445,11 @@ async fn run_serve(
         ),
     );
 
-    // Initialize identity engine
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
 
-    // The issuer, audience and token lifetimes: shared with `hearth admin
-    // token`, so a token minted on the host validates on this server.
     let oidc_config = oidc_config_from(&config);
     let token_config = token_config_from(&config);
 
-    // Build rate-limit config from YAML, falling back to compiled-in defaults.
     let rate_limit_config = {
         let defaults = RateLimitConfig::default();
         let rl = config.security.rate_limiting.as_ref();
@@ -1827,7 +1475,6 @@ async fn run_serve(
         }
     };
 
-    // A-5: normalise reserved slugs to lowercase once at startup.
     let reserved_slugs: Vec<String> = config
         .security
         .reserved_slugs
@@ -1836,25 +1483,14 @@ async fn run_serve(
         .collect();
     let slug_cooldown_secs = u64::from(config.security.slug_cooldown_days) * 86_400;
 
-    // Resolve the storage key-encryption key (KEK). Env var takes precedence.
-    // Accepted format: 64 lowercase hex characters (32 bytes / AES-256).
     let storage_kek: Option<hearth::identity::key_encryption::StorageKek> =
         resolve_storage_kek(config.security.key_encryption_key.as_deref())?;
-    // The learner's side of the promotion preflight: a leader asks this node
-    // whether its KEK opens the cluster's global signing key before it makes
-    // the node a voter. No-op in single-node mode.
     cluster_engine.set_signing_key_probe(Arc::new(
         hearth::identity::signing_key_probe::GlobalSigningKeyProbe::new(storage_kek.clone()),
     ));
 
-    // Capture KEK bytes for the audit engine before storage_kek is consumed
-    // by identity_config (it is moved on the non-dev_mode path).
     let audit_kek: Option<[u8; 32]> = storage_kek.as_ref().map(|k| *k.as_bytes());
 
-    // #649: a changed HEARTH_KEK with the old value in HEARTH_PREVIOUS_KEK
-    // wraps every stored key again under the new KEK before any engine reads
-    // one. Without HEARTH_PREVIOUS_KEK the same call only checks that every
-    // stored key opens under HEARTH_KEK, and it writes nothing.
     let previous_kek = resolve_previous_kek(storage_kek.as_ref())?;
     if previous_kek.is_some() && config.cluster.is_some() {
         return Err(format!(
@@ -1870,17 +1506,12 @@ async fn run_serve(
             kek,
             previous_kek.as_ref(),
         )?;
-        // #888: this check once read every record of the store.
         info!(
             elapsed_ms = check_started.elapsed().as_millis(),
             "stored keys checked against HEARTH_KEK"
         );
     }
 
-    // Resolve the optional Argon2id server-side pepper from
-    // `security.password.pepper`. Absent → `None` (unchanged default). The hex,
-    // length, all-zero, and rotation-pairing checks already ran in
-    // `Config::validate`, so this cannot fail here in practice.
     let pepper = config.security.resolve_pepper()?;
     if let Some(pepper) = pepper.as_ref() {
         info!(
@@ -1890,11 +1521,6 @@ async fn run_serve(
         );
     }
 
-    // Install the bounded KDF admission gate (HEA-1887 / R1) from
-    // `security.password.kdf`. This caps concurrent Argon2id work so offered
-    // concurrency past the core count sheds (503) instead of oversubscribing the
-    // blocking pool and inflating p99 (C9/HEA-1879). Absent config → core-count
-    // bound. First-wins; safe to call before the engine is built.
     let kdf_gate_cfg = config.security.resolve_kdf_gate();
     hearth::identity::init_gate(kdf_gate_cfg);
     info!(
@@ -1903,10 +1529,6 @@ async fn run_serve(
         "kdf admission gate installed from security.password.kdf"
     );
 
-    // Install the user-create admission gate (#446) from
-    // `operational.user_create`. Creates take no KDF permit, so this is the
-    // limit that keeps a provisioning burst out of the blocking pool logins
-    // share. First-wins; safe to call before the engine is built.
     let user_create_gate_cfg = config.operational.user_create.resolve();
     hearth::identity::init_user_create_gate(user_create_gate_cfg);
     info!(
@@ -1915,10 +1537,6 @@ async fn run_serve(
         "user-create admission gate installed from operational.user_create"
     );
 
-    // Install the separate admin-reserved KDF gate (HEA-1892 / F2). Admin login
-    // draws from this small isolated pool so a flood against a tenant realm's
-    // login form cannot exhaust the shared gate and lock the operator out of the
-    // admin console.
     let kdf_admin_gate_cfg = config.security.resolve_admin_kdf_gate();
     hearth::identity::init_admin_gate(kdf_admin_gate_cfg);
     info!(
@@ -1926,9 +1544,6 @@ async fn run_serve(
         "kdf admin-reserved admission gate installed from security.password.kdf"
     );
 
-    // §4.17#8: the documented global `auth.password_memory_cost` /
-    // `auth.password_time_cost` keys reach the base Argon2 config here. Both
-    // arms go through the one resolver so the dev arm cannot drift.
     let base_credential = config.base_credential_config(pepper);
     info!(
         memory_cost_kib = base_credential.memory_cost_kib,
@@ -1961,11 +1576,6 @@ async fn run_serve(
         }
     };
 
-    // 19.11: state the Argon2id parameters this process will actually hash with,
-    // and warn when they fall below the OWASP floor. `hearth.yaml` and the realm
-    // API both refuse sub-floor values now, but `--dev` still runs
-    // `fast_for_testing`, and a realm override persisted before the gate existed
-    // is still honoured at verification time.
     {
         let cred = &identity_config.credential;
         if cred.meets_owasp_floor() {
@@ -1987,11 +1597,9 @@ async fn run_serve(
         }
     }
 
-    // Extract cleanup config before identity_config is consumed by the engine.
     let cleanup_enabled = identity_config.cleanup.enabled;
     let cleanup_interval_secs = identity_config.cleanup.interval_secs;
 
-    // Build the RBAC engine before the identity engine — identity depends on rbac.
     let raw_rbac_engine = Arc::new(EmbeddedRbacEngine::new(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
         Arc::clone(&clock),
@@ -2007,22 +1615,6 @@ async fn run_serve(
         .with_known_realms_only(),
     );
 
-    // The identity engine writes on a cold data directory. In cluster mode
-    // that is a Raft proposal, so it must not be attempted before the cluster
-    // can accept one — otherwise every node of a cold cluster exits with
-    // `raft: not the leader` before `POST /admin/cluster/bootstrap` can be
-    // reached (task 26.46). A no-op in single-node mode.
-    //
-    // A node that joins a running cluster waits with no deadline instead, until
-    // an operator has added it and it has applied the system realm
-    // (cluster-membership-changes 3.5). Either window holds a node that leads
-    // while its reads are fenced (replication lag) until they are served:
-    // the constructor's first read would fail and stop the process (#983).
-    //
-    // The window opens on one served read, and a node that still applies a
-    // backlog can have its next read fenced again (replication lag). Every
-    // start-up step whose read error ends start-up runs in the window: on the
-    // fence it waits in the window again and runs again (#991).
     let joined = || cluster_engine.joined();
     let add_command = config
         .cluster
@@ -2050,32 +1642,21 @@ async fn run_serve(
             })
             .await?,
     );
-    // It holds the KEK, and the engine has its own copy: do not keep this one
-    // for the life of the process.
     drop(identity_config);
     info!(
         elapsed_ms = identity_started.elapsed().as_millis(),
         "identity engine loaded"
     );
-    // Wire session-version bumping so RBAC changes invalidate standing tokens.
     raw_rbac_engine.init_sv_bumper(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>);
-    // Wire the Raft state machine's projection observer so a revocation
-    // replicated to this node reaches the hot-path revoked-JTI blocklist
-    // without a restart (audit 2026-08-28 §4.16#5). No-op in single-node mode.
     cluster_engine.set_replicated_write_observer(
         Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
     );
     let identity_engine: Arc<dyn IdentityEngine> = raw_identity_engine;
 
-    // Build the PermissionRegistry from the initial config and wrap it in a
-    // SwapCell for zero-downtime hot-swap on SIGHUP.  The registry is rebuilt
-    // and atomically swapped inside `run_config_reconciliation` every time the
-    // operator sends SIGHUP or triggers a programmatic reload.
     let permission_registry: RegistrySwap = Arc::new(hearth::core::SwapCell::from_pointee(
         build_permission_registry(&config),
     ));
 
-    // Base URL for email links and onboarding (computed once, reused).
     let base_url = config.onboarding.base_url.clone().unwrap_or_else(|| {
         format!(
             "http://{}:{}",
@@ -2091,17 +1672,12 @@ async fn run_serve(
         );
     }
 
-    // Fatal guard: mailcatcher transport is dev-only.
     if config.email.transport == EmailTransport::Mailcatcher && !config.dev_mode {
         return Err(
             "email.transport = mailcatcher is only allowed in dev mode (start with --dev)".into(),
         );
     }
 
-    // HSEC-005: Warn when the metrics endpoint is exposed without a bearer
-    // token in production. This is a non-fatal warning because network-level
-    // firewalling is a valid alternative, but operators must make a conscious
-    // choice. In dev mode the warning is skipped to avoid noise.
     if config.metrics.enabled && config.metrics.bearer_token.is_none() && !config.dev_mode {
         warn!(
             "metrics endpoint is enabled without a bearer_token; /metrics is accessible \
@@ -2110,12 +1686,9 @@ async fn run_serve(
         );
     }
 
-    // HSEC-003: Production startup security checks against the system realm.
     if !config.dev_mode {
         let sys_realm_id = hearth::core::RealmId::new(uuid::Uuid::nil());
         if let Ok(Some(sys_realm)) = identity_engine.get_realm(&sys_realm_id) {
-            // HSEC-003: Non-fatal warning — the 12-character floor (NIST SP 800-63B) is always
-            // enforced at validation time, but an explicit policy is recommended in production.
             if sys_realm.config().password_policy.is_none() {
                 warn!(
                     "no password_policy configured for the system realm; \
@@ -2127,10 +1700,6 @@ async fn run_serve(
         }
     }
 
-    // In dev mode, upgrade Log and Smtp to mailcatcher so `make dev` works without
-    // Docker or a real mail server. Production cloud transports (sendgrid, postmark,
-    // mailgun, mailtrap) are intentionally kept so engineers can test against real
-    // providers even in dev mode.
     if maybe_upgrade_email_transport(&mut config) {
         warn!(
             "dev mode: overriding smtp transport → mailcatcher (no Docker required); \
@@ -2138,8 +1707,6 @@ async fn run_serve(
         );
     }
 
-    // Build MailcatcherState now (before build_email_sender) when transport is Mailcatcher
-    // so the same Arc is shared between the sender and the HTTP routes.
     let mailcatcher_state: Option<Arc<MailcatcherState>> =
         if config.email.transport == EmailTransport::Mailcatcher {
             let password = std::env::var("HEARTH_MAILCATCHER_PASSWORD")
@@ -2150,18 +1717,10 @@ async fn run_serve(
             None
         };
 
-    // Email sender + service (default: log transport — stderr at WARN level).
     let email_sender: SharedEmailSender = build_email_sender(&config, mailcatcher_state.as_ref())?;
     let email_service = Arc::new(build_email_service(email_sender, &config)?);
 
-    // Ensure a first-run setup token exists BEFORE realm reconciliation.
-    // Reconciliation may auto-create realms from YAML config, which would
-    // make is_first_run() return false and prevent the setup URL from being
-    // logged on a truly fresh instance.
     let data_dir: PathBuf = if config.dev_mode {
-        // Same precedence as the storage engine above (HEA-1805) so the setup
-        // token's on-disk marker lives beside the WAL/SSTs; ephemeral temp dir
-        // only when neither env override nor config data_dir is set.
         let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
         resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
             .unwrap_or_else(|| std::env::temp_dir().join("hearth-dev-onboarding"))
@@ -2187,8 +1746,6 @@ async fn run_serve(
         None
     };
 
-    // Load the previous config snapshot (absent on first startup) so we can
-    // compute a typed diff against the current config before reconciliation.
     let prev_snapshot = match hearth::identity::reconcile::load_snapshot(storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
@@ -2197,7 +1754,6 @@ async fn run_serve(
         }
     };
 
-    // Compute diff: absent snapshot → empty baseline (all realms "added").
     let baseline = prev_snapshot.clone().unwrap_or_else(|| {
         hearth::config::ConfigSnapshot::from_config(&hearth::config::Config::default())
     });
@@ -2209,7 +1765,6 @@ async fn run_serve(
         );
     }
 
-    // Apply diff handlers (Phase C: config-only items logged; data items reconciled).
     let _consumed_rotations = match hearth::identity::reconcile::apply_diff(
         &config_diffs,
         &config,
@@ -2224,9 +1779,6 @@ async fn run_serve(
         }
     };
 
-    // Reconcile YAML-declared realms with storage. Runs after setup-token
-    // generation so reconciliation-created realms don't suppress the
-    // setup URL on a fresh instance.
     match hearth::identity::reconcile::reconcile_realms(
         identity_engine.as_ref(),
         rbac_engine.as_ref(),
@@ -2252,9 +1804,6 @@ async fn run_serve(
         }
     }
 
-    // MFA policy (spec `mfa-policy`). The system realm — the admin console —
-    // always requires a second factor, in `--dev` as in production. Every
-    // other realm whose MFA is off is named once, loudly.
     window
         .run(&storage, || {
             identity_engine.apply_system_realm_mfa_required(true)
@@ -2271,20 +1820,11 @@ async fn run_serve(
         Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
     }
 
-    // Re-seed RBAC defaults on every realm that exists in storage, not just
-    // YAML-declared ones. Repairs realms whose original seed failed silently.
     hearth::identity::reconcile::reconcile_rbac_seeds(
         identity_engine.as_ref(),
         rbac_engine.as_ref(),
     );
 
-    // Persist the current config snapshot after a successful reconciliation so
-    // the next startup can compute an accurate diff.
-    // NOTE: We do NOT clear rotate_signing_key in consumed realms. Leaving it as
-    // true (matching the YAML) means the next startup sees true→true, which is
-    // not a transition and does not re-trigger rotation. Clearing to false would
-    // cause an immediate re-trigger on the next restart while the flag is still
-    // in YAML.
     let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config);
     match hearth::identity::reconcile::save_snapshot(storage.as_ref(), &current_snapshot) {
         Ok(()) => {}
@@ -2293,13 +1833,6 @@ async fn run_serve(
         }
     }
 
-    // Large-scale demo seeding (gated on `demo.enabled`) runs in the BACKGROUND
-    // on a blocking thread, AFTER reconciliation but concurrently with the HTTP
-    // listener bind below. Seeding millions of users would otherwise block
-    // startup for minutes; backgrounding it makes the instance reachable
-    // immediately and lets it fill while you interact with it. Each chunk is
-    // atomic and advances a per-realm sentinel, so an interrupted seed resumes
-    // cleanly on the next start.
     if config.demo.enabled {
         let ie = Arc::clone(&identity_engine);
         let demo_config = config.clone();
@@ -2308,9 +1841,6 @@ async fn run_serve(
         });
     }
 
-    // Phase E: cross-realm user migration (migrate_from / copy_from).
-    // Runs after realm reconciliation so destination realms exist.
-    // `on_conflict: error` causes a hard exit; all other errors are warnings.
     if let Some(realms_cfg) = config.realms.as_ref() {
         for (dst_slug, realm_cfg) in realms_cfg {
             let (src_slug, move_semantics) = match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
@@ -2422,25 +1952,12 @@ async fn run_serve(
 
     log_orphaned_references(identity_engine.as_ref(), rbac_engine.as_ref(), &config);
 
-    // Phase D: detect archived realms with live users but no declared
-    // migration destination.  Non-blocking — startup continues regardless.
     let orphaned_realms = hearth::identity::reconcile::detect_orphaned_realms(
         identity_engine.as_ref(),
         &config,
         storage.as_ref(),
     );
 
-    // Task 25.15 — name every stored cross-realm policy whose source is the
-    // system realm in a realm that is not the system realm.
-    //
-    // 25.11 refuses to *author* one unless a system-realm actor writes it, but
-    // that guard is write-side only: a policy stored before it shipped is still
-    // consulted by `check_cross_realm_policy` and still silently narrows what
-    // the platform operator may do inside that realm. An operator who finds
-    // themselves locked out of a tenant realm had nothing to look at. Warn,
-    // never refuse: such a policy may be deliberate, and refusing to boot would
-    // strand the operator who needs the server up to delete it (task 25.14's
-    // `DELETE /admin/realms/{id}/cross-realm-policies/{policy_id}`).
     for legacy in
         hearth::identity::find_system_sourced_cross_realm_policies(identity_engine.as_ref())
     {
@@ -2457,16 +1974,12 @@ async fn run_serve(
         );
     }
 
-    // Load migration history for the admin UI.
     let migration_records = hearth::identity::reconcile::load_migration_records(storage.as_ref());
 
-    // --verbose: emit resolved config, realm list, and key fingerprints at debug level.
     if verbose {
         log_verbose_startup_diagnostics(&config, identity_engine.as_ref());
     }
 
-    // Validate server.default_realm after reconciliation so auto-created
-    // or YAML-declared realms are visible to the lookup.
     if let Some(name) = config.server.default_realm.as_deref() {
         match window
             .run(&storage, || identity_engine.get_realm_by_name(name))
@@ -2487,19 +2000,13 @@ async fn run_serve(
         }
     }
 
-    // Background periodic cleanup sweep.
     if cleanup_enabled && cleanup_interval_secs > 0 {
         let engine = Arc::clone(&identity_engine);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(cleanup_interval_secs));
-            // Skip the immediate first tick so the server finishes warm-up.
             interval.tick().await;
             loop {
                 interval.tick().await;
-                // A sweep reads every row of the swept key spaces and deletes
-                // with durable writes, for as long as there are expired rows:
-                // blocking work, so it runs on the blocking pool and never
-                // holds a request worker (#445).
                 let engine = Arc::clone(&engine);
                 let sweep = tokio::task::spawn_blocking(move || {
                     let batch = hearth::core::MAX_PAGE_LIMIT;
@@ -2561,21 +2068,6 @@ async fn run_serve(
         });
     }
 
-    // Background approval-webhook outbox flush (task 26.13).
-    //
-    // An approval request writes its outbox row BEFORE it attempts delivery and
-    // deletes it only on a 2xx, so a surviving row is a notification nobody
-    // received. `flush_approval_webhook_outbox` is the retry half of the
-    // "durable at-least-once" guarantee in `openspec/specs/agent-identity/spec.md`; until this task
-    // existed it had NO caller, which made delivery at-MOST-once and leaked one
-    // row per undelivered request, permanently.
-    //
-    // Unlike the sweeps above, the first tick is NOT skipped: the first tick is
-    // the start-up recovery scan, and a request that was outstanding when the
-    // process died is exactly the one a warm-up delay keeps waiting.
-    //
-    // It runs under `spawn_blocking` because the flush throttles itself with a
-    // 100 ms sleep per entry; on the async runtime that would park a worker.
     if cleanup_enabled && cleanup_interval_secs > 0 {
         let outbox_engine = Arc::clone(&identity_engine);
         tokio::spawn(async move {
@@ -2627,12 +2119,6 @@ async fn run_serve(
         });
     }
 
-    // Background merge of the trigram search index (#644). A user write puts
-    // only an outbox entry in its batch; this task applies the entries to the
-    // posting blocks. A search reads the pending entries itself, so the result
-    // is exact also while the merge is behind. The first tick is not skipped:
-    // it applies what an earlier run left. `merge_search_index` does nothing
-    // on a node that does not take writes.
     {
         let merge_engine = Arc::clone(&identity_engine);
         let merge_shutdown = shutdown_signal_rx.clone();
@@ -2689,10 +2175,6 @@ async fn run_serve(
         ));
     }
 
-    // Background SST compaction: a periodic full sweep and/or a count-triggered
-    // partial (size-tiered) merge (HEA-1885). Both run off the write path via
-    // `spawn_blocking`; the partial merge is woken by the storage engine's
-    // count-trigger `Notify` rather than a timer.
     let periodic_enabled =
         config.storage.compaction.enabled && config.storage.compaction.interval_secs > 0;
     let partial_enabled =
@@ -2703,14 +2185,11 @@ async fn run_serve(
         let min_sst_count = config.storage.compaction.min_sst_count;
         let compaction_notify = inner_storage.compaction_notify();
         tokio::spawn(async move {
-            // A periodic ticker only when the interval sweep is enabled; otherwise
-            // a future that never fires, so the `select!` runs the notify arm only.
             let mut interval = tokio::time::interval(Duration::from_secs(if periodic_enabled {
                 interval_secs
             } else {
                 1
             }));
-            // Skip the immediate first tick so the server finishes warm-up.
             interval.tick().await;
             loop {
                 #[derive(Clone, Copy)]
@@ -2751,8 +2230,6 @@ async fn run_serve(
         });
     }
 
-    // Build webhook engine and broadcast channel before wrapping the audit
-    // engine, so the dispatcher receives every successful audit append.
     let webhook_engine: Arc<dyn hearth::webhook::WebhookEngine> =
         Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
             Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -2760,7 +2237,6 @@ async fn run_serve(
         ));
     let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
 
-    // Wrap the raw audit engine so every append broadcasts to the dispatcher.
     let raw_audit: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
         EmbeddedAuditEngine::new(
             Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -2773,8 +2249,6 @@ async fn run_serve(
         hearth::webhook::NotifyingAuditEngine::new(Arc::clone(&raw_audit), webhook_tx),
     );
 
-    // Background daily audit log pruning sweep (A-24, A-25). Per realm, see
-    // `hearth::identity::audit_prune::prune_realm_audit`.
     tokio::spawn(hearth::identity::audit_prune::run_audit_pruner(
         Arc::clone(&raw_audit),
         Arc::clone(&identity_engine),
@@ -2793,23 +2267,12 @@ async fn run_serve(
         .with_dev_mode(config.dev_mode),
     );
 
-    // Parse trusted proxies (addresses and CIDR ranges) early so AppState (JSON
-    // API), WebState (browser UI) and the per-address connection cap all use
-    // the same list. The parser is the one `config validate` runs, so a config
-    // that validated parses here; if one somehow does not, refuse to start
-    // rather than drop the entry — a silently shortened list changes whose
-    // forwarding headers are believed (task 26.24).
     let api_trusted_proxies = hearth::core::TrustedProxies::parse(&config.server.trusted_proxies)
         .map_err(|e| {
         error!(error = %e, "invalid server.trusted_proxies entry; refusing to start");
         e
     })?;
 
-    // Derive the DPoP nonce HMAC secret from config.
-    //
-    // When `security.dpop_nonce_secret` is absent or `"auto"`, a fresh
-    // 32-byte key is generated via `ring`'s CSPRNG. When an explicit 64-char
-    // hex value is provided, it is decoded; any other value is a fatal error.
     let dpop_nonce_secret: [u8; 32] = {
         let raw = config
             .security
@@ -2848,11 +2311,6 @@ async fn run_serve(
         "dpop_nonce_secret must not be the zero key — use \"auto\" or supply a real 32-byte hex secret"
     );
 
-    // A-10: build the JWKS rate limiter from the operator-configured RPS limit.
-    // Dev mode disables the cap to keep local iteration and CLI integration
-    // tests deterministic; production retains the configured cap. `disabled()`
-    // replaces the old `u32::MAX` stand-in, which existed only because `0`
-    // used to mean "deny everything" on this one limiter (audit §4.13#7).
     let jwks_rate_limiter = if config.dev_mode {
         Arc::new(JwksRateLimiter::disabled())
     } else {
@@ -2861,21 +2319,7 @@ async fn run_serve(
         ))
     };
 
-    // A-2: build the RequestShaper from operator config (or defaults) and wire
-    // it into the HTTP AppState.
-    // Load-test escape hatch (`security.load_test_unthrottled`): when set AND
-    // the process runs in `--dev` mode AND the effective HTTP bind is
-    // loopback, disable every request-rate limiter so a single-node
-    // throughput/soak test can saturate the hot path instead of measuring the
-    // rate limiter. Refused (fail-safe: limiters stay ON) when not in dev mode
-    // (guards reverse-proxy prod topologies) or when the bind is non-loopback,
-    // so this can never silently expose a public server (HEA-1797).
     let bind = config.server.bind_address.trim();
-    // Hard gate: dev mode must never expose on a non-loopback address (HEA-1980).
-    // The config-file validation in validate.rs catches a non-loopback
-    // bind_address when a config file is used, but (a) the CLI --bind override
-    // is applied after that validation, and (b) Config::dev() (the no-config-file
-    // path) skips validate() entirely — so both cases bypass the earlier check.
     if let DevBindCheck::RefusedNonLoopback = dev_mode_bind_check(config.dev_mode, bind) {
         error!(
             bind_address = %bind,
@@ -2900,10 +2344,6 @@ async fn run_serve(
                  (token endpoint, admin API, export, request shaper) are DISABLED. \
                  Load-test-only mode; never enable on a production bind."
             );
-            // HEA-1799: publish a runtime-visible signal so the disabled state is
-            // detectable on a live process (Prometheus scrape / dashboard alert)
-            // even after the boot WARN log has scrolled past. The startup panel
-            // gains a matching row below.
             hearth::metrics::metrics().mark_rate_limiters_disabled("load_test");
             true
         }
@@ -2932,7 +2372,6 @@ async fn run_serve(
         hearth::abuse::shaper::RequestShaper::disabled()
     } else {
         match config.security.request_shaper.as_ref() {
-            // `0` disables a dimension (GA sweep 3): `Some(0)` shed every request.
             Some(cfg) => hearth::abuse::shaper::RequestShaper::with_config(
                 hearth::abuse::shaper::ShaperConfig::from_operator(cfg.ip_rps, cfg.realm_rps),
             ),
@@ -2940,14 +2379,6 @@ async fn run_serve(
         }
     });
 
-    // Operator-configured request-rate caps (HEA-2010).
-    //
-    // Before this, the admin (100/min) and token (200/min) caps were compiled-in
-    // constants and the only escape hatch was `security.load_test_unthrottled`,
-    // which is refused outside `--dev`. A saturation run therefore could not
-    // reach the server's knee: every rung shed ~2/3 of its requests as HTTP 429.
-    // `0` now disables a limiter outright. `security.backup.export_rate_limit`
-    // was documented but never read — it is wired here too.
     let admin_rate_limit = config
         .security
         .rate_limiting
@@ -2978,8 +2409,6 @@ async fn run_serve(
         }
     }
 
-    // A-40: an unset `security.allowed_hosts` defaults to the `oidc.issuer`
-    // host, so the Host check is always on.
     let allowed_hosts = config.effective_allowed_hosts();
     info!(
         count = allowed_hosts.len(),
@@ -2987,11 +2416,6 @@ async fn run_serve(
         "host allowlist active"
     );
 
-    // §4.13#5: the restore handler reads this off `AppState`, and nothing ever
-    // put it there — the signature check could not fire on any deployment.
-    // `Config::validate` has already refused a key that cannot decode, so an
-    // error here would be a bug, not operator input; refuse to start either way
-    // rather than fall back to "no verification".
     let backup_verify_key = match config.security.backup.verify_key_bytes() {
         Ok(k) => k,
         Err(reason) => {
@@ -3003,9 +2427,6 @@ async fn run_serve(
         info!("backup restore signature verification ENABLED (security.backup.verify_key)");
     }
 
-    // Externally-reachable origin for links Hearth emails to users (magic
-    // links, reset links). Falls back to the bind address when
-    // `onboarding.base_url` is unset.
     let public_base_url = config.onboarding.base_url.clone().unwrap_or_else(|| {
         let host = match config.server.bind_address.as_str() {
             "0.0.0.0" | "::" | "[::]" => "localhost",
@@ -3019,13 +2440,6 @@ async fn run_serve(
         format!("{scheme}://{host}:{}", config.server.port)
     });
 
-    // Task 20.13 (audit §4.17#9): construct the abuse-prevention guards from
-    // the `security:` block. Nine guards documented "Shipped" in
-    // `openspec/specs/abuse-prevention/spec.md` had no constructor outside their own test modules;
-    // this is the production path. Every guard is fail-open until an operator
-    // enables it, so an existing config sees no behaviour change. A login
-    // challenge is answered with the CAPTCHA provider when one is configured,
-    // and with a timed lockout when not.
     let captcha_provider = build_captcha_provider(&config.security);
     let mut guards = hearth::abuse::runtime::AbuseGuards::from_security(&config.security);
     if let Some(provider) = captcha_provider.as_ref() {
@@ -3058,9 +2472,6 @@ async fn run_serve(
         .with_rate_limiters_disabled(load_test_unthrottled)
         .with_backup_verify_key(backup_verify_key)
         .with_backup_marker_dir(Some(app_storage_config.data_dir.clone()))
-        // In --dev, enable all agent-auth capability phases regardless of
-        // what hearth.yaml says, so developers can exercise Phase D routes
-        // without manually setting every capability flag.
         .with_agent_identity(true)
         .with_agent_approval(true)
         .with_agent_advanced(true)
@@ -3092,26 +2503,16 @@ async fn run_serve(
         .with_public_base_url(public_base_url.clone())
         .with_abuse_guards(Arc::clone(&abuse_guards))
     };
-    // The cluster admin API (`/admin/cluster/*`) reaches Raft through this
-    // handle. Without it every one of those routes answers `503 not in
-    // cluster mode`, the single-node answer, on a node that is in a cluster.
     let app_state = Arc::new(if config.cluster.is_some() {
         app_state.with_cluster(Arc::clone(&cluster_engine))
     } else {
         app_state
     });
 
-    // Build server address
     let addr: SocketAddr = format!("{}:{}", config.server.bind_address, config.server.port)
         .parse()
         .map_err(|e| format!("invalid bind address: {e}"))?;
 
-    // Compose JSON API router + web UI router.
-    //
-    // When `branding.logo_url` points to a local file, load it at startup
-    // and serve it via `/ui/static/custom-logo` so the browser can fetch it.
-    // The email service still receives the original file path — its
-    // `resolve_branding()` reads and inlines local SVGs directly.
     let (web_logo_url, custom_logo) = resolve_web_logo(&config);
 
     let mut web_state = WebState::new(
@@ -3132,7 +2533,6 @@ async fn run_serve(
     .with_config(Arc::new(config.clone()))
     .with_webhook(Arc::clone(&webhook_engine))
     .with_abuse_guards(Arc::clone(&abuse_guards))
-    // A-12: the `/ui/device` lockout follows `security.adaptive_backoff`.
     .with_device_approval_guard(Arc::new(
         hearth::abuse::runtime::build_device_approval_guard(&config.security),
     ))
@@ -3147,12 +2547,6 @@ async fn run_serve(
         web_state = web_state.with_custom_logo(bytes, content_type);
     }
 
-    // When `server.assets_dir` is set, try to load `<assets_dir>/app.css`
-    // from disk. Lets operators rebuild Tailwind and restart the server
-    // without recompiling Rust (the embedded copy from `include_bytes!`
-    // is otherwise frozen at `cargo build` time). Falls back silently to
-    // the embedded copy on any failure — production never serves an
-    // unstyled UI just because a config path was wrong.
     if let Some(assets_dir) = config.server.assets_dir.as_ref() {
         let path = assets_dir.join("app.css");
         match std::fs::read(&path) {
@@ -3183,14 +2577,8 @@ async fn run_serve(
         }
     }
 
-    // Build global theme CSS: named theme base + optional operator custom CSS file.
     let named_theme = config.branding.theme.as_deref().unwrap_or("ember");
     let theme_base_css = web::themes::theme_css(named_theme);
-    // 21.13 (audit 2026-08-28 §4.23#12): these bytes are served verbatim to
-    // unauthenticated clients at `GET /ui/static/theme.css`. Validate the
-    // content type and the size before they become resident, and fail soft to
-    // an empty override rather than publishing whatever the path happened to
-    // point at.
     let global_custom_css = config
         .branding
         .custom_css
@@ -3211,8 +2599,6 @@ async fn run_serve(
     }
     let global_theme_css = format!("{theme_base_css}\n{global_custom_css}");
 
-    // Build per-realm theme CSS map (keyed by realm UUID string) and the
-    // per-realm product-name override map in the same pass.
     let mut realm_themes: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut realm_product_names: std::collections::HashMap<String, String> =
@@ -3241,9 +2627,6 @@ async fn run_serve(
             }
         }
         let base = web_cfg.theme.as_deref().map_or("", web::themes::theme_css);
-        // Same gate as `branding.custom_css` above (21.13, §4.23#12): the
-        // per-realm block is served at `GET /ui/static/realm-theme/{id}`,
-        // which is equally unauthenticated.
         let custom = web_cfg
             .custom_css
             .as_deref()
@@ -3268,10 +2651,8 @@ async fn run_serve(
         }
     }
 
-    // Build reload notifier for programmatic reload (admin API endpoint).
     let reload_notify = Arc::new(Notify::new());
 
-    // Resolve the config file path used at startup — needed for hot-reload.
     let reload_config_path: Option<PathBuf> =
         config_path.as_deref().map(PathBuf::from).or_else(|| {
             let default = PathBuf::from("hearth.yaml");
@@ -3290,9 +2671,6 @@ async fn run_serve(
         .with_tls_enabled(config.server.tls_cert_path.is_some())
         .with_trust_forwarded_proto(config.server.trust_forwarded_proto);
 
-    // HEA-SEC-19: Warn operators when neither direct TLS nor proxy-forwarded
-    // HTTPS is configured. In this state session cookies are issued without the
-    // `Secure` attribute, which exposes them to theft over plain HTTP.
     let tls_active = config.server.tls_cert_path.is_some();
     if !config.dev_mode && !tls_active && !config.server.trust_forwarded_proto {
         error!(
@@ -3308,28 +2686,16 @@ async fn run_serve(
         web_state = web_state.with_config_path(cfg_path.clone());
     }
 
-    // Wire up the CAPTCHA provider (P-1 — HEA-1202). The same provider
-    // answers login challenges through the abuse guards.
     if let Some(provider) = captcha_provider {
         web_state = web_state.with_captcha_provider(provider);
     }
 
-    // 22.5 / 22.12 — install the operational and HTTP/2 limits before either
-    // listener binds. Both `serve_router_on` and `serve_tls_router` read these,
-    // so a knob cannot land on one listener and miss the other. Before this,
-    // `operational.request_timeout_secs`, `operational.max_connections` and
-    // `operational.queue_depth` were parsed and validated but read by nothing
-    // (audit §4.4#3), and the HTTP/2 rapid-reset caps were compiled-in
-    // constants applied on the TLS accept loop only (§4.12#20).
     if !http::limits::init_server_limits(http::limits::ServerLimits {
         request_timeout: Duration::from_secs(config.operational.request_timeout_secs),
         max_connections: config.operational.max_connections,
         queue_depth: config.operational.queue_depth,
         http2_max_concurrent_streams: config.security.http2.max_concurrent_streams,
         http2_max_pending_reset_streams: config.security.http2.max_pending_reset_streams,
-        // B6 (GA audit 2026-09-28): one client held every connection slot with
-        // unfinished requests. These bound how long a connection may sit
-        // without a complete request, and how many one address may hold.
         header_read_timeout: Duration::from_secs(config.operational.header_read_timeout_secs),
         tls_handshake_timeout: Duration::from_secs(config.operational.tls_handshake_timeout_secs),
         max_connections_per_ip: config.operational.max_connections_per_ip,
@@ -3351,21 +2717,12 @@ async fn run_serve(
         "operational + HTTP/2 limits installed"
     );
 
-    // 21.1 — the browser tree is merged *under* the API router's guard stack,
-    // not beside it. `http::router(..).merge(web::router(..))` left the `Host`
-    // allowlist, the per-IP request shaper, the JSON parse-bomb depth guard,
-    // the body limit and the request-duration histogram unreachable from
-    // `/ui/*`, the SAML front channel and the pre-auth recovery pages, because
-    // `Router::layer` wraps only the routes registered before it (audit §4.5#1
-    // through §4.5#4, §4.10#8, §4.24#8).
     let mut browser_router = web::router(web_state);
     if let Some(mc_state) = &mailcatcher_state {
         browser_router = browser_router.merge(web::mailcatcher_router(Arc::clone(mc_state)));
     }
     let app_router = http::router_with(Arc::clone(&app_state), browser_router);
 
-    // Spawn the webhook dispatcher. Uses a watch channel so we can signal
-    // clean shutdown after the HTTP server exits.
     let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
     {
         let wh_engine = Arc::clone(&webhook_engine);
@@ -3381,8 +2738,6 @@ async fn run_serve(
         });
     }
 
-    // M14 (GA audit 2026-09-28): the HTTPS listener's (hot-reloadable)
-    // certificate, built here before the listener starts.
     let tls = match (&config.server.tls_cert_path, &config.server.tls_key_path) {
         (Some(cert_path), Some(key_path)) => {
             Some(build_tls_acceptor(&config, cert_path, key_path)?)
@@ -3390,13 +2745,10 @@ async fn run_serve(
         _ => None,
     };
 
-    // Write PID file for `hearth config reload` CLI.
     let pid_file_path = data_dir.join("hearth.pid");
     std::fs::write(&pid_file_path, std::process::id().to_string())
         .unwrap_or_else(|e| warn!(error = %e, "failed to write PID file"));
 
-    // Consolidated startup info panel — printed once after all init completes,
-    // suppressed in JSON mode so log pipelines stay machine-readable.
     if config.observability.log_format != "json" {
         let mc_info = mailcatcher_state
             .as_ref()
@@ -3434,17 +2786,10 @@ async fn run_serve(
         );
     }
 
-    // From here on every read needs contact with the leader
-    // (`cluster-consistency` R2).
     drop(start_up_reads);
 
-    // Set when a graceful drain runs out of deadline with requests still in
-    // flight. Reported at the very end so every cleanup step still runs.
     let mut drain_incomplete = false;
 
-    // Wire SIGINT + SIGTERM to the one shutdown signal every listener watches
-    // (HEA-2161, L24). The timestamp starts the shared drain deadline exactly
-    // when the signal fires rather than at process startup.
     let drain_secs = config.operational.shutdown_timeout_secs;
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;
@@ -3455,7 +2800,6 @@ async fn run_serve(
         let _ = shutdown_signal_tx.send(Some(tokio::time::Instant::now()));
     });
 
-    // Check for TLS configuration
     if let Some(tls) = tls {
         let tls_drain_incomplete = run_serve_tls(
             addr,
@@ -3473,7 +2817,6 @@ async fn run_serve(
         .await?;
         drain_incomplete = tls_drain_incomplete;
     } else {
-        // Non-TLS: register SIGHUP handler for config hot-reload.
         #[cfg(unix)]
         {
             let engine = Arc::clone(&identity_engine);
@@ -3525,8 +2868,6 @@ async fn run_serve(
         }
     }
 
-    // The Raft peer server began draining at the signal, alongside HTTP; wait
-    // for it only until the SAME deadline (L24).
     let deadline = shared_drain_deadline(&shutdown_signal_rx, Duration::from_secs(drain_secs));
     for (listener, handle) in [("Raft peer", raft_server)] {
         let Some(handle) = handle else { continue };
@@ -3541,14 +2882,8 @@ async fn run_serve(
     }
     cluster_engine.shutdown().await;
 
-    // Signal the webhook dispatcher to stop.
     let _ = wh_shutdown_tx.send(());
 
-    // Flush the memtable now that no request can write. Acknowledged writes
-    // are already durable in the WAL — this shortens the next start-up's replay
-    // and leaves the data directory readable by a file copy without one
-    // (audit 2026-08-28 §3 B4, §4.11#1). A failure here loses no data, so it is
-    // logged rather than propagated: the WAL still holds every record.
     match storage.flush_memtable() {
         Ok(()) => info!("memtable flushed on shutdown"),
         Err(e) => {
@@ -3559,13 +2894,8 @@ async fn run_serve(
         }
     }
 
-    // Clean up PID file on exit.
     let _ = std::fs::remove_file(&pid_file_path);
 
-    // A drain that ran out of deadline cut requests off mid-flight. Reporting
-    // that as a clean exit lets an orchestrator record a rollout as successful
-    // when it dropped traffic (audit 2026-08-28 §4.11#10). Every cleanup step
-    // above still ran, so the failure is reported only here, at the end.
     if drain_incomplete {
         error!("Hearth server stopped with an incomplete drain");
         return Err("graceful drain did not complete within the shutdown timeout".into());
@@ -3575,7 +2905,6 @@ async fn run_serve(
     Ok(())
 }
 
-// Unicode full-block logo — █ (U+2588), 5 contiguous letter rows.
 const HEARTH_LOGO: &str = "\n\
 \x20 ██   ██ ███████  █████  ██████  ████████ ██   ██\n\
 \x20 ██   ██ ██      ██   ██ ██   ██    ██    ██   ██\n\
@@ -3594,13 +2923,9 @@ struct StartupStats {
     sst_count: usize,
     data_dir_bytes: u64,
     startup_ms: u64,
-    /// Whether all request-rate limiters are disabled by the load-test escape
-    /// hatch (`security.load_test_unthrottled` resolved to `Enabled`, HEA-1799).
     rate_limiters_disabled: bool,
 }
 
-// Prints the logo + consolidated startup info panel to stdout (raw — never
-// in log sinks). Call only when log_format != "json".
 fn print_startup_panel(
     addr: std::net::SocketAddr,
     dev_mode: bool,
@@ -3613,13 +2938,6 @@ fn print_startup_panel(
     }
 }
 
-/// The operator-facing notice for `serve --dev` on a binary compiled without
-/// the `dev-endpoints` cargo feature, or `None` when there is nothing to say.
-///
-/// `dev-endpoints` is not a default feature, so a plain `cargo build` produces
-/// a binary whose `--dev` mode has no `/admin/bootstrap` or `/dev/seed-*`
-/// routes. Without this notice the first sign is a bare `404` from the
-/// bootstrap call every dev recipe starts with.
 fn dev_endpoints_missing_notice(dev_mode: bool, compiled_in: bool) -> Option<&'static str> {
     (dev_mode && !compiled_in).then_some(
         "--dev is active but this binary was built WITHOUT the `dev-endpoints` cargo \
@@ -3629,9 +2947,6 @@ fn dev_endpoints_missing_notice(dev_mode: bool, compiled_in: bool) -> Option<&'s
     )
 }
 
-// Builds the logo + consolidated startup info panel as ordered display lines.
-// Split out from `print_startup_panel` so the content (notably the HEA-1799
-// unthrottled-rate-limiter banner) is unit-testable without a tracing sink.
 fn build_startup_panel(
     addr: std::net::SocketAddr,
     dev_mode: bool,
@@ -3639,11 +2954,6 @@ fn build_startup_panel(
     mailcatcher: Option<(&str, &str)>,
     stats: &StartupStats,
 ) -> Vec<String> {
-    // The panel's URLs must match the scheme the listener actually speaks. Port
-    // `addr` is the TLS socket when TLS is configured (the plaintext redirect
-    // listener sits on a different port), so advertising `http://` there sends
-    // the operator's first request — the `Setup:` link — as plaintext at a TLS
-    // socket, which simply fails to connect.
     let scheme = if stats.tls { "https" } else { "http" };
     let base = format!("{scheme}://{addr}");
     let dev_badge = if dev_mode { "  [dev]" } else { "" };
@@ -3656,23 +2966,15 @@ fn build_startup_panel(
         env!("CARGO_PKG_VERSION"),
         dev_badge
     ));
-    // HEA-1799: unmissable banner when the load-test escape hatch has turned off
-    // every request-rate limiter. Placed at the top of the panel so an operator
-    // attaching after boot cannot miss that abuse protection is disabled.
     if stats.rate_limiters_disabled {
         lines.push("  ⚠  RATE LIMITERS DISABLED (load test mode)".to_string());
     }
     lines.push("  ─────────────────────────────────────────────────".to_string());
-    // URL links — labels padded to 7 chars so values align at column 11.
-    // The dev console signs a developer in with one click and replaces the
-    // first-run setup link (`docs/dev/DEVELOPMENT.md`).
     let dev_console = dev_mode && cfg!(feature = "dev-endpoints");
     if dev_console {
         lines.push(format!("  Dev:     {base}/dev  ← sign in here"));
     }
     lines.push(format!("  API:     {base}"));
-    // The console itself: `/ui` is the realm sign-in, which a server with
-    // several realms answers with "Sign-in URL required".
     lines.push(format!("  Admin:   {base}/ui/admin"));
     if let Some(issuer) = &stats.oidc_issuer {
         lines.push(format!("  Issuer:  {issuer}"));
@@ -3697,7 +2999,6 @@ fn build_startup_panel(
         }
     }
     lines.push("  ─────────────────────────────────────────────────".to_string());
-    // Environment stats
     let mut env_line = format!(
         "  Realms: {}   ·   Email: {}   ·   TLS: {}",
         stats.realm_count,
@@ -3715,7 +3016,6 @@ fn build_startup_panel(
         ));
     }
     lines.push(env_line);
-    // Storage stats
     let mut storage_parts: Vec<String> = Vec::new();
     if let Some(wal) = stats.wal_size {
         storage_parts.push(format!("WAL {}", fmt_bytes(wal)));
@@ -3769,8 +3069,6 @@ fn fmt_bytes(bytes: u64) -> String {
     }
 }
 
-/// Builds the CAPTCHA provider named in `security.captcha` (P-1 — HEA-1202),
-/// or `None` when none is configured or its settings are missing.
 fn build_captcha_provider(
     security: &hearth::config::SecurityYaml,
 ) -> Option<Arc<dyn hearth::abuse::challenge::CaptchaProvider>> {
@@ -3825,11 +3123,6 @@ fn email_transport_label(t: EmailTransport) -> &'static str {
     }
 }
 
-/// Builds the outbound email sender from configuration.
-///
-/// Returns the appropriate transport adapter based on the configured
-/// `email.transport`. Fails if the transport rejects the configuration
-/// at startup — better to fail early than on the first send attempt.
 fn build_email_sender(
     config: &Config,
     mailcatcher: Option<&Arc<MailcatcherState>>,
@@ -3843,9 +3136,6 @@ fn build_email_sender(
                 .ok_or("MailcatcherState must be pre-built before build_email_sender")?;
             Arc::new(MailcatcherSender::new(state))
         }
-        // Dev logs the full body so an engineer can click the link; production
-        // suppresses it — the body carries recovery links (audit 2026-08-28
-        // §4.14#2, §4.24#2).
         EmailTransport::Log if config.dev_mode => Arc::new(LoggingEmailSender::new_dev()),
         EmailTransport::Log => Arc::new(LoggingEmailSender::new()),
         EmailTransport::Smtp => Arc::new(smtp_sender_from_config(&config.email)?),
@@ -3927,14 +3217,6 @@ fn build_email_sender(
     })
 }
 
-/// Builds the email service (orchestration layer) wrapping a sender.
-///
-/// `product_name` and `logo_url` come from the global `branding:`
-/// section. Email-specific settings (accent color, support email,
-/// footer text) come from `email.branding:`.
-///
-/// When no logo URL is configured, the built-in Hearth SVG is inlined
-/// directly in the email HTML (no remote fetch needed).
 fn build_email_service(
     sender: SharedEmailSender,
     config: &Config,
@@ -3958,11 +3240,6 @@ fn build_email_service(
     )?)
 }
 
-/// In dev mode, upgrades `Log` and `Smtp` transports to `Mailcatcher` so
-/// `--dev` works without Docker or a real mail server. Production cloud
-/// transports are kept so engineers can test against real providers.
-///
-/// Returns `true` when SMTP was promoted (callers log a helpful warning).
 fn maybe_upgrade_email_transport(config: &mut Config) -> bool {
     if !config.dev_mode {
         return false;
@@ -3980,11 +3257,6 @@ fn maybe_upgrade_email_transport(config: &mut Config) -> bool {
     }
 }
 
-/// Resolves when SIGINT (Ctrl+C) or SIGTERM is received, whichever arrives first.
-///
-/// Both signals initiate the same graceful drain sequence so that `docker stop`,
-/// `kubectl delete pod`, and `systemctl stop` — all of which send SIGTERM — behave
-/// identically to an interactive Ctrl+C (HEA-2161).
 #[cfg(unix)]
 async fn wait_for_shutdown_signal() {
     use tokio::signal::unix::{signal, SignalKind};
@@ -4004,21 +3276,12 @@ async fn wait_for_shutdown_signal() {
         .expect("failed to install SIGINT handler");
 }
 
-/// Resolves once the shared shutdown signal has fired (or its sender is gone).
-///
-/// Every listener awaits one of these, so all of them begin draining at the
-/// same moment (GA audit 2026-09-28 L24).
 async fn shutdown_requested(
     mut signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
 ) {
     let _ = signal.wait_for(Option::is_some).await;
 }
 
-/// The command an operator runs on a member of the cluster to add the node
-/// that `cluster` configures, which waits with `cluster.join_existing`
-/// (`cluster-membership-changes` design decision 4). `cluster.peer_address`
-/// is the address this node binds: when it binds every interface, the
-/// command asks for the node's routable address instead.
 fn join_add_command(cluster: &hearth::config::ClusterConfig) -> String {
     let address = match cluster.peer_address.parse::<std::net::SocketAddr>() {
         Ok(bound) if bound.ip().is_unspecified() => {
@@ -4033,9 +3296,6 @@ fn join_add_command(cluster: &hearth::config::ClusterConfig) -> String {
     )
 }
 
-/// Binds the Raft peer server, then spawns it. A node whose peer server
-/// cannot start can never join the cluster, so a bind failure is fatal here,
-/// at start-up. The spawned task used to bind, and only logged the failure.
 async fn spawn_peer_server(
     cluster_cfg: &hearth::config::ClusterConfig,
     engine: Arc<hearth::cluster::ClusterEngine>,
@@ -4056,8 +3316,6 @@ async fn spawn_peer_server(
     }))
 }
 
-/// The one drain deadline every listener shares: `drain` after the shutdown
-/// signal fired (or after now, if it has not been recorded).
 fn shared_drain_deadline(
     signal: &tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
     drain: Duration,
@@ -4066,12 +3324,6 @@ fn shared_drain_deadline(
     fired_at.unwrap_or_else(tokio::time::Instant::now) + drain
 }
 
-/// Builds the HTTPS listener's TLS acceptor (M14).
-///
-/// The returned [`ReloadableTlsConfig`] backs the acceptor's certificate
-/// resolver, and the [`ReloadableClientVerifier`] (present under mTLS) backs
-/// its client-certificate check, so a SIGHUP reload of either reaches the
-/// listener.
 fn build_tls_acceptor(
     config: &Config,
     cert_path: &std::path::Path,
@@ -4095,23 +3347,12 @@ fn build_tls_acceptor(
     })
 }
 
-/// What [`build_tls_acceptor`] hands to [`run_serve_tls`].
 struct TlsListenerParts {
-    /// Reloadable server certificate.
     reloadable: ReloadableTlsConfig,
-    /// Reloadable mTLS client verifier (CRLs), when a client CA is configured.
     client_verifier: Option<Arc<ReloadableClientVerifier>>,
-    /// The listener's TLS acceptor.
     acceptor: tokio_rustls::TlsAcceptor,
 }
 
-/// Runs the HTTPS server with TLS, redirect listener, and SIGHUP cert + config reload.
-///
-/// Returns `true` when the graceful drain ran out of deadline with requests
-/// still in flight. The caller reports that after its own cleanup, so a
-/// truncated shutdown exits non-zero without skipping the memtable flush
-/// (audit 2026-08-28 §4.11#10).
-/// Registry type alias used for hot-swap on SIGHUP.
 type RegistrySwap = Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
 
 #[allow(clippy::too_many_arguments)]
@@ -4128,8 +3369,6 @@ async fn run_serve_tls(
     dev: bool,
     reload_notify: Arc<Notify>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    // The HTTPS and redirect listeners watch a `watch::Receiver<()>` that
-    // fires when its sender drops; drop it at the shared shutdown signal.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
     let signal = shutdown_requested(shutdown_signal);
     tokio::spawn(async move {
@@ -4137,7 +3376,6 @@ async fn run_serve_tls(
         drop(shutdown_tx);
     });
 
-    // Spawn HTTP→HTTPS redirect listener
     let redirect_port = if config.server.port == 443 {
         80
     } else {
@@ -4160,7 +3398,6 @@ async fn run_serve_tls(
         }
     });
 
-    // Register SIGHUP handler for cert + config hot-reload
     #[cfg(unix)]
     {
         let reloadable_clone = Arc::new(tls.reloadable);
@@ -4182,17 +3419,14 @@ async fn run_serve_tls(
                         info!("programmatic reload triggered, reloading configuration");
                     }
                 }
-                // Reload TLS certificates
                 if let Err(e) = reloadable_clone.reload() {
                     error!(error = %e, "TLS certificate reload failed, keeping old cert");
                 }
-                // A-44: re-read the mTLS CRLs; a bad file keeps the old ones.
                 if let Some(verifier) = &client_verifier {
                     if let Err(e) = verifier.reload() {
                         error!(error = %e, "mTLS CRL reload failed, keeping previous CRLs");
                     }
                 }
-                // Reload configuration and reconcile
                 run_config_reconciliation(
                     engine.as_ref(),
                     rbac.as_ref(),
@@ -4204,10 +3438,6 @@ async fn run_serve_tls(
         });
     }
 
-    // Start the HTTPS server. It owns the drain and its deadline: an outer
-    // `select!` here would win the race the instant the accept loop returned,
-    // which is exactly how a drain that never happened looked clean
-    // (audit 2026-08-28 §4.11#9).
     let drain_secs = config.operational.shutdown_timeout_secs;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let drain_outcome = http::serve_tls_router(
@@ -4221,9 +3451,6 @@ async fn run_serve_tls(
 
     let _ = redirect_handle.await;
 
-    // A drain that did not complete is not a clean shutdown. Report it to the
-    // caller rather than returning early: the caller still has a memtable to
-    // flush and a PID file to remove.
     match drain_outcome {
         Ok(()) => Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(true),
@@ -4231,13 +3458,6 @@ async fn run_serve_tls(
     }
 }
 
-/// Loads configuration from file, dev mode, or defaults.
-/// Resolves the config file [`load_config`] would actually read.
-///
-/// Mirrors that function's resolution order: an explicit `-c` path wins, then
-/// a `hearth.yaml` in the working directory. Returns `None` when neither
-/// exists, i.e. when the config came from a built-in preset and there is no
-/// file to re-validate for diagnostics.
 fn effective_config_path(config_path: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(path) = config_path {
         return Some(path.to_path_buf());
@@ -4250,13 +3470,6 @@ fn load_config(
     dev: bool,
     config_path: Option<&std::path::Path>,
 ) -> Result<Config, Box<dyn std::error::Error>> {
-    // Load the user's file if given (takes precedence over the default
-    // location). `--dev` without `-c` falls back to the pure dev preset.
-    //
-    // When `dev=true`, use `from_file_as_dev` which applies dev settings
-    // (dev_mode, no fsync, empty data_dir) before validation. This lets
-    // `hearth serve --dev` work even when an auto-detected hearth.yaml omits
-    // production-only fields like oidc.issuer.
     let mut config = if let Some(path) = config_path {
         if dev {
             Config::from_file_as_dev(path)?
@@ -4274,25 +3487,13 @@ fn load_config(
         } else if dev {
             return Ok(Config::dev());
         } else {
-            // HEA-2166: the compiled-in defaults were the one config path that
-            // never ran `validate()` — a bare `hearth serve` with no config
-            // file booted a production server with no KEK and no TLS. Route
-            // the defaults through the same fail-closed gates as a file.
             let config = Config::default();
             config.validate()?;
             config
         }
     };
 
-    // `--dev` applied on top of a real config: keep every declaration
-    // (realms, applications, organizations, branding, auth policy) and
-    // flip just the knobs dev mode needs — ephemeral storage, no fsync,
-    // debug logging, dev bootstrap endpoint. This is what lets
-    // `hearth serve --dev -c examples/.../hearth.yaml` work the way
-    // most readers expect.
     if dev {
-        // dev_mode, fsync, data_dir already applied by from_file_as_dev above;
-        // adjust log level here (not part of the pure file-loading concern).
         if config.observability.log_level.as_str() == "info" {
             config.observability.log_level = "debug".to_string();
         }
@@ -4301,13 +3502,6 @@ fn load_config(
     Ok(config)
 }
 
-/// Re-loads the config file and runs full reconciliation (realms + applications).
-///
-/// Called on SIGHUP or programmatic reload. Failures are logged but do not
-/// crash the server — the previous config remains in effect.
-///
-/// After successful reconciliation the `PermissionRegistry` is rebuilt from
-/// the new config and atomically swapped in via `SwapCell`.
 fn run_config_reconciliation(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
@@ -4369,21 +3563,11 @@ fn run_config_reconciliation(
         }
     }
 
-    // Hot-swap the PermissionRegistry atomically so in-flight token issuances
-    // reading the current snapshot continue uninterrupted while the new
-    // config takes effect for all subsequent issuances.
     let new_registry = build_permission_registry(&config);
     registry.store(Arc::new(new_registry));
     info!("PermissionRegistry hot-swapped");
 }
 
-/// Builds a [`PermissionRegistry`] from the current [`Config`].
-///
-/// Each declared realm's YAML config is compiled into a
-/// [`RealmPermissionRegistry`] and assembled into the global snapshot.
-/// Realms whose config fails validation are skipped with a `warn` log;
-/// the previous registry entry (if any) is preserved by the `SwapCell`
-/// caller.
 fn build_permission_registry(config: &Config) -> hearth::rbac::registry::PermissionRegistry {
     use hearth::rbac::registry::PermissionRegistry;
 
@@ -4403,14 +3587,7 @@ fn build_permission_registry(config: &Config) -> hearth::rbac::registry::Permiss
                         protected_resources: realm_config.protected_resources,
                         claim_profile: realm_config.claim_profile,
                     };
-                    // Use nil UUID as a placeholder; the real realm UUID is
-                    // resolved after storage look-up in run_serve. This
-                    // registry snapshot is authoritative for validation and
-                    // claim-profile evaluation; the realm UUID key is looked
-                    // up at reconciliation time.
-                    let _ = realm_name; // name-keyed insertion deferred
-                                        // Insert under a synthetic per-realm key derived from the
-                                        // config name to allow multi-realm registries.
+                    let _ = realm_name;
                     let realm_id = hearth::core::RealmId::new(uuid::Uuid::new_v5(
                         &uuid::Uuid::NAMESPACE_URL,
                         realm_name.as_bytes(),
@@ -4428,16 +3605,11 @@ fn build_permission_registry(config: &Config) -> hearth::rbac::registry::Permiss
     registry
 }
 
-/// Runs the `hearth config reload` command.
-///
-/// Either sends SIGHUP to the running process (via PID file) or hits the
-/// admin reload endpoint (via HTTP).
 fn run_config_reload(
     url: Option<&str>,
     pid_file: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(server_url) = url {
-        // HTTP-based reload
         let endpoint = format!("{server_url}/admin/api/config/reload");
         let mut resp = ureq::post(&endpoint).send_empty()?;
         let status = resp.status();
@@ -4448,7 +3620,6 @@ fn run_config_reload(
             return Err(format!("reload failed (HTTP {status}): {body}").into());
         }
     } else {
-        // SIGHUP-based reload
         #[cfg(unix)]
         {
             let pid_path = pid_file.map_or_else(|| PathBuf::from("data/hearth.pid"), PathBuf::from);
@@ -4458,7 +3629,6 @@ fn run_config_reload(
                 .trim()
                 .parse()
                 .map_err(|e| format!("invalid PID in {}: {e}", pid_path.display()))?;
-            // Send SIGHUP via kill(1) to avoid a libc dependency.
             let status = std::process::Command::new("kill")
                 .args(["-HUP", &pid.to_string()])
                 .status()
@@ -4470,29 +3640,19 @@ fn run_config_reload(
         }
         #[cfg(not(unix))]
         {
-            let _ = pid_file; // suppress unused warning
+            let _ = pid_file;
             return Err("SIGHUP reload is only supported on Unix. Use --url instead.".into());
         }
     }
     Ok(())
 }
 
-/// Runs the `hearth realm create` command.
-///
-/// Generates a new realm UUID and prints it as JSON to stdout.
 fn run_realm_create() {
     let realm_id = uuid::Uuid::new_v4();
     let output = serde_json::json!({ "realm_id": realm_id.to_string() });
     println!("{output}");
 }
 
-/// Runs the `hearth app create` command.
-///
-/// Registers an OAuth 2.0 client against a running Hearth server via HTTP.
-/// Client registration is a privileged operation (HEA-1750): the caller must
-/// supply an admin bearer token carrying `hearth.clients.admin` (or
-/// `hearth.admin`). The target realm is derived from the token, so `realm_id`
-/// is sent for reference only.
 fn run_app_create(
     server: &str,
     realm_id: &str,
@@ -4518,11 +3678,6 @@ fn run_app_create(
     Ok(())
 }
 
-/// Runs the `hearth migrate keycloak` command.
-///
-/// Parses a Keycloak realm export and imports its realm, users, clients,
-/// and realm roles. In dry-run mode no state is written; otherwise a data
-/// directory is required.
 fn run_migrate_keycloak(
     file: &std::path::Path,
     data_dir: Option<&std::path::Path>,
@@ -4544,9 +3699,6 @@ fn run_migrate_keycloak(
         .transpose()?;
 
     if dry_run {
-        // Dry-run uses a temporary store so the importer still exercises
-        // its full validation path (parsing, tuple shape checks) without
-        // touching the user's data directory.
         let temp_dir = tempfile::tempdir()?;
         let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
@@ -4573,11 +3725,6 @@ fn run_migrate_keycloak(
     Ok(())
 }
 
-/// Runs the `hearth migrate auth0` command.
-///
-/// Parses an Auth0 tenant bundle and imports its tenant, users, clients,
-/// organizations, and role assignments. In dry-run mode no state is
-/// written; otherwise a data directory is required.
 fn run_migrate_auth0(
     file: &std::path::Path,
     data_dir: Option<&std::path::Path>,
@@ -4631,17 +3778,6 @@ fn run_migrate_auth0(
     Ok(())
 }
 
-// ── Pepper rotation audit ──────────────────────────────────────────────────────
-
-/// Audits all stored credentials and reports how many still carry an older or
-/// absent pepper version.
-///
-/// Returns `Ok(true)` when every credential is up-to-date with the active
-/// pepper (or when no pepper is configured and no credential has a pepper
-/// version), `Ok(false)` when at least one credential needs rotation.
-///
-/// This command never modifies credentials; re-hashing happens lazily on the
-/// next successful login after `hearth.yaml` is updated with the new pepper.
 fn run_migrate_rotate_pepper(
     data_dir: &std::path::Path,
     summary_only: bool,
@@ -4653,10 +3789,9 @@ fn run_migrate_rotate_pepper(
     let storage_config = cli_storage_config(data_dir);
     let storage = EmbeddedStorageEngine::open(storage_config)?;
 
-    // List realms stored under the system realm.
     let sys_realm = hearth::core::RealmId::new(uuid::Uuid::nil());
     let realm_prefix = b"realm:";
-    let realm_end = b"realm;"; // exclusive upper bound
+    let realm_end = b"realm;";
     let realm_entries = storage.scan(&sys_realm, realm_prefix, realm_end)?;
 
     let mut total_credentials: u64 = 0;
@@ -4665,7 +3800,6 @@ fn run_migrate_rotate_pepper(
 
     for entry in &realm_entries {
         let realm_key = &entry.key;
-        // Derive realm UUID from the key suffix.
         let suffix = realm_key
             .strip_prefix(realm_prefix)
             .and_then(|b| std::str::from_utf8(b).ok())
@@ -4678,10 +3812,8 @@ fn run_migrate_rotate_pepper(
         };
         let realm_id = hearth::core::RealmId::new(realm_uuid);
 
-        // Scan all credentials in this realm.
         let cred_prefix = hearth::identity::credential_scan_prefix_for_migration();
         let mut cred_end = cred_prefix.clone();
-        // Advance the last byte to form an exclusive upper bound.
         if let Some(last) = cred_end.last_mut() {
             *last += 1;
         }
@@ -4699,18 +3831,10 @@ fn run_migrate_rotate_pepper(
             realm_total += 1;
             total_credentials += 1;
 
-            // A credential needs rotation if it has any pepper version
-            // (we cannot compare to the active version without config, so we
-            // count any non-None as "peppered, may need rotation" and None as
-            // "no pepper, needs rotation if server now requires one").
-            // Without loading hearth.yaml here, we report raw counts by version.
             if cred.pepper_version.is_none() {
-                // No pepper recorded — flagged for rotation once a pepper is configured.
                 realm_pending += 1;
                 needs_rotation += 1;
             }
-            // Credentials with Some(version) are assumed current unless the
-            // operator compares against the active version in hearth.yaml.
         }
 
         if realm_pending > 0 {
@@ -4744,28 +3868,6 @@ fn run_migrate_rotate_pepper(
     Ok(needs_rotation == 0)
 }
 
-// ── Backup commands ───────────────────────────────────────────────────────────
-
-/// Runs `hearth backup create`.
-///
-/// Opens the storage engine, exports all (or a filtered) set of realms into a
-/// zstd-compressed `.hearth-backup` archive, and prints a per-realm entity count
-/// summary.  Exit code 0 on full success, 2 on any fatal error.
-/// Builds the storage configuration a CLI subcommand opens a **production**
-/// data directory with.
-///
-/// Every such subcommand used `StorageConfig::dev`, which sets
-/// `SyncMode::None` and `dev_mode: true`. `hearth backup restore` and both
-/// migration importers therefore printed success for writes that no `fsync`
-/// had covered, and a power loss right after lost them silently
-/// (audit 2026-08-28 §4.11#13).
-///
-/// Tuning comes from the `[storage]` defaults, so a CLI run behaves like a
-/// default-configured server. A migration importer's throwaway temp directory
-/// keeps the dev config on purpose: nothing in it outlives the command.
-/// Resolves `HEARTH_PREVIOUS_KEK`, the KEK before a rotation (#649).
-///
-/// Returns `None` when the variable is not set. See [`parse_previous_kek`].
 fn resolve_previous_kek(
     current: Option<&hearth::identity::key_encryption::StorageKek>,
 ) -> Result<Option<hearth::identity::key_encryption::StorageKek>, Box<dyn std::error::Error>> {
@@ -4776,9 +3878,6 @@ fn resolve_previous_kek(
     .map_err(Into::into)
 }
 
-/// Parses a read of `HEARTH_PREVIOUS_KEK`. It has the format of `HEARTH_KEK`
-/// (64 hex characters), it needs a current KEK, and it must not equal it.
-/// The error messages never hold the value.
 fn parse_previous_kek(
     read: Result<String, std::env::VarError>,
     current: Option<&hearth::identity::key_encryption::StorageKek>,
@@ -4814,21 +3913,9 @@ fn parse_previous_kek(
     Ok(Some(hearth::identity::key_encryption::StorageKek::new(arr)))
 }
 
-/// Resolves the storage key-encryption key (KEK) from the environment or config.
-///
-/// `HEARTH_KEK` wins; `config_kek` is `security.key_encryption_key`. Accepted
-/// format: 64 lowercase hex characters (32 bytes / AES-256).
-///
-/// This is the ONE place the KEK is resolved (task 26.21). `serve` had this
-/// logic inline and no CLI subcommand had it at all, so `hearth backup create`
-/// opened a KEK-encrypted store with no key and failed telling the operator to
-/// set the very things it never read.
 fn resolve_storage_kek(
     config_kek: Option<&str>,
 ) -> Result<Option<hearth::identity::key_encryption::StorageKek>, Box<dyn std::error::Error>> {
-    // OPS-11 (GA audit 2026-09-28): a set-but-non-UTF-8 value is an error,
-    // matching validation. `var().ok()` treated it as unset and silently fell
-    // back to the YAML key — or to no KEK at all.
     let hex_opt = match std::env::var("HEARTH_KEK") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => config_kek.map(str::to_string),
@@ -4860,12 +3947,6 @@ fn resolve_storage_kek(
     Ok(Some(hearth::identity::key_encryption::StorageKek::new(arr)))
 }
 
-/// Resolves the KEK for a one-shot CLI subcommand.
-///
-/// `HEARTH_KEK` first, then `security.key_encryption_key` from `config_path`
-/// when one was given. A config that will not parse is an error, not a silent
-/// fall-through to "no KEK" — that would reproduce the original defect with a
-/// friendlier symptom.
 fn resolve_cli_kek(
     config_path: Option<&std::path::Path>,
 ) -> Result<Option<hearth::identity::key_encryption::StorageKek>, Box<dyn std::error::Error>> {
@@ -4875,10 +3956,6 @@ fn resolve_cli_kek(
     let Some(path) = config_path else {
         return Ok(None);
     };
-    // `from_file_unchecked` on purpose: this command needs exactly one key out
-    // of the file, and running the full production validator here would mean a
-    // config that has drifted — a missing TLS path, say — blocks the backup.
-    // That is the same class of blocker task 26.21 exists to remove.
     let config = Config::from_file_unchecked(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let kek = config.security.key_encryption_key.clone();
@@ -4901,19 +3978,11 @@ fn cli_storage_config(data_dir: &std::path::Path) -> StorageConfig {
     config
 }
 
-/// The OIDC settings `serve` signs with, from `oidc` in `hearth.yaml`.
-///
-/// `hearth admin token` uses the same, so the token it mints names the
-/// issuer the server validates against.
 fn oidc_config_from(config: &Config) -> OidcConfig {
     let mut oc = OidcConfig::default();
     if let Some(issuer) = &config.oidc.issuer {
         oc.issuer.clone_from(issuer);
     } else if config.dev_mode {
-        // In --dev mode without an explicit oidc.issuer, default to the
-        // actual server address so token iss claims are reachable.  This
-        // lets JWKS-verifying clients derive the per-realm JWKS URL from
-        // the iss claim without a hostname mismatch.
         oc.issuer = format!("http://127.0.0.1:{}", config.server.port);
     }
     if let Some(ttl) = &config.oidc.authorization_code_ttl {
@@ -4924,12 +3993,6 @@ fn oidc_config_from(config: &Config) -> OidcConfig {
     oc
 }
 
-/// The access-token settings `serve` signs with, from `token` and `oidc` in
-/// `hearth.yaml`. `token.issuer` defaults to `oidc.issuer`; `token.audience`
-/// defaults to `hearth`, the audience every SDK checks by default.
-///
-/// `hearth admin token` uses the same, so the token it mints carries the
-/// issuer and audience the server validates against.
 fn token_config_from(config: &Config) -> TokenConfig {
     let mut tc = TokenConfig::default();
     if let Some(issuer) = &config.token.issuer {
@@ -4937,10 +4000,6 @@ fn token_config_from(config: &Config) -> TokenConfig {
     } else if let Some(issuer) = &config.oidc.issuer {
         tc.issuer.clone_from(issuer);
     }
-    // Without `token.audience` the audience stays `hearth`, also when
-    // `oidc.issuer` is set: every SDK checks `aud` against `hearth` by default
-    // (`sdk-support-contract`). An API that needs its own audience is a
-    // protected resource, and a client names it with `resource`.
     if let Some(audience) = &config.token.audience {
         tc.audience.clone_from(audience);
     }
@@ -4955,23 +4014,16 @@ fn token_config_from(config: &Config) -> TokenConfig {
         }
     }
     if let Some(ttl) = &config.token.signing_key_rotation_grace_period {
-        // A negative value is rejected by `validate_token` before we reach
-        // here; clamp defensively so a stray negative can never wrap
-        // through `as u64` into an effectively infinite grace window
-        // (audit 2026-08-28 §4.15#2).
         if let Ok(micros) = hearth::config::parse_duration_to_micros(ttl) {
             tc.signing_key_rotation_grace_period_secs = micros.max(0) as u64 / 1_000_000;
         }
     }
     if let Some(max) = config.token.claims_cache_max {
-        // Clamp to at least 1 so the hot-path cache can always hold one entry.
         tc.claims_cache_max = max.max(1);
     }
     tc
 }
 
-/// Opens a stopped node's store for `hearth admin token`, with the identity
-/// engine set to sign as `serve` does for `config`.
 fn admin_token_identity(
     data_dir: &std::path::Path,
     config: Option<&Config>,
@@ -4994,9 +4046,6 @@ fn admin_token_identity(
         }
         Err(e) => return Err(e.into()),
     };
-    // Sign with the issuer and audience `serve` uses for this config: with the
-    // built-in defaults (`https://hearth.local`) no production server accepts
-    // the token.
     let (oidc, token) = config.map_or_else(
         || (OidcConfig::default(), TokenConfig::default()),
         |c| (oidc_config_from(c), token_config_from(c)),
@@ -5013,9 +4062,6 @@ fn admin_token_identity(
     Ok(identity)
 }
 
-/// Runs `hearth admin token`: mints a short-lived system-realm token for an
-/// operator account against a stopped, single-node data directory, and prints
-/// it — alone — to stdout (GA audit 3 DOC-2).
 fn run_admin_token(
     user: &str,
     ttl: &str,
@@ -5041,9 +4087,6 @@ fn run_admin_token(
         .into());
     }
 
-    // `from_file_unchecked`, like every one-shot command: two keys are needed
-    // from the file, and a config that has drifted elsewhere must not block
-    // an operator in the middle of a recovery.
     let config = config_path
         .map(|path| {
             Config::from_file_unchecked(path)
@@ -5067,10 +4110,6 @@ fn run_admin_token(
         )
         .into());
     }
-    // A cluster node's store must not be written outside Raft: the session
-    // would exist on this node only, and the audit record would fork the
-    // system realm's replicated audit chain on it. The one exception is a
-    // node every other node will copy through a snapshot.
     if data_dir.join("raft.db").exists() && !sole_cluster_node {
         return Err(format!(
             "'{}' is a cluster node's data directory (it holds raft.db). `hearth admin token` \
@@ -5111,7 +4150,7 @@ fn run_admin_token(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 fn run_backup_create(
     output: Option<&std::path::Path>,
     realm_filter: Option<&str>,
@@ -5123,17 +4162,10 @@ fn run_backup_create(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use hearth::backup::{BackupArchive, BackupExporter, BackupManifest, ExportOptions};
 
-    // Load the signing key before anything is opened or written, so a bad
-    // key path fails the command instead of an hour-long export.
     let signer = sign_key.map(load_backup_signing_key).transpose()?;
     use hearth::core::RealmId;
     use uuid::Uuid;
 
-    // Task 26.26: do NOT create the directory. `backup create` READS a store; a
-    // directory that does not exist holds no store, and creating one turned a
-    // typo'd `--data-dir` into an empty archive and an exit code of 0. The
-    // restore path still creates its target, because restoring into a fresh
-    // directory is the normal case.
     if !data_dir.exists() {
         return Err(format!(
             "data directory '{}' does not exist. `backup create` reads an existing store; \
@@ -5149,7 +4181,6 @@ fn run_backup_create(
         resolve_cli_kek(config_path)?,
     )?;
 
-    // Resolve output path — default: `./hearth-backup-<unix_secs>.hearth-backup`
     let out_path = match output {
         Some(p) => p.to_path_buf(),
         None => {
@@ -5161,14 +4192,11 @@ fn run_backup_create(
         }
     };
 
-    // Resolve optional realm filter.
     let filter_id: Option<RealmId> = realm_filter
         .map(|s| {
-            // Try UUID first, then fall back to name lookup.
             if let Ok(uuid) = Uuid::parse_str(s) {
                 return Ok(RealmId::new(uuid));
             }
-            // Name lookup: list all realms and match.
             let batch = hearth::core::MAX_PAGE_LIMIT;
             let mut offset = 0u64;
             loop {
@@ -5204,19 +4232,10 @@ fn run_backup_create(
         realm_filter: filter_id.as_ref().map(|id| vec![id.clone()]),
     };
 
-    // Task 23.5: everything from `BackupArchive::create` onward runs inside
-    // this closure so a failure can delete the file it already created. Each
-    // `?` below used to abandon a partial — usually zero-byte — archive at the
-    // operator's chosen `--output` path. `backup create` with no
-    // `HEARTH_MASTER_KEY`, for instance, exits 2 *after* writing every entity
-    // file, leaving `prod-2026-09-21.hearth-backup` sitting in the backup
-    // directory at 0 bytes. A cron job that only checks "did a file appear"
-    // then reports a healthy backup history over nothing.
     let build = || -> Result<(), Box<dyn std::error::Error>> {
         let mut writer = BackupArchive::create(&out_path)?;
         let mut realm_manifests = Vec::new();
 
-        // Enumerate realms to export.
         let realms_to_export: Vec<RealmId> = if let Some(id) = filter_id {
             vec![id]
         } else {
@@ -5237,37 +4256,6 @@ fn run_backup_create(
                 offset += n;
             }
 
-            // Task 26.39: `list_realms` deliberately hides the system realm
-            // (the nil UUID), so an unfiltered "full" backup contained no
-            // operator-console account at all. Proven by A/B login in audit
-            // re-run 23.5 (B-1): the origin answered 200 at `/ui`, the
-            // instance restored from its own full backup answered 401. The
-            // datacenter-burns runbook therefore produced an archive nobody
-            // could log in to, and neither `create`, `restore` nor `inspect`
-            // said a word about the omission. Named explicitly with `--realm
-            // 00000000-…` the same store exported it fine, so this was an
-            // enumeration gap, not a capability gap.
-            //
-            // Exporting it does put operator identities in the file. That is
-            // already true of every other realm's password hashes and
-            // signing key, and `backup create` refuses to write an archive at
-            // all without `HEARTH_MASTER_KEY` or `--encrypt`: every section is
-            // AES-256-GCM encrypted under a DEK wrapped with Argon2id from
-            // that passphrase. Withholding the system realm bought no
-            // confidentiality the other realms did not already spend, and cost
-            // the restore its only way back in. `--realm <name>` still exports
-            // exactly one realm, so an operator who does not want it in a given
-            // archive can still say so.
-            //
-            // Guarded on `ids` being non-empty, and that guard is load-bearing:
-            // the system realm is seeded during engine construction, so it
-            // exists in *every* store the CLI opens — including a store that
-            // was just created by pointing `--data-dir` at an empty directory.
-            // Appending it unconditionally would make `realms_to_export` never
-            // empty and silently disable the 26.26 refusal below, turning a
-            // mistyped path back into an exit-0 archive holding one
-            // freshly-seeded, userless realm. A store with no tenant realm is
-            // not a store worth backing up.
             let system_id = RealmId::new(Uuid::nil());
             if !ids.is_empty()
                 && !ids.contains(&system_id)
@@ -5282,10 +4270,6 @@ fn run_backup_create(
             ids
         };
 
-        // Task 26.26: an archive with no realms in it is not a backup. This used to
-        // print `warning:` and exit 0, so a typo'd `--data-dir` produced a file
-        // that `backup verify` then called "OK — all checksums match (0 files
-        // verified)". Two commands in a row reported success over nothing.
         if realms_to_export.is_empty() {
             return Err(match realm_filter {
                 Some(name) => format!(
@@ -5312,8 +4296,6 @@ fn run_backup_create(
             realm_manifests.push(realm_manifest);
         }
 
-        // Backup encryption is mandatory: HEARTH_BACKUP_PASSPHRASE, or a prompt
-        // with --encrypt. The storage master key is never the passphrase (#649).
         let passphrase =
             if let Some(passphrase) = hearth::backup::passphrase::passphrase_from_env()? {
                 passphrase
@@ -5349,13 +4331,9 @@ fn run_backup_create(
     };
 
     if let Err(e) = build() {
-        // Leave no half-written archive behind. `remove_file` is best-effort:
-        // if it fails the original error is still the one the operator needs.
         let _ = std::fs::remove_file(&out_path);
         return Err(e);
     }
-    // #648: the server's backup-time gauge reads this at each scrape. A failed
-    // write costs the metric only, not the backup.
     if let Err(e) = hearth::backup::marker::record_success(
         data_dir,
         hearth::backup::marker::BackupSource::Offline,
@@ -5382,17 +4360,6 @@ fn run_backup_create(
     Ok(())
 }
 
-/// Prints every entity family the archive format does not carry (task 26.40).
-///
-/// `restore` fails closed on an *unrecognized* member but has nothing to say
-/// about a *missing category*: the importer's allowlist is the union of what
-/// the exporter writes, so a family nobody exports is a family nobody misses
-/// (audit re-run 23.5). Every accidental omission has since been closed
-/// (OpenSpec 26.40); the one family still listed — sessions — is left out on
-/// purpose, and the row says why.
-///
-/// Until each family round-trips this is the only thing standing between an
-/// operator and a silent loss, so both `create` and `restore` say it out loud.
 fn warn_unexported_families(lead: &str) {
     tracing::warn!("{lead} the following, which a restore will NOT bring back:");
     for family in hearth::backup::UNEXPORTED_FAMILIES {
@@ -5404,8 +4371,7 @@ fn warn_unexported_families(lead: &str) {
     );
 }
 
-/// Boolean switches of `hearth backup restore`.
-#[allow(clippy::struct_excessive_bools)] // five independent CLI flags
+#[allow(clippy::struct_excessive_bools)]
 struct RestoreFlags {
     dry_run: bool,
     skip_verify: bool,
@@ -5414,7 +4380,6 @@ struct RestoreFlags {
     replace_system_signing_key: bool,
 }
 
-/// Reads a backup signing key (PEM, PKCS#8 Ed25519) from `path`.
 fn load_backup_signing_key(
     path: &std::path::Path,
 ) -> Result<hearth::backup::BackupSigningKey, Box<dyn std::error::Error>> {
@@ -5426,8 +4391,6 @@ fn load_backup_signing_key(
         .map_err(|e| format!("'{}': {e}", path.display()).into())
 }
 
-/// Resolves the Ed25519 public key a restore verifies against: `--verify-key`
-/// first, then `security.backup.verify_key` from `--config`.
 fn resolve_restore_verify_key(
     flag: Option<&str>,
     config_path: Option<&std::path::Path>,
@@ -5444,8 +4407,6 @@ fn resolve_restore_verify_key(
     let Some(path) = config_path else {
         return Ok(None);
     };
-    // Unchecked for the same reason as `resolve_cli_kek`: this command needs
-    // one key out of the file, not a config that would pass `serve`.
     let config = Config::from_file_unchecked(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     Ok(config
@@ -5455,14 +4416,11 @@ fn resolve_restore_verify_key(
         .map_err(|reason| format!("security.backup.verify_key: {reason}"))?)
 }
 
-/// Parses `--mode`, refusing `--replace-system-signing-key` outside overwrite.
 fn restore_mode(
     mode_str: &str,
     replace_system_signing_key: bool,
 ) -> Result<hearth::backup::RestoreMode, Box<dyn std::error::Error>> {
     use hearth::backup::RestoreMode;
-    // OPS-17 (GA audit 2026-09-28): an unknown mode used to fall through to
-    // `Skip`, so `--mode overwirte` quietly kept every conflicting record.
     let mode = match mode_str {
         "skip" => RestoreMode::Skip,
         "overwrite" => RestoreMode::Overwrite,
@@ -5484,18 +4442,12 @@ fn restore_mode(
     Ok(mode)
 }
 
-/// Whether a backup manifest's `realm_id` names the system realm (nil UUID).
-/// Archives written before 4.0 carry `realm_<uuid>`; `RealmId` parses both.
 fn names_system_realm(realm_id: &str) -> bool {
     realm_id
         .parse::<hearth::core::RealmId>()
         .is_ok_and(|id| id.as_uuid().is_nil())
 }
 
-/// Runs `hearth backup restore`.
-///
-/// Returns `Ok(true)` when some records were skipped or errored (exit code 1),
-/// `Ok(false)` on full success (exit code 0), `Err` on fatal error (exit code 2).
 fn run_backup_restore(
     input: &std::path::Path,
     realm_slug: Option<&str>,
@@ -5520,11 +4472,6 @@ fn run_backup_restore(
 
     let mode = restore_mode(mode_str, replace_system_signing_key)?;
 
-    // The signature covers `manifest.json` only; each member is bound to it by
-    // the manifest's checksum, and nothing else — the importer does not hash
-    // what it imports. Skipping the checksums of a signed archive would log
-    // "signature verified" over members anyone could have replaced, so the
-    // combination is refused outright rather than half-honoured.
     if skip_verify && verify_key.is_some() {
         return Err(
             "refusing --skip-verify: a backup verify key is configured, and the \
@@ -5535,16 +4482,8 @@ fn run_backup_restore(
         );
     }
 
-    // Read the archive through a private copy: the signature and checksums are
-    // checked in one pass and the members imported in later ones, and a reader
-    // that reopened `input` for each pass would import whatever sat at that
-    // path by then, not what was verified.
     let reader = BackupArchive::open_private_copy(input)?;
 
-    // A-30: authenticate the archive before anything is read from it or
-    // written. This path never checked the signature at all — not even with a
-    // verify key configured — so any archive restored. Now a key and a valid
-    // signature are required unless the operator explicitly opts out.
     match check_restore_signature(&reader.manifest, verify_key.as_ref(), allow_unsigned)? {
         SignatureCheck::Verified => {
             tracing::info!("archive signature verified against the backup verify key");
@@ -5556,28 +4495,6 @@ fn run_backup_restore(
         ),
     }
 
-    // Task 26.42: verify BEFORE anything is written.
-    //
-    // `run_backup_restore` used to open the archive and import. It never called
-    // `verify_checksums`, so an archive `hearth backup verify` rejected with
-    // exit 3 — one checksum in the manifest set to 64 zeros — restored with
-    // exit 0 and `users — created: 3` (audit re-run 23.5, B-7). Corruption
-    // detection was opt-in and out of band, while `docs/guides/backup.md`
-    // presented `verify` as *the* integrity gate without saying restore skips
-    // it.
-    //
-    // The placement is load-bearing, not incidental. This runs before
-    // `create_dir_all`, before the storage engine opens, and therefore before
-    // `import_realm_record` writes the realm and its signing key. A restore is
-    // NOT transactional (B-6): a fatal error partway through leaves whatever
-    // was already applied, and the realm record is the first thing written, so
-    // the target was left holding a realm with the archive's signing key and no
-    // users. Making every integrity failure fatal *here* moves the entire class
-    // the report demonstrated — flipped bytes, tampered checksums, elided
-    // members — in front of the first write, which is the property an operator
-    // actually needs. What remains non-atomic is an engine failure mid-import,
-    // and the honest remedy for that is to restore into a fresh data directory;
-    // `docs/guides/backup.md` says so.
     if skip_verify {
         tracing::warn!(
             "--skip-verify: restoring '{}' WITHOUT checking its checksums. A corrupt or \
@@ -5592,9 +4509,6 @@ fn run_backup_restore(
     std::fs::create_dir_all(data_dir)?;
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    // No server runs the count-triggered compaction here: without it, every
-    // memtable a restore flushed stayed its own SST, and each new key probed
-    // all of them, so a 10M-user restore slowed down as it went (#912).
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
     let (identity, audit, rbac) = build_all_engines(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -5608,9 +4522,6 @@ fn run_backup_restore(
         realm_target: None,
         dek_passphrase: restore_dek_passphrase(reader.manifest.sections_encrypted)?,
         allow_missing_signing_key,
-        // The CLI runs with full operator authority on the local data
-        // directory, so it may restore every realm the archive contains. The
-        // HTTP route scopes this to the caller's realm instead (B1).
         allowed_realm: None,
         replace_live_system_signing_key: replace_system_signing_key,
     };
@@ -5625,9 +4536,6 @@ fn run_backup_restore(
         tracing::info!("(dry-run: no data will be written)");
     }
 
-    // The system realm (nil UUID) holds every operator-console account. Say
-    // whether this restore brings it back: without it, nobody can sign in to
-    // `/ui/admin` on the restored store.
     let system_slug = reader
         .realms()
         .iter()
@@ -5649,8 +4557,6 @@ fn run_backup_restore(
     }
     match compaction.stop() {
         Ok(merged) => tracing::info!(merged, "SST compaction during the restore"),
-        // The merges change nothing until they commit: the store is whole,
-        // and the server compacts it once it runs.
         Err(e) => tracing::warn!(error = %e, "SST compaction during the restore failed"),
     }
     report_system_realm_restore(system_report.as_ref(), dry_run);
@@ -5658,8 +4564,6 @@ fn run_backup_restore(
     Ok(had_errors)
 }
 
-/// The passphrase that unwraps an archive's data key: `None` when its sections are not
-/// encrypted, else `HEARTH_BACKUP_PASSPHRASE`, else a prompt.
 fn restore_dek_passphrase(
     encrypted: bool,
 ) -> Result<Option<secrecy::SecretString>, Box<dyn std::error::Error>> {
@@ -5673,13 +4577,6 @@ fn restore_dek_passphrase(
     Ok(Some(secrecy::SecretString::from(pp)))
 }
 
-/// Tells the operator whether a restore brought operator-console access back,
-/// from what the system realm's import actually did (`None`: the restore did
-/// not include the system realm).
-///
-/// It used to announce success whenever the archive merely contained the
-/// system realm — even when every operator was skipped (already present) or
-/// refused, and whatever happened to the signing key.
 fn report_system_realm_restore(report: Option<&hearth::backup::ImportReport>, dry_run: bool) {
     let Some(report) = report else {
         tracing::warn!(
@@ -5734,9 +4631,6 @@ fn report_system_realm_restore(report: Option<&hearth::backup::ImportReport>, dr
     }
 }
 
-/// Describes what the restore did with the system realm's signing key, from
-/// the realm-level counts [`hearth::backup::ImportReport::realms`] carries
-/// for the system realm.
 fn system_key_outcome(realms: &hearth::backup::EntityCounts, dry_run: bool) -> &'static str {
     match (realms.created, realms.overwritten, realms.errored, dry_run) {
         (0, 0, 0, false) => {
@@ -5752,15 +4646,6 @@ fn system_key_outcome(realms: &hearth::backup::EntityCounts, dry_run: bool) -> &
     }
 }
 
-/// Returns `true` when any entity bucket of `report` recorded a failed import.
-///
-/// The exit-code check used to name three buckets — `users`, `clients` and
-/// `realms` — out of the eleven [`ImportReport`](hearth::backup::ImportReport)
-/// carries. Every role, permission, group, role-assignment, scope,
-/// organization and audit event could fail to import and `hearth backup
-/// restore` still exited 0, having printed nothing about any of them. A
-/// disaster-recovery runbook that trusts the exit code would bring a realm
-/// back with no RBAC at all and be told it succeeded (audit re-run 23.5).
 fn import_report_had_errors(report: &hearth::backup::ImportReport) -> bool {
     report.realms.errored > 0
         || report.users.errored > 0
@@ -5786,25 +4671,11 @@ fn import_report_had_errors(report: &hearth::backup::ImportReport) -> bool {
         || report.audit_events.errored > 0
 }
 
-/// Runs `hearth backup verify`.
-///
-/// Recomputes SHA-256 checksums for every file in the archive and compares
-/// them against the manifest.  Returns `Ok(())` on success or a
-/// [`BackupError::ChecksumMismatch`](hearth::backup::BackupError) on failure.
 fn run_backup_verify(input: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use hearth::backup::BackupArchive;
 
     let reader = BackupArchive::open(input)?;
-    // Task 26.41: the count printed below is the number of files this call
-    // actually read, not `manifest.checksums.len()`. Those differed whenever a
-    // member had been deleted from the archive — `verify` reported "(15 files
-    // verified)" over fourteen — which is precisely the case in which the
-    // number mattered.
     let verified = reader.verify_checksums()?;
-    // Task 26.26: "all checksums match" over zero checksums is vacuously true,
-    // and it printed `OK — all checksums match (0 files verified)` and exited
-    // 0. An operator reading that has been told their backup is good when the
-    // archive holds nothing. Verification of an empty archive fails.
     if reader.manifest.checksums.is_empty() {
         return Err(format!(
             "'{}' contains no files: there is nothing to verify and nothing to restore. \
@@ -5817,11 +4688,6 @@ fn run_backup_verify(input: &std::path::Path) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Runs `hearth backup inspect`.
-///
-/// Prints the manifest as a human-readable table without decompressing any
-/// entity files.
-/// Runs `hearth backup sign`.
 fn run_backup_sign(
     input: &std::path::Path,
     key_file: &std::path::Path,
@@ -5838,7 +4704,6 @@ fn run_backup_sign(
     Ok(())
 }
 
-/// Runs `hearth backup keygen`.
 fn run_backup_keygen(output: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write as _;
 
@@ -5918,14 +4783,6 @@ fn run_backup_inspect(input: &std::path::Path) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-/// Prints an [`ImportReport`](hearth::backup::ImportReport) as a human-readable summary.
-///
-/// Every bucket the report carries is printed, including the zero ones. The
-/// summary used to name four — realms, users, mfa and clients — so a restore
-/// that dropped all ten roles, both groups and every role assignment showed
-/// the operator nothing but `users created: 3` and exited 0 (audit re-run
-/// 23.5). A restore report that hides seven of its eleven entity types is
-/// indistinguishable from a clean one.
 fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
     let buckets: [(&str, &hearth::backup::EntityCounts); 23] = [
         ("realms", &report.realms),
@@ -5975,23 +4832,17 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
     }
 }
 
-// ── Engine helpers ────────────────────────────────────────────────────────────
-
-/// Identity + RBAC pair returned by [`build_engines`].
 type AdminEngines = (
     Arc<dyn hearth::identity::IdentityEngine>,
     Arc<dyn hearth::rbac::RbacEngine>,
 );
 
-/// Identity + Audit + RBAC triple returned by [`build_all_engines`].
 type AllEngines = (
     Arc<dyn hearth::identity::IdentityEngine>,
     Arc<dyn hearth::audit::AuditEngine>,
     Arc<dyn hearth::rbac::RbacEngine>,
 );
 
-/// The webhook engine over a CLI command's storage: the store that `serve`'s
-/// dispatcher reads, so a backup carries the subscriptions that deliver.
 fn cli_webhook_engine(
     storage: &Arc<EmbeddedStorageEngine>,
 ) -> Arc<dyn hearth::webhook::WebhookEngine> {
@@ -6001,9 +4852,6 @@ fn cli_webhook_engine(
     ))
 }
 
-/// Builds all three engine types (identity, audit, RBAC) for backup commands.
-///
-/// Uses production-mode credential settings since backup operates on live data.
 fn build_all_engines(
     storage: Arc<dyn StorageEngine>,
     key_encryption_key: Option<hearth::identity::key_encryption::StorageKek>,
@@ -6017,9 +4865,6 @@ fn build_all_engines(
     )
 }
 
-/// [`build_all_engines`] with a caller-built [`IdentityConfig`], for a
-/// one-shot command whose output must match what `serve` signs (the issuer
-/// and audience of `hearth admin token`).
 fn build_all_engines_with(
     storage: Arc<dyn StorageEngine>,
     identity_config: IdentityConfig,
@@ -6031,13 +4876,6 @@ fn build_all_engines_with(
         Arc::clone(&clock),
     ));
     let rbac = Arc::clone(&raw_rbac) as Arc<dyn hearth::rbac::RbacEngine>;
-    // The audit engine needs the SAME KEK as the identity engine: per-realm
-    // audit HMAC keys are HKEY-enveloped at rest exactly like signing keys.
-    // Task 26.21 threaded the KEK into `EmbeddedIdentityEngine` here and
-    // stopped, so on a KEK-encrypted store `hearth backup create
-    // --include-audit` died at `audit HMAC key unwrap failed: ... no
-    // key_encryption_key is configured` — while the very same command without
-    // `--include-audit` succeeded (audit re-run 23.5).
     let audit_kek = key_encryption_key.map(|k| *k.as_bytes());
     let audit = Arc::new(
         EmbeddedAuditEngine::new(Arc::clone(&storage), Arc::clone(&clock)).with_kek(audit_kek),
@@ -6054,8 +4892,6 @@ fn build_all_engines_with(
     Ok((identity, Arc::clone(&audit), rbac))
 }
 
-/// Builds the identity + RBAC engine pair used by one-shot admin
-/// commands (migrations, etc.). Keeps the wiring in one place.
 fn build_engines(
     storage: Arc<dyn StorageEngine>,
     dev_mode: bool,
@@ -6090,15 +4926,6 @@ fn build_engines(
     Ok((identity, rbac))
 }
 
-/// Resolves the logo URL for the web UI.
-///
-/// When `branding.logo_url` is a local file path (not an HTTP URL and not
-/// already pointing at a `/ui/static/` route), the file is read into memory
-/// and a MIME type is inferred from the extension. The web UI URL is
-/// rewritten to `/ui/static/custom-logo` so the browser can fetch the
-/// bytes from [`web::serve_static`].
-///
-/// Returns `(web_logo_url, Option<(bytes, content_type)>)`.
 fn resolve_web_logo(config: &Config) -> (String, Option<(Vec<u8>, &'static str)>) {
     let Some(logo_url) = config.branding.logo_url.as_deref() else {
         return (web::DEFAULT_LOGO_URL.to_string(), None);
@@ -6134,13 +4961,10 @@ fn resolve_web_logo(config: &Config) -> (String, Option<(Vec<u8>, &'static str)>
     }
 }
 
-/// Returns `true` when the logo URL looks like a local filesystem path
-/// rather than a remote URL or the built-in static route.
 fn is_local_logo_path(s: &str) -> bool {
     !s.starts_with("http://") && !s.starts_with("https://") && !s.starts_with("/ui/static/")
 }
 
-/// Infers a MIME content type from a logo file's extension.
 fn mime_for_logo(path: &std::path::Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some(e) if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
@@ -6150,23 +4974,6 @@ fn mime_for_logo(path: &std::path::Path) -> &'static str {
     }
 }
 
-/// Validates `file` the way `hearth config validate` does, returning either the
-/// parsed config or the field-level diagnostic report.
-///
-/// Uses the non-short-circuiting parser so every problem is collected in one
-/// pass. Callers on a failure path can print the `Err` verbatim; a clean `Ok`
-/// tells them the config itself was not the problem.
-///
-/// `force_dev` applies the same relaxation `--dev` does (`dev_mode`) so the
-/// report matches the rules the caller was validated under.
-///
-/// Audit §4.13#8: this is the validator behind `hearth config validate` *and*
-/// behind the admin visual config editor, which is a raw JSON→YAML passthrough
-/// that writes `hearth.yaml`. It runs `Config::validate_all`, which
-/// `Config::validate` now delegates to, so it can no longer bless a config the
-/// server refuses to start with. The one remaining gate it must apply itself is
-/// the `dev_mode:`-in-a-file refusal, which lives in the checked loader
-/// (`from_yaml_str`) rather than in either validator.
 fn config_validation_report(file: &std::path::Path, force_dev: bool) -> Result<Config, String> {
     if !force_dev {
         match std::fs::read_to_string(file) {
@@ -6188,13 +4995,10 @@ fn config_validation_report(file: &std::path::Path, force_dev: bool) -> Result<C
         config.dev_mode = true;
     }
 
-    // Collect all structural issues in one pass.
     let mut issues = config.validate_all();
 
-    // TLS cert/key file existence (runtime check not covered by validate_all).
     config_validate_tls_files(&config, &mut issues);
 
-    // Realm permission-registry cross-reference validation.
     if let Some(realms) = &config.realms {
         for (realm_name, realm_yaml) in realms {
             if let Err(errs) =
@@ -6224,42 +5028,17 @@ fn config_validation_report(file: &std::path::Path, force_dev: bool) -> Result<C
     Err(report)
 }
 
-/// Emits a fatal startup message so it is visible even before tracing is up.
-///
-/// Config loading happens before `telemetry::init` installs the subscriber, so
-/// a `tracing::error!` on that path writes the message nowhere and the process
-/// exits 1 in total silence (HEA-2011). Writes straight to stderr when no
-/// global subscriber has been set; otherwise defers to `tracing` so structured
-/// sinks keep the record.
-/// Installs a tracing subscriber for non-`serve` CLI subcommands.
-///
-/// `run_serve` calls `telemetry::init` itself, but every other subcommand ran
-/// with **no subscriber installed at all** — so their `tracing::info!` output
-/// (the migration summary, its realm UUID, and every import warning) was
-/// discarded and `hearth migrate …` completed in total silence. `run.sh` in
-/// `examples/auth0-migration` parses the realm UUID out of that summary, so the
-/// silence broke the example outright (HEA-2143).
-///
-/// Idempotent: a subscriber that is already installed is left alone, so this is
-/// safe to call from more than one command path.
 fn init_cli_tracing() -> Option<hearth::telemetry::TracingGuard> {
     if tracing::dispatcher::has_been_set() {
         return None;
     }
     let observability = hearth::config::ObservabilityConfig {
-        // CLI subcommands are interactive one-shots — the pretty formatter and
-        // `info` level match what an operator running a migration expects.
         dev_mode: true,
         ..hearth::config::ObservabilityConfig::default()
     };
     Some(hearth::telemetry::init(&observability))
 }
 
-/// Installs a stderr-only tracing subscriber for a one-shot command whose
-/// stdout is its result (`hearth admin token` prints a token there).
-///
-/// `init_cli_tracing` writes to stdout, which would mix log lines into the
-/// value an operator captures with `$(...)`.
 fn init_cli_stderr_tracing() {
     if tracing::dispatcher::has_been_set() {
         return;
@@ -6270,7 +5049,6 @@ fn init_cli_stderr_tracing() {
         .with_target(false)
         .with_max_level(tracing::Level::INFO)
         .finish();
-    // Losing a race to another subscriber only means logs go there instead.
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
@@ -6282,10 +5060,6 @@ fn report_startup_fatal(msg: &str) {
     }
 }
 
-/// Runs the `hearth config validate` command.
-///
-/// Uses the all-collecting validator so every problem is reported in one pass.
-/// Exits 0 on success (with a human-readable summary) and 1 on any error.
 fn run_config_validate(file: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     match config_validation_report(file, false) {
         Ok(config) => {
@@ -6295,36 +5069,12 @@ fn run_config_validate(file: &std::path::Path) -> Result<(), Box<dyn std::error:
             Ok(())
         }
         Err(report) => {
-            // No tracing subscriber is installed for the `config` subcommand,
-            // so the diagnostic must go to stderr directly.
             eprint!("{report}");
             Err("configuration validation failed".into())
         }
     }
 }
 
-/// Describes whether the storage engine will find a host key, as `serve` needs.
-///
-/// Returns `None` when it will, and a one-line warning when it will not.
-///
-/// # Task 26.23 — and why this is a warning, not an error
-///
-/// `hearth config validate` answered `✓` on a configuration `hearth serve`
-/// then refused with *"HEARTH_MASTER_KEY is not set and auto-generation is
-/// disabled in production mode"*. The production gates covered `HEARTH_KEK`
-/// and stopped; the storage engine needs its own host key as well.
-///
-/// It does not fail the command, because the host key is a property of the
-/// MACHINE, not of the file being validated: an operator validating a config
-/// on a laptop or in CI, with the key in a secrets manager, is doing something
-/// legitimate, and failing them would be the same "validation disagrees with
-/// reality" defect pointing the other way. Saying so on the success path
-/// closes the gap without inventing a new one.
-///
-/// Production `serve` takes the host key from `HEARTH_MASTER_KEY` ONLY — it
-/// never reads a `{data_dir}/hearth.host_key` file — so only the variable
-/// satisfies this. When such a file exists the warning says it is ignored, so
-/// an operator does not mistake it for a key source.
 fn config_validate_host_key_warning(config: &Config) -> Option<String> {
     if config.dev_mode || config.storage.data_dir.is_empty() {
         return None;
@@ -6349,29 +5099,6 @@ fn config_validate_host_key_warning(config: &Config) -> Option<String> {
     ))
 }
 
-/// Describes the `HEARTH_MASTER_KEY` requirement a MULTI-NODE config carries
-/// that a single-node one does not (task 26.51).
-///
-/// Returns `None` for a single-node configuration, and a one-line note
-/// otherwise.
-///
-/// The key and the KEK wrap data that **replicates**, so every node of a
-/// cluster must hold a byte-identical `HEARTH_MASTER_KEY`. Provisioning three
-/// hosts independently — the obvious reading of "each node gets its own
-/// `hearth.yaml`" — produces three different master keys and a cluster whose
-/// nodes cannot decrypt one another's replicated rows. The string `HEARTH` did
-/// not occur in `docs/guides/clustering.md` at all; the guide has been
-/// corrected, and this closes the same gap in the validator.
-///
-/// [`config_validate_host_key_warning`] does not cover it: that check can
-/// only say the variable is missing on THIS host, not that every node must
-/// carry the same value.
-///
-/// A warning rather than an error, for the reason task 26.23 established: the
-/// key is a property of the machine, not of the file being validated, and
-/// validating a cluster config on a laptop is legitimate. Nor can this check
-/// compare the value against the other nodes' — which is why the note is
-/// emitted even when the variable *is* set.
 fn config_validate_cluster_master_key_warning(config: &Config) -> Option<String> {
     let cluster = config.cluster.as_ref()?;
     if cluster.peers.is_empty() {
@@ -6394,7 +5121,6 @@ fn config_validate_cluster_master_key_warning(config: &Config) -> Option<String>
     ))
 }
 
-/// Checks TLS cert/key/CA file existence and appends issues when files are missing.
 fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>) {
     for (field, path_opt) in [
         ("server.tls_cert_path", &config.server.tls_cert_path),
@@ -6415,7 +5141,6 @@ fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>)
     }
 }
 
-/// Prints a one-screen summary of resolved config values on successful validation.
 fn config_validate_print_summary(config: &Config) {
     let issuer = config
         .oidc
@@ -6436,20 +5161,16 @@ fn config_validate_print_summary(config: &Config) {
     println!("  email transport:  {email_transport}");
     println!("  TLS:              {tls_mode}");
 
-    // Task 26.23: a valid file is not the same as a server that will start.
     if let Some(warning) = config_validate_host_key_warning(config) {
         println!();
         println!("  ! storage host key: {warning}");
     }
 
-    // Task 26.51: a multi-node config carries a requirement a single-node one
-    // does not, and the host-key check above cannot see it.
     if let Some(warning) = config_validate_cluster_master_key_warning(config) {
         println!();
         println!("  ! cluster master key: {warning}");
     }
 
-    // cluster-membership-changes 3.4: a joining node does not use its peers.
     if let Some(warning) = config
         .cluster
         .as_ref()
@@ -6460,7 +5181,6 @@ fn config_validate_print_summary(config: &Config) {
     }
 }
 
-/// Returns an actionable hint for well-known validation issues.
 fn config_validate_hint(field: &str, reason: &str) -> Option<String> {
     if field == "storage.data_dir" && reason.contains("empty") {
         return Some(
@@ -6501,10 +5221,6 @@ fn config_validate_hint(field: &str, reason: &str) -> Option<String> {
     None
 }
 
-/// Runs the `hearth config example` command.
-///
-/// Writes the annotated example `hearth.yaml` (embedded at compile time from
-/// `hearth.example.yaml`) to stdout or to `--output <path>`.
 fn run_config_example(output: Option<&PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     const EXAMPLE_YAML: &str = include_str!("../hearth.example.yaml");
 
@@ -6518,10 +5234,6 @@ fn run_config_example(output: Option<&PathBuf>) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-/// Logs, once at startup, a `warn` summary of stored references to registry
-/// entries that `hearth.yaml` no longer declares. Resolution skips them, and
-/// each one is audited as `OrphanedReferenceSkipped` when a token skips it
-/// (custom-permissions "Registry reload is lazy and non-destructive").
 fn log_orphaned_references(
     identity: &dyn hearth::identity::IdentityEngine,
     rbac: &dyn hearth::rbac::RbacEngine,
@@ -6554,16 +5266,10 @@ fn log_orphaned_references(
     }
 }
 
-/// A stored reference to a registry entry that `hearth.yaml` no longer
-/// declares, which `hearth rbac orphans purge` deletes (#618). The rule is
-/// the one `RbacEngine::orphaned_references` uses for the startup summary.
 enum OrphanedRow {
-    /// An extra grant of a permission whose registry record is archived.
     Grant(hearth::rbac::UserPermissionGrant),
-    /// An assignment of a role that is archived or no longer exists.
     Assignment {
         assignment: hearth::rbac::RoleAssignment,
-        /// The role's name, or its ID when the role no longer exists.
         role: String,
     },
 }
@@ -6587,7 +5293,6 @@ impl OrphanedRow {
     }
 }
 
-/// The audit resource type and ID of a role assignment's subject.
 fn orphan_subject(subject: &hearth::rbac::Subject) -> (&'static str, String) {
     match subject {
         hearth::rbac::Subject::User(id) => ("user", id.as_uuid().to_string()),
@@ -6595,10 +5300,6 @@ fn orphan_subject(subject: &hearth::rbac::Subject) -> (&'static str, String) {
     }
 }
 
-/// Opens the store for `hearth rbac orphans`. The identity engine resolves
-/// realms, the RBAC engine finds and revokes orphans, and the audit engine
-/// records each revocation. The audit engine needs the KEK on a store that
-/// has one, so `HEARTH_KEK` applies here as it does for `hearth backup`.
 fn open_orphan_engines(
     data_dir: &std::path::Path,
 ) -> Result<AllEngines, Box<dyn std::error::Error>> {
@@ -6608,7 +5309,6 @@ fn open_orphan_engines(
     build_all_engines(storage, resolve_cli_kek(None)?)
 }
 
-/// The realm that `--realm` names (a UUID or a name), or every realm.
 fn orphan_realms(
     identity: &dyn IdentityEngine,
     realm: Option<&str>,
@@ -6638,7 +5338,6 @@ fn orphan_realms(
     }
 }
 
-/// The orphaned extra grants and role assignments of one realm.
 fn find_orphaned_rows(
     rbac: &dyn RbacEngine,
     realm_id: &hearth::core::RealmId,
@@ -6671,8 +5370,6 @@ fn find_orphaned_rows(
     Ok(rows)
 }
 
-/// Deletes one orphan and records it in the realm's audit log. The audit
-/// event is required: a failed append stops the purge with an error.
 fn purge_orphaned_row(
     rbac: &dyn RbacEngine,
     audit: &dyn AuditEngine,
@@ -6724,9 +5421,6 @@ fn purge_orphaned_row(
     Ok(())
 }
 
-/// Runs the `hearth rbac orphans list` command: prints each orphaned extra
-/// grant and role assignment in the realm that `--realm` names, or in every
-/// realm.
 fn run_rbac_orphans_list(
     realm: Option<&str>,
     data_dir: &std::path::Path,
@@ -6743,9 +5437,6 @@ fn run_rbac_orphans_list(
     Ok(())
 }
 
-/// Runs the `hearth rbac orphans purge` command: deletes each orphan that
-/// `list` prints, with one audit event each. `--dry-run` prints them and
-/// changes nothing.
 fn run_rbac_orphans_purge(
     realm: Option<&str>,
     data_dir: &std::path::Path,
@@ -6776,10 +5467,6 @@ fn run_rbac_orphans_purge(
     Ok(())
 }
 
-/// Emits debug-level startup diagnostics when `--verbose` is set.
-///
-/// Logs resolved config values, HTTP route groups, realm names, and Ed25519
-/// key fingerprints (via JWKS kid). Called once after realm reconciliation.
 fn log_verbose_startup_diagnostics(config: &Config, identity: &dyn IdentityEngine) {
     use tracing::debug;
 
@@ -6804,7 +5491,6 @@ fn log_verbose_startup_diagnostics(config: &Config, identity: &dyn IdentityEngin
         "verbose: resolved config"
     );
 
-    // HTTP route groups (axum does not expose runtime introspection; list by prefix).
     debug!(
         routes = "GET /health, /healthz, /readyz, /metrics, \
                   POST /admin/bootstrap (dev), \
@@ -6816,7 +5502,6 @@ fn log_verbose_startup_diagnostics(config: &Config, identity: &dyn IdentityEngin
         "verbose: HTTP route groups"
     );
 
-    // Realms and key fingerprints.
     match identity.list_realms(&hearth::core::PageRequest::new(0, 200)) {
         Ok(page) => {
             debug!(count = page.items.len(), "verbose: loaded realms");
@@ -6841,7 +5526,6 @@ fn log_verbose_startup_diagnostics(config: &Config, identity: &dyn IdentityEngin
     }
 }
 
-/// Prints a `MigrationReport` as a human-readable summary.
 fn print_migration_report(report: &hearth::identity::MigrationReport) {
     tracing::info!("Migration summary:");
     if let Some(tid) = &report.realm_id {
@@ -6869,7 +5553,6 @@ fn print_migration_report(report: &hearth::identity::MigrationReport) {
 
 #[cfg(test)]
 mod tests {
-    /// #865: one run of the search index merger.
     mod search_merge_run {
         use super::super::merge_search_backlog;
         use hearth::core::RealmId;
@@ -6885,7 +5568,6 @@ mod tests {
 
         #[test]
         fn a_run_applies_the_whole_backlog_of_every_realm() {
-            // Realm 1 holds 9 entries, realm 2 holds 3.
             let left = std::cell::RefCell::new(vec![9usize, 3]);
             let all = realms(2);
             let applied = merge_search_backlog(
@@ -6906,9 +5588,6 @@ mod tests {
 
         #[test]
         fn a_shutdown_stops_the_run_after_the_batch_in_progress() {
-            // An import left a backlog much larger than one batch. The stop
-            // comes during the third batch: the run ends after that batch and
-            // does not start the next realm.
             let calls = Cell::new(0usize);
             let applied = merge_search_backlog(
                 &realms(2),
@@ -6939,20 +5618,12 @@ mod tests {
         }
     }
 
-    /// #889: the time between two runs of the search index merger.
-    ///
-    /// A run that finds less than a batch has read the whole outbox prefix,
-    /// and with it every tombstone of the outbox keys merged earlier. After
-    /// an import of 4M users, that read took a third of a core at one run per
-    /// second, on a server without any request.
     mod search_merge_pacing {
         use super::super::{pace_search_merges, SEARCH_MERGE_BATCH};
         use std::cell::Cell;
         use std::rc::Rc;
         use std::time::Duration;
 
-        /// The number of runs in `span` of (paused) time, when the run with
-        /// index `i` applies `applied(i)` entries.
         async fn runs_in(span: Duration, applied: impl Fn(usize) -> usize + 'static) -> usize {
             let runs = Rc::new(Cell::new(0usize));
             let counted = Rc::clone(&runs);
@@ -6965,7 +5636,6 @@ mod tests {
                     async move { n }
                 },
             );
-            // The pacer never ends on its own; the timeout ends it.
             let ended = tokio::time::timeout(span, pacer).await;
             assert!(ended.is_err(), "the pacer must run until it is stopped");
             runs.get()
@@ -6974,7 +5644,6 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn an_idle_merger_runs_about_once_a_minute() {
             let runs = runs_in(Duration::from_secs(600), |_| 0).await;
-            // Runs at 0, 2, 6, 14, 30 and 62 s, then once every 60 s: 14.
             assert!(
                 (10..=20).contains(&runs),
                 "an idle merger ran {runs} times in 10 minutes"
@@ -6983,7 +5652,6 @@ mod tests {
 
         #[tokio::test(start_paused = true)]
         async fn a_trickle_of_writes_is_merged_about_once_a_minute() {
-            // A few user writes between two runs: less than one batch.
             let runs = runs_in(Duration::from_secs(600), |_| 3).await;
             assert!(
                 (10..=20).contains(&runs),
@@ -7002,8 +5670,6 @@ mod tests {
 
         #[tokio::test(start_paused = true)]
         async fn a_backlog_after_an_idle_time_is_merged_every_second_again() {
-            // Idle for 20 runs (more than 10 minutes once the wait is long),
-            // then an import: from then on every run fills a batch.
             let runs = runs_in(Duration::from_secs(20 * 60), |i| {
                 if i < 20 {
                     0
@@ -7012,9 +5678,6 @@ mod tests {
                 }
             })
             .await;
-            // The 20 idle runs end before minute 19, and one run comes at
-            // most 60 s after that; each later run comes 1 s after the one
-            // before. So at least 20 + 1 + 59 runs, less one for rounding.
             assert!(
                 runs >= 79,
                 "a merger ran {runs} times in 20 minutes with a backlog in the last ones"
@@ -7040,7 +5703,6 @@ mod tests {
         }
     }
 
-    /// #649: `HEARTH_PREVIOUS_KEK` parsing.
     mod previous_kek {
         use super::super::parse_previous_kek;
         use hearth::identity::key_encryption::StorageKek;
@@ -7095,11 +5757,6 @@ mod tests {
     use super::*;
     use hearth::config::{Config, EmailTransport};
 
-    // ── token audience ────────────────────────────────────────────────────
-
-    /// Without `token.audience`, the access-token `aud` is `hearth`, also when
-    /// `oidc.issuer` is set: every SDK checks `hearth` by default
-    /// (`sdk-support-contract`).
     #[test]
     fn the_default_audience_is_hearth_when_an_issuer_is_set() {
         let mut config = Config::default();
@@ -7109,7 +5766,6 @@ mod tests {
         assert_eq!(tc.issuer, "https://auth.example.com");
     }
 
-    /// `token.audience` sets the audience.
     #[test]
     fn a_configured_audience_is_used() {
         let mut config = Config::default();
@@ -7121,10 +5777,6 @@ mod tests {
         );
     }
 
-    // ── allocator ─────────────────────────────────────────────────────────
-
-    /// Bytes that glibc's malloc holds for the program: chunks in use in its
-    /// heaps, and the chunks it mapped on their own.
     #[cfg(all(target_os = "linux", target_env = "gnu", not(hearth_system_allocator)))]
     fn glibc_allocated_bytes() -> usize {
         // SAFETY: `mallinfo2` takes no arguments and returns a plain struct.
@@ -7132,12 +5784,6 @@ mod tests {
         info.uordblks + info.hblkhd
     }
 
-    /// The binary's Rust allocations go to jemalloc, not to glibc's malloc
-    /// (#445). glibc keeps freed memory in its arenas, and under sustained
-    /// load the pages that live objects pinned there made RSS creep while the
-    /// live heap stayed bounded. With the system allocator, glibc would hold
-    /// this 8 MiB block. Not with `cfg(hearth_system_allocator)`, which keeps
-    /// the system allocator on purpose (sanitizer and heaptrack builds).
     #[cfg(all(target_os = "linux", target_env = "gnu", not(hearth_system_allocator)))]
     #[test]
     fn rust_allocations_do_not_reach_glibc() {
@@ -7153,10 +5799,6 @@ mod tests {
         );
     }
 
-    /// #581: each thread's jemalloc cache keeps freed objects of 4 KiB or less
-    /// (jemalloc's default is 32 KiB). The cache is per thread, and under
-    /// steady load the Tokio blocking pool keeps its threads, so the cache's
-    /// size multiplies by the thread count.
     #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
     #[test]
     fn jemalloc_caches_only_small_objects_per_thread() {
@@ -7167,15 +5809,10 @@ mod tests {
         );
     }
 
-    /// #445: jemalloc's figures follow a live allocation up and down. A build
-    /// without jemalloc's `stats` feature refuses every statistics read, and
-    /// `/metrics` then exports no allocator gauges.
     #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
     #[test]
     fn jemalloc_stats_follow_a_live_allocation() {
         const BLOCK: u64 = 64 << 20;
-        // The small blocks that jemalloc's thread cache takes or gives back
-        // between two reads move `allocated` by far less than this.
         const SLACK: u64 = 1 << 20;
         let read = || {
             jemalloc_stats()
@@ -7198,8 +5835,6 @@ mod tests {
             during.allocated,
             after.allocated
         );
-        // jemalloc's own order: pages that hold allocations are a subset of
-        // the resident pages, which also hold freed pages and metadata.
         assert!(
             during.allocated <= during.active && during.active < during.resident,
             "{during:?}"
@@ -7207,8 +5842,6 @@ mod tests {
         assert!(during.metadata > 0, "{during:?}");
     }
 
-    /// #445: `HEARTH_HEAP_PROFILE_INTERVAL_SECS` sets the heap-profile
-    /// interval. A missing, zero or unreadable value keeps 15 minutes.
     #[cfg(all(
         feature = "heap-profile",
         not(any(target_env = "msvc", hearth_system_allocator))
@@ -7225,16 +5858,10 @@ mod tests {
         );
     }
 
-    /// In a sanitizer build (`make leak-check`), the binary's Rust allocations
-    /// go to the sanitizer's allocator, not to jemalloc. LeakSanitizer finds
-    /// leaks only among the blocks its own allocator hands out, so with
-    /// jemalloc it would not check the server binary at all.
     #[cfg(hearth_sanitizer)]
     #[test]
     fn sanitizer_builds_allocate_through_the_sanitizer() {
         extern "C" {
-            /// The sanitizer runtime's allocator interface: 1 if the pointer
-            /// is a block its allocator handed out, 0 if not.
             fn __sanitizer_get_ownership(ptr: *const std::ffi::c_void) -> std::ffi::c_int;
         }
         let block = std::hint::black_box(vec![1_u8; 4096]);
@@ -7249,10 +5876,6 @@ mod tests {
         );
     }
 
-    // ── glibc malloc arenas ───────────────────────────────────────────────
-
-    /// One arena per core, never fewer than two: a 2-vCPU host gets 2, not
-    /// glibc's default of 16.
     #[test]
     fn malloc_arena_limit_is_one_per_core_with_a_floor_of_two() {
         assert_eq!(malloc_arena_limit(1), 2);
@@ -7260,8 +5883,6 @@ mod tests {
         assert_eq!(malloc_arena_limit(16), 16);
     }
 
-    /// An operator's own `MALLOC_ARENA_MAX` or `glibc.malloc.arena_max`
-    /// tunable wins: Hearth then leaves the allocator alone.
     #[test]
     fn an_operator_arena_setting_is_detected() {
         let env = |vars: &'static [(&'static str, &'static str)]| {
@@ -7283,7 +5904,6 @@ mod tests {
         assert!(!operator_sets_arena_limit(env(&[])));
     }
 
-    /// Number of heaps (arenas) glibc reports in `malloc_info`.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fn malloc_heap_count() -> usize {
         let mut buf: *mut libc::c_char = std::ptr::null_mut();
@@ -7304,11 +5924,6 @@ mod tests {
         heaps
     }
 
-    /// With the cap in place, eight threads that allocate at the same time
-    /// share at most two heaps. Without it glibc gives each thread its own.
-    /// The blocks come from glibc's `malloc` itself: the binary's Rust
-    /// allocations go to jemalloc ([`GLOBAL`]). (nextest runs every test in its
-    /// own process, so the process-wide cap cannot leak into another test.)
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn capped_malloc_arenas_bound_the_heaps_threads_allocate_from() {
@@ -7317,8 +5932,6 @@ mod tests {
             limit_malloc_arenas(2),
             "mallopt(M_ARENA_MAX) refused the cap"
         );
-        // An arena taken before the cap stays: jemalloc's background threads
-        // start before this test runs, and glibc gives each its own.
         let existing = malloc_heap_count();
         let barrier = Arc::new(std::sync::Barrier::new(THREADS));
         let threads: Vec<_> = (0..THREADS)
@@ -7333,8 +5946,6 @@ mod tests {
                             unsafe { libc::malloc(4096) }
                         })
                         .collect();
-                    // Every thread holds its blocks at once, so none can
-                    // borrow a heap another thread has left idle.
                     barrier.wait();
                     let held = blocks.iter().filter(|block| !block.is_null()).count();
                     for block in blocks {
@@ -7357,11 +5968,6 @@ mod tests {
         );
     }
 
-    // ── `serve --dev` on a binary built without `dev-endpoints` ───────────
-
-    /// `--dev` on a binary without the `dev-endpoints` feature has no
-    /// `/admin/bootstrap`: the operator must be told so, and how to fix it,
-    /// instead of discovering it as a bare `404`.
     #[test]
     fn dev_mode_without_dev_endpoints_feature_names_the_fix() {
         let notice = dev_endpoints_missing_notice(true, false)
@@ -7381,16 +5987,6 @@ mod tests {
         assert_eq!(dev_endpoints_missing_notice(false, true), None);
     }
 
-    // ── An empty backup must not report success (task 26.26) ──────────────
-
-    /// A `--data-dir` that does not exist must fail, not be created.
-    ///
-    /// `backup create` ran `create_dir_all` on its `--data-dir`, so a typo
-    /// produced a brand-new empty store, exported zero realms, printed only
-    /// `warning: no realms found to export`, and **exited 0**. `backup verify`
-    /// then answered `OK — all checksums match (0 files verified)` and also
-    /// exited 0. Two commands in a row reported success over nothing, and the
-    /// operator's pre-upgrade backup was an empty file.
     #[test]
     fn backup_create_refuses_a_data_dir_that_does_not_exist() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7411,18 +6007,6 @@ mod tests {
         assert!(!out.exists(), "no archive may be written");
     }
 
-    // ── Audit re-run 23.5: backup create / restore failure reporting ──────
-
-    /// A failed `backup create` must not leave its half-written archive behind.
-    ///
-    /// `BackupArchive::create` opens the output file before a single realm is
-    /// read, and every `?` after it returned without touching that file. The
-    /// mandatory-encryption gate is the worst case: it fires *after* every
-    /// entity file has been written, so `hearth backup create -o
-    /// /backups/nightly.hearth-backup` with no `HEARTH_MASTER_KEY` exits 2 and
-    /// leaves a zero-byte `nightly.hearth-backup` in the backup directory. A
-    /// cron wrapper that checks only "did a file appear" reports a healthy
-    /// backup history over nothing.
     #[test]
     fn backup_create_removes_the_partial_archive_when_it_fails() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7430,10 +6014,6 @@ mod tests {
         std::fs::create_dir_all(&data_dir).expect("data dir");
         let out = dir.path().join("partial.hearth-backup");
 
-        // The master key MUST be set, or the store never opens and the
-        // archive is never created — which would make this test vacuous. With
-        // it set, `BackupArchive::create` opens `out`, the realm enumeration
-        // finds nothing, and the error is raised with the file already there.
         std::env::set_var("HEARTH_MASTER_KEY", "d4".repeat(32));
         std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
         let err = run_backup_create(Some(&out), None, false, false, None, &data_dir, None)
@@ -7452,11 +6032,6 @@ mod tests {
         );
     }
 
-    /// Rewrites the archive at `src` into `dst`, dropping `drop_member`.
-    ///
-    /// `manifest.json` is copied through untouched, so the result is an archive
-    /// whose manifest still checksums a file that is no longer there — exactly
-    /// what the audit re-run produced by hand with `tar`.
     fn repack_without(src: &std::path::Path, dst: &std::path::Path, drop_member: &str) {
         use std::io::Read as _;
 
@@ -7496,15 +6071,6 @@ mod tests {
         );
     }
 
-    /// An unfiltered `backup create` must export the system realm (task 26.39).
-    ///
-    /// `list_realms` deliberately hides the nil-UUID system realm, and the
-    /// unfiltered export enumerated realms through it — so a "full" backup
-    /// contained no operator-console account. The audit re-run proved it by
-    /// A/B login: the origin answered 200 at `/ui`, an instance restored from
-    /// its own full backup answered 401 (23.5, B-1). Nothing in `create`,
-    /// `restore` or `inspect` mentioned that the realm holding the only
-    /// administrative identity had been skipped.
     #[test]
     fn backup_create_exports_the_system_realm_in_a_full_export() {
         use hearth::identity::{CreateRealmRequest, CreateUserRequest};
@@ -7522,18 +6088,12 @@ mod tests {
                 EmbeddedStorageEngine::open(cli_storage_config(&data_dir)).expect("open storage"),
             ) as Arc<dyn StorageEngine>;
             let (identity, ..) = build_all_engines(Arc::clone(&storage), None).expect("engines");
-            // Engine construction seeds the system realm. A tenant realm beside
-            // it makes "full" mean more than one realm, so the assertion below
-            // cannot pass just because the export found *something*.
             identity
                 .create_realm(&CreateRealmRequest {
                     name: "tenant".to_string(),
                     config: None,
                 })
                 .expect("tenant realm");
-            // `create_admin_user` is the only path into the system realm —
-            // plain `create_user` answers `SystemRealmProtected` there. This is
-            // exactly the account an operator signs in to `/ui/admin` with.
             identity
                 .create_admin_user(&CreateUserRequest {
                     email: "operator@hearth.test".to_string(),
@@ -7564,9 +6124,6 @@ mod tests {
             "the tenant realm must still be exported too"
         );
 
-        // The manifest's count is a claim. Decrypt the member and read the
-        // account out of it, so this proves the DATA round-trips rather than
-        // that the exporter did not error.
         let dek = hearth::backup::unwrap_dek(
             reader
                 .manifest
@@ -7593,11 +6150,6 @@ mod tests {
             "the operator account must be IN the archive, not merely counted"
         );
 
-        // The system realm is seeded during engine construction, so it exists
-        // in EVERY store the CLI opens — including one the operator just
-        // created by mistyping `--data-dir` at an empty directory. Including it
-        // must therefore not make `realms_to_export` unconditionally non-empty
-        // and silently disable task 26.26's refusal.
         let empty_store = dir.path().join("empty-store");
         std::fs::create_dir_all(&empty_store).expect("empty store");
         let out_empty = dir.path().join("empty.hearth-backup");
@@ -7619,15 +6171,6 @@ mod tests {
         std::env::remove_var("HEARTH_MASTER_KEY");
     }
 
-    /// `backup restore` must verify the archive before it writes (task 26.42).
-    ///
-    /// It opened the archive and imported. It never called `verify_checksums`,
-    /// so an archive `hearth backup verify` rejected with exit 3 restored with
-    /// exit 0 (audit re-run 23.5, B-7). Worse, `import_realm_record` writes the
-    /// realm and its signing key first, so a fatal failure later left the
-    /// target holding a realm with no users (B-6). Verification now runs before
-    /// the data directory is even created, so an integrity failure cannot leave
-    /// a partial realm behind.
     #[test]
     fn restore_verifies_the_archive_before_writing_anything() {
         use hearth::identity::{CreateRealmRequest, CreateUserRequest};
@@ -7666,18 +6209,15 @@ mod tests {
         let good = dir.path().join("good.hearth-backup");
         run_backup_create(Some(&good), None, false, false, None, &copy, None).expect("export");
 
-        // Control: the unmodified archive restores. Without this the assertion
-        // below could pass because the archive was never restorable at all.
         let control_target = dir.path().join("control-target");
         run_backup_restore(
             &good,
             Some("tenant"),
             "skip",
             RestoreFlags {
-                dry_run: true, // do not take the data-directory lock for real
+                dry_run: true,
                 skip_verify: false,
                 allow_missing_signing_key: true,
-                // Not under test here: this archive is unsigned.
                 allow_unsigned: true,
                 replace_system_signing_key: false,
             },
@@ -7687,9 +6227,6 @@ mod tests {
         )
         .expect("the control archive must restore");
 
-        // Now delete a member and leave its checksum in the manifest — the
-        // `elide-users` mutation from the report, which `verify` called
-        // "OK — all checksums match" and `restore` applied with exit 0.
         let elided = dir.path().join("elided.hearth-backup");
         repack_without(&good, &elided, "realms/tenant/users.ndjson");
 
@@ -7723,9 +6260,6 @@ mod tests {
         std::env::remove_var("HEARTH_MASTER_KEY");
     }
 
-    /// `backup create --sign-key` must produce an archive that a production
-    /// restore accepts with the matching verify key, and refuses without it
-    /// (A-30).
     #[test]
     fn create_with_sign_key_writes_an_archive_restore_verifies() {
         use hearth::identity::CreateRealmRequest;
@@ -7752,7 +6286,6 @@ mod tests {
         let key_file = dir.path().join("signing.pem");
         std::fs::write(&key_file, pem.as_bytes()).expect("write key");
 
-        // Export from a copy: this process still holds the original's lock.
         let copy = dir.path().join("copy");
         copy_dir_recursive(&data_dir, &copy).expect("copy data dir");
         let archive = dir.path().join("signed.hearth-backup");
@@ -7774,7 +6307,6 @@ mod tests {
             allow_unsigned,
             replace_system_signing_key: false,
         };
-        // No verify key and no opt-in: refused before the target is created.
         let refused_target = dir.path().join("refused");
         let err = run_backup_restore(
             &archive,
@@ -7806,11 +6338,6 @@ mod tests {
         std::env::remove_var("HEARTH_MASTER_KEY");
     }
 
-    /// The restore exit code must account for every entity bucket.
-    ///
-    /// It named three of the eleven, so a restore in which every role,
-    /// permission, group, assignment, scope and organization failed still
-    /// exited 0.
     #[test]
     fn restore_exit_code_counts_every_entity_bucket() {
         use hearth::backup::{EntityCounts, ImportReport};
@@ -7821,11 +6348,8 @@ mod tests {
             overwritten: 0,
             errored: 1,
         };
-        /// Names one bucket and the setter that fills it.
         type BucketSetter = (&'static str, fn(&mut ImportReport, EntityCounts));
 
-        // One bucket at a time, so a fix that only widens the check partially
-        // still fails here.
         let mutators: Vec<BucketSetter> = vec![
             ("realms", |r, c| r.realms = c),
             ("users", |r, c| r.users = c),
@@ -7857,14 +6381,6 @@ mod tests {
         }
     }
 
-    /// `build_all_engines` must hand the audit engine the same KEK as identity.
-    ///
-    /// Per-realm audit HMAC keys are HKEY-enveloped at rest exactly like
-    /// signing keys. The audit engine was constructed without the KEK, so on a
-    /// KEK-encrypted store `hearth backup create --include-audit` died with
-    /// `audit HMAC key unwrap failed: ... no key_encryption_key is configured`
-    /// — while the same command without `--include-audit` succeeded, which is
-    /// why it went unnoticed.
     #[test]
     fn build_all_engines_gives_the_audit_engine_the_kek() {
         use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
@@ -7876,18 +6392,12 @@ mod tests {
         let kek_bytes = [7u8; 32];
         let realm = RealmId::new(uuid::Uuid::from_u128(0x2305));
 
-        // `cli_storage_config` opens a PRODUCTION store, which wraps its
-        // on-disk key registry under the host master key. nextest gives each
-        // test its own process, so setting it here cannot leak sideways.
         std::env::set_var("HEARTH_MASTER_KEY", "c3".repeat(32));
         std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
         let storage = Arc::new(
             EmbeddedStorageEngine::open(cli_storage_config(dir.path())).expect("open store"),
         );
 
-        // Seed an ENVELOPED audit chain key with an engine that definitely has
-        // the KEK, so the assertion below cannot pass by both sides agreeing
-        // on "no KEK at all".
         {
             let seeder = EmbeddedAuditEngine::new(
                 Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -7912,7 +6422,6 @@ mod tests {
         )
         .expect("build engines");
 
-        // This is exactly what `backup create --include-audit` calls.
         let material = audit
             .export_chain_material(&realm)
             .expect("the audit engine must be able to unwrap its own chain key");
@@ -7922,11 +6431,6 @@ mod tests {
         );
     }
 
-    /// An existing but empty store must fail too.
-    ///
-    /// This is the other half: `--data-dir` can point at a real directory that
-    /// simply holds no realms — a fresh `data/` beside the real one, say. An
-    /// archive with no realms in it is not a backup.
     #[test]
     fn backup_create_refuses_a_store_with_no_realms() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7946,15 +6450,6 @@ mod tests {
         );
     }
 
-    // ── `config validate` must agree with `serve` (task 26.23) ────────────
-
-    /// A production config with no host key must be reported, because `serve`
-    /// refuses it.
-    ///
-    /// `hearth config validate` answered `✓` and `serve` then failed with
-    /// "HEARTH_MASTER_KEY is not set and auto-generation is disabled in
-    /// production mode" — the one thing a pre-flight check exists not to do.
-    /// The production gates covered `HEARTH_KEK` and stopped.
     #[test]
     fn config_validate_reports_a_missing_storage_host_key() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7971,7 +6466,6 @@ mod tests {
         );
     }
 
-    /// Control — the environment variable satisfies it.
     #[test]
     fn config_validate_accepts_a_master_key_in_the_environment() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7990,9 +6484,6 @@ mod tests {
         );
     }
 
-    /// An existing `hearth.host_key` does NOT satisfy it: production never
-    /// reads that file, so `serve` refuses this host and the check must say
-    /// so — naming the variable, and that the file is ignored.
     #[test]
     fn config_validate_reports_a_missing_master_key_even_with_a_host_key_file() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8010,8 +6501,6 @@ mod tests {
             "the report must name the variable and say the file is ignored; got: {warning}"
         );
     }
-
-    // ── Cluster master key (task 26.51) ───────────────────────────────────
 
     fn cluster_config_with_peers(n_peers: usize) -> hearth::config::ClusterConfig {
         hearth::config::ClusterConfig {
@@ -8033,9 +6522,6 @@ mod tests {
         }
     }
 
-    /// cluster-membership-changes 3.5: the add command a joining node logs
-    /// names its node ID and peer address, or asks for a routable address
-    /// when the node binds every interface.
     #[test]
     fn the_join_add_command_names_the_node_and_its_address() {
         let mut cluster = cluster_config_with_peers(0);
@@ -8052,8 +6538,6 @@ mod tests {
         );
     }
 
-    /// The add command a joining node logs is a `hearth cluster members add`
-    /// call once the operator fills in its placeholders (task 3.7).
     #[test]
     fn the_join_add_command_is_a_cluster_members_add_call() {
         let mut cluster = cluster_config_with_peers(0);
@@ -8090,9 +6574,6 @@ mod tests {
         assert_eq!(endpoint.ca_cert, None);
     }
 
-    /// A multi-node config with no master key must be reported with the
-    /// cluster-specific rule — the key must be the SAME on every node — which
-    /// the single-node host-key check does not state.
     #[test]
     fn config_validate_reports_a_missing_cluster_master_key() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8111,8 +6592,6 @@ mod tests {
         );
     }
 
-    /// Set is not the same as shared: the note still has to say so, because
-    /// nothing local can compare this node's value against its peers'.
     #[test]
     fn config_validate_still_notes_the_identical_key_rule_when_it_is_set() {
         std::env::set_var("HEARTH_MASTER_KEY", "ab".repeat(32));
@@ -8131,7 +6610,6 @@ mod tests {
         );
     }
 
-    /// Control — a single-node config carries no such requirement.
     #[test]
     fn config_validate_does_not_mention_a_cluster_master_key_without_peers() {
         std::env::remove_var("HEARTH_MASTER_KEY");
@@ -8150,7 +6628,6 @@ mod tests {
         );
     }
 
-    /// Control — dev mode auto-generates, so it must not be reported.
     #[test]
     fn config_validate_does_not_demand_a_host_key_in_dev_mode() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8166,22 +6643,6 @@ mod tests {
         );
     }
 
-    // ── Backup against a KEK-encrypted store (task 26.21) ─────────────────
-
-    /// `hearth backup create` must export a store whose signing keys are
-    /// KEK-encrypted.
-    ///
-    /// It could not, by any route. `run_backup_create` built its engines with
-    /// `IdentityConfig::default()`, which carries no key-encryption key, so the
-    /// export hit an `HKEY` envelope it had no key for and failed with
-    /// *"set security.key_encryption_key in hearth.yaml or the HEARTH_KEK
-    /// environment variable"* — while both were set. There was no `--config`
-    /// flag and nothing read the environment variable, so the error named two
-    /// remedies and neither existed.
-    ///
-    /// Production requires a KEK, which made the pre-upgrade backup that
-    /// `docs/guides/upgrading.md` calls mandatory impossible on every
-    /// production deployment.
     #[test]
     fn backup_create_exports_a_kek_encrypted_store() {
         use hearth::identity::{CreateRealmRequest, CreateUserRequest, SessionContext};
@@ -8189,12 +6650,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
         let kek_hex = "a1".repeat(32);
-        // The production storage config needs its own master key; it is
-        // unrelated to the KEK under test and just has to be present.
         std::env::set_var("HEARTH_MASTER_KEY", "b2".repeat(32));
         std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
 
-        // Write a realm whose signing key is wrapped with the KEK.
         {
             std::fs::create_dir_all(&data_dir).expect("data dir");
             let storage = Arc::new(
@@ -8224,26 +6682,17 @@ mod tests {
             let session = identity
                 .create_session(realm.id(), user.id(), &SessionContext::default())
                 .expect("session");
-            // Minting a token is what forces the realm's signing key into
-            // storage inside an HKEY envelope.
             identity
                 .issue_tokens(realm.id(), user.id(), session.id())
                 .expect("issue tokens");
         }
 
-        // Each invocation gets its own copy of the store. The engines
-        // `build_all_engines` wires hold one another, so the data-directory
-        // lock is not released until the process exits — harmless for a
-        // one-shot CLI, fatal for three calls inside one test.
         let copy_of = |name: &str| {
             let dst = dir.path().join(name);
             copy_dir_recursive(&data_dir, &dst).expect("copy data dir");
             dst
         };
 
-        // Control: with no KEK anywhere, the export must still FAIL. Without
-        // this, a store whose keys were never encrypted would pass the
-        // assertions below and prove nothing.
         std::env::remove_var("HEARTH_KEK");
         let out0 = dir.path().join("out0.hearth-backup");
         assert!(
@@ -8252,7 +6701,6 @@ mod tests {
              KEK must fail"
         );
 
-        // The environment variable the error message names.
         let out = dir.path().join("out.hearth-backup");
         std::env::set_var("HEARTH_KEK", &kek_hex);
         run_backup_create(Some(&out), None, false, false, None, &copy_of("d1"), None)
@@ -8260,7 +6708,6 @@ mod tests {
         assert!(out.exists(), "the archive must be written");
         std::env::remove_var("HEARTH_KEK");
 
-        // And the other remedy the error message names: a config file.
         let cfg_path = dir.path().join("hearth.yaml");
         std::fs::write(
             &cfg_path,
@@ -8283,12 +6730,6 @@ mod tests {
         std::env::remove_var("HEARTH_MASTER_KEY");
     }
 
-    // ── Rebuilding a cluster from a backup (upgrading guide) ───────────────
-
-    /// Opens `data_dir` and runs what `serve` runs at start-up against the
-    /// store: engine construction, then `reconcile_realms` for `config`.
-    /// Returns the realm named `tenant`, its signing key, and whether
-    /// `survivor@example.test` is one of its users.
     fn start_and_read_tenant(
         data_dir: &std::path::Path,
         config: &Config,
@@ -8314,21 +6755,6 @@ mod tests {
         (realm.id().clone(), key, has_user)
     }
 
-    /// The upgrading guide's rebuild of a purged cluster (D1).
-    ///
-    /// Realms come from `hearth.yaml`: a fresh server's start-up reconcile
-    /// creates every declared realm, with a NEW id and a new signing key, and a
-    /// restore then refuses the archived realm's name as a duplicate, skips it
-    /// and its signing key, and writes its users under the archive's old id —
-    /// so the realm is empty under its own name and its tokens stop
-    /// validating, with no error. The guide used to prescribe exactly that
-    /// order (start the new cluster, then restore through its leader).
-    ///
-    /// Restoring OFFLINE into an empty data directory BEFORE the first start
-    /// is the order that works: reconcile then finds each realm already there.
-    /// This test runs both orders over one archive, with the same master key
-    /// on both sides, and asserts the realm keeps its id, its users and its
-    /// signing key only in the second.
     #[test]
     fn a_rebuild_restores_offline_before_the_first_start() {
         use hearth::identity::CreateUserRequest;
@@ -8344,7 +6770,6 @@ mod tests {
             ..Config::default()
         };
 
-        // The old cluster's store: `tenant` declared in YAML, one user.
         let source = dir.path().join("source");
         std::fs::create_dir_all(&source).expect("source dir");
         let (realm_id, key) = {
@@ -8380,9 +6805,6 @@ mod tests {
         };
         let copy = dir.path().join("copy");
         copy_dir_recursive(&source, &copy).expect("copy data dir");
-        // The tenant archive the guide takes: one without the system realm, as
-        // a v1.6.11 `POST /admin/backup` writes it (the guide exports the
-        // system realm separately).
         let archive = dir.path().join("pre-upgrade.hearth-backup");
         run_backup_create(
             Some(&archive),
@@ -8398,23 +6820,16 @@ mod tests {
             dry_run: false,
             skip_verify: false,
             allow_missing_signing_key: false,
-            // Not under test here: this archive is unsigned.
             allow_unsigned: true,
             replace_system_signing_key: false,
         };
 
-        // Each command below stands for a separate process: the CLI's engines
-        // hold each other (RBAC's session-version bumper is the identity
-        // engine), so in one process a store stays locked after its command
-        // returns. A copy of the quiescent directory is what the next process
-        // would open.
         let next_process = |from: &std::path::Path, name: &str| {
             let to = dir.path().join(name);
             copy_dir_recursive(from, &to).expect("copy data dir");
             to
         };
 
-        // The order the guide used to give: start first, then restore.
         let started_first = dir.path().join("started-first");
         std::fs::create_dir_all(&started_first).expect("dir");
         let (fresh_id, fresh_key, _) = start_and_read_tenant(&started_first, &config);
@@ -8432,7 +6847,6 @@ mod tests {
         assert_ne!(restored_key, key);
         assert!(!has_user, "nor its users, under its name");
 
-        // The order the guide now gives: restore offline, then start.
         let target = dir.path().join("restored");
         run_backup_restore(&archive, None, "skip", flags(), None, &target, None)
             .expect("offline restore into an empty data directory");
@@ -8448,7 +6862,6 @@ mod tests {
         std::env::remove_var("HEARTH_MASTER_KEY");
     }
 
-    /// Copies `src` to `dst` recursively. Test-only.
     fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dst)?;
         for entry in std::fs::read_dir(src)? {
@@ -8463,15 +6876,6 @@ mod tests {
         Ok(())
     }
 
-    // ── CLI storage config (audit 2026-08-28 §4.11#13) ────────────────────
-
-    /// Every CLI subcommand that opens a production data directory must open it
-    /// with the production storage configuration.
-    ///
-    /// They all used `StorageConfig::dev`, which sets `SyncMode::None` and
-    /// `dev_mode: true`. `hearth backup restore` and both migration importers
-    /// therefore reported success for writes no `fsync` had covered: a power
-    /// loss straight after a restore lost it, silently.
     #[test]
     fn cli_storage_config_is_a_production_config() {
         use hearth::storage::wal::SyncMode;
@@ -8494,21 +6898,11 @@ mod tests {
             "the config must open the directory it was given"
         );
 
-        // Tuning must match a default-configured server, not dev defaults.
         let defaults = StorageSection::default();
         assert_eq!(cfg.wal_config.max_size, defaults.wal_max_size_bytes);
         assert_eq!(cfg.block_cache_bytes, defaults.block_cache_bytes);
     }
 
-    // ── init_cli_tracing (HEA-2143 silent-CLI gate) ───────────────────────
-
-    /// HEA-2143: `hearth migrate …` reports through `tracing::info!`, but only
-    /// `run_serve` ever installed a subscriber — so the migration summary (and
-    /// the realm UUID `examples/auth0-migration/run.sh` parses out of it) went
-    /// nowhere and the command completed in total silence.
-    ///
-    /// After `init_cli_tracing`, a dispatcher must be installed; calling it a
-    /// second time must be a no-op rather than a double-init panic.
     #[test]
     fn init_cli_tracing_installs_a_dispatcher_and_is_idempotent() {
         let first = init_cli_tracing();
@@ -8517,7 +6911,6 @@ mod tests {
             "migrate/CLI output is discarded unless a subscriber is installed"
         );
 
-        // Second call must not panic and must not install a second subscriber.
         let second = init_cli_tracing();
         assert!(
             second.is_none(),
@@ -8526,11 +6919,8 @@ mod tests {
         drop(first);
     }
 
-    // ── loadtest_unthrottle_decision (HEA-1796 prod-safety gate) ──────────
-
     #[test]
     fn unthrottle_off_when_flag_unset() {
-        // Flag unset → limiters stay on regardless of dev/bind (even loopback).
         assert_eq!(
             loadtest_unthrottle_decision(false, true, "127.0.0.1"),
             LoadtestUnthrottle::Off
@@ -8539,7 +6929,6 @@ mod tests {
 
     #[test]
     fn unthrottle_enabled_on_loopback_binds() {
-        // Dev mode + loopback HTTP bind → enabled.
         for bind in ["127.0.0.1", "127.0.0.53", "::1", "localhost", "LOCALHOST"] {
             assert_eq!(
                 loadtest_unthrottle_decision(true, true, bind),
@@ -8551,8 +6940,6 @@ mod tests {
 
     #[test]
     fn unthrottle_refused_on_non_loopback_binds() {
-        // Wildcard and routable HTTP binds MUST refuse — this is the production
-        // guard that keeps rate limiters on if the flag is set by mistake.
         for bind in ["0.0.0.0", "::", "10.0.0.5", "192.168.1.10", "example.com"] {
             assert_eq!(
                 loadtest_unthrottle_decision(true, true, bind),
@@ -8564,24 +6951,18 @@ mod tests {
 
     #[test]
     fn unthrottle_refused_when_not_dev() {
-        // HEA-1797 Finding 2: a prod-config binary on loopback can still be
-        // internet-reachable behind a reverse proxy — refuse unless --dev.
         assert_eq!(
             loadtest_unthrottle_decision(true, false, "127.0.0.1"),
             LoadtestUnthrottle::RefusedNotDev
         );
-        // Non-dev takes precedence over a bind check.
         assert_eq!(
             loadtest_unthrottle_decision(true, false, "0.0.0.0"),
             LoadtestUnthrottle::RefusedNotDev
         );
     }
 
-    // ── resolve_dev_data_dir precedence (HEA-1805) ────────────────────────
-
     #[test]
     fn dev_data_dir_env_override_wins() {
-        // HEARTH_DEV_DATA_DIR takes precedence over any config data_dir.
         assert_eq!(
             resolve_dev_data_dir(Some("/srv/env"), "./data/config"),
             Some(PathBuf::from("/srv/env"))
@@ -8590,9 +6971,6 @@ mod tests {
 
     #[test]
     fn dev_data_dir_honors_non_default_config() {
-        // No env override, but config sets a non-default data_dir → honor it.
-        // This is the HEA-1805 bug: previously ignored in --dev, forcing an
-        // otherwise-redundant HEARTH_DEV_DATA_DIR to persist cold-tier SSTs.
         assert_eq!(
             resolve_dev_data_dir(None, "./data/tier-miss"),
             Some(PathBuf::from("./data/tier-miss"))
@@ -8601,8 +6979,6 @@ mod tests {
 
     #[test]
     fn dev_data_dir_default_config_is_ephemeral() {
-        // Neither env override nor a non-default data_dir → None, so the caller
-        // keeps the historical ephemeral-temp behavior for a bare `--dev` run.
         assert_eq!(
             resolve_dev_data_dir(None, StorageSection::DEFAULT_DATA_DIR),
             None
@@ -8611,19 +6987,15 @@ mod tests {
 
     #[test]
     fn dev_data_dir_blank_env_falls_through_to_config() {
-        // A blank/whitespace env value is treated as unset, so config wins.
         assert_eq!(
             resolve_dev_data_dir(Some("   "), "./data/tier-miss"),
             Some(PathBuf::from("./data/tier-miss"))
         );
-        // ...and with a default config that means ephemeral temp.
         assert_eq!(
             resolve_dev_data_dir(Some(""), StorageSection::DEFAULT_DATA_DIR),
             None
         );
     }
-
-    // ── build_startup_panel unthrottle banner (HEA-1799) ──────────────────
 
     fn panel_stats(rate_limiters_disabled: bool) -> StartupStats {
         StartupStats {
@@ -8663,8 +7035,6 @@ mod tests {
         );
     }
 
-    // ── build_startup_panel URL scheme (OpenID conformance run 2026-09-21) ──
-
     fn panel_stats_tls(tls: bool) -> StartupStats {
         StartupStats {
             tls,
@@ -8696,8 +7066,6 @@ mod tests {
 
     #[test]
     fn startup_panel_points_a_dev_server_at_the_dev_console() {
-        // `make dev` is one step: the panel names the dev console, which signs
-        // the developer in, and not the first-run setup link it replaces.
         let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
         let lines = build_startup_panel(addr, true, Some("tok"), None, &panel_stats_tls(false));
         let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
@@ -8722,8 +7090,6 @@ mod tests {
             "plaintext listener must still advertise http: {lines:?}"
         );
     }
-
-    // ── maybe_upgrade_email_transport ─────────────────────────────────────
 
     #[test]
     fn dev_mode_log_transport_upgraded_to_mailcatcher() {
@@ -8787,11 +7153,8 @@ mod tests {
         assert!(!warned);
     }
 
-    // ── dev_mode_bind_check (HEA-1980 startup gate) ───────────────────────
-
     #[test]
     fn dev_bind_check_not_dev_always_ok() {
-        // Gate only applies in --dev mode; production mode always passes through.
         for bind in ["0.0.0.0", "::", "10.0.0.5", "127.0.0.1"] {
             assert_eq!(
                 dev_mode_bind_check(false, bind),
@@ -8803,9 +7166,6 @@ mod tests {
 
     #[test]
     fn dev_bind_check_dev_loopback_http() {
-        // Dev + loopback HTTP → Ok. Covers both bare-host and
-        // `host:port` forms — the HEA-1997 runbook §3A prescribes the latter
-        // (`--bind 127.0.0.1:8420`), which HEA-2008 must accept.
         for bind in [
             "127.0.0.1",
             "::1",
@@ -8826,8 +7186,6 @@ mod tests {
 
     #[test]
     fn dev_bind_check_refused_non_loopback_http() {
-        // Dev + non-loopback HTTP bind → refused.
-        // `host:port` wildcard forms and unparseable garbage stay fail-closed.
         for bind in [
             "0.0.0.0",
             "::",
@@ -8848,9 +7206,6 @@ mod tests {
 
     #[test]
     fn dev_bind_check_refused_cli_override_non_loopback() {
-        // `hearth serve --dev --bind 0.0.0.0` — the CLI override path that
-        // config-file validation misses because it runs before the override is
-        // applied (HEA-1980).
         assert_eq!(
             dev_mode_bind_check(true, "0.0.0.0"),
             DevBindCheck::RefusedNonLoopback,
@@ -8865,8 +7220,6 @@ mod tests {
 
     #[test]
     fn bind_is_loopback_covers_host_and_host_port_forms() {
-        // HEA-2008: the shared gate helper must accept loopback in both bare
-        // and `host:port` forms, and stay fail-closed on wildcards / garbage.
         for accept in [
             "127.0.0.1",
             "::1",
@@ -8898,7 +7251,6 @@ mod tests {
 
     #[test]
     fn split_bind_override_peels_embedded_port() {
-        // HEA-2008: a `host:port` --bind seeds server.port; a bare host does not.
         assert_eq!(
             split_bind_override("127.0.0.1:8422"),
             ("127.0.0.1".to_string(), Some(8422))
@@ -8911,17 +7263,11 @@ mod tests {
             split_bind_override("0.0.0.0:8422"),
             ("0.0.0.0".to_string(), Some(8422))
         );
-        // Bare hosts pass through unchanged with no embedded port.
         for host in ["127.0.0.1", "::1", "localhost", "0.0.0.0"] {
             assert_eq!(split_bind_override(host), (host.to_string(), None));
         }
     }
 
-    // ── GA audit 2026-09-28 OPS-17: `backup restore --mode` typos ────────────
-
-    /// Any unrecognised mode — a typo of `overwrite` included — silently became
-    /// `skip`, so an operator who asked for an overwrite restore got a restore
-    /// that kept every conflicting record and reported success.
     #[test]
     fn an_unknown_restore_mode_is_an_error_not_skip() {
         assert!(
@@ -8968,11 +7314,6 @@ mod tests {
         assert!(parsed.is_ok(), "a valid --mode must still parse");
     }
 
-    // ── GA audit 2026-09-28 OPS-11: non-UTF-8 HEARTH_KEK ─────────────────────
-
-    /// Validation saw a non-UTF-8 `HEARTH_KEK` as present (`var_os`), and
-    /// resolution saw it as absent (`var`), falling back to the YAML key or to
-    /// no KEK at all. A value that is set but unreadable must be an error.
     #[cfg(unix)]
     #[test]
     fn a_non_utf8_hearth_kek_is_an_error_not_a_missing_key() {
@@ -8986,7 +7327,6 @@ mod tests {
         let cli_result = resolve_cli_kek(None);
         std::env::remove_var("HEARTH_KEK");
 
-        // `StorageKek` has no `Debug` (it is key material), so no `expect_err`.
         let Err(err) = result else {
             panic!("a non-UTF-8 HEARTH_KEK must not fall back to the YAML key");
         };
@@ -8997,11 +7337,6 @@ mod tests {
         );
     }
 
-    // ── GA audit 2026-09-28 L6 / L25: setup-token wording ────────────────────
-
-    /// Dev mode logs the full first-run setup URL, token included
-    /// (`onboarding::log_and_notify_setup_url`). The banner used to say the
-    /// token was "truncated", which told the operator the opposite.
     #[test]
     fn dev_mode_banner_says_the_setup_token_is_logged_in_full() {
         assert!(
@@ -9014,8 +7349,6 @@ mod tests {
         );
     }
 
-    /// The production panel told operators to "set HEARTH_SETUP_TOKEN", which
-    /// no code reads. The token lives in `<data_dir>/.setup_token`.
     #[test]
     fn production_panel_points_at_the_setup_token_file() {
         let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
@@ -9038,13 +7371,9 @@ mod tests {
         );
     }
 
-    // ── HEA-SEC-10: setup token truncation ───────────────────────────────────
-
-    /// Dev-mode startup panel truncates the setup token to 8 characters.
-    /// Full token must NOT appear in the log line.
     #[test]
     fn setup_token_preview_is_8_chars_and_omits_full_token() {
-        let full_token = "abcdefghijklmnopqrstuvwxyz0123456789"; // 36 chars
+        let full_token = "abcdefghijklmnopqrstuvwxyz0123456789";
         let preview: String = full_token.chars().take(8).collect();
         assert_eq!(preview.len(), 8, "preview must be exactly 8 chars");
         assert_eq!(&preview, "abcdefgh");
