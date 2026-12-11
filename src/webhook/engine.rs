@@ -1,5 +1,3 @@
-//! Embedded webhook engine: CRUD for subscriptions and delivery log writes.
-
 use std::sync::Arc;
 
 use crate::core::{Clock, ImportOutcome, RealmId, WebhookDeliveryId, WebhookId};
@@ -13,7 +11,6 @@ use super::types::{
 };
 use super::WebhookEngine;
 
-/// Storage-backed webhook engine.
 pub struct EmbeddedWebhookEngine {
     storage: Arc<dyn StorageEngine>,
     clock: Arc<dyn Clock>,
@@ -104,7 +101,6 @@ impl WebhookEngine for EmbeddedWebhookEngine {
 
     fn delete(&self, realm_id: &RealmId, id: &WebhookId) -> Result<(), WebhookError> {
         let key = keys::sub_key(id);
-        // Verify it exists first so callers get a clear NotFound.
         self.get(realm_id, id)?;
         self.storage.delete(realm_id, &key)?;
         Ok(())
@@ -183,7 +179,6 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         };
 
         let entries = self.storage.scan(&query.realm_id, &prefix, &end)?;
-        // Default to 1000 to avoid unbounded allocations when no limit is supplied.
         let limit = query.limit.unwrap_or(1_000);
 
         let mut deliveries = Vec::new();
@@ -198,7 +193,6 @@ impl WebhookEngine for EmbeddedWebhookEngine {
     }
 }
 
-/// Creates a new delivery record with status Success for internal use.
 pub(crate) fn make_delivery(
     webhook_id: WebhookId,
     realm_id: RealmId,
@@ -222,12 +216,6 @@ pub(crate) fn make_delivery(
     }
 }
 
-/// Validates the static properties of a webhook URL (scheme, length).
-///
-/// DNS-based SSRF validation (`ssrf::check_webhook_url`) is intentionally
-/// separate: it performs blocking DNS I/O and is called from the HTTP handler
-/// (via `spawn_blocking`) before invoking the engine, and again before each
-/// delivery attempt in the dispatcher (DNS rebinding defence).
 fn validate_url(url: &str) -> Result<(), WebhookError> {
     if url.len() > 2048 {
         return Err(WebhookError::InvalidUrl {
@@ -253,8 +241,6 @@ mod tests {
     fn make_engine() -> EmbeddedWebhookEngine {
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let config = crate::storage::StorageConfig::dev(temp_dir.path().to_path_buf());
-        // Keep the directory so the storage files outlive this function.
-        // `keep`, not `mem::forget`: LeakSanitizer reports a forgotten path.
         let _ = temp_dir.keep();
         let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("storage"));
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));

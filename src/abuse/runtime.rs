@@ -1,39 +1,3 @@
-//! Production wiring for the abuse-prevention guards (audit §4.17#9, task 20.13).
-//!
-//! # The defect this closes
-//!
-//! `openspec/specs/abuse-prevention/spec.md` marked guards **Shipped** that were never
-//! constructed anywhere except their own `#[cfg(test)]` blocks:
-//!
-//! | Guard | Type |
-//! |-------|------|
-//! | A-3 distributed-attack detector | [`DistributedAttackDetector`] |
-//! | A-4 outbound volume shield | [`OutboundVolumeShield`] |
-//! | A-9 tenant CIDR allow/deny | [`CidrFilter`] |
-//! | A-16 CAPTCHA-of-last-resort | [`IpChallengeStore`] |
-//! | A-50 cross-realm aggregation cap | [`CrossRealmAggregationCap`] |
-//!
-//! Their documented config keys compounded it: `SecurityYaml` carries
-//! `#[serde(deny_unknown_fields)]`, and none of
-//! `security.distributed_attack_detector`, `security.outbound_volume_shield`,
-//! `security.cross_realm_aggregation_cap`, `security.adaptive_backoff`,
-//! `security.captcha.challenge_threshold` or
-//! `realms.<name>.security.cidr_policy` existed as fields — so an operator who
-//! pasted the documented block got a server that refused to boot.
-//!
-//! # The shape of the fix
-//!
-//! [`AbuseGuards`] is built once at start-up from the `security:` block and
-//! held in the HTTP and web application states. Every guard is off by default
-//! (`enabled: false`), so an existing deployment sees no behaviour change until
-//! an operator opts in — the fail-open posture openspec/specs/abuse-prevention/spec.md requires.
-//!
-//! The pre-auth entry point is [`AbuseGuards::pre_auth_login`], consulted by
-//! the login form's pre-gate phase before any Argon2 work is admitted, and
-//! [`AbuseGuards::record_login_failure`] / [`AbuseGuards::record_login_success`]
-//! feed the per-IP counters afterwards. Outbound mail goes through
-//! [`AbuseGuards::check_outbound_email`].
-
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -54,34 +18,20 @@ use crate::config::SecurityYaml;
 use crate::core::{rate_limit_key, ExpiringMap, LimiterClock};
 use crate::identity::CidrPolicy;
 
-/// What the pre-authentication guards decided about one login attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreAuthVerdict {
-    /// Nothing fired. Continue with authentication.
     Allow,
-    /// The attempt MUST be refused. The reason is for operator logs only and
-    /// MUST NOT reach the client — every refusal renders the same generic
-    /// page, so login enumeration properties are unchanged.
-    Deny {
-        /// Which guard fired, for `tracing` only.
-        reason: &'static str,
-    },
-    /// The attempt MUST be challenged (A-16 CAPTCHA / A-3 detector). The
-    /// caller audits it and answers as the A-16 challenge-response table says.
+    Deny { reason: &'static str },
     Challenge(Challenge),
 }
 
-/// Which login guard challenged an attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChallengeGuard {
-    /// The A-3 distributed-attack detector.
     A3,
-    /// The A-16 per-IP challenge state.
     A16,
 }
 
 impl ChallengeGuard {
-    /// The `guard` value written to the `AbuseDetected` audit metadata.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -91,55 +41,26 @@ impl ChallengeGuard {
     }
 }
 
-/// One challenge decided by A-3 or A-16.
-///
-/// Nothing here reaches the client except `retry_after`, as the
-/// `Retry-After` of the no-provider lockout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
-    /// The guard that fired, for the audit log.
     pub guard: ChallengeGuard,
-    /// Which dimension fired, for `tracing` only.
     pub reason: &'static str,
-    /// Time until the guard's window ends: the no-provider lockout's
-    /// `Retry-After`.
     pub retry_after: Duration,
 }
 
-/// What an outbound-volume guard decided about one message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboundVerdict {
-    /// Within budget. Send.
     Allow,
-    /// Over the soft cap. Send, but the operator should see it.
-    Warn {
-        /// Which cap fired, for `tracing` and the audit metadata.
-        reason: &'static str,
-    },
-    /// Over the hard cap. The send MUST be abandoned.
-    Deny {
-        /// Which cap fired, for `tracing` and the audit metadata.
-        reason: &'static str,
-    },
+    Warn { reason: &'static str },
+    Deny { reason: &'static str },
 }
 
-/// The abuse-prevention guards, constructed once at start-up.
-///
-/// Cheap to `Arc`-clone; every guard is internally thread-safe.
 pub struct AbuseGuards {
-    /// A-16 CAPTCHA-of-last-resort failure counter.
     challenge: IpChallengeStore,
-    /// A-3 distributed-attack cardinality detector.
     detector: DistributedAttackDetector,
-    /// A-4 per-realm outbound breadth shield.
     volume_shield: OutboundVolumeShield,
-    /// A-50 cross-realm per-recipient fan-out cap.
     agg_cap: CrossRealmAggregationCap,
-    /// The configured CAPTCHA provider. `None` means a challenge is answered
-    /// with a timed lockout instead of a widget.
     captcha: Option<Arc<dyn CaptchaProvider>>,
-    /// When each `(guard, client, username)` key may next write an
-    /// `AbuseDetected` event, so an attack cannot flood the audit log.
     audit_limiter: Mutex<ExpiringMap<u64, Instant>>,
 }
 
@@ -156,8 +77,6 @@ impl Default for AbuseGuards {
 }
 
 impl AbuseGuards {
-    /// Every guard off. The default for embedded use and for tests that do not
-    /// exercise abuse controls.
     #[must_use]
     pub fn disabled() -> Self {
         Self {
@@ -170,12 +89,6 @@ impl AbuseGuards {
         }
     }
 
-    /// Builds the guard set from the `security:` block.
-    ///
-    /// Every guard whose block says `enabled: false` (the default) is
-    /// constructed in its own `disabled()` form rather than skipped, so the
-    /// call sites have no conditional branches and the fail-open posture is a
-    /// property of one constructor rather than of every caller.
     #[must_use]
     pub fn from_security(security: &SecurityYaml) -> Self {
         Self {
@@ -188,43 +101,27 @@ impl AbuseGuards {
         }
     }
 
-    /// Installs the CAPTCHA provider that challenged callers are asked to
-    /// solve. Without one, a challenge is a timed lockout.
     #[must_use]
     pub fn with_captcha_provider(mut self, provider: Arc<dyn CaptchaProvider>) -> Self {
         self.captcha = Some(provider);
         self
     }
 
-    /// The configured CAPTCHA provider, if any.
     #[must_use]
     pub fn captcha_provider(&self) -> Option<&Arc<dyn CaptchaProvider>> {
         self.captcha.as_ref()
     }
 
-    /// Whether `ip` is in the A-16 challenge state. Counts nothing.
-    ///
-    /// The login page reads this to show the widget to a caller that an
-    /// earlier attempt put in the challenge state.
     #[must_use]
     pub fn challenge_pending(&self, ip: Option<IpAddr>) -> bool {
         ip.is_some_and(|ip| self.challenge.check(ip) == ChallengeOutcome::ChallengeRequired)
     }
 
-    /// A-16 alone, for a sign-in that has no username (a passkey assertion).
     #[must_use]
     pub fn pre_auth_passkey(&self, ip: Option<IpAddr>) -> PreAuthVerdict {
         ip.map_or(PreAuthVerdict::Allow, |ip| self.a16_challenge(ip))
     }
 
-    /// Verifies a CAPTCHA token presented by a challenged caller.
-    ///
-    /// A verified token clears the IP's A-16 state; a rejected one counts as a
-    /// failed attempt. An empty token, or no configured provider, is not a
-    /// solution and counts nothing.
-    ///
-    /// Blocking: the provider may make a network call. Run it on the blocking
-    /// pool from async handlers.
     #[must_use]
     pub fn verify_captcha(&self, ip: Option<IpAddr>, token: &str) -> bool {
         let Some(provider) = self.captcha.as_ref() else {
@@ -233,8 +130,6 @@ impl AbuseGuards {
         if token.is_empty() {
             return false;
         }
-        // The provider gets the caller's address where there is one; a
-        // provider that checks it simply sees a loopback caller otherwise.
         let peer = ip.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
         if provider.verify(token, peer) {
             self.record_login_success(ip);
@@ -245,8 +140,6 @@ impl AbuseGuards {
         }
     }
 
-    /// Whether this challenge should write an `AbuseDetected` event: at most
-    /// one per guard, client and username per window.
     #[must_use]
     pub fn should_audit_challenge(
         &self,
@@ -257,8 +150,6 @@ impl AbuseGuards {
         self.should_audit_challenge_at(challenge, ip, username, Instant::now())
     }
 
-    /// [`should_audit_challenge`](Self::should_audit_challenge) at an
-    /// explicit time.
     fn should_audit_challenge_at(
         &self,
         challenge: &Challenge,
@@ -278,16 +169,11 @@ impl AbuseGuards {
         self.limit_audit(hasher.finish(), window, now)
     }
 
-    /// Whether a send that an outbound cap stopped or flagged should write an
-    /// `AbuseDetected` event: at most one per guard and realm per window of
-    /// that guard (#622). `guard` is the verdict's `reason`.
     #[must_use]
     pub fn should_audit_outbound(&self, realm_id: &str, guard: &'static str) -> bool {
         self.should_audit_outbound_at(realm_id, guard, Instant::now())
     }
 
-    /// [`should_audit_outbound`](Self::should_audit_outbound) at an explicit
-    /// time.
     fn should_audit_outbound_at(&self, realm_id: &str, guard: &'static str, now: Instant) -> bool {
         let window = if guard.starts_with("a4_") {
             self.volume_shield.window()
@@ -302,8 +188,6 @@ impl AbuseGuards {
         self.limit_audit(hasher.finish(), window, now)
     }
 
-    /// Whether `key` may write an audit event at `now`; a write blocks the
-    /// key for `window`.
     fn limit_audit(&self, key: u64, window: Duration, now: Instant) -> bool {
         self.audit_limiter
             .lock()
@@ -322,15 +206,6 @@ impl AbuseGuards {
             )
     }
 
-    /// Runs every pre-authentication guard for one login attempt.
-    ///
-    /// Ordered most-decisive first: the tenant CIDR policy is a tenant's
-    /// explicit instruction and outranks every heuristic; the A-16 challenge
-    /// and the A-3 detector, which only challenge, come last.
-    ///
-    /// Every arm is username-independent apart from the detector's cardinality
-    /// record, which is not observable in the response, so this MUST NOT
-    /// change login enumeration properties.
     #[must_use]
     pub fn pre_auth_login(
         &self,
@@ -338,7 +213,6 @@ impl AbuseGuards {
         username: &str,
         realm_cidr: Option<&CidrPolicy>,
     ) -> PreAuthVerdict {
-        // A-9 — tenant CIDR allow/deny.
         if let Some(policy) = realm_cidr.filter(|p| !p.is_empty()) {
             if let Some(ip) = ip {
                 if compile_filter(policy).check(ip) == CidrOutcome::Deny {
@@ -353,9 +227,6 @@ impl AbuseGuards {
             return PreAuthVerdict::Allow;
         };
 
-        // A-3 — distributed-attack cardinality. Consulted even when A-16
-        // fires below, so the detector keeps counting through a challenge and
-        // a solved CAPTCHA does not reset it.
         let a3 = match self.detector.check(ip, username) {
             DetectorOutcome::Challenge {
                 reason,
@@ -368,14 +239,12 @@ impl AbuseGuards {
             DetectorOutcome::Allow => None,
         };
 
-        // A-16 — CAPTCHA of last resort.
         match self.a16_challenge(ip) {
             PreAuthVerdict::Allow => a3.map_or(PreAuthVerdict::Allow, PreAuthVerdict::Challenge),
             verdict => verdict,
         }
     }
 
-    /// The A-16 verdict for `ip`.
     fn a16_challenge(&self, ip: IpAddr) -> PreAuthVerdict {
         match self.challenge.challenge_remaining(ip) {
             Some(retry_after) => PreAuthVerdict::Challenge(Challenge {
@@ -387,24 +256,18 @@ impl AbuseGuards {
         }
     }
 
-    /// Records a failed authentication against the per-IP counters.
     pub fn record_login_failure(&self, ip: Option<IpAddr>) {
         if let Some(ip) = ip {
             let _ = self.challenge.record_failure(ip);
         }
     }
 
-    /// Clears the per-IP counters after a successful authentication.
     pub fn record_login_success(&self, ip: Option<IpAddr>) {
         if let Some(ip) = ip {
             self.challenge.clear(ip);
         }
     }
 
-    /// A-4 + A-50 — the two outbound breadth checks for one email recipient.
-    ///
-    /// Both must pass. The per-realm budget is checked first so a single
-    /// runaway realm is attributed to itself rather than to the global cap.
     #[must_use]
     pub fn check_outbound_email(&self, realm_id: &str, recipient: &str) -> OutboundVerdict {
         let shield = match self.volume_shield.check_email(realm_id, recipient) {
@@ -434,10 +297,8 @@ impl AbuseGuards {
     }
 }
 
-/// Most `(guard, client, username)` keys the audit limiter holds at once.
 const AUDIT_LIMITER_CAPACITY: usize = 65_536;
 
-/// An empty audit limiter, swept once a minute.
 fn audit_limiter() -> Mutex<ExpiringMap<u64, Instant>> {
     Mutex::new(ExpiringMap::new(
         AUDIT_LIMITER_CAPACITY,
@@ -445,7 +306,6 @@ fn audit_limiter() -> Mutex<ExpiringMap<u64, Instant>> {
     ))
 }
 
-/// A-16 CAPTCHA-of-last-resort failure counter.
 fn build_challenge(security: &SecurityYaml) -> IpChallengeStore {
     let Some(captcha) = security.captcha.as_ref() else {
         return IpChallengeStore::disabled();
@@ -460,7 +320,6 @@ fn build_challenge(security: &SecurityYaml) -> IpChallengeStore {
     })
 }
 
-/// A-3 distributed-attack cardinality detector.
 fn build_detector(security: &SecurityYaml) -> DistributedAttackDetector {
     let yaml = &security.distributed_attack_detector;
     if !yaml.enabled {
@@ -473,13 +332,6 @@ fn build_detector(security: &SecurityYaml) -> DistributedAttackDetector {
     })
 }
 
-/// A-12 `POST /ui/device` guard built from `security.adaptive_backoff`.
-///
-/// The lockout ladder is `durations`, reset after `offense_cooldown`.
-/// `durations: []` turns escalation off but keeps a flat lockout of the
-/// compiled first step (one minute) after the attempt ceiling, so the guard
-/// never stops locking. A duration that does not parse falls back to the
-/// compiled schedule with a warning.
 #[must_use]
 pub fn build_device_approval_guard(security: &SecurityYaml) -> DeviceApprovalGuard {
     let yaml = &security.adaptive_backoff;
@@ -515,7 +367,6 @@ pub fn build_device_approval_guard(security: &SecurityYaml) -> DeviceApprovalGua
     })
 }
 
-/// A-4 per-realm outbound breadth shield.
 fn build_volume_shield(security: &SecurityYaml) -> OutboundVolumeShield {
     let yaml = &security.outbound_volume_shield;
     if !yaml.enabled {
@@ -528,7 +379,6 @@ fn build_volume_shield(security: &SecurityYaml) -> OutboundVolumeShield {
     })
 }
 
-/// A-50 cross-realm per-recipient fan-out cap.
 fn build_agg_cap(security: &SecurityYaml) -> CrossRealmAggregationCap {
     let yaml = &security.cross_realm_aggregation_cap;
     if !yaml.enabled {
@@ -542,25 +392,11 @@ fn build_agg_cap(security: &SecurityYaml) -> CrossRealmAggregationCap {
     })
 }
 
-/// Whether a realm's [`CidrPolicy`] refuses `ip` (A-9).
-///
-/// The one decision every session-establishing path applies — the web
-/// password form through [`AbuseGuards::pre_auth_login`], and every other path
-/// through the identity engine's session gate (GA audit M13). An empty policy
-/// refuses nothing.
 #[must_use]
 pub fn cidr_policy_denies(policy: &CidrPolicy, ip: IpAddr) -> bool {
     !policy.is_empty() && compile_filter(policy).check(ip) == CidrOutcome::Deny
 }
 
-/// Compiles a stored [`CidrPolicy`] into a [`CidrFilter`].
-///
-/// Entries are parsed with [`crate::abuse::cidr::parse_entry`] — the same
-/// `core::IpRange` grammar `hearth config validate` and start-up run over
-/// `realms.<name>.security.cidr_policy` (`validate_cidr_policies`), so a
-/// policy that loaded has no entry this can refuse. Should one appear anyway
-/// (a stored realm record from outside the config path), it is dropped with a
-/// warning rather than failing the request (§6.1 fail-open).
 fn compile_filter(policy: &CidrPolicy) -> CidrFilter {
     let parse = |v: &Vec<String>| {
         v.iter()
@@ -576,7 +412,6 @@ fn compile_filter(policy: &CidrPolicy) -> CidrFilter {
     CidrFilter::new(parse(&policy.allow), parse(&policy.deny))
 }
 
-/// Parses a `"300s"` / `"1h"` style window, falling back to `default`.
 fn parse_window(text: &str, default: Duration) -> Duration {
     crate::config::parse_duration_to_micros(text)
         .ok()
@@ -598,11 +433,6 @@ mod tests {
         serde_norway::from_str(body).expect("security block must parse")
     }
 
-    // ===== The documented config keys must parse (§4.17#9) =====
-
-    /// Every `security.*` block `openspec/specs/abuse-prevention/spec.md` documents must
-    /// deserialize. `SecurityYaml` carries `deny_unknown_fields`, so a missing
-    /// field is not a no-op — it is a server that refuses to boot.
     #[test]
     fn every_documented_abuse_security_block_parses() {
         for (name, body) in [
@@ -641,9 +471,6 @@ mod tests {
         }
     }
 
-    // ===== Each guard must actually be constructed and consulted =====
-
-    /// A-3: distinct usernames from one IP must trip the detector.
     #[test]
     fn distributed_attack_detector_is_constructed_from_config() {
         let guards = AbuseGuards::from_security(&security_yaml(
@@ -663,7 +490,6 @@ mod tests {
         );
     }
 
-    /// A-3 stays off unless the operator opts in.
     #[test]
     fn distributed_attack_detector_is_off_by_default() {
         let guards = AbuseGuards::from_security(&SecurityYaml::default());
@@ -677,7 +503,6 @@ mod tests {
         }
     }
 
-    /// A-9: a tenant deny list must refuse a matching source.
     #[test]
     fn tenant_cidr_deny_list_refuses_the_login() {
         let guards = AbuseGuards::disabled();
@@ -697,7 +522,6 @@ mod tests {
         );
     }
 
-    /// A-9: a non-empty allow list refuses everything outside it.
     #[test]
     fn tenant_cidr_allow_list_refuses_sources_outside_it() {
         let guards = AbuseGuards::disabled();
@@ -717,8 +541,6 @@ mod tests {
         );
     }
 
-    /// A-9: deny is evaluated first, then allow — on both gates that apply the
-    /// policy (the web form's pre-auth check and the engine's session gate).
     #[test]
     fn tenant_cidr_deny_exception_inside_the_allow_list_refuses_the_login() {
         let guards = AbuseGuards::disabled();
@@ -740,7 +562,6 @@ mod tests {
         assert!(!cidr_policy_denies(&policy, ip(10, 1, 2, 4)));
     }
 
-    /// A-4: the per-realm outbound hard cap must refuse a send.
     #[test]
     fn outbound_volume_shield_is_constructed_from_config() {
         let guards = AbuseGuards::from_security(&security_yaml(
@@ -751,7 +572,6 @@ mod tests {
             guards.check_outbound_email("realm-a", "one@example.com"),
             OutboundVerdict::Allow
         );
-        // Second distinct recipient hits the soft cap, third the hard cap.
         assert!(matches!(
             guards.check_outbound_email("realm-a", "two@example.com"),
             OutboundVerdict::Warn { .. }
@@ -762,8 +582,6 @@ mod tests {
         ));
     }
 
-    /// A-50: the same recipient reached by too many realms must be refused
-    /// even though no single realm exceeded its own budget.
     #[test]
     fn cross_realm_aggregation_cap_is_constructed_from_config() {
         let guards = AbuseGuards::from_security(&security_yaml(
@@ -789,7 +607,6 @@ mod tests {
         );
     }
 
-    /// Outbound guards stay off by default.
     #[test]
     fn outbound_guards_are_off_by_default() {
         let guards = AbuseGuards::from_security(&SecurityYaml::default());
@@ -801,7 +618,6 @@ mod tests {
         }
     }
 
-    /// A-16: the documented CAPTCHA knobs must build a live challenge store.
     #[test]
     fn captcha_challenge_store_is_constructed_from_config() {
         let guards = AbuseGuards::from_security(&security_yaml(
@@ -820,7 +636,6 @@ mod tests {
         );
     }
 
-    /// Accepts the token `solved` and nothing else.
     struct FakeCaptcha;
 
     impl CaptchaProvider for FakeCaptcha {
@@ -848,8 +663,6 @@ mod tests {
         ))
     }
 
-    /// A-3 without a provider is a lockout until the window ends, so the
-    /// challenge carries the time left in the window that fired.
     #[test]
     fn a3_challenge_carries_the_time_left_in_its_window() {
         let guards = a3_guards();
@@ -869,7 +682,6 @@ mod tests {
         );
     }
 
-    /// A-16 challenges name their guard.
     #[test]
     fn a16_challenge_names_its_guard() {
         let guards = a16_guards(1);
@@ -884,7 +696,6 @@ mod tests {
         assert!(challenge.retry_after > Duration::from_secs(1_700));
     }
 
-    /// A passkey sign-in has no username: only the per-IP A-16 state applies.
     #[test]
     fn pre_auth_passkey_applies_the_a16_state_only() {
         let guards = a16_guards(2);
@@ -906,7 +717,6 @@ mod tests {
         assert!(!guards.challenge_pending(Some(ip(203, 0, 113, 33))));
     }
 
-    /// A verified token clears the A-16 state.
     #[test]
     fn a_solved_captcha_clears_the_challenge_state() {
         let guards = a16_guards(1);
@@ -920,7 +730,6 @@ mod tests {
         );
     }
 
-    /// A rejected token counts as a failed attempt; an empty one counts nothing.
     #[test]
     fn a_rejected_captcha_token_counts_as_a_failure() {
         let guards = a16_guards(2);
@@ -938,15 +747,12 @@ mod tests {
         );
     }
 
-    /// Without a provider nothing can be solved.
     #[test]
     fn no_provider_means_no_token_is_accepted() {
         let guards = AbuseGuards::disabled();
         assert!(!guards.verify_captcha(Some(ip(203, 0, 113, 36)), "solved"));
     }
 
-    /// At most one `AbuseDetected` event per guard, client and username per
-    /// window.
     #[test]
     fn challenge_audit_is_written_once_per_key_per_window() {
         let guards = a3_guards();
@@ -995,8 +801,6 @@ mod tests {
         );
     }
 
-    /// At most one capped-send event per guard and realm per window of that
-    /// guard (#622).
     #[test]
     fn outbound_audit_is_written_once_per_guard_and_realm_per_window() {
         let guards = AbuseGuards::from_security(&security_yaml(

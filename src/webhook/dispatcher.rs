@@ -1,43 +1,3 @@
-//! Background webhook dispatcher.
-//!
-//! Receives audit events through a broadcast channel, finds matching
-//! webhook subscriptions, signs the payload with HMAC-SHA256, and
-//! delivers it via HTTP POST with exponential-backoff retries.
-//!
-//! The dispatcher runs as a long-lived `tokio::task`. It is intentionally
-//! decoupled from the request path: a delivery failure never bubbles up to
-//! the user who triggered the audit event.
-//!
-//! # Signature scheme
-//!
-//! The request body is the JSON-serialized `AuditEvent`. Hearth adds:
-//!
-//! ```text
-//! X-Hearth-Signature-256: sha256=<hex(HMAC-SHA256(secret, body))>
-//! X-Hearth-Signature:     t=<unix_secs>,v1=<hex(HMAC-SHA256(secret, "<t>.<body>"))>
-//! X-Hearth-Timestamp:     <unix_secs>
-//! X-Hearth-Event:         <audit_action_string>
-//! X-Hearth-Delivery:      <webhook_delivery_id>
-//! ```
-//!
-//! `X-Hearth-Signature-256` follows GitHub's webhook signature convention so
-//! operators can reuse their existing verification middleware.
-//!
-//! # Replay window (22.10, audit 2026-08-28 §4.6#5)
-//!
-//! `X-Hearth-Signature-256` covers the body and nothing else, so a captured
-//! delivery stays valid forever — an attacker who records one request can
-//! replay it against the receiver indefinitely and the signature still checks
-//! out. `X-Hearth-Signature` closes that: the signed payload is
-//! `"<unix_secs>.<body>"`, so the timestamp is authenticated rather than
-//! merely advisory, and a receiver can reject anything outside
-//! [`WEBHOOK_REPLAY_WINDOW_SECS`].
-//!
-//! Receivers should: read `t` from `X-Hearth-Signature`, reject when
-//! `|now - t| > WEBHOOK_REPLAY_WINDOW_SECS`, recompute `v1` over
-//! `"<t>.<raw body bytes>"`, and compare in constant time. Both headers are
-//! sent, so existing body-only verifiers keep working unchanged.
-
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -56,48 +16,20 @@ use super::WebhookEngine;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Recommended receiver tolerance, in seconds, for the signed `t` value in
-/// `X-Hearth-Signature` (22.10).
-///
-/// Five minutes is the same window Stripe and Slack publish: wide enough to
-/// absorb a retry backoff step and ordinary clock skew, narrow enough that a
-/// captured delivery stops being replayable quickly.
 pub const WEBHOOK_REPLAY_WINDOW_SECS: i64 = 300;
 
-/// Maximum number of webhook HTTP requests in flight across the whole process.
-///
-/// 22.10 (audit 2026-08-28 §4.6#5): `dispatch_event` spawns one task per
-/// matching subscription per audit event with no bound at all, so a burst of
-/// audit activity against a realm with many subscriptions — or one slow
-/// endpoint sitting on the 30 s global timeout — could open an unbounded
-/// number of concurrent outbound connections. The permit is held only around
-/// the HTTP attempt itself, never across a retry backoff sleep, so one dead
-/// endpoint cannot starve every other subscription.
 const MAX_CONCURRENT_DELIVERIES: usize = 64;
 
-/// Process-wide permit pool bounding concurrent outbound webhook requests.
 static DELIVERY_PERMITS: LazyLock<Semaphore> =
     LazyLock::new(|| Semaphore::new(MAX_CONCURRENT_DELIVERIES));
 
-/// A broadcast sender that pushes `AuditEvent` values to the dispatcher.
 pub type AuditEventSender = broadcast::Sender<AuditEvent>;
-/// A broadcast receiver that receives `AuditEvent` values from appends.
 pub type AuditEventReceiver = broadcast::Receiver<AuditEvent>;
 
-/// Creates a broadcast channel pair for audit event notifications.
-///
-/// Capacity of 1024 means up to 1024 events can be buffered before slow
-/// receivers start seeing lag-drops (`RecvError::Lagged`). The dispatcher
-/// handles lagged errors gracefully (logs + skips).
 pub fn audit_event_channel() -> (AuditEventSender, AuditEventReceiver) {
     broadcast::channel(1_024)
 }
 
-/// Runs the webhook dispatcher loop.
-///
-/// Receives audit events from `rx`, looks up matching subscriptions in
-/// `engine`, and delivers them with retry logic. Stops when `rx` is closed
-/// or a shutdown signal is received via `shutdown`.
 pub async fn run_dispatcher(
     engine: Arc<dyn WebhookEngine>,
     clock: Arc<dyn Clock>,
@@ -126,7 +58,6 @@ pub async fn run_dispatcher(
     }
 }
 
-/// Finds matching subscriptions and spawns a delivery task for each one.
 async fn dispatch_event(engine: Arc<dyn WebhookEngine>, clock: Arc<dyn Clock>, event: AuditEvent) {
     let query = WebhookQuery {
         realm_id: event.realm_id.clone(),
@@ -155,7 +86,6 @@ async fn dispatch_event(engine: Arc<dyn WebhookEngine>, clock: Arc<dyn Clock>, e
     }
 }
 
-/// Delivers an event to a single subscription with exponential backoff.
 async fn deliver_with_retry(
     engine: Arc<dyn WebhookEngine>,
     clock: Arc<dyn Clock>,
@@ -177,8 +107,6 @@ async fn deliver_with_retry(
         }
 
         let delivery_id = WebhookDeliveryId::generate();
-        // Stamp each *attempt*, not the event: a retry 10 minutes later must
-        // carry a fresh `t` or the receiver's replay window would reject it.
         let sent_at_secs = clock.now().as_micros() / 1_000_000;
         let signature = sign_body(&sub.secret, &body);
         let timestamped = sign_body_with_timestamp(&sub.secret, sent_at_secs, &body);
@@ -187,11 +115,8 @@ async fn deliver_with_retry(
         let url = sub.url.clone();
         let body_clone = body.clone();
 
-        // 22.10: bound concurrent outbound requests. Acquired here and dropped
-        // when `result` is bound, so it never spans the backoff sleep above.
         let result = {
             let _permit = DELIVERY_PERMITS.acquire().await;
-            // ureq is a blocking client; run it on the blocking thread pool.
             tokio::task::spawn_blocking(move || {
                 deliver_once(
                     &url,
@@ -272,33 +197,18 @@ async fn deliver_with_retry(
     }
 }
 
-/// Connect timeout for outbound webhook HTTP calls (F4, HEA-1651).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Total request timeout for outbound webhook HTTP calls (F4, HEA-1651).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Performs a single HTTP POST delivery.
-///
-/// Returns `Ok(status_code)` for 2xx responses, `Err(message)` otherwise.
-/// Intended to be called inside `spawn_blocking`.
-///
-/// Re-checks SSRF on every attempt (DNS rebinding defence, F3/HEA-1651).
 fn deliver_once(url: &str, body: &[u8], hdrs: &DeliveryHeaders<'_>) -> Result<u16, String> {
-    // Re-validate destination immediately before connecting (DNS rebinding defence).
     super::ssrf::check_webhook_url(url).map_err(|e| format!("SSRF guard blocked delivery: {e}"))?;
 
-    // Build a per-call agent with explicit connect + total timeouts (F4).
     let config = ureq::config::Config::builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(REQUEST_TIMEOUT))
         .https_only(true)
-        // Do not follow redirects: check_webhook_url only validated the initial
-        // host, so a 3xx could send us to an internal/link-local target (W1).
         .max_redirects(super::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build();
-    // Build via ssrf_agent so the connect-time DNS lookup is SSRF-validated,
-    // closing the DNS-rebinding TOCTOU left open by the pre-flight check (W1
-    // residual risk, HEA-1762).
     let agent = super::ssrf::ssrf_agent(config);
 
     let response = agent
@@ -320,24 +230,14 @@ fn deliver_once(url: &str, body: &[u8], hdrs: &DeliveryHeaders<'_>) -> Result<u1
     }
 }
 
-/// Per-attempt headers carried into the blocking delivery call.
-///
-/// Grouped into one struct so `deliver_once` keeps a small argument list as
-/// the header set grows (`clippy::too_many_arguments`).
 struct DeliveryHeaders<'a> {
-    /// Body-only signature (`X-Hearth-Signature-256`), GitHub-compatible.
     signature: &'a str,
-    /// Timestamped signature (`X-Hearth-Signature`), `t=…,v1=…`.
     timestamped_signature: &'a str,
-    /// The `t` value, also sent bare as `X-Hearth-Timestamp`.
     sent_at_secs: i64,
-    /// Audit action string (`X-Hearth-Event`).
     event_type: &'a str,
-    /// Delivery id (`X-Hearth-Delivery`).
     delivery_id: &'a str,
 }
 
-/// Computes `sha256=<hex(HMAC-SHA256(secret, body))>`.
 fn sign_body(secret: &str, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key length");
@@ -346,12 +246,6 @@ fn sign_body(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(result))
 }
 
-/// Computes `t=<secs>,v1=<hex(HMAC-SHA256(secret, "<secs>.<body>"))>` (22.10).
-///
-/// The timestamp is *inside* the MAC input, so a receiver that checks `t`
-/// against [`WEBHOOK_REPLAY_WINDOW_SECS`] is checking an authenticated value —
-/// an attacker replaying a captured delivery cannot rewrite `t` to move it back
-/// inside the window without invalidating `v1`.
 fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key length");
@@ -370,12 +264,9 @@ mod tests {
     fn sign_body_format() {
         let sig = sign_body("my-secret", b"hello");
         assert!(sig.starts_with("sha256="));
-        assert_eq!(sig.len(), 7 + 64); // "sha256=" + 64 hex chars
+        assert_eq!(sig.len(), 7 + 64);
     }
 
-    // ===== 22.10 — timestamped signature + replay window =====
-
-    /// The new header is `t=<secs>,v1=<64 hex>`.
     #[test]
     fn timestamped_signature_format() {
         let sig = sign_body_with_timestamp("my-secret", 1_700_000_000, b"hello");
@@ -385,9 +276,6 @@ mod tests {
         assert!(v1.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    /// The defect this closes: with a body-only MAC, a captured delivery is
-    /// replayable forever because the signature does not depend on when it was
-    /// sent. The timestamped signature must change when only `t` changes.
     #[test]
     fn timestamp_is_inside_the_mac() {
         let a = sign_body_with_timestamp("secret", 1_700_000_000, b"payload");
@@ -397,9 +285,6 @@ mod tests {
             b.split("v1=").nth(1),
             "v1 must cover the timestamp, or a replayer can rewrite t freely"
         );
-        // The body-only signature, by contrast, is blind to time — which is
-        // exactly why it cannot carry a replay window on its own. Strip the
-        // `t=` prefix from each and compare against it.
         let body_only = sign_body("secret", b"payload");
         assert!(body_only.starts_with("sha256="));
         assert!(
@@ -408,8 +293,6 @@ mod tests {
         );
     }
 
-    /// `t` and body are separated, so `("1.", b"x")` and `("1", b".x")` cannot
-    /// collide into the same MAC input by concatenation alone.
     #[test]
     fn timestamped_signature_binds_body_too() {
         let a = sign_body_with_timestamp("secret", 1, b"payload-a");
@@ -417,7 +300,6 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// A receiver following the documented recipe verifies what we send.
     #[test]
     fn documented_verification_recipe_reproduces_v1() {
         use hmac::{Hmac, Mac};
@@ -436,13 +318,11 @@ mod tests {
         assert_eq!(sent, format!("t={t},v1={expected}"));
     }
 
-    /// The published window is a real, positive number of seconds.
     #[test]
     fn replay_window_is_five_minutes() {
         assert_eq!(WEBHOOK_REPLAY_WINDOW_SECS, 300);
     }
 
-    /// 22.10: the permit pool is a real, finite bound, not an unbounded one.
     #[tokio::test]
     async fn delivery_permits_are_a_finite_pool() {
         assert_eq!(
@@ -461,7 +341,6 @@ mod tests {
         assert!(DELIVERY_PERMITS.try_acquire().is_ok());
     }
 
-    /// Minimal `WebhookEngine` that reports every delivery record written.
     struct SignallingWebhookEngine {
         recorded: tokio::sync::mpsc::UnboundedSender<()>,
     }
@@ -529,8 +408,6 @@ mod tests {
         super::super::types::WebhookSubscription {
             id: crate::core::WebhookId::generate(),
             realm_id: crate::core::RealmId::new(uuid::Uuid::nil()),
-            // The SSRF guard refuses a loopback target outright, so the HTTP
-            // attempt resolves in microseconds and never touches the network.
             url: "http://127.0.0.1:9/hook".to_string(),
             secret: "permit-test-secret".to_string(),
             enabled: true,
@@ -554,14 +431,6 @@ mod tests {
         }
     }
 
-    /// 22.10, the half a permit *count* assertion cannot see: the delivery path
-    /// must actually take a permit before it makes the HTTP attempt.
-    ///
-    /// With the pool exhausted, `deliver_with_retry` must get no further than
-    /// the semaphore — no attempt, and therefore no delivery record. Releasing
-    /// the permits must then let exactly that attempt through. Deleting the
-    /// `DELIVERY_PERMITS.acquire()` in `deliver_with_retry` makes the first
-    /// assertion fail: the attempt is made and recorded with the pool empty.
     #[tokio::test]
     async fn delivery_takes_a_permit_before_the_http_attempt() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -581,9 +450,6 @@ mod tests {
             permit_test_event(),
         ));
 
-        // The attempt is refused by the SSRF guard in microseconds when it is
-        // allowed to run at all, so nothing arriving inside this window means
-        // the task never got past the semaphore.
         let blocked = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
         assert!(
             blocked.is_err(),
@@ -597,7 +463,6 @@ mod tests {
         );
 
         drop(hog);
-        // Unbounded await: with a permit free the attempt must now happen.
         rx.recv()
             .await
             .expect("releasing a permit must let the delivery proceed");

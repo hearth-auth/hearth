@@ -1,41 +1,3 @@
-//! Backup export engine — [`BackupExporter`].
-//!
-//! Walks all realm entities through the identity, audit, RBAC and webhook
-//! engine interfaces and serialises them to NDJSON streams inside a
-//! [`BackupArchive`](super::BackupArchive).
-//!
-//! # Usage
-//!
-//! ```no_run
-//! use std::path::Path;
-//! use std::sync::Arc;
-//! use hearth::backup::{BackupArchive, BackupManifest, BackupExporter, ExportOptions};
-//! use hearth::core::RealmId;
-//! use hearth::identity::IdentityEngine;
-//! use hearth::audit::AuditEngine;
-//! use hearth::rbac::RbacEngine;
-//! use hearth::webhook::WebhookEngine;
-//!
-//! fn run(
-//!     identity: Arc<dyn IdentityEngine>,
-//!     audit: Arc<dyn AuditEngine>,
-//!     rbac: Arc<dyn RbacEngine>,
-//!     webhooks: Arc<dyn WebhookEngine>,
-//!     realm_id: &RealmId,
-//! ) {
-//!     let path = Path::new("backup.hearth-backup");
-//!     let mut writer = BackupArchive::create(path).unwrap();
-//!     let exporter = BackupExporter::new(identity, audit, rbac, webhooks);
-//!     // One storage snapshot for the whole backup.
-//!     let exporter = exporter.snapshot().unwrap();
-//!     let dek = BackupExporter::generate_dek().unwrap();
-//!     let opts = ExportOptions::default();
-//!     let realm_manifest = exporter.export_realm(realm_id, &mut writer, &opts, &dek).unwrap();
-//!     // Wrap the DEK and set manifest fields before finishing.
-//!     writer.finish(BackupManifest::new(vec![realm_manifest])).unwrap();
-//! }
-//! ```
-
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -63,25 +25,12 @@ const DEK_WRAP_M_COST: u32 = 65_536;
 const DEK_WRAP_T_COST: u32 = 3;
 const DEK_WRAP_P_COST: u32 = 4;
 
-/// Options controlling what gets included in a realm export.
 #[derive(Clone, Debug, Default)]
 pub struct ExportOptions {
-    /// Include audit events in the export. Audit logs can be very large; omit
-    /// for routine operational backups and include only for compliance exports.
     pub include_audit: bool,
-    /// Restrict export to these realm IDs. When `None`, all realms are included.
-    /// Currently used by callers to filter the realm list before calling
-    /// [`BackupExporter::export_realm`].
     pub realm_filter: Option<Vec<RealmId>>,
 }
 
-/// Walks realm entities through engine interfaces and serialises them to
-/// NDJSON streams inside a [`BackupArchive`](super::BackupArchive).
-///
-/// Construct with [`new`](Self::new), then call [`export_realm`](Self::export_realm)
-/// once per realm. Generate a single DEK with [`generate_dek`](Self::generate_dek)
-/// and reuse it for all `export_realm` calls in the same archive; wrap and store
-/// it (via [`wrap_dek`](Self::wrap_dek)) in [`BackupManifest::wrapped_dek_b64`].
 pub struct BackupExporter {
     identity: Arc<dyn IdentityEngine>,
     audit: Arc<dyn AuditEngine>,
@@ -89,33 +38,9 @@ pub struct BackupExporter {
     webhooks: Arc<dyn WebhookEngine>,
 }
 
-/// A [`BackupExporter`] that reads one storage snapshot, from
-/// [`BackupExporter::snapshot`] (#643).
-///
-/// Only this type exports a realm, so no export reads the live engines while
-/// writes change them.
 pub struct SnapshotExporter(BackupExporter);
 
 impl SnapshotExporter {
-    /// Exports all entities for `realm_id` into `writer`.
-    ///
-    /// Writes one encrypted JSON/NDJSON file per entity type (users,
-    /// credentials, MFA factors, clients, roles, groups, group memberships,
-    /// permissions, scopes, assignments, organizations, organization
-    /// memberships, consents) plus an AES-256-GCM encrypted
-    /// `signing_key.json` and, when `opts.include_audit` is true, an
-    /// encrypted `audit.ndjson` file.
-    ///
-    /// ALL sections are encrypted with `dek`. The DEK itself must be wrapped
-    /// (via [`BackupExporter::wrap_dek`]) and stored in the manifest before
-    /// calling [`ArchiveWriter::finish`].
-    ///
-    /// Returns a [`RealmManifest`] with record counts that the caller embeds
-    /// into [`BackupManifest::realms`].
-    ///
-    /// # Errors
-    ///
-    /// Any engine, serialisation, encryption or archive error.
     pub fn export_realm(
         &self,
         realm_id: &RealmId,
@@ -128,10 +53,6 @@ impl SnapshotExporter {
 }
 
 impl BackupExporter {
-    /// Constructs a new exporter backed by the given engine references.
-    ///
-    /// `webhooks` must be the engine that the dispatcher reads, so that the
-    /// archive carries the subscriptions that deliver events (#654).
     pub fn new(
         identity: Arc<dyn IdentityEngine>,
         audit: Arc<dyn AuditEngine>,
@@ -146,12 +67,6 @@ impl BackupExporter {
         }
     }
 
-    /// Generates a fresh random 32-byte Data Encryption Key.
-    ///
-    /// Generate once per archive and pass the same key to every
-    /// [`export_realm`](Self::export_realm) call. Wrap with
-    /// [`wrap_dek`](Self::wrap_dek) and store in
-    /// [`BackupManifest::wrapped_dek_b64`].
     pub fn generate_dek() -> Result<[u8; 32], BackupError> {
         let mut bytes = [0u8; 32];
         SystemRandom::new()
@@ -160,14 +75,6 @@ impl BackupExporter {
         Ok(bytes)
     }
 
-    /// Wraps `dek` with an Argon2id-derived key from `passphrase`.
-    ///
-    /// Returns the base64-encoded wrapped blob and the [`DekWrappingParams`]
-    /// that must be stored alongside it in the manifest.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` if salt or nonce generation or AES-GCM sealing fails.
     pub fn wrap_dek(
         dek: &[u8; 32],
         passphrase: &SecretString,
@@ -202,15 +109,6 @@ impl BackupExporter {
         ))
     }
 
-    /// Unwraps a DEK previously wrapped by [`wrap_dek`].
-    ///
-    /// Returns the plaintext 32-byte DEK in a [`Zeroizing`] wrapper so the
-    /// key material is actively overwritten when dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` when the blob is malformed, the passphrase is wrong,
-    /// or the ciphertext is corrupted.
     pub fn unwrap_dek(
         wrapped_b64: &str,
         params: &DekWrappingParams,
@@ -262,22 +160,6 @@ impl BackupExporter {
         Ok(Zeroizing::new(dek))
     }
 
-    /// Returns an exporter that reads one storage snapshot of this moment
-    /// (#643).
-    ///
-    /// Call it once per backup and export every realm through the result: the
-    /// archive is then one point in time across all its realms, and no write
-    /// waits for the export. The snapshot holds the disk space of SST files
-    /// that compaction replaces until the returned exporter is dropped.
-    ///
-    /// When the storage cannot make a snapshot (test doubles), the result
-    /// reads the live engines, and a write during the export can tear the
-    /// archive.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Engine`] when the snapshot cannot be made, or when an
-    /// engine cannot read it.
     pub fn snapshot(&self) -> Result<SnapshotExporter, BackupError> {
         let Some(storage) = self
             .identity
@@ -320,22 +202,8 @@ impl BackupExporter {
         }))
     }
 
-    /// Exports all entities for `realm_id` into `writer`.
-    ///
-    /// Writes one encrypted JSON/NDJSON file per entity type (users, credentials,
-    /// MFA factors, clients, roles, groups, group memberships, permissions,
-    /// scopes, assignments, organizations, organization memberships, consents)
-    /// plus an AES-256-GCM encrypted `signing_key.json` and, when
-    /// `opts.include_audit` is true, an encrypted `audit.ndjson` file.
-    ///
-    /// ALL sections are encrypted with `dek`. The DEK itself must be wrapped
-    /// (via [`wrap_dek`](Self::wrap_dek)) and stored in the manifest before
-    /// calling [`ArchiveWriter::finish`].
-    ///
-    /// Returns a [`RealmManifest`] with record counts that the caller embeds
-    /// into [`BackupManifest::realms`].
     #[instrument(skip(self, writer, opts, dek), fields(realm = %realm_id))]
-    #[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+    #[allow(clippy::too_many_lines)]
     fn export_realm(
         &self,
         realm_id: &RealmId,
@@ -343,15 +211,6 @@ impl BackupExporter {
         opts: &ExportOptions,
         dek: &[u8; 32],
     ) -> Result<RealmManifest, BackupError> {
-        // An exporter from `snapshot()` reads one storage snapshot, so every
-        // read below sees the same point in time (no group membership names a
-        // user the archive omits) and no write waits for the export (#643).
-        //
-        // Each member is streamed (#866): the engines pass the records one at
-        // a time, each record is serialised into a chunked encryptor, and the
-        // encrypted member is spooled to an anonymous temporary file and then
-        // copied into the archive. The export holds one chunk and one record
-        // at a time, whatever the size of the realm.
         let engine = |e: &dyn std::fmt::Display| BackupError::Engine(e.to_string());
 
         let realm = self.identity.get_realm(realm_id).map_err(|e| engine(&e))?;
@@ -367,18 +226,10 @@ impl BackupExporter {
             prefix: &prefix,
         };
 
-        // The members come in the order a restore imports them (#867), so
-        // that the restore reads the archive once: first the members it
-        // checks before it writes anything (realm, keys, audit chain), then
-        // the audit events, which it restores first, then the rest in the
-        // order of their references. See `RESTORE_ORDER` in `import.rs`.
-
-        // realm.json
         if let Some(ref r) = realm {
             out.bytes("realm.json", &Zeroizing::new(serde_json::to_vec_pretty(r)?))?;
         }
 
-        // signing_key.json (AES-256-GCM encrypted PKCS#8 bytes)
         let pkcs8 = Zeroizing::new(
             self.identity
                 .export_realm_signing_key_pkcs8(realm_id)
@@ -386,11 +237,6 @@ impl BackupExporter {
         );
         out.bytes("signing_key.json", &pkcs8)?;
 
-        // id_token_signing_key.json — the realm's RS256 ID-token key, present
-        // once any client in the realm selected RS256 (task 26.55). Without it
-        // a restore would provision a new RSA key and every ID token issued
-        // before the backup would stop verifying. Unsealed by the engine,
-        // DEK-encrypted here, re-sealed under the destination's KEK on import.
         if let Some(rsa_pkcs8) = self
             .identity
             .export_realm_id_token_rsa_key(realm_id)
@@ -399,11 +245,6 @@ impl BackupExporter {
             out.bytes("id_token_signing_key.json", &rsa_pkcs8)?;
         }
 
-        // audit_chain.json and audit.ndjson (optional): the chain material a
-        // restore needs to check the exported hashes instead of discarding
-        // them (§4.14#5). The material comes first, so that a restore checks
-        // each event as it reads it (#867); it is written only for a realm
-        // with events, so the events are spooled before it is written.
         let mut audit_chain_included = false;
         if opts.include_audit {
             let (events, spooled) = out.ndjson_spooled("audit.ndjson", |visit| {
@@ -431,25 +272,16 @@ impl BackupExporter {
             }
         }
 
-        // users.ndjson — one walk of the user keys, each user with its
-        // password credential on the same line (#867), so that a restore
-        // needs no map of credentials by user. Pages of `list_users` each
-        // walk every user key to count the total.
         let mut credentials = 0;
         counts.users = out.ndjson("users.ndjson", |visit| {
             visit_users_with_credentials(self.identity.as_ref(), realm_id, visit, &mut credentials)
         })?;
         counts.credentials = credentials;
 
-        // mfa_factors.ndjson — TOTP/recovery-code state (decrypted; every
-        // archive section is itself AES-256-GCM encrypted) and WebAuthn
-        // passkeys. Without this an operator who restores a realm silently
-        // loses every second factor (audit 2026-08-28 §4.18#5).
         counts.mfa_factors = out.ndjson("mfa_factors.ndjson", |visit| {
             self.identity.export_all_mfa_factors(realm_id, visit)
         })?;
 
-        // clients.ndjson
         counts.clients = out.ndjson("clients.ndjson", |visit| {
             visit_offset_pages(visit, |page| {
                 self.identity
@@ -458,12 +290,10 @@ impl BackupExporter {
             })
         })?;
 
-        // permissions.ndjson
         counts.permissions = out.ndjson("permissions.ndjson", |visit| {
             visit_vec(visit, self.rbac.export_all_permissions(realm_id))
         })?;
 
-        // roles.ndjson
         counts.roles = out.ndjson("roles.ndjson", |visit| {
             visit_cursor_pages(visit, |cursor| {
                 self.rbac
@@ -473,7 +303,6 @@ impl BackupExporter {
             })
         })?;
 
-        // groups.ndjson
         counts.groups = out.ndjson("groups.ndjson", |visit| {
             visit_offset_pages(visit, |page| {
                 self.rbac
@@ -482,7 +311,6 @@ impl BackupExporter {
             })
         })?;
 
-        // organizations.ndjson
         counts.organizations = out.ndjson("organizations.ndjson", |visit| {
             visit_offset_pages(visit, |page| {
                 self.identity
@@ -491,60 +319,36 @@ impl BackupExporter {
             })
         })?;
 
-        // assignments.ndjson
         counts.assignments = out.ndjson("assignments.ndjson", |visit| {
             self.rbac.visit_all_assignments(realm_id, visit)
         })?;
 
-        // group_memberships.ndjson — the edges between a group and its
-        // members. Without this, groups restore EMPTY: the group record and
-        // the role-to-group assignment both come back, so every count matches
-        // while the permissions the group granted silently vanish
-        // (OpenSpec 26.40).
         counts.group_memberships = out.ndjson("group_memberships.ndjson", |visit| {
             self.rbac.export_all_group_memberships(realm_id, visit)
         })?;
 
-        // organization_memberships.ndjson — same shape as group memberships:
-        // organizations used to restore with nobody in them.
         counts.organization_memberships =
             out.ndjson("organization_memberships.ndjson", |visit| {
                 self.identity
                     .export_all_organization_memberships(realm_id, visit)
             })?;
 
-        // consents.ndjson — a restored user must not be re-prompted for
-        // consent they already granted.
         counts.consents = out.ndjson("consents.ndjson", |visit| {
             self.identity.export_all_consents(realm_id, visit)
         })?;
 
-        // agents.ndjson — the agent record AND its credentials. An agent that
-        // vanishes on restore takes its credentials and its authority with it
-        // (OpenSpec 26.40).
         counts.agents = out.ndjson("agents.ndjson", |visit| {
             visit_vec(visit, self.identity.export_all_agents(realm_id))
         })?;
 
-        // identity_providers.ndjson — the connector configs. The IdpId must
-        // survive because every federation link is keyed by it.
         counts.identity_providers = out.ndjson("identity_providers.ndjson", |visit| {
             visit_vec(visit, self.identity.export_all_identity_providers(realm_id))
         })?;
 
-        // federation_links.ndjson — the user-to-IdP bindings. Without them a
-        // user who only ever signed in through an external IdP cannot get back
-        // in, even with the connector restored.
         counts.federation_links = out.ndjson("federation_links.ndjson", |visit| {
             self.identity.export_all_federation_links(realm_id, visit)
         })?;
 
-        // webhook_subscriptions.ndjson — the subscriptions that the dispatcher
-        // delivers to (#654): silent loss of an integration nobody notices
-        // until it is needed. The signing secret rides along so the
-        // receiver's signature check keeps passing. The identity engine's
-        // own webhook store (`webhooks.ndjson` in older archives) never
-        // delivered (#617) and is not exported.
         counts.webhook_subscriptions = out.ndjson("webhook_subscriptions.ndjson", |visit| {
             visit_vec(
                 visit,
@@ -555,53 +359,30 @@ impl BackupExporter {
             )
         })?;
 
-        // saml_signing_key.json — the realm's SAML key, whose certificate the
-        // SP metadata publishes to upstream IdPs.
         if let Some(saml_key) = self
             .identity
             .export_realm_saml_key(realm_id)
             .map_err(|e| engine(&e))?
         {
-            // Unsealed on the way out, resealed under the destination's KEK on
-            // the way in. The archive member itself is DEK-encrypted.
             out.bytes("saml_signing_key.json", &saml_key)?;
         }
 
-        // scim_mappings.ndjson — without them the next SCIM sync re-creates
-        // every user it provisioned instead of updating it.
         counts.scim_mappings = out.ndjson("scim_mappings.ndjson", |visit| {
             self.identity.export_all_scim_mappings(realm_id, visit)
         })?;
 
-        // invitations.ndjson — an outstanding invitation link must still
-        // redeem after the restore.
         counts.invitations = out.ndjson("invitations.ndjson", |visit| {
             self.identity.export_all_invitations(realm_id, visit)
         })?;
 
-        // revocations.ndjson — revoked access-token JTIs, blocked DPoP keys and
-        // revoked AAT JTIs. A sessionless token (`client_credentials`, an
-        // agent's) verifies against the restored signing key, so without these
-        // a token revoked before the backup validates again after a restore
-        // (audit GA 2026-09-28 M3). Expired JTIs are omitted. Each user's
-        // required-action generation travels here too: a restore that reset it
-        // to 0 revived RA tokens a revocation had ended (GA sweep 4) — and so
-        // do the spent markers of flows that already ended, which could
-        // otherwise end again (GA sweep 4 round 2).
         counts.revocations = out.ndjson("revocations.ndjson", |visit| {
             self.identity.export_revocations(realm_id, visit)
         })?;
 
-        // retiring_signing_keys.json — a restore taken mid-rotation is exactly
-        // when the outgoing key matters. Deadlines are absolute, so the window
-        // resumes rather than restarting, and keys already past theirs are not
-        // exported at all.
         counts.retiring_signing_keys = out.ndjson("retiring_signing_keys.json", |visit| {
             visit_vec(visit, self.identity.export_retiring_signing_keys(realm_id))
         })?;
 
-        // retiring_id_token_signing_keys.json — the RS256 twin of
-        // retiring_signing_keys.json: absolute deadlines, expired keys omitted.
         counts.retiring_id_token_signing_keys =
             out.ndjson("retiring_id_token_signing_keys.json", |visit| {
                 visit_vec(
@@ -610,7 +391,6 @@ impl BackupExporter {
                 )
             })?;
 
-        // scopes.ndjson
         counts.scopes = out.ndjson("scopes.ndjson", |visit| {
             visit_vec(visit, self.rbac.export_all_scopes(realm_id))
         })?;
@@ -624,30 +404,19 @@ impl BackupExporter {
     }
 }
 
-/// Writes the encrypted members of one realm into the archive.
 struct MemberOutput<'a> {
     writer: &'a mut ArchiveWriter,
     dek: &'a [u8; 32],
-    /// `realms/<slug>`.
     prefix: &'a str,
 }
 
 impl MemberOutput<'_> {
-    /// Writes `data` as the member `name`.
     fn bytes(&mut self, name: &str, data: &[u8]) -> Result<(), BackupError> {
         let mut member = MemberWriter::new(format!("{}/{name}", self.prefix), self.dek)?;
         member.out.write_all(data)?;
         member.finish_into(self.writer)
     }
 
-    /// Writes the NDJSON member `name` from the records that `walk` passes
-    /// to its visitor, one line per record, and returns the number of
-    /// records. A member with no record is left out of the archive.
-    ///
-    /// # Errors
-    ///
-    /// The error of `walk` as [`BackupError::Engine`], or the first error
-    /// serialising, encrypting or writing a record.
     fn ndjson<T, E, F>(&mut self, name: &str, walk: F) -> Result<u64, BackupError>
     where
         T: Serialize,
@@ -661,9 +430,6 @@ impl MemberOutput<'_> {
         Ok(records)
     }
 
-    /// As [`ndjson`](Self::ndjson), but returns the spooled member instead of
-    /// writing it into the archive, so that the caller can write another
-    /// member before it. `None` for a member with no record.
     fn ndjson_spooled<T, E, F>(
         &mut self,
         name: &str,
@@ -692,8 +458,6 @@ impl MemberOutput<'_> {
     }
 }
 
-/// One line of `users.ndjson` (format v4, #867): a user and its password
-/// credential, if it has one.
 #[derive(Serialize)]
 struct UserLine {
     #[serde(flatten)]
@@ -702,24 +466,8 @@ struct UserLine {
     credential: Option<CredentialExport>,
 }
 
-/// Credentials the credential walk may run ahead of the user walk by.
 const CREDENTIAL_QUEUE: usize = 256;
 
-/// Passes every user of the realm to `visit` with its password credential,
-/// and counts the credentials in `credentials`.
-///
-/// The users and the credentials are two walks of the store, both in the
-/// order of the user ID. The credential walk runs on its own thread and
-/// passes its records through a bounded queue, and the user walk takes from
-/// it the credential of each user: a merge of two sorted walks, which holds
-/// at most [`CREDENTIAL_QUEUE`] credentials (#867). A credential without a
-/// user is not exported (a restore had nothing to attach it to).
-///
-/// # Errors
-///
-/// [`BackupError::Engine`] when a walk fails or a walk is not in the order
-/// of the user ID (the merge would then lose credentials), or the error of
-/// `visit`.
 fn visit_users_with_credentials(
     identity: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -734,7 +482,6 @@ fn visit_users_with_credentials(
                 if tx.send(credential).is_ok() {
                     ControlFlow::Continue(())
                 } else {
-                    // The user walk ended: no user is left to take it.
                     ControlFlow::Break(())
                 }
             })
@@ -767,7 +514,6 @@ fn visit_users_with_credentials(
             }
             visit(UserLine { user, credential })
         });
-        // Stops the credential walk if it waits on a full queue.
         drop(join);
         let credential_walk = credential_walk
             .join()
@@ -780,18 +526,13 @@ fn visit_users_with_credentials(
     })
 }
 
-/// The credential side of [`visit_users_with_credentials`].
 struct CredentialJoin {
     rx: std::sync::mpsc::Receiver<CredentialExport>,
-    /// A credential taken from the queue for a user that comes later.
     pending: Option<CredentialExport>,
-    /// The user ID of the last credential taken from the queue.
     last: Option<uuid::Uuid>,
 }
 
 impl CredentialJoin {
-    /// The credential of the user `id`, if it has one. Users must come in
-    /// ascending order of their ID.
     fn take_for(&mut self, id: uuid::Uuid) -> Result<Option<CredentialExport>, BackupError> {
         loop {
             let next = match self.pending.take() {
@@ -811,7 +552,6 @@ impl CredentialJoin {
                 }
             };
             match next.user_id.as_uuid().cmp(&id) {
-                // A credential whose user does not exist.
                 std::cmp::Ordering::Less => {}
                 std::cmp::Ordering::Equal => return Ok(Some(next)),
                 std::cmp::Ordering::Greater => {
@@ -823,16 +563,8 @@ impl CredentialJoin {
     }
 }
 
-/// Bytes of the write buffer in front of a member's spool file.
 const SPOOL_BUFFER_LEN: usize = 64 * 1024;
 
-/// One archive member while it is written (#866).
-///
-/// The records are serialised into a chunked encryptor, and the encrypted
-/// member goes to an anonymous temporary file (the spool): a tar entry needs
-/// its size before its bytes. [`finish_into`](Self::finish_into) then copies
-/// the spool into the archive. The spool holds only ciphertext, and it is
-/// unlinked from the moment it is made, so it is gone when it is dropped.
 struct MemberWriter {
     path: String,
     out: EncryptWriter<BufWriter<SyncedWriter<std::fs::File>>>,
@@ -841,7 +573,6 @@ struct MemberWriter {
 
 impl MemberWriter {
     fn new(path: String, dek: &[u8; 32]) -> Result<Self, BackupError> {
-        // Synced as it is written, as the archive is (#891).
         let spool = SyncedWriter::for_file(tempfile::tempfile()?)?;
         let spool = BufWriter::with_capacity(SPOOL_BUFFER_LEN, spool);
         let out = EncryptWriter::new(spool, dek, &path)?;
@@ -852,7 +583,6 @@ impl MemberWriter {
         })
     }
 
-    /// Writes `record` as one NDJSON line.
     fn record<T: Serialize>(&mut self, record: &T) -> Result<(), BackupError> {
         serde_json::to_writer(&mut self.out, record)?;
         self.out.write_all(b"\n")?;
@@ -860,7 +590,6 @@ impl MemberWriter {
         Ok(())
     }
 
-    /// Seals the member and copies it from the spool into `writer`.
     fn finish_into(self, writer: &mut ArchiveWriter) -> Result<(), BackupError> {
         let mut spool = self
             .out
@@ -874,8 +603,6 @@ impl MemberWriter {
     }
 }
 
-/// Passes every item of `items` to `visit`, for an engine call that returns a
-/// small family as one `Vec`.
 fn visit_vec<T, E: std::fmt::Display>(
     visit: &mut ExportVisitor<'_, T>,
     items: Result<Vec<T>, E>,
@@ -889,12 +616,6 @@ fn visit_vec<T, E: std::fmt::Display>(
     Ok(())
 }
 
-/// Passes every item of a cursor-paginated engine call to `visit`, one page
-/// at a time.
-///
-/// The closure returns `(items, next_cursor)` — this avoids a type conflict
-/// between `identity::types::Page<T>` and `rbac::types::Page<T>`, which are
-/// structurally identical but distinct types.
 fn visit_cursor_pages<T, F>(visit: &mut ExportVisitor<'_, T>, fetch: F) -> Result<(), BackupError>
 where
     F: Fn(Option<&str>) -> Result<(Vec<T>, Option<String>), BackupError>,
@@ -914,8 +635,6 @@ where
     }
 }
 
-/// Passes every item of an offset-paginated engine call (`PageRequest` /
-/// `PagedResult`) to `visit`, one page at a time.
 fn visit_offset_pages<T, F>(visit: &mut ExportVisitor<'_, T>, fetch: F) -> Result<(), BackupError>
 where
     F: Fn(crate::core::PageRequest) -> Result<crate::core::PagedResult<T>, BackupError>,
@@ -938,10 +657,6 @@ where
     }
 }
 
-/// Converts a realm display name to a URL-safe archive slug.
-///
-/// Lowercases and replaces any run of non-alphanumeric characters with a
-/// single hyphen. Trailing hyphens are stripped.
 fn slugify(name: &str) -> String {
     let mut slug = String::with_capacity(name.len());
     let mut prev_hyphen = false;
@@ -957,7 +672,6 @@ fn slugify(name: &str) -> String {
     slug.trim_end_matches('-').to_string()
 }
 
-/// Derives a 32-byte AES wrapping key using Argon2id with default DEK-wrapping parameters.
 fn derive_dek_wrapping_key(password: &[u8], salt: &[u8; 16]) -> Result<[u8; 32], BackupError> {
     derive_dek_wrapping_key_with_params(
         password,
@@ -968,7 +682,6 @@ fn derive_dek_wrapping_key(password: &[u8], salt: &[u8; 16]) -> Result<[u8; 32],
     )
 }
 
-/// Derives a 32-byte AES wrapping key using Argon2id with explicit parameters.
 fn derive_dek_wrapping_key_with_params(
     password: &[u8],
     salt: &[u8; 16],
@@ -986,9 +699,6 @@ fn derive_dek_wrapping_key_with_params(
     Ok(key)
 }
 
-/// Wraps a 32-byte DEK with an Argon2id-derived key from `passphrase`.
-///
-/// Delegates to [`BackupExporter::wrap_dek`].
 pub fn wrap_dek(
     dek: &[u8; 32],
     passphrase: &SecretString,
@@ -996,9 +706,6 @@ pub fn wrap_dek(
     BackupExporter::wrap_dek(dek, passphrase)
 }
 
-/// Unwraps a DEK previously wrapped by [`wrap_dek`].
-///
-/// Delegates to [`BackupExporter::unwrap_dek`].
 pub fn unwrap_dek(
     wrapped_b64: &str,
     params: &DekWrappingParams,
@@ -1050,7 +757,6 @@ mod tests {
             t_cost: 1,
             p_cost: 1,
         };
-        // A blob that is too short (< 60 bytes) must be rejected immediately.
         let short_blob = base64::engine::general_purpose::STANDARD.encode([0u8; 10]);
         let result = BackupExporter::unwrap_dek(&short_blob, &params, &passphrase);
         result.expect_err("truncated blob must be rejected");
@@ -1068,9 +774,6 @@ mod tests {
         );
     }
 
-    // #891: a member spool left to the kernel's writeback put gigabytes in
-    // front of every WAL sync on the same disk, and the write limit refused
-    // the writes of other requests. The spool is synced as it is written.
     #[test]
     fn a_member_spool_is_synced_as_it_is_written() {
         use super::super::synced_writer::SYNC_WINDOW;
@@ -1089,8 +792,6 @@ mod tests {
         );
     }
 
-    /// Storage that counts the user records (`usr:id:` keys) that reads walk or
-    /// return. Every call goes through to the real engine.
     struct UserReadCountingStorage {
         inner: Arc<EmbeddedStorageEngine>,
         user_reads: std::sync::atomic::AtomicUsize,
@@ -1188,11 +889,6 @@ mod tests {
         }
     }
 
-    /// A backup reads each user record a bounded number of times. The export
-    /// read users a page of 200 at a time, and each page walked every user key
-    /// in the realm to count them. At 1,000,000 users that is 5,000 walks of
-    /// 1,000,000 keys: 36 minutes in the restore drill, while a write barrier
-    /// held every write on the node (#695).
     #[test]
     fn export_reads_each_user_record_a_bounded_number_of_times() {
         use crate::audit::EmbeddedAuditEngine;
@@ -1249,7 +945,6 @@ mod tests {
             .expect("create realm")
             .id()
             .clone();
-        // Three full pages and one more user.
         let users = 3 * crate::core::MAX_PAGE_LIMIT as usize + 1;
         for i in 0..users {
             identity

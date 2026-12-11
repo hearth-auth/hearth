@@ -1,48 +1,20 @@
-//! P-8: Pluggable secrets backend trait for signing keys, encryption-at-rest
-//! keys, and Argon2 pepper.
-//!
-//! | Adapter | Description |
-//! |---------|-------------|
-//! | [`StorageSecretsBackend`] | Default — stores keys in the embedded WAL (system realm). |
-//! | [`FileSecretsBackend`] | Reads key material from a directory on disk. |
-//! | [`KmsSecretsBackend`] | Stub — returns [`SecretsError::NotConfigured`]. |
-//! | [`HsmSecretsBackend`] | Stub — returns [`SecretsError::NotConfigured`]. |
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::core::RealmId;
 use crate::storage::{StorageEngine, StorageError};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Error
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Errors returned by [`SecretsBackend`] operations.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SecretsError {
-    /// The requested secret was not found for the given key.
     #[error("secret not found: {key}")]
-    NotFound {
-        /// Description of the key that was not found.
-        key: String,
-    },
-    /// The backend is not configured for this operation.
+    NotFound { key: String },
     #[error("secrets backend not configured for this operation")]
     NotConfigured,
-    /// An I/O error occurred while reading or writing key material.
     #[error("secrets backend I/O error: {reason}")]
-    Io {
-        /// Human-readable description of the I/O failure.
-        reason: String,
-    },
-    /// A backend-specific error occurred.
+    Io { reason: String },
     #[error("secrets backend error: {reason}")]
-    Backend {
-        /// Human-readable description of the backend failure.
-        reason: String,
-    },
+    Backend { reason: String },
 }
 
 impl From<StorageError> for SecretsError {
@@ -53,77 +25,20 @@ impl From<StorageError> for SecretsError {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Trait
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Pluggable secrets backend (P-8).
-///
-/// Abstracts where Hearth reads cryptographic key material from. The identity
-/// layer interprets the raw bytes returned by this trait as `SigningKey`,
-/// pepper, encryption keys, etc.
-///
-/// All implementations MUST NOT log key material at any log level.
-/// Implementors should wrap secrets in `zeroize`-on-drop types when caching.
 pub trait SecretsBackend: Send + Sync {
-    /// Returns the raw PKCS#8 DER bytes for the Ed25519 signing key for `realm_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SecretsError::NotFound`] when no key is stored for this realm.
     fn signing_key_der(&self, realm_id: &RealmId) -> Result<Vec<u8>, SecretsError>;
 
-    /// Stores the raw PKCS#8 DER bytes for the Ed25519 signing key for `realm_id`.
-    ///
-    /// Overwrites any existing key. The caller is responsible for ensuring this
-    /// is an intentional key rotation or creation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SecretsError::Io`] or [`SecretsError::Backend`] on write failure.
     fn store_signing_key_der(&self, realm_id: &RealmId, der: &[u8]) -> Result<(), SecretsError>;
 
-    /// Returns the 32-byte encryption-at-rest key for `realm_id`.
-    ///
-    /// Implementations MUST return the same key for the same realm ID on every
-    /// call. Explicit rotation tooling is required to change the key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SecretsError::NotFound`] when no key is configured for this realm.
     fn encryption_key(&self, realm_id: &RealmId) -> Result<[u8; 32], SecretsError>;
 
-    /// Returns the 32-byte Argon2 pepper used when hashing passwords.
-    ///
-    /// The pepper is a single global secret shared across all realms.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SecretsError::NotConfigured`] when the backend does not manage
-    /// a pepper. Callers should fall back to a locally-configured pepper value.
     fn pepper(&self) -> Result<[u8; 32], SecretsError>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// StorageSecretsBackend — reference implementation
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Storage key prefix for realm signing keys (PKCS#8 DER).
 const STORAGE_SIGNING_KEY_PREFIX: &str = "realm:key:";
-/// Storage key prefix for realm encryption-at-rest keys (32 raw bytes).
 const STORAGE_EAR_KEY_PREFIX: &str = "realm:ear:";
-/// Storage key for the global Argon2 pepper (32 raw bytes).
 const STORAGE_PEPPER_KEY: &[u8] = b"sys:secrets:pepper";
 
-/// Reference [`SecretsBackend`] backed by the embedded WAL (P-8).
-///
-/// Keys are stored under the system realm namespace using these prefixes:
-/// - `realm:key:{realm_uuid}` — PKCS#8 DER Ed25519 signing key
-/// - `realm:ear:{realm_uuid}` — 32-byte encryption-at-rest key
-/// - `sys:secrets:pepper`     — 32-byte Argon2 pepper
-///
-/// The `realm:key:` prefix matches the layout already used by the identity
-/// engine, so no migration is required when adopting this backend.
 pub struct StorageSecretsBackend {
     storage: Arc<dyn StorageEngine>,
     system_realm: RealmId,
@@ -138,9 +53,6 @@ impl std::fmt::Debug for StorageSecretsBackend {
 }
 
 impl StorageSecretsBackend {
-    /// Constructs a backend backed by `storage`.
-    ///
-    /// `system_realm` is the nil-UUID realm used as the key namespace.
     pub fn new(storage: Arc<dyn StorageEngine>, system_realm: RealmId) -> Self {
         Self {
             storage,
@@ -204,23 +116,6 @@ impl SecretsBackend for StorageSecretsBackend {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// FileSecretsBackend
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// [`SecretsBackend`] implementation that reads key material from the filesystem.
-///
-/// Directory layout:
-///
-/// ```text
-/// {root}/
-///   signing/{realm_uuid}.der   — raw PKCS#8 DER (Ed25519 signing key)
-///   ear/{realm_uuid}.bin       — 32 raw bytes (encryption-at-rest key)
-///   pepper.bin                 — 32 raw bytes (Argon2 pepper)
-/// ```
-///
-/// Keys are read on every call; `store_signing_key_der` writes atomically via
-/// a `.tmp` rename so a partial write never corrupts the live key.
 pub struct FileSecretsBackend {
     root: PathBuf,
 }
@@ -234,16 +129,10 @@ impl std::fmt::Debug for FileSecretsBackend {
 }
 
 impl FileSecretsBackend {
-    /// Constructs a backend rooted at `root`.
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }
 
-    /// Creates `{root}/signing/` and `{root}/ear/` if they do not exist.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err` if any directory creation fails.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(self.root.join("signing"))?;
         std::fs::create_dir_all(self.root.join("ear"))?;
@@ -337,14 +226,6 @@ impl SecretsBackend for FileSecretsBackend {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// KmsSecretsBackend (stub)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Stub [`SecretsBackend`] for KMS integration (AWS KMS, GCP Cloud KMS, etc.).
-///
-/// All methods return [`SecretsError::NotConfigured`]. Replace with a concrete
-/// KMS SDK adapter for production HSM/KMS integration.
 #[derive(Debug, Default)]
 pub struct KmsSecretsBackend;
 
@@ -366,14 +247,6 @@ impl SecretsBackend for KmsSecretsBackend {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HsmSecretsBackend (stub)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Stub [`SecretsBackend`] for HSM integration (PKCS#11 / SoftHSM2).
-///
-/// All methods return [`SecretsError::NotConfigured`]. Replace with a concrete
-/// PKCS#11 adapter for production HSM integration.
 #[derive(Debug, Default)]
 pub struct HsmSecretsBackend;
 
@@ -394,10 +267,6 @@ impl SecretsBackend for HsmSecretsBackend {
         Err(SecretsError::NotConfigured)
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -420,9 +289,6 @@ mod tests {
         (engine, dir)
     }
 
-    // ─────── StorageSecretsBackend ───────
-
-    /// Round-trip a signing key DER through the storage backend.
     #[test]
     fn storage_backend_round_trips_signing_key_der() {
         let (storage, _dir) = open_storage();
@@ -446,7 +312,6 @@ mod tests {
         assert_eq!(got, der, "stored DER must round-trip exactly");
     }
 
-    /// Overwriting a signing key with a new DER is idempotent (last write wins).
     #[test]
     fn storage_backend_overwrite_signing_key() {
         let (storage, _dir) = open_storage();
@@ -467,13 +332,11 @@ mod tests {
         assert_eq!(got, der2, "overwrite must return the latest DER");
     }
 
-    /// A pepper is absent by default, returning `NotConfigured`.
     #[test]
     fn storage_backend_pepper_not_configured_by_default() {
         let (storage, _dir) = open_storage();
         let storage: Arc<dyn StorageEngine> = Arc::new(storage);
         let sys = RealmId::new(Uuid::nil());
-        // Keep a clone for direct storage access after backend construction.
         let storage_ref = Arc::clone(&storage);
         let backend = StorageSecretsBackend::new(storage, sys.clone());
 
@@ -482,7 +345,6 @@ mod tests {
             "pepper must be absent until stored"
         );
 
-        // Store a valid 32-byte pepper and verify it round-trips.
         let pepper: [u8; 32] = [0x42u8; 32];
         storage_ref
             .put(&sys, STORAGE_PEPPER_KEY, &pepper)
@@ -491,7 +353,6 @@ mod tests {
         assert_eq!(got, pepper, "pepper must round-trip exactly");
     }
 
-    /// An absent encryption key returns `NotFound`.
     #[test]
     fn storage_backend_encryption_key_not_found_until_stored() {
         let (storage, _dir) = open_storage();
@@ -508,7 +369,6 @@ mod tests {
             "encryption key must be absent until stored"
         );
 
-        // Store and verify.
         let key: [u8; 32] = [0x77u8; 32];
         let storage_key = format!("{STORAGE_EAR_KEY_PREFIX}{}", realm.as_uuid()).into_bytes();
         storage
@@ -518,9 +378,6 @@ mod tests {
         assert_eq!(got, key);
     }
 
-    // ─────── FileSecretsBackend ───────
-
-    /// Round-trip a signing key DER through the file backend.
     #[test]
     fn file_backend_round_trips_signing_key_der() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -544,7 +401,6 @@ mod tests {
         assert_eq!(got, key_der, "stored DER must round-trip exactly");
     }
 
-    /// Absence of `pepper.bin` returns `NotConfigured`.
     #[test]
     fn file_backend_pepper_not_configured_when_absent() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -556,7 +412,6 @@ mod tests {
         );
     }
 
-    /// A 32-byte `pepper.bin` round-trips correctly.
     #[test]
     fn file_backend_pepper_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -567,7 +422,6 @@ mod tests {
         assert_eq!(got, pepper, "pepper must round-trip exactly");
     }
 
-    /// A `pepper.bin` with a wrong byte count returns `Backend` error.
     #[test]
     fn file_backend_wrong_size_pepper_is_error() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -579,7 +433,6 @@ mod tests {
         );
     }
 
-    /// `store_signing_key_der` writes atomically (last write survives).
     #[test]
     fn file_backend_atomic_overwrite() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -602,9 +455,6 @@ mod tests {
         );
     }
 
-    // ─────── KmsSecretsBackend stub ───────
-
-    /// All operations on the KMS stub return `NotConfigured`.
     #[test]
     fn kms_stub_returns_not_configured() {
         let backend = KmsSecretsBackend;
@@ -624,9 +474,6 @@ mod tests {
         assert!(matches!(backend.pepper(), Err(SecretsError::NotConfigured)));
     }
 
-    // ─────── HsmSecretsBackend stub ───────
-
-    /// All operations on the HSM stub return `NotConfigured`.
     #[test]
     fn hsm_stub_returns_not_configured() {
         let backend = HsmSecretsBackend;

@@ -1,43 +1,20 @@
-//! Environment variable substitution for configuration strings.
-//!
-//! Replaces `${VAR_NAME}` patterns with the corresponding environment
-//! variable values. Supports `${VAR:-default}` syntax for fallback
-//! values (matching POSIX shell `:-` semantics).
-//!
-//! Also provides `.env` file loading via [`load_dotenv`].
-
 use crate::config::error::ConfigError;
 use std::path::Path;
 
-/// A warning emitted when an environment variable referenced in the
-/// config is missing or empty. Unlike previous behaviour (hard error),
-/// warnings allow the server to start and report the issue through
-/// tracing + the admin UI.
 #[derive(Debug, Clone)]
 pub struct EnvVarWarning {
-    /// Name of the environment variable.
     pub var_name: String,
-    /// What went wrong.
     pub kind: EnvVarWarningKind,
 }
 
-/// The flavour of an [`EnvVarWarning`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvVarWarningKind {
-    /// The variable is not set in the environment and no default was provided.
     Missing,
-    /// The variable is set to an empty string and no default was provided.
     Empty,
-    /// The value cannot be spliced into the YAML at that position without
-    /// changing the document's structure — a line break inside a
-    /// single-quoted string, or a YAML-significant sequence (` #`, `: `, a
-    /// line break) in the middle of a longer unquoted value. Nothing is
-    /// substituted (GA audit 2026-09-28 OPS-12).
     Unrepresentable,
 }
 
 impl EnvVarWarning {
-    /// Human-readable label suitable for the admin dashboard.
     #[must_use]
     pub fn kind_label(&self) -> &'static str {
         match self.kind {
@@ -51,57 +28,6 @@ impl EnvVarWarning {
     }
 }
 
-/// Substitutes `${VAR_NAME}` and `${VAR_NAME:-default}` patterns in the
-/// input string with environment variable values.
-///
-/// # Default syntax
-///
-/// `${VAR:-fallback}` uses `fallback` when `VAR` is unset **or** empty
-/// (matching POSIX shell `:-` semantics). The default value extends to
-/// the closing `}` and may contain colons (e.g. `${HOST:-0.0.0.0:8080}`).
-/// `${VAR:-}` explicitly defaults to the empty string (no warning).
-///
-/// # Graceful degradation
-///
-/// If a variable is missing or empty **and** no default was specified,
-/// the function substitutes an empty string and records a warning. This
-/// prevents the server from crashing before tracing initialises.
-///
-/// Literal `${}` sequences (empty variable name) are left unchanged.
-///
-/// # YAML comments are not substituted (task 26.22)
-///
-/// The scan used to be a plain character walk with no idea what a comment was,
-/// so a `${VAR}` inside a `#` comment was substituted and, when the variable
-/// was unset, warned about. `hearth config validate` reported those warnings as
-/// errors: `hearth.example.yaml` — which is also what `hearth config example`
-/// emits — failed with 22 errors, **20 of them raised by commented-out lines**
-/// that document what an operator *could* set.
-///
-/// A comment runs from an unquoted `#` (at the start of a line, or preceded by
-/// whitespace, as YAML requires) to the end of that line. Quote state is
-/// tracked across newlines so a `#` inside a multi-line quoted scalar is not
-/// mistaken for one.
-///
-/// # Values are escaped for where they land (GA audit 2026-09-28 OPS-12)
-///
-/// Values used to be pasted in raw: ` #` in an unquoted secret silently
-/// truncated it, a line break could inject keys, and a `"` broke a
-/// double-quoted scalar. And the quote tracker toggled on *any* apostrophe, so
-/// after `product_name: Brad's` every later comment was scanned as YAML and its
-/// `${VAR}` substituted — a hard error in production.
-///
-/// A quote now opens a quoted scalar only where a scalar begins, and each
-/// value is spelled for its context (see [`splice`]):
-///
-/// * inside `"…"` — escaped (`\"`, `\\`, `\n`, …);
-/// * inside `'…'` — `'` doubled; a line break cannot be represented there;
-/// * unquoted — spliced raw when that is safe (so `port: ${PORT}` stays a
-///   number); otherwise, when the reference is the whole value, emitted as a
-///   double-quoted string.
-///
-/// A value with no safe spelling is not substituted and is reported as
-/// [`EnvVarWarningKind::Unrepresentable`].
 pub(crate) fn substitute_env_vars(input: &str) -> (String, Vec<EnvVarWarning>) {
     let mut result = String::with_capacity(input.len());
     let mut warnings = Vec::new();
@@ -110,14 +36,11 @@ pub(crate) fn substitute_env_vars(input: &str) -> (String, Vec<EnvVarWarning>) {
 
     while let Some(ch) = chars.next() {
         if ch == '$' && chars.peek() == Some(&'{') && lex.substitutes_here() {
-            // A reference can be the first thing on a line (block-scalar
-            // content included): settle the line's indentation first.
             lex.note_non_space();
-            // Where the value lands, fixed before anything is consumed.
             let context = lex.context();
             let at_scalar_start = lex.at_scalar_start();
             let whole_scalar = at_scalar_start && reference_ends_scalar(&chars, lex.flow_depth);
-            chars.next(); // the '{'
+            chars.next();
 
             let mut raw = String::new();
             let mut found_close = false;
@@ -130,7 +53,6 @@ pub(crate) fn substitute_env_vars(input: &str) -> (String, Vec<EnvVarWarning>) {
             }
 
             if !found_close || raw.is_empty() {
-                // Malformed or empty — write through literally.
                 let mut literal = String::from("${");
                 literal.push_str(&raw);
                 if found_close {
@@ -191,47 +113,28 @@ pub(crate) fn substitute_env_vars(input: &str) -> (String, Vec<EnvVarWarning>) {
     (result, warnings)
 }
 
-/// Where a `${VAR}` reference sits in the YAML.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpliceContext {
-    /// An unquoted (plain) scalar, or where one may begin.
     Plain,
-    /// Inside `'…'`.
     SingleQuoted,
-    /// Inside `"…"`.
     DoubleQuoted,
-    /// Inside a `|` / `>` block scalar.
     Block,
 }
 
-/// Just enough YAML lexing to know whether a character is in a comment, a
-/// quoted scalar, a block scalar, or plain text — and whether a plain scalar
-/// begins here (only there does a quote character open a quoted scalar).
-#[allow(clippy::struct_excessive_bools)] // independent lexer flags
+#[allow(clippy::struct_excessive_bools)]
 struct YamlLex {
     quote: Option<SpliceContext>,
     in_comment: bool,
-    /// A `#` opens a comment only at the start of a line or after whitespace.
     prev_was_space: bool,
-    /// The next non-space character begins a scalar (or a collection).
     scalar_start: bool,
-    /// Inside, or just after, a plain or quoted scalar.
     in_plain: bool,
     flow_depth: usize,
-    /// Inside `"…"`, the previous character was an unconsumed `\`.
     escape_next: bool,
-    /// Inside `'…'`, the previous `'` was the first half of `''`.
     single_escape: bool,
-    /// Spaces seen so far at the start of the current line; `None` once a
-    /// non-space character has been seen on it.
     leading_spaces: Option<usize>,
-    /// Indentation of the current line (fixed at its first non-space).
     line_indent: usize,
-    /// A `|` / `>` header on this line: content lines follow.
     block_pending: bool,
-    /// While in a block scalar: the indentation of its header line.
     block_parent: Option<usize>,
-    /// The current line is block-scalar content.
     in_block_line: bool,
 }
 
@@ -254,7 +157,6 @@ impl YamlLex {
         }
     }
 
-    /// `${…}` is substituted everywhere except in comments.
     fn substitutes_here(&self) -> bool {
         !self.in_comment
     }
@@ -280,8 +182,6 @@ impl YamlLex {
         self.note_non_space();
     }
 
-    /// Records that the current line has content, fixing its indentation and
-    /// deciding whether it belongs to a block scalar.
     fn note_non_space(&mut self) {
         if let Some(spaces) = self.leading_spaces.take() {
             self.line_indent = spaces;
@@ -310,7 +210,6 @@ impl YamlLex {
         self.leading_spaces = Some(0);
     }
 
-    /// Advances over one character that is copied through unchanged.
     fn step(&mut self, ch: char, next: Option<char>) {
         if ch == '\n' {
             self.newline();
@@ -416,14 +315,12 @@ impl YamlLex {
     }
 }
 
-/// Whether the text after a `${…}` reference ends the scalar — so the
-/// reference is the whole value and may be emitted as a quoted string.
 fn reference_ends_scalar(
     chars: &std::iter::Peekable<std::str::Chars<'_>>,
     flow_depth: usize,
 ) -> bool {
     let mut rest = chars.clone();
-    rest.next(); // the '{'
+    rest.next();
     if !rest.by_ref().any(|c| c == '}') {
         return false;
     }
@@ -440,8 +337,6 @@ fn reference_ends_scalar(
     true
 }
 
-/// Spells `value` for `context`, or returns `None` when no spelling keeps the
-/// document's structure.
 fn splice(
     value: &str,
     context: SpliceContext,
@@ -467,7 +362,6 @@ fn splice(
     }
 }
 
-/// Whether `value` can be spliced into an unquoted scalar verbatim.
 fn plain_safe(value: &str, at_scalar_start: bool, in_flow: bool) -> bool {
     if value.is_empty() {
         return true;
@@ -496,7 +390,6 @@ fn plain_safe(value: &str, at_scalar_start: bool, in_flow: bool) -> bool {
     true
 }
 
-/// Escapes `value` for the inside of a YAML double-quoted scalar.
 fn escape_double_quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     for c in value.chars() {
@@ -516,28 +409,6 @@ fn escape_double_quoted(value: &str) -> String {
     out
 }
 
-/// Loads a `.env` file and injects each `KEY=VALUE` pair into the process
-/// environment, **skipping variables that are already set**.
-///
-/// Silently succeeds if `path` does not exist — a missing `.env` is not an
-/// error. Returns an error only for genuine parse failures in an existing file.
-///
-/// # Format supported
-///
-/// - `KEY=VALUE` — unquoted; inline comments stripped after ` #`
-/// - `KEY="VALUE"` — double-quoted; supports `\n`, `\r`, `\t`, `\\`, `\"`
-/// - `KEY='VALUE'` — single-quoted; no escape processing
-/// - `export KEY=VALUE` — optional `export` prefix
-/// - Lines starting with `#` and blank lines are ignored
-///
-/// Real environment variables always take precedence: if `KEY` is already set
-/// in the process environment it will not be overwritten.
-///
-/// # Threading
-///
-/// This function mutates the process environment via [`std::env::set_var`].
-/// It must be called before the async runtime starts (i.e., during startup
-/// initialization) to avoid concurrent access to the environment.
 pub(crate) fn load_dotenv(path: &Path) -> Result<(), ConfigError> {
     let content = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -549,16 +420,13 @@ pub(crate) fn load_dotenv(path: &Path) -> Result<(), ConfigError> {
         let line_no = idx + 1;
         let line = raw_line.trim();
 
-        // Skip blank lines and full-line comments
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
 
-        // Strip optional `export` prefix (e.g. `export KEY=VALUE`)
         let line = line
             .strip_prefix("export")
             .and_then(|rest| {
-                // Require at least one whitespace after `export`
                 let trimmed = rest.trim_start();
                 if trimmed.len() < rest.len() {
                     Some(trimmed)
@@ -583,7 +451,6 @@ pub(crate) fn load_dotenv(path: &Path) -> Result<(), ConfigError> {
 
         let value = parse_dotenv_value(&line[eq + 1..]);
 
-        // Real env vars take precedence; .env only fills gaps
         if std::env::var(key).is_err() {
             std::env::set_var(key, &value);
         }
@@ -592,28 +459,20 @@ pub(crate) fn load_dotenv(path: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Parses the value portion of a `KEY=VALUE` `.env` line.
 fn parse_dotenv_value(raw: &str) -> String {
-    // Trim any leading whitespace before the value (e.g. `KEY= "foo"`)
     let s = raw.trim_start();
 
     if let Some(inner) = s.strip_prefix('"') {
         parse_double_quoted(inner)
     } else if let Some(inner) = s.strip_prefix('\'') {
-        // Single-quoted: no escape sequences; content up to the next `'`
         inner
             .split_once('\'')
             .map_or_else(|| inner.to_string(), |(v, _)| v.to_string())
     } else {
-        // Unquoted: strip inline comment and trailing whitespace
         strip_inline_comment(s).trim_end().to_string()
     }
 }
 
-/// Parses a double-quoted `.env` value, handling common escape sequences.
-///
-/// Reads characters until the closing `"` is found. Supports `\\`, `\"`,
-/// `\n`, `\r`, and `\t`.
 fn parse_double_quoted(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -633,10 +492,6 @@ fn parse_double_quoted(s: &str) -> String {
     result
 }
 
-/// Strips an inline comment from an unquoted `.env` value.
-///
-/// An inline comment begins at the first ` #` (space followed by `#`).
-/// A bare `#` at the very start of the value is also treated as a comment.
 fn strip_inline_comment(s: &str) -> &str {
     if s.starts_with('#') {
         return "";
@@ -666,7 +521,6 @@ mod tests {
         std::env::remove_var("HEARTH_NONEXISTENT_VAR_FOR_TEST");
         let input = "path: ${HEARTH_NONEXISTENT_VAR_FOR_TEST}";
         let (result, warnings) = substitute_env_vars(input);
-        // Should substitute empty string, not error
         assert_eq!(result, "path: ");
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].var_name, "HEARTH_NONEXISTENT_VAR_FOR_TEST");
@@ -729,8 +583,6 @@ mod tests {
         assert!(warnings.is_empty());
     }
 
-    // === ${VAR:-default} tests ===
-
     #[test]
     fn env_var_with_default_when_unset() {
         std::env::remove_var("HEARTH_DEFAULT_UNSET_TEST");
@@ -783,8 +635,6 @@ mod tests {
             "explicit empty default should not warn"
         );
     }
-
-    // === load_dotenv tests ===
 
     #[test]
     fn dotenv_loads_key_value_pairs() {
@@ -879,7 +729,6 @@ mod tests {
     fn dotenv_handles_single_quoted_values() {
         let dir = tempfile::tempdir().expect("tempdir");
         let dotenv = dir.path().join(".env");
-        // Single-quoted: backslashes are literal, no escaping
         std::fs::write(&dotenv, "HEARTH_DENV_SQ='no\\escape'\n").expect("write .env");
         std::env::remove_var("HEARTH_DENV_SQ");
 
@@ -961,13 +810,6 @@ mod tests {
 mod comment_substitution_tests {
     use super::*;
 
-    /// Task 26.22 — a `${VAR}` inside a YAML comment must be left alone.
-    ///
-    /// The scan had no idea what a comment was, so commented-out lines that
-    /// document what an operator *could* set were substituted and warned about.
-    /// `hearth config validate` reports those warnings as errors, so
-    /// `hearth.example.yaml` — the file `hearth config example` itself emits —
-    /// failed with 22 errors, 20 of them raised by comments.
     #[test]
     fn a_variable_in_a_comment_is_neither_substituted_nor_warned_about() {
         std::env::remove_var("HEARTH_TEST_26_22_UNSET");
@@ -983,11 +825,6 @@ mod comment_substitution_tests {
         );
     }
 
-    /// Control — a real value on the same line still substitutes.
-    ///
-    /// Without this, a change that skipped everything after the first `#`
-    /// anywhere would pass the test above while breaking every config that
-    /// uses a trailing comment.
     #[test]
     fn a_variable_before_a_trailing_comment_still_substitutes() {
         std::env::set_var("HEARTH_TEST_26_22_SET", "8443");
@@ -1003,10 +840,6 @@ mod comment_substitution_tests {
         assert!(warnings.is_empty(), "no warnings expected: {warnings:?}");
     }
 
-    /// Control — a `#` inside a quoted scalar is not a comment.
-    ///
-    /// Quote state is tracked across newlines for exactly this case; treating
-    /// it as a comment would silently stop substituting the rest of the file.
     #[test]
     fn a_hash_inside_a_quoted_value_does_not_open_a_comment() {
         std::env::set_var("HEARTH_TEST_26_22_QUOTED", "indigo");
@@ -1022,13 +855,10 @@ mod comment_substitution_tests {
     }
 }
 
-/// GA audit 2026-09-28 OPS-12 — `${VAR}` values were spliced into the YAML
-/// raw, and an apostrophe anywhere toggled the quote tracker.
 #[cfg(test)]
 mod safe_splice_tests {
     use super::*;
 
-    /// Substitutes `input` with `var` = `value`, then parses the result.
     fn parsed(var: &str, value: &str, input: &str) -> (serde_norway::Value, Vec<EnvVarWarning>) {
         std::env::set_var(var, value);
         let (out, warnings) = substitute_env_vars(input);
@@ -1043,9 +873,6 @@ mod safe_splice_tests {
             .unwrap_or_else(|| panic!("missing key {key} in {v:?}"))
     }
 
-    /// `product_name: Brad's` opened a "single-quoted string" that never
-    /// closed, so every later comment was scanned as live YAML and its
-    /// `${VAR}` substituted — a hard error in production.
     #[test]
     fn an_apostrophe_in_a_plain_scalar_does_not_hide_later_comments() {
         std::env::remove_var("HEARTH_OPS12_UNSET");
@@ -1058,8 +885,6 @@ mod safe_splice_tests {
         );
     }
 
-    /// ` #` in an unquoted value used to start a comment and truncate the
-    /// secret silently.
     #[test]
     fn a_hash_in_an_unquoted_value_is_kept() {
         let (v, warnings) = parsed(
@@ -1071,7 +896,6 @@ mod safe_splice_tests {
         assert_eq!(get(&v, "password").as_str(), Some("abc #def"));
     }
 
-    /// A newline in a value used to inject new keys.
     #[test]
     fn a_newline_in_a_value_cannot_inject_a_key() {
         let (v, _) = parsed(
@@ -1083,7 +907,6 @@ mod safe_splice_tests {
         assert!(v.get("admin").is_none(), "a key was injected: {v:?}");
     }
 
-    /// A `"` or `\` inside a double-quoted scalar used to break it.
     #[test]
     fn double_quoted_values_are_escaped() {
         let (v, warnings) = parsed(
@@ -1106,9 +929,6 @@ mod safe_splice_tests {
         assert_eq!(get(&v, "password").as_str(), Some("it's"));
     }
 
-    /// A single-quoted YAML string cannot hold a line break verbatim, and a
-    /// value embedded in a longer plain scalar cannot be quoted: both are
-    /// refused rather than spliced unsafely.
     #[test]
     fn values_with_no_safe_spelling_are_refused() {
         std::env::set_var("HEARTH_OPS12_BAD", "a\nb");
@@ -1126,15 +946,12 @@ mod safe_splice_tests {
         }
     }
 
-    /// Safe values are still spliced raw, so numbers stay numbers.
     #[test]
     fn plain_safe_values_keep_their_yaml_type() {
         let (v, _) = parsed("HEARTH_OPS12_PORT", "8443", "port: ${HEARTH_OPS12_PORT}\n");
         assert_eq!(get(&v, "port").as_u64(), Some(8443));
     }
 
-    /// Block-scalar content is text: a leading `'` there opens no quote, and a
-    /// reference on its own line is substituted verbatim.
     #[test]
     fn block_scalar_content_is_text() {
         std::env::remove_var("HEARTH_OPS12_UNSET_BLOCK");

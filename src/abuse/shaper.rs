@@ -1,61 +1,17 @@
-//! Global request shaper (A-2).
-//!
-//! Implements a per-IP + per-realm sliding-window rate limiter that applies to
-//! all public routes. (A-15, its gRPC interceptor, went with the public gRPC
-//! API in 3.0.0.)
-//!
-//! # Defaults (configurable via `security.request_shaper` in `hearth.yaml`)
-//!
-//! | Dimension | Default  | Description                     |
-//! |-----------|----------|---------------------------------|
-//! | IP RPS    | 100      | Requests per second per client  |
-//! | Realm RPS | 1 000    | Requests per second per realm   |
-//! | Window    | 1 second | Sliding window length           |
-//!
-//! The shaper is **on by default**: when `security.request_shaper` is absent
-//! the defaults above apply. `0` in either field disables that dimension, the
-//! same sentinel every other limiter uses.
-//!
-//! # Keys (GA sweep 3, E-1 / E-2 / E-3)
-//!
-//! * The per-IP dimension counts a client under
-//!   [`rate_limit_key`](crate::core::rate_limit_key): IPv4 per address, IPv6 per
-//!   `/64`.
-//! * The per-realm dimension counts a request only when it names a realm — a
-//!   [`RealmKey`]. A request that names none is counted per IP alone. The
-//!   HTTP surface used to count *every* request in one `""` bucket, so ten
-//!   addresses at the per-IP cap spent the whole server's realm budget and
-//!   every other caller answered 429.
-//! * Both maps are [`ExpiringMap`]s: idle windows are swept and the entry
-//!   count is hard-capped, so a caller inventing keys (rotating IPv6 sources,
-//!   random realm names) cannot grow them without bound.
-
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::core::{rate_limit_key, ExpiringMap, LimiterClock, RealmId};
 
-/// Most per-IP windows held at once.
-///
-/// A window lives one second, so this is the number of distinct clients the
-/// shaper can track per second before it starts evicting the soonest-expiring
-/// windows — far above what one node serves.
 pub const SHAPER_IP_CAPACITY: usize = 100_000;
 
-/// Most per-realm windows held at once.
 pub const SHAPER_REALM_CAPACITY: usize = 16_384;
 
-/// Longest realm name the shaper will open a bucket for; matches the realm
-/// name rules in `identity::validation::validate_realm_name`.
 const MAX_REALM_NAME_LEN: usize = 63;
 
-/// Window length.
 const WINDOW: Duration = Duration::from_secs(1);
 
-/// Per-IP and per-realm sliding-window rate limiter.
-///
-/// Shared across every HTTP surface (via `Arc`).
 #[derive(Debug)]
 pub struct RequestShaper {
     config: ShaperConfig,
@@ -63,21 +19,13 @@ pub struct RequestShaper {
     realm_windows: Mutex<ExpiringMap<RealmKey, SlidingWindow>>,
 }
 
-/// Configuration for the request shaper.
 #[derive(Debug, Clone)]
 pub struct ShaperConfig {
-    /// Maximum requests per second per client (IPv4 address, IPv6 `/64`).
-    /// `None` = disabled.
     pub ip_rps: Option<u32>,
-    /// Maximum requests per second per realm. Requests that name no realm are
-    /// not counted in this dimension. `None` = disabled.
     pub realm_rps: Option<u32>,
 }
 
 impl ShaperConfig {
-    /// Builds a config from the operator's `security.request_shaper` values,
-    /// where `0` disables a dimension (the sentinel every limiter shares). A
-    /// literal `Some(0)` would shed every request.
     #[must_use]
     pub fn from_operator(ip_rps: u32, realm_rps: u32) -> Self {
         Self {
@@ -96,27 +44,13 @@ impl Default for ShaperConfig {
     }
 }
 
-/// The realm a request is counted against in the per-realm dimension.
-///
-/// Built only from a value that *can* name a realm: a UUID (an `X-Realm-ID`
-/// header) or a string that is a well-formed
-/// realm name (a `/realms/{name}` path segment). Anything else names no realm
-/// and opens no bucket, so an attacker-chosen header of arbitrary length can
-/// no longer become a map key.
-///
-/// A realm addressed by name and by id is counted in two buckets: the shaper
-/// does not resolve names, because doing so would put a storage read in front
-/// of the limiter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RealmKey {
-    /// A realm named by id.
     Id(RealmId),
-    /// A realm named by its URL name.
     Name(String),
 }
 
 impl RealmKey {
-    /// A realm id header value, or `None` when it is not a UUID.
     #[must_use]
     pub fn from_id_header(value: &str) -> Option<Self> {
         value
@@ -126,8 +60,6 @@ impl RealmKey {
             .map(|id| Self::Id(RealmId::new(id)))
     }
 
-    /// A realm name from a URL path, or `None` when it is not a well-formed
-    /// realm name (1–63 ASCII letters, digits, `-` or `_`).
     #[must_use]
     pub fn from_path_name(name: &str) -> Option<Self> {
         let well_formed = !name.is_empty()
@@ -139,18 +71,13 @@ impl RealmKey {
     }
 }
 
-/// Outcome of a shaper check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShaperOutcome {
-    /// The request may proceed.
     Allow,
-    /// Caller exceeded the per-IP limit; respond 429.
     IpLimited,
-    /// Caller exceeded the per-realm limit; respond 429.
     RealmLimited,
 }
 
-/// One-second sliding window.
 #[derive(Debug)]
 struct SlidingWindow {
     count: u32,
@@ -159,15 +86,12 @@ struct SlidingWindow {
 
 impl SlidingWindow {
     fn new(now: Instant) -> Self {
-        // Start at 0 so the first `increment()` call counts as request 1.
         Self {
             count: 0,
             window_start: now,
         }
     }
 
-    /// Increments counter; returns the new count and the window's expiry.
-    /// Resets on window expiry.
     fn increment(&mut self, now: Instant) -> (u32, Instant) {
         if now.duration_since(self.window_start) >= WINDOW {
             self.count = 1;
@@ -180,14 +104,11 @@ impl SlidingWindow {
 }
 
 impl RequestShaper {
-    /// Creates a shaper with default limits (100 rps/client, 1000 rps/realm).
     #[must_use]
     pub fn new() -> Self {
         Self::with_config(ShaperConfig::default())
     }
 
-    /// Creates a shaper with custom limits.  Disabled dimensions (e.g.
-    /// `ip_rps: None`) are skipped entirely — no map entry is created.
     #[must_use]
     pub fn with_config(config: ShaperConfig) -> Self {
         Self {
@@ -197,8 +118,6 @@ impl RequestShaper {
         }
     }
 
-    /// Creates a no-op shaper (both limits disabled).  Used by the loopback
-    /// load-test boot path and by tests.
     #[must_use]
     pub fn disabled() -> Self {
         Self::with_config(ShaperConfig {
@@ -207,21 +126,11 @@ impl RequestShaper {
         })
     }
 
-    /// Checks whether a request from `peer_ip` naming `realm` is within rate
-    /// limits.
-    ///
-    /// `peer_ip` is counted under its [`rate_limit_key`]. `realm` is `None`
-    /// for a request that names no realm; such a request is limited per IP
-    /// only.
-    ///
-    /// Holds each mutex only for a map lookup + counter increment.
     pub fn check(&self, peer_ip: IpAddr, realm: Option<RealmKey>) -> ShaperOutcome {
         self.check_at(peer_ip, realm, Instant::now())
     }
 
-    /// [`check`](Self::check) at an explicit time (tests drive the clock).
     fn check_at(&self, peer_ip: IpAddr, realm: Option<RealmKey>, now: Instant) -> ShaperOutcome {
-        // Per-IP check.
         if let Some(ip_limit) = self.config.ip_rps {
             let count = self
                 .ip_windows
@@ -238,7 +147,6 @@ impl RequestShaper {
             }
         }
 
-        // Per-realm check — only for a request that names a realm.
         if let (Some(realm_limit), Some(realm)) = (self.config.realm_rps, realm) {
             let count = self
                 .realm_windows
@@ -253,7 +161,6 @@ impl RequestShaper {
         ShaperOutcome::Allow
     }
 
-    /// Number of realm buckets currently held (observability / test support).
     #[must_use]
     pub fn realm_bucket_count(&self) -> usize {
         self.realm_windows
@@ -262,7 +169,6 @@ impl RequestShaper {
             .len()
     }
 
-    /// Number of per-IP buckets currently held (observability / test support).
     #[must_use]
     pub fn ip_bucket_count(&self) -> usize {
         self.ip_windows
@@ -330,7 +236,6 @@ mod tests {
             shaper.check(loopback(), name("r1")),
             ShaperOutcome::RealmLimited
         );
-        // Different realm still passes.
         assert_eq!(shaper.check(loopback(), name("r2")), ShaperOutcome::Allow);
     }
 
@@ -341,8 +246,6 @@ mod tests {
             assert_eq!(shaper.check(loopback(), name("any")), ShaperOutcome::Allow);
         }
     }
-
-    // ── E-1: a request naming no realm is never realm-limited ───────────────
 
     #[test]
     fn requests_naming_no_realm_share_no_realm_bucket() {
@@ -378,8 +281,6 @@ mod tests {
         let cfg = ShaperConfig::from_operator(7, 9);
         assert_eq!((cfg.ip_rps, cfg.realm_rps), (Some(7), Some(9)));
     }
-
-    // ── E-2: the maps shrink after their windows expire, and are capped ─────
 
     #[test]
     fn idle_windows_are_swept_after_expiry() {
@@ -429,8 +330,6 @@ mod tests {
             shaper.realm_bucket_count()
         );
     }
-
-    // ── E-3: IPv6 is counted per /64 ─────────────────────────────────────────
 
     #[test]
     fn ipv6_addresses_in_one_slash64_share_the_per_ip_budget() {

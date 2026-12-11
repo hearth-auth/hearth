@@ -1,40 +1,3 @@
-//! Cloudflare Turnstile reference adapter for [`CaptchaProvider`] (P-1 — HEA-1202).
-//!
-//! # Module contents
-//!
-//! | Item | Purpose |
-//! |------|---------|
-//! | [`TurnstileConfig`] | Construction-time configuration for the adapter |
-//! | [`TurnstileCaptchaProvider`] | Implements [`CaptchaProvider`] via Cloudflare Turnstile |
-//!
-//! # Wiring
-//!
-//! Configure under `security.captcha` in `hearth.yaml`:
-//!
-//! ```yaml
-//! security:
-//!   captcha:
-//!     provider: turnstile
-//!     turnstile:
-//!       site_key: "0x4AAAAAAA..."
-//!       secret_key: "0x4AAAAAAA..."   # or set HEARTH_TURNSTILE_SECRET_KEY
-//! ```
-//!
-//! Then pass `Arc::new(TurnstileCaptchaProvider::new(config))` to
-//! `WebState::with_captcha_provider()`.
-//!
-//! # Failure mode: fail-open
-//!
-//! Per §6.1 of the abuse-prevention plan: transport errors, DNS failures, and
-//! Cloudflare API timeouts return `true` (allow) so legitimate users are never
-//! blocked while Cloudflare is unavailable. A `tracing::warn` event is emitted
-//! on every fail-open so operators can detect the condition in their logs.
-//!
-//! The one fail-**closed** case: an empty response token.  An empty string
-//! cannot be a valid Turnstile response and is almost certainly a programmatic
-//! caller (bot) bypassing the widget.  We return `false` immediately without
-//! hitting the Cloudflare API.
-
 use std::net::IpAddr;
 
 use serde::Deserialize;
@@ -42,57 +5,19 @@ use tracing::warn;
 
 use crate::abuse::challenge::CaptchaProvider;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Default verify URL
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Default Cloudflare Turnstile siteverify endpoint.
 const TURNSTILE_VERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Configuration
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Construction-time configuration for [`TurnstileCaptchaProvider`].
-///
-/// Created from `security.captcha.turnstile` in `hearth.yaml` (see
-/// [`crate::config::types::TurnstileYaml`]).
 #[derive(Debug, Clone)]
 pub struct TurnstileConfig {
-    /// Cloudflare Turnstile **site key** (public — safe to embed in HTML).
     pub site_key: String,
-    /// Cloudflare Turnstile **secret key** (private — MUST NOT be sent to clients).
     pub secret_key: String,
-    /// Siteverify endpoint override.  Defaults to the Cloudflare production URL.
-    /// Set to a local URL in tests to avoid real network calls.
     pub verify_url: String,
 }
 
-/// Connect timeout for a Turnstile siteverify call.
 const TURNSTILE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Total request timeout for a Turnstile siteverify call.
-///
-/// Tighter than the provider-egress defaults because this sits on the login
-/// path: a slow verify is a slow login for every user behind the challenge.
 const TURNSTILE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Builds the `ureq` config for a Turnstile siteverify call.
-///
-/// # Task 26.37
-///
-/// The call used bare `ureq::post`, and ureq 3.3.0's `Timeouts::default()`
-/// leaves every field `None` except `await_100`. The handler's fail-open arm
-/// is a deliberate availability choice, but without a bound it never fires:
-/// a siteverify endpoint that accepts the connection and then stops answering
-/// holds the login request open instead of failing open.
-///
-/// This deliberately does NOT assert `https_only`, unlike the email and HIBP
-/// transports. `TurnstileConfig::verify_url` is a public field that defaults
-/// to the https constant but is not constrained to it — the provider's own
-/// tests point it at an `http://` loopback address. Asserting https here would
-/// be a behaviour change dressed up as a timeout fix, and the comment claiming
-/// the constructor enforces it would have been false.
 fn turnstile_agent_config() -> ureq::config::Config {
     ureq::config::Config::builder()
         .timeout_connect(Some(TURNSTILE_CONNECT_TIMEOUT))
@@ -102,7 +27,6 @@ fn turnstile_agent_config() -> ureq::config::Config {
 }
 
 impl TurnstileConfig {
-    /// Builds a production config using the official Cloudflare verify endpoint.
     #[must_use]
     pub fn new(site_key: String, secret_key: String) -> Self {
         Self {
@@ -113,45 +37,17 @@ impl TurnstileConfig {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Turnstile response type (internal)
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[derive(Deserialize)]
 struct TurnstileVerifyResponse {
     success: bool,
-    /// Included for diagnostics; not surfaced to clients.
     #[serde(default, rename = "error-codes")]
     #[allow(dead_code)]
     error_codes: Vec<String>,
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TurnstileCaptchaProvider
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Cloudflare Turnstile CAPTCHA provider (P-1 reference adapter).
-///
-/// Implements [`CaptchaProvider`]:
-///
-/// - `widget_html()` returns a pre-built `<script>` + `<div>` pair embedding
-///   the site key.  The string is computed once at construction and served from
-///   a `String` field, so subsequent calls are zero-allocation.
-/// - `verify()` POSTs the response token to Cloudflare's siteverify API using
-///   the blocking `ureq` client.  The caller (form handler) MUST invoke this
-///   via `tokio::task::spawn_blocking` to avoid blocking the Tokio event loop.
-///
-/// # Security
-///
-/// The `secret_key` is stored in memory and is never exposed via `Debug`,
-/// `Display`, or any derived trait.  `widget_html()` only embeds the
-/// (public) `site_key`.
 pub struct TurnstileCaptchaProvider {
-    /// Secret key for server-side verification.  Not `pub`, never logged.
     secret_key: String,
-    /// Siteverify API URL.
     verify_url: String,
-    /// Pre-built widget HTML (allocated once at construction).
     widget_html: String,
 }
 
@@ -165,9 +61,6 @@ impl std::fmt::Debug for TurnstileCaptchaProvider {
 }
 
 impl TurnstileCaptchaProvider {
-    /// Constructs a new adapter from the given config.
-    ///
-    /// Pre-builds the widget HTML so `widget_html()` is allocation-free.
     #[must_use]
     pub fn new(config: TurnstileConfig) -> Self {
         let widget_html = build_widget_html(&config.site_key);
@@ -184,24 +77,10 @@ impl CaptchaProvider for TurnstileCaptchaProvider {
         &self.widget_html
     }
 
-    /// The widget script and its challenge frame load from Cloudflare.
     fn csp_origins(&self) -> &[&'static str] {
         &["https://challenges.cloudflare.com"]
     }
 
-    /// Verifies a Turnstile response token against the Cloudflare siteverify API.
-    ///
-    /// # Blocking
-    ///
-    /// This method performs a synchronous HTTP POST via `ureq`.  Call it inside
-    /// `tokio::task::spawn_blocking` from async handlers.
-    ///
-    /// # Fail-open / fail-closed
-    ///
-    /// - Empty `token` → returns `false` (fail-closed: no widget was shown or
-    ///   a bot bypassed it).
-    /// - Transport error or malformed API response → returns `true` (fail-open:
-    ///   Cloudflare unavailable should not block legitimate users).
     fn verify(&self, token: &str, ip: IpAddr) -> bool {
         if token.is_empty() {
             warn!("turnstile: empty token submitted — failing closed");
@@ -214,11 +93,6 @@ impl CaptchaProvider for TurnstileCaptchaProvider {
             "remoteip": ip.to_string(),
         });
 
-        // Task 26.37: ureq 3.3.0 defaults to NO timeouts, and this verify sits
-        // on the login path — a siteverify endpoint that accepts the connection
-        // and then stops answering would hold the request open indefinitely.
-        // The fail-open below is a deliberate availability choice; without a
-        // bound it never actually fires.
         let agent = ureq::Agent::new_with_config(turnstile_agent_config());
         let result = agent
             .post(&self.verify_url)
@@ -255,17 +129,6 @@ impl CaptchaProvider for TurnstileCaptchaProvider {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Widget HTML builder
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Builds the Turnstile widget HTML snippet for a given site key.
-///
-/// Inserted verbatim into login/registration templates at the
-/// `<!-- captcha-widget-slot -->` comment.  The snippet loads the Turnstile
-/// JavaScript and renders the interactive widget; Cloudflare's JS populates a
-/// hidden `cf-turnstile-response` field that the form submits as `captcha_token`.
-/// HTML-escapes a string for safe embedding as an HTML attribute value (WEB-005).
 fn html_attr_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -281,22 +144,10 @@ fn build_widget_html(site_key: &str) -> String {
     )
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod egress_bound_tests {
     use super::*;
 
-    /// Task 26.37 — the fail-open arm cannot fire if nothing ever times out.
-    ///
-    /// The siteverify call used bare `ureq::post`, and ureq 3.3.0's
-    /// `Timeouts::default()` leaves every field `None` except `await_100`.
-    /// The handler's fail-open branch is a deliberate availability choice, but
-    /// a verify endpoint that accepts the connection and then stops answering
-    /// held the login request open instead of failing open — the opposite of
-    /// what the branch was written for.
     #[test]
     fn turnstile_agent_config_bounds_both_timeouts() {
         let timeouts = turnstile_agent_config().timeouts();
@@ -337,8 +188,6 @@ mod tests {
         }
     }
 
-    // ── NoopCaptchaProvider ──────────────────────────────────────────────────
-
     #[test]
     fn noop_widget_empty() {
         assert_eq!(NoopCaptchaProvider.widget_html(), "");
@@ -349,8 +198,6 @@ mod tests {
         assert!(NoopCaptchaProvider.verify("", ip(1)));
         assert!(NoopCaptchaProvider.verify("token", ip(1)));
     }
-
-    // ── widget_html ──────────────────────────────────────────────────────────
 
     #[test]
     fn widget_contains_site_key() {
@@ -378,8 +225,6 @@ mod tests {
         assert!(p.widget_html().contains("captcha_token"));
     }
 
-    // ── verify() ─────────────────────────────────────────────────────────────
-
     #[test]
     fn verify_empty_token_fails_closed() {
         let p = TurnstileCaptchaProvider::new(unreachable_config());
@@ -397,8 +242,6 @@ mod tests {
             "transport failure must fail-open"
         );
     }
-
-    // ── Debug does not leak secret_key ───────────────────────────────────────
 
     #[test]
     fn debug_does_not_expose_secret_key() {

@@ -1,44 +1,15 @@
-//! Audit engine error types.
-
 use std::fmt;
 
-/// Errors originating from the audit engine.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AuditError {
-    /// The audit log integrity check failed (tamper detected).
-    IntegrityViolation {
-        /// Description of the integrity failure.
-        reason: String,
-    },
-    /// An error from the underlying storage layer.
+    IntegrityViolation { reason: String },
     Storage(Box<dyn std::error::Error + Send + Sync>),
-    /// Serialization or deserialization failed.
-    Serialization {
-        /// Description of the serialization failure.
-        reason: String,
-    },
-    /// The audit engine does not support the merged-append path.
-    ///
-    /// Callers of [`crate::audit::AuditEngine::with_pending_append`] that
-    /// receive this error must fall back to two separate writes: their own
-    /// storage write followed by a call to
-    /// [`crate::audit::AuditEngine::append`].
+    Serialization { reason: String },
     MergedAppendNotSupported,
 
-    /// The event names a realm that does not exist, and the engine was built
-    /// with [`crate::audit::EmbeddedAuditEngine::with_known_realms_only`].
-    /// Nothing was written (#581).
     UnknownRealm,
-    /// The query itself is malformed and was refused without touching storage.
-    ///
-    /// Today the only such case is a reversed time window
-    /// (`start_time > end_time`), which builds a reversed storage scan window.
-    /// That used to abort the whole multi-tenant process (audit §4.9#7).
-    InvalidQuery {
-        /// Operator-facing description. MUST NOT contain event contents.
-        reason: String,
-    },
+    InvalidQuery { reason: String },
 }
 
 impl fmt::Display for AuditError {

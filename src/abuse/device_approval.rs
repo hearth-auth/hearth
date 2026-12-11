@@ -1,39 +1,3 @@
-//! Brute-force guard for the RFC 8628 device-approval endpoint
-//! (task 22.26, audit 2026-08-28 §4.25#4).
-//!
-//! `POST /ui/device` takes a user code typed off a screen. A user code is 8
-//! characters from a 28-symbol alphabet, so the whole space is `28^8 ≈ 3.8e11`
-//! — but an attacker does not have to find a *specific* code, only **any**
-//! code that is currently pending in the realm. With no attempt ceiling an
-//! authenticated user could grind the live-code set at whatever rate the
-//! server would serve, and every hit approves a device the attacker controls.
-//!
-//! This guard is composed from the two rate-limiting primitives the codebase
-//! already has rather than a third hand-rolled one:
-//!
-//! * [`RequestShaper`] — per-IP and per-realm sliding-window RPS, the same
-//!   shaper that fronts the public routes. It bounds the *rate* of guesses.
-//! * [`AdaptiveBackoffStore`] — escalating lockout (1 min → 5 min → 30 min →
-//!   24 h) keyed by an arbitrary string. It bounds the *total* number of
-//!   guesses: after [`DeviceApprovalConfig::max_attempts`] wrong codes the key
-//!   is locked, and each subsequent burst locks it for longer.
-//!
-//! The only new state here is the per-key wrong-code counter that decides when
-//! to hand a lockout to the backoff store.
-//!
-//! # Keying
-//!
-//! `/ui/device` requires an authenticated session, so the lockout key is the
-//! `realm:user` pair — the identity that would end up owning the approved
-//! device. The shaper is keyed on the peer IP so a single host cannot spread
-//! a fast grind across many accounts.
-//!
-//! # Failure mode
-//!
-//! Fail-closed on the attempt ceiling (a locked key is refused) and fail-open
-//! when the guard is explicitly [`DeviceApprovalGuard::disabled`], which
-//! mirrors how the shaper and backoff store behave when unconfigured.
-
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -43,28 +7,18 @@ use crate::abuse::backoff::{AdaptiveBackoffStore, BackoffConfig, BackoffOutcome}
 use crate::abuse::shaper::{RealmKey, RequestShaper, ShaperConfig, ShaperOutcome};
 use crate::core::RealmId;
 
-/// Tuning for [`DeviceApprovalGuard`].
 #[derive(Debug, Clone)]
 pub struct DeviceApprovalConfig {
-    /// Consecutive wrong user codes tolerated before the key is locked out.
-    ///
-    /// `None` disables the attempt ceiling (fail-open).
     pub max_attempts: Option<u32>,
-    /// Request shaping applied to the approval endpoint itself.
     pub shaper: ShaperConfig,
-    /// Escalating lockout schedule applied once `max_attempts` is exceeded.
     pub backoff: BackoffConfig,
 }
 
 impl Default for DeviceApprovalConfig {
     fn default() -> Self {
         Self {
-            // Five wrong codes is well beyond a human mistyping an 8-character
-            // code off a TV screen and far below anything useful for a grind.
             max_attempts: Some(5),
             shaper: ShaperConfig {
-                // Much tighter than the global 100 rps: nobody types user codes
-                // at five per second.
                 ip_rps: Some(5),
                 realm_rps: Some(50),
             },
@@ -73,66 +27,43 @@ impl Default for DeviceApprovalConfig {
     }
 }
 
-/// What the caller should do with an approval request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceApprovalDecision {
-    /// Proceed with the approval attempt.
     Allow,
-    /// Too many requests per second from this IP or realm — respond 429.
     RateLimited,
-    /// The attempt ceiling was exceeded; the key is locked until `until`.
-    LockedOut {
-        /// When the lockout expires.
-        until: Instant,
-        /// 1-based offense level that produced this lockout.
-        offense_level: u32,
-    },
+    LockedOut { until: Instant, offense_level: u32 },
 }
 
-/// How long a wrong-code count below the ceiling is kept with no new wrong
-/// code (#581). After that the key starts again from zero, as it does after a
-/// correct code. A lockout is not affected: the backoff store keeps it.
 const FAILURE_MEMORY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The counter-map size at which a wrong code first sweeps out the forgotten
-/// counts. After a sweep, the next one waits until the map is twice as large,
-/// so the sweep costs a constant amount per wrong code.
 const PRUNE_FLOOR: usize = 1024;
 
-/// One key's wrong codes since its last success or lockout.
 #[derive(Debug, Clone, Copy)]
 struct FailureCount {
     count: u32,
     last: Instant,
 }
 
-/// The per-key wrong-code counters and the map size that triggers the next
-/// sweep of forgotten counts.
 #[derive(Debug)]
 struct FailureCounts {
     map: HashMap<String, FailureCount>,
     prune_at: usize,
 }
 
-/// Composed rate + attempt guard for the device-approval endpoint.
 #[derive(Debug)]
 pub struct DeviceApprovalGuard {
     config: DeviceApprovalConfig,
     shaper: RequestShaper,
     backoff: AdaptiveBackoffStore,
-    /// Consecutive wrong codes per key since the last success or lockout,
-    /// forgotten after [`FAILURE_MEMORY`] with no new wrong code.
     failures: Mutex<FailureCounts>,
 }
 
 impl DeviceApprovalGuard {
-    /// Builds a guard with the default limits (5 attempts, 5 rps/IP).
     #[must_use]
     pub fn new() -> Self {
         Self::with_config(DeviceApprovalConfig::default())
     }
 
-    /// Builds a guard with caller-supplied limits.
     #[must_use]
     pub fn with_config(config: DeviceApprovalConfig) -> Self {
         Self {
@@ -146,8 +77,6 @@ impl DeviceApprovalGuard {
         }
     }
 
-    /// Builds a fully disabled (fail-open) guard. Intended for tests that are
-    /// not exercising the guard itself.
     #[must_use]
     pub fn disabled() -> Self {
         Self::with_config(DeviceApprovalConfig {
@@ -163,10 +92,6 @@ impl DeviceApprovalGuard {
         })
     }
 
-    /// Gate an approval attempt before any storage lookup.
-    ///
-    /// `key` identifies the actor whose attempts are being counted (the
-    /// `realm:user` pair); `peer_ip` and `realm_id` feed the shaper.
     pub fn check(&self, key: &str, peer_ip: IpAddr, realm_id: &RealmId) -> DeviceApprovalDecision {
         if let BackoffOutcome::Locked {
             until,
@@ -189,16 +114,10 @@ impl DeviceApprovalGuard {
         }
     }
 
-    /// Records one wrong user code for `key`.
-    ///
-    /// Returns [`DeviceApprovalDecision::LockedOut`] on the attempt that trips
-    /// the ceiling, so the caller can surface the lockout immediately rather
-    /// than on the next request.
     pub fn record_failure(&self, key: &str) -> DeviceApprovalDecision {
         self.record_failure_at(key, Instant::now())
     }
 
-    /// [`Self::record_failure`] at `now`.
     fn record_failure_at(&self, key: &str, now: Instant) -> DeviceApprovalDecision {
         let Some(max) = self.config.max_attempts else {
             return DeviceApprovalDecision::Allow;
@@ -227,8 +146,6 @@ impl DeviceApprovalGuard {
             entry.last = now;
             let tripped = entry.count >= max;
             if tripped {
-                // The lockout itself now carries the state; drop the counter so
-                // the next window starts clean.
                 counts.map.remove(key);
             }
             tripped
@@ -249,10 +166,6 @@ impl DeviceApprovalGuard {
         DeviceApprovalDecision::Allow
     }
 
-    /// Clears the consecutive-failure counter for `key` after a correct code.
-    ///
-    /// The *offense* history in the backoff store is deliberately left alone:
-    /// one lucky hit must not reset an attacker's escalation ladder.
     pub fn record_success(&self, key: &str) {
         self.failures
             .lock()
@@ -261,7 +174,6 @@ impl DeviceApprovalGuard {
             .remove(key);
     }
 
-    /// Seconds a caller should wait, for a `Retry-After` header.
     #[must_use]
     pub fn retry_after_secs(until: Instant) -> u64 {
         until
@@ -291,9 +203,6 @@ mod tests {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     }
 
-    // #581: a wrong-code count below the ceiling is forgotten after a day
-    // with no new wrong code, as a correct code forgets it.
-
     #[test]
     fn a_wrong_code_count_is_forgotten_after_a_day() {
         let guard = attempt_only_guard(3);
@@ -301,8 +210,6 @@ mod tests {
         guard.record_failure_at("realm:user", t0);
         guard.record_failure_at("realm:user", t0);
 
-        // Two wrong codes a day ago and one now: the old two are forgotten,
-        // so this is the first, not the third.
         assert_eq!(
             guard.record_failure_at("realm:user", t0 + FAILURE_MEMORY),
             DeviceApprovalDecision::Allow,
@@ -340,8 +247,6 @@ mod tests {
         );
     }
 
-    /// A guard with a generous shaper so the attempt ceiling — not the RPS
-    /// limit — is what the test observes.
     fn attempt_only_guard(max_attempts: u32) -> DeviceApprovalGuard {
         DeviceApprovalGuard::with_config(DeviceApprovalConfig {
             max_attempts: Some(max_attempts),
@@ -368,12 +273,10 @@ mod tests {
                 "attempt {i} must not trip the ceiling"
             );
         }
-        // The 5th wrong code trips it.
         assert!(matches!(
             guard.record_failure("realm:user"),
             DeviceApprovalDecision::LockedOut { .. }
         ));
-        // And the 6th request is refused before any lookup happens.
         assert!(matches!(
             guard.check("realm:user", ip(), &realm()),
             DeviceApprovalDecision::LockedOut { .. }
@@ -402,7 +305,6 @@ mod tests {
         guard.record_failure("k");
         guard.record_failure("k");
         guard.record_success("k");
-        // Counter restarted: two more failures must not trip the ceiling.
         assert_eq!(guard.record_failure("k"), DeviceApprovalDecision::Allow);
         assert_eq!(guard.record_failure("k"), DeviceApprovalDecision::Allow);
         assert_eq!(

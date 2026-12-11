@@ -1,33 +1,15 @@
-//! The last-successful-backup markers in the data directory (#648).
-//!
-//! Each successful backup writes the time it completed to a small file in the
-//! data directory: `POST /admin/backup` writes `backup-last-success-online`,
-//! and the offline `hearth backup create` writes `backup-last-success-offline`.
-//! The server reads both files at each `/metrics` scrape, so the
-//! `hearth_backup_last_success_timestamp_seconds` gauge also covers a backup
-//! that ran while the server was stopped.
-//!
-//! Each file holds the Unix time in seconds as decimal text and a newline.
-//! A write goes to a temporary file first and is then renamed over the
-//! marker, so a reader never sees a half-written time.
-
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Which backup path completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupSource {
-    /// `POST /admin/backup` on a running server.
     Online,
-    /// `hearth backup create` against a stopped server's data directory.
     Offline,
 }
 
 impl BackupSource {
-    /// Every source, in the order the metric exports them.
     pub const ALL: [Self; 2] = [Self::Online, Self::Offline];
 
-    /// The `source` label value of the metric.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -44,18 +26,11 @@ impl BackupSource {
     }
 }
 
-/// The marker file of `source` in `data_dir`.
 #[must_use]
 pub fn marker_path(data_dir: &Path, source: BackupSource) -> PathBuf {
     data_dir.join(source.file_name())
 }
 
-/// Records that a backup of `source` completed at `at`.
-///
-/// # Errors
-///
-/// Fails if the marker cannot be written or renamed into place. The caller
-/// logs the error: the backup itself succeeded.
 pub fn record_success(
     data_dir: &Path,
     source: BackupSource,
@@ -63,8 +38,6 @@ pub fn record_success(
 ) -> std::io::Result<()> {
     let secs = at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let target = marker_path(data_dir, source);
-    // A unique temporary name, so two online backups that complete together
-    // do not write the same temporary file.
     let tmp = data_dir.join(format!(
         ".{}.{}.{}.tmp",
         source.file_name(),
@@ -79,8 +52,6 @@ pub fn record_success(
     Ok(())
 }
 
-/// The Unix time in seconds of the last successful backup of `source`, or
-/// `None` if no backup of that source completed or the marker is unreadable.
 #[must_use]
 pub fn last_success(data_dir: &Path, source: BackupSource) -> Option<u64> {
     std::fs::read_to_string(marker_path(data_dir, source))

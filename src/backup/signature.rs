@@ -1,18 +1,3 @@
-//! Detached Ed25519 manifest signatures (A-30) and the restore-time policy
-//! that decides whether an archive's authenticity must be proven.
-//!
-//! An archive is encrypted and checksummed, but neither proves *who* produced
-//! it: the checksums live in the very manifest an attacker would rewrite, and
-//! the encryption passphrase is shared by everyone who can run a restore. The
-//! detached signature over [`BackupManifest::canonical_bytes`] is the only
-//! authenticity check, and since the manifest carries a SHA-256 of every
-//! member, signing the manifest signs the whole archive.
-//!
-//! Restore is **fail-closed**: an archive is applied only when it verifies
-//! against a configured `security.backup.verify_key`, unless the operator
-//! explicitly opts out (`hearth backup restore --allow-unsigned`) or the
-//! server runs in dev mode. See [`check_restore_signature`].
-
 use std::path::Path;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -26,42 +11,17 @@ use crate::backup::{BackupArchive, BackupError, BackupManifest};
 const PEM_BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
 const PEM_END: &str = "-----END PRIVATE KEY-----";
 
-/// The DER header of a PKCS#8 v1 Ed25519 private key (RFC 8410): version 0,
-/// the algorithm id 1.3.101.112, and the OCTET STRING that holds the 32-byte
-/// seed. `openssl genpkey -algorithm ed25519` writes this form.
 const PKCS8_V1_ED25519_HEADER: [u8; 16] = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ];
 
-/// Outcome of a successful [`check_restore_signature`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SignatureCheck {
-    /// The manifest carried a signature that verified against the configured key.
     Verified,
-    /// No verify key is configured and the caller explicitly allowed an
-    /// unauthenticated restore. The archive's origin has NOT been checked.
     UnverifiedAllowed,
 }
 
-/// Decides whether an archive may be restored, based on its detached manifest
-/// signature.
-///
-/// | verify key | archive signature | `allow_unsigned` | result |
-/// |------------|-------------------|------------------|--------|
-/// | configured | valid             | any              | `Verified` |
-/// | configured | absent            | any              | [`BackupError::SignatureMissing`] |
-/// | configured | invalid           | any              | [`BackupError::SignatureInvalid`] |
-/// | absent     | any               | `false`          | [`BackupError::VerifyKeyNotConfigured`] |
-/// | absent     | any               | `true`           | `UnverifiedAllowed` |
-///
-/// A configured key is authoritative: `allow_unsigned` does not let an unsigned
-/// or badly signed archive past it. The opt-in exists for deployments that have
-/// no key at all, never to downgrade one that has.
-///
-/// # Errors
-///
-/// See the table above.
 pub fn check_restore_signature(
     manifest: &BackupManifest,
     verify_key: Option<&[u8; 32]>,
@@ -77,12 +37,6 @@ pub fn check_restore_signature(
     }
 }
 
-/// Verifies the manifest's detached signature against `public_key`.
-///
-/// # Errors
-///
-/// [`BackupError::SignatureMissing`] when the manifest carries no signature,
-/// [`BackupError::SignatureInvalid`] when it does not verify.
 pub fn verify_manifest_signature(
     manifest: &BackupManifest,
     public_key: &[u8; 32],
@@ -102,24 +56,11 @@ pub fn verify_manifest_signature(
         .map_err(|_| BackupError::SignatureInvalid("Ed25519 verification failed".into()))
 }
 
-/// Ed25519 private key used to sign backup manifests.
-///
-/// Deliberately implements neither `Debug` nor `Display`.
 pub struct BackupSigningKey {
     pair: Ed25519KeyPair,
 }
 
 impl BackupSigningKey {
-    /// Generates a fresh key and returns it with its PEM (`PRIVATE KEY`,
-    /// PKCS#8 v1) encoding, which is what [`Self::from_pem`] reads back.
-    ///
-    /// The key is PKCS#8 v1, as `openssl genpkey` writes it. ring's
-    /// `generate_pkcs8` writes v2 (RFC 5958), which OpenSSL 3.0 cannot read
-    /// (#690).
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Crypto`] when the system RNG fails.
     pub fn generate() -> Result<(Self, Zeroizing<String>), BackupError> {
         let mut seed = Zeroizing::new([0u8; 32]);
         ring::rand::SystemRandom::new()
@@ -135,7 +76,6 @@ impl BackupSigningKey {
         pem.push_str(PEM_BEGIN);
         pem.push('\n');
         for chunk in b64.as_bytes().chunks(64) {
-            // Base64 output is ASCII, so every 64-byte chunk is valid UTF-8.
             pem.push_str(&String::from_utf8_lossy(chunk));
             pem.push('\n');
         }
@@ -144,13 +84,6 @@ impl BackupSigningKey {
         Ok((Self { pair }, pem))
     }
 
-    /// Parses a PEM-encoded PKCS#8 Ed25519 private key — either the file
-    /// written by `hearth backup keygen` or one from
-    /// `openssl genpkey -algorithm ed25519`.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::SigningKeyInvalid`] when the text is not such a key.
     pub fn from_pem(pem: &str) -> Result<Self, BackupError> {
         let text = pem.trim();
         let body = text
@@ -174,18 +107,11 @@ impl BackupSigningKey {
         Ok(Self { pair })
     }
 
-    /// The base64url (no padding) public key: the value for
-    /// `security.backup.verify_key`.
     #[must_use]
     pub fn verify_key_b64(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.pair.public_key().as_ref())
     }
 
-    /// Signs `manifest` in place, setting `detached_signature_b64`.
-    ///
-    /// # Errors
-    ///
-    /// [`BackupError::Serialization`] if the manifest cannot be serialized.
     pub fn sign_manifest(&self, manifest: &mut BackupManifest) -> Result<(), BackupError> {
         let canonical = manifest.canonical_bytes()?;
         let sig = self.pair.sign(&canonical);
@@ -194,30 +120,11 @@ impl BackupSigningKey {
     }
 }
 
-/// Re-writes the archive at `input` to `output` with a signed manifest.
-///
-/// The archive's checksums are verified first, which catches corruption and a
-/// member changed without updating the manifest. It does **not** catch
-/// tampering: the manifest being signed is the unsigned one that carries those
-/// checksums, so anyone who replaced a member can have updated its checksum as
-/// well, and this function would then sign the replacement. The signature is a
-/// statement about origin that only the caller can make — sign only archives
-/// obtained over a trusted channel. `output` may equal `input`; the new archive
-/// is written to a temporary file beside `output` and renamed over it only once
-/// complete.
-///
-/// # Errors
-///
-/// Any integrity error from [`crate::backup::ArchiveReader::verify_checksums`],
-/// or an I/O error writing the new archive.
 pub fn sign_archive(
     input: &Path,
     output: &Path,
     key: &BackupSigningKey,
 ) -> Result<(), BackupError> {
-    // A private copy, so the members re-added below are the ones just
-    // verified: `finish_signed` re-checksums whatever it is given, so a member
-    // swapped at `input` between the two passes would otherwise be signed.
     let reader = BackupArchive::open_private_copy(input)?;
     reader.verify_checksums()?;
 
@@ -235,7 +142,6 @@ pub fn sign_archive(
         if path == "manifest.json" {
             continue;
         }
-        // Copied as it is read: a member is never held whole (#866).
         let size = entry.header().size()?;
         writer.add_reader(&path, size, &mut entry)?;
     }
@@ -273,8 +179,6 @@ mod tests {
             .expect("verify key is 32 bytes")
     }
 
-    // ── the restore policy ───────────────────────────────────────────────
-
     #[test]
     fn unsigned_archive_without_a_verify_key_is_refused_by_default() {
         let err = check_restore_signature(&manifest(), None, false)
@@ -292,8 +196,6 @@ mod tests {
 
     #[test]
     fn signed_archive_without_a_verify_key_is_still_refused_by_default() {
-        // A signature nobody can check proves nothing: without a key the
-        // archive is exactly as unauthenticated as an unsigned one.
         let k = key();
         let mut m = manifest();
         k.sign_manifest(&mut m).expect("sign");
@@ -366,15 +268,10 @@ mod tests {
         assert!(matches!(err, BackupError::SignatureInvalid(_)), "{err}");
     }
 
-    // ── key handling ─────────────────────────────────────────────────────
-
-    /// A key that `openssl genpkey -algorithm ed25519` wrote: PKCS#8 v1, with no
-    /// public key.
     const OPENSSL_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
         MC4CAQAwBQYDK2VwBCIEIBJga6BJyucFOXunA+oAB3JEXBR0Q+ZWepPJ0QZdsprJ\n\
         -----END PRIVATE KEY-----\n";
 
-    /// The DER in a PEM `PRIVATE KEY` block.
     fn pem_der(pem: &str) -> Vec<u8> {
         let body: String = pem
             .lines()
@@ -386,10 +283,6 @@ mod tests {
 
     #[test]
     fn generated_key_has_the_pkcs8_form_that_openssl_writes() {
-        // PKCS#8 v2 (RFC 5958: version 1, with the public key) is what ring
-        // writes, and OpenSSL 3.0 (Ubuntu 24.04) cannot read it, so an operator
-        // could not use the key file with openssl (#690). `openssl genpkey`
-        // writes v1 (RFC 8410): version 0 and the 32-byte seed only.
         let (k, pem) = BackupSigningKey::generate().expect("generate");
         let der = pem_der(&pem);
         let openssl = pem_der(OPENSSL_PEM);
@@ -422,7 +315,6 @@ mod tests {
 
     #[test]
     fn openssl_style_unversioned_pkcs8_is_accepted() {
-        // Derived independently: `openssl pkey -pubout -outform DER | tail -c 32 | basenc --base64url`.
         const OPENSSL_PUB: &str = "5settUVm3ZDqg9RWtbbLjmbA1RK2KOvVu_PmihsFk-8";
         let k = BackupSigningKey::from_pem(OPENSSL_PEM).expect("openssl key");
         assert_eq!(k.verify_key_b64(), OPENSSL_PUB);
@@ -435,8 +327,6 @@ mod tests {
             .expect("not a key");
         assert!(matches!(err, BackupError::SigningKeyInvalid(_)), "{err}");
     }
-
-    // ── re-signing an existing archive ───────────────────────────────────
 
     fn write_unsigned_archive(path: &Path) {
         let mut w = BackupArchive::create(path).expect("create");
@@ -487,8 +377,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let src = dir.path().join("in.hearth-backup");
         let dst = dir.path().join("out.hearth-backup");
-        // Hand-pack an archive whose manifest checksums the member wrongly —
-        // `ArchiveWriter` would compute the right checksum, so bypass it.
         let mut bad = manifest();
         bad.checksums
             .insert("realms/acme/users.ndjson".into(), "00".repeat(32));

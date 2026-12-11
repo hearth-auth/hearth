@@ -1,83 +1,21 @@
-//! Start-up liveness registry for security-relevant configuration keys.
-//!
-//! Audit 2026-08-28 §1A item 5, §9 item 2 (task 20.17).
-//!
-//! # The class of defect this closes
-//!
-//! `security.http2.max_concurrent_streams` parses, validates, lands in
-//! [`SecurityYaml`](super::types::SecurityYaml) — and is then never read: the
-//! HTTP/2 rapid-reset caps come from compiled-in constants in
-//! `protocol::http`. An operator who tightens that knob after a CVE advisory
-//! gets a clean boot, a clean `hearth config validate`, and no change in
-//! behaviour. `storage.fsync` had the same shape, and so did
-//! `security.reserved_slugs` when the `security:` block was omitted. A field
-//! reaching the domain struct is *not* evidence that anything consumes it.
-//!
-//! # The mechanism
-//!
-//! [`SECURITY_KEYS`] names every leaf key an operator can write under
-//! `security:`, and `AUTH_KEYS` does the same for `auth:` (task 25.25 — the
-//! `security.*` boundary was arbitrary, and widening it immediately found
-//! `auth.session_ttl` reaching `RealmConfig` and being read by nothing). For
-//! each key the table names the module that actually reads it. Three checks
-//! hang off it:
-//!
-//! 1. **Start-up, fail closed** — [`liveness_issues`] walks the leaf keys the
-//!    operator actually wrote in their YAML. A key that is not in the registry,
-//!    or is registered with [`Consumer::None`], is a hard configuration error.
-//!    Defaults are never flagged: only a key the operator explicitly set can
-//!    fail, so a dead key with a compiled-in default degrades to a refusal only
-//!    for the operator who believed it did something.
-//! 2. **Test time, forced registration** — `registry_covers_every_security_leaf`
-//!    (in this module's test block) re-derives the leaf key set from
-//!    `types.rs` and asserts it equals the registry. Adding a field without
-//!    naming its consumer fails the build.
-//! 3. **Test time, proven consumer** — `every_registered_consumer_still_exists`
-//!    and `every_registered_consumer_is_reachable_from_main`. The first rejects
-//!    a consumer entry that names only the config layer, or whose only mention
-//!    of the field is in a comment or behind `#[cfg(test)]`. The second walks a
-//!    symbol-reference graph from `fn main` and rejects an entry whose consumer
-//!    file nothing reachable refers to. Together these close the hole task
-//!    25.25 names: `security.ip_reputation.*` was registered against a file that
-//!    mentioned the field but whose provider nothing ever constructed, so the
-//!    registry asserted a liveness it had not verified.
-//!
-//! Secret-bearing keys additionally carry [`Sensitivity::Secret`], which makes
-//! an empty value a hard error rather than a credential that matches the empty
-//! string (§4.13#4 — see [`super::validate`]).
-
 use super::types::ValidationIssue;
 
-/// Whether a key carries credential material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sensitivity {
-    /// An ordinary tunable. Empty / zero values are the key's own business.
     Value,
-    /// Credential material. An empty value MUST NOT be accepted: an empty
-    /// expected secret compares equal to an absent one supplied by a caller.
     Secret,
 }
 
-/// Where a configuration key is consumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Consumer {
-    /// The module path that reads the resolved value. Free text — the point is
-    /// that a human had to name one, and the accompanying test checks the file
-    /// exists and mentions the field.
     At(&'static str),
-    /// **Nothing reads this key.** Setting it is refused at start-up until a
-    /// consumer is wired or the key is removed.
     None,
 }
 
-/// One registered configuration key.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SecurityKey {
-    /// Dotted path from the config root, e.g. `security.jwks_rps_limit`.
     pub path: &'static str,
-    /// The module that reads it, or [`Consumer::None`] for a dead key.
     pub consumer: Consumer,
-    /// Whether an empty value is a credential hazard.
     pub sensitivity: Sensitivity,
 }
 
@@ -97,12 +35,6 @@ const fn secret(path: &'static str, consumer: &'static str) -> SecurityKey {
     }
 }
 
-/// Marks a key that parses but has no consumer yet.
-///
-/// The registry currently holds none: task 22.12 wired the last two
-/// (`security.http2.*`). It is kept because the next key to be added may land
-/// before its consumer does, and because the unwired arm of
-/// [`liveness_issues_against`] is tested through it.
 #[cfg_attr(not(test), allow(dead_code))]
 const fn unwired(path: &'static str) -> SecurityKey {
     SecurityKey {
@@ -112,11 +44,6 @@ const fn unwired(path: &'static str) -> SecurityKey {
     }
 }
 
-/// Every leaf key reachable under `security:` in `hearth.yaml`.
-///
-/// Keep sorted by path. A new field in `SecurityYaml` (or any struct it
-/// contains) MUST be added here with the module that consumes it, or
-/// `registry_covers_every_security_leaf` fails.
 pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key(
         "security.adaptive_backoff.durations",
@@ -132,17 +59,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.allowed_return_to_origins",
-        // The guard itself lives in `src/abuse/redirect.rs`, but it takes the
-        // allowlist as a parameter, and every call site passed `&[]` until the
-        // accessor below was added — the registry's old entry named a file that
-        // only mentioned the key in a doc comment.
         "src/protocol/web/mod.rs (WebState::allowed_return_to_origins)",
     ),
     key(
         "security.backup.export_rate_limit",
-        // `ExportRateLimiter` lives in `src/protocol/admin_auth.rs`, but it is
-        // `src/main.rs` that reads the configured value and hands it over —
-        // naming only the type's file is not evidence the value is consumed.
         "src/main.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
     ),
     secret(
@@ -217,10 +137,6 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "security.dpop_nonce_secret",
         "src/main.rs (DPoP nonce HMAC key)",
     ),
-    // Wired by 22.12: `main.rs` installs these through
-    // `protocol::http::limits::init_server_limits`, and BOTH accept loops
-    // (`serve_router_on` and `serve_tls_router`) read them. They were
-    // compiled-in constants applied on the TLS loop only.
     key(
         "security.http2.max_concurrent_streams",
         "src/protocol/http/limits.rs (both accept loops)",
@@ -338,12 +254,6 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
 ];
 
-/// Secret-bearing keys outside the `security:` tree.
-///
-/// These are not part of the `security:` liveness walk but obey the same
-/// empty-value rule: an empty expected credential compares equal to a caller
-/// who supplied nothing (§4.13#4). Wildcards use `*` for one path segment and
-/// `[]` for "every element of a sequence".
 pub(crate) const SECRET_KEYS_OUTSIDE_SECURITY: &[&str] = &[
     "metrics.bearer_token",
     "email.smtp.password",
@@ -352,29 +262,12 @@ pub(crate) const SECRET_KEYS_OUTSIDE_SECURITY: &[&str] = &[
     "email.postmark.server_token",
     "email.mailtrap.api_token",
     "realms.*.scim.bearer_token",
-    // `applications` and `federation.providers` are YAML *maps* keyed by client
-    // id, so their leaf paths are `realms.<realm>.applications.<id>.<field>`.
-    // A `[]` pattern here never matched, which is how an empty client secret
-    // reached the config unflagged.
     "realms.*.applications.*.client_secret",
     "realms.*.oauth_clients.*.client_secret",
     "realms.*.federation.providers.*.client_secret",
     "realms.*.federation.providers[].client_secret",
 ];
 
-// ── `auth.*` (task 25.25) ────────────────────────────────────────────────────
-
-/// Every leaf key an operator can write under `auth:`.
-///
-/// The registry began at `security.*` because that is where the audit found its
-/// first dead knob. The boundary was arbitrary: `auth:` carries the session
-/// lifetime, the Argon2 cost parameters and the WebAuthn policy — controls an
-/// operator is at least as likely to set and just as unlikely to verify.
-/// Widening it here immediately found one: `auth.session_ttl` parsed,
-/// validated, reached `RealmConfig::session_ttl_micros` and was read by nothing,
-/// so every session expired on the compiled-in 24 h default. It is wired in
-/// `create_session` as part of this task; without the widening nothing would
-/// have asked.
 const AUTH_KEYS: &[SecurityKey] = &[
     key(
         "auth.session_ttl",
@@ -434,12 +327,10 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
 ];
 
-/// Every registered path in every block, for external assertions.
 pub(crate) fn registered_paths() -> impl Iterator<Item = &'static str> {
     SECURITY_KEYS.iter().chain(AUTH_KEYS.iter()).map(|k| k.path)
 }
 
-/// Looks a dotted path up in whichever block registry owns it.
 fn lookup_any(path: &str) -> Option<&'static SecurityKey> {
     lookup_in(SECURITY_KEYS, path).or_else(|| lookup_in(AUTH_KEYS, path))
 }
@@ -448,11 +339,6 @@ fn lookup_in<'a>(registry: &'a [SecurityKey], path: &str) -> Option<&'a Security
     registry.iter().find(|k| k.path == path)
 }
 
-/// Collects every leaf path present in `value`, prefixed by `prefix`.
-///
-/// A sequence contributes its own path once (it is a leaf as far as the
-/// registry is concerned — `allowed_hosts`, `crl_paths`), and is not walked
-/// element-by-element.
 fn collect_leaves(prefix: &str, value: &serde_norway::Value, out: &mut Vec<(String, String)>) {
     match value {
         serde_norway::Value::Mapping(map) => {
@@ -473,8 +359,6 @@ fn collect_leaves(prefix: &str, value: &serde_norway::Value, out: &mut Vec<(Stri
     }
 }
 
-/// Renders a scalar for the empty-value check. Non-scalars render as a
-/// non-empty placeholder so only genuinely empty strings trip the rule.
 fn scalar_text(value: &serde_norway::Value) -> String {
     match value {
         serde_norway::Value::String(s) => s.clone(),
@@ -483,42 +367,22 @@ fn scalar_text(value: &serde_norway::Value) -> String {
     }
 }
 
-/// Reports every `security.*` key the operator set that no consumer reads.
-///
-/// `yaml` is the **post-substitution** config text (see
-/// [`super::env::substitute_env_vars`]). Returns one issue per offending key so
-/// `validate_all` can surface them all at once; [`assert_wired`] turns the
-/// first into a hard error for the start-up path.
 pub(crate) fn liveness_issues(yaml: &str) -> Vec<ValidationIssue> {
     let mut issues = liveness_issues_against(SECURITY_KEYS, yaml);
     issues.extend(liveness_issues_in_block(AUTH_KEYS, yaml, "auth"));
     issues
 }
 
-/// [`liveness_issues`] against an explicit registry.
-///
-/// Production always passes [`SECURITY_KEYS`]. The seam exists so the unwired
-/// arm stays testable: every real key currently has a consumer, so a test that
-/// used a real key as its example would silently stop exercising the arm the
-/// moment that key was wired. That is exactly what happened when task 22.12
-/// wired `security.http2.*`.
 fn liveness_issues_against(registry: &[SecurityKey], yaml: &str) -> Vec<ValidationIssue> {
     liveness_issues_in_block(registry, yaml, "security")
 }
 
-/// [`liveness_issues_against`] for an arbitrary top-level block.
-///
-/// The registry covers `security:` and — since task 25.25 — `auth:`. The block
-/// name is a parameter rather than two copies of the walk so a third block
-/// cannot be added with a subtly different rule.
 fn liveness_issues_in_block(
     registry: &[SecurityKey],
     yaml: &str,
     block: &str,
 ) -> Vec<ValidationIssue> {
     let Ok(root) = serde_norway::from_str::<serde_norway::Value>(yaml) else {
-        // A YAML parse failure is reported by the caller's own parse; there is
-        // nothing to walk here.
         return Vec::new();
     };
     let serde_norway::Value::Mapping(top) = &root else {
@@ -563,11 +427,6 @@ fn liveness_issues_in_block(
     issues
 }
 
-/// Reports every registered secret key that is present but empty.
-///
-/// An empty expected credential is worse than an absent one: the `/metrics`
-/// guard and `client_secret_basic` both compare the caller's supplied value
-/// against it, and a caller who supplies nothing compares equal (§4.13#4).
 pub(crate) fn empty_secret_issues(yaml: &str) -> Vec<ValidationIssue> {
     let Ok(root) = serde_norway::from_str::<serde_norway::Value>(yaml) else {
         return Vec::new();
@@ -597,12 +456,6 @@ pub(crate) fn empty_secret_issues(yaml: &str) -> Vec<ValidationIssue> {
     issues
 }
 
-/// Matches a dotted path against a registry pattern.
-///
-/// `*` matches exactly one path segment. A `[]` suffix on a segment means the
-/// value is a sequence, whose elements the walker flattens into
-/// `<segment>` — sequences are leaves here, so `[]` patterns are matched
-/// against the sequence path itself plus the trailing field name.
 fn matches_pattern(pattern: &str, path: &str) -> bool {
     let pat: Vec<&str> = pattern.split('.').collect();
     let seg: Vec<&str> = path.split('.').collect();
@@ -619,17 +472,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// The registry is only a control if it is forced to match the struct.
-    ///
-    /// Re-derives the leaf key set from `src/config/types.rs` and compares it
-    /// to [`SECURITY_KEYS`]. Adding a field to `SecurityYaml` (or any struct it
-    /// contains) without naming a consumer fails here, which is the whole
-    /// point: a new security key cannot merge unregistered.
     #[test]
     fn registry_covers_every_security_leaf() {
         let source = include_str!("types.rs");
         let mut derived = derive_leaves(source, "SecurityYaml", "security");
-        // Task 25.25 — `auth:` is registered on exactly the same terms.
         derived.extend(derive_leaves(source, "AuthConfig", "auth"));
         let registered: BTreeSet<&str> = registered_paths().collect();
         let derived_refs: BTreeSet<&str> = derived.iter().map(String::as_str).collect();
@@ -650,22 +496,6 @@ mod tests {
         );
     }
 
-    /// Every registered consumer must name a file that still exists, and at
-    /// least one of the named files must still mention the field, so a key
-    /// cannot keep a stale consumer after the code that read it is deleted.
-    ///
-    /// Task 25.25 tightened "mentions the field" three ways, because the loose
-    /// form was satisfiable without a consumer at all:
-    ///
-    /// * the mention must survive comment-stripping — a doc comment describing
-    ///   a knob is not a consumer of it;
-    /// * the mention must survive `#[cfg(test)]`-stripping — a test fixture is
-    ///   not a consumer either;
-    /// * at least one named file must live outside `src/config/`. Every key's
-    ///   own declaration is in `src/config/types.rs` and every validator in
-    ///   `src/config/validate.rs`, so an entry naming only those two provably
-    ///   proves nothing. No shipped entry named only config files when this
-    ///   rule was added, so it is a forward guard rather than a cleanup.
     #[test]
     fn every_registered_consumer_still_exists() {
         let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -678,8 +508,6 @@ mod tests {
             let mut named_any = false;
             let mut named_outside_config = false;
             let mut mentions_field = false;
-            // The consumer string may name several hops ("a -> b") and may
-            // carry a parenthesised note; check every `src/...rs` token in it.
             for token in consumer.split_whitespace() {
                 let file = token.trim_matches(|c: char| !c.is_ascii_graphic());
                 let file = file.split("::").next().unwrap_or(file);
@@ -705,9 +533,6 @@ mod tests {
                     mentions_field = true;
                 }
             }
-            // Accumulate rather than failing at the first offender: a registry
-            // sweep is only useful if one run names EVERY key that lost its
-            // consumer, otherwise fixing them is a one-per-run grind.
             if !named_any {
                 failures.push(format!(
                     "{}: the consumer entry names no `src/**.rs` file",
@@ -738,24 +563,6 @@ mod tests {
         );
     }
 
-    /// Every registered consumer file must be reachable from `fn main`.
-    ///
-    /// This is the check task 25.25 asks for: "a constructor is reachable from
-    /// `main`", not merely "a file mentions the field".
-    /// `security.ip_reputation.*` was registered against a file that mentioned
-    /// the field while nothing ever constructed its provider — the registry
-    /// asserted a liveness nobody had verified, which is worse than no registry,
-    /// because an operator reads a clean boot as proof the knob works.
-    ///
-    /// The graph is textual and deliberately over-approximating: a file A
-    /// reaches a file B when A's live code names any distinctive symbol that B
-    /// defines. Over-approximation means this test does not cry wolf; what it
-    /// still catches with certainty is the shape that matters — a consumer file
-    /// that **nothing reachable refers to at all**, which is what a constructor
-    /// nobody calls looks like from here. Its limits are real: it cannot see
-    /// that a reachable file calls a *different* function than the one that
-    /// reads the key, so it is a floor under the consumer claim and not a proof
-    /// of it.
     #[test]
     fn every_registered_consumer_is_reachable_from_main() {
         let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -784,13 +591,8 @@ mod tests {
         }
     }
 
-    /// A key nobody reads is refused when the operator sets it explicitly, and
-    /// ignored when it is only a compiled-in default.
     #[test]
     fn unwired_key_is_refused_only_when_explicitly_set() {
-        // A synthetic registry, not a real key. Every real key has a consumer
-        // today, so pinning this arm to one would make the test evaporate the
-        // moment that key was wired.
         let registry = &[
             unwired("security.jwks_rps_limit"),
             key("security.slug_cooldown_days", "src/identity/reconcile.rs"),
@@ -815,15 +617,12 @@ mod tests {
             "a registered, wired key must not be flagged"
         );
 
-        // And nothing at all is flagged when the operator sets no security key.
         assert!(
             liveness_issues_against(registry, "storage:\n  data_dir: \"/tmp/x\"\n").is_empty(),
             "a compiled-in default must never be flagged"
         );
     }
 
-    /// The real registry has no dead keys. If this fails, a key was added
-    /// without a consumer — wire it, or mark it `unwired` deliberately.
     #[test]
     fn the_shipped_registry_has_no_unwired_keys() {
         let dead: Vec<_> = SECURITY_KEYS
@@ -839,9 +638,6 @@ mod tests {
 
     #[test]
     fn unknown_security_key_is_refused() {
-        // `deny_unknown_fields` catches this at parse time too; the registry is
-        // the belt to that suspenders, and covers keys added to the struct but
-        // never registered.
         let issues = liveness_issues("security:\n  totally_made_up: true\n");
         assert_eq!(issues.len(), 1);
         assert!(issues[0]
@@ -873,17 +669,6 @@ mod tests {
         ));
     }
 
-    // ── Task 25.25 — source analysis helpers ────────────────────────────────
-    //
-    // These parse SOURCE rather than reflecting over `serde`, deliberately:
-    // the whole point is to notice a field that was *added to the struct*,
-    // which no runtime value can tell us about. They are textual, and say so.
-    // A borrow-checked call graph is what `cargo` has and a test does not; the
-    // question here is narrower than a real one — "does anything live still
-    // refer to this file at all" — and text answers it well enough to catch a
-    // consumer nobody calls.
-
-    /// Extracts every `src/**.rs` file named in a consumer entry.
     fn consumer_files(consumer: &str) -> Vec<String> {
         consumer
             .split_whitespace()
@@ -898,11 +683,6 @@ mod tests {
             .collect()
     }
 
-    /// Removes line and block comments, leaving string literals intact.
-    ///
-    /// String awareness matters: `"https://example.com"` must not be truncated
-    /// at the `//`, or a field name later on that line disappears and the
-    /// consumer check fails for a consumer that is perfectly alive.
     fn strip_comments(src: &str) -> String {
         let b: Vec<char> = src.chars().collect();
         let mut out = String::with_capacity(src.len());
@@ -931,7 +711,6 @@ mod tests {
                         i += 1;
                     }
                     if i >= b.len() || b[i] != '"' {
-                        // Not a raw string after all (`r` was an identifier).
                         out.push(b[start]);
                         i = start + 1;
                         continue;
@@ -964,15 +743,12 @@ mod tests {
         out
     }
 
-    /// Removes every `#[cfg(test)]` item, brace- or semicolon-delimited.
     fn strip_tests(src: &str) -> String {
         const MARKER: &str = "#[cfg(test)]";
         let mut out = src.to_string();
         while let Some(at) = out.find(MARKER) {
             let rest = &out[at + MARKER.len()..];
             let Some(end) = cfg_item_end(rest) else {
-                // Malformed tail: drop everything from the marker rather than
-                // loop forever, and let the caller's assertion speak.
                 out.truncate(at);
                 break;
             };
@@ -981,7 +757,6 @@ mod tests {
         out
     }
 
-    /// Byte offset just past the `#[cfg(test)]` item that starts `rest`.
     fn cfg_item_end(rest: &str) -> Option<usize> {
         let mut depth = 0usize;
         for (i, c) in rest.char_indices() {
@@ -1000,8 +775,6 @@ mod tests {
         None
     }
 
-    /// Every `src/**.rs` file, keyed by repo-relative path, comment- and
-    /// test-stripped.
     fn live_sources(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut out = std::collections::BTreeMap::new();
@@ -1031,11 +804,6 @@ mod tests {
         out
     }
 
-    /// Identifiers too generic to carry a file attribution.
-    ///
-    /// `new` is defined in almost every file, so treating a mention of it as an
-    /// edge would make every file reachable from every other and the test would
-    /// assert nothing.
     const GENERIC_SYMBOLS: &[&str] = &[
         "new", "default", "from", "into", "run", "get", "set", "build", "init", "next", "name",
         "path", "value", "state", "config", "error", "Error", "Config", "State", "Value", "Result",
@@ -1043,7 +811,6 @@ mod tests {
         "Response", "Handler", "Entry", "Key", "Id",
     ];
 
-    /// Collects the distinctive symbols each file defines.
     fn symbol_defs(
         sources: &std::collections::BTreeMap<String, String>,
     ) -> std::collections::HashMap<String, Vec<String>> {
@@ -1056,10 +823,6 @@ mod tests {
             for line in body.lines() {
                 let t = line.trim_start();
                 for kind in KINDS {
-                    // `find` rather than `strip_prefix` so `pub(crate) async fn`,
-                    // `pub(super) const` and the rest are all covered by one rule.
-                    // The offset bound keeps a `fn ` deep inside a signature from
-                    // being read as a definition.
                     let Some(rest) = t
                         .find(kind)
                         .filter(|i| *i < 40)
@@ -1081,14 +844,12 @@ mod tests {
         defs
     }
 
-    /// Splits a source file into the identifiers it mentions.
     fn identifiers(body: &str) -> std::collections::HashSet<&str> {
         body.split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|t| t.len() >= 4)
             .collect()
     }
 
-    /// Breadth-first file reachability from `src/main.rs`.
     fn reachable_from_main(
         sources: &std::collections::BTreeMap<String, String>,
     ) -> std::collections::BTreeSet<String> {

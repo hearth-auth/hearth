@@ -1,8 +1,3 @@
-//! Configuration loading and validation logic.
-//!
-//! All [`Config`] constructors and validators live here, keeping
-//! `mod.rs` to declarations-only per the architecture rule.
-
 use std::path::Path;
 
 use super::env;
@@ -17,58 +12,27 @@ use super::types::{
 };
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Valid-value tables
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Minimal helper for extracting `dev_mode` from raw YAML before `Config` is fully parsed.
-///
-/// `Config.dev_mode` is `#[serde(default)]`, **not** `#[serde(skip)]` — serde will
-/// happily populate it from a `dev_mode: true` line in any YAML document. Nothing
-/// in the type makes the key unreachable; the explicit refusal in
-/// [`Config::from_yaml_str`] below is the only thing that does (audit §4.7#3,
-/// §4.13#10). Two comments here used to claim the `#[serde(skip)]` attribute was
-/// the guard, which is why a config file arming the whole dev perimeter went
-/// unnoticed: the claimed mechanism did not exist.
-///
-/// The unchecked loaders (`Config::from_yaml_str_unchecked`, `from_file_as_dev`)
-/// deliberately still honour `dev_mode: true` in YAML — test harnesses and the
-/// `hearth serve --dev` path embed it in inline config strings. This thin struct
-/// reads that one field out of raw YAML so the checked loader can refuse it.
 #[derive(serde::Deserialize)]
 struct DevModeYaml {
     #[serde(default)]
     dev_mode: bool,
 }
 
-/// Returns `true` when raw YAML declares `dev_mode: true` at the top level.
-///
-/// Used to refuse a config file that tries to arm dev mode (HEA
-/// control-liveness 10.2): `dev_mode` MUST only be set via the `--dev` CLI
-/// flag (`Config::dev()` / `Config::from_file_as_dev()`), never by file
-/// content — a release binary bound to a loopback address behind a reverse
-/// proxy is still internet-reachable, and dev mode bypasses every
-/// production fail-closed gate. Invalid YAML is treated as `false` here;
-/// the caller's own parse will surface the real error.
 pub fn yaml_declares_dev_mode(yaml: &str) -> bool {
     serde_norway::from_str::<DevModeYaml>(yaml)
         .map(|dm| dm.dev_mode)
         .unwrap_or(false)
 }
 
-/// Valid UI theme names — must match `protocol::web::themes::VALID_THEMES`.
 pub(super) const VALID_UI_THEMES: &[&str] =
     &["ember", "ocean", "midnight", "forest", "cloud", "slate"];
 
-/// HEA-2166: production requires a key-encryption key — without one, realm
-/// signing keys (Ed25519 private keys) are written to storage in plaintext.
 const KEK_REQUIRED_IN_PROD: &str =
     "production mode requires a key-encryption key; without one, realm signing keys are \
      stored in plaintext. Set the HEARTH_KEK environment variable (recommended) or \
      security.key_encryption_key to a random 64-hex-char value (openssl rand -hex 32). \
      Dev mode (--dev) does not require this.";
 
-/// GA audit 2026-09-28 M15: the `log` email transport delivers nothing.
 const EMAIL_LOG_TRANSPORT_IN_PROD: &str =
     "email.transport = log (the default) delivers no email: every message is dropped, \
      including the system realm's admin password-reset mail and the mail of every realm \
@@ -76,38 +40,19 @@ const EMAIL_LOG_TRANSPORT_IN_PROD: &str =
      mailtrap), or set email.allow_log_transport_in_production: true for an evaluation \
      deployment that knowingly runs without email. Dev mode (--dev) does not require this.";
 
-/// HEA-2166: production requires HTTPS so session cookies carry `Secure`.
 const TLS_REQUIRED_IN_PROD: &str =
     "production mode requires HTTPS — without it, session cookies are issued without the \
      Secure attribute and can be intercepted over plain HTTP. Set server.tls_cert_path + \
      server.tls_key_path for direct TLS, or server.trust_forwarded_proto: true when behind \
      a TLS-terminating reverse proxy. Dev mode (--dev) does not require this.";
 
-/// HEA-2166: the demo seeder creates accounts sharing a well-known password.
 const DEMO_FORBIDDEN_IN_PROD: &str =
     "demo.enabled = true mass-seeds accounts that all share a well-known default password \
      and is only permitted in dev mode (--dev). Remove the demo block from a production \
      config.";
 
-/// Valid MFA method names.
-/// Valid `auth.mfa_methods` entries.
-///
-/// `email_otp` was missing, so an operator following docs/guides/configuration-reference.md —
-/// which lists it, and which three code paths already read — got a hard
-/// config error for a documented value (audit 2026-08-28 §4.18#10).
 const VALID_MFA_METHODS: &[&str] = &["totp", "webauthn", "email_otp"];
 
-/// The one rule every surface that writes `mfa_methods` applies — the YAML
-/// validator (global `auth.mfa_methods` and `realms.<name>.auth.mfa_methods`),
-/// the JSON admin API and the admin console realm config PATCH.
-///
-/// Refuses any name outside [`VALID_MFA_METHODS`]. `sms` was removed in
-/// 3.0.0 with SMS one-time codes, so it is refused as unknown.
-///
-/// # Errors
-///
-/// Returns the operator-facing reason. It names the offending method, never
-/// a secret.
 pub fn check_mfa_methods(methods: &[String]) -> Result<(), String> {
     if let Some(unknown) = methods
         .iter()
@@ -121,24 +66,16 @@ pub fn check_mfa_methods(methods: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Valid authentication method names.
 const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey"];
 
-/// Valid OAuth 2.0 grant types.
 const VALID_GRANT_TYPES: &[&str] = &[
     "authorization_code",
     "client_credentials",
     "refresh_token",
     "urn:ietf:params:oauth:grant-type:device_code",
-    // Both grants are enforced against `grant_types` (GA audit M7), so a
-    // `hearth.yaml` client must be able to declare them.
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
     "urn:ietf:params:oauth:grant-type:token-exchange",
 ];
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helper
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn invalid(field: &str, reason: impl Into<String>) -> ConfigError {
     ConfigError::ValidationError {
@@ -147,8 +84,6 @@ fn invalid(field: &str, reason: impl Into<String>) -> ConfigError {
     }
 }
 
-/// Flattens a [`ConfigError`] into a [`ValidationIssue`] so a short-circuiting
-/// sub-validator can contribute to the all-collecting pass.
 fn config_error_to_issue(err: &ConfigError) -> ValidationIssue {
     match err {
         ConfigError::ValidationError { field, reason } => ValidationIssue {
@@ -162,41 +97,18 @@ fn config_error_to_issue(err: &ConfigError) -> ValidationIssue {
     }
 }
 
-/// Collects the start-up key-liveness and empty-secret issues for the raw
-/// post-substitution YAML (audit §1A item 5, §4.13#4 — see
-/// [`super::security_keys`]).
 fn security_key_issues(substituted_yaml: &str) -> Vec<ValidationIssue> {
     let mut issues = super::security_keys::liveness_issues(substituted_yaml);
     issues.extend(super::security_keys::empty_secret_issues(substituted_yaml));
     issues
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Config constructors and validators
-// ─────────────────────────────────────────────────────────────────────────────
-
 impl Config {
-    /// Parses a YAML string into a validated [`Config`].
-    ///
-    /// Environment variables referenced as `${VAR_NAME}` or
-    /// `${VAR_NAME:-default}` are substituted before parsing. Missing or
-    /// empty variables (without a default) produce warnings rather than
-    /// errors — see [`EnvVarWarning`].
-    ///
-    /// Returns an error for invalid YAML or values that fail validation.
     pub fn from_yaml_str(yaml: &str) -> Result<Self, ConfigError> {
         let (substituted, warnings) = env::substitute_env_vars(yaml);
         if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
             return Err(err);
         }
-        // HEA control-liveness 10.2 / audit §4.7#3: `dev_mode` is
-        // #[serde(default)], so serde WOULD accept it here. This explicit
-        // refusal — not any serde attribute — is what keeps it unreachable
-        // through the checked/production loader
-        // (`Config::from_file` uses it for every non `--dev` boot). A
-        // release binary that loads a file declaring `dev_mode: true`
-        // refuses to start rather than silently arming the whole dev
-        // perimeter — see `dev_mode_true_in_config_file_is_refused`.
         if yaml_declares_dev_mode(&substituted) {
             return Err(ConfigError::ValidationError {
                 field: "dev_mode".to_string(),
@@ -212,13 +124,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Loads configuration from a YAML file on disk.
-    ///
-    /// Before reading the YAML, looks for a `.env` file in the same directory
-    /// as `path` and loads it if present (missing `.env` is silently ignored).
-    /// Variables already set in the process environment take precedence over
-    /// `.env` values. After that, substitutes `${VAR}` references, parses
-    /// YAML, and validates the result.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
         if let Some(dir) = path.parent() {
             env::load_dotenv(&dir.join(".env"))?;
@@ -227,13 +132,6 @@ impl Config {
         Self::from_yaml_str(&content)
     }
 
-    /// Creates a development-mode configuration with relaxed settings.
-    ///
-    /// Intended for local development and testing:
-    /// - `fsync` disabled for faster writes
-    /// - No TLS
-    /// - Debug-level logging
-    /// - Relaxed validation (empty `data_dir` and missing `oidc.issuer` allowed)
     pub fn dev() -> Self {
         Self {
             server: ServerConfig {
@@ -285,12 +183,6 @@ impl Config {
         }
     }
 
-    /// Loads configuration from a YAML file *without* running structural validation.
-    ///
-    /// Follows the same file-resolution logic as [`from_file`] — loads a sibling
-    /// `.env`, substitutes `${VAR}` references — but skips the short-circuit
-    /// validator. Use this when you want to collect all issues at once via
-    /// [`validate_all`] rather than stopping on the first error.
     pub fn from_file_unchecked(path: &Path) -> Result<Self, ConfigError> {
         if let Some(dir) = path.parent() {
             env::load_dotenv(&dir.join(".env"))?;
@@ -299,36 +191,15 @@ impl Config {
         Self::from_yaml_str_unchecked(&content)
     }
 
-    /// Loads a file in dev mode: parses without validation, applies dev
-    /// settings (`dev_mode = true`), then validates with the relaxed dev-mode
-    /// rules.
-    ///
-    /// A configured `storage.data_dir` is preserved so `--dev` can persist the
-    /// WAL/SSTs to a real directory (HEA-1805); the dev-mode wiring in
-    /// `main.rs` decides whether to honor it or fall back to an ephemeral temp
-    /// dir. Historically this was blanked to `String::new()`, which made dev
-    /// mode ignore the config value entirely.
     pub fn from_file_as_dev(path: &Path) -> Result<Self, ConfigError> {
         let mut config = Self::from_file_unchecked(path)?;
         config.dev_mode = true;
-        // `storage.fsync` is deliberately NOT forced to `false` here any more.
-        // Absent resolves to off in dev via `StorageSection::fsync_enabled`;
-        // an operator who wrote `fsync: true` wants the real group-commit path
-        // and used to have that silently discarded (audit §4.11#12).
         config.validate()?;
         Ok(config)
     }
 
-    /// Parses a YAML string into a [`Config`] *without* running validation.
-    ///
-    /// Use this when you want to run [`validate_all`] yourself to collect
-    /// all issues rather than short-circuiting on the first error.
-    ///
-    /// Environment variables are still substituted.
     pub fn from_yaml_str_unchecked(yaml: &str) -> Result<Self, ConfigError> {
         let (substituted, warnings) = env::substitute_env_vars(yaml);
-        // A removed key is refused even here: `--dev` loads through this path,
-        // and dev must fail the same way production does.
         if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
             return Err(err);
         }
@@ -342,10 +213,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Validates all configuration values, collecting every issue.
-    ///
-    /// Unlike [`validate`], this does **not** short-circuit — all validation
-    /// rules are checked and every problem is returned.
     #[allow(clippy::too_many_lines)]
     pub fn validate_all(&self) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
@@ -402,9 +269,6 @@ impl Config {
             });
         }
 
-        // OPS-11 (GA audit 2026-09-28): the server resolves HEARTH_KEK with
-        // `var`, which cannot read a non-UTF-8 value and now refuses it. Say
-        // so here too, rather than counting it as a present KEK below.
         if std::env::var_os("HEARTH_KEK").is_some_and(|v| v.to_str().is_none()) {
             issues.push(ValidationIssue {
                 field: "security.key_encryption_key".to_string(),
@@ -414,8 +278,6 @@ impl Config {
             });
         }
 
-        // HEA-2166: mirror the fail-closed production gates from `validate`
-        // so the admin config-check panel surfaces all three in one pass.
         if !self.dev_mode {
             if self.security.key_encryption_key.is_none()
                 && std::env::var_os("HEARTH_KEK").is_none()
@@ -484,8 +346,6 @@ impl Config {
                 reason: "must be greater than 0".to_string(),
             });
         }
-        // #446: a bound of 0 would refuse every user create, and a 0 ms queue
-        // wait would shed every create that meets another one.
         if self.operational.user_create.max_in_flight == 0 {
             issues.push(ValidationIssue {
                 field: "operational.user_create.max_in_flight".to_string(),
@@ -498,15 +358,12 @@ impl Config {
                 reason: "must be greater than 0".to_string(),
             });
         }
-        // #596: a limit of 0 would refuse every single-node write.
         if self.storage.max_writes_in_flight == 0 {
             issues.push(ValidationIssue {
                 field: "storage.max_writes_in_flight".to_string(),
                 reason: "must be greater than 0".to_string(),
             });
         }
-        // B6: a zero budget would close every connection before its first
-        // request, and "no timeout" is exactly the defect being closed.
         if self.operational.header_read_timeout_secs == 0 {
             issues.push(ValidationIssue {
                 field: "operational.header_read_timeout_secs".to_string(),
@@ -549,18 +406,6 @@ impl Config {
         validate_realm_protected_resources_all(self.realms.as_ref(), self.dev_mode, &mut issues);
         validate_realm_introspection_clients_all(self.realms.as_ref(), &mut issues);
 
-        // HSEC-010: Mirror the fail-fast check in validate_all so the admin
-        // config-check panel surfaces this error alongside other issues.
-        //
-        // GA audit 2026-09-28 M15: this used to be the only log-transport
-        // check, and it covers only realms declared in YAML. The system realm
-        // (the admin console, which always has password login), the
-        // auto-created default realm and API-created realms were never
-        // checked, so a production config with no `email:` block booted and
-        // silently dropped admin password-reset mail. The per-realm reasons
-        // stay here because they name the feature that needs mail; the
-        // blanket refusal (with its opt-in) is added at the end of this
-        // function.
         if !self.dev_mode
             && self.email.transport == EmailTransport::Log
             && !self.email.allow_log_transport_in_production
@@ -592,15 +437,6 @@ impl Config {
         validate_cidr_policies(self.realms.as_ref(), &mut issues);
         validate_argon2_costs_all(&self.auth, self.realms.as_ref(), self.dev_mode, &mut issues);
 
-        // ── Checks that used to live only in `validate` (audit §4.13#8) ─────
-        //
-        // `hearth config validate` and the admin config editor run
-        // `validate_all`; `serve` runs `validate`. They were two hand-written
-        // bodies, so the CLI printed "✓ Configuration valid" for configs the
-        // server refuses to start with — and the admin visual editor, a raw
-        // JSON→YAML passthrough that writes `hearth.yaml`, wrote them to disk
-        // behind the weaker one. `validate` now delegates to this function, so
-        // every rule MUST live here.
         if let Err(e) = self.security.resolve_pepper() {
             issues.push(config_error_to_issue(&e));
         }
@@ -631,9 +467,6 @@ impl Config {
             &mut issues,
         );
 
-        // §4.11#12 / §6: `storage.fsync` was accepted, warned about, and then
-        // ignored — production always built `SyncMode::EveryWrite`. Refuse the
-        // value instead of pretending to honour it.
         if !self.dev_mode && self.storage.fsync == Some(false) {
             issues.push(ValidationIssue {
                 field: "storage.fsync".to_string(),
@@ -644,11 +477,6 @@ impl Config {
             });
         }
 
-        // §4.13#4: a `${VAR}` reference with no `:-default` that resolved to
-        // the empty string. In production this is a hard error, not a warning:
-        // an empty expected credential compares equal to a caller who supplied
-        // none. `${VAR:-}` is the documented way to say "empty on purpose" and
-        // records no warning, so the escape hatch survives.
         if !self.dev_mode {
             let mut env_issues = Vec::new();
             for warning in &self.config_warnings {
@@ -666,21 +494,11 @@ impl Config {
                     ),
                 });
             }
-            // An unset variable is the root cause of every empty-value
-            // complaint downstream, and it names the thing the operator must
-            // actually change. Report it before the symptom, so the first
-            // error the operator reads is the useful one.
             issues.splice(0..0, env_issues);
         }
 
-        // §1A item 5: security keys the operator set that no consumer reads,
-        // and secret keys that resolved to the empty string. Computed at parse
-        // time because only the raw YAML distinguishes an operator-set key from
-        // a compiled-in default.
         issues.extend(self.key_liveness_issues.iter().cloned());
 
-        // GA audit 2026-09-28 M15. Last, so that a config with a more specific
-        // problem reports that problem first; see the per-realm check above.
         if !self.dev_mode
             && self.email.transport == EmailTransport::Log
             && !self.email.allow_log_transport_in_production
@@ -694,37 +512,11 @@ impl Config {
         issues
     }
 
-    /// Whether WAL writes are `fsync`'d under this config's run mode.
-    ///
-    /// The single resolution point for `storage.fsync` (audit §4.11#12): the
-    /// raw field is an `Option<bool>` where absent means "mode default", and
-    /// reading it directly is how the knob came to be ignored in the first
-    /// place. Also used by the admin system-info page so the operator sees the
-    /// effective value rather than the literal YAML.
     #[must_use]
     pub const fn fsync_effective(&self) -> bool {
         self.storage.fsync_enabled(self.dev_mode)
     }
 
-    /// Builds the engine-wide base [`CredentialConfig`] this config asks for.
-    ///
-    /// The single resolution point for the documented global Argon2 knobs
-    /// `auth.password_memory_cost` and `auth.password_time_cost` (audit
-    /// §4.17#8). Both keys parsed into [`AuthConfig`] and were then read by
-    /// nothing: `main.rs` built `CredentialConfig::default()` (or
-    /// `fast_for_testing()` under `--dev`) and only the *per-realm*
-    /// `realms.<name>.password_memory_cost` overrides in
-    /// `credential_config_for_realm` had any effect. An operator who raised the
-    /// global cost after a hardware upgrade got a clean boot and unchanged
-    /// hashing.
-    ///
-    /// `pepper` is threaded through because it is resolved separately by
-    /// [`SecurityYaml::resolve_pepper`] and the two must land on the same
-    /// struct.
-    ///
-    /// Range validation lives in [`Self::validate_all`], so a config that
-    /// reaches this function has already been refused if the parameters are
-    /// outside Argon2's own bounds.
     #[must_use]
     pub fn base_credential_config(&self, pepper: Option<PepperConfig>) -> CredentialConfig {
         let mut cfg = if self.dev_mode {
@@ -742,27 +534,6 @@ impl Config {
         cfg
     }
 
-    /// Validates configuration values, returning the first problem found.
-    ///
-    /// Called automatically by [`from_yaml_str`] and [`from_file`].
-    /// Dev-mode configs skip certain checks (e.g., empty `data_dir`).
-    ///
-    /// # One validator, two presentations
-    ///
-    /// This delegates to [`Self::validate_all`] rather than re-stating the
-    /// rules. They used to be two independently maintained bodies and had
-    /// drifted: `hearth config validate` and the admin config editor (which
-    /// writes `hearth.yaml`) ran `validate_all`, `serve` ran this — so the CLI
-    /// printed "✓ Configuration valid" for a `security.password.kdf` bound of
-    /// `0` and a malformed pepper key, both of which the server refuses to
-    /// start with (audit §4.13#8). Delegation makes that divergence
-    /// unrepresentable. Add new rules to `validate_all`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first [`ConfigError::ValidationError`] `validate_all`
-    /// reports. Callers that want every problem at once should call
-    /// `validate_all` directly.
     pub fn validate(&self) -> Result<(), ConfigError> {
         match self.validate_all().into_iter().next() {
             Some(issue) => Err(ConfigError::ValidationError {
@@ -775,13 +546,6 @@ impl Config {
 }
 
 impl SecurityYaml {
-    /// Validates `security.password.kdf`, rejecting any `0` bound or queue-wait.
-    ///
-    /// An explicit bound of `0` would produce a gate that admits no Argon2id
-    /// work — every login would shed with `503`. A queue-wait of `0` ms sheds
-    /// every *contended* login. Neither is ever intended, so both are config
-    /// errors rather than silent clamps. `null`/absent is valid and resolves to
-    /// the documented default at boot (core count / 250 ms).
     pub fn validate_kdf_admission(&self) -> Result<(), ConfigError> {
         if self.password.kdf.max_in_flight == Some(0) {
             return Err(invalid(
@@ -814,11 +578,6 @@ impl SecurityYaml {
         Ok(())
     }
 
-    /// Resolves `security.password.kdf` into a [`crate::identity::KdfGateConfig`].
-    ///
-    /// `max_in_flight: null`/absent resolves to the host core count via
-    /// [`KdfGateConfig::default`](crate::identity::KdfGateConfig). Assumes
-    /// [`Self::validate_kdf_admission`] already ran (so `0` cannot reach here).
     #[must_use]
     pub fn resolve_kdf_gate(&self) -> crate::identity::KdfGateConfig {
         let yaml = &self.password.kdf;
@@ -830,16 +589,6 @@ impl SecurityYaml {
         }
     }
 
-    /// Resolves `security.password.kdf` into the **admin-reserved**
-    /// [`crate::identity::KdfGateConfig`] (HEA-1892 / F2).
-    ///
-    /// `admin_max_in_flight: null`/absent resolves to
-    /// [`crate::identity::DEFAULT_ADMIN_MAX_IN_FLIGHT`]. `admin_max_queue_wait_ms:
-    /// null`/absent resolves to [`crate::identity::DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS`]
-    /// — a *longer* wait than the shared gate (HEA-1895): admin login prefers
-    /// queueing over shedding, so a distributed flood cannot hold the console in a
-    /// steady-state `503`. `retry_after` is shared with the main gate. Assumes
-    /// [`Self::validate_kdf_admission`] already ran (so `0` cannot reach here).
     #[must_use]
     pub fn resolve_admin_kdf_gate(&self) -> crate::identity::KdfGateConfig {
         let yaml = &self.password.kdf;
@@ -855,14 +604,6 @@ impl SecurityYaml {
         }
     }
 
-    /// Resolves `security.password.pepper` into a [`PepperConfig`].
-    ///
-    /// Returns `Ok(None)` when no pepper is configured (the default), leaving
-    /// `CredentialConfig::pepper` as `None`. When a pepper is present, validates
-    /// that every key is a 64-character lowercase-hex 32-byte value that is not
-    /// the all-zero key, and that `previous_version` / `previous_key_hex` are
-    /// supplied together. Called both by [`Config::validate`] (fail-fast) and by
-    /// `main.rs` when building `CredentialConfig`.
     pub fn resolve_pepper(&self) -> Result<Option<PepperConfig>, ConfigError> {
         let Some(pepper) = self.password.pepper.as_ref() else {
             return Ok(None);
@@ -908,8 +649,6 @@ impl SecurityYaml {
     }
 }
 
-/// Decodes a hex-encoded pepper key, rejecting non-hex, short (< 32 byte), and
-/// all-zero values with an operator-facing [`ConfigError`].
 fn decode_pepper_key(field: &str, hex: &str) -> Result<PepperKey, ConfigError> {
     let bytes =
         hex::decode(hex).map_err(|e| invalid(field, format!("must be lowercase hex: {e}")))?;
@@ -931,10 +670,6 @@ fn decode_pepper_key(field: &str, hex: &str) -> Result<PepperKey, ConfigError> {
     PepperKey::new(bytes).map_err(|e| invalid(field, e.to_string()))
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// IP-address helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
 fn is_loopback_str(addr: &str) -> bool {
     addr.parse::<std::net::IpAddr>()
         .map(|ip| ip.is_loopback())
@@ -945,17 +680,6 @@ fn is_public_listener(bind_address: &str) -> bool {
     !is_loopback_str(bind_address)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Fail-fast validators (used by `Config::validate`)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Refuses a `residentKey` / `userVerification` preference the browser does
-/// not understand.
-///
-/// An unrecognised string is forwarded verbatim in the ceremony options and
-/// the browser silently falls back to `"preferred"` — so a realm that asked
-/// for `"Required"` (or misspelled it) gets a passkey that proves possession
-/// only, with no signal that the policy was ignored (audit §4.18#9, B10).
 fn validate_webauthn_preference(
     field: &str,
     value: Option<&str>,
@@ -975,17 +699,8 @@ fn validate_webauthn_preference(
     }
 }
 
-/// Validates the global Argon2id knobs against the algorithm's own bounds.
-///
-/// `auth.password_memory_cost` / `auth.password_time_cost` now reach the base
-/// [`CredentialConfig`] (audit §4.17#8), so a value `argon2::Params::new`
-/// refuses would turn every password verification into a 500 at request time
-/// rather than a refusal at boot. Bounds are Argon2's, not OWASP's: the OWASP
-/// floor is a separate finding (§4.17#6).
 fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIssue>) {
     if let Some(memory_cost) = auth.password_memory_cost {
-        // `MAX_M_COST` is `u32::MAX` on this build, so only the lower bound can
-        // ever fire; comparing against it too would be an absurd comparison.
         if memory_cost < argon2::Params::MIN_M_COST {
             issues.push(ValidationIssue {
                 field: "auth.password_memory_cost".to_string(),
@@ -1012,20 +727,6 @@ fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIs
     }
 }
 
-/// Refuses Argon2id costs above the ceilings every stored-hash verifier
-/// enforces (task 26.36: [`ARGON2_MAX_MEMORY_KIB`] and
-/// [`ARGON2_MAX_TIME_COST`]).
-///
-/// Above them `hash_raw_secret` would mint client secrets and recovery codes
-/// that `verify_raw_secret` always refuses, and user password hashes a restore
-/// refuses to import — a configuration that looks like "more secure" and
-/// silently locks every newly issued credential out. Applies in every mode:
-/// unlike the OWASP floor it is not a production-only policy. Parallelism has
-/// no configuration key (it is compiled in, below [`ARGON2_MAX_PARALLELISM`]).
-///
-/// [`ARGON2_MAX_MEMORY_KIB`]: crate::identity::ARGON2_MAX_MEMORY_KIB
-/// [`ARGON2_MAX_TIME_COST`]: crate::identity::ARGON2_MAX_TIME_COST
-/// [`ARGON2_MAX_PARALLELISM`]: crate::identity::ARGON2_MAX_PARALLELISM
 fn validate_argon2_ceilings(
     auth: &AuthConfig,
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
@@ -1069,14 +770,6 @@ fn validate_argon2_ceilings(
     }
 }
 
-/// Returns advisory start-up warnings about `server`, as data.
-///
-/// These used to be `tracing::warn!` calls inside [`validate_trusted_proxies`],
-/// which runs from `Config::from_file` while `load_config` parses the file —
-/// *before* `telemetry::init` installs a subscriber. Every one of them was
-/// written into the void (audit 2026-08-28 §4.17#7, and the same shape as the
-/// CLI-subcommand silence fixed in 16.2). Returning them lets `run_serve` log
-/// them after the subscriber exists.
 #[must_use]
 pub fn deferred_server_warnings(server: &ServerConfig) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -1092,14 +785,6 @@ pub fn deferred_server_warnings(server: &ServerConfig) -> Vec<String> {
     warnings
 }
 
-/// The warning for a `cluster:` section that sets both `join_existing` and
-/// `peers`, or `None` (`cluster-membership-changes` design decision 4).
-///
-/// A joining node takes its membership from the leader and never reads
-/// `peers` to form one, so a list there is unused until the node has
-/// joined. A warning, not an error: once the node has joined, `peers` is the
-/// list a cold re-bootstrap would use, and the drift check compares it
-/// (design decision 9).
 #[must_use]
 pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> {
     (cluster.join_existing && !cluster.peers.is_empty()).then(|| {
@@ -1111,18 +796,6 @@ pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> 
     })
 }
 
-/// Reports every Argon2id cost pair that falls below the OWASP floor.
-///
-/// `password_memory_cost` / `password_time_cost` are settable globally under
-/// `auth:` and per realm under `realms.<name>:`, and both accepted arbitrarily
-/// low values (audit 2026-08-28 §4.17#6). This is the `hearth.yaml` door; the
-/// realm create/update API is gated independently in the identity engine,
-/// because a layer must not assume the one above it validated.
-///
-/// Each realm is checked against its *effective* pair — its own override, else
-/// the global `auth:` value, else the compiled-in default — so a realm that
-/// lowers only one of the two is still caught. Dev mode is exempt: it runs
-/// `CredentialConfig::fast_for_testing` parameters on purpose.
 fn validate_argon2_costs_all(
     auth: &crate::config::AuthConfig,
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
@@ -1161,17 +834,6 @@ fn validate_argon2_costs_all(
     }
 }
 
-/// Refuses every `realms.<name>.security.cidr_policy` entry the runtime would.
-///
-/// The runtime (`abuse::runtime::compile_filter`) parses each entry as a
-/// [`crate::core::IpRange`] and drops what does not parse. Nothing checked the
-/// lists at load, so a typo was silently discarded — and a typo in the only
-/// `allow` entry emptied the allow list, lifting the realm's network
-/// restriction altogether. This runs the same parser, so a policy that loads
-/// is a policy that matches.
-///
-/// Unlike `trusted_proxies`, no breadth rule applies: `deny: [0.0.0.0/0]` and
-/// `allow: [::/0]` are legitimate policies.
 fn validate_cidr_policies(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
@@ -1200,14 +862,6 @@ fn validate_cidr_policies(
     }
 }
 
-/// Validates the `cluster:` section. The peer server binds
-/// `cluster.peer_address`, so it must parse as a socket address: an IP
-/// address and a port. A host name used to pass here; the peer server then
-/// stopped at start-up while the node went on serving, and no cluster formed.
-/// A peer's `address` is dialled, not bound, so a host name is valid there.
-///
-/// Cluster mode is experimental, so the section also needs
-/// `experimental_opt_in: true` (#650).
 fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<ValidationIssue>) {
     let Some(cluster) = cluster else {
         return;
@@ -1256,16 +910,7 @@ fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<Valida
     }
 }
 
-/// A-32: Validates `server.trusted_proxies` against known dangerous configurations.
 fn validate_trusted_proxies(server: &ServerConfig, issues: &mut Vec<ValidationIssue>) {
-    // 19.12: `trust_forwarded_proto` makes `X-Forwarded-Proto` decide whether a
-    // session cookie carries `Secure`. The runtime honours the header only from
-    // a peer listed in `trusted_proxies` (GA audit 2026-09-28 L4 — before that
-    // it was read from any peer, whatever this list said), so with an empty
-    // list the flag would be inert and the operator's "TLS terminates
-    // upstream" would never be recognised. Production validation used to push
-    // operators here — it demanded TLS **or** this flag, and this flag
-    // defaulted to trusting every peer (audit 2026-08-28 §4.17#7).
     if server.trust_forwarded_proto && server.trusted_proxies.is_empty() {
         issues.push(ValidationIssue {
             field: "server.trust_forwarded_proto".to_string(),
@@ -1280,13 +925,6 @@ fn validate_trusted_proxies(server: &ServerConfig, issues: &mut Vec<ValidationIs
         });
     }
 
-    // One parser for validation and runtime: `main.rs` builds the live list
-    // with `TrustedProxies::parse`, which goes through the same
-    // `TrustedProxy::from_str` as this loop. 26.24 existed because the two
-    // disagreed — the validator accepted a CIDR the runtime then silently
-    // discarded — and sharing the parser makes that impossible. The parser
-    // itself refuses malformed entries, host bits set in a range, catch-alls
-    // (`0.0.0.0/0`, `::/0`, `0.0.0.0`, `::`) and ranges broader than /8 or /16.
     for (i, entry) in server.trusted_proxies.iter().enumerate() {
         let field = format!("server.trusted_proxies[{i}]");
 
@@ -1301,8 +939,6 @@ fn validate_trusted_proxies(server: &ServerConfig, issues: &mut Vec<ValidationIs
             }
         };
 
-        // Contextual, so it lives here rather than in the parser: a loopback
-        // proxy is only reachable when the server itself listens on loopback.
         if proxy.is_loopback() && is_public_listener(&server.bind_address) {
             issues.push(ValidationIssue {
                 field,
@@ -1318,20 +954,6 @@ fn validate_trusted_proxies(server: &ServerConfig, issues: &mut Vec<ValidationIs
     }
 }
 
-/// Returns `Some(reason)` when a realm needs a working email transport.
-///
-/// Three features make email load-bearing:
-///
-/// * `magic_link` in `allowed_auth_methods` — the link *is* the credential;
-/// * self-registration in any mode but `disabled` — the verification mail;
-/// * **password authentication** — the forgot-password / reset link is the
-///   only self-service recovery path a password realm has. This third case
-///   was missing, so a password-only realm could be configured, validated and
-///   started in a state where every reset email is silently discarded
-///   (audit 2026-08-28 §4.24#9).
-///
-/// Password auth counts when `allowed_auth_methods` is unset (unrestricted,
-/// so password is available) or explicitly lists `password`.
 fn realm_requires_email_delivery(realm: &RealmYamlConfig) -> Option<&'static str> {
     let auth = realm.auth.as_ref();
 
@@ -1361,8 +983,6 @@ fn realm_requires_email_delivery(realm: &RealmYamlConfig) -> Option<&'static str
     None
 }
 
-/// Builds the operator-facing message for a realm that needs email delivery
-/// while `email.transport = log`.
 fn email_transport_log_reason(realm_name: &str, why: &str) -> String {
     format!(
         "realm '{realm_name}' requires email delivery ({why}) but \
@@ -1372,9 +992,6 @@ fn email_transport_log_reason(realm_name: &str, why: &str) -> String {
     )
 }
 
-/// Reports every realm that needs email delivery while `email.transport = log`
-/// in production. The only variant: `Config::validate` delegates to
-/// `validate_all`, so there is no short-circuiting twin to drift from.
 fn validate_email_transport_log_prod_all(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
@@ -1395,11 +1012,6 @@ fn validate_realm_protected_resources_all(
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    // openspec/specs/mcp-authorization/spec.md: a protected resource's `resource_uri` MUST use HTTPS
-    // in production; `--dev` MAY permit HTTP. The spec carves out dev mode
-    // only, so a loopback `http://` URI is refused in production as well. The
-    // scheme is compared on the canonical (lowercased) form. Malformed URIs
-    // are reported by the realm registry check (`to_realm_config`), not here.
     if dev_mode {
         return;
     }
@@ -1428,10 +1040,6 @@ fn validate_realm_protected_resources_all(
     }
 }
 
-/// `protected_resources[].introspection_client` must be the key of an
-/// application declared in the same realm (under `applications` or its alias
-/// `oauth_clients`): reconcile derives the client's id from that key, so a
-/// typo would silently name a client that does not exist (G6).
 fn validate_realm_introspection_clients_all(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
@@ -1467,16 +1075,6 @@ fn validate_realm_introspection_clients_all(
     }
 }
 
-/// Parses, at configuration load and reload, every PEM a federation
-/// connector needs at login: a SAML connector's `idp_certificate_pem` (a
-/// single certificate or a rollover bundle) and an Apple connector's
-/// `apple_private_key_pem`.
-///
-/// Both used to be parsed only at the first federated login, so a paste
-/// error surfaced as a failed sign-in instead of a refused boot (GA audit 3,
-/// round 3). The checks call the runtime's own parsers
-/// (`saml::validate_idp_certificate_bundle`, `apple::validate_private_key_pem`)
-/// so load-time validation cannot disagree with what login accepts.
 fn validate_realm_federation_keys_all(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
@@ -1536,18 +1134,10 @@ fn validate_realm_federation_keys_all(
     }
 }
 
-/// Hard cap: access token TTL must not exceed 1 hour (HEA-SEC-27).
 const ACCESS_TOKEN_TTL_MAX_MICROS: i64 = 3_600 * 1_000_000;
-/// Hard cap: refresh token TTL must not exceed 30 days (HEA-SEC-27).
 const REFRESH_TOKEN_TTL_MAX_MICROS: i64 = 30 * 86_400 * 1_000_000;
-/// Warning threshold: access token TTL > 15 minutes warrants an operator alert.
 const ACCESS_TOKEN_TTL_WARN_MICROS: i64 = 900 * 1_000_000;
-/// Warning threshold: refresh token TTL > 24 hours warrants an operator alert.
 const REFRESH_TOKEN_TTL_WARN_MICROS: i64 = 86_400 * 1_000_000;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Accumulating validators (used by `Config::validate_all`)
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<ValidationIssue>) {
     if oidc.issuer.is_none() && !dev_mode {
@@ -1653,17 +1243,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
             Ok(_) => {}
         }
     }
-    // The rotation grace period was applied through a silent `if let Ok(..)`
-    // at startup: a malformed value fell back to the 24h default, and a
-    // negative value wrapped through an `as u64` cast into an effectively
-    // infinite window (audit §4.15#2).
-    //
-    // This rule used to live only in the short-circuiting `validate_token`, so
-    // `hearth config validate` — and the admin config editor, which writes
-    // `hearth.yaml` — reported "✓ Configuration valid" for a grace period of
-    // `-1h` that `serve` refuses to boot with (audit §4.13#8). Every rule
-    // belongs in the `_all` variant now; `Config::validate` reads its first
-    // issue.
     if let Some(grace) = &token.signing_key_rotation_grace_period {
         match parse_duration_to_micros(grace) {
             Err(e) => issues.push(ValidationIssue {
@@ -1690,13 +1269,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
 
 #[allow(clippy::too_many_lines)]
 fn validate_email_all(email: &EmailConfig, issues: &mut Vec<ValidationIssue>) {
-    // `log` discards the message and `mailcatcher` is the in-process dev
-    // inbox at `/dev/mail`; neither puts a message on the wire, and neither
-    // required a from address before the short-circuiting and all-collecting
-    // validators were unified (task 20.9). Unifying them must not make the
-    // rules STRICTER than the server enforced, or `hearth config validate`
-    // refuses a config that boots — the same divergence in the other
-    // direction. The shipped dev examples set no from address.
     if matches!(
         email.transport,
         EmailTransport::Log | EmailTransport::Mailcatcher
@@ -1737,10 +1309,6 @@ fn validate_email_all(email: &EmailConfig, issues: &mut Vec<ValidationIssue>) {
                         reason: "must be between 1 and 65535".to_string(),
                     });
                 }
-                // SMTP credentials come as a pair. Half a pair is always a
-                // mistake, and it fails at the first send rather than at boot.
-                // These three rules predate the all-collecting validator and
-                // must survive it.
                 match (&smtp.username, &smtp.password) {
                     (Some(u), _) if u.is_empty() => {
                         issues.push(ValidationIssue {
@@ -1897,10 +1465,6 @@ fn validate_realm_web_configs_all(
     }
 }
 
-/// A realm that requires MFA — explicitly or by the default — must offer a
-/// method that satisfies it: a passkey (`webauthn`) or TOTP. Email OTP alone
-/// cannot (spec `mfa-policy`), so such a realm could never finish a sign-in.
-/// An absent `mfa_methods` restricts nothing and always passes.
 fn validate_mfa_is_satisfiable(
     global: &AuthConfig,
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
@@ -2084,10 +1648,6 @@ fn validate_realm_auth_configs_all(
     }
 }
 
-/// Validates an application's `id_token_signed_response_alg` (task 26.55).
-///
-/// The engine refuses anything but RS256/EdDSA at reconcile time; `hearth config validate` must say so first, not
-/// after a boot that already failed.
 fn validate_app_id_token_alg(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -2109,9 +1669,6 @@ fn validate_app_id_token_alg(
     });
 }
 
-/// Validates an application's `require_pkce` (#780): `false` only for a
-/// confidential application. The engine refuses it at reconcile too;
-/// `hearth config validate` must say so first.
 fn validate_app_require_pkce(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -2128,8 +1685,6 @@ fn validate_app_require_pkce(
     }
 }
 
-/// Validates an application's inline `jwks`: the engine refuses an invalid
-/// set at reconcile, so `hearth config validate` must say so first.
 fn validate_app_jwks(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -2151,11 +1706,6 @@ fn validate_realm_applications_all(
 ) {
     let Some(realms) = realms else { return };
     for (realm_name, cfg) in realms {
-        // `oauth_clients` is the documented alias for `applications`. This
-        // all-collecting validator only ever looked at `applications`, so
-        // `hearth config validate` and the admin config editor reported a clean
-        // bill of health for a client declaring the ROPC `password` grant under
-        // `oauth_clients` — which `serve` refuses (audit §4.13#8).
         let Some(apps) = cfg.oauth_clients.as_ref().or(cfg.applications.as_ref()) else {
             continue;
         };
@@ -2184,13 +1734,6 @@ fn validate_realm_applications_all(
             validate_app_id_token_alg(&prefix, app, issues);
             validate_app_jwks(&prefix, app, issues);
             validate_app_require_pkce(&prefix, app, issues);
-            // A confidential client whose `client_secret` is present but empty
-            // authenticates with `Authorization: Basic base64("<client_id>:")`,
-            // which any caller who knows the client id can send. The `is_none()`
-            // check upstream is satisfied by `Some("")`, so the empty string
-            // slipped through as a credential (audit 2026-08-28 §4.13#4). An
-            // unset `${VAR}` reaches this same state, and is refused earlier by
-            // the substitution guard; this arm closes the literal case.
             if app.confidential == Some(true) {
                 if let Some(secret) = &app.client_secret {
                     if secret.trim().is_empty() {
@@ -2206,13 +1749,6 @@ fn validate_realm_applications_all(
                     }
                 }
             }
-            // A redirect URI is only meaningful for a browser-redirect grant.
-            // A `client_credentials`-only (machine-to-machine) client has
-            // nowhere to redirect to, and the short-circuiting validator the
-            // server ran never demanded one — only this all-collecting twin
-            // did, so `hearth config validate` and the admin config editor
-            // refused a config `serve` accepts (audit §4.13#8, the same
-            // divergence in the other direction).
             let needs_redirect_uri = app.grant_types.as_ref().is_none_or(|gts| {
                 gts.iter()
                     .any(|gt| gt == "authorization_code" || gt == "implicit")
@@ -2307,18 +1843,9 @@ fn validate_realm_organizations_all(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Tests
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
 
-    /// Test-only shims for the short-circuiting validators that were removed
-    /// when `Config::validate` became a thin wrapper over `validate_all`
-    /// (audit §4.13#8). The rules now live only in the `_all` variants; these
-    /// keep the existing unit tests exercising them through the same
-    /// `Result`-shaped surface they were written against.
     fn validate_oidc(oidc: &OidcYamlConfig, dev_mode: bool) -> Result<(), ConfigError> {
         let mut issues = Vec::new();
         super::validate_oidc_all(oidc, dev_mode, &mut issues);
@@ -2363,12 +1890,6 @@ mod tests {
 
     #[test]
     fn dev_mode_true_in_config_file_is_refused() {
-        // HEA control-liveness 10.2: a release binary loading a config file
-        // (Config::from_file -> from_yaml_str, no --dev flag) that declares
-        // dev_mode: true must refuse to start. The one existing hard guard
-        // (dev_mode + non-loopback bind = refused) does not cover the common
-        // reverse-proxy deployment, where the server legitimately binds
-        // 127.0.0.1 but is still internet-reachable through the proxy.
         let yaml = "dev_mode: true\nstorage:\n  data_dir: \"/tmp/hea-10-2\"\n";
         let err = Config::from_yaml_str(yaml)
             .expect_err("dev_mode: true in a config file must be refused");
@@ -2379,10 +1900,6 @@ mod tests {
         );
     }
 
-    // ===== 19.11: the OWASP Argon2id floor on the YAML door =====
-
-    /// Minimum production preamble: KEK + TLS + a non-log transport, so the
-    /// only issue a test config can trip is the one it is testing.
     fn prod_preamble() -> String {
         "security:\n  key_encryption_key: \"".to_string()
             + &"ab".repeat(32)
@@ -2414,8 +1931,6 @@ mod tests {
 
     #[test]
     fn yaml_per_realm_argon2_override_below_the_floor_is_refused() {
-        // The global block is compliant; only the realm drops below. A check
-        // that read the global block alone would pass this config.
         let yaml = prod_preamble()
             + "auth:\n  password_memory_cost: 19456\n  password_time_cost: 2\n\
                realms:\n  acme:\n    password_memory_cost: 512\n";
@@ -2456,9 +1971,6 @@ mod tests {
         );
     }
 
-    // ===== 26.24 / G3: validation accepts exactly what the runtime uses =====
-
-    /// `trusted_proxies` issues for a production config with `entries`.
     fn trusted_proxy_issues(entries: &[&str]) -> Vec<ValidationIssue> {
         let list = entries
             .iter()
@@ -2479,12 +1991,6 @@ mod tests {
             .collect()
     }
 
-    /// A CIDR entry is accepted — and the runtime now uses it.
-    ///
-    /// 26.24 refused CIDR because `main.rs` parsed each entry as a bare
-    /// `IpAddr` and silently discarded the rest. Both sides now go through
-    /// `core::TrustedProxy`, so a range that validates is a range the XFF walk,
-    /// the X-Forwarded-Proto check and the connection-cap exemption match.
     #[test]
     fn cidr_trusted_proxies_are_accepted() {
         let issues = trusted_proxy_issues(&["10.42.0.0/16", "2001:db8:42::/48", "10.0.0.7"]);
@@ -2510,8 +2016,6 @@ mod tests {
         }
     }
 
-    /// Host bits set: refused, not normalized — `10.0.0.7/8` might mean the
-    /// address or the /8, and those differ by sixteen million hosts.
     #[test]
     fn a_trusted_proxy_cidr_with_host_bits_is_refused_and_the_network_named() {
         let issues = trusted_proxy_issues(&["10.0.0.1", "10.42.1.7/16"]);
@@ -2540,8 +2044,6 @@ mod tests {
         }
     }
 
-    /// The `cluster.peer_address` issues of a config whose cluster section
-    /// names `addr`.
     fn peer_address_issues(addr: &str) -> Vec<ValidationIssue> {
         let yaml = format!(
             "cluster:\n  node_id: 1\n  experimental_opt_in: true\n  \
@@ -2559,8 +2061,6 @@ mod tests {
             .collect()
     }
 
-    /// The `cluster.experimental_opt_in` issues of a valid cluster section
-    /// with `extra` lines added to it.
     fn cluster_opt_in_issues(extra: &str) -> Vec<ValidationIssue> {
         let yaml = format!(
             "cluster:\n  node_id: 1\n{extra}  peer_address: \"10.0.0.1:8421\"\n  peers:\n    \
@@ -2577,11 +2077,6 @@ mod tests {
             .collect()
     }
 
-    /// Cluster mode is experimental (docs/dev/CONSISTENCY.md G1–G9): a node
-    /// cut off from the leader serves revoked sessions, lockout counts are per
-    /// node, and the audit chain can fork. A `cluster:` section used to start
-    /// with only a warning, so an operator could run it in production without
-    /// knowing. It now needs `experimental_opt_in: true` (#650).
     #[test]
     fn a_cluster_without_the_experimental_opt_in_is_refused() {
         for extra in ["", "  experimental_opt_in: false\n"] {
@@ -2597,11 +2092,6 @@ mod tests {
         assert!(issues.is_empty(), "the opt-in is accepted: {issues:?}");
     }
 
-    /// The peer server binds `cluster.peer_address`, so it must be an IP
-    /// address and a port. A host name used to pass validation; the peer
-    /// server then stopped at start-up while the node kept serving, so no
-    /// cluster formed and nothing said so. A peer's `address` is dialled,
-    /// not bound, so a host name stays valid there.
     #[test]
     fn a_peer_address_that_cannot_be_bound_is_refused() {
         for good in [
@@ -2630,7 +2120,6 @@ mod tests {
         }
     }
 
-    /// The loopback-on-a-public-listener check covers a loopback range too.
     #[test]
     fn a_loopback_cidr_is_refused_on_a_public_listener() {
         let issues = trusted_proxy_issues(&["127.0.0.0/8"]);
@@ -2638,8 +2127,6 @@ mod tests {
         assert!(issues[0].reason.contains("loopback"), "{issues:?}");
     }
 
-    /// Validation and runtime share one parser: every entry `validate_all`
-    /// accepts, `TrustedProxies::parse` accepts, and vice versa.
     #[test]
     fn validation_agrees_with_the_runtime_parser() {
         for entry in [
@@ -2662,15 +2149,6 @@ mod tests {
         }
     }
 
-    // ===== G3 follow-up: realms.<name>.security.cidr_policy =====
-    //
-    // There was no validator for these lists at all. `abuse::runtime`'s
-    // `compile_filter` silently dropped any entry the old `Cidr::parse`
-    // refused — its comment claimed "the start-up validator already refused
-    // them", but none did. A typo in the only `allow` entry therefore emptied
-    // the allow list, which lifts the realm's network restriction entirely.
-
-    /// `cidr_policy` issues for realm `acme` with the given lists.
     fn cidr_policy_issues(allow: &[&str], deny: &[&str]) -> Vec<ValidationIssue> {
         let list = |v: &[&str]| {
             v.iter()
@@ -2720,9 +2198,6 @@ mod tests {
         );
     }
 
-    /// Unlike `trusted_proxies`, a policy list may be as broad as the operator
-    /// likes: `deny: [0.0.0.0/0]` blocks all IPv4, `allow: [::/0]` admits all
-    /// IPv6. Bare addresses are single hosts.
     #[test]
     fn cidr_policy_accepts_broad_ranges_and_bare_addresses() {
         let issues = cidr_policy_issues(
@@ -2732,7 +2207,6 @@ mod tests {
         assert!(issues.is_empty(), "{issues:?}");
     }
 
-    /// Validation and runtime share one parser.
     #[test]
     fn cidr_policy_validation_agrees_with_the_runtime_parser() {
         for entry in [
@@ -2758,10 +2232,6 @@ mod tests {
         }
     }
 
-    /// Control — a bare IP is still accepted.
-    ///
-    /// Without this, a check that refused every entry would pass the test
-    /// above while making `trusted_proxies` unusable.
     #[test]
     fn a_plain_ip_trusted_proxy_is_still_accepted() {
         let yaml = "security:\n  key_encryption_key: \"".to_string()
@@ -2777,9 +2247,6 @@ mod tests {
             "a list of plain IPv4 and IPv6 addresses must be accepted: {issues:?}"
         );
     }
-
-    // ===== 19.12: plaintext production must not be forced into a spoofable
-    // `trust_forwarded_proto` with an empty `trusted_proxies` =====
 
     #[test]
     fn trust_forwarded_proto_without_trusted_proxies_is_refused_in_production() {
@@ -2800,7 +2267,6 @@ mod tests {
             "the refusal must name the key that fixes it; got: {}",
             hit.reason
         );
-        // And the fail-fast path must agree with the collecting path.
         assert!(config.validate().is_err(), "validate() must refuse it too");
     }
 
@@ -2822,11 +2288,6 @@ mod tests {
 
     #[test]
     fn empty_trusted_proxies_warning_is_deferred_not_logged_during_validation() {
-        // The warning used to be a `tracing::warn!` fired from inside
-        // `validate_trusted_proxies`, which runs while `load_config` parses the
-        // file — before `telemetry::init` installs a subscriber, so it went
-        // nowhere. It is now returned as data for `run_serve` to log after the
-        // subscriber exists.
         let server = ServerConfig {
             bind_address: "0.0.0.0".to_string(),
             trusted_proxies: Vec::new(),
@@ -2853,8 +2314,6 @@ mod tests {
 
     #[test]
     fn yaml_declares_dev_mode_true_only_on_explicit_true() {
-        // dev_mode: false matches the default and must not trip the refusal
-        // in from_yaml_str; neither must an absent dev_mode key.
         assert!(super::yaml_declares_dev_mode("dev_mode: true\n"));
         assert!(!super::yaml_declares_dev_mode("dev_mode: false\n"));
         assert!(!super::yaml_declares_dev_mode(
@@ -2864,14 +2323,6 @@ mod tests {
 
     #[test]
     fn omitted_security_block_keeps_documented_defaults() {
-        // HEA control-liveness: `SecurityYaml` derived `Default`, which zeroes
-        // every field instead of running each field's `#[serde(default = "fn")]`.
-        // That default is only invoked by serde when the `security:` key itself
-        // is present. A config file with NO `security:` block at all — the
-        // common case — silently set `jwks_rps_limit` to 0, so every JWKS and
-        // discovery request answered 429 from the first request with nothing in
-        // the boot log. `reserved_slugs` and `slug_cooldown_days` degraded the
-        // same way.
         let config = Config::from_yaml_str_unchecked(
             "storage:\n  data_dir: \"/tmp/hea-omitted-security\"\n",
         )
@@ -2893,10 +2344,6 @@ mod tests {
 
     #[test]
     fn from_file_as_dev_preserves_configured_data_dir() {
-        // HEA-1805 regression: `--dev` (from_file_as_dev) previously blanked
-        // storage.data_dir to String::new(), so a configured cold-tier data
-        // directory was silently ignored. It must now survive the dev-mode
-        // transform so main.rs can persist WAL/SSTs to the real directory.
         use std::io::Write;
         let mut f = tempfile::NamedTempFile::new().expect("temp config file");
         write!(
@@ -2939,8 +2386,6 @@ mod tests {
         assert!(reason.contains("carrier_pigeon"), "{reason}");
     }
 
-    // ===== fix/ga-sms: one shared MFA-methods rule for YAML and runtime =====
-
     fn methods(ms: &[&str]) -> Vec<String> {
         ms.iter().map(|s| (*s).to_string()).collect()
     }
@@ -2981,9 +2426,6 @@ mod tests {
         );
     }
 
-    /// openspec/specs/mcp-authorization/spec.md: a protected resource's URI MUST be HTTPS in
-    /// production; `--dev` MAY permit HTTP. The spec carves out dev mode
-    /// only — a loopback `http://` resource is refused in production too.
     #[test]
     fn protected_resource_uri_must_be_https_outside_dev_mode() {
         let yaml = "realms:\n  acme:\n    protected_resources:\n      \
@@ -3015,11 +2457,8 @@ mod tests {
         assert_eq!(fields(&cfg), Vec::<String>::new());
     }
 
-    // ===== HEA-SEC-27: TTL cap enforcement =====
-
     use crate::config::types::TokenYamlConfig;
 
-    /// SEC-27: Access token TTL > 1 hour is rejected at global scope.
     #[test]
     fn sec27_access_token_ttl_over_1h_is_rejected() {
         let token = TokenYamlConfig {
@@ -3037,7 +2476,6 @@ mod tests {
         );
     }
 
-    /// SEC-27: Refresh token TTL > 30 days is rejected at global scope.
     #[test]
     fn sec27_refresh_token_ttl_over_30d_is_rejected() {
         let token = TokenYamlConfig {
@@ -3055,7 +2493,6 @@ mod tests {
         );
     }
 
-    /// SEC-27: Access token TTL at exactly 1 hour is accepted.
     #[test]
     fn sec27_access_token_ttl_at_cap_is_accepted() {
         let token = TokenYamlConfig {
@@ -3068,7 +2505,6 @@ mod tests {
         );
     }
 
-    /// SEC-27: Refresh token TTL at exactly 30 days is accepted.
     #[test]
     fn sec27_refresh_token_ttl_at_cap_is_accepted() {
         let token = TokenYamlConfig {
@@ -3081,9 +2517,6 @@ mod tests {
         );
     }
 
-    // ===== §4.15#2: signing-key rotation grace period validation =====
-
-    /// A negative grace period must fail boot, not wrap to an infinite window.
     #[test]
     fn grace_period_negative_is_rejected() {
         let token = TokenYamlConfig {
@@ -3101,7 +2534,6 @@ mod tests {
         );
     }
 
-    /// A malformed grace period must fail boot rather than fall back to 24h.
     #[test]
     fn grace_period_unparseable_is_rejected() {
         let token = TokenYamlConfig {
@@ -3115,7 +2547,6 @@ mod tests {
         assert_eq!(field, "token.signing_key_rotation_grace_period");
     }
 
-    /// A grace period beyond 30 days is rejected.
     #[test]
     fn grace_period_over_30d_is_rejected() {
         let token = TokenYamlConfig {
@@ -3129,7 +2560,6 @@ mod tests {
         assert_eq!(field, "token.signing_key_rotation_grace_period");
     }
 
-    /// A sane grace period is accepted.
     #[test]
     fn grace_period_valid_is_accepted() {
         let token = TokenYamlConfig {
@@ -3142,7 +2572,6 @@ mod tests {
         );
     }
 
-    /// SEC-27: Per-realm access token TTL > 1 hour is rejected.
     #[test]
     fn sec27_per_realm_access_token_ttl_over_1h_is_rejected() {
         let mut realms = std::collections::HashMap::new();
@@ -3173,7 +2602,6 @@ mod tests {
         );
     }
 
-    /// SEC-27: validate_all accumulates TTL cap violations as issues.
     #[test]
     fn sec27_validate_all_accumulates_ttl_cap_violations() {
         let token = TokenYamlConfig {
@@ -3192,8 +2620,6 @@ mod tests {
             "expected refresh_token_ttl issue; got: {issues:?}"
         );
     }
-
-    // ── HEA-SEC-29: removed opt-out fields must be rejected ─────────────────
 
     #[test]
     fn sec29_enforce_nonces_false_rejected() {
@@ -3263,9 +2689,6 @@ mod tests {
         );
     }
 
-    // ── security.password.pepper wiring (HEA-1838) ───────────────────────────
-
-    /// A 64-char lowercase-hex, non-zero, 32-byte key.
     const PEPPER_HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const PEPPER_HEX_2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -3279,10 +2702,6 @@ mod tests {
         }
     }
 
-    // ===== auth.password_memory_cost / auth.password_time_cost (§4.17#8) =====
-
-    /// The documented global Argon2 knobs must reach the engine's *base*
-    /// credential config, not just the per-realm override path.
     #[test]
     fn auth_password_costs_reach_the_base_credential_config() {
         let yaml = "\
@@ -3304,7 +2723,6 @@ auth:
         );
     }
 
-    /// An absent `auth:` block must leave the compiled-in OWASP defaults alone.
     #[test]
     fn auth_password_costs_absent_keeps_engine_defaults() {
         let yaml = "storage:\n  data_dir: \"/tmp/hea-20-12b\"\n";
@@ -3315,9 +2733,6 @@ auth:
         assert_eq!(resolved.time_cost, default.time_cost);
     }
 
-    /// A time cost of zero is not a valid Argon2 parameter; `Params::new`
-    /// refuses it at hash time, which would turn every login into a 500. It
-    /// must be refused at start-up instead.
     #[test]
     fn auth_password_time_cost_zero_is_refused() {
         let yaml = "\
@@ -3337,11 +2752,6 @@ auth:
         );
     }
 
-    /// Above the Argon2 ceilings a stored-hash verifier enforces (task 26.36:
-    /// 1 GiB memory, 64 passes), `hash_raw_secret` would mint client secrets
-    /// and recovery codes that `verify_raw_secret` always refuses — and user
-    /// passwords a restore refuses to import. Refused at start-up, naming the
-    /// ceiling, in every mode (dev included: it is not an OWASP-style floor).
     #[test]
     fn argon2_costs_above_the_verifier_ceilings_are_refused() {
         let cases = [
@@ -3385,7 +2795,6 @@ auth:
         }
     }
 
-    /// The ceilings themselves are accepted.
     #[test]
     fn argon2_costs_at_the_verifier_ceilings_are_accepted() {
         let yaml = "\
@@ -3411,7 +2820,6 @@ realms:
         );
     }
 
-    /// Argon2 requires `m_cost >= 8`; anything lower makes `Params::new` fail.
     #[test]
     fn auth_password_memory_cost_below_argon2_minimum_is_refused() {
         let yaml = "\
@@ -3434,7 +2842,6 @@ auth:
 
     #[test]
     fn resolve_pepper_absent_is_none() {
-        // Unchanged default behaviour: no pepper section → CredentialConfig::pepper None.
         let sec = SecurityYaml::default();
         assert!(sec.resolve_pepper().expect("valid").is_none());
     }
@@ -3485,7 +2892,6 @@ auth:
 
     #[test]
     fn kdf_admission_absent_resolves_to_core_count_default() {
-        // Default (no `security.password.kdf`) → core-count bound + 250ms/1s.
         let sec = SecurityYaml::default();
         sec.validate_kdf_admission().expect("default is valid");
         let resolved = sec.resolve_kdf_gate();
@@ -3502,7 +2908,6 @@ auth:
 
     #[test]
     fn kdf_admission_rejects_zero_max_in_flight() {
-        // An explicit bound of 0 would shed every login — must be a config error.
         let mut sec = SecurityYaml::default();
         sec.password.kdf.max_in_flight = Some(0);
         let err = sec
@@ -3532,10 +2937,6 @@ auth:
 
     #[test]
     fn kdf_admin_gate_absent_resolves_to_small_default() {
-        // HEA-1892 / F2: absent `admin_max_in_flight` → small reserved pool,
-        // NOT the core count. HEA-1895: absent `admin_max_queue_wait_ms` → the
-        // *longer* admin queue-wait (prefer queueing over shedding), NOT the
-        // shared gate's 250 ms. retry-after still mirrors the main gate.
         let sec = SecurityYaml::default();
         sec.validate_kdf_admission().expect("default is valid");
         let admin = sec.resolve_admin_kdf_gate();
@@ -3547,8 +2948,6 @@ auth:
             admin.max_queue_wait,
             std::time::Duration::from_millis(crate::identity::DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS)
         );
-        // The admin wait must strictly exceed the shared gate's shed threshold,
-        // else a targeted flood could hold the console in steady-state 503.
         assert!(
             admin.max_queue_wait
                 > std::time::Duration::from_millis(
@@ -3561,8 +2960,6 @@ auth:
 
     #[test]
     fn kdf_admin_queue_wait_explicit_and_zero_rejected() {
-        // HEA-1895: an explicit `admin_max_queue_wait_ms` resolves through and is
-        // independent of the shared gate's `max_queue_wait_ms`.
         let mut sec = SecurityYaml::default();
         sec.password.kdf.max_queue_wait_ms = 250;
         sec.password.kdf.admin_max_queue_wait_ms = Some(5_000);
@@ -3571,14 +2968,11 @@ auth:
             sec.resolve_admin_kdf_gate().max_queue_wait,
             std::time::Duration::from_secs(5)
         );
-        // The shared gate is unaffected.
         assert_eq!(
             sec.resolve_kdf_gate().max_queue_wait,
             std::time::Duration::from_millis(250)
         );
 
-        // Explicit 0 is a config error (a 0 ms wait would shed every queued
-        // admin login, defeating the point).
         sec.password.kdf.admin_max_queue_wait_ms = Some(0);
         let err = sec
             .validate_kdf_admission()
@@ -3591,7 +2985,6 @@ auth:
 
     #[test]
     fn kdf_admin_gate_rejects_zero_and_resolves_explicit() {
-        // Explicit 0 is a config error (would shed every admin login).
         let mut sec = SecurityYaml::default();
         sec.password.kdf.admin_max_in_flight = Some(0);
         let err = sec
@@ -3602,7 +2995,6 @@ auth:
             "unexpected error: {err}"
         );
 
-        // A valid explicit value resolves through independently of the main pool.
         sec.password.kdf.admin_max_in_flight = Some(3);
         sec.password.kdf.max_in_flight = Some(16);
         sec.validate_kdf_admission().expect("valid");
@@ -3614,7 +3006,7 @@ auth:
     fn resolve_pepper_rejects_short_key() {
         let sec = security_with_pepper(Some(PepperYaml {
             version: 1,
-            key_hex: "11".repeat(16), // 16 bytes < 32
+            key_hex: "11".repeat(16),
             previous_version: None,
             previous_key_hex: None,
         }));
@@ -3656,8 +3048,6 @@ auth:
 
     #[test]
     fn resolve_pepper_rejects_previous_version_equal_to_active() {
-        // HEA-1839: same version number for both keys would make old-key
-        // credentials unverifiable (active arm wins on version match).
         let sec = security_with_pepper(Some(PepperYaml {
             version: 2,
             key_hex: PEPPER_HEX.to_string(),
@@ -3675,7 +3065,6 @@ auth:
 
     #[test]
     fn pepper_yaml_debug_redacts_keys() {
-        // HEA-1839: `{:?}` on a config struct must never reveal pepper key material.
         let pepper = PepperYaml {
             version: 1,
             key_hex: PEPPER_HEX.to_string(),
@@ -3693,10 +3082,6 @@ auth:
 
     #[test]
     fn security_yaml_debug_redacts_secret_key_material() {
-        // HEA-1841: `{:?}` on SecurityYaml must never reveal the storage KEK or
-        // the DPoP nonce HMAC secret — defense-in-depth against a future
-        // `debug!(?config)`. PEPPER_HEX/PEPPER_HEX_2 are convenient 64-char hex
-        // secrets standing in for real KEK / nonce material.
         let sec = SecurityYaml {
             key_encryption_key: Some(PEPPER_HEX.to_string()),
             dpop_nonce_secret: Some(PEPPER_HEX_2.to_string()),
@@ -3715,7 +3100,6 @@ auth:
             dbg.contains("[REDACTED]"),
             "expected redaction marker: {dbg}"
         );
-        // Presence must still be visible so absent vs. configured is debuggable.
         assert!(
             !dbg.contains("key_encryption_key: None"),
             "configured KEK must not render as None: {dbg}"
@@ -3724,14 +3108,6 @@ auth:
 
     #[test]
     fn config_from_yaml_parses_and_validates_pepper() {
-        // End-to-end: an operator YAML snippet parses, validates, and yields a
-        // resolvable pepper. A bad key is rejected at Config::validate time.
-        //
-        // Uses from_yaml_str_unchecked + a manual dev_mode override (the
-        // legitimate --dev construction, per HEA control-liveness 10.2)
-        // rather than from_yaml_str, which now refuses dev_mode: true in the
-        // YAML text outright — this test is about pepper resolution, not
-        // dev_mode itself.
         let ok_yaml = format!(
             "security:\n  password:\n    pepper:\n      version: 7\n      key_hex: \"{PEPPER_HEX}\"\n"
         );
@@ -3751,17 +3127,8 @@ auth:
         );
     }
 
-    // === Security guardrail: ROPC / password grant MUST be rejected ============
-    //
-    // RFC 6749 §4.3 Resource Owner Password Credentials grant is prohibited in
-    // Hearth (HEA-1814 / HEA-1816 / HEA-1862). These tests are a compile-and-run
-    // guardrail: any agent or developer who re-adds "password" to
-    // VALID_GRANT_TYPES will break these tests immediately.
-
     #[test]
     fn valid_grant_types_does_not_contain_password_ropc() {
-        // Guardrail: VALID_GRANT_TYPES must never include the ROPC "password" grant.
-        // If this assertion fails, ROPC has been re-introduced — revert immediately.
         assert!(
             !VALID_GRANT_TYPES.contains(&"password"),
             "SECURITY: 'password' (ROPC, RFC 6749 §4.3) must not appear in \
@@ -3791,8 +3158,6 @@ realms:
 "#
             )
         };
-        // Look only at this field's issues: the fixture is deliberately
-        // minimal and trips unrelated production-mode rules (email transport).
         let alg_issues = |alg: &str| {
             Config::from_yaml_str_unchecked(&yaml(alg))
                 .expect("fixture parses")
@@ -3815,9 +3180,6 @@ realms:
         }
     }
 
-    /// #780: `require_pkce: false` is accepted only for a confidential
-    /// application (a client secret or an inline `jwks` for
-    /// `private_key_jwt`).
     #[test]
     fn config_refuses_require_pkce_false_for_a_public_application() {
         let yaml = |app: &str| {
@@ -3937,7 +3299,6 @@ realms:
 
     #[test]
     fn config_accepts_client_credentials_grant() {
-        // Regression guard: the safe alternative to ROPC must still parse cleanly.
         let yaml = r#"
 oidc:
   issuer: "https://auth.example.com"
@@ -3966,17 +3327,6 @@ realms:
             .expect("client_credentials grant must remain a valid configuration");
     }
 
-    // ── SAML SP signing pairing (§4.10#4) ─────────────────────────────────
-
-    // ── GA audit 3 round 3: federation PEMs are parsed at load/reload ───────
-    //
-    // A SAML connector's `idp_certificate_pem` and an Apple connector's
-    // `apple_private_key_pem` were only ever parsed at the first federated
-    // login, so a paste error surfaced as a failed sign-in, not at boot. These
-    // pin the load-time check, and that it uses the runtime's own parsers.
-
-    /// A production-shaped YAML whose realm `acme` declares one federation
-    /// provider `corp` with `provider` (lines indented for that position).
     fn yaml_with_federation_provider(provider: &str) -> String {
         format!(
             r#"
@@ -4040,7 +3390,6 @@ realms:
         out
     }
 
-    /// Issues whose field is `realms.acme.federation.providers.corp.<key>`.
     fn federation_issue(yaml: &str, key: &str) -> Option<ValidationIssue> {
         let field = format!("realms.acme.federation.providers.corp.{key}");
         Config::from_yaml_str_unchecked(yaml)
@@ -4062,7 +3411,6 @@ realms:
             "the reason must name the IdP and the realm: {}",
             issue.reason
         );
-        // The boot / reload loader refuses it too.
         let err = Config::from_yaml_str(&yaml).expect_err("boot must fail closed");
         assert!(err.to_string().contains("idp_certificate_pem"), "{err}");
     }
@@ -4075,7 +3423,6 @@ realms:
         assert!(issue.reason.contains("'corp'"), "{}", issue.reason);
     }
 
-    /// The rollover shape: two concatenated certificates, both usable.
     #[test]
     fn saml_idp_certificate_bundle_is_accepted() {
         let bundle = format!(
@@ -4090,8 +3437,6 @@ realms:
         );
     }
 
-    /// A bundle is only as good as its worst block: a broken second
-    /// certificate is refused at load, naming which one.
     #[test]
     fn saml_idp_certificate_bundle_with_an_unusable_block_is_refused() {
         let bundle = format!(
@@ -4143,8 +3488,6 @@ realms:
         );
     }
 
-    // ── GA audit 2026-09-28 B6: connection budgets ──────────────────────────
-
     #[test]
     fn zero_connection_budgets_are_refused() {
         let mut config = Config::dev();
@@ -4162,8 +3505,6 @@ realms:
         }
     }
 
-    // ── #596: single-node write limit ──────────────────────────────────────
-
     #[test]
     fn a_zero_write_limit_is_refused_and_the_default_is_32() {
         assert_eq!(Config::dev().storage.max_writes_in_flight, 32);
@@ -4175,8 +3516,6 @@ realms:
             "storage.max_writes_in_flight = 0 must be refused; issues: {fields:?}"
         );
     }
-
-    // ── #446: user-create admission limit ──────────────────────────────────
 
     #[test]
     fn a_zero_user_create_bound_or_queue_wait_is_refused() {
@@ -4206,10 +3545,6 @@ realms:
         assert_eq!(gate.retry_after, std::time::Duration::from_secs(5));
     }
 
-    // ── GA audit 2026-09-28 OPS-11: non-UTF-8 HEARTH_KEK ────────────────────
-
-    /// `var_os` saw the variable as present, so validation passed, while the
-    /// server's `var` saw it as absent. It must be refused here instead.
     #[cfg(unix)]
     #[test]
     fn a_non_utf8_hearth_kek_is_refused_by_validation() {
@@ -4230,8 +3565,6 @@ realms:
         );
     }
 
-    // ── GA audit 2026-09-28 M15: `email.transport: log` in production ───────
-
     fn email_transport_issues(config: &Config) -> Vec<ValidationIssue> {
         config
             .validate_all()
@@ -4240,9 +3573,6 @@ realms:
             .collect()
     }
 
-    /// The system realm always has password login, so its reset mail is
-    /// load-bearing even when no realm is declared in YAML. The check used to
-    /// return early when `realms` was absent.
     #[test]
     fn log_transport_is_refused_in_production_with_no_realms_declared() {
         let config = Config::from_yaml_str_unchecked("{}").expect("parse");

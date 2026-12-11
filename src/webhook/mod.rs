@@ -1,23 +1,3 @@
-//! Webhook subscriptions and event delivery.
-//!
-//! Operators register HTTPS endpoints that receive signed HTTP POST
-//! requests whenever audit events occur. Each subscription can filter by
-//! event type and uses HMAC-SHA256 to verify authenticity.
-//!
-//! # Architecture
-//!
-//! - [`WebhookEngine`] — storage trait for subscriptions and delivery logs.
-//! - [`EmbeddedWebhookEngine`] — storage-backed implementation.
-//! - [`dispatcher`] — async background task that reads from a broadcast
-//!   channel and delivers events with exponential-backoff retries.
-//!
-//! # Wire-up
-//!
-//! 1. Call [`dispatcher::audit_event_channel`] to get `(sender, receiver)`.
-//! 2. Wrap the `EmbeddedAuditEngine` in a [`NotifyingAuditEngine`] (passing
-//!    the `sender`) so every successful append broadcasts to the dispatcher.
-//! 3. Spawn `dispatcher::run_dispatcher` as a background task.
-
 pub mod dispatcher;
 mod engine;
 mod error;
@@ -36,30 +16,17 @@ use crate::core::ImportOutcome;
 use crate::core::RealmId;
 use crate::core::WebhookId;
 
-/// Trait defining the webhook engine interface.
-///
-/// Covers subscription CRUD and delivery log writes. The async delivery
-/// path lives in [`dispatcher`] and calls back into this trait to log
-/// outcomes.
 pub trait WebhookEngine: Send + Sync {
-    /// A read-only copy of this engine that reads `storage`, a storage
-    /// snapshot, or `None` if this engine cannot make one (#643). A backup
-    /// export reads through it while writes continue on the live engine.
-    ///
-    /// The default returns `None`: correct for test doubles.
     fn read_view(
         &self,
         _storage: std::sync::Arc<dyn crate::storage::StorageEngine>,
     ) -> Option<std::sync::Arc<dyn WebhookEngine>> {
         None
     }
-    /// Creates a new webhook subscription.
     fn create(&self, req: &CreateWebhookRequest) -> Result<WebhookSubscription, WebhookError>;
 
-    /// Fetches a subscription by ID.
     fn get(&self, realm_id: &RealmId, id: &WebhookId) -> Result<WebhookSubscription, WebhookError>;
 
-    /// Updates an existing subscription.
     fn update(
         &self,
         realm_id: &RealmId,
@@ -67,18 +34,10 @@ pub trait WebhookEngine: Send + Sync {
         req: &UpdateWebhookRequest,
     ) -> Result<WebhookSubscription, WebhookError>;
 
-    /// Deletes a subscription. Returns `WebhookError::NotFound` if absent.
     fn delete(&self, realm_id: &RealmId, id: &WebhookId) -> Result<(), WebhookError>;
 
-    /// Lists subscriptions matching the query.
     fn list(&self, query: &WebhookQuery) -> Result<Vec<WebhookSubscription>, WebhookError>;
 
-    /// Writes a subscription from a backup into `realm_id`, with its ID and
-    /// signing secret. A subscription with the same ID is kept as it is
-    /// unless `overwrite` is set. The record is checked as [`create`]
-    /// checks a request.
-    ///
-    /// [`create`]: WebhookEngine::create
     fn import(
         &self,
         realm_id: &RealmId,
@@ -86,18 +45,11 @@ pub trait WebhookEngine: Send + Sync {
         overwrite: bool,
     ) -> Result<ImportOutcome, WebhookError>;
 
-    /// Appends a delivery log entry.
     fn record_delivery(&self, delivery: &WebhookDelivery) -> Result<(), WebhookError>;
 
-    /// Lists recent delivery log entries.
     fn list_deliveries(&self, query: &DeliveryQuery) -> Result<Vec<WebhookDelivery>, WebhookError>;
 }
 
-/// Wraps an [`crate::audit::AuditEngine`] and broadcasts each successful
-/// append to the webhook dispatcher channel.
-///
-/// This is a decorator/newtype wrapper so the core `AuditEngine` trait
-/// stays clean and the notification path is opt-in.
 pub struct NotifyingAuditEngine {
     inner: std::sync::Arc<dyn crate::audit::AuditEngine>,
     sender: dispatcher::AuditEventSender,
@@ -120,8 +72,6 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
         self.inner.recent(query)
     }
 
-    /// The view reads only, so it has no event to broadcast: the inner
-    /// engine's view is enough.
     fn read_view(
         &self,
         storage: std::sync::Arc<dyn crate::storage::StorageEngine>,
@@ -134,8 +84,6 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
         event: &crate::audit::CreateAuditEvent,
     ) -> Result<crate::audit::AuditEvent, crate::audit::AuditError> {
         let result = self.inner.append(event)?;
-        // Best-effort broadcast: if the channel is full or has no
-        // receivers, we log and continue rather than failing the mutation.
         if let Err(e) = self.sender.send(result.clone()) {
             tracing::debug!("webhook broadcast send failed (no receivers?): {e}");
         }
@@ -150,8 +98,6 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
     }
 
     fn on_replicated_row(&self, realm_id: &crate::core::RealmId, key: &[u8]) {
-        // Chain-head cache invalidation belongs to the engine that owns the
-        // cache; there is nothing to broadcast (task 26.47).
         self.inner.on_replicated_row(realm_id, key);
     }
 
@@ -169,9 +115,6 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
         plan: &crate::audit::AuditImportPlan,
         events: &mut dyn Iterator<Item = crate::audit::AuditEvent>,
     ) -> Result<crate::audit::AuditImportOutcome, crate::audit::AuditError> {
-        // Restore path: re-chain the events through the inner engine. No
-        // webhook broadcast — restore is an operator recovery action, not a
-        // live event.
         self.inner.import_event_stream(realm_id, plan, events)
     }
 
@@ -228,8 +171,6 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
         enqueue_fn: crate::audit::AuditEnqueueFn<'_>,
     ) -> Result<crate::audit::AuditPendingWrite, crate::audit::AuditError> {
         let mut pending = self.inner.with_pending_append(request, enqueue_fn)?;
-        // Wrap on_success to broadcast the event to webhook subscribers after
-        // the merged batch is confirmed durable.
         let event_for_broadcast = pending.event.clone();
         let sender = self.sender.clone();
         let inner_on_success = pending.on_success;
