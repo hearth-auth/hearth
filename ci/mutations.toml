@@ -212,18 +212,18 @@ replace = '''
 
 [[mutation]]
 id = "invariant-mfa-policy"
-file = "src/identity/engine/mod.rs"
+file = "src/identity/mfa_policy.rs"
 test = "required_mfa_is_never_skipped"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A realm that requires MFA must not issue to a user who proved no second factor."
 find = '''
-        if crate::identity::realm_requires_mfa(realm.config()) {
-            return Ok(true);
-        }
-        if let Some(client_id) = client_id {
+    if realm_requires_mfa(realm.config()) {
+        return Ok(true);
+    }
+    if let Some(client_id) = client_id {
 '''
 replace = '''
-        if let Some(client_id) = client_id {
+    if let Some(client_id) = client_id {
 '''
 
 [[mutation]]
