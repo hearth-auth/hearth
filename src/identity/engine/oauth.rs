@@ -34,6 +34,7 @@ use crate::identity::IdentityEngine;
 use crate::rbac::error::RbacError;
 
 use super::validate_claim_payload;
+use super::AuditGap;
 use super::EmbeddedIdentityEngine;
 use super::CLIENT_TOKEN_CUTOFF_PREFIX;
 use super::CLOCK_SKEW_SECS;
@@ -5295,7 +5296,7 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &jti_key, &exp_secs.to_le_bytes())
             .map_err(Self::storage_err)?;
         self.insert_revoked_jti_cache(realm_id, &grant.token_jti, exp_secs);
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&AuditContext {
                 actor: Actor::System,
@@ -5309,7 +5310,8 @@ impl EmbeddedIdentityEngine {
             AuditAction::AgentTokenRevoked,
             "delegation",
             &grant.delegation_id,
-        );
+        )
+        .unwrap_or_else(AuditGap::revocation_must_complete);
         Ok(())
     }
 

@@ -427,6 +427,7 @@ use crate::storage::StorageEngine;
 
 mod advisory_lock;
 pub(super) mod approval;
+mod audit_record;
 pub(crate) mod client_jwks;
 mod consent;
 mod control;
@@ -455,6 +456,7 @@ pub(super) mod txn;
 
 pub use start_up_window::StartUpWindow;
 
+use audit_record::AuditGap;
 use retired_keys::KeyFamily;
 use sharded_cache::ShardedEpochMap;
 
@@ -1512,12 +1514,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records an audit event for a security-critical mutation.
-    ///
-    /// Best-effort for non-destructive actions (`LogOnly` policy): logs
-    /// a warning on failure. Returns `Err(AuditFailure)` for destructive
-    /// actions (`FailOperation` policy) so the caller knows the audit
-    /// trail has a gap.
     /// Records [`AuditAction::MfaRequirementChanged`] when `realm`'s MFA
     /// requirement differs from `previous` — the realm-update half of the
     /// audit the spec `mfa-policy` asks for.
@@ -1548,58 +1544,13 @@ impl EmbeddedIdentityEngine {
             actor: actor.cloned().unwrap_or(crate::audit::Actor::System),
             metadata: Some(serde_json::json!({ "old": old, "new": new })),
         };
-        self.record_audit(
+        Ok(self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::MfaRequirementChanged,
             "realm",
             &realm_id.as_uuid().to_string(),
-        )
-    }
-
-    fn record_audit(
-        &self,
-        realm_id: &RealmId,
-        ctx: Option<&AuditContext>,
-        action: AuditAction,
-        resource_type: &str,
-        resource_id: &str,
-    ) -> Result<(), IdentityError> {
-        let policy = action.failure_policy();
-        let actor = ctx.map_or_else(|| "system".to_string(), |c| c.actor.label());
-        let event = CreateAuditEvent {
-            realm_id: realm_id.clone(),
-            actor,
-            action,
-            resource_type: resource_type.to_string(),
-            resource_id: resource_id.to_string(),
-            metadata: ctx.and_then(|c| c.metadata.clone()),
-        };
-        match self.audit.append(&event) {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                if policy == crate::audit::AuditFailurePolicy::FailOperation {
-                    tracing::error!(
-                        error = %e,
-                        action = %event.action.as_str(),
-                        resource_id = %resource_id,
-                        "Audit append failed for destructive operation"
-                    );
-                    Err(IdentityError::AuditFailure {
-                        action: event.action.as_str().to_string(),
-                        reason: e.to_string(),
-                    })
-                } else {
-                    tracing::warn!(
-                        error = %e,
-                        action = %event.action.as_str(),
-                        resource_id = %resource_id,
-                        "Audit append failed (non-blocking)"
-                    );
-                    Ok(())
-                }
-            }
-        }
+        )?)
     }
 
     /// Suspends an agent and records `AgentSuspended` with `audit_ctx`: the
@@ -2746,13 +2697,14 @@ impl EmbeddedIdentityEngine {
                 actor: Actor::Anonymous,
                 metadata: Some(serde_json::json!({ "ip": ip, "attempt_count": new_count })),
             };
-            let _ = self.record_audit(
+            self.record_audit(
                 realm_id,
                 Some(&ctx),
                 AuditAction::IpLoginLimitExceeded,
                 "ip",
                 ip,
-            );
+            )
+            .unwrap_or_else(AuditGap::already_failing);
         }
     }
 
@@ -2893,20 +2845,14 @@ impl EmbeddedIdentityEngine {
         match self.hibp.is_pwned(password.as_bytes(), api_key) {
             Ok(true) => {
                 // Compromised — reject and audit (AC-1).
-                //
-                // DISCARD-OK: the next line returns `Err`, so the operation
-                // the `FailOperation` policy would abort is already aborted.
-                // Propagating the audit error instead would replace
-                // `PasswordCompromised` with a storage error and tell the
-                // caller the wrong thing about why their password was refused
-                // (task 24.1).
-                let _ = self.record_audit(
+                self.record_audit(
                     realm_id,
                     None,
                     crate::audit::AuditAction::PasswordCompromisedRejected,
                     "credential",
                     subject,
-                );
+                )
+                .unwrap_or_else(AuditGap::already_failing);
                 Err(IdentityError::PasswordCompromised)
             }
             Ok(false) => Ok(()),
@@ -2917,13 +2863,13 @@ impl EmbeddedIdentityEngine {
                     reason = %e,
                     "HIBP breach-check unavailable; accepting password (fail-open)"
                 );
-                let _ = self.record_audit(
+                self.record_audit(
                     realm_id,
                     None,
                     crate::audit::AuditAction::BreachCheckUnavailable,
                     "credential",
                     subject,
-                );
+                )?;
                 Ok(())
             }
         }
@@ -5071,13 +5017,13 @@ impl EmbeddedIdentityEngine {
                 "reason": reason,
             })),
         };
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&ctx),
             crate::audit::AuditAction::SessionEvicted,
             "session",
             &evicted.id().as_uuid().to_string(),
-        );
+        )?;
         Ok(())
     }
 
@@ -6656,13 +6602,14 @@ impl EmbeddedIdentityEngine {
             actor: Actor::Anonymous,
             metadata: Some(serde_json::json!({ "attempt_count": attempt_count })),
         };
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&failed_ctx),
             AuditAction::LoginFailed,
             "credential",
             &user_id_str,
-        );
+        )
+        .unwrap_or_else(AuditGap::already_failing);
 
         if attempt_count >= max_attempts {
             let locked_ctx = AuditContext {
@@ -6672,17 +6619,14 @@ impl EmbeddedIdentityEngine {
                     "lockout_duration_micros": lockout_micros,
                 })),
             };
-            // DISCARD-OK: this whole function is the audit helper for a failed
-            // login; it returns `()` and has no operation to abort. The lockout
-            // itself is already durable in the attempt tracker. `record_audit`
-            // has logged the loss at `error` before returning here (task 24.1).
-            let _ = self.record_audit(
+            self.record_audit(
                 realm_id,
                 Some(&locked_ctx),
                 AuditAction::LoginLocked,
                 "credential",
                 &user_id_str,
-            );
+            )
+            .unwrap_or_else(AuditGap::already_failing);
         }
     }
 
@@ -6703,13 +6647,14 @@ impl EmbeddedIdentityEngine {
             actor: Actor::User(user_id.clone()),
             metadata: Some(serde_json::json!({ "stage": "mfa", "factor": factor })),
         };
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::LoginFailed,
             "credential",
             &user_id.as_uuid().to_string(),
-        );
+        )
+        .unwrap_or_else(AuditGap::already_failing);
     }
 
     /// Returns the per-realm lock for JWT Bearer JTI operations, creating it on first use.
@@ -12701,13 +12646,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 "probe_count": tracker.count,
             })),
         };
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&audit_ctx),
             AuditAction::OidcSilentAuthProbed,
             "user",
             &user_id.as_uuid().to_string(),
-        );
+        )?;
 
         if tracker.count > PROMPT_NONE_MAX_PROBES {
             return Err(IdentityError::SilentAuthRateLimited);
@@ -13554,13 +13499,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
 
         // One summary audit event for the whole seed run (not one per user).
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::UserCreated,
             "demo_seed",
             &spec.target_count.to_string(),
-        );
+        )?;
 
         Ok(DemoSeedOutcome {
             created: spec.target_count - current,
@@ -17038,13 +16983,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 actor: crate::audit::context::Actor::System,
                 metadata,
             };
-            let _ = self.record_audit(
+            self.record_audit(
                 realm_id,
                 Some(&ctx),
                 crate::audit::AuditAction::Cleanup,
                 "system",
                 &realm_id.to_string(),
-            );
+            )?;
         }
 
         Ok(stats)
@@ -17820,13 +17765,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 "display_name": request.display_name,
             })),
         };
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::ProtectedResourceRegistered,
             "protected_resource",
             &id.as_uuid().to_string(),
-        );
+        )?;
         Ok(resource)
     }
 
@@ -17916,13 +17861,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             actor: Actor::System,
             metadata: None,
         };
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::ProtectedResourceUpdated,
             "protected_resource",
             &resource_id.as_uuid().to_string(),
-        );
+        )?;
         Ok(resource)
     }
 
@@ -19116,13 +19061,13 @@ impl EmbeddedIdentityEngine {
                                     "limit": limit,
                                 })),
                             };
-                            let _ = self.record_audit(
+                            self.record_audit(
                                 realm_id,
                                 Some(&ctx),
                                 AuditAction::SessionLimitEnforced,
                                 "session",
                                 &user_id.as_uuid().to_string(),
-                            );
+                            )?;
                             return Err(IdentityError::SessionLimitExceeded { limit, active });
                         }
                         SessionLimitPolicy::EvictOldest => {
@@ -19155,16 +19100,13 @@ impl EmbeddedIdentityEngine {
                             "limit": limit,
                         })),
                     };
-                    // DISCARD-OK: `SessionLimitEnforced` is a `LogOnly` action,
-                    // so `record_audit` has already applied the policy — it
-                    // logged the loss at `warn` and returned `Ok`.
-                    let _ = self.record_audit(
+                    self.record_audit(
                         realm_id,
                         Some(&ctx),
                         AuditAction::SessionLimitEnforced,
                         "session",
                         &user_id.as_uuid().to_string(),
-                    );
+                    )?;
 
                     // Fail closed. Admitting the new session here is the whole
                     // defect: the limit exists to cap concurrent sessions, and

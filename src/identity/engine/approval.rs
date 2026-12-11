@@ -87,13 +87,13 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         // Audit: ApprovalRequested
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::ApprovalRequested,
             "approval_request",
             &request_id,
-        );
+        )?;
 
         Ok(record)
     }
@@ -227,13 +227,13 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         // Audit: ApprovalGranted
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::ApprovalGranted,
             "approval_request",
             request_id,
-        );
+        )?;
 
         Ok(ApprovalRequestResponse {
             request_id: request_id.to_string(),
@@ -306,13 +306,13 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         // Audit: ApprovalDenied
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::ApprovalDenied,
             "approval_request",
             request_id,
-        );
+        )?;
 
         Ok(ApprovalRequestResponse {
             request_id: request_id.to_string(),
@@ -725,13 +725,13 @@ impl EmbeddedIdentityEngine {
         }
 
         // Emit audit event for the authorized invocation.
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::AgentToolInvocation,
             "tool",
             &format!("{}.{}", token_tool, token_action),
-        );
+        )?;
 
         Ok(agent_id)
     }

@@ -87,13 +87,13 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::TransactionTokenReplayed);
         }
 
-        let _ = self.record_audit(
+        self.record_audit(
             realm_id,
             None,
             AuditAction::TransactionTokenIssued,
             "txn_token",
             &jti,
-        );
+        )?;
 
         Ok(TransactionTokenResponse {
             token,
