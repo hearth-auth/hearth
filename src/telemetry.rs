@@ -1,16 +1,3 @@
-//! OpenTelemetry distributed tracing initialization.
-//!
-//! Builds the global `tracing` subscriber, optionally layering an OTLP span
-//! exporter when `observability.otlp` is configured. When the section is
-//! absent the existing logging-only subscriber is installed with no OTel
-//! overhead.
-//!
-//! # Lifecycle
-//!
-//! Call [`init`] once at startup and hold the returned [`TracingGuard`] for
-//! the entire process lifetime. Dropping the guard flushes the batch exporter
-//! and shuts down the OTel pipeline cleanly.
-
 use std::io::IsTerminal as _;
 
 use thiserror::Error;
@@ -30,17 +17,13 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::{ObservabilityConfig, OtlpConfig, OtlpProtocol};
 
-/// Error returned when the OTLP telemetry pipeline cannot be configured.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum TelemetryError {
-    /// The OTLP span exporter builder failed (bad endpoint, invalid header, etc.).
     #[error("failed to build OTLP span exporter: {0}")]
     OtlpBuild(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
-/// Holds the live OTel tracer provider. Dropping this guard flushes all
-/// pending spans and shuts down the export pipeline.
 pub struct TracingGuard {
     provider: Option<SdkTracerProvider>,
 }
@@ -53,40 +36,8 @@ impl Drop for TracingGuard {
     }
 }
 
-/// Initialize the global `tracing` subscriber.
-///
-/// When `config.otlp` is `Some`, a `BatchSpanProcessor` is wired in and
-/// spans flow to the configured OTLP collector via gRPC or HTTP. If the OTLP
-/// exporter cannot be built (bad endpoint URL, invalid header value, etc.),
-/// the function falls back to logging-only mode and emits a `warn`-level
-/// tracing event describing the failure — the server continues to start
-/// normally.
-///
-/// When `config.otlp` is `None`, or when OTLP setup fails, only the fmt
-/// layer is installed (identical to the previous setup).
-///
-/// When `config.dev_mode` is true or stdout is a TTY, a compact pretty
-/// formatter is used: `HH:MM:SS` timestamps, ANSI-colored levels (TTY only),
-/// and abbreviated target paths (last two `::` segments).
-///
-/// # Panics
-///
-/// Panics if the global subscriber has already been set (called twice).
 pub mod redact;
 
-/// Dependency log targets that serialize an outbound request head.
-///
-/// `ureq_proto::util::log_data` hex-dumps the bytes it is about to put on the
-/// wire, `Authorization: Bearer <provider api key>` included, and
-/// `tracing-subscriber` bridges those `log` records into the global subscriber.
-/// The `h2`, `hyper` and `hyper_util` framing targets do the same for their own
-/// protocols. Every one of Hearth's egress paths — federation, email and
-/// webhook dispatch — carries a provider credential in those headers.
-///
-/// These caps are applied last and unconditionally, so neither
-/// `observability.log_level: trace` nor a `RUST_LOG` value can lift them. A
-/// directive with the same target replaces the parsed one rather than being
-/// added alongside it.
 const WIRE_DUMP_CAPS: &[&str] = &[
     "ureq_proto::util=off",
     "ureq_proto=warn",
@@ -96,20 +47,8 @@ const WIRE_DUMP_CAPS: &[&str] = &[
     "rustls=warn",
 ];
 
-/// Log targets that are merely noisy rather than dangerous.
-///
-/// Unlike [`WIRE_DUMP_CAPS`] these are defaults, so an operator who asks for
-/// them through `RUST_LOG` gets them.
 const NOISY_DEFAULTS: &str = "globset=warn,tower=warn";
 
-/// Builds the production log filter for `log_level`.
-///
-/// `RUST_LOG` takes priority over `log_level` for ordinary targets. The
-/// wire-dump caps in [`WIRE_DUMP_CAPS`] are then applied on top of whichever
-/// source won, because a credential must not reach the log at any level.
-///
-/// An unparseable cap directive is skipped rather than panicking; the caps are
-/// compile-time constants, so that arm is unreachable in practice.
 #[must_use]
 pub fn build_env_filter(log_level: &str) -> EnvFilter {
     let mut filter = EnvFilter::try_from_default_env()
@@ -129,13 +68,9 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
 
     let json = config.log_format == "json";
     let is_tty = std::io::stdout().is_terminal();
-    // Use the pretty dev formatter when explicitly in dev mode OR when writing
-    // to an interactive terminal.
     let use_pretty = !json && (config.dev_mode || is_tty);
     let ansi = is_tty;
 
-    // Try to build the OTLP provider. On failure, capture the error and fall
-    // back to logging-only mode; we emit a warn! after the subscriber is up.
     let (provider, otlp_error) = match config.otlp.as_ref() {
         Some(cfg) => match build_provider(cfg) {
             Ok(p) => (Some(p), None),
@@ -188,7 +123,6 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
             .init();
     }
 
-    // Subscriber is now installed; safe to use tracing macros.
     if let Some(ref e) = otlp_error {
         tracing::warn!(error = %e, "OTLP exporter unavailable; traces disabled");
     }
@@ -196,14 +130,7 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
     TracingGuard { provider }
 }
 
-// ── private helpers ──────────────────────────────────────────────────────────
-
-/// Dev-mode event formatter: `HH:MM:SS LEVEL target: message key=val`.
-///
-/// Activated when `dev_mode = true` or stdout is a TTY. Produces one physical
-/// line per event (equivalent to `.compact()`).
 struct DevFormatter {
-    /// Whether to emit ANSI color escape codes.
     ansi: bool,
 }
 
@@ -220,7 +147,6 @@ where
     ) -> std::fmt::Result {
         let meta = event.metadata();
 
-        // HH:MM:SS UTC timestamp.
         let now = time::OffsetDateTime::now_utc();
         write!(
             writer,
@@ -230,7 +156,6 @@ where
             now.second()
         )?;
 
-        // Level — right-aligned in 5 chars, optionally colored.
         if self.ansi {
             let colored = match *meta.level() {
                 Level::ERROR => "\x1b[31mERROR\x1b[0m",
@@ -244,20 +169,14 @@ where
             write!(writer, "{:>5} ", meta.level())?;
         }
 
-        // Short target: last two `::` segments only.
         write!(writer, "{}: ", short_target(meta.target()))?;
 
-        // Message and structured fields.
         ctx.format_fields(writer.by_ref(), event)?;
 
         writeln!(writer)
     }
 }
 
-/// Returns the last two `::`-delimited segments of `target`.
-///
-/// `"hearth::identity::engine"` → `"identity::engine"`.
-/// Targets with fewer than three segments are returned unchanged.
 fn short_target(target: &str) -> String {
     let mut rev = target.rsplit("::");
     let last = rev.next().unwrap_or(target);
@@ -314,14 +233,6 @@ fn build_exporter(cfg: &OtlpConfig) -> Result<opentelemetry_otlp::SpanExporter, 
     }
 }
 
-/// HTTP client for the OTLP/HTTP exporter.
-///
-/// `opentelemetry-otlp`'s own default was `reqwest`, a policy-banned HTTP
-/// client that reached the published binary (audit 2026-08-28 §4.8#9). Its
-/// `hyper-client` fallback builds a plaintext-only connector, which would
-/// break an `https://` collector, so the connector is supplied here: hyper
-/// over rustls with the `ring` provider — the same TLS stack the rest of
-/// Hearth uses.
 fn otlp_http_client() -> impl opentelemetry_http::HttpClient + 'static {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_webpki_roots()

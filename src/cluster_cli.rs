@@ -1,18 +1,3 @@
-//! `hearth cluster members`: the operator's client of the
-//! `/admin/cluster/members` routes (`cluster-membership-changes` design
-//! decision 1, task 3.7).
-//!
-//! Each subcommand calls the member at `--url`, which forwards a change to
-//! the leader, with the system realm in `X-Realm-ID` and the bearer token
-//! from the environment variable `--token-env` names. The token is never
-//! printed or logged. `replace` adds the new node as a learner, waits while
-//! the leader refuses it as not caught up, and then replaces the dead voter
-//! (design decision 6).
-//!
-//! Exit codes: `0` done; `1` refused or failed, nothing was changed; `2` a
-//! local error before any call (no token, a bad `--url` or `--ca-cert`); `3`
-//! the outcome of a change is unknown, so the operator reads `list`.
-
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,107 +8,89 @@ use hearth::protocol::error_codes;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-/// The members routes; a member's own routes are under it.
 const MEMBERS: &str = "/admin/cluster/members";
 
-/// `X-Realm-ID` of every call: the system realm (the nil UUID).
 const SYSTEM_REALM: &str = "00000000-0000-0000-0000-000000000000";
 
-/// How long a call may take to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a call may take in all. A member answers a change within a few
-/// `cluster.write_timeout_ms` (default 10 s); a call without an answer by
-/// then has an unknown outcome.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How often a wait asks the leader again.
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 
-/// How often a wait prints the learner's progress.
 const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
-/// How often an add is sent again while no leader takes it: before an add,
-/// a leader whose log was never purged builds a snapshot, which on a large
-/// store takes longer than the add's bound (about 44 s for 1M users).
 const ADD_RETRY_EVERY: Duration = Duration::from_secs(5);
 
-/// `hearth cluster members` subcommands.
 #[derive(Subcommand, Debug)]
 pub(crate) enum MembersAction {
-    /// Show the voters and learners, each with its address, matched index,
-    /// lag and last contact; whether a voter change is joint; and the
-    /// retired node IDs.
+    #[command(
+        about = "Show the voters and learners, each with its address, matched index, lag and last contact; whether a voter change is joint; and the retired node IDs"
+    )]
     List {
         #[command(flatten)]
         endpoint: Endpoint,
     },
-    /// Add a node as a learner. It then catches up from the leader; promote
-    /// it, or replace a voter with it, once it has.
-    ///
-    /// Start the node with `cluster.join_existing: true` first: it logs this
-    /// command with its node ID and address.
+    #[command(
+        about = "Add a node as a learner. It then catches up from the leader; promote it, or replace a voter with it, once it has",
+        long_about = "Add a node as a learner. It then catches up from the leader; promote it, or replace a voter with it, once it has.\n\nStart the node with `cluster.join_existing: true` first: it logs this command with its node ID and address."
+    )]
     Add {
-        /// The new node's ID. An ID that was ever removed is refused.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The new node's ID. An ID that was ever removed is refused"
+        )]
         node_id: u64,
-        /// The new node's peer address, `host:port`, as the members dial
-        /// it.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The new node's peer address, `host:port`, as the members dial it"
+        )]
         address: String,
-        /// How long to send the add again while no leader takes it
-        /// (`HEARTH_CLUSTER_UNAVAILABLE`; the leader may be building a
-        /// snapshot for the new learner): `<n>s`, `<n>m` or `<n>h`.
-        #[arg(long, default_value = "5m", value_parser = parse_wait)]
+        #[arg(long, default_value = "5m", value_parser = parse_wait, help = "How long to send the add again while no leader takes it (`HEARTH_CLUSTER_UNAVAILABLE`; the leader may be building a snapshot for the new learner): `<n>s`, `<n>m` or `<n>h`")]
         add_wait: Duration,
         #[command(flatten)]
         endpoint: Endpoint,
     },
-    /// Make a learner a voter, once it has caught up.
+    #[command(about = "Make a learner a voter, once it has caught up")]
     Promote {
-        /// The learner's node ID.
-        #[arg(long)]
+        #[arg(long, help = "The learner's node ID")]
         node_id: u64,
-        /// How long to wait for the learner to catch up: `<n>s`, `<n>m` or
-        /// `<n>h`.
-        #[arg(long, default_value = "10m", value_parser = parse_wait)]
+        #[arg(long, default_value = "10m", value_parser = parse_wait, help = "How long to wait for the learner to catch up: `<n>s`, `<n>m` or `<n>h`")]
         wait: Duration,
         #[command(flatten)]
         endpoint: Endpoint,
     },
-    /// Remove a voter or a learner. Its node ID is retired for the life of
-    /// the cluster.
+    #[command(
+        about = "Remove a voter or a learner. Its node ID is retired for the life of the cluster"
+    )]
     Remove {
-        /// The member's node ID. The leader cannot be removed; step it down
-        /// first.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The member's node ID. The leader cannot be removed; step it down first"
+        )]
         node_id: u64,
         #[command(flatten)]
         endpoint: Endpoint,
     },
-    /// Replace a dead voter by a new node: add the new node as a learner
-    /// (unless it is one), wait until it has caught up, then swap the two
-    /// in one joint change. The dead node's ID is retired.
+    #[command(
+        about = "Replace a dead voter by a new node: add the new node as a learner (unless it is one), wait until it has caught up, then swap the two in one joint change. The dead node's ID is retired"
+    )]
     Replace {
-        /// The node ID of the voter to replace.
-        #[arg(long)]
+        #[arg(long, help = "The node ID of the voter to replace")]
         dead: u64,
-        /// The node ID of the new node, started with
-        /// `cluster.join_existing: true`.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The node ID of the new node, started with `cluster.join_existing: true`"
+        )]
         new: u64,
-        /// The new node's peer address, `host:port`, as the members dial
-        /// it.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The new node's peer address, `host:port`, as the members dial it"
+        )]
         address: String,
-        /// How long to send the add again while no leader takes it
-        /// (`HEARTH_CLUSTER_UNAVAILABLE`; the leader may be building a
-        /// snapshot for the new learner): `<n>s`, `<n>m` or `<n>h`.
-        #[arg(long, default_value = "5m", value_parser = parse_wait)]
+        #[arg(long, default_value = "5m", value_parser = parse_wait, help = "How long to send the add again while no leader takes it (`HEARTH_CLUSTER_UNAVAILABLE`; the leader may be building a snapshot for the new learner): `<n>s`, `<n>m` or `<n>h`")]
         add_wait: Duration,
-        /// How long to wait for the new node to catch up: `<n>s`, `<n>m` or
-        /// `<n>h`.
-        #[arg(long, default_value = "10m", value_parser = parse_wait)]
+        #[arg(long, default_value = "10m", value_parser = parse_wait, help = "How long to wait for the new node to catch up: `<n>s`, `<n>m` or `<n>h`")]
         wait: Duration,
         #[command(flatten)]
         endpoint: Endpoint,
@@ -131,7 +98,6 @@ pub(crate) enum MembersAction {
 }
 
 impl MembersAction {
-    /// The member to call, and how.
     fn endpoint(&self) -> &Endpoint {
         match self {
             Self::List { endpoint }
@@ -143,25 +109,25 @@ impl MembersAction {
     }
 }
 
-/// The member every subcommand calls, and how.
 #[derive(Args, Debug)]
 pub(crate) struct Endpoint {
-    /// Base URL of any member's HTTP API, such as `https://10.0.0.1:8443`.
-    /// A follower forwards a change to the leader.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Base URL of any member's HTTP API, such as `https://10.0.0.1:8443`. A follower forwards a change to the leader"
+    )]
     pub(crate) url: String,
-    /// Name of the environment variable that holds a system-realm token
-    /// with `hearth.admin` (see `hearth admin token`). The token is never
-    /// printed.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Name of the environment variable that holds a system-realm token with `hearth.admin` (see `hearth admin token`). The token is never printed"
+    )]
     pub(crate) token_env: String,
-    /// PEM file of the CA that signed the members' HTTPS certificates.
-    /// Without it the Mozilla root CAs are trusted.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "PEM file of the CA that signed the members' HTTPS certificates. Without it the Mozilla root CAs are trusted"
+    )]
     pub(crate) ca_cert: Option<PathBuf>,
 }
 
-/// Parses `--wait`.
 fn parse_wait(s: &str) -> Result<Duration, String> {
     let micros = hearth::config::parse_duration_to_micros(s)?;
     u64::try_from(micros)
@@ -169,9 +135,6 @@ fn parse_wait(s: &str) -> Result<Duration, String> {
         .map_err(|_| format!("the wait must not be negative: {s}"))
 }
 
-/// Runs `hearth cluster members <action>` and answers its exit code. It
-/// blocks on HTTP calls and sleeps between them: run it off the async
-/// runtime's workers.
 pub(crate) fn run(action: MembersAction) -> i32 {
     let endpoint = action.endpoint();
     let api = match HttpApi::connect(
@@ -211,8 +174,6 @@ pub(crate) fn run(action: MembersAction) -> i32 {
     exit.code()
 }
 
-/// The `list` command for `endpoint`, which an unknown outcome points to.
-/// It names the token's variable, never the token.
 fn list_command(endpoint: &Endpoint) -> String {
     let mut command = format!(
         "hearth cluster members list --url {} --token-env {}",
@@ -224,57 +185,37 @@ fn list_command(endpoint: &Endpoint) -> String {
     command
 }
 
-/// An admin API method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Method {
-    /// `GET`.
     Get,
-    /// `POST`.
     Post,
-    /// `DELETE`.
     Delete,
 }
 
-/// A member's answer: its HTTP status and JSON body (`null` when empty, a
-/// string when not JSON).
 #[derive(Debug)]
 pub(crate) struct Answer {
-    /// The HTTP status.
     pub(crate) status: u16,
-    /// The body.
     pub(crate) body: Value,
 }
 
-/// Why a call has no answer.
 #[derive(Debug)]
 pub(crate) enum Failure {
-    /// The call never reached the member (no connection, no TLS session):
-    /// nothing was changed.
     Unreachable(String),
-    /// The call may have reached the member, but no answer came back.
     NoAnswer(String),
 }
 
-/// The admin API calls a session makes: [`HttpApi`] in production.
 pub(crate) trait AdminApi {
-    /// Sends `method` to `path` with the JSON `body`, and answers the
-    /// member's answer, or why there is none.
     fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Answer, Failure>;
 }
 
-/// How a subcommand ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Exit {
-    /// The call succeeded.
     Done,
-    /// The call was refused or failed; a change was not made.
     Refused,
-    /// A change may or may not have been made.
     Unknown,
 }
 
 impl Exit {
-    /// The process exit code.
     pub(crate) fn code(self) -> i32 {
         match self {
             Self::Done => 0,
@@ -284,19 +225,13 @@ impl Exit {
     }
 }
 
-/// The admin API over HTTP(S), with the token from the environment.
 pub(crate) struct HttpApi {
-    /// The HTTP agent: no redirects, statuses as answers, bounded calls.
     agent: ureq::Agent,
-    /// `--url` without a trailing `/`.
     base: String,
-    /// The bearer token, wiped on drop.
     token: Zeroizing<String>,
 }
 
 impl HttpApi {
-    /// Reads the token from `token_env`, checks `url`, and trusts the CA
-    /// certificates in `ca_cert`, if given.
     pub(crate) fn connect(
         url: &str,
         token_env: &str,
@@ -338,8 +273,6 @@ impl HttpApi {
     }
 }
 
-/// `url` without a trailing `/`. It must be `https://`, or `http://` to this
-/// host: the token must not cross a network in clear.
 fn checked_base(url: &str) -> Result<String, String> {
     let base = url.trim_end_matches('/');
     if base.starts_with("https://") {
@@ -374,7 +307,6 @@ fn checked_base(url: &str) -> Result<String, String> {
     }
 }
 
-/// The CA certificates in the PEM file `path`.
 fn read_roots(path: &Path) -> Result<ureq::tls::RootCerts, String> {
     let fail = |e: &dyn std::fmt::Display| format!("--ca-cert {}: {e}", path.display());
     let pem = std::fs::read(path).map_err(|e| fail(&e))?;
@@ -436,7 +368,6 @@ impl AdminApi for HttpApi {
     }
 }
 
-/// Whether a call that failed with `e` never reached the member.
 fn failure(e: &ureq::Error) -> Failure {
     use std::io::ErrorKind;
     let unreachable = match e {
@@ -460,28 +391,17 @@ fn failure(e: &ureq::Error) -> Failure {
     }
 }
 
-/// One subcommand's run: the API, the `list` command an unknown outcome
-/// points to, where output goes, and how often a wait retries and prints
-/// progress.
 pub(crate) struct Session<'a> {
-    /// The admin API.
     api: &'a dyn AdminApi,
-    /// The `list` command for this `--url`.
     list_command: String,
-    /// Results and progress.
     out: &'a mut dyn Write,
-    /// Refusals and failures.
     err: &'a mut dyn Write,
-    /// How often a wait asks the leader again.
     retry_every: Duration,
-    /// How often a wait prints progress.
     progress_every: Duration,
-    /// How often an add is sent again while no leader takes it.
     add_retry_every: Duration,
 }
 
 impl<'a> Session<'a> {
-    /// A session that writes results to `out` and refusals to `err`.
     pub(crate) fn new(
         api: &'a dyn AdminApi,
         list_command: String,
@@ -499,7 +419,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Sets how often a wait retries (an add too) and prints progress.
     #[cfg(test)]
     pub(crate) fn with_pacing(mut self, retry_every: Duration, progress_every: Duration) -> Self {
         self.retry_every = retry_every;
@@ -508,7 +427,6 @@ impl<'a> Session<'a> {
         self
     }
 
-    /// `list`: prints the membership.
     pub(crate) fn list(&mut self) -> Exit {
         match self.call(Method::Get, MEMBERS, None, false) {
             Ok(members) => {
@@ -519,8 +437,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// `add`: adds `node_id` at `address` as a learner, sending the add
-    /// again for up to `add_wait` while no leader takes it.
     pub(crate) fn add(&mut self, node_id: u64, address: &str, add_wait: Duration) -> Exit {
         match self.add_learner(node_id, address, add_wait) {
             Ok(record) => {
@@ -541,8 +457,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// `promote`: makes the learner `node_id` a voter once it has caught
-    /// up, waiting up to `wait`.
     pub(crate) fn promote(&mut self, node_id: u64, wait: Duration) -> Exit {
         let _ = writeln!(
             self.out,
@@ -560,7 +474,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// `remove`: removes `node_id` and retires its ID.
     pub(crate) fn remove(&mut self, node_id: u64) -> Exit {
         let path = format!("{MEMBERS}/{node_id}");
         match self.call(Method::Delete, &path, None, true) {
@@ -577,10 +490,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// `replace`: adds `new` at `address` as a learner unless it is already
-    /// a member there (for up to `add_wait`, as `add`), waits up to `wait`
-    /// while the leader refuses it as not caught up, then replaces the voter
-    /// `dead` by it (design decision 6).
     pub(crate) fn replace(
         &mut self,
         dead: u64,
@@ -631,9 +540,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Sends one call and answers its body on success. Otherwise reports
-    /// the refusal or failure; a `change` that may have been made is
-    /// [`Exit::Unknown`].
     fn call(
         &mut self,
         method: Method,
@@ -648,12 +554,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// POSTs the add of `node_id` at `address`, again every few seconds
-    /// for up to `add_wait` while no leader takes it, with one line per
-    /// retry. Before an add, a leader whose log was never purged builds a
-    /// snapshot, and until it has, the add answers `503`
-    /// `HEARTH_CLUSTER_UNAVAILABLE` with nothing changed. Every other answer
-    /// ends the add at once.
     fn add_learner(
         &mut self,
         node_id: u64,
@@ -681,10 +581,6 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// POSTs `body` to `path` until the leader no longer refuses `node` as
-    /// not caught up, for up to `wait`, printing its progress. Every other
-    /// refusal ends the wait at once: no time fixes another cluster, node
-    /// ID, build or key-encryption key.
     fn until_caught_up(
         &mut self,
         node: u64,
@@ -708,11 +604,6 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// POSTs `body` to `path`, again after each answer that
-    /// `retry.retries`, for up to `retry.wait`; `before_retry` gets the
-    /// time waited and the pause before the next try. A success answers its
-    /// body. Any other answer, or a retried one after `retry.wait`, is
-    /// reported as a refused change.
     fn post_until(
         &mut self,
         path: &str,
@@ -745,7 +636,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Prints how far `node` is behind the leader.
     fn write_progress(&mut self, node: u64, waited: Duration, wait: Duration) {
         let progress = match self.api.send(Method::Get, MEMBERS, None) {
             Ok(answer) if is_success(answer.status) => match find_member(&answer.body, node) {
@@ -766,8 +656,6 @@ impl<'a> Session<'a> {
         );
     }
 
-    /// Reports a refused call: its status, code, message and reason. An
-    /// unknown outcome of a `change` points to `list`.
     fn refused(&mut self, answer: &Answer, change: bool) -> Exit {
         let body = &answer.body;
         let code = body.get("error_code").and_then(Value::as_str);
@@ -794,7 +682,6 @@ impl<'a> Session<'a> {
         Exit::Refused
     }
 
-    /// Reports a call without an answer.
     fn failed(&mut self, failure: &Failure, change: bool) -> Exit {
         match failure {
             Failure::Unreachable(why) => {
@@ -814,8 +701,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Tells the operator to read the membership before repeating a change
-    /// whose outcome is unknown.
     fn point_to_list(&mut self) {
         let _ = writeln!(
             self.err,
@@ -826,7 +711,6 @@ impl<'a> Session<'a> {
         );
     }
 
-    /// Prints a membership body.
     fn write_members(&mut self, members: &Value) {
         match members["leader_id"].as_u64() {
             Some(leader) => {
@@ -873,7 +757,6 @@ impl<'a> Session<'a> {
         let _ = writeln!(self.out, "Peers drift on the answering node: {drift}");
     }
 
-    /// Prints member records as a table.
     fn write_table(&mut self, members: &[Value]) {
         const HEADERS: [&str; 6] = ["NODE", "ROLE", "ADDRESS", "MATCHED", "LAG", "LAST CONTACT"];
         let rows: Vec<[String; 6]> = members
@@ -915,47 +798,31 @@ impl<'a> Session<'a> {
     }
 }
 
-/// A 2xx status.
 fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
-/// Whether `answer` refuses a learner only because it has not caught up,
-/// which passes with time.
 fn is_not_caught_up(answer: &Answer) -> bool {
     is_refusal(answer, 409, error_codes::CLUSTER_LEARNER_NOT_READY)
         && answer.body.get("reason").and_then(Value::as_str) == Some("not_caught_up")
 }
 
-/// Whether an add answered by `answer` is sent again: `503`
-/// `HEARTH_CLUSTER_UNAVAILABLE` says no leader took it and nothing was
-/// changed, and the leader may still be building a snapshot for the new
-/// learner. An unknown outcome, or any refusal, is not.
 fn add_retries(answer: &Answer) -> bool {
     is_refusal(answer, 503, error_codes::CLUSTER_UNAVAILABLE)
 }
 
-/// Whether `answer` has `status` and the error code `code`.
 fn is_refusal(answer: &Answer, status: u16, code: &str) -> bool {
     answer.status == status && answer.body.get("error_code").and_then(Value::as_str) == Some(code)
 }
 
-/// What [`Session::post_until`] retries, how long and how often, and what
-/// it says when it gives up.
 struct Retry {
-    /// How long to retry.
     wait: Duration,
-    /// The pause between tries.
     every: Duration,
-    /// Whether an answer is retried.
     retries: fn(&Answer) -> bool,
-    /// The start of the give-up line, before ` <wait> s.`.
     gave_up: String,
-    /// The line after the refusal when it gives up.
     then: String,
 }
 
-/// The voter or learner record of `node_id` in a membership body.
 fn find_member(members: &Value, node_id: u64) -> Option<&Value> {
     ["voters", "learners"]
         .iter()
@@ -964,7 +831,6 @@ fn find_member(members: &Value, node_id: u64) -> Option<&Value> {
         .find(|m| m["node_id"].as_u64() == Some(node_id))
 }
 
-/// A table cell: `-` for `null`, a string without quotes.
 fn cell(value: &Value) -> String {
     match value {
         Value::Null => "-".to_string(),
@@ -973,7 +839,6 @@ fn cell(value: &Value) -> String {
     }
 }
 
-/// A voter set as `[1, 2, 3]`.
 fn id_list(set: &Value) -> String {
     let ids: Vec<String> = set
         .as_array()
@@ -992,7 +857,6 @@ mod tests {
 
     use super::*;
 
-    /// Answers each call from a script, in order, and records the calls.
     struct Scripted {
         answers: RefCell<VecDeque<Result<Answer, Failure>>>,
         calls: RefCell<Vec<(Method, String, Option<Value>)>>,
@@ -1030,12 +894,8 @@ mod tests {
 
     const LIST: &str = "hearth cluster members list --url https://10.0.0.1:8443 --token-env TOKEN";
 
-    /// The add's default bound.
     const ADD_WAIT: Duration = Duration::from_secs(300);
 
-    /// Runs `f` on a session over `api` that does not pause between
-    /// retries and reports progress on each one. Returns its exit, stdout
-    /// and stderr.
     fn run(api: &Scripted, f: impl FnOnce(&mut Session<'_>) -> Exit) -> (Exit, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let exit = {
@@ -1065,7 +925,6 @@ mod tests {
         })
     }
 
-    /// Voters 1, 2 and 3, led by 1, with `learners`.
     fn members(learners: Vec<Value>, retired: &[u64]) -> Value {
         json!({
             "leader_id": 1,
@@ -1133,7 +992,6 @@ mod tests {
         assert!(out.contains("Retired node IDs: none\n"), "{out}");
     }
 
-    /// The add command a joining node logs (`join_add_command`) adds it.
     #[test]
     fn add_sends_the_node_id_and_address() {
         let api = Scripted::new(vec![answer(202, member(4, "learner", None))]);
@@ -1178,9 +1036,6 @@ mod tests {
         );
     }
 
-    /// A refusal's extra fields (the not-ready reason, the node without
-    /// the role) are printed, and an answer without a code still prints
-    /// its message.
     #[test]
     fn a_refusal_names_its_reason_or_node() {
         let cases = [
@@ -1231,8 +1086,6 @@ mod tests {
         assert!(err.contains(&format!("Run `{LIST}`")), "{err}");
     }
 
-    /// A change with no answer may have been made; a member never reached
-    /// changed nothing.
     #[test]
     fn no_answer_to_a_change_is_an_unknown_outcome() {
         let api = Scripted::new(vec![Err(Failure::NoAnswer("timed out".to_string()))]);
@@ -1260,8 +1113,6 @@ mod tests {
         assert_eq!(err, "no answer from the member: timed out\n");
     }
 
-    /// Design decision 6: add the new node as a learner, wait while the
-    /// leader refuses it as not caught up (with progress), then replace.
     #[test]
     fn replace_adds_the_learner_waits_until_it_caught_up_then_replaces() {
         let done = members(vec![], &[3]);
@@ -1316,7 +1167,6 @@ mod tests {
         assert!(out.contains("Retired node IDs: 3\n"), "{out}");
     }
 
-    /// A node that is already a member is not added again.
     #[test]
     fn replace_does_not_add_a_node_that_is_already_a_member() {
         let api = Scripted::new(vec![
@@ -1334,8 +1184,6 @@ mod tests {
         );
     }
 
-    /// Only `not_caught_up` passes with time. A learner that fails its
-    /// preflight (another KEK, node ID, cluster or build) is refused at once.
     #[test]
     fn replace_stops_at_once_on_a_learner_that_fails_its_preflight() {
         let api = Scripted::new(vec![
@@ -1401,10 +1249,6 @@ mod tests {
         )
     }
 
-    /// Only `503 HEARTH_CLUSTER_UNAVAILABLE` retries an add: the leader may
-    /// still be building the snapshot the learner will receive, and nothing
-    /// was changed. An unknown outcome, a refusal or a node in single-node
-    /// mode does not.
     #[test]
     fn an_add_retries_only_while_no_leader_took_it() {
         let retries = |status: u16, body: Value| add_retries(&Answer { status, body });
@@ -1481,7 +1325,6 @@ mod tests {
         assert_eq!((api.calls().len(), out.as_str()), (1, ""));
     }
 
-    /// The add step of a replace retries the same way.
     #[test]
     fn replace_retries_its_add_while_no_leader_took_it() {
         let api = Scripted::new(vec![
