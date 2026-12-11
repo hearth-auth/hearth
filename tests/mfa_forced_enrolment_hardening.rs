@@ -97,7 +97,7 @@ fn build_rig() -> Rig {
         .create_realm(&CreateRealmRequest {
             name: format!("forced-enrol-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..RealmConfig::default()
             }),
         })

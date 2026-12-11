@@ -339,7 +339,7 @@ async fn mfa_required_realm_config_persists_and_is_readable() {
     let realm = create_realm_with_config(
         &harness,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..RealmConfig::default()
         },
     );
@@ -352,7 +352,7 @@ async fn mfa_required_realm_config_persists_and_is_readable() {
 
     assert_eq!(
         loaded.config().mfa_required,
-        Some(true),
+        hearth::identity::MfaSetting::from(Some(true)),
         "mfa_required should be persisted"
     );
 }
@@ -406,7 +406,7 @@ async fn mfa_required_blocks_session_when_user_has_no_mfa() {
     let realm = create_realm_with_config(
         &harness,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..RealmConfig::default()
         },
     );
@@ -433,7 +433,7 @@ async fn mfa_required_blocks_session_when_the_enrolled_factor_was_not_used() {
     let realm = create_realm_with_config(
         &harness,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..RealmConfig::default()
         },
     );
@@ -456,7 +456,7 @@ async fn mfa_required_allows_session_when_the_factor_was_used() {
     let realm = create_realm_with_config(
         &harness,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..RealmConfig::default()
         },
     );
@@ -490,7 +490,7 @@ async fn mfa_required_passkey_satisfies_policy() {
     let realm = create_realm_with_config(
         &harness,
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..RealmConfig::default()
         },
     );

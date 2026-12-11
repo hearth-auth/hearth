@@ -3742,7 +3742,7 @@ impl RealmYamlConfig {
                 .and_then(|w| w.theme.as_ref())
                 .map(|t| t.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            mfa_required,
+            mfa_required: mfa_required.into(),
             mfa_methods,
             allowed_auth_methods,
             password_policy,

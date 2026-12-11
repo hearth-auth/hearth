@@ -315,7 +315,7 @@ fn continue_target(resp: &axum::response::Response) -> String {
 #[tokio::test]
 async fn a_passkey_sign_in_returns_to_the_authorize_url() {
     let rig = build_rig(RealmConfig {
-        mfa_required: Some(false),
+        mfa_required: Some(false).into(),
         ..Default::default()
     });
     let user = create_user(&rig, "pk-uv@example.com", vec![]);
@@ -350,7 +350,7 @@ async fn an_off_site_return_to_falls_back_to_the_account_page() {
         "/admin/users",
     ] {
         let rig = build_rig(RealmConfig {
-            mfa_required: Some(false),
+            mfa_required: Some(false).into(),
             ..Default::default()
         });
         let user = create_user(&rig, "pk-off-site@example.com", vec![]);
@@ -369,7 +369,7 @@ async fn an_off_site_return_to_falls_back_to_the_account_page() {
 #[tokio::test]
 async fn a_second_factor_after_a_passkey_keeps_return_to() {
     let rig = build_rig(RealmConfig {
-        mfa_required: Some(true),
+        mfa_required: Some(true).into(),
         ..Default::default()
     });
     let user = create_user(&rig, "pk-totp@example.com", vec![]);
@@ -408,7 +408,7 @@ async fn a_second_factor_after_a_passkey_keeps_return_to() {
 #[tokio::test]
 async fn a_required_action_after_a_passkey_keeps_return_to() {
     let rig = build_rig(RealmConfig {
-        mfa_required: Some(false),
+        mfa_required: Some(false).into(),
         ..Default::default()
     });
     let user = create_user(

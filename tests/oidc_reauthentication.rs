@@ -122,7 +122,7 @@ fn seed_realm(identity: &dyn IdentityEngine) -> (RealmId, String, OAuthClient) {
         .create_realm(&CreateRealmRequest {
             name: format!("reauth-{}", uuid::Uuid::new_v4().simple()),
             config: Some(RealmConfig {
-                mfa_required: Some(false),
+                mfa_required: Some(false).into(),
                 ..RealmConfig::default()
             }),
         })

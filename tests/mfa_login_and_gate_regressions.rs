@@ -1561,7 +1561,7 @@ async fn device_approval_without_gates_approves_the_device() {
 async fn an_email_otp_does_not_satisfy_a_realm_that_requires_mfa() {
     let rig = login_rig_with(
         RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             mfa_methods: Some(vec!["totp".to_string(), "email_otp".to_string()]),
             ..RealmConfig::default()
         },

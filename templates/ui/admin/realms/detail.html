@@ -132,10 +132,10 @@
         <div class="flex items-center justify-between">
           <dt class="text-sm text-ht-content-secondary">Required</dt>
           <dd class="text-sm text-ht-content-primary">
-            {% match config.mfa_required %}
-              {% when Some with (v) %}{% if v %}Yes{% else %}No{% endif %}
-              {% when None %}Default
-            {% endmatch %}
+            {% if config.mfa_required == MfaSetting::from(Some(true)) %}Yes
+            {% else if config.mfa_required == MfaSetting::from(Some(false)) %}No
+            {% else %}Default
+            {% endif %}
           </dd>
         </div>
         <div class="flex items-start justify-between gap-2">

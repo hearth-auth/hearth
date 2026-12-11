@@ -30,9 +30,9 @@ use crate::identity::claims_config::ClaimSource;
 use crate::identity::oidc::{ClientTrustLevel, RegisterClientRequest, UpdateClientRequest};
 use crate::identity::{
     CleartextPassword, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest,
-    IdentityError, OAuthClient, Organization, OrganizationConfig, OrganizationInvitation,
-    OrganizationMembership, OrganizationRole, OrganizationStatus, Realm, RealmStatus, Session,
-    UpdateOrganizationRequest, UpdateUserRequest, User, UserStatus,
+    IdentityError, MfaSetting, OAuthClient, OrgMfaSetting, Organization, OrganizationConfig,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Realm,
+    RealmStatus, Session, UpdateOrganizationRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::rbac::{
     CreateGroupRequest, CreateRoleRequest, Group, GroupId, GroupMember, Permission, Role, RoleId,

@@ -615,7 +615,7 @@ async fn dev_seed_token_and_session_work_in_a_realm_that_requires_mfa() {
             name: "seed-mfa-realm".to_string(),
             // The bootstrap dev realm sets the same policy.
             config: Some(crate::identity::RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..Default::default()
             }),
         })

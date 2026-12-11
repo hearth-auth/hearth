@@ -256,9 +256,8 @@ impl EmbeddedIdentityEngine {
         client.set_jwks(request.jwks.clone());
         client.set_jwks_uri(request.jwks_uri.clone());
         client.set_dpop_bound_access_tokens(request.dpop_bound_access_tokens);
-        // mfa-resolver-ok: copies the request into the client record
         if request.mfa_required.is_some() {
-            client.set_mfa_required(request.mfa_required); // mfa-resolver-ok: a write
+            client.set_mfa_required(request.mfa_required.into());
         }
         if !request.cors_origins.is_empty() {
             client.set_cors_origins(request.cors_origins.clone());
@@ -3601,36 +3600,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Whether an organization `user_id` belongs to requires MFA — the
-    /// organization input of [`IdentityEngine::effective_mfa_requirement`].
-    /// A lookup failure is returned, so the caller refuses.
-    pub(super) fn org_requires_mfa(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
-        let mut cursor: Option<String> = None;
-        loop {
-            let page = self.list_user_organizations(
-                realm_id,
-                user_id,
-                cursor.as_deref(),
-                crate::core::MAX_PAGE_LIMIT as usize,
-            )?;
-            for membership in &page.items {
-                let org = self.get_organization(realm_id, membership.org_id())?;
-                // mfa-resolver-ok: the resolver's organization input
-                if org.is_some_and(|o| o.config().mfa_required) {
-                    return Ok(true);
-                }
-            }
-            match page.next_cursor {
-                Some(next) if !page.items.is_empty() => cursor = Some(next),
-                _ => return Ok(false),
-            }
-        }
-    }
-
     /// Whether one of `user_id`'s roles is listed in the realm's
     /// `mfa_required_roles` — the role input of
     /// [`IdentityEngine::effective_mfa_requirement`]. A lookup failure is
@@ -4404,9 +4373,8 @@ impl EmbeddedIdentityEngine {
         if let Some(required) = request.dpop_bound_access_tokens {
             client.set_dpop_bound_access_tokens(required);
         }
-        // mfa-resolver-ok: copies the request into the client record
         if let Some(mfa_req) = request.mfa_required {
-            client.set_mfa_required(mfa_req);
+            client.set_mfa_required(mfa_req.into());
         }
         if let Some(cors) = &request.cors_origins {
             client.set_cors_origins(cors.clone());

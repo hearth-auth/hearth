@@ -7920,10 +7920,10 @@ impl EmbeddedIdentityEngine {
         client.set_post_logout_redirect_uris(request.post_logout_redirect_uris.clone());
         client.set_cors_origins(request.cors_origins.clone());
         client.set_access_token_authorization(request.access_token_authorization);
-        client.set_mfa_required(request.mfa_required); // mfa-resolver-ok: a write
-                                                       // Credentials and the security profile, validated as a registration
-                                                       // validates them and set in this same write, so the client is never
-                                                       // stored weaker than requested — not even between two writes.
+        client.set_mfa_required(request.mfa_required.into());
+        // Credentials and the security profile, validated as a registration
+        // validates them and set in this same write, so the client is never
+        // stored weaker than requested — not even between two writes.
         if let Some(key) = request.assertion_public_key.as_deref() {
             Self::check_assertion_public_key(key)?;
         }
@@ -8465,23 +8465,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         client_id: Option<&ClientId>,
     ) -> Result<bool, IdentityError> {
-        let realm = self
-            .get_realm(realm_id)?
-            .ok_or(IdentityError::RealmNotFound)?;
-        if crate::identity::realm_requires_mfa(realm.config()) {
-            return Ok(true);
-        }
-        if let Some(client_id) = client_id {
-            let client = self.get_client(realm_id, client_id)?;
-            // mfa-resolver-ok: the resolver's client input
-            if client.is_some_and(|c| c.mfa_required() == Some(true)) {
-                return Ok(true);
-            }
-        }
-        if self.org_requires_mfa(realm_id, user_id)? {
-            return Ok(true);
-        }
-        self.role_requires_mfa(realm_id, user_id, realm.config())
+        crate::identity::mfa_policy::effective_mfa_requirement(
+            self,
+            realm_id,
+            user_id,
+            client_id,
+            |config| self.role_requires_mfa(realm_id, user_id, config),
+        )
     }
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
@@ -8490,13 +8480,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let mut realm = self
             .get_realm(&sys_realm)?
             .ok_or(IdentityError::RealmNotFound)?;
-        // mfa-resolver-ok: compares the stored value before a write
-        if realm.config().mfa_required == Some(required) {
+        let setting = crate::identity::MfaSetting::from(Some(required));
+        if realm.config().mfa_required == setting {
             return Ok(false);
         }
         let previous = crate::identity::realm_requires_mfa(realm.config());
         let mut config = realm.config().clone();
-        config.mfa_required = Some(required);
+        config.mfa_required = setting;
         realm.set_config(config);
         realm.set_updated_at(self.clock.now());
         let realm_bytes = Self::serialize_realm(&realm)?;
@@ -13682,7 +13672,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         if let Some(status) = request.status {
             org.set_status(status);
         }
-        let previous_mfa = org.config().mfa_required; // mfa-resolver-ok: audit
+        let previous_mfa = org.config().mfa_required;
         if let Some(ref config) = request.config {
             org.set_config(config.clone());
         }
@@ -13717,7 +13707,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             "org",
             &org_id.as_uuid().to_string(),
         )?;
-        let mfa = org.config().mfa_required; // mfa-resolver-ok: audit
+        let mfa = org.config().mfa_required;
         if mfa != previous_mfa {
             let ctx = AuditContext {
                 actor: crate::audit::Actor::System,
@@ -28237,7 +28227,9 @@ mod tests {
                 .expect("add member");
         }
         assert!(
-            !engine.org_requires_mfa(&realm_id, user.id()).expect("mfa"),
+            !engine
+                .effective_mfa_requirement(&realm_id, user.id(), None)
+                .expect("mfa"),
             "setup: no organization requires MFA yet"
         );
 
@@ -28260,7 +28252,7 @@ mod tests {
                 &on_second_page,
                 &UpdateOrganizationRequest {
                     config: Some(crate::identity::types::org::OrganizationConfig {
-                        mfa_required: true,
+                        mfa_required: true.into(),
                         ..crate::identity::types::org::OrganizationConfig::default()
                     }),
                     ..UpdateOrganizationRequest::default()
@@ -28268,7 +28260,9 @@ mod tests {
             )
             .expect("update organization");
         assert!(
-            engine.org_requires_mfa(&realm_id, user.id()).expect("mfa"),
+            engine
+                .effective_mfa_requirement(&realm_id, user.id(), None)
+                .expect("mfa"),
             "an organization on the second page that requires MFA must count"
         );
     }
@@ -28520,7 +28514,7 @@ mod tests {
             .create_realm(&CreateRealmRequest {
                 name: format!("test-realm-{}", uuid::Uuid::new_v4()),
                 config: Some(RealmConfig {
-                    mfa_required: Some(true),
+                    mfa_required: Some(true).into(),
                     ..RealmConfig::default()
                 }),
             })

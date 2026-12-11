@@ -473,7 +473,7 @@ async fn passkey_step(fx: &Fx, v: Option<Violation>) -> bool {
 }
 
 async fn enroll_required(fx: &Fx, v: Option<Violation>) -> bool {
-    fx.edit_realm(|c| c.mfa_required = Some(true));
+    fx.edit_realm(|c| c.mfa_required = Some(true).into());
     let mut b = fx.browser(None);
     let (path, html) = password_to_second_factor(fx, &mut b).await;
     assert_eq!(path, "/ui/mfa-enroll-required", "forced enrolment");

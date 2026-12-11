@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::core::{ClientId, RealmId, Timestamp};
+use crate::identity::MfaSetting;
 
 /// Client trust posture used by authz and consent evaluation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,8 +481,8 @@ pub struct OAuthClient {
     /// When `Some(true)`, users accessing this client via the OIDC flow must
     /// have at least one MFA factor enrolled. Triggers the `EnrollMfa`
     /// required-action intercept when no factor is found.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mfa_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "mfa_setting_is_unset")]
+    mfa_required: MfaSetting,
     /// Whether `grant_types` is authoritative for the refresh-token grant.
     ///
     /// Until GA audit M7 no grant but `client_credentials` and jwt-bearer read
@@ -499,6 +500,11 @@ pub struct OAuthClient {
     /// this field says ([`Self::pkce_required`]).
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn mfa_setting_is_unset(setting: &MfaSetting) -> bool {
+    *setting == MfaSetting::default()
 }
 
 fn default_require_pkce() -> bool {
@@ -561,7 +567,7 @@ impl OAuthClient {
             jwks_uri: None,
             id_token_signed_response_alg: Some(IdTokenSigningAlg::EdDsa),
             dpop_bound_access_tokens: false,
-            mfa_required: None,
+            mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
         }
@@ -600,7 +606,7 @@ impl OAuthClient {
             jwks_uri: None,
             id_token_signed_response_alg: Some(IdTokenSigningAlg::EdDsa),
             dpop_bound_access_tokens: false,
-            mfa_required: None,
+            mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
         }
@@ -898,16 +904,11 @@ impl OAuthClient {
         self.dpop_bound_access_tokens = required;
     }
 
-    /// Returns whether MFA is required for users accessing this client.
-    ///
-    /// When `Some(true)`, users without an enrolled MFA factor are intercepted
-    /// by the `EnrollMfa` required action before an authorization code is issued.
-    pub fn mfa_required(&self) -> Option<bool> {
-        self.mfa_required // mfa-resolver-ok: the getter
+    pub fn mfa_required(&self) -> MfaSetting {
+        self.mfa_required
     }
 
-    /// Sets the per-client MFA requirement. `None` clears the override.
-    pub(crate) fn set_mfa_required(&mut self, value: Option<bool>) {
+    pub(crate) fn set_mfa_required(&mut self, value: MfaSetting) {
         self.mfa_required = value;
     }
 

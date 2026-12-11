@@ -71,7 +71,7 @@ async fn client_mfa_required_true_persists() {
 
     assert_eq!(
         client.mfa_required(),
-        Some(true),
+        hearth::identity::MfaSetting::from(Some(true)),
         "mfa_required must be stored on registration"
     );
 
@@ -83,7 +83,7 @@ async fn client_mfa_required_true_persists() {
 
     assert_eq!(
         loaded.mfa_required(),
-        Some(true),
+        hearth::identity::MfaSetting::from(Some(true)),
         "mfa_required must survive a storage round-trip"
     );
 }
@@ -111,7 +111,7 @@ async fn client_mfa_required_update_persists() {
 
     assert_eq!(
         client.mfa_required(),
-        None,
+        hearth::identity::MfaSetting::default(),
         "mfa_required must default to None"
     );
 
@@ -130,7 +130,7 @@ async fn client_mfa_required_update_persists() {
 
     assert_eq!(
         updated.mfa_required(),
-        Some(true),
+        hearth::identity::MfaSetting::from(Some(true)),
         "mfa_required must be updatable to true"
     );
 
@@ -149,7 +149,7 @@ async fn client_mfa_required_update_persists() {
 
     assert_eq!(
         disabled.mfa_required(),
-        Some(false),
+        hearth::identity::MfaSetting::from(Some(false)),
         "mfa_required must be updatable to false"
     );
 }
@@ -251,7 +251,7 @@ async fn realm_wide_mfa_required_blocks_session_for_any_user_without_mfa() {
         .create_realm(&CreateRealmRequest {
             name: format!("realm-mfa-block-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                mfa_required: Some(true),
+                mfa_required: Some(true).into(),
                 ..Default::default()
             }),
         })
@@ -291,7 +291,7 @@ async fn mfa_required_roles_blocks_engine_create_session() {
             config: Some(RealmConfig {
                 // Role-gate only — no realm-wide mfa_required flag.
                 mfa_required_roles: Some(vec!["realm.admin".to_string()]),
-                mfa_required: None,
+                mfa_required: hearth::identity::MfaSetting::default(),
                 ..Default::default()
             }),
         })

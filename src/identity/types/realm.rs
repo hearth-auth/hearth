@@ -227,7 +227,8 @@ pub struct RealmConfig {
     /// `None` means the global theme applies.
     pub web_theme_name: Option<String>,
     /// Whether MFA is required for all users in this realm.
-    pub mfa_required: Option<bool>,
+    #[serde(default)]
+    pub mfa_required: crate::identity::MfaSetting,
     /// Role names (slugs) whose holders must have MFA enrolled.
     ///
     /// When set, any user assigned one of these roles is intercepted by the

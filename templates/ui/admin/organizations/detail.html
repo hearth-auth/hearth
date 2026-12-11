@@ -107,7 +107,7 @@
     </div>
     <div>
       <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Members need MFA</dt>
-      <dd class="mt-1 text-sm text-ht-content-secondary">{% if org.config().mfa_required %}Yes{% else %}Only when the realm requires it{% endif %}</dd>
+      <dd class="mt-1 text-sm text-ht-content-secondary">{% if org.config().mfa_required == OrgMfaSetting::from(true) %}Yes{% else %}Only when the realm requires it{% endif %}</dd>
     </div>
   </dl>
   {% if !org.attributes().is_empty() %}

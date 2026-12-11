@@ -188,7 +188,7 @@ pub(crate) fn create_dev_realm(
     identity.create_realm(&crate::identity::CreateRealmRequest {
         name: DEV_REALM_NAME.to_string(),
         config: Some(crate::identity::RealmConfig {
-            mfa_required: Some(true),
+            mfa_required: Some(true).into(),
             ..Default::default()
         }),
     })
