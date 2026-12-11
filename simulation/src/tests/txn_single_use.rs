@@ -1,14 +1,3 @@
-//! Transaction token single-use crash-recovery simulation tests.
-//!
-//! Oracle invariant:
-//! - A transaction token consumed on one engine instance MUST NOT be consumable
-//!   on a second instance that opens the same WAL after the first closes.
-//!
-//! This simulates a Raft-partitioned cluster scenario: node A consumes the
-//! token and records the consumed marker to WAL; when node A crashes and node B
-//! (or a restarted A) replays the WAL, the consumed marker is present and any
-//! attempt to consume the same token again must return `TransactionTokenReplayed`.
-
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{AgentId, Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::{
@@ -18,8 +7,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use std::sync::Arc;
-
-// ── helpers ──────────────────────────────────────────────────────────────────
 
 fn open_engine(dir: &std::path::Path) -> EmbeddedIdentityEngine {
     let config = StorageConfig::dev(dir.to_path_buf());
@@ -88,16 +75,10 @@ fn make_realm_and_agents(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId, 
     (realm, agent_a, agent_b)
 }
 
-// ── Test 1: consumed token rejected after engine restart ──────────────────────
-
-/// After engine A consumes a transaction token and WAL is fsynced, engine B
-/// (same WAL directory, simulating a restarted or newly-caught-up Raft replica)
-/// must reject a second consume attempt with `TransactionTokenReplayed`.
 #[test]
 fn simulation_txn_consumed_token_rejected_after_engine_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
 
-    // Phase 1: issue and consume on engine A.
     let (realm_id, token_str) = {
         let engine_a = open_engine(dir.path());
         let (realm_id, agent_a, agent_b) = make_realm_and_agents(&engine_a);
@@ -120,11 +101,8 @@ fn simulation_txn_consumed_token_rejected_after_engine_restart() {
             .expect("consume transaction token on engine A");
 
         (realm_id, resp.token)
-        // engine_a drops here — WAL is fsynced before drop
     };
 
-    // Phase 2: reopen WAL as engine B; the consumed marker is replayed into
-    // the memtable at startup, mirroring Raft log replay on a recovered node.
     let engine_b = open_engine(dir.path());
 
     let err = engine_b
@@ -137,16 +115,11 @@ fn simulation_txn_consumed_token_rejected_after_engine_restart() {
     );
 }
 
-// ── Test 2: issued txn_id cannot be reissued after engine restart ─────────────
-
-/// After engine A records a `txn_id` issuance to WAL, engine B must reject a
-/// second issuance of the same `txn_id` with `TransactionTokenReplayed`.
 #[test]
 fn simulation_txn_issued_id_cannot_be_reissued_after_engine_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let txn_id = uuid::Uuid::new_v4().to_string();
 
-    // Phase 1: issue on engine A.
     let (realm_id, agent_a, agent_b) = {
         let engine_a = open_engine(dir.path());
         let (realm_id, agent_a, agent_b) = make_realm_and_agents(&engine_a);
@@ -164,10 +137,8 @@ fn simulation_txn_issued_id_cannot_be_reissued_after_engine_restart() {
             .expect("issue transaction token on engine A");
 
         (realm_id, agent_a, agent_b)
-        // engine_a drops here
     };
 
-    // Phase 2: reopen as engine B and attempt re-issuance.
     let engine_b = open_engine(dir.path());
 
     let err = engine_b

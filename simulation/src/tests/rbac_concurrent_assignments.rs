@@ -1,13 +1,3 @@
-//! Concurrent role-assignment writes.
-//!
-//! Oracle invariant: concurrent role-assignment writes produce no data
-//! corruption — after quiescence, `resolve_permissions` returns a set
-//! consistent with some serializable order of the ops, with no partial
-//! index writes or dangling assignments.
-//!
-//! Uses `std::thread::spawn` (like `realm_concurrent_io.rs`) to avoid
-//! pulling tokio into the simulation crate's dependency footprint.
-
 use std::sync::Arc;
 
 use hearth::core::{Clock, RealmId, SystemClock, UserId};
@@ -32,7 +22,6 @@ fn open() -> (Arc<dyn RbacEngine>, RealmId) {
     let rbac =
         Arc::new(EmbeddedRbacEngine::new(Arc::clone(&storage), clock)) as Arc<dyn RbacEngine>;
     let realm = RealmId::generate();
-    // Keep the tempdir so storage handles stay valid beyond the caller.
     let _ = dir.keep();
     (rbac, realm)
 }
@@ -41,7 +30,6 @@ fn open() -> (Arc<dyn RbacEngine>, RealmId) {
 fn concurrent_assign_unassign_converge_to_consistent_set() {
     let (rbac, realm) = open();
 
-    // Pre-seed 4 distinct roles (serial).
     let mut roles: Vec<RoleId> = Vec::new();
     for i in 0..4 {
         let r = rbac
@@ -61,7 +49,6 @@ fn concurrent_assign_unassign_converge_to_consistent_set() {
 
     let user = UserId::generate();
 
-    // Concurrent assigns.
     let mut assign_handles = Vec::new();
     for role_id in roles.iter().cloned() {
         let rbac = Arc::clone(&rbac);
@@ -81,12 +68,6 @@ fn concurrent_assign_unassign_converge_to_consistent_set() {
         }));
     }
 
-    // Concurrent resolves alongside the writes — must not panic or tear. Each
-    // resolve returns its observed permission names so we can assert (post-join)
-    // that every in-race snapshot was a *consistent subset* of the legal set
-    // {p.r0..p.r3} — never a torn/dangling permission from a half-applied index
-    // write. The previous `let _ = ...` discarded these, so the in-race resolve
-    // was a no-op that only checked "did not panic".
     let mut resolve_handles = Vec::new();
     for _ in 0..8 {
         let rbac = Arc::clone(&rbac);
@@ -118,7 +99,6 @@ fn concurrent_assign_unassign_converge_to_consistent_set() {
         }
     }
 
-    // Post-quiescence: all four permissions visible.
     let resolved = rbac
         .resolve_permissions(&user, &realm, None, None)
         .expect("final resolve");
@@ -133,7 +113,6 @@ fn concurrent_assign_unassign_converge_to_consistent_set() {
         assert!(names.contains(&want.as_str()), "missing {want}");
     }
 
-    // Concurrent unassign — converge to empty.
     let mut unassign_handles = Vec::new();
     for a in assigned {
         let rbac = Arc::clone(&rbac);
@@ -160,13 +139,6 @@ fn concurrent_assign_unassign_converge_to_consistent_set() {
     );
 }
 
-/// Same-key contention. The test above races assigns over four *distinct*
-/// roles, so no two writers touch the same assignment key, leaving the A-28
-/// write-lock idempotency path (`engine.rs`: "if this exact (subject, role,
-/// scope) already exists, return it without creating a duplicate") unexercised.
-/// Here eight threads race to assign the *same* role to the *same* user at the
-/// same scope; the invariant is that exactly one assignment record survives (no
-/// lost update, no duplicate index entries, no torn resolve).
 #[test]
 fn concurrent_same_role_assign_is_idempotent() {
     let (rbac, realm) = open();
@@ -206,8 +178,6 @@ fn concurrent_same_role_assign_is_idempotent() {
         }));
     }
 
-    // Every winner must observe the *same* assignment id — idempotency collapses
-    // all eight racers onto one record rather than minting eight.
     let ids: std::collections::HashSet<AssignmentId> = handles
         .into_iter()
         .map(|h| h.join().expect("thread join").id)
@@ -220,7 +190,6 @@ fn concurrent_same_role_assign_is_idempotent() {
         ids.len()
     );
 
-    // Resolve must show the single permission exactly once and one effective role.
     let resolved = rbac
         .resolve_permissions(&user, &realm, None, None)
         .expect("resolve");

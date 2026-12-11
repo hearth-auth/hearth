@@ -1,14 +1,3 @@
-//! AC-1 through AC-4: multi-node Raft HA failover simulation (HEA-738).
-//!
-//! Tests use an in-memory network factory to create 3-node Raft clusters
-//! entirely in-process — no TLS, no gRPC, no real ports.
-//!
-//! AC-1 — Partition: tokens committed before a network partition are readable
-//!         on every node after the partition heals.
-//! AC-2 — Leader kill: a new leader is elected within 10 s; no data loss.
-//! AC-3 — Rolling restart: zero read errors while nodes restart one at a time.
-//! AC-4 — Snapshot catch-up: a cold follower reaches parity via snapshot install.
-
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,15 +23,9 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use super::poll;
 
-// ── Shared registry types ─────────────────────────────────────────────────────
-
 type NodeRegistry = Arc<Mutex<HashMap<u64, openraft::Raft<HearthRaftConfig>>>>;
 type PartitionSet = Arc<Mutex<HashSet<(u64, u64)>>>;
 
-// ── In-memory network factory ─────────────────────────────────────────────────
-
-/// Per-node network factory. Each node gets its own copy (with its own node ID)
-/// but all copies share the cluster-wide registry and partition set via Arc.
 #[derive(Clone)]
 struct InMemoryNetworkFactory {
     self_id: u64,
@@ -72,8 +55,6 @@ impl RaftNetworkFactory<HearthRaftConfig> for InMemoryNetworkFactory {
         }
     }
 }
-
-// ── In-memory peer connection ─────────────────────────────────────────────────
 
 struct InMemoryPeer {
     source_id: u64,
@@ -172,15 +153,9 @@ impl RaftNetwork<HearthRaftConfig> for InMemoryPeer {
     }
 }
 
-// ── Test cluster helpers ──────────────────────────────────────────────────────
-
 struct NodeHandle {
     id: u64,
-    /// `None` once [`TestCluster::crash_node`] has released it to simulate process death.
     raft: Option<openraft::Raft<HearthRaftConfig>>,
-    /// `None` once [`TestCluster::crash_node`] has released it. Dropping the last `Arc`
-    /// releases the engine's exclusive `data_dir` lock, which is what lets the same
-    /// directory be reopened afterwards.
     storage: Option<Arc<EmbeddedStorageEngine>>,
     data_dir: std::path::PathBuf,
     log_db_path: std::path::PathBuf,
@@ -188,14 +163,12 @@ struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// The node's Raft handle. Panics if the node has been crashed.
     fn raft(&self) -> &openraft::Raft<HearthRaftConfig> {
         self.raft
             .as_ref()
             .expect("node has been crashed; its Raft handle was released")
     }
 
-    /// The node's storage engine. Panics if the node has been crashed.
     fn storage(&self) -> &Arc<EmbeddedStorageEngine> {
         self.storage
             .as_ref()
@@ -278,14 +251,12 @@ impl TestCluster {
             });
         }
 
-        // Bootstrap from node 1.
         nodes[0]
             .raft()
             .initialize(members)
             .await
             .expect("initialize cluster");
 
-        // Wait up to 5 s for a leader to emerge.
         poll::eventually(Duration::from_secs(5), async || {
             let has_leader = nodes
                 .iter()
@@ -308,7 +279,6 @@ impl TestCluster {
         }
     }
 
-    /// Index of the node that currently believes itself to be leader.
     fn leader_idx(&self) -> Option<usize> {
         self.nodes.iter().position(|n| {
             let m = n.raft().metrics().borrow().clone();
@@ -316,8 +286,6 @@ impl TestCluster {
         })
     }
 
-    /// Index of the node that currently believes itself to be leader,
-    /// excluding nodes with the given IDs.
     fn leader_idx_excluding(&self, exclude: &[u64]) -> Option<usize> {
         self.nodes.iter().position(|n| {
             if exclude.contains(&n.id) {
@@ -328,12 +296,10 @@ impl TestCluster {
         })
     }
 
-    /// Write a key-value pair through the current leader. Retries up to 5 s.
     async fn write_kv(&self, key: &[u8], value: &[u8]) -> u64 {
         self.write_kv_excluding(key, value, &[]).await
     }
 
-    /// Write through the leader, skipping excluded node IDs (e.g., killed nodes).
     async fn write_kv_excluding(&self, key: &[u8], value: &[u8], exclude: &[u64]) -> u64 {
         let cmd = RaftCommand::Put {
             leader_timestamp: 0,
@@ -355,7 +321,6 @@ impl TestCluster {
         .await
     }
 
-    /// Read a key directly from a node's storage (bypasses Raft read path).
     fn read_from(&self, node_idx: usize, key: &[u8]) -> Option<Vec<u8>> {
         self.nodes[node_idx]
             .storage()
@@ -363,40 +328,26 @@ impl TestCluster {
             .expect("storage read")
     }
 
-    /// Partition all traffic between `a_id` and `b_id` (both directions).
     fn partition(&self, a_id: u64, b_id: u64) {
         let mut p = self.partitioned.lock().unwrap();
         p.insert((a_id, b_id));
         p.insert((b_id, a_id));
     }
 
-    /// Heal the partition between `a_id` and `b_id`.
     fn heal(&self, a_id: u64, b_id: u64) {
         let mut p = self.partitioned.lock().unwrap();
         p.remove(&(a_id, b_id));
         p.remove(&(b_id, a_id));
     }
 
-    /// Remove a node from the registry (simulates crash/shutdown for routing).
     fn unregister(&self, id: u64) {
         self.registry.lock().unwrap().remove(&id);
     }
 
-    /// Re-register a raft instance in the registry.
     fn register(&self, id: u64, raft: openraft::Raft<HearthRaftConfig>) {
         self.registry.lock().unwrap().insert(id, raft);
     }
 
-    /// Simulates process death for node `pos`: shuts the Raft node down, removes it from
-    /// the in-memory network registry, and drops every handle to its storage engine.
-    ///
-    /// Dropping the engine is what releases the exclusive `data_dir` advisory lock — the
-    /// same thing the kernel does when a real process exits. Without it, reopening the
-    /// node's `data_dir` fails with `StorageError::AlreadyLocked`, because a crashed
-    /// process cannot still be holding its own database open.
-    ///
-    /// The node's `TempDir` is deliberately kept alive so the on-disk state survives for
-    /// the reopen/replay path.
     async fn crash_node(&mut self, pos: usize) -> u64 {
         let id = self.nodes[pos].id;
         let raft = self.nodes[pos]
@@ -410,8 +361,6 @@ impl TestCluster {
         id
     }
 
-    /// Reinstalls the handles of a node previously released by [`Self::crash_node`], so
-    /// later iterations read through the *restarted* engine rather than the dead one.
     fn restore_node(
         &mut self,
         pos: usize,
@@ -422,7 +371,6 @@ impl TestCluster {
         self.nodes[pos].storage = Some(storage);
     }
 
-    /// Wait until all listed node indices have applied at least `min_index`.
     async fn wait_applied_on(&self, indices: &[usize], min_index: u64, timeout: Duration) {
         poll::eventually(timeout, async || {
             let applied: Vec<u64> = indices
@@ -443,30 +391,21 @@ impl TestCluster {
         .await;
     }
 
-    /// Wait until all nodes have applied at least `min_index`.
     async fn wait_applied(&self, min_index: u64, timeout: Duration) {
         let all: Vec<usize> = (0..self.nodes.len()).collect();
         self.wait_applied_on(&all, min_index, timeout).await;
     }
 }
 
-// ── AC-1: Network partition and convergence ───────────────────────────────────
-
-/// Given a 3-node cluster with a simulated network partition between the leader
-/// and one follower, when the partition heals, all 3 nodes converge to the same
-/// `last_applied_index` and all tokens written before the partition are readable
-/// on every node.
 #[tokio::test]
 async fn simulation_partition_and_convergence() {
     let cluster = TestCluster::new(3, SnapshotPolicy::Never).await;
 
-    // Write 5 tokens before the partition.
     let mut last_idx = 0u64;
     for i in 0u8..5 {
         last_idx = cluster.write_kv(&[i], &[i * 10]).await;
     }
 
-    // Identify leader and a follower to isolate.
     let leader_id = cluster.nodes[cluster.leader_idx().expect("leader")].id;
     let follower_id = cluster.nodes.iter().find(|n| n.id != leader_id).unwrap().id;
     let follower_idx = cluster
@@ -475,26 +414,12 @@ async fn simulation_partition_and_convergence() {
         .position(|n| n.id == follower_id)
         .unwrap();
 
-    // Partition leader from one follower. Leader still has quorum with the other.
     cluster.partition(leader_id, follower_id);
 
-    // Write 5 more tokens — succeeds because leader + one follower = quorum.
     for i in 5u8..10 {
         last_idx = cluster.write_kv(&[i], &[i * 10]).await;
     }
 
-    // ── The assertion that makes the partition load-bearing (task 26.48) ─────
-    //
-    // Without this the test proved nothing: it partitioned, wrote, healed and
-    // asserted convergence — and convergence holds just as well when no
-    // partition was ever injected. Rewriting `InMemoryPeer::is_partitioned` to
-    // return `false` unconditionally left it passing (`1 test run: 1 passed`).
-    //
-    // While the partition holds, the isolated follower cannot have received
-    // the post-partition entries: `append_entries` to it is refused at the
-    // network layer, and Raft followers never forward to one another. So this
-    // is deterministic, not a race — and it is exactly what a vacuous
-    // `is_partitioned()` breaks, because the entries would then arrive.
     let isolated_applied = cluster.nodes[follower_idx]
         .raft()
         .metrics()
@@ -518,15 +443,12 @@ async fn simulation_partition_and_convergence() {
         );
     }
 
-    // Heal partition.
     cluster.heal(leader_id, follower_id);
 
-    // AC-1 convergence gate: all 3 nodes must reach last_idx.
     cluster
         .wait_applied(last_idx, Duration::from_secs(10))
         .await;
 
-    // Verify convergence on all applied indices.
     let applied: Vec<u64> = cluster
         .nodes
         .iter()
@@ -546,7 +468,6 @@ async fn simulation_partition_and_convergence() {
         applied
     );
 
-    // All 10 tokens must be readable on the formerly-partitioned follower.
     for i in 0u8..10 {
         let got = cluster.read_from(follower_idx, &[i]);
         assert_eq!(
@@ -557,30 +478,10 @@ async fn simulation_partition_and_convergence() {
     }
 }
 
-// ── Split-brain: a minority leader cannot commit ─────────────────────────────
-
-/// Task 26.48 — before this test the repository contained **zero** split-brain
-/// tests. `simulation_partition_and_convergence` partitions the leader from
-/// *one* follower, so the leader keeps quorum throughout and the two halves
-/// never disagree about anything.
-///
-/// This isolates the leader into a **minority** — cut off from both followers
-/// of a three-node cluster — and asserts the three properties that together
-/// say "no split brain":
-///
-/// 1. The isolated leader cannot commit. Its write neither succeeds nor lands
-///    on the majority side.
-/// 2. The majority side elects a new leader, and it does so at a **strictly
-///    higher term** than the isolated node's. Two nodes may each believe they
-///    lead, but never in the same term — which is what makes the stale one's
-///    writes unable to commit.
-/// 3. After the partition heals, the isolated node's uncommitted entry is gone
-///    everywhere, overwritten by the real leader's log.
 #[tokio::test]
 async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
     let cluster = TestCluster::new(3, SnapshotPolicy::Never).await;
 
-    // Committed baseline, visible on all three nodes.
     let mut baseline_idx = 0u64;
     for i in 0u8..3 {
         baseline_idx = cluster.write_kv(&[i], &[i * 10]).await;
@@ -598,12 +499,10 @@ async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
         .current_term;
     let majority: Vec<usize> = (0..3).filter(|&i| i != old_leader_pos).collect();
 
-    // Isolate the leader from BOTH followers: it is now a minority of one.
     for &pos in &majority {
         cluster.partition(old_leader_id, cluster.nodes[pos].id);
     }
 
-    // ── Property 1: the minority leader cannot commit ────────────────────────
     const STALE_KEY: &[u8] = b"written-while-isolated";
     let stale_write = tokio::time::timeout(
         Duration::from_secs(3),
@@ -624,7 +523,6 @@ async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
          partition is not being injected or quorum is not being enforced"
     );
 
-    // ── Property 2: the majority elects a new leader at a higher term ────────
     let new_leader_pos = poll::eventually(Duration::from_secs(10), async || {
         cluster.leader_idx_excluding(&[old_leader_id]).ok_or(
             "SPLIT-BRAIN FAIL: the majority side never elected a replacement leader \
@@ -650,7 +548,6 @@ async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
          would then be leader for the same term"
     );
 
-    // The uncommitted write never reached the majority side.
     for &pos in &majority {
         assert_eq!(
             cluster.read_from(pos, STALE_KEY),
@@ -661,7 +558,6 @@ async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
         );
     }
 
-    // ── Property 3: healing erases the minority's uncommitted entry ──────────
     for &pos in &majority {
         cluster.heal(old_leader_id, cluster.nodes[pos].id);
     }
@@ -688,24 +584,16 @@ async fn simulation_minority_leader_cannot_commit_and_terms_never_collide() {
     }
 }
 
-// ── AC-2: Leader kill and re-election ────────────────────────────────────────
-
-/// Given a 3-node cluster actively processing writes, when the leader is killed,
-/// a new leader is elected within 10 s, in-flight writes succeed on the new
-/// leader, and no token is duplicated.
 #[tokio::test]
 async fn simulation_leader_kill_and_election() {
     let cluster = TestCluster::new(3, SnapshotPolicy::Never).await;
 
-    // Write 3 tokens to establish committed baseline.
     let mut last_idx = 0u64;
     for i in 0u8..3 {
         last_idx = cluster.write_kv(&[i], &[i * 10]).await;
     }
-    // Let state machines apply before kill.
     cluster.wait_applied(last_idx, Duration::from_secs(5)).await;
 
-    // Record and kill the leader.
     let leader_idx = cluster.leader_idx().expect("leader before kill");
     let killed_id = cluster.nodes[leader_idx].id;
     cluster.nodes[leader_idx]
@@ -715,7 +603,6 @@ async fn simulation_leader_kill_and_election() {
         .expect("shutdown");
     cluster.unregister(killed_id);
 
-    // AC-2(a): new leader must emerge within 10 s.
     let election_start = Instant::now();
     poll::eventually(Duration::from_secs(10), async || {
         cluster
@@ -725,15 +612,12 @@ async fn simulation_leader_kill_and_election() {
     .await;
     let election_ms = election_start.elapsed().as_millis();
 
-    // AC-2(b): write 3 more tokens on the new leader (retry path exercises
-    // in-flight recovery after the old leader died).
     for i in 3u8..6 {
         last_idx = cluster
             .write_kv_excluding(&[i], &[i * 10], &[killed_id])
             .await;
     }
 
-    // Wait for the 2 surviving nodes to apply all entries.
     let survivors: Vec<usize> = cluster
         .nodes
         .iter()
@@ -745,9 +629,7 @@ async fn simulation_leader_kill_and_election() {
         .wait_applied_on(&survivors, last_idx, Duration::from_secs(5))
         .await;
 
-    // All 6 tokens must be readable on both surviving nodes.
     for &sidx in &survivors {
-        // Tokens 0-2 committed before kill.
         for i in 0u8..3 {
             let got = cluster.read_from(sidx, &[i]);
             assert_eq!(
@@ -757,7 +639,6 @@ async fn simulation_leader_kill_and_election() {
                 cluster.nodes[sidx].id
             );
         }
-        // Tokens 3-5 written after re-election.
         for i in 3u8..6 {
             let got = cluster.read_from(sidx, &[i]);
             assert_eq!(
@@ -769,11 +650,8 @@ async fn simulation_leader_kill_and_election() {
         }
     }
 
-    // AC-2(c): no duplication — each key has exactly one value.
     for &sidx in &survivors {
         for i in 0u8..6 {
-            // Compare the Option directly: `unwrap_or_default()` would fold a
-            // missing key into an empty vec, blurring "absent" and "wrong value".
             let v = cluster.read_from(sidx, &[i]);
             assert_eq!(
                 v,
@@ -790,16 +668,10 @@ async fn simulation_leader_kill_and_election() {
     );
 }
 
-// ── AC-3: Rolling restart with zero read errors ───────────────────────────────
-
-/// Given a 3-node cluster under load, when each node is restarted one at a
-/// time (the restarted node rejoins before the next is stopped), zero
-/// validate_token (read) errors are returned from the two non-restarting nodes.
 #[tokio::test]
 async fn simulation_rolling_restart_zero_errors() {
     let mut cluster = TestCluster::new(3, SnapshotPolicy::Never).await;
 
-    // Establish committed baseline.
     let mut last_idx = 0u64;
     for i in 0u8..5 {
         last_idx = cluster.write_kv(&[i], &[i * 10]).await;
@@ -807,11 +679,8 @@ async fn simulation_rolling_restart_zero_errors() {
     cluster.wait_applied(last_idx, Duration::from_secs(5)).await;
 
     for restart_pos in 0..3usize {
-        // Shut down the node, remove it from routing, and release its storage engine so
-        // the exclusive `data_dir` lock is free for the reopen below.
         let restart_id = cluster.crash_node(restart_pos).await;
 
-        // While the node is down, verify the two peers serve reads without error.
         poll::throughout(Duration::from_millis(250), async || {
             for peer_pos in 0..3usize {
                 if peer_pos == restart_pos {
@@ -830,7 +699,6 @@ async fn simulation_rolling_restart_zero_errors() {
         })
         .await;
 
-        // Reopen the node from the same on-disk state (simulates process restart).
         let log_store =
             HearthLogStore::open(&cluster.nodes[restart_pos].log_db_path).expect("reopen log");
         let storage_config = StorageConfig::dev(cluster.nodes[restart_pos].data_dir.clone());
@@ -853,11 +721,8 @@ async fn simulation_rolling_restart_zero_errors() {
         .expect("raft new after restart");
 
         cluster.register(restart_id, restarted.clone());
-        // Reinstall the live handles so later loop iterations read this node through the
-        // restarted engine, not the one that was just released.
         cluster.restore_node(restart_pos, restarted.clone(), Arc::clone(&storage));
 
-        // Wait for the restarted node to catch up before continuing.
         poll::eventually(Duration::from_secs(10), async || {
             let m = restarted.metrics().borrow().clone();
             if m.last_applied.as_ref().map(|id| id.index).unwrap_or(0) >= last_idx {
@@ -873,28 +738,16 @@ async fn simulation_rolling_restart_zero_errors() {
     }
 }
 
-// ── AC-4: Snapshot catch-up for a cold follower ───────────────────────────────
-
-/// Given a 3-node cluster where a follower is isolated immediately (simulating a
-/// cold start with no prior log), when the isolation is healed after the leader
-/// has taken a snapshot, the cold node reaches `last_applied_index` parity within
-/// 30 s via snapshot installation.
 #[tokio::test]
 async fn simulation_snapshot_catchup_new_follower() {
-    // Never auto-snapshot during writes — manual trigger below forces compaction
-    // after the 20-write loop completes, so the cold node must use snapshot catch-up.
     let mut cluster = TestCluster::new(3, SnapshotPolicy::Never).await;
 
-    // Always isolate a FOLLOWER — isolating the leader would block all writes
-    // because the leader cannot reach quorum with itself alone.
     let leader_idx = cluster.leader_idx().expect("leader at start");
     let leader_id = cluster.nodes[leader_idx].id;
 
-    // Pick the first non-leader as the cold node.
     let cold_idx = (0..3).find(|&i| cluster.nodes[i].id != leader_id).unwrap();
     let cold_id = cluster.nodes[cold_idx].id;
 
-    // Collect the IDs of the two active (non-cold) nodes.
     let peer_ids: Vec<u64> = cluster
         .nodes
         .iter()
@@ -902,24 +755,20 @@ async fn simulation_snapshot_catchup_new_follower() {
         .map(|n| n.id)
         .collect();
 
-    // Partition cold from all peers.
     for &pid in &peer_ids {
         cluster.partition(cold_id, pid);
     }
 
-    // Write 20 tokens on the 2-node quorum; explicitly skip the cold node.
     let mut last_idx = 0u64;
     for i in 0u8..20 {
         last_idx = cluster.write_kv_excluding(&[i], &[i * 2], &[cold_id]).await;
     }
 
-    // Wait for the two active nodes to apply all entries.
     let active_indices: Vec<usize> = (0..3).filter(|&i| i != cold_idx).collect();
     cluster
         .wait_applied_on(&active_indices, last_idx, Duration::from_secs(10))
         .await;
 
-    // Force a snapshot on the leader so old log entries are compacted away.
     cluster.nodes[leader_idx]
         .raft()
         .trigger()
@@ -927,7 +776,6 @@ async fn simulation_snapshot_catchup_new_follower() {
         .await
         .expect("trigger snapshot");
 
-    // Allow the snapshot to build and log purge to settle.
     poll::eventually(Duration::from_secs(10), async || {
         let purged = cluster.nodes[leader_idx].raft().metrics().borrow().purged;
         if purged.is_some_and(|p| p.index >= last_idx) {
@@ -940,12 +788,10 @@ async fn simulation_snapshot_catchup_new_follower() {
     })
     .await;
 
-    // Heal partition — cold node reconnects with empty log (no prior state).
     for &pid in &peer_ids {
         cluster.heal(cold_id, pid);
     }
 
-    // AC-4 parity gate: cold node must catch up within 30 s via snapshot install.
     poll::eventually(Duration::from_secs(30), async || {
         let m = cluster.nodes[cold_idx].raft().metrics().borrow().clone();
         let applied = m.last_applied.as_ref().map(|id| id.index).unwrap_or(0);
@@ -960,10 +806,6 @@ async fn simulation_snapshot_catchup_new_follower() {
     })
     .await;
 
-    // Verify data by reopening storage from disk: snapshot install atomically renames a
-    // freshly-replayed directory over `data_dir`, so the cold node's original `Arc` still
-    // points at the renamed-away inode and is genuinely stale. Shut the node down first so
-    // its engine (and the exclusive `data_dir` lock) is released before reopening.
     cluster.crash_node(cold_idx).await;
     let fresh_storage =
         EmbeddedStorageEngine::open(StorageConfig::dev(cluster.nodes[cold_idx].data_dir.clone()))
@@ -981,17 +823,6 @@ async fn simulation_snapshot_catchup_new_follower() {
     }
 }
 
-// ── H1: restart after the log was purged ──────────────────────────────────────
-
-/// Given a cluster whose snapshot policy purges the Raft log (every 10
-/// entries, keeping none), when a follower is restarted in place, it comes
-/// back: it resumes from its persisted applied index instead of asking the log
-/// for index 0 (which the purge removed), and it does not re-count an
-/// increment it had already applied.
-///
-/// Before the applied state was persisted, the restart failed inside
-/// `Raft::new` ("Failed to get log entries, expected index: [0, N)") once the
-/// log had been purged — with the default policy, after about 5,000 writes.
 #[tokio::test]
 async fn simulation_restart_after_log_purge() {
     let mut cluster = TestCluster::new(3, SnapshotPolicy::LogsSinceLast(10)).await;
@@ -1024,7 +855,6 @@ async fn simulation_restart_after_log_purge() {
 
     let leader = cluster.leader_idx().expect("leader");
     let follower = (0..3).find(|&i| i != leader).expect("a follower");
-    // The follower's own snapshot policy purges its log too.
     poll::eventually(Duration::from_secs(10), async || {
         let purged = cluster.nodes[follower].raft().metrics().borrow().purged;
         purged.ok_or("the follower never purged its log")
@@ -1052,8 +882,6 @@ async fn simulation_restart_after_log_purge() {
     )
     .await
     .expect("a follower whose log was purged must restart in place");
-    // Before it is reachable again (not yet registered), its applied index
-    // can only come from its own disk.
     poll::eventually(Duration::from_secs(2), async || {
         let applied = restarted.metrics().borrow().last_applied;
         if applied.is_some_and(|l| l.index >= last_idx) {
@@ -1068,7 +896,6 @@ async fn simulation_restart_after_log_purge() {
     cluster.register(restart_id, restarted.clone());
     cluster.restore_node(follower, restarted, Arc::clone(&storage));
 
-    // It keeps applying new entries after the restart.
     let after = cluster.write_kv(b"after-restart", b"v").await;
     cluster.wait_applied(after, Duration::from_secs(10)).await;
     assert_eq!(
@@ -1085,21 +912,12 @@ async fn simulation_restart_after_log_purge() {
     );
 }
 
-// ── #982: a learner killed during its snapshot install ───────────────────────
-
-/// Where the kill lands in a learner's snapshot install.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum InstallKill {
-    /// Before the restore changes the store. openraft purges the log for
-    /// the snapshot while the state machine starts to install it, so the
-    /// learner's log is purged and its store is still empty.
     BeforeRestore,
-    /// Inside the restore: the marker is in place and the store holds part
-    /// of the snapshot's rows.
     InsideRestore,
 }
 
-/// Rows the cluster holds, more than two restore batches (4,096 rows each).
 const LEARNER_ROWS: u32 = 9_000;
 
 fn learner_row(i: u32) -> (Vec<u8>, Vec<u8>) {
@@ -1109,11 +927,6 @@ fn learner_row(i: u32) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-/// A learner added to a cluster whose leader purged its log catches up by
-/// snapshot (#977). It is killed during that install, then restarted the way
-/// `hearth serve` starts a cluster node. It must start from its own disk
-/// with every row of the snapshot, with its Raft state (vote and log)
-/// untouched by the start, and follow the leader again (#982).
 async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill) {
     use openraft::storage::RaftLogStorage;
 
@@ -1166,7 +979,6 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
         .await
         .expect("purge");
 
-    // Learner 4 runs on a file system that kills it during the install.
     let id = 4;
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("data");
@@ -1215,7 +1027,6 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
         }
     })
     .await;
-    // The process is gone.
     cluster.unregister(id);
     let _ = learner.shutdown().await;
     drop(learner);
@@ -1237,7 +1048,6 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
         InstallKill::InsideRestore => assert!(marker.exists(), "the store is torn"),
     }
 
-    // The start, as `hearth serve` runs it for a cluster node.
     let storage = Arc::new(
         hearth::cluster::state_machine::open_storage(
             StorageConfig::dev(data_dir.clone()),
@@ -1262,7 +1072,6 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
         (log_state.last_purged_log_id, log_state.last_log_id),
         "{kill:?}: the start changes no log entry"
     );
-    // Every row, from its own disk, before it hears from the leader again.
     let missing = (0..LEARNER_ROWS)
         .map(learner_row)
         .filter(|(k, v)| storage.get(&cluster.realm, k).expect("read").as_ref() != Some(v))
@@ -1282,8 +1091,6 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
     )
     .await
     .unwrap_or_else(|e| panic!("{kill:?}: the learner's Raft does not start: {e}"));
-    // Still unreachable for the leader (not registered): the applied state
-    // comes from its own disk. The core reports metrics once it runs.
     restarted
         .wait(Some(Duration::from_secs(5)))
         .metrics(
@@ -1310,15 +1117,11 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
     let _ = restarted.shutdown().await;
 }
 
-/// The Jepsen `membership` failure of 2026-11-30: killed inside the restore,
-/// the learner refused every start (#982).
 #[tokio::test(flavor = "multi_thread")]
 async fn simulation_a_learner_killed_inside_its_snapshot_restore_restarts() {
     a_learner_killed_during_its_snapshot_install_restarts(InstallKill::InsideRestore).await;
 }
 
-/// Killed after openraft purged its log for the snapshot, but before the
-/// restore began: the learner's store is behind its log.
 #[tokio::test(flavor = "multi_thread")]
 async fn simulation_a_learner_killed_before_its_snapshot_restore_restarts() {
     a_learner_killed_during_its_snapshot_install_restarts(InstallKill::BeforeRestore).await;

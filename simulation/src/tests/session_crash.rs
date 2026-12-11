@@ -1,8 +1,3 @@
-//! Session crash-recovery simulation tests.
-//!
-//! Oracle invariant: no committed session is lost after crash recovery.
-//! TTL enforcement remains correct under clock skew.
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -13,7 +8,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Crash recovery preserves all committed sessions.
 #[test]
 fn simulation_crash_recovery_sessions() {
     let seed = 50u64;
@@ -21,7 +15,6 @@ fn simulation_crash_recovery_sessions() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut session_ids = Vec::new();
 
-    // Phase 1: Create users and sessions, then drop (crash)
     let realm = {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let storage =
@@ -75,7 +68,6 @@ fn simulation_crash_recovery_sessions() {
         realm
     };
 
-    // Phase 2: Recover from WAL and verify all sessions survived
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("reopen"))
@@ -116,7 +108,6 @@ fn simulation_crash_recovery_sessions() {
     }
 }
 
-/// TTL expiration correct under simulated clock skew / time drift.
 #[test]
 fn simulation_ttl_clock_skew() {
     let seed = 51u64;
@@ -170,7 +161,6 @@ fn simulation_ttl_clock_skew() {
         .expect("create session");
     let ttl = identity_config.session.ttl_micros;
 
-    // 1. Session is valid at creation time
     assert!(
         engine
             .get_session(&realm, session.id())
@@ -179,7 +169,6 @@ fn simulation_ttl_clock_skew() {
         "session must be valid at creation (seed={seed})"
     );
 
-    // 2. Forward jump past TTL: session expires
     clock.advance(ttl + 1);
     assert!(
         engine
@@ -189,7 +178,6 @@ fn simulation_ttl_clock_skew() {
         "session must expire after TTL (seed={seed})"
     );
 
-    // 3. Clock jumps BACKWARD (simulating NTP correction)
     clock.set(Timestamp::from_micros(1_000_000 + ttl / 2));
     let after_backward = engine
         .get_session(&realm, session.id())
@@ -199,7 +187,6 @@ fn simulation_ttl_clock_skew() {
         "backward clock drift to mid-TTL makes session appear valid (expected, seed={seed})"
     );
 
-    // 4. Create a new session, refresh it, verify new TTL baseline
     let session2 = engine
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("create session 2");

@@ -1,9 +1,3 @@
-//! Criterion benchmarks for JWT token operations.
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` § JWT / Tokens — Benchmark:
-//! 1. Token validation (JWT verify + session lookup): p50 < 50 μs, p99 < 500 μs
-//! 2. Token issuance (full flow): p50 < 1 ms, p99 < 5 ms
-
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, Criterion};
@@ -16,13 +10,7 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Sets up an engine with a user, session, and pre-issued tokens.
-fn setup_tokens() -> (
-    tempfile::TempDir,
-    EmbeddedIdentityEngine,
-    RealmId,
-    String, // access token
-) {
+fn setup_tokens() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId, String) {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(dir.path().to_path_buf());
     let storage =
@@ -71,7 +59,6 @@ fn setup_tokens() -> (
     (dir, engine, realm, access_token)
 }
 
-/// Benchmarks token validation via session lookup (internal hot path).
 fn bench_token_validation_session_lookup(c: &mut Criterion) {
     let (_dir, engine, realm, token) = setup_tokens();
 
@@ -83,7 +70,6 @@ fn bench_token_validation_session_lookup(c: &mut Criterion) {
     });
 }
 
-/// Benchmarks token validation via full Ed25519 signature verification.
 fn bench_token_validation_signature(c: &mut Criterion) {
     let (_dir, engine, _realm, token) = setup_tokens();
     let pub_key = engine.signing_key().public_key_bytes().to_vec();
@@ -96,11 +82,9 @@ fn bench_token_validation_signature(c: &mut Criterion) {
     });
 }
 
-/// Benchmarks token issuance (create session + issue tokens).
 fn bench_token_issuance(c: &mut Criterion) {
     let (_dir, engine, realm, _token) = setup_tokens();
 
-    // Pre-create a user (reuse across iterations)
     let user = engine
         .create_user(
             &realm,

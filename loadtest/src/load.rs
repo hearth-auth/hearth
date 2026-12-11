@@ -1,22 +1,3 @@
-//! Load-run orchestration (HEA-1790, modes + reporters HEA-1791).
-//!
-//! Parses the CLI knobs for a Goose run, loads the seed-handle corpus, wires it
-//! into [`crate::scenarios`], and drives the attack. Journey weighting is fully
-//! parameterized (defaults mirror the plan, HEA-1787 §4): `validation >> lookup
-//! >> issuance >> revoke`.
-//!
-//! Three run modes (HEA-1787 §7):
-//! * `steady` — a single fixed-user attack for `--run-time`; the primary report.
-//! * `ramp` — a user ladder run step-by-step, recording the **saturation knee**:
-//!   the achieved RPS at the first step where a budgeted journey's p99 breaches
-//!   its HTTP budget ([`crate::budget`]).
-//! * `soak` — a sequence of fixed-user buckets over a long window, surfacing
-//!   latency drift bucket-to-bucket (Goose only aggregates, so per-bucket
-//!   sub-runs are how drift becomes visible).
-//!
-//! Every mode emits a Goose HTML report per sub-run plus one versioned
-//! machine-readable `report.json` ([`crate::report`]).
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,27 +15,16 @@ use crate::report::{self, LoadReport, RampStep, RunMetadata, SoakBucket, SCHEMA_
 use crate::saturate;
 use crate::scenarios::{self, ContextError, LoadContext, TierMissContext, Weights};
 
-/// Run mode selecting the load profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Mode {
-    /// Fixed users for `--run-time` (primary report).
     Steady,
-    /// Step the user ladder upward, recording the saturation knee.
     Ramp,
-    /// Long fixed-user run in buckets, surfacing latency drift.
     Soak,
-    /// Corpus-scale `lookup_user` sweep with tier-attributed hot/cold draws,
-    /// proving lookup latency stays flat as the corpus grows (HEA-1801).
     TierMiss,
-    /// Open-loop saturation driver: N concurrent TCP connections, independent
-    /// session-token pool. Separates connection concurrency from session
-    /// population and attributes the ceiling to server vs. generator (C4,
-    /// HEA-1872).
     Saturate,
 }
 
 impl Mode {
-    /// Lowercase name stamped into the report metadata.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Steady => "steady",
@@ -66,22 +36,14 @@ impl Mode {
     }
 }
 
-/// Which read-only hot-path journey the `saturate` mode hammers (C4, HEA-1872).
-///
-/// Only stateless read-only journeys are eligible: the open-loop driver fires
-/// requests in a tight loop without coordinating write-side state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SaturateJourney {
-    /// `POST /introspect` — token-validation hot path (default).
     Validate,
-    /// `GET /userinfo` — session-lookup hot path.
     Session,
-    /// `GET /admin/users/{id}` — user-lookup hot path.
     User,
 }
 
 impl SaturateJourney {
-    /// Latency-registry and report-row name for this journey.
     pub(crate) fn journey_name(self) -> &'static str {
         match self {
             Self::Validate => "validate",
@@ -90,7 +52,6 @@ impl SaturateJourney {
         }
     }
 
-    /// HTTP method label for the report row.
     pub(crate) fn http_method(self) -> &'static str {
         match self {
             Self::Validate => "POST",
@@ -99,17 +60,8 @@ impl SaturateJourney {
     }
 }
 
-/// Parameters for a Goose load run.
-///
-/// Every per-journey weight has a CLI flag and an env fallback; a weight of `0`
-/// drops that journey. Standard load knobs (`--users`, `--run-time`,
-/// `--hatch-rate`) map onto Goose's own configuration.
-///
-/// No `Debug` derive — parity with `SeedParams` to avoid accidentally printing
-/// sensitive fields if they are added later (HEA-1795).
 #[derive(Clone, Args)]
 pub struct LoadParams {
-    /// Path to the JSON seed-handle produced by the `seed` step.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_SEED_OUT",
@@ -117,19 +69,9 @@ pub struct LoadParams {
     )]
     pub seed_handle: String,
 
-    /// Base URL to drive load against. Defaults to the seed-handle's
-    /// `target_host` (the instance the corpus was seeded on), or the loopback
-    /// dev address in `tier-miss` mode.
     #[arg(long, env = "HEARTH_LOADTEST_TARGET_HOST")]
     pub host: Option<String>,
 
-    /// Allow a non-loopback `--host` (HEA-1807).
-    ///
-    /// A load run drives sustained traffic at its target, so by default `run`
-    /// refuses any host that is not loopback (`127.0.0.0/8`, `::1`, or the
-    /// literal `localhost`) — the same failure-closed guard the `seed` step
-    /// applies (HEA-1794). Set this flag only for an isolated lab instance you
-    /// control; never for a shared or production host.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_ALLOW_REMOTE_TARGET",
@@ -137,15 +79,6 @@ pub struct LoadParams {
     )]
     pub allow_remote_target: bool,
 
-    /// Treat a latency-budget breach as advisory: write `"pass": false` to
-    /// `report.json` but exit 0, provided every journey stayed inside the
-    /// error budget. Without this flag a run whose report says `pass:false`
-    /// exits non-zero (code 3), so the exit code never contradicts the report
-    /// (GA audit M20).
-    ///
-    /// The CI smoke (`make loadtest-smoke`) sets it: 15 s of load on a shared
-    /// GitHub runner cannot hold the sub-ms HTTP budgets, so gating a PR on
-    /// them would be noise. An erroring journey fails the run either way.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_LATENCY_ADVISORY",
@@ -153,13 +86,9 @@ pub struct LoadParams {
     )]
     pub latency_advisory: bool,
 
-    /// Run mode: `steady` (fixed users), `ramp` (saturation knee), `soak`
-    /// (long-window drift), or `tier-miss` (corpus-scale lookup with per-tier
-    /// hot/cold latency split).
     #[arg(long, env = "HEARTH_LOADTEST_MODE", value_enum, default_value_t = Mode::Steady)]
     pub mode: Mode,
 
-    /// Directory for the HTML + JSON reports. Created if absent.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_REPORT_DIR",
@@ -167,99 +96,54 @@ pub struct LoadParams {
     )]
     pub report_dir: String,
 
-    /// Total users resident in the server's storage engine for this run, if
-    /// known (the `make loadtest` large corpus; HEA-1787 §2).
-    ///
-    /// This is **not** the concurrency (`--users`) and **not** the seed-handle
-    /// token pool: it is the size of the demo corpus the server was booted with
-    /// so the hot path is exercised against a realistically-large store. When
-    /// set it is appended to the report's `dataset_shape` (`resident_corpus=N`)
-    /// so a report can never be misread as "only N users seeded" when N is the
-    /// load-generator concurrency. Omitted (`None`) for a bare seed-handle run
-    /// against an instance whose corpus size the harness does not know.
     #[arg(long, env = "HEARTH_LOADTEST_RESIDENT_CORPUS_SIZE")]
     pub resident_corpus_size: Option<u64>,
 
-    /// Concurrent Goose users (steady + soak; ramp uses its own ladder).
     #[arg(long, env = "HEARTH_LOADTEST_USERS", default_value_t = 50)]
     pub users: usize,
 
-    /// PID of the Hearth server to sample RSS/CPU from during the run (HEA-1811).
-    ///
-    /// When set, a background sampler polls `/proc/<pid>` once a second and folds
-    /// peak/mean RSS + CPU% into the report's `resources` block (and the HTML
-    /// report), so "saturation" means p99 in budget **and** the server not
-    /// resource-starved. The `make loadtest` pipeline passes the server it boots;
-    /// omit for a run against an instance whose pid the harness does not know (no
-    /// `resources` block is then emitted). Linux-only; loopback by construction.
     #[arg(long, env = "HEARTH_LOADTEST_SERVER_PID")]
     pub server_pid: Option<u32>,
 
-    /// Per-step steady duration (Goose timespan, e.g. `60s`, `5m`). In `soak`
-    /// mode this is the duration of each bucket.
     #[arg(long, env = "HEARTH_LOADTEST_RUN_TIME", default_value = "60s")]
     pub run_time: String,
 
-    /// Users spawned per second during ramp-up.
     #[arg(long, env = "HEARTH_LOADTEST_HATCH_RATE", default_value = "5")]
     pub hatch_rate: String,
 
-    /// Cap total requests per second across all users (`0` = unthrottled).
-    ///
-    /// Useful against an instance with per-client rate limits, where an
-    /// unthrottled run is dominated by `429`s rather than the hot path.
     #[arg(long, env = "HEARTH_LOADTEST_THROTTLE", default_value_t = 0)]
     pub throttle: usize,
 
-    /// `ramp` mode: users at the first ladder step.
     #[arg(long, env = "HEARTH_LOADTEST_RAMP_START_USERS", default_value_t = 10)]
     pub ramp_start_users: usize,
 
-    /// `ramp` mode: users added at each subsequent ladder step.
     #[arg(long, env = "HEARTH_LOADTEST_RAMP_STEP_USERS", default_value_t = 10)]
     pub ramp_step_users: usize,
 
-    /// `ramp` mode: maximum number of ladder steps (the ramp stops early once a
-    /// budgeted journey breaches — the knee is recorded then).
     #[arg(long, env = "HEARTH_LOADTEST_RAMP_STEPS", default_value_t = 8)]
     pub ramp_steps: usize,
 
-    /// `soak` mode: number of equal-length buckets. Total soak time is
-    /// `soak_buckets * run_time` (e.g. `--run-time 3m --soak-buckets 6` ≈ 18m).
     #[arg(long, env = "HEARTH_LOADTEST_SOAK_BUCKETS", default_value_t = 6)]
     pub soak_buckets: usize,
 
-    /// Weight of journey 1 — validate (`POST /introspect`).
     #[arg(long, env = "HEARTH_LOADTEST_WEIGHT_VALIDATE", default_value_t = 70)]
     pub weight_validate: usize,
 
-    /// Weight of journey 2 — session lookup (`GET /userinfo`).
     #[arg(long, env = "HEARTH_LOADTEST_WEIGHT_SESSION", default_value_t = 12)]
     pub weight_session: usize,
 
-    /// Weight of journey 3 — user lookup (`GET /admin/users/{id}`).
     #[arg(long, env = "HEARTH_LOADTEST_WEIGHT_USER", default_value_t = 8)]
     pub weight_user: usize,
 
-    /// Weight of journey 4 — issuance (`POST /token`).
     #[arg(long, env = "HEARTH_LOADTEST_WEIGHT_ISSUANCE", default_value_t = 8)]
     pub weight_issuance: usize,
 
-    /// Weight of journey 5 — revoke → re-validate.
     #[arg(long, env = "HEARTH_LOADTEST_WEIGHT_REVOKE", default_value_t = 2)]
     pub weight_revoke: usize,
 
-    // ── Tier-miss profile (HEA-1801) — only used when `--mode tier-miss`. ──
-    /// `tier-miss` mode: realm UUID of the bulk demo corpus (`X-Realm-ID`).
-    ///
-    /// Config-declared realms get a **random** v4 UUID at first boot (unlike
-    /// deterministic client IDs), so it cannot be defaulted — obtain it once
-    /// after boot (see the README "tier-miss" section) and pass it here.
-    /// Required in tier-miss mode.
     #[arg(long, env = "HEARTH_LOADTEST_TIER_REALM_ID")]
     pub tier_miss_realm_id: Option<String>,
 
-    /// `tier-miss` mode: email domain of the bulk corpus (`user<idx>@<domain>`).
     #[arg(
         long,
         env = "HEARTH_LOADTEST_TIER_EMAIL_DOMAIN",
@@ -267,9 +151,6 @@ pub struct LoadParams {
     )]
     pub tier_miss_email_domain: String,
 
-    /// `tier-miss` mode: total addressable corpus size. The cold draw spans
-    /// `1..=corpus_size`. Sweep this (`10000 → 100000 → 1000000`) to prove the
-    /// per-tier tail stays flat as the corpus grows.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_TIER_CORPUS_SIZE",
@@ -277,12 +158,6 @@ pub struct LoadParams {
     )]
     pub tier_miss_corpus_size: u64,
 
-    /// `tier-miss` mode: size of the resident hot working set. Hot draws span
-    /// `1..=hot_set_size`, hit repeatedly so they stay in the hot tier. Defaults
-    /// to `10_000`: a set that is too small concentrates every concurrent ROPC
-    /// user onto the same few accounts, and the Argon2id verify contention on
-    /// those accounts inflates the hot-tier tail above the cold tail (HEA-1804).
-    /// Keep this comfortably above `--users` so hot draws spread across accounts.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_TIER_HOT_SET_SIZE",
@@ -290,32 +165,15 @@ pub struct LoadParams {
     )]
     pub tier_miss_hot_set_size: u64,
 
-    /// `tier-miss` mode: hot-tier capacity (entries) the instance was booted
-    /// with (`storage.hot_tier_capacity`). Informational — recorded in the
-    /// report and used to estimate the expected cold miss rate. Optional.
     #[arg(long, env = "HEARTH_LOADTEST_TIER_HOT_TIER_CAPACITY")]
     pub tier_miss_hot_tier_capacity: Option<u64>,
 
-    /// `tier-miss` mode: Goose weight of the hot-tier lookup tier.
     #[arg(long, env = "HEARTH_LOADTEST_TIER_WEIGHT_HOT", default_value_t = 50)]
     pub tier_miss_weight_hot: usize,
 
-    /// `tier-miss` mode: Goose weight of the cold/SST-miss lookup tier.
     #[arg(long, env = "HEARTH_LOADTEST_TIER_WEIGHT_COLD", default_value_t = 50)]
     pub tier_miss_weight_cold: usize,
 
-    // ── Saturate profile (C4, HEA-1872) ─────────────────────────────────────
-    /// `saturate` mode: concurrent TCP connections to maintain.
-    ///
-    /// Each connection is a separate Tokio task in a tight request/response
-    /// loop. This knob controls *concurrency* (simultaneous connections),
-    /// independent from `--users` (Goose closed-loop users) and from the
-    /// seed-handle token-pool size. For example, 10 000 connections cycling
-    /// through 1 000 tokens tests the server's connection headroom without
-    /// requiring 10 000 distinct sessions.
-    ///
-    /// **OS pre-requisites for large counts:** `ulimit -n` ≥ connections + 64;
-    /// see the README "Driving high concurrency" section.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_SATURATE_CONNECTIONS",
@@ -323,7 +181,6 @@ pub struct LoadParams {
     )]
     pub saturate_connections: usize,
 
-    /// `saturate` mode: which read-only hot-path journey to hammer.
     #[arg(
         long,
         env = "HEARTH_LOADTEST_SATURATE_JOURNEY",
@@ -333,47 +190,21 @@ pub struct LoadParams {
     pub saturate_journey: SaturateJourney,
 }
 
-/// Errors from preparing or running a load run.
 #[derive(Debug)]
 pub enum LoadError {
-    /// The seed-handle could not be read.
     Io(std::io::Error),
-    /// The seed-handle JSON could not be parsed.
     Parse(serde_json::Error),
-    /// The corpus in the handle is unusable for the journeys.
     Context(ContextError),
-    /// Goose rejected the configuration or scenario, or the attack failed.
     Goose(GooseError),
-    /// The JSON report could not be serialized or written.
     Report(std::io::Error),
-    /// A tier-miss run was misconfigured (missing/invalid required knob).
     TierMissConfig(String),
-    /// The resolved `--host` failed the loopback guard (HEA-1807).
     HostGuard(String),
-    /// The open-loop saturate driver could not initialize (C4, HEA-1872).
     Saturate(String),
-    /// One or more journeys exceeded [`crate::budget::MAX_FAILURE_RATE`].
-    ///
-    /// Audit 2026-09-21, task 23.14: before this variant existed the process
-    /// exited 0 even when every request errored. An erroring journey means the
-    /// harness measured the reject path, or the server is broken, so it fails
-    /// the run whether or not `--latency-advisory` is set.
     JourneyFailures(Vec<String>),
-    /// The run was healthy but `report.json` says `"pass": false` — a journey
-    /// breached its latency budget (or, in ramp mode, the saturation knee was
-    /// reached). Carries the breaching journeys; may be empty when the mode's
-    /// verdict is not per-journey.
-    ///
-    /// GA audit 2026-09-28 (M20): the report said `pass:false` while the
-    /// process exited 0, so no gate could act on the verdict it wrote. This
-    /// fails the run unless `--latency-advisory` is set. Exit code 3, distinct
-    /// from 1, so a caller can tell "too slow" from "broken".
     BudgetBreached(Vec<String>),
 }
 
 impl LoadError {
-    /// The process exit code for this error: `3` for a latency-budget breach
-    /// on an otherwise healthy run, `1` for everything else.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
@@ -426,7 +257,6 @@ impl From<GooseError> for LoadError {
 }
 
 impl LoadParams {
-    /// The per-journey weights this run requests.
     #[must_use]
     pub fn weights(&self) -> Weights {
         Weights {
@@ -438,8 +268,6 @@ impl LoadParams {
         }
     }
 
-    /// The user ladder for `ramp` mode: `ramp_steps` steps starting at
-    /// `ramp_start_users`, each adding `ramp_step_users`.
     #[must_use]
     pub fn ramp_ladder(&self) -> Vec<usize> {
         (0..self.ramp_steps.max(1))
@@ -448,26 +276,14 @@ impl LoadParams {
     }
 }
 
-/// Loads the seed-handle, wires the corpus into the journeys, and runs the
-/// selected mode, writing HTML + JSON reports.
-///
-/// # Errors
-/// Returns a [`LoadError`] if the seed-handle is missing/invalid, its corpus is
-/// unusable, Goose fails to configure or run an attack, or the report cannot be
-/// written.
 pub async fn run_load(params: &LoadParams) -> Result<(), LoadError> {
     let report_dir = PathBuf::from(&params.report_dir);
     std::fs::create_dir_all(&report_dir).map_err(LoadError::Report)?;
 
-    // Sample the server's RSS/CPU for the whole run when its pid was supplied
-    // (HEA-1811). Starts before the first attack and stops after the last, so
-    // the `resources` block spans every sub-run (ramp ladder / soak buckets).
     let sampler = params
         .server_pid
         .map(crate::resources::ResourceSampler::start);
 
-    // The tier-miss profile addresses a server-seeded bulk corpus by index, so
-    // it needs no seed-handle; every other mode draws its corpus from one.
     let mut report = if params.mode == Mode::TierMiss {
         run_tier_miss(params, &report_dir).await?
     } else {
@@ -490,17 +306,6 @@ pub async fn run_load(params: &LoadParams) -> Result<(), LoadError> {
         }
     }
 
-    // Post-correct the ceiling attribution now that resource data is available.
-    // `summarize` runs before the sampler stops, so the initial attribution has
-    // no CPU evidence. This call enforces two rules: (1) no samples → Unknown
-    // (inadmissible), (2) server CPU below utilisation floors → GeneratorSaturated.
-    //
-    // Saturate mode skips this correction: it samples generator CPU% in-process
-    // and uses that as the distinguishing evidence (gen_cpu < 30% AND latency
-    // breach → Server; gen_cpu > 80% → GeneratorSaturated). Applying the
-    // server-resource correction on top would overwrite that evidence with
-    // Unknown when no --server-pid is supplied, which is wrong for saturate runs
-    // where the generator's own idle CPU is already conclusive (HEA-1872).
     if params.mode != Mode::Saturate {
         report::correct_ceiling_with_resources(&mut report.summary, report.resources.as_ref());
     }
@@ -511,26 +316,9 @@ pub async fn run_load(params: &LoadParams) -> Result<(), LoadError> {
     std::fs::write(&json_path, json).map_err(LoadError::Report)?;
     println!("  report: {} (pass={})", json_path.display(), report.pass);
 
-    // Audit 2026-09-21 (task 23.14). Until now `run_load` returned `Ok(())`
-    // unconditionally, so `main` mapped every run to `ExitCode::SUCCESS` —
-    // including a run in which every request 4xx'd. `make loadtest-smoke` is
-    // the CI gate in `.github/workflows/loadtest-smoke.yml`; it could only
-    // ever prove the binary did not crash. Fail the process when a journey
-    // blew the error budget, and — GA audit M20 — when the report's own
-    // verdict is `pass:false`, unless the caller opted into advisory latency.
     run_verdict(&report, params.latency_advisory)
 }
 
-/// The process verdict for a finished run.
-///
-/// 1. Any journey over the error budget → [`LoadError::JourneyFailures`],
-///    always (the latencies of an erroring run are not a measurement).
-/// 2. Otherwise, `report.pass == false` → [`LoadError::BudgetBreached`],
-///    unless `latency_advisory` is set.
-/// 3. Otherwise `Ok(())`.
-///
-/// `report.pass` is the single source of truth for the latency verdict, so
-/// the exit code can no longer disagree with `report.json` (GA audit M20).
 fn run_verdict(report: &LoadReport, latency_advisory: bool) -> Result<(), LoadError> {
     let failing = unhealthy_journeys(report);
     if !failing.is_empty() {
@@ -542,10 +330,6 @@ fn run_verdict(report: &LoadReport, latency_advisory: bool) -> Result<(), LoadEr
     Ok(())
 }
 
-/// Every journey in `report` that breached its latency budget
-/// (`pass == Some(false)`), deduplicated and sorted, across the primary rows
-/// and every ramp step / soak bucket — the same scope as
-/// [`unhealthy_journeys`].
 fn breached_journeys(report: &LoadReport) -> Vec<String> {
     let breached = |rows: &[crate::report::JourneyRow]| -> Vec<String> {
         rows.iter()
@@ -569,12 +353,6 @@ fn breached_journeys(report: &LoadReport) -> Vec<String> {
     names
 }
 
-/// Every journey in `report` that exceeded the error budget, deduplicated and
-/// sorted, across the primary rows **and** every ramp step / soak bucket.
-///
-/// A ramp stops at the knee and a soak keeps only its last bucket in
-/// `journeys`, so looking at the primary rows alone would miss an earlier step
-/// in which the corpus ran dry and every request started erroring.
 fn unhealthy_journeys(report: &LoadReport) -> Vec<String> {
     let mut names: Vec<String> = report::failing_journeys(&report.journeys);
     if let Some(steps) = &report.ramp_steps {
@@ -592,17 +370,12 @@ fn unhealthy_journeys(report: &LoadReport) -> Vec<String> {
     names
 }
 
-/// Formats a byte count as MiB with one decimal, for the run's console line.
 fn format_mib(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let mib = bytes as f64 / (1024.0 * 1024.0);
     format!("{mib:.1} MiB")
 }
 
-/// Injects the server resource-consumption panel into every `*.html` report in
-/// `report_dir` (HEA-1811). The sampler spans the whole run, so the same panel
-/// is added to each per-step HTML (steady's `steady.html`, the ramp ladder, the
-/// soak buckets). Best-effort per file on read; a failed write is a real error.
 fn inject_resources_into_html(
     report_dir: &Path,
     res: &crate::resources::ResourceReport,
@@ -623,16 +396,6 @@ fn inject_resources_into_html(
     Ok(())
 }
 
-/// Failure-closed loopback guard on a resolved run target (HEA-1807).
-///
-/// Mirrors the `seed` guard (HEA-1794): a `run` against a non-loopback host is
-/// a deliberate opt-in (`--allow-remote-target`), never the silent default, so
-/// a stray remote target does not drive sustained load at a shared instance.
-/// Pure (no I/O) so every branch is unit-testable.
-///
-/// # Errors
-/// Returns [`LoadError::HostGuard`] if `host` is not a valid http(s) URL, or is
-/// non-loopback and `allow_remote` was not set.
 fn guard_run_host(host: &str, allow_remote: bool) -> Result<(), LoadError> {
     match crate::params::host_is_loopback(host) {
         Ok(crate::params::HostClass::Loopback) => Ok(()),
@@ -648,8 +411,6 @@ fn guard_run_host(host: &str, allow_remote: bool) -> Result<(), LoadError> {
     }
 }
 
-/// Runs one of the seed-handle-backed journey modes (`steady` / `ramp` /
-/// `soak`), loading the corpus from the seed-handle first.
 async fn run_journey_modes(
     params: &LoadParams,
     report_dir: &Path,
@@ -665,8 +426,6 @@ async fn run_journey_modes(
 
     let context = Arc::new(LoadContext::from_handle(&handle).map_err(LoadError::Context)?);
 
-    // Saturate mode drives the corpus directly via Arc<LoadContext>; it does
-    // not go through Goose and does not need the process-global static.
     if params.mode != Mode::Saturate {
         scenarios::set_context(Arc::clone(&context));
     }
@@ -692,18 +451,10 @@ async fn run_journey_modes(
         Mode::Ramp => run_ramp(params, &host, &weights, &handle, report_dir).await,
         Mode::Soak => run_soak(params, &host, &weights, &handle, report_dir).await,
         Mode::Saturate => saturate::run_saturate(params, &host, context, &handle, report_dir).await,
-        // TierMiss is dispatched before this function is reached.
         Mode::TierMiss => unreachable!("tier-miss is handled in run_load"),
     }
 }
 
-/// Runs a single fixed-user attack and returns its metrics plus the generator's
-/// microsecond per-journey latency extremes ([`crate::latency`]). `html` is the
-/// Goose HTML report path for this sub-run.
-///
-/// The latency registry is reset before the attack so a per-step report (ramp /
-/// soak run several attacks) reflects only its own sub-run, and snapshotted
-/// after `execute` returns — at which point no transactions are in flight.
 async fn run_attack(
     params: &LoadParams,
     host: &str,
@@ -724,20 +475,6 @@ async fn run_attack(
     Ok((metrics, latency))
 }
 
-/// Rewrites the whole-ms cells of the Goose HTML report at `html` with our
-/// microsecond-resolution figures (HEA-1788 board follow-up): the Request
-/// Metrics `Min`/`Max` columns from `latency`, and the Response Time Metrics
-/// percentile table from `percentiles`. Goose measures response times in whole
-/// ms, so without this both tables render Hearth's sub-ms hot path as `1`. Also
-/// relabels the overview `Users:` line (Goose's load-generator concurrency) and,
-/// when `resident_corpus_size` is known, states the seeded population under test
-/// so the number can't be misread as "only N users"; then prunes the panels the
-/// board flagged as uninformative (the flat User Metrics section and the
-/// whole-ms / redundant time-series graphs) via
-/// [`crate::html::prune_uninformative_panels`].
-/// Best-effort on the read: if Goose wrote no report (e.g. an attack recorded
-/// zero requests) the file is simply absent and there is nothing to fix. A
-/// failed write is a real I/O error and is propagated.
 fn rewrite_html_extremes(
     html: &Path,
     latency: &HashMap<&'static str, LatencyExtremes>,
@@ -757,7 +494,6 @@ fn rewrite_html_extremes(
     Ok(())
 }
 
-/// Steady mode: one attack, one HTML, primary percentile table.
 async fn run_steady(
     params: &LoadParams,
     host: &str,
@@ -790,8 +526,6 @@ async fn run_steady(
     })
 }
 
-/// Ramp mode: walk the user ladder, stop at the first budget breach, record the
-/// saturation knee.
 async fn run_ramp(
     params: &LoadParams,
     host: &str,
@@ -814,12 +548,11 @@ async fn run_ramp(
             journeys,
         });
         if breached {
-            break; // knee found — no need to push further.
+            break;
         }
     }
 
     let knee_rps = report::find_knee(&steps);
-    // Primary step = the knee step if any breached, else the final (highest) step.
     let primary_step = steps.iter().find(|s| s.breached).or_else(|| steps.last());
     let primary = primary_step.map(|s| s.journeys.clone()).unwrap_or_default();
     let summary = report::summarize(
@@ -842,7 +575,6 @@ async fn run_ramp(
     })
 }
 
-/// Soak mode: fixed users across N buckets; per-bucket tables surface drift.
 async fn run_soak(
     params: &LoadParams,
     host: &str,
@@ -888,7 +620,6 @@ async fn run_soak(
     })
 }
 
-/// The validated inputs a tier-miss run needs, resolved from [`LoadParams`].
 struct TierMissPlan {
     realm_id: String,
     corpus_size: u64,
@@ -898,11 +629,6 @@ struct TierMissPlan {
     host: String,
 }
 
-/// Validates and resolves the tier-miss knobs from `params`. Pure (no I/O) so
-/// the validation branches are unit-testable without a running server.
-///
-/// # Errors
-/// Returns [`LoadError::TierMissConfig`] naming the first invalid/missing knob.
 fn tier_miss_plan(params: &LoadParams) -> Result<TierMissPlan, LoadError> {
     let realm_id = params.tier_miss_realm_id.clone().ok_or_else(|| {
         LoadError::TierMissConfig(
@@ -944,10 +670,6 @@ fn tier_miss_plan(params: &LoadParams) -> Result<TierMissPlan, LoadError> {
     })
 }
 
-/// Tier-miss mode: a corpus-scale `lookup_user` sweep split into a resident hot
-/// working set and a uniform cold draw, so `report.json` can split hot-tier-hit
-/// from cold/SST-miss tail latency (HEA-1801). No seed-handle — the bulk corpus
-/// is addressed by index against a server-seeded demo instance.
 async fn run_tier_miss(params: &LoadParams, report_dir: &Path) -> Result<LoadReport, LoadError> {
     let plan = tier_miss_plan(params)?;
     let TierMissPlan {
@@ -983,8 +705,6 @@ async fn run_tier_miss(params: &LoadParams, report_dir: &Path) -> Result<LoadRep
         .await?;
     let latency = latency::snapshot();
     let percentiles = latency::snapshot_percentiles();
-    // Tier-miss has no seed-handle; the resident population under test is the
-    // bulk corpus itself, so surface it as the report's corpus figure.
     rewrite_html_extremes(&html, &latency, &percentiles, Some(corpus_size))?;
 
     let journeys = report::journey_rows(&metrics.requests, &latency);
@@ -1014,7 +734,6 @@ async fn run_tier_miss(params: &LoadParams, report_dir: &Path) -> Result<LoadRep
     })
 }
 
-/// Achieved requests-per-second: total recorded requests / run duration.
 fn requests_per_second(metrics: &GooseMetrics) -> f64 {
     let total: usize = metrics.requests.values().map(|r| r.raw_data.counter).sum();
     if metrics.duration == 0 {
@@ -1027,14 +746,6 @@ fn requests_per_second(metrics: &GooseMetrics) -> f64 {
     }
 }
 
-/// Composes the report's `dataset_shape` from the seed-handle's token-pool
-/// description plus, when known, the resident large-corpus size.
-///
-/// The seed-handle describes only the small token pool the journeys log in as;
-/// on a `make loadtest` run the server is separately booted with a much larger
-/// demo corpus. Appending `resident_corpus=N` keeps the report from being
-/// misread as "only <pool> users" when the hot path was actually driven against
-/// N resident records (HEA-1787 §2 — the board's "why 200 users?" follow-up).
 fn compose_dataset_shape(base: &str, resident_corpus_size: Option<u64>) -> String {
     match resident_corpus_size {
         Some(n) => format!("{base} resident_corpus={n}"),
@@ -1042,7 +753,6 @@ fn compose_dataset_shape(base: &str, resident_corpus_size: Option<u64>) -> Strin
     }
 }
 
-/// Builds the report metadata header, capturing git SHA + wall-clock timestamp.
 fn metadata(params: &LoadParams, host: &str, mode: Mode, handle: &SeedHandle) -> RunMetadata {
     RunMetadata {
         git_sha: git_sha(),
@@ -1057,8 +767,6 @@ fn metadata(params: &LoadParams, host: &str, mode: Mode, handle: &SeedHandle) ->
     }
 }
 
-/// Report metadata for a tier-miss run. There is no seed-handle, so `seed` is
-/// `0` and `dataset_shape` describes the corpus/tier construction instead.
 fn tier_metadata(
     params: &LoadParams,
     host: &str,
@@ -1081,8 +789,6 @@ fn tier_metadata(
     }
 }
 
-/// The short git SHA of the build, or `"unknown"`. Prefers the
-/// `HEARTH_GIT_SHA` env override (set by CI where `git` may be unavailable).
 pub(crate) fn git_sha() -> String {
     if let Ok(sha) = std::env::var("HEARTH_GIT_SHA") {
         let sha = sha.trim().to_string();
@@ -1101,7 +807,6 @@ pub(crate) fn git_sha() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// Wall-clock time as Unix epoch seconds (0 if the clock is before the epoch).
 pub(crate) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1109,13 +814,6 @@ pub(crate) fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// Builds a Goose configuration from the CLI params for one attack.
-///
-/// Starts from `GooseConfiguration::default()` (all Goose flags at their
-/// defaults) and overrides only the run knobs. The telnet/websocket controllers
-/// are disabled — this is a one-shot headless run, not an interactive session.
-/// `html` is written as the Goose HTML report for this sub-run.
-// GooseConfiguration exposes no builder, so we reassign fields on a default.
 #[allow(clippy::field_reassign_with_default)]
 fn build_config(
     params: &LoadParams,
@@ -1161,7 +859,6 @@ mod tests {
         assert_eq!(w.user, 8);
         assert_eq!(w.issuance, 8);
         assert_eq!(w.revoke, 2);
-        // The mix is validation >> lookup >> issuance >> revoke.
         assert!(w.validate > w.session);
         assert!(w.session > w.user);
         assert!(w.issuance >= w.user);
@@ -1206,7 +903,6 @@ mod tests {
 
     #[test]
     fn resident_corpus_size_is_optional_and_parses() {
-        // Omitted by default — a bare seed-handle run does not know the corpus.
         assert_eq!(parse(&[]).resident_corpus_size, None);
         let p = parse(&["--resident-corpus-size", "1200000"]);
         assert_eq!(p.resident_corpus_size, Some(1_200_000));
@@ -1214,15 +910,11 @@ mod tests {
 
     #[test]
     fn dataset_shape_surfaces_resident_corpus_when_known() {
-        // The seed-handle only ever describes the small token pool; the report
-        // must additionally state the resident corpus so "users=200" (Goose
-        // concurrency) is never mistaken for the seeded population.
         let base = "realms=1 users/realm=80 sessions/realm=40";
         assert_eq!(
             compose_dataset_shape(base, Some(1_200_000)),
             "realms=1 users/realm=80 sessions/realm=40 resident_corpus=1200000"
         );
-        // Unknown corpus → unchanged shape (no misleading zero).
         assert_eq!(compose_dataset_shape(base, None), base);
     }
 
@@ -1244,7 +936,6 @@ mod tests {
         let plan = tier_miss_plan(&p).expect("valid tier-miss plan");
         assert_eq!(plan.corpus_size, 1_000_000);
         assert_eq!(plan.realm_id, "11111111-1111-1111-1111-111111111111");
-        // No --host → the loopback dev default.
         assert_eq!(plan.host, "http://127.0.0.1:8420");
     }
 
@@ -1299,9 +990,6 @@ mod tests {
         assert_eq!(p.tier_miss_hot_tier_capacity, Some(100_000));
     }
 
-    /// Regression (HEA-1807): the `run` loopback guard mirrors the seed guard —
-    /// loopback hosts pass, remote hosts are rejected unless `--allow-remote-target`
-    /// is set, and a malformed URL is rejected outright.
     #[test]
     fn run_host_guard_accepts_loopback_and_rejects_remote() {
         for host in [
@@ -1316,7 +1004,6 @@ mod tests {
         for host in [
             "http://10.0.0.5:8420",
             "https://hearth.example.com",
-            // Userinfo trick: the connect host is evil.example, not 127.0.0.1.
             "http://127.0.0.1@evil.example:8420",
         ] {
             assert!(
@@ -1326,7 +1013,6 @@ mod tests {
             guard_run_host(host, true)
                 .unwrap_or_else(|e| panic!("explicit opt-in must pass for {host}: {e}"));
         }
-        // Malformed / non-http targets are rejected even with the opt-in.
         for host in ["not a url", "ftp://127.0.0.1", ""] {
             assert!(
                 matches!(guard_run_host(host, true), Err(LoadError::HostGuard(_))),
@@ -1335,8 +1021,6 @@ mod tests {
         }
     }
 
-    /// The tier-miss plan runs the loopback guard on the resolved host: a
-    /// non-loopback `--host` is rejected unless `--allow-remote-target` is set.
     #[test]
     fn tier_miss_plan_enforces_loopback_guard() {
         let mut args = tier_args();
@@ -1407,9 +1091,6 @@ mod tests {
         assert!(config.no_websocket);
     }
 
-    // ── Exit-code gate (audit 2026-09-21, task 23.14) ────────────────────────
-
-    /// A [`JourneyRow`] carrying only the fields the exit gate reads.
     fn gate_row(journey: &str, requests: usize, failures: usize) -> crate::report::JourneyRow {
         crate::report::JourneyRow {
             journey: journey.to_string(),
@@ -1460,9 +1141,6 @@ mod tests {
 
     #[test]
     fn an_all_erroring_run_is_reported_as_unhealthy() {
-        // Regression: `run_load` used to end in a bare `Ok(())`, so `main`
-        // returned ExitCode::SUCCESS for a run in which every request 4xx'd.
-        // `make loadtest-smoke` is a CI gate; it could not fail.
         let report = gate_report(
             vec![gate_row("validate", 500, 500), gate_row("issuance", 500, 0)],
             None,
@@ -1483,8 +1161,6 @@ mod tests {
 
     #[test]
     fn an_earlier_ramp_step_that_ran_dry_is_still_caught() {
-        // Ramp keeps only the knee step in `journeys`; a step where the corpus
-        // ran out and every request errored must not be invisible to the gate.
         let report = gate_report(
             vec![gate_row("validate", 500, 0)],
             Some(vec![
@@ -1532,9 +1208,6 @@ mod tests {
         );
     }
 
-    // ── Latency-budget verdict (GA audit 2026-09-28, M20) ────────────────────
-
-    /// A zero-failure row whose p99 breached its HTTP budget.
     fn breached_row(journey: &str) -> crate::report::JourneyRow {
         crate::report::JourneyRow {
             p99_ms: 2,
@@ -1546,9 +1219,6 @@ mod tests {
 
     #[test]
     fn a_latency_breach_fails_the_run_by_default() {
-        // Regression (M20): report.json said `"pass": false` (validate p99 2 ms
-        // against a 1.5 ms budget) and the process still exited 0, so a gate
-        // that ran the harness could never go red on the verdict it wrote.
         let mut report = gate_report(
             vec![breached_row("validate"), gate_row("issuance", 500, 0)],
             None,
@@ -1595,8 +1265,6 @@ mod tests {
 
     #[test]
     fn a_ramp_knee_breach_is_named_from_its_step() {
-        // Ramp mode's `pass` is `knee_rps.is_none()`; the breaching rows live in
-        // the knee step. The verdict must name them, not report an empty list.
         let mut report = gate_report(
             vec![breached_row("session_lookup")],
             Some(vec![RampStep {
@@ -1635,9 +1303,6 @@ mod tests {
 
     #[test]
     fn latency_advisory_env_var_is_what_make_loadtest_smoke_sets() {
-        // `make loadtest-smoke` passes HEARTH_LOADTEST_LATENCY_ADVISORY=true
-        // through run-loadtest.sh; the flag must honour it. nextest runs each
-        // test in its own process, so mutating the environment is contained.
         std::env::set_var("HEARTH_LOADTEST_LATENCY_ADVISORY", "true");
         let on = parse(&[]).latency_advisory;
         std::env::set_var("HEARTH_LOADTEST_LATENCY_ADVISORY", "false");

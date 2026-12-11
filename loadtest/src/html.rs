@@ -1,26 +1,3 @@
-//! Microsecond-resolution rewrites of the Goose HTML report (HEA-1788 board
-//! follow-up).
-//!
-//! Goose measures every response time in **whole milliseconds** internally, so
-//! its rendered tables round Hearth's sub-ms hot-path latencies out of
-//! existence: the `Min (ms)` / `Max (ms)` columns of the **Request Metrics**
-//! table show `1` for a 90 µs request, and every column of the **Response Time
-//! Metrics** percentile table collapses to `1`. Our [`crate::latency`] registry
-//! measures each journey at microsecond resolution (min/max *and* a histogram),
-//! and these functions rewrite the rendered HTML so both tables show the real
-//! figures.
-//!
-//! Each rewrite is scoped to the specific `<table>` inside its section `<div>`
-//! (found by locating the first `<table>` after the section marker and its
-//! closing `</table>`), so the echarts `<script>` blocks and every other table —
-//! transactions, scenarios, status codes — are left byte-for-byte intact.
-//!
-//! This module also curates *which* panels appear at all
-//! ([`prune_uninformative_panels`]): Goose emits a flat active-concurrency **User
-//! Metrics** section and several time-series graphs that carry no useful signal
-//! for a sub-ms hot path, and those are removed so the report shows only
-//! meaningful data.
-
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -29,20 +6,12 @@ use regex::{Captures, Regex};
 use crate::latency::{LatencyExtremes, LatencyPercentiles, PercentileSnapshot};
 use crate::resources::ResourceReport;
 
-/// Formats a microsecond value as milliseconds with microsecond precision (three
-/// decimals) — exact for our `u64` µs samples and unit-matched to the report's
-/// `(ms)` columns, so a sub-ms figure no longer rounds to a whole ms.
 fn format_ms(us: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let ms = us as f64 / 1000.0;
     format!("{ms:.3}")
 }
 
-/// Byte range of the first `<table>…</table>` inside the section `<div
-/// class="{div_class}">`. Goose nests an echarts `<div class="graph">` (with its
-/// own `</div>`) *before* the metrics table, so scoping by the first `</div>`
-/// after the section marker stops short of the table — this scopes to the table
-/// itself instead. `None` if the section or its table is absent.
 fn table_region(report: &str, div_class: &str) -> Option<(usize, usize)> {
     let marker = format!(r#"<div class="{div_class}">"#);
     let div = report.find(&marker)?;
@@ -52,9 +21,6 @@ fn table_region(report: &str, div_class: &str) -> Option<(usize, usize)> {
     Some((table_start, table_end))
 }
 
-/// Matches one nine-cell **request-metrics** row: `<tr>` then exactly nine plain
-/// `<td>…</td>` cells then `</tr>`. Transaction rows open with `<td colspan="2">`
-/// and response rows carry ten cells, so neither matches — only request rows do.
 fn request_row_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -69,9 +35,6 @@ fn request_row_regex() -> &'static Regex {
     })
 }
 
-/// Matches one ten-cell **response-time (percentile)** row: `<tr>`, a method and
-/// name cell, then eight percentile cells (50/60/70/80/90/95/99/100), then
-/// `</tr>`. Nine-cell request rows and `colspan` transaction rows do not match.
 fn percentile_row_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -85,13 +48,6 @@ fn percentile_row_regex() -> &'static Regex {
     })
 }
 
-/// Rewrites the `Min (ms)` / `Max (ms)` cells of every request-metrics row in the
-/// Goose HTML `report` using the microsecond `latency` extremes, keyed by journey
-/// name. The synthetic `Aggregated` row uses the overall min/max across all
-/// journeys. Rows whose name is absent from `latency` (and the aggregate when no
-/// journey was recorded) are left exactly as Goose rendered them.
-///
-/// Pure and total: an HTML string with no requests table is returned unchanged.
 #[must_use]
 pub fn rewrite_request_extremes(
     report: &str,
@@ -110,7 +66,6 @@ pub fn rewrite_request_extremes(
         };
         let (min_cell, max_cell) = match extremes {
             Some(e) => (format_ms(e.min_us), format_ms(e.max_us)),
-            // Unknown journey (or empty aggregate): keep Goose's original cells.
             None => (caps["min"].to_string(), caps["max"].to_string()),
         };
         format!(
@@ -129,13 +84,6 @@ pub fn rewrite_request_extremes(
     format!("{}{}{}", &report[..start], rewritten, &report[end..])
 }
 
-/// Rewrites every percentile cell (50/60/70/80/90/95/99/100) of the Response Time
-/// Metrics table using the microsecond `percentiles` snapshot, keyed by journey
-/// name; the `Aggregated` row uses the merged aggregate. Rows with no recorded
-/// percentiles (unknown journey, or the aggregate when nothing was recorded) are
-/// left exactly as Goose rendered them.
-///
-/// Pure and total: an HTML string with no responses table is returned unchanged.
 #[must_use]
 pub fn rewrite_response_percentiles(report: &str, percentiles: &PercentileSnapshot) -> String {
     let Some((start, end)) = table_region(report, "responses") else {
@@ -150,18 +98,12 @@ pub fn rewrite_response_percentiles(report: &str, percentiles: &PercentileSnapsh
         };
         match pct {
             Some(p) => format_percentile_row(&caps["method"], name, p),
-            // Unknown journey (or empty aggregate): keep Goose's original cells.
             None => caps[0].to_string(),
         }
     });
     format!("{}{}{}", &report[..start], rewritten, &report[end..])
 }
 
-/// Matches the Goose report's overview `<p>Users: <span>N</span></p>` line — the
-/// single most-prominent number at the top of the report. `N` is the Goose
-/// *load-generator concurrency* (`--users`), which readers repeatedly misread as
-/// "N users were seeded" (the board's recurring "why 200 users?" complaint). The
-/// capture lets us relabel it and, when known, state the resident corpus.
 fn users_line_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -170,14 +112,6 @@ fn users_line_regex() -> &'static Regex {
     })
 }
 
-/// Relabels the Goose overview's `<p>Users: <span>N</span></p>` line so the
-/// most-visible number in the report can no longer be misread as the seeded
-/// population: `N` is the **load-generator concurrency** (`--users`), not the
-/// corpus. When `resident_corpus_size` is known it is stated alongside, making
-/// the seeded-accounts-under-test count equally prominent (HEA-1788 board
-/// follow-up — "it's still saying 200 users").
-///
-/// Pure and total: an HTML string with no such line is returned unchanged.
 #[must_use]
 pub fn rewrite_users_label(report: &str, resident_corpus_size: Option<u64>) -> String {
     users_line_regex()
@@ -197,14 +131,6 @@ pub fn rewrite_users_label(report: &str, resident_corpus_size: Option<u64>) -> S
         .into_owned()
 }
 
-/// Removes the entire `<div class="{div_class}">…</div>` section from the report,
-/// balancing nested `<div>`s so the section's own closing tag is found even
-/// through the echarts `<div class="graph">` it wraps. `<script>…</script>` runs
-/// are skipped whole so a `<div`/`</div>` substring inside echarts option JSON
-/// cannot throw off the depth count. Trailing blank lines left by the removal are
-/// trimmed so the surrounding report stays tidy.
-///
-/// Pure and total: an HTML string without the section is returned unchanged.
 fn remove_section(report: &str, div_class: &str) -> String {
     let marker = format!(r#"<div class="{div_class}">"#);
     let Some(start) = report.find(&marker) else {
@@ -214,25 +140,15 @@ fn remove_section(report: &str, div_class: &str) -> String {
         Some(e) => e,
         None => return report.to_string(),
     };
-    // Trim the whitespace/newlines the removed block left behind.
     let tail = report[end..].trim_start_matches([' ', '\t', '\r', '\n']);
     format!("{}{}", &report[..start], tail)
 }
 
-/// Removes a single echarts graph identified by its `<div id="{graph_id}">` — the
-/// enclosing `<div class="graph">…</div>` wrapper and its `<script>` — while
-/// leaving that section's metrics table (and every other graph) intact. Used to
-/// drop time-series graphs that carry no useful signal for Hearth's sub-ms hot
-/// path (whole-ms-rounded response-time curve, redundant per-second scenario /
-/// transaction lines) without discarding the tables beside them.
-///
-/// Pure and total: an HTML string without that graph is returned unchanged.
 fn remove_graph(report: &str, graph_id: &str) -> String {
     let id_marker = format!(r#"id="{graph_id}""#);
     let Some(id_pos) = report.find(&id_marker) else {
         return report.to_string();
     };
-    // Back up to the enclosing `<div class="graph">` wrapper.
     let wrapper = r#"<div class="graph">"#;
     let Some(rel) = report[..id_pos].rfind(wrapper) else {
         return report.to_string();
@@ -245,16 +161,12 @@ fn remove_graph(report: &str, graph_id: &str) -> String {
     format!("{}{}", &report[..rel], tail)
 }
 
-/// Given a byte offset just past an opening `<div …>`, returns the offset just
-/// past that div's matching `</div>`, balancing nested divs and skipping
-/// `<script>…</script>` bodies wholesale. `None` if the div is never closed.
 fn section_end(report: &str, after_open: usize) -> Option<usize> {
     let mut i = after_open;
     let mut depth = 1usize;
     while depth > 0 {
         let rest = report.get(i..)?;
         if let Some(script) = rest.strip_prefix("<script") {
-            // Jump past the whole script body so its contents never affect depth.
             let close = script.find("</script>")?;
             i += "<script".len() + close + "</script>".len();
         } else if rest.starts_with("</div>") {
@@ -264,33 +176,14 @@ fn section_end(report: &str, after_open: usize) -> Option<usize> {
             depth += 1;
             i += "<div".len();
         } else {
-            // Advance one char (respecting UTF-8 boundaries).
             i += rest.chars().next()?.len_utf8();
         }
     }
     Some(i)
 }
 
-/// Ids of the time-series echarts graphs that carry no useful signal for a sub-ms
-/// hot path and are dropped from every report (HEA-1788 board follow-up — "make
-/// sure the data and graphs we present is actually useful"):
-/// - `graph-avg-response-time` — plotted from Goose's whole-ms samples, so it
-///   renders Hearth's µs latencies as a flat ~1 ms line that contradicts the
-///   microsecond percentile table this module rewrites in.
-/// - `graph-sps` / `graph-tps` — per-second scenario / transaction lines that
-///   just retrace the requests-per-second curve at a constant closed-loop rate.
 const UNINFORMATIVE_GRAPH_IDS: [&str; 3] = ["graph-avg-response-time", "graph-sps", "graph-tps"];
 
-/// Prunes the panels the board flagged as uninformative: the entire
-/// `<div class="users">` **User Metrics** section (a flat active-concurrency line
-/// that only ever peaks at `--users`) and the whole-ms / redundant time-series
-/// graphs in [`UNINFORMATIVE_GRAPH_IDS`]. Every metrics table — requests,
-/// responses (with our injected µs figures), status codes, transactions,
-/// scenarios — and the genuinely useful requests-per-second and errors-per-second
-/// graphs are left intact.
-///
-/// Pure and total: sections/graphs already absent are skipped; a report with none
-/// of them is returned unchanged.
 #[must_use]
 pub fn prune_uninformative_panels(report: &str) -> String {
     let mut out = remove_section(report, "users");
@@ -300,25 +193,12 @@ pub fn prune_uninformative_panels(report: &str) -> String {
     out
 }
 
-/// Formats a byte count as MiB with one decimal, matching the JSON report's
-/// byte-precise `rss_*_bytes` fields in a human-readable unit for the HTML.
 fn format_mib(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let mib = bytes as f64 / (1024.0 * 1024.0);
     format!("{mib:.1} MiB")
 }
 
-/// Injects a **Server Resource Consumption** panel (peak/mean RSS + CPU%) into
-/// the report, so the server-side saturation signal sits alongside the
-/// client-observed latency table (HEA-1811). Goose measures only the client;
-/// this panel is the only place the server's own resource use appears.
-///
-/// The panel is inserted immediately before the `<div class="requests">`
-/// section (the top of the metrics tables). If that anchor is absent — a report
-/// that recorded no requests — it is appended before `</body>` instead; if
-/// neither exists the report is returned unchanged.
-///
-/// Pure and total.
 #[must_use]
 pub fn inject_resources_panel(report: &str, res: &ResourceReport) -> String {
     let panel = format!(
@@ -357,8 +237,6 @@ pub fn inject_resources_panel(report: &str, res: &ResourceReport) -> String {
     report.to_string()
 }
 
-/// Formats an integer with comma thousands separators (e.g. `1200000` →
-/// `"1,200,000"`) so a seven-figure corpus reads clearly in the report header.
 fn group_thousands(n: u64) -> String {
     let digits = n.to_string();
     let bytes = digits.as_bytes();
@@ -372,8 +250,6 @@ fn group_thousands(n: u64) -> String {
     out
 }
 
-/// Renders a ten-cell percentile row with our microsecond figures formatted as
-/// milliseconds, matching Goose's cell layout.
 fn format_percentile_row(method: &str, name: &str, p: LatencyPercentiles) -> String {
     format!(
         "<tr>\n            <td>{method}</td>\n            <td>{name}</td>\n            \
@@ -391,8 +267,6 @@ fn format_percentile_row(method: &str, name: &str, p: LatencyPercentiles) -> Str
     )
 }
 
-/// Overall extremes across every recorded journey: the smallest min and largest
-/// max. `None` when no journey was recorded (so the aggregate row is left as-is).
 fn aggregate_extremes(latency: &HashMap<&'static str, LatencyExtremes>) -> Option<LatencyExtremes> {
     let min_us = latency.values().map(|e| e.min_us).min()?;
     let max_us = latency.values().map(|e| e.max_us).max()?;
@@ -403,9 +277,6 @@ fn aggregate_extremes(latency: &HashMap<&'static str, LatencyExtremes>) -> Optio
 mod tests {
     use super::*;
 
-    /// Full Goose section layout: a nested echarts `<div class="graph">` (with its
-    /// own `<div id=…></div>` and `<script>`) precedes the metrics table — the
-    /// exact structure whose stray `</div>` defeated the earlier scoping.
     fn requests_html(rows: &str) -> String {
         format!(
             r#"<div class="requests">
@@ -435,7 +306,6 @@ mod tests {
         )
     }
 
-    /// Response section with the nested graph div and a ten-cell percentile row.
     fn responses_html(rows: &str) -> String {
         format!(
             r#"<div class="responses">
@@ -484,9 +354,6 @@ mod tests {
 
     #[test]
     fn min_max_are_replaced_with_submillisecond_values() {
-        // Regression: Goose rounds a 90 µs fastest request to Min=1 ms and a
-        // 1450 µs slowest to Max=1 ms; the rewrite must show 0.090 / 1.450 —
-        // and it must survive the nested graph div that broke the old scoping.
         let html = requests_html(&request_row("POST", "validate", "1", "1"));
         let mut latency = HashMap::new();
         latency.insert(
@@ -545,8 +412,6 @@ mod tests {
 
     #[test]
     fn request_rewrite_ignores_the_responses_table() {
-        // The lookalike nine-cell row in the responses div must NOT be rewritten:
-        // scoping is confined to the requests table.
         let html = requests_html(&request_row("POST", "validate", "1", "1"));
         let mut latency = HashMap::new();
         latency.insert(
@@ -568,8 +433,6 @@ mod tests {
 
     #[test]
     fn percentiles_are_replaced_with_submillisecond_values() {
-        // Regression (board follow-up): Goose renders a sub-ms journey's whole
-        // percentile row as `1`; the rewrite must show real µs figures.
         let html = responses_html(&percentile_row(
             "GET",
             "session_lookup",
@@ -596,7 +459,6 @@ mod tests {
         assert!(out.contains("<td>0.012</td>"), "p50 not rewritten: {out}");
         assert!(out.contains("<td>0.120</td>"), "p99 not rewritten: {out}");
         assert!(out.contains("<td>4.000</td>"), "p100 not rewritten: {out}");
-        // The flat all-`1` row is gone.
         assert!(!out.contains(&percentile_row(
             "GET",
             "session_lookup",
@@ -665,7 +527,6 @@ mod tests {
         assert_eq!(group_thousands(12_345_678), "12,345,678");
     }
 
-    /// The Goose overview line as rendered at the top of every report.
     fn overview_users_line(n: &str) -> String {
         format!("        <div class=\"info\">\n            <p>Users: <span>{n}</span> </p>\n")
     }
@@ -674,7 +535,6 @@ mod tests {
     fn users_label_relabels_and_states_resident_corpus() {
         let html = overview_users_line("200");
         let out = rewrite_users_label(&html, Some(1_200_000));
-        // The bare "Users: 200" that reads as a seeded population is gone.
         assert!(
             !out.contains("<p>Users: <span>200</span>"),
             "bare Users line must be relabeled: {out}"
@@ -709,10 +569,6 @@ mod tests {
         assert_eq!(rewrite_users_label(html, Some(999)), html);
     }
 
-    /// A Goose echarts graph block as rendered: the `.graph` wrapper, the inner
-    /// `<div id="…"></div>` target (which itself carries a `</div>`), and a
-    /// `<script>` whose option JSON contains a `</div>`-lookalike substring to
-    /// prove the depth balancer skips script bodies.
     fn graph_block(id: &str) -> String {
         format!(
             r#"<div class="graph">
@@ -722,7 +578,6 @@ mod tests {
         )
     }
 
-    /// The Goose `User Metrics` section as rendered (heading + active-users graph).
     fn user_metrics_section() -> String {
         format!(
             "        <div class=\"users\">\n        <h2>User Metrics</h2>\n            {}\n        </div>",
@@ -732,8 +587,6 @@ mod tests {
 
     #[test]
     fn user_metrics_section_is_removed_entirely() {
-        // Board follow-up: the User Metrics panel is a flat active-concurrency
-        // line that tells us nothing — drop the whole section, graph and all.
         let html = format!(
             "<div class=\"scenarios\"><table>keep me</table></div>\n{}\n<div class=\"errors\">tail</div>",
             user_metrics_section(),
@@ -748,7 +601,6 @@ mod tests {
             !out.contains("graph-active-users"),
             "active-users graph must be gone: {out}"
         );
-        // Neighbouring sections survive intact.
         assert!(out.contains("keep me"), "prior section clobbered: {out}");
         assert!(
             out.contains(r#"<div class="errors">tail"#),
@@ -758,8 +610,6 @@ mod tests {
 
     #[test]
     fn uninformative_time_series_graphs_are_dropped_but_tables_survive() {
-        // The scenarios/transactions/response-time time-series graphs carry no
-        // useful signal for a sub-ms hot path; their tables must remain.
         let html = format!(
             r#"<div class="responses">
             <h2>Response Time Metrics</h2>
@@ -787,7 +637,6 @@ mod tests {
         for table in ["responses table", "transactions table", "scenarios table"] {
             assert!(out.contains(table), "{table} must survive: {out}");
         }
-        // Section wrappers and their headings are untouched.
         assert!(
             out.contains("<h2>Scenario Metrics</h2>"),
             "heading lost: {out}"
@@ -796,8 +645,6 @@ mod tests {
 
     #[test]
     fn useful_graphs_are_kept() {
-        // The requests-per-second and errors-per-second graphs carry real signal
-        // and must be preserved.
         let html = format!(
             "<div class=\"requests\">{rps}<table>t</table></div><div class=\"errors\">{eps}</div>",
             rps = graph_block("graph-rps"),
@@ -834,7 +681,6 @@ mod tests {
         assert!(out.contains("512.0 MiB"), "peak RSS in MiB: {out}");
         assert!(out.contains("187.5%"), "peak CPU%: {out}");
         assert!(out.contains("/proc/4242"));
-        // Panel sits before the requests table, not after it.
         let panel_at = out.find("Server Resource Consumption").unwrap();
         let requests_at = out.find(r#"<div class="requests">"#).unwrap();
         assert!(
@@ -862,8 +708,6 @@ mod tests {
 
     #[test]
     fn section_end_balances_nested_divs_across_scripts() {
-        // A section wrapping a graph (two extra `</div>` plus a script with a
-        // `</div>` lookalike) must close at its own tag, not the inner one.
         let html = format!(
             "<div class=\"users\">{}\n</div>TAIL",
             graph_block("graph-active-users")

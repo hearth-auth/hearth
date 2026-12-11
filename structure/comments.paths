@@ -17,3 +17,9 @@ src/telemetry
 src/webhook
 src/identity
 tests
+simulation
+benches
+examples
+fuzz
+verification
+loadtest

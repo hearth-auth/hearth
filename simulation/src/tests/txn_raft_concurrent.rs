@@ -1,14 +1,3 @@
-//! Multi-node Raft race simulation for `PutIfAbsent` (HEA-1457).
-//!
-//! Oracle invariant:
-//! - When two concurrent `PutIfAbsent` commands for the same key are proposed
-//!   through the Raft leader, exactly one commits with `success: true` and the
-//!   other commits with `success: false`.
-//!
-//! This test validates the core correctness property: `RaftCommand::PutIfAbsent`
-//! is applied sequentially by the state machine, so the first committer wins and
-//! the second always observes the key already present.
-
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -33,8 +22,6 @@ use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use super::poll;
-
-// ── In-memory network ─────────────────────────────────────────────────────────
 
 type NodeRegistry = Arc<Mutex<HashMap<u64, openraft::Raft<HearthRaftConfig>>>>;
 
@@ -130,8 +117,6 @@ impl RaftNetwork<HearthRaftConfig> for InMemPeer {
     }
 }
 
-// ── Cluster helpers ───────────────────────────────────────────────────────────
-
 struct TestNode {
     id: u64,
     raft: openraft::Raft<HearthRaftConfig>,
@@ -199,7 +184,6 @@ async fn build_cluster(n: usize) -> (Vec<TestNode>, RealmId) {
 
     nodes[0].raft.initialize(members).await.unwrap();
 
-    // Wait for a leader to emerge.
     poll::eventually(Duration::from_secs(5), async || {
         if nodes.iter().any(|n| {
             let m = n.raft.metrics().borrow().clone();
@@ -246,14 +230,6 @@ async fn raft_put_if_absent(
         .data
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// Two concurrent `PutIfAbsent` proposals for the same key through the Raft
-/// leader: exactly one commits with `success: true`, the other with `false`.
-///
-/// This validates the core HEA-1457 invariant: the state machine's sequential
-/// apply order makes the check-and-write atomic, so the second committer always
-/// sees the key already present.
 #[tokio::test]
 async fn simulation_raft_put_if_absent_exactly_one_winner() {
     let (nodes, realm) = build_cluster(3).await;
@@ -279,7 +255,6 @@ async fn simulation_raft_put_if_absent_exactly_one_winner() {
         "the losing PutIfAbsent must return success=false"
     );
 
-    // Key must be present in the leader's storage after both commits.
     let stored = nodes[leader_idx(&nodes)].storage.get(&realm, key).unwrap();
     assert!(stored.is_some(), "key must be stored after winner commits");
 
@@ -288,8 +263,6 @@ async fn simulation_raft_put_if_absent_exactly_one_winner() {
     }
 }
 
-/// A sequential second `PutIfAbsent` for an existing key always returns `false` —
-/// the guard is durable, not just a race artifact.
 #[tokio::test]
 async fn simulation_raft_put_if_absent_durable_guard() {
     let (nodes, realm) = build_cluster(3).await;
@@ -304,7 +277,6 @@ async fn simulation_raft_put_if_absent_durable_guard() {
         "second PutIfAbsent for same key must return false"
     );
 
-    // A distinct key must still succeed.
     let other = raft_put_if_absent(&nodes, &realm, b"txn:used:guard-test-002", b"v").await;
     assert!(
         other.success,

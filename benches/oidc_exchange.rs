@@ -1,8 +1,3 @@
-//! Criterion benchmarks for OIDC authorization code exchange.
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` § OIDC — Benchmark:
-//! Auth code exchange latency: p50 < 1ms, p99 < 5ms
-
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, Criterion};
@@ -15,7 +10,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Sets up an engine with a registered client and user.
 fn setup_oidc() -> (
     tempfile::TempDir,
     EmbeddedIdentityEngine,
@@ -78,13 +72,11 @@ fn setup_oidc() -> (
     )
 }
 
-/// Benchmarks the full authorize + exchange flow.
 fn bench_auth_code_exchange(c: &mut Criterion) {
     let (_dir, engine, realm, client_id, user_id) = setup_oidc();
 
     c.bench_function("oidc_auth_code_exchange", |b| {
         b.iter(|| {
-            // Authorize: generate code
             let auth = engine
                 .authorize(
                     &realm,
@@ -107,7 +99,6 @@ fn bench_auth_code_exchange(c: &mut Criterion) {
                 )
                 .expect("authorize");
 
-            // Exchange: trade code for tokens
             let result = engine.exchange_authorization_code(
                 &realm,
                 &TokenExchangeRequest {

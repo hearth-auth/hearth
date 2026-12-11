@@ -1,9 +1,3 @@
-//! Criterion benchmarks for OAuth 2.0 client credentials and token introspection.
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` § OAuth — Benchmark:
-//! - G1: Client credentials issuance: p50 < 500 μs, p99 < 2 ms
-//! - G2: Token introspection: p50 < 50 μs, p99 < 500 μs
-
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, Criterion};
@@ -17,14 +11,12 @@ use hearth::identity::{
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, ScopeSpec};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Sets up an engine with a realm, a confidential client, and a pre-issued
-/// access token for introspection benchmarks.
 fn setup_oauth() -> (
     tempfile::TempDir,
     EmbeddedIdentityEngine,
     RealmId,
-    String, // client_secret
-    String, // access_token from client_credentials
+    String,
+    String,
 ) {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -43,7 +35,6 @@ fn setup_oauth() -> (
     )
     .expect("engine creation");
 
-    // Create a real realm (required for per-realm signing keys).
     let realm = engine
         .create_realm(&CreateRealmRequest {
             name: "bench-oauth-realm".to_string(),
@@ -51,7 +42,6 @@ fn setup_oauth() -> (
         })
         .expect("create realm");
     let realm_id = realm.id().clone();
-    // The scope registry refuses a scope the realm does not define.
     EmbeddedRbacEngine::new(Arc::clone(&storage), Arc::clone(&clock))
         .reconcile_scopes(
             &realm_id,
@@ -78,7 +68,6 @@ fn setup_oauth() -> (
         )
         .expect("register client");
 
-    // Pre-issue a token for introspection benchmarks.
     let cred_resp = engine
         .client_credentials_token(
             &realm_id,
@@ -103,13 +92,9 @@ fn setup_oauth() -> (
     )
 }
 
-/// Benchmarks client credentials token issuance.
-///
-/// Target: p50 < 500 μs, p99 < 2 ms.
 fn bench_client_credentials(c: &mut Criterion) {
     let (_dir, engine, realm_id, secret, _token) = setup_oauth();
 
-    // We need the client_id — re-register a second client for repeated issuance.
     let client = engine
         .register_client(
             &realm_id,
@@ -145,9 +130,6 @@ fn bench_client_credentials(c: &mut Criterion) {
     });
 }
 
-/// Benchmarks token introspection (hot path).
-///
-/// Target: p50 < 50 μs, p99 < 500 μs.
 fn bench_token_introspection(c: &mut Criterion) {
     let (_dir, engine, realm_id, _secret, access_token) = setup_oauth();
 

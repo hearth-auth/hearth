@@ -1,16 +1,3 @@
-//! WAL group-commit correctness and throughput tests.
-//!
-//! These tests verify the three invariants that group commit must uphold:
-//!
-//! 1. **Durability**: every writer that receives `Ok` from `append` had its
-//!    bytes covered by a completed `sync_all` before the call returned.
-//! 2. **Ordering**: bytes on disk are in `record_num` (nonce) order even under
-//!    concurrent appenders — verified implicitly by re-opening the WAL and
-//!    decrypting all records (a nonce mismatch would corrupt the AEAD tag and
-//!    surface as an I/O error in `read_all`).
-//! 3. **Throughput**: the number of `sync_all` calls is strictly less than the
-//!    number of committed writes (the group commit benefit).
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
@@ -22,7 +9,6 @@ use hearth::storage::wal::{SyncMode, Wal, WalConfig, WalEntry, WalOperation};
 
 use crate::FaultFs;
 
-/// Deterministic KEK for group commit tests.
 fn test_kek() -> (encryption::KeyEncryptionKey, encryption::KekId) {
     let mut kek_bytes = [0u8; 32];
     for (i, b) in kek_bytes.iter_mut().enumerate() {
@@ -60,10 +46,6 @@ fn make_entry(key: &[u8], value: &[u8]) -> WalEntry {
     }
 }
 
-/// All N concurrent writers must see Ok AND all entries must be readable after.
-///
-/// This is the core durability invariant: `Ok` from `append` guarantees the
-/// write is durable even when many writers are grouped into a single fsync.
 #[test]
 fn group_commit_all_writers_acked_after_sync() {
     const N: usize = 8;
@@ -105,7 +87,6 @@ fn group_commit_all_writers_acked_after_sync() {
         }
     }
 
-    // Re-open and verify every entry is readable.
     let wal = open_wal(
         &wal_path,
         WalConfig {
@@ -121,10 +102,6 @@ fn group_commit_all_writers_acked_after_sync() {
     );
 }
 
-/// Group commit must reduce fsyncs-per-write below 1.0 at concurrency > 1.
-///
-/// With synthetic sync latency the leader should batch multiple writers into
-/// each fsync call, driving fsyncs/write well below 1.0.
 #[test]
 fn group_commit_reduces_fsyncs() {
     const N: usize = 8;
@@ -134,8 +111,6 @@ fn group_commit_reduces_fsyncs() {
     let wal_path = dir.path().join("test.wal");
 
     let fault_fs = Arc::new(FaultFs::new());
-    // 5 ms sync latency maximises the chance that many writers queue up while
-    // one leader is inside sync_all, creating large batches.
     fault_fs.config.set_latency(0, 0, 5_000, 0, 0);
 
     {
@@ -182,18 +157,6 @@ fn group_commit_reduces_fsyncs() {
     );
 }
 
-/// The steady-state append path must use `sync_data` (fdatasync), while
-/// rotation must still use a full `sync_all` (fsync).
-///
-/// HEA-1959 swapped the per-batch sync to fdatasync, which persists the data
-/// and the file length but not other metadata. That is sound for an append-only
-/// segment whose directory entry was already fsynced at creation (HEA-1855),
-/// and it is *not* sound for rotation, which truncates and rewrites headers.
-///
-/// Without this test, a later change could quietly route rotation through
-/// fdatasync too and lose the metadata durability that WAL reuse depends on —
-/// a failure that would only ever appear as corruption after a real power loss,
-/// which no test in this suite can reproduce. Pin the split instead.
 #[test]
 fn appends_use_fdatasync_while_rotation_uses_full_fsync() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -213,7 +176,6 @@ fn appends_use_fdatasync_while_rotation_uses_full_fsync() {
         )
     };
 
-    // A cap small enough that a handful of appends forces a rotation.
     let wal = open_wal_with_fs(
         &wal_path,
         WalConfig {
@@ -223,7 +185,6 @@ fn appends_use_fdatasync_while_rotation_uses_full_fsync() {
         Arc::clone(&fault_fs) as Arc<dyn Fs>,
     );
 
-    // Steady-state appends, well under the rotation threshold.
     let (sync_before, data_before) = counts();
     wal.append(&make_entry(b"steady-1", b"value"))
         .expect("append");
@@ -240,8 +201,6 @@ fn appends_use_fdatasync_while_rotation_uses_full_fsync() {
          got {syncs} syncs of which only {datasyncs} were fdatasync"
     );
 
-    // Now force a rotation by overflowing the 4 KiB cap, and require that it
-    // contributes at least one sync that is NOT an fdatasync.
     let (sync_before, data_before) = counts();
     let big = vec![b'x'; 2048];
     for i in 0..8 {
@@ -259,12 +218,6 @@ fn appends_use_fdatasync_while_rotation_uses_full_fsync() {
     );
 }
 
-/// Bytes on disk must be in record_num (nonce) order even under concurrency.
-///
-/// A nonce ordering violation would break AEAD authentication, causing
-/// `read_all` to surface an error or short-read.  This test forces thread
-/// interleaving via write-latency jitter and then verifies that all entries
-/// are still readable after re-open.
 #[test]
 fn concurrent_writes_preserve_nonce_ordering() {
     const N: usize = 8;
@@ -274,7 +227,6 @@ fn concurrent_writes_preserve_nonce_ordering() {
     let wal_path = dir.path().join("test.wal");
 
     let fault_fs = Arc::new(FaultFs::new());
-    // Write jitter injects up to 300 µs per write to maximise interleaving.
     fault_fs.config.set_latency(0, 100, 0, 200, 99);
 
     {
@@ -307,7 +259,6 @@ fn concurrent_writes_preserve_nonce_ordering() {
         }
     }
 
-    // Re-open: AEAD decryption fails if nonce ordering is wrong.
     let wal = open_wal(
         &wal_path,
         WalConfig {
@@ -325,15 +276,6 @@ fn concurrent_writes_preserve_nonce_ordering() {
     );
 }
 
-/// A sync failure mid-batch must propagate to **every** writer in that group.
-///
-/// No writer whose bytes were not durably fsynced may return `Ok`.  This test
-/// uses a `commit_barrier` (test-hooks feature) to make batch membership
-/// deterministic: all N writers push their slot before the leader drains,
-/// so the leader's first batch contains exactly N entries.  A failing
-/// `sync_all` on that batch must therefore produce exactly N errors.
-///
-/// After the failure the WAL must still recover to a valid prefix.
 #[test]
 fn group_commit_sync_failure_propagates_to_all_batch_members() {
     const N: usize = 4;
@@ -346,8 +288,6 @@ fn group_commit_sync_failure_propagates_to_all_batch_members() {
     let error_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     {
-        // Open the WAL, then attach the commit barrier before wrapping in Arc
-        // so all N writers rendezvous before the leader drains the queue.
         let mut wal = open_wal_with_fs(
             &wal_path,
             WalConfig {
@@ -359,7 +299,6 @@ fn group_commit_sync_failure_propagates_to_all_batch_members() {
         wal.commit_barrier = Some(Arc::new(std::sync::Barrier::new(N)));
         let wal = Arc::new(wal);
 
-        // Arm the failure AFTER WAL open (which itself calls sync_all once).
         fault_fs
             .config
             .fail_next_sync
@@ -386,8 +325,6 @@ fn group_commit_sync_failure_propagates_to_all_batch_members() {
         }
     }
 
-    // The commit_barrier guarantees all N writers are in the same batch.
-    // A failing sync_all must propagate the error to every member — exactly N.
     let errs = error_count.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(
         errs, N,
@@ -395,7 +332,6 @@ fn group_commit_sync_failure_propagates_to_all_batch_members() {
          got {errs}/{N} errors"
     );
 
-    // Recovery: WAL must still parse to a valid (possibly empty) prefix.
     let wal = open_wal(
         &wal_path,
         WalConfig {
@@ -407,18 +343,6 @@ fn group_commit_sync_failure_propagates_to_all_batch_members() {
         .expect("WAL must recover to a valid prefix after group sync failure");
 }
 
-/// Rotation under group commit must not cause nonce reuse.
-///
-/// During `commit_batch`, when the WAL crosses `max_size`, the leader calls
-/// `rotate_locked`, which resets `record_counter` to 0 atomically with the DEK
-/// swap (HEA-SEC-08).  A bug that splits the counter reset from the DEK swap
-/// would encrypt post-rotation records under a (DEK, nonce) pair already used
-/// by the pre-rotation segment — a confidentiality breach.  On replay,
-/// `scan_records` derives nonces positionally from 0, so any mismatch breaks
-/// the AEAD tag and surfaces as an error or short read in `read_all`.
-///
-/// This test forces several WAL rotations under concurrent writers, then
-/// re-opens and asserts that all remaining records decrypt without error.
 #[test]
 fn group_commit_rotation_does_not_cause_nonce_reuse() {
     const N: usize = 4;
@@ -427,12 +351,6 @@ fn group_commit_rotation_does_not_cause_nonce_reuse() {
     let dir = tempfile::tempdir().expect("tempdir");
     let wal_path = dir.path().join("rotation-nonce.wal");
 
-    // max_size small enough that every group-commit batch triggers a rotation.
-    // Per-entry on-disk footprint: 4 (len) + plaintext + 16 (GCM tag) + 4 (CRC).
-    // "rot-N-KK" key ≈ 9 B, "rotation-nonce-val" value ≈ 18 B:
-    //   plaintext ≈ 8+16+1+4+9+4+18 = 60 B → on-disk ≈ 4+76+4 = 84 B/record.
-    // With max_size=300 and header=82 B: 82+84 = 166 < 300 → no rotation alone,
-    // but a batch of 4 adds 4×84 = 336 B → 82+336 = 418 > 300 → rotates.
     {
         let wal = Arc::new(open_wal(
             &wal_path,
@@ -450,8 +368,6 @@ fn group_commit_rotation_does_not_cause_nonce_reuse() {
                 std::thread::spawn(move || {
                     b.wait();
                     for k in 0..K {
-                        // Ignore errors — some writes may be lost on rotation;
-                        // correctness is verified by decryption, not entry count.
                         let _ = wal.append(&make_entry(
                             format!("rot-{t}-{k}").as_bytes(),
                             b"rotation-nonce-val",
@@ -466,9 +382,6 @@ fn group_commit_rotation_does_not_cause_nonce_reuse() {
         }
     }
 
-    // Re-open and verify all remaining records decrypt without AEAD error.
-    // A nonce-reuse bug would corrupt the GCM tag and cause read_all to
-    // return Err (or silently truncate — either way the assertion below fires).
     let wal = open_wal(
         &wal_path,
         WalConfig {
@@ -481,9 +394,6 @@ fn group_commit_rotation_does_not_cause_nonce_reuse() {
          AEAD failure indicates nonce reuse under group commit",
     );
 
-    // After many rotations the WAL holds the entries from the final segment.
-    // Assert we recovered at least one readable record (zero would indicate
-    // total data loss, which is a separate correctness bug).
     assert!(
         !entries.is_empty(),
         "WAL must contain at least one readable entry after concurrent rotations; \
@@ -491,8 +401,6 @@ fn group_commit_rotation_does_not_cause_nonce_reuse() {
     );
 }
 
-/// After a crash mid-batch (simulated via WAL re-open), the valid prefix from
-/// before the crash must be intact with no holes.
 #[test]
 fn concurrent_crash_mid_batch_leaves_valid_prefix() {
     const N: usize = 4;
@@ -501,7 +409,6 @@ fn concurrent_crash_mid_batch_leaves_valid_prefix() {
     let dir = tempfile::tempdir().expect("tempdir");
     let wal_path = dir.path().join("test.wal");
 
-    // Phase 1: write K_BEFORE entries per thread — all durable.
     {
         let wal = Arc::new(open_wal(
             &wal_path,
@@ -530,10 +437,9 @@ fn concurrent_crash_mid_batch_leaves_valid_prefix() {
         }
     }
 
-    // Phase 2: inject write fault on one of the first writes of the next batch.
     {
         let fault_fs = Arc::new(FaultFs::new());
-        fault_fs.config.fail_write_after(2); // corrupt after 2 successful writes
+        fault_fs.config.fail_write_after(2);
 
         let wal = Arc::new(open_wal_with_fs(
             &wal_path,
@@ -551,7 +457,6 @@ fn concurrent_crash_mid_batch_leaves_valid_prefix() {
                 let b = Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     b.wait();
-                    // Ignore errors — some writes will fail due to the fault.
                     let _ = wal.append(&make_entry(format!("post-crash-{t}").as_bytes(), b"v"));
                 })
             })
@@ -561,7 +466,6 @@ fn concurrent_crash_mid_batch_leaves_valid_prefix() {
         }
     }
 
-    // Phase 3: re-open with real fs; verify the valid prefix from phase 1.
     let wal = open_wal(
         &wal_path,
         WalConfig {
@@ -573,10 +477,6 @@ fn concurrent_crash_mid_batch_leaves_valid_prefix() {
         .read_all()
         .expect("read after crash — valid prefix required");
 
-    // Verify the specific pre-crash key contents rather than just a count,
-    // so the test can distinguish "right entries present" from "enough entries
-    // of any kind happened to survive" (e.g. post-crash entries padding the
-    // count past the N*K_BEFORE floor).
     let recovered_keys: std::collections::HashSet<Vec<u8>> =
         entries.iter().map(|e| e.key.clone()).collect();
 
@@ -593,14 +493,6 @@ fn concurrent_crash_mid_batch_leaves_valid_prefix() {
     );
 }
 
-/// A panic inside `pre_rotate` must not strand the in-flight batch.
-///
-/// Regression for HEA-1924: `LeaderGuard::drop` previously only drained
-/// `gs.pending`, which is empty by the time the leader calls `commit_batch`.
-/// A panic inside `commit_batch` (e.g. the memtable-flush closure passed as
-/// `pre_rotate`) therefore left every writer in the already-drained batch
-/// blocked on its condvar forever.  The fix moves the drained batch into
-/// `guard.in_flight` so `Drop` can signal those writers on the panic path.
 #[test]
 fn leader_panic_in_pre_rotate_does_not_strand_in_flight_batch() {
     const N: usize = 3;
@@ -611,13 +503,10 @@ fn leader_panic_in_pre_rotate_does_not_strand_in_flight_batch() {
     let mut wal = open_wal(
         &wal_path,
         WalConfig {
-            // max_size=1 forces every commit_batch to call pre_rotate.
             max_size: 1,
             sync_mode: SyncMode::EveryWrite,
         },
     );
-    // commit_barrier ensures all N writers have pushed their slots before the
-    // leader drains the queue, making batch membership deterministic.
     wal.commit_barrier = Some(Arc::new(std::sync::Barrier::new(N)));
     let wal = Arc::new(wal);
 
@@ -651,40 +540,12 @@ fn leader_panic_in_pre_rotate_does_not_strand_in_flight_batch() {
     );
 }
 
-// ── HEA-1955: looping-leader coalescing tests ─────────────────────────────
-
-/// HEA-1955 measurement: the looping leader must not waste inter-fsync budget
-/// on follower-wakeup gaps.
-///
-/// With synthetic 5 ms sync latency and T=16 concurrent writers, the promote-
-/// follower design (pre-fix) lost ~1–3 ms per fsync to OS thread wakeup,
-/// cutting coalescing efficiency from ~100% to ~60–75%.  The looping leader
-/// eliminates handoff: after committing a batch it immediately drains and
-/// commits the next without parking the leader thread.
-///
-/// Measurement: run T writers for 300 ms, record ops and sync_count, derive
-/// average batch size and (via FaultFs) the effective fsync rate.  The leader
-/// must achieve an inter-fsync gap < half the sync latency (2.5 ms).
-///
-/// This test uses `#[ignore]` (HEA-1955) because:
-///   (a) it takes ~300 ms of wall time, and
-///   (b) its gap assertion depends on scheduler timing that is unreliable in
-///       heavily-loaded CI containers.
-///
-/// Run manually to compare before/after the looping-leader fix:
-///
-///   CARGO_TARGET_DIR=/scratch/cache/target \
-///     cargo test -p hearth-simulation -- \
-///     measure_looping_leader_inter_fsync_gap --ignored --nocapture
-///
-/// Expected output after the fix:
-///   avg_gap_ms ≈ 0.0  avg_batch ≈ T  efficiency ≈ 95–100%
 #[test]
 #[ignore = "HEA-1955: manual measurement — run with -- --ignored --nocapture; ~300 ms wall time, \
             and the gap assertion depends on scheduler timing unreliable in loaded CI containers"]
 fn measure_looping_leader_inter_fsync_gap() {
     const T: usize = 16;
-    const SYNC_LAT_US: u64 = 5_000; // 5 ms synthetic fsync latency
+    const SYNC_LAT_US: u64 = 5_000;
     const RUN_MS: u64 = 300;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -722,9 +583,6 @@ fn measure_looping_leader_inter_fsync_gap() {
         })
         .collect();
 
-    // RUN_MS *is* the measurement window: this benchmark derives fsync rate and batch size
-    // from ops observed over a fixed wall-clock interval, so there is no condition to poll
-    // for — replacing the sleep would void the measurement.
     std::thread::sleep(Duration::from_millis(RUN_MS));
     stop.store(true, Ordering::Relaxed);
     for h in handles {
@@ -757,7 +615,6 @@ fn measure_looping_leader_inter_fsync_gap() {
     eprintln!("  promote-follower baseline: gap≈1–3ms, efficiency≈60–75%");
     eprintln!("  looping-leader target:     gap≈0ms,   efficiency≈95–100%");
 
-    // Lenient sanity check: at least some coalescing must occur.
     assert!(ops > 0 && syncs > 0, "no writes completed in {RUN_MS} ms");
     assert!(
         syncs <= ops,
@@ -765,20 +622,11 @@ fn measure_looping_leader_inter_fsync_gap() {
     );
 }
 
-/// HEA-1955 correctness: the looping leader must commit all entries across
-/// multiple back-to-back batches without deadlock or data loss.
-///
-/// This test verifies that a leader which finds new entries queued after its
-/// first fsync processes them in the same call rather than handing off, and
-/// that all committed entries remain durable after re-open.
-///
-/// Uses FaultFs with 2 ms sync latency so entries accumulate between batches
-/// without making the test slow.
 #[test]
 fn group_commit_looping_leader_chains_multiple_batches_correctly() {
     const T: usize = 8;
-    const K: usize = 40; // writes per thread; enough rounds that looping fires
-    const SYNC_LAT_US: u64 = 2_000; // 2 ms — enough for batches to form
+    const K: usize = 40;
+    const SYNC_LAT_US: u64 = 2_000;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let fault_fs = Arc::new(FaultFs::new());
@@ -815,7 +663,6 @@ fn group_commit_looping_leader_chains_multiple_batches_correctly() {
         }
     }
 
-    // Re-open and verify all T*K entries are durable.
     let wal_ro = open_wal(
         &wal_path,
         WalConfig {
@@ -832,7 +679,6 @@ fn group_commit_looping_leader_chains_multiple_batches_correctly() {
         entries.len()
     );
 
-    // Verify coalescing actually occurred (batches formed during 2 ms fsyncs).
     let total_syncs = fault_fs.config.sync_count.load(Ordering::Relaxed);
     let total_writes = (T * K) as u64;
     assert!(

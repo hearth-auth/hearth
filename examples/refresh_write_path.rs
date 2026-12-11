@@ -1,31 +1,3 @@
-//! #890 — the refresh-token grant's write path on a slow disk.
-//!
-//! Drives `refresh_tokens` in process, at fixed offered rates, over the
-//! production storage stack: the WAL synced on every write, and the
-//! single-node `ClusterStorageAdapter` with its write limit
-//! (`storage.max_writes_in_flight`). Every file sync sleeps `FSYNC_DELAY_US`
-//! first (default 0), to show the path on a slower disk than the local one.
-//! On a disk whose sync takes about 3 ms, as the AWS gp3 volume of the #647
-//! round A, the default shows the shape of the AWS run.
-//!
-//! As the k6 refresh journey does, a refresh refused with a retryable error
-//! keeps its token for the next try, and a refresh refused as an invalid
-//! grant (`400`) starts a new chain (a new session and token pair).
-//!
-//! Each step prints: completed refreshes/s, errors by class, p50/p99 of the
-//! completed ones (measured from the scheduled start, so queueing counts), WAL
-//! records per refresh, WAL syncs/s and records per sync, the mean and peak of
-//! `hearth_storage_writes_in_flight`, the refused writes, the mean time a
-//! write is in flight (Little's law: mean in flight / records per second), the
-//! mean WAL sync, and the process CPU.
-//!
-//! Run:  `cargo run --release --example refresh_write_path`
-//!
-//! Environment: `FSYNC_DELAY_US` (0), `RATES` ("300,600,900,1200,1500"),
-//! `STEP_SECS` (10), `CHAINS` (4000), `WORKERS` (256),
-//! `MAX_WRITES_IN_FLIGHT` (32), `DATA_DIR` (a new temporary directory).
-//! Pin it to two cores, as a c7i.large, with `taskset -c 0,1`.
-
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,7 +18,6 @@ use hearth::storage::{
     EmbeddedStorageEngine, Fs, FsFile, RealFs, StorageConfig, StorageEngine, StorageError,
 };
 
-/// Microseconds every file sync sleeps before it syncs; 0 while seeding.
 static SYNC_DELAY_US: AtomicU64 = AtomicU64::new(0);
 
 fn delay_sync() {
@@ -56,7 +27,6 @@ fn delay_sync() {
     }
 }
 
-/// [`RealFs`] whose file syncs take `SYNC_DELAY_US` longer.
 struct SlowSyncFs(RealFs);
 
 struct SlowSyncFile(Box<dyn FsFile>);
@@ -131,23 +101,18 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
-/// User and session of one refresh chain, and its current refresh token.
 struct Chain {
     user: UserId,
     refresh: String,
 }
 
-/// The outcome of one refresh.
 enum Outcome {
     Ok(Duration),
-    /// Refused with a retryable error (a `503` at the HTTP layer).
     Retry,
-    /// Refused as an invalid grant (a `400`).
     Invalid,
     Other,
 }
 
-/// Process CPU time (user + system) so far.
 fn cpu_time() -> Duration {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let fields: Vec<&str> = stat
@@ -160,7 +125,6 @@ fn cpu_time() -> Duration {
             .and_then(|f| f.parse::<u64>().ok())
             .unwrap_or(0)
     };
-    // utime and stime are fields 14 and 15; `rest` starts at field 3.
     Duration::from_millis((ticks(11) + ticks(12)) * 10)
 }
 
@@ -366,9 +330,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// One refresh of `chain`, which goes back to the pool afterwards: with its
-/// new token, with the same token after a retryable refusal, or as a new
-/// chain after an invalid grant.
 fn refresh_once(
     engine: &EmbeddedIdentityEngine,
     realm: &RealmId,
@@ -419,7 +380,6 @@ fn new_chain(
     })
 }
 
-/// `n` refresh chains over `n / 8` users, seeded in parallel.
 fn seed(
     engine: &Arc<EmbeddedIdentityEngine>,
     realm: &RealmId,

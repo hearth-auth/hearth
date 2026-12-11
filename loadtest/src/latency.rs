@@ -1,30 +1,8 @@
-//! Sub-millisecond per-journey latency extremes (HEA-1796 follow-up).
-//!
-//! Goose aggregates response times in **whole milliseconds**, so its reported
-//! min/max round sub-ms samples to the nearest ms — a 0.1 ms request shows as
-//! `0` or `1`. Hearth targets sub-ms p99, so that resolution hides exactly the
-//! signal these tests exist to measure.
-//!
-//! This module measures each request's wall-clock latency in the load generator
-//! itself and tracks a lock-free per-journey **microsecond** min/max, which the
-//! report ([`crate::report`]) surfaces alongside Goose's ms-granular
-//! percentiles. Recording is a pair of relaxed atomic `fetch_min`/`fetch_max`
-//! per request — cheap enough not to perturb the generator.
-//!
-//! The generator drives full HTTP round-trips, so the microsecond figures
-//! include the client's own request/response overhead; they are a
-//! higher-resolution view of the *same* measurement Goose rounds, not a
-//! separate engine-level probe.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// Request names tracked, matching the Goose transaction names set in
-/// [`crate::scenarios`]. A name absent here is silently ignored by [`record`],
-/// so adding a journey without registering it degrades gracefully (no min/max)
-/// rather than panicking the run.
 const JOURNEY_NAMES: [&str; 10] = [
     "validate",
     "session_lookup",
@@ -34,37 +12,23 @@ const JOURNEY_NAMES: [&str; 10] = [
     "revoke_precheck",
     "revoke",
     "revoke_revalidate",
-    // Tier-miss lookup profile (HEA-1801): resident hot working set vs uniform
-    // cold draw, so the report can split hot-tier-hit from cold/SST-miss tails.
     "lookup_hot",
     "lookup_cold",
 ];
 
-/// Number of microsecond-exact buckets: samples in `0..US_EXACT` µs land in a
-/// per-µs bucket, so the sub-millisecond hot-path journeys (validate, session /
-/// user lookup) get exact-µs percentiles — the resolution Goose throws away.
 const US_EXACT: usize = 4096;
-/// Number of 1-ms buckets above [`US_EXACT`]: covers `4 ms ..= 60_004 ms`, so the
-/// Argon2id-bound journeys (issuance, revoke — hundreds of ms to seconds) still
-/// get whole-ms percentiles, where sub-ms precision is irrelevant anyway.
 const MS_BUCKETS: usize = 60_000;
-/// Total histogram width. ~64 k `AtomicU64` per journey (~0.5 MB × 10 ≈ 5.1 MB) —
-/// trivial for the load *client* (this is not the Hearth server hot path).
 const TOTAL_BUCKETS: usize = US_EXACT + MS_BUCKETS;
 
-/// Bucket index for a microsecond sample: µs-exact below [`US_EXACT`], then 1-ms
-/// buckets, saturating into the final bucket for very slow (multi-minute) samples.
 fn bucket_of(us: u64) -> usize {
     if us < US_EXACT as u64 {
         us as usize
     } else {
-        let ms = (us / 1000) as usize; // >= 4 in this branch
+        let ms = (us / 1000) as usize;
         (US_EXACT + ms.saturating_sub(4)).min(TOTAL_BUCKETS - 1)
     }
 }
 
-/// Representative microsecond value for a bucket index (its lower edge). Exact in
-/// the µs-exact range; the ms-bucket lower edge (±1 ms) above it.
 fn bucket_repr_us(idx: usize) -> u64 {
     if idx < US_EXACT {
         idx as u64
@@ -73,10 +37,6 @@ fn bucket_repr_us(idx: usize) -> u64 {
     }
 }
 
-/// Computes the reported percentiles from a per-bucket count slice and the exact
-/// `max_us`. Returns `None` when no samples were recorded. Mirrors Goose's own
-/// cumulative-count rule: the first bucket whose running total reaches the target
-/// rank. `p100` uses the exact recorded max rather than a bucket edge.
 fn percentiles_from_counts(counts: &[u64], max_us: u64) -> Option<LatencyPercentiles> {
     let total: u64 = counts.iter().sum();
     if total == 0 {
@@ -110,11 +70,6 @@ fn percentiles_from_counts(counts: &[u64], max_us: u64) -> Option<LatencyPercent
     })
 }
 
-/// Lock-free microsecond min/max + histogram accumulator for one journey.
-///
-/// `min_us` starts at `u64::MAX` and `max_us` at `0`; a journey with no recorded
-/// sample is therefore distinguishable (`min_us == u64::MAX`) from one whose
-/// fastest request was 0 µs.
 struct JourneyLatency {
     min_us: AtomicU64,
     max_us: AtomicU64,
@@ -150,7 +105,7 @@ impl JourneyLatency {
     fn snapshot(&self) -> Option<LatencyExtremes> {
         let min_us = self.min_us.load(Ordering::Relaxed);
         if min_us == u64::MAX {
-            return None; // no samples recorded this run
+            return None;
         }
         Some(LatencyExtremes {
             min_us,
@@ -158,7 +113,6 @@ impl JourneyLatency {
         })
     }
 
-    /// Reads this journey's bucket counts into an owned slice (relaxed loads).
     fn bucket_counts(&self) -> Vec<u64> {
         self.buckets
             .iter()
@@ -167,52 +121,30 @@ impl JourneyLatency {
     }
 }
 
-/// Microsecond latency extremes for a single journey over one attack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LatencyExtremes {
-    /// Fastest observed request latency (µs).
     pub min_us: u64,
-    /// Slowest observed request latency (µs).
     pub max_us: u64,
 }
 
-/// Microsecond-resolution response-time percentiles for a single journey (or the
-/// merged aggregate), matching the columns Goose renders — 50/60/70/80/90/95/99
-/// plus p100 (the exact max). Goose computes these from a **whole-millisecond**
-/// histogram, so its sub-ms journeys render every percentile as `1`; these are
-/// measured by the generator at microsecond resolution instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LatencyPercentiles {
-    /// 50th-percentile latency (µs).
     pub p50_us: u64,
-    /// 60th-percentile latency (µs).
     pub p60_us: u64,
-    /// 70th-percentile latency (µs).
     pub p70_us: u64,
-    /// 80th-percentile latency (µs).
     pub p80_us: u64,
-    /// 90th-percentile latency (µs).
     pub p90_us: u64,
-    /// 95th-percentile latency (µs).
     pub p95_us: u64,
-    /// 99th-percentile latency (µs).
     pub p99_us: u64,
-    /// 100th-percentile latency (µs) — the exact recorded max.
     pub p100_us: u64,
 }
 
-/// A point-in-time percentile snapshot: per-journey percentiles plus the
-/// bucket-merged `aggregate` across every recorded journey (the report's
-/// `Aggregated` row). `aggregate` is `None` when no journey recorded a sample.
 #[derive(Debug, Clone)]
 pub struct PercentileSnapshot {
-    /// Per-journey percentiles, keyed by request name.
     pub per_journey: HashMap<&'static str, LatencyPercentiles>,
-    /// Percentiles over the histogram merged across all journeys.
     pub aggregate: Option<LatencyPercentiles>,
 }
 
-/// Per-journey registry keyed by request name, lazily initialized on first use.
 static REGISTRY: OnceLock<HashMap<&'static str, JourneyLatency>> = OnceLock::new();
 
 fn registry() -> &'static HashMap<&'static str, JourneyLatency> {
@@ -224,8 +156,6 @@ fn registry() -> &'static HashMap<&'static str, JourneyLatency> {
     })
 }
 
-/// Records one request's latency under `name`. Names not in [`JOURNEY_NAMES`]
-/// are ignored.
 pub fn record(name: &str, elapsed: Duration) {
     if let Some(journey) = registry().get(name) {
         let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
@@ -233,18 +163,12 @@ pub fn record(name: &str, elapsed: Duration) {
     }
 }
 
-/// Clears every journey's extremes. Call before each attack so a per-step report
-/// reflects only that sub-run — ramp and soak modes run several attacks and must
-/// not carry min/max across steps.
 pub fn reset() {
     for journey in registry().values() {
         journey.reset();
     }
 }
 
-/// Snapshots the current per-journey extremes. Only journeys with at least one
-/// recorded sample appear. Call after an attack completes (no transactions are
-/// in flight then), so the read is a consistent point-in-time view.
 #[must_use]
 pub fn snapshot() -> HashMap<&'static str, LatencyExtremes> {
     registry()
@@ -253,10 +177,6 @@ pub fn snapshot() -> HashMap<&'static str, LatencyExtremes> {
         .collect()
 }
 
-/// Snapshots per-journey microsecond percentiles plus the merged aggregate. Only
-/// journeys with at least one recorded sample appear in `per_journey`; the
-/// aggregate is the sum of every journey's histogram. Call after an attack
-/// completes (no transactions in flight) so the read is consistent.
 #[must_use]
 pub fn snapshot_percentiles() -> PercentileSnapshot {
     let mut per_journey = HashMap::new();
@@ -290,10 +210,6 @@ pub fn snapshot_percentiles() -> PercentileSnapshot {
 mod tests {
     use super::*;
 
-    // These tests share the process-global registry, so they cannot assert on a
-    // clean slate concurrently. Each seeds its own journey and resets first;
-    // `reset()` + distinct journey names keep them independent.
-
     #[test]
     fn record_tracks_microsecond_min_and_max() {
         reset();
@@ -302,7 +218,6 @@ mod tests {
         record("validate", Duration::from_micros(900));
         let snap = snapshot();
         let ext = snap.get("validate").copied().expect("recorded journey");
-        // Sub-ms precision: 40 µs would round to 0 ms in Goose, 900 µs to 1 ms.
         assert_eq!(ext.min_us, 40);
         assert_eq!(ext.max_us, 900);
     }
@@ -326,8 +241,6 @@ mod tests {
 
     #[test]
     fn tier_miss_journeys_are_tracked() {
-        // Regression (HEA-1801): the hot/cold tier lookups must be recordable so
-        // the report can surface their microsecond extremes per tier.
         reset();
         record("lookup_hot", Duration::from_micros(80));
         record("lookup_cold", Duration::from_micros(2_400));
@@ -341,31 +254,22 @@ mod tests {
         reset();
         record("user_lookup", Duration::from_micros(200));
         let snap = snapshot();
-        // Only the recorded journey appears; untouched ones are omitted, not 0.
         assert!(snap.contains_key("user_lookup"));
         assert!(!snap.contains_key("session_lookup"));
     }
 
     #[test]
     fn bucket_scheme_is_exact_sub_ms_and_ms_above() {
-        // Sub-US_EXACT samples map to their own µs bucket (exact round-trip);
-        // above it, samples collapse to 1-ms buckets.
         assert_eq!(bucket_repr_us(bucket_of(37)), 37);
         assert_eq!(bucket_repr_us(bucket_of(4095)), 4095);
-        // 4096 µs → first ms bucket, lower edge 4 ms.
         assert_eq!(bucket_repr_us(bucket_of(4096)), 4000);
-        // 12_500 µs → 12-ms bucket lower edge.
         assert_eq!(bucket_repr_us(bucket_of(12_500)), 12_000);
     }
 
     #[test]
     fn percentiles_are_microsecond_accurate_for_sub_ms_journey() {
-        // Regression (board follow-up HEA-1788): Goose renders a journey whose
-        // p50..p99 are all tens/hundreds of µs as a flat `1` ms. Our histogram
-        // must recover the real µs percentiles.
         reset();
         for us in 1..=100u64 {
-            // 100 samples at 1,2,...,100 µs — all well under 1 ms.
             record("validate", Duration::from_micros(us));
         }
         let snap = snapshot_percentiles();
@@ -374,7 +278,6 @@ mod tests {
             .get("validate")
             .copied()
             .expect("recorded journey");
-        // Every percentile stays sub-millisecond, not rounded to 1000 µs.
         assert!(p.p50_us <= 60, "p50 {} µs should be ~50 µs", p.p50_us);
         assert!(p.p99_us < 1000, "p99 {} µs must stay sub-ms", p.p99_us);
         assert_eq!(p.p100_us, 100, "p100 is the exact max");
@@ -388,7 +291,6 @@ mod tests {
         record("issuance", Duration::from_millis(500));
         let snap = snapshot_percentiles();
         let agg = snap.aggregate.expect("aggregate present with samples");
-        // p100 across the merged set is the slowest journey's max.
         assert_eq!(agg.p100_us, 500_000);
     }
 
