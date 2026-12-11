@@ -416,15 +416,6 @@ could read or mutate resources in another realm by supplying a different `{realm
 parameter. The `scoped_realm` accessor and the `#[must_use]` annotation were introduced to
 make this class of mistake a compile error rather than a code review catch.
 
-### Suppression escape hatch
+### No escape hatch
 
-If a line is legitimately exempt (e.g. a test fixture that intentionally exercises the
-failure path of `extract_admin_auth`), add an inline comment to suppress the grep lint:
-
-```rust
-let _result = extract_admin_auth(&headers, &state); // auth-discard-lint-allow
-```
-
-The `// auth-discard-lint-allow` token must appear on the **same line** as the violation.
-Use suppressions sparingly — each one is a documented exception that reviewers should
-scrutinize.
+The lint has no suppression comment. A line that discards the auth result fails, with no exception.
