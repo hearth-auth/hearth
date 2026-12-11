@@ -1,19 +1,3 @@
-//! Consent rows (`scope-consent-integrity` design §5).
-//!
-//! One row per user, client, organization context and RFC 8707 resource
-//! ([`ConsentKey`]). A row holds the scopes as granted and their
-//! [`ConsentDisclosure`]: the permissions the scopes stand for, the OIDC
-//! scopes, and the `claim@target` pairs the claim profile releases to the
-//! client. A row covers a request while the request's current disclosure is a
-//! subset of the stored one, so a new mapper or a broadened bundle asks again
-//! and a removed mapper or a narrowed bundle does not.
-//!
-//! Only a client with a consent step ([`OAuthClient::has_consent_step`]) has
-//! rows. One lookup serves the browser gate, the non-interactive `/authorize`
-//! and refresh: the exact row, then the realm-context row when the request is
-//! in an organization and the client sets `consent_spans_orgs`. A row never
-//! covers another resource.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::audit::{Actor, AuditAction, AuditContext};
@@ -31,7 +15,6 @@ use crate::identity::IdentityEngine as _;
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    /// Reads the row stored under `key`.
     pub(super) fn get_consent_inner(
         &self,
         realm_id: &RealmId,
@@ -48,9 +31,6 @@ impl EmbeddedIdentityEngine {
             .transpose()
     }
 
-    /// The one consent lookup: the row under `key`, else — in an
-    /// organization, for a client that sets `consent_spans_orgs` — the
-    /// realm-context row for the same resource.
     fn find_consent(
         &self,
         realm_id: &RealmId,
@@ -70,8 +50,6 @@ impl EmbeddedIdentityEngine {
         Ok(None)
     }
 
-    /// What `scopes` disclose to `client` under `resource`, from the current
-    /// registry and claim profile. Independent of the user.
     pub(super) fn consent_disclosure(
         &self,
         realm_id: &RealmId,
@@ -103,7 +81,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// The consent decision for granting `scopes` to `client` under `key`.
     pub(super) fn consent_state(
         &self,
         realm_id: &RealmId,
@@ -125,13 +102,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// The consent check of a `refresh_token` grant (`scope-consent-integrity`
-    /// design §5, "Refresh (third-party)"), run before re-resolution.
-    ///
-    /// A granted scope the registry no longer defines ends the consent: the
-    /// row is deleted and the refresh fails with `consent_required`. The
-    /// disclosure check runs after re-resolution, in
-    /// [`Self::require_refresh_disclosure`].
     pub(super) fn require_refresh_scopes_defined(
         &self,
         realm_id: &RealmId,
@@ -161,8 +131,6 @@ impl EmbeddedIdentityEngine {
         if !undefined {
             return Ok(());
         }
-        // Delete the row the grant was decided under: the exact row, else the
-        // realm-context row that `consent_spans_orgs` let cover it.
         let row_key = if self.get_consent_inner(realm_id, key)?.is_some() {
             Some(key.clone())
         } else if key.org_id.is_some() && client.consent_spans_orgs() {
@@ -181,8 +149,6 @@ impl EmbeddedIdentityEngine {
         self.refuse_refresh_for_consent(realm_id, key)
     }
 
-    /// The disclosure half of the refresh consent check: the stored row must
-    /// still cover what the re-resolved `scopes` disclose.
     pub(super) fn require_refresh_disclosure(
         &self,
         realm_id: &RealmId,
@@ -196,7 +162,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Writes `ConsentRequiredOnRefresh` and returns the refusal.
     fn refuse_refresh_for_consent(
         &self,
         realm_id: &RealmId,
@@ -221,7 +186,6 @@ impl EmbeddedIdentityEngine {
         grant: &ConsentGrant,
     ) -> Result<ConsentRecord, IdentityError> {
         let key = &grant.key;
-        // The client must exist — avoids orphan consents.
         let client = self
             .get_client(realm_id, &key.client_id)?
             .ok_or(IdentityError::ClientNotFound)?;
@@ -273,10 +237,6 @@ impl EmbeddedIdentityEngine {
         Ok(record)
     }
 
-    /// Lists the user's consents, one entry per client. A client with rows in
-    /// several organizations or for several resources is one entry: its
-    /// `record` is the most recently updated row, carrying the union of the
-    /// rows' scopes and the earliest `granted_at`.
     pub(super) fn list_consents_by_user_inner(
         &self,
         realm_id: &RealmId,
@@ -314,8 +274,6 @@ impl EmbeddedIdentityEngine {
         }
         let mut out = Vec::with_capacity(by_client.len());
         for rec in by_client.into_values() {
-            // Join with the current client. Orphaned consents (client
-            // deleted) are filtered out — callers see only actionable entries.
             let Some(client) = self.get_client(realm_id, &rec.client_id)? else {
                 continue;
             };
@@ -328,19 +286,6 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    /// Revokes every outstanding refresh-token grant family this user holds for
-    /// `client_id`.
-    ///
-    /// Consent is the authority the grant was issued under. Deleting the
-    /// consent record alone left the families live, and
-    /// `rotate_grant_family`'s consent check then compared scope digests only
-    /// *when a record existed* — so deleting the record removed the only thing
-    /// that check could fail on and the application refreshed forever
-    /// (audit 2026-08-28 §4.16#11).
-    ///
-    /// Returns the number of families revoked. Errors reading an individual row
-    /// are fatal: a consent revocation that silently skipped a family would
-    /// reintroduce the defect.
     fn revoke_grant_families_for_consent(
         &self,
         realm_id: &RealmId,
@@ -360,21 +305,15 @@ impl EmbeddedIdentityEngine {
                     reason: e.to_string(),
                 })?;
             let Some(ref family_client) = listed.client_id else {
-                // A clientless (session) grant carries no consent to revoke.
                 continue;
             };
             if client_id.is_some_and(|wanted| family_client != wanted) {
                 continue;
             }
-            // The family records the session, not the subject; resolve the
-            // owner so one user's revocation cannot revoke another's grant.
-            // `load_session_raw` so an already-revoked session still resolves.
             let owner = self.load_session_raw(realm_id, &listed.session_id)?;
             if owner.as_ref().map(crate::identity::types::Session::user_id) != Some(user_id) {
                 continue;
             }
-            // Serialize with any in-flight rotation, then re-read under the
-            // lock so this revocation is not a lost update (§4.16#2).
             let lock = self.grant_family_lock(realm_id, &listed.family_id);
             // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
             let _guard = lock.lock().map_err(|_| IdentityError::Internal {
@@ -408,9 +347,6 @@ impl EmbeddedIdentityEngine {
         Ok(revoked)
     }
 
-    /// Deletes every consent row under `prefix` and writes one
-    /// `ClientConsentRevoked` per row, naming `actor`. Returns the rows
-    /// deleted.
     fn delete_consent_rows(
         &self,
         realm_id: &RealmId,
@@ -449,8 +385,6 @@ impl EmbeddedIdentityEngine {
         Ok(entries.len())
     }
 
-    /// Revokes the application: every row under `(user, client)`, every
-    /// organization and resource, and the grant families issued under them.
     pub(super) fn revoke_consent_inner(
         &self,
         realm_id: &RealmId,
@@ -463,8 +397,6 @@ impl EmbeddedIdentityEngine {
         if deleted == 0 {
             return Err(IdentityError::ConsentNotFound);
         }
-        // The grant families issued under this consent are dead with it
-        // (audit 2026-08-28 §4.16#11).
         self.revoke_grant_families_for_consent(realm_id, user_id, Some(client_id))?;
         Ok(deleted)
     }
@@ -476,14 +408,11 @@ impl EmbeddedIdentityEngine {
     ) -> Result<usize, IdentityError> {
         let prefix = keys::encode_consent_prefix_for_user(user_id);
         let deleted = self.delete_consent_rows(realm_id, &prefix, &Actor::User(user_id.clone()))?;
-        // Every grant family this user holds against any client was issued
-        // under one of the consents just deleted (audit 2026-08-28 §4.16#11).
         self.revoke_grant_families_for_consent(realm_id, user_id, None)?;
         Ok(deleted)
     }
 }
 
-/// The audit metadata naming one consent row.
 fn consent_row_metadata(key: &ConsentKey) -> serde_json::Value {
     serde_json::json!({
         "client_id": key.client_id.as_uuid().to_string(),

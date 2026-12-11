@@ -1,45 +1,3 @@
-//! Auth0 bundle importer.
-//!
-//! Auth0 does not expose a single unified export endpoint the way
-//! Keycloak does. Instead, operators assemble a **bundle JSON** by
-//! hitting several Management API endpoints (users export, clients,
-//! organizations, roles) and passing the combined document to Hearth.
-//! See `examples/auth0-migration-bundler/` for a reference Node script
-//! that produces this shape.
-//!
-//! # Bundle schema
-//!
-//! ```json
-//! {
-//!   "tenant": { "name": "acme", "id": "<uuid-optional>" },
-//!   "users":         [ /* Auth0 /api/v2/users shape */ ],
-//!   "clients":       [ /* Auth0 /api/v2/clients shape */ ],
-//!   "organizations": [ /* + flattened .members with user_id+roles */ ],
-//!   "roles":         [ /* + flattened .assignments: [user_id...] */ ]
-//! }
-//! ```
-//!
-//! # Mapping summary
-//!
-//! | Auth0                                     | Hearth                                |
-//! |-------------------------------------------|----------------------------------------|
-//! | tenant (`name`, `id`)                     | realm                                  |
-//! | user (`user_id`, `email`, …)              | user (id preserved only when UUID)     |
-//! | `email_verified: false`                   | `UserStatus::PendingVerification`      |
-//! | `blocked: true`                           | `UserStatus::Disabled`                 |
-//! | `custom_password_hash`                    | PHC string (bcrypt passthrough, etc.)  |
-//! | role assignments                          | `realm:<rid>#<role>@user:<uid>`        |
-//! | client (`client_id`, `callbacks`, …)      | `OAuthClient`                          |
-//! | organization + `.members[].roles[]`       | `Organization` + `add_member`          |
-//!
-//! # Out of scope (Phase 1)
-//!
-//! - Live Management API client (bundler is a separate Node script).
-//! - MFA / TOTP / `WebAuthn` factor export.
-//! - Federated-identity connections (Google / SAML / AD).
-//! - Rules, Actions, Hooks.
-//! - Delta / incremental sync.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -55,192 +13,122 @@ use crate::identity::{
 use crate::rbac::{AssignRoleRequest, CreateRoleRequest, RbacEngine, RoleId, Scope, Subject};
 use std::collections::HashMap as StdHashMap;
 
-// ===== Bundle deserialization types =====
-
-/// Top-level Auth0 migration bundle.
 #[derive(Debug, Deserialize)]
 pub struct Auth0Bundle {
-    /// Auth0 tenant metadata.
     pub tenant: Auth0Tenant,
-    /// Exported users. Defaults to empty.
     #[serde(default)]
     pub users: Vec<Auth0User>,
-    /// Exported OAuth clients. Defaults to empty.
     #[serde(default)]
     pub clients: Vec<Auth0Client>,
-    /// Exported organizations with embedded member lists. Defaults to empty.
     #[serde(default)]
     pub organizations: Vec<Auth0Organization>,
-    /// Exported roles with embedded assignment lists. Defaults to empty.
     #[serde(default)]
     pub roles: Vec<Auth0Role>,
 }
 
-/// Auth0 tenant metadata.
 #[derive(Debug, Deserialize)]
 pub struct Auth0Tenant {
-    /// Tenant name — becomes the Hearth realm name.
     pub name: String,
-    /// Optional tenant UUID. Used as the `RealmId` when a valid UUID.
     #[serde(default)]
     pub id: Option<String>,
 }
 
-/// An Auth0 user record as returned by the Management API.
-///
-/// Only the fields Hearth imports are listed. Unknown fields are ignored
-/// by `serde(default)` on the containing arrays.
 #[derive(Debug, Deserialize)]
 pub struct Auth0User {
-    /// Opaque Auth0 user identifier, e.g. `auth0|abc123`, `google-oauth2|...`.
     pub user_id: String,
-    /// Email. Users without an email are skipped with a warning.
     #[serde(default)]
     pub email: Option<String>,
-    /// Whether Auth0 considered the email verified.
     #[serde(default)]
     pub email_verified: bool,
-    /// Whether the account is blocked in Auth0.
     #[serde(default)]
     pub blocked: bool,
-    /// Given name (first name).
     #[serde(default)]
     pub given_name: Option<String>,
-    /// Family name (last name).
     #[serde(default)]
     pub family_name: Option<String>,
-    /// Full display name — may be set even when given/family are absent.
     #[serde(default)]
     pub name: Option<String>,
-    /// Nickname — fallback display-name source when other fields are empty.
     #[serde(default)]
     pub nickname: Option<String>,
-    /// Auth0 bulk-import-shape credential, when exported.
     #[serde(default)]
     pub custom_password_hash: Option<Auth0PasswordHash>,
-    /// RFC3339 creation timestamp, when exported.
     #[serde(default)]
     pub created_at: Option<String>,
 }
 
-/// Auth0 password hash envelope (matches the bulk-import schema).
 #[derive(Debug, Deserialize)]
 pub struct Auth0PasswordHash {
-    /// Operator-declared algorithm name. Informative only — the PHC prefix
-    /// on `hash.value` is the source of truth inside the parser.
     pub algorithm: String,
-    /// The actual hash payload.
     pub hash: Auth0PasswordHashValue,
 }
 
-/// Inner `{ value: ... }` envelope for an Auth0 password hash.
 #[derive(Debug, Deserialize)]
 pub struct Auth0PasswordHashValue {
-    /// PHC string for supported algorithms; raw value for unsupported.
     pub value: String,
 }
 
-/// Auth0 client (application) record.
 #[derive(Debug, Deserialize)]
 pub struct Auth0Client {
-    /// Opaque Auth0 client identifier (base64url — never a UUID).
     pub client_id: String,
-    /// Human-readable name.
     #[serde(default)]
     pub name: Option<String>,
-    /// Plaintext client secret, when the bundler was granted
-    /// `read:client_keys`. Hashed by Hearth on import.
     #[serde(default)]
     pub client_secret: Option<String>,
-    /// Allowed redirect URIs.
     #[serde(default)]
     pub callbacks: Vec<String>,
-    /// OAuth 2.0 grant types.
     #[serde(default)]
     pub grant_types: Vec<String>,
-    /// Auth0 application type (`spa`, `native`, `regular_web`,
-    /// `non_interactive`). `spa`/`native` are treated as public clients.
     #[serde(default)]
     pub app_type: Option<String>,
 }
 
-/// Auth0 organization record + member roster.
 #[derive(Debug, Deserialize)]
 pub struct Auth0Organization {
-    /// Opaque Auth0 organization identifier.
     pub id: String,
-    /// Short name. Becomes the Hearth slug (slugified if invalid).
     pub name: String,
-    /// Human-readable name.
     #[serde(default)]
     pub display_name: Option<String>,
-    /// Member roster (bundler is expected to flatten this from
-    /// `/api/v2/organizations/{id}/members`).
     #[serde(default)]
     pub members: Vec<Auth0OrganizationMember>,
 }
 
-/// An organization membership entry.
 #[derive(Debug, Deserialize)]
 pub struct Auth0OrganizationMember {
-    /// Auth0 `user_id` of the member.
     pub user_id: String,
-    /// Organization-scoped role names (`"admin"`, `"owner"`, arbitrary).
     #[serde(default)]
     pub roles: Vec<String>,
 }
 
-/// Auth0 role definition + assignment roster.
 #[derive(Debug, Deserialize)]
 pub struct Auth0Role {
-    /// Opaque Auth0 role id.
     #[serde(default)]
     pub id: Option<String>,
-    /// Role name (becomes the RBAC role name).
     pub name: String,
-    /// Human-readable description.
     #[serde(default)]
     pub description: Option<String>,
-    /// Auth0 `user_id` values assigned this role (bundler flattens
-    /// `/api/v2/roles/{id}/users`).
     #[serde(default)]
     pub assignments: Vec<String>,
 }
 
-// ===== Importer =====
-
-/// Options controlling how an Auth0 import executes.
 #[derive(Debug, Clone, Default)]
 pub struct Auth0ImportOptions {
-    /// If `true`, no mutations are performed — the importer validates the
-    /// bundle and returns a report with what *would* be written.
     pub dry_run: bool,
 }
 
-/// Orchestrates an Auth0 bundle import against a pair of engines.
 pub struct Auth0Importer {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
 }
 
 impl Auth0Importer {
-    /// Creates a new importer bound to the given engines.
     pub fn new(identity: Arc<dyn IdentityEngine>, rbac: Arc<dyn RbacEngine>) -> Self {
         Self { identity, rbac }
     }
 
-    /// Parses a bundle from JSON bytes.
     pub fn parse(bytes: &[u8]) -> Result<Auth0Bundle, MigrationError> {
         Ok(serde_json::from_slice(bytes)?)
     }
 
-    /// Imports a bundle.
-    ///
-    /// Returns a [`MigrationReport`] describing what was written and any
-    /// non-fatal warnings (e.g. users whose credentials used an
-    /// unsupported algorithm). Per-item failures are recorded as warnings
-    /// and the import continues; engine-level failures (I/O, storage,
-    /// RBAC write) abort with `Err`.
     pub fn import_bundle(
         &self,
         bundle: &Auth0Bundle,
@@ -271,21 +159,16 @@ impl Auth0Importer {
             return Ok(report);
         }
 
-        // 1. Create the realm.
         let realm_request = CreateRealmRequest {
             name: bundle.tenant.name.clone(),
             config: None,
         };
-        // Auth0 migration starts a new realm — no pre-existing signing
-        // key to preserve. New tokens issued by Hearth will sign with
-        // the generated key.
         let realm = self
             .identity
             .import_realm(&realm_request, realm_id_hint, None)?;
         let realm_id = realm.id().clone();
         report.realm_id = Some(realm_id.clone());
 
-        // 2. Users — build the Auth0-id → Hearth UserId map along the way.
         let mut user_map: HashMap<String, UserId> = HashMap::new();
         for (idx, au) in bundle.users.iter().enumerate() {
             match self.import_single_user(&realm_id, au) {
@@ -308,7 +191,6 @@ impl Auth0Importer {
             }
         }
 
-        // 3. Clients.
         for (idx, ac) in bundle.clients.iter().enumerate() {
             match self.import_single_client(&realm_id, ac) {
                 Ok(()) => report.clients_imported += 1,
@@ -321,7 +203,6 @@ impl Auth0Importer {
             }
         }
 
-        // 4. Organizations.
         for (idx, ao) in bundle.organizations.iter().enumerate() {
             if let Err(e) = self.import_single_organization(&realm_id, ao, &user_map, &mut report) {
                 report.warnings.push(format!(
@@ -331,7 +212,6 @@ impl Auth0Importer {
             }
         }
 
-        // 5. Realm-level role assignments.
         self.emit_role_assignments(&realm_id, &bundle.roles, &user_map, &mut report)?;
 
         Ok(report)
@@ -409,10 +289,6 @@ impl Auth0Importer {
         realm_id: &RealmId,
         ac: &Auth0Client,
     ) -> Result<(), MigrationError> {
-        // Auth0 client_ids are opaque base64url — never UUIDs. Generate a
-        // fresh ClientId so Hearth can address this client, and leave the
-        // original Auth0 id in the name/description context (operator can
-        // correlate via the bundle).
         let id: Option<ClientId> = None;
 
         let client_name = ac
@@ -421,17 +297,12 @@ impl Auth0Importer {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| ac.client_id.clone());
 
-        // `spa` and `native` app types are public clients — no secret.
         let is_public = matches!(ac.app_type.as_deref(), Some("spa" | "native"));
         let client_secret = if is_public {
             None
         } else {
             ac.client_secret.clone().filter(|s| !s.is_empty())
         };
-        // A confidential application whose export carries no secret (Auth0
-        // tenant exports usually omit them) must not become a PUBLIC client —
-        // one anyone could act as by its client_id. Refuse it; the operator
-        // re-registers it (or re-exports with the secret).
         if !is_public && client_secret.is_none() {
             return Err(MigrationError::Identity(
                 crate::identity::IdentityError::InvalidInput {
@@ -459,9 +330,6 @@ impl Auth0Importer {
             trust_level: crate::identity::ClientTrustLevel::FirstParty,
             declared_scopes: Vec::new(),
             consent_spans_orgs: false,
-            // Hearth's administrative default (EdDSA). Auth0 signs ID tokens
-            // RS256 by default, so an RP that pinned RS256 must be switched
-            // with `id_token_signed_response_alg` after the migration.
             id_token_signed_response_alg: None,
             ..Default::default()
         };
@@ -534,7 +402,6 @@ impl Auth0Importer {
         user_map: &HashMap<String, UserId>,
         report: &mut MigrationReport,
     ) -> Result<(), MigrationError> {
-        // Ensure every role exists in RBAC, caching IDs.
         let mut role_ids: StdHashMap<String, RoleId> = StdHashMap::new();
         for role in roles {
             let id = match self.rbac.get_role_by_name(realm_id, &role.name)? {
@@ -599,15 +466,12 @@ impl Auth0Importer {
     }
 }
 
-/// Per-user result passed back from `import_single_user`.
 struct UserOutcome {
     user_id: UserId,
     credential_skipped: bool,
     warnings: Vec<String>,
 }
 
-/// Strips a single Auth0 provider prefix (`auth0|`, `google-oauth2|`,
-/// `samlp|`, …). Returns the suffix without the `|`.
 fn strip_auth0_prefix(raw: &str) -> &str {
     match raw.split_once('|') {
         Some((_, rest)) => rest,
@@ -615,22 +479,11 @@ fn strip_auth0_prefix(raw: &str) -> &str {
     }
 }
 
-/// If the stripped suffix parses as a UUID, returns it as a `UserId`.
-/// Otherwise returns `None` so `import_user` generates a fresh one.
 fn parse_user_uuid(raw: &str) -> Option<UserId> {
     let suffix = strip_auth0_prefix(raw);
     uuid::Uuid::parse_str(suffix).ok().map(UserId::new)
 }
 
-/// Resolves `(first_name, last_name, display_name)` for an Auth0 user.
-///
-/// Precedence:
-/// 1. `given_name` / `family_name` → first/last directly.
-/// 2. `name` is treated as display name unless given/family are missing,
-///    in which case it's split on the last space for first/last.
-/// 3. `nickname` → display name fallback.
-/// 4. Email local-part → final display-name fallback. First/last remain
-///    empty strings (allowed by the engine).
 fn resolve_names(au: &Auth0User, email: &str) -> (String, String, String) {
     let given = au.given_name.clone().unwrap_or_default();
     let family = au.family_name.clone().unwrap_or_default();
@@ -656,8 +509,6 @@ fn resolve_names(au: &Auth0User, email: &str) -> (String, String, String) {
     (first_name, last_name, display_name)
 }
 
-/// Splits a full name on the last space, returning `(first, last)`.
-/// Used only when `given_name` / `family_name` are both absent.
 fn split_name_fallback(name: Option<&str>) -> (String, String) {
     let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
         return (String::new(), String::new());
@@ -668,11 +519,6 @@ fn split_name_fallback(name: Option<&str>) -> (String, String) {
     }
 }
 
-/// Maps Auth0's user status flags to Hearth's `UserStatus`.
-///
-/// Precedence: blocked > `email_verified`. A blocked account stays disabled
-/// regardless of verification state so the migration preserves the
-/// security posture.
 fn auth0_user_status(blocked: bool, email_verified: bool) -> UserStatus {
     if blocked {
         UserStatus::Disabled
@@ -683,12 +529,9 @@ fn auth0_user_status(blocked: bool, email_verified: bool) -> UserStatus {
     }
 }
 
-/// Produces a best-effort slug from an arbitrary name. Returns a string
-/// that satisfies Hearth's slug rules (3-63 lowercase alphanumeric+hyphens,
-/// no leading/trailing hyphens, no consecutive hyphens).
 fn slugify(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let mut last_was_hyphen = true; // suppress leading hyphen
+    let mut last_was_hyphen = true;
     for c in raw.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
@@ -701,7 +544,6 @@ fn slugify(raw: &str) -> String {
     while out.ends_with('-') {
         out.pop();
     }
-    // Minimum length — pad with a stable marker so the engine accepts it.
     if out.len() < 3 {
         let mut padded = out;
         while padded.len() < 3 {
@@ -719,11 +561,6 @@ fn slugify(raw: &str) -> String {
     }
 }
 
-/// Maps a list of Auth0 role strings to a single `OrganizationRole`.
-///
-/// Precedence: any `owner` → Owner; any `admin` → Admin; otherwise
-/// Member. Returns `None` when the list is non-empty but no role name
-/// maps — caller records a warning.
 fn map_org_role(roles: &[String]) -> Option<OrganizationRole> {
     if roles.is_empty() {
         return Some(OrganizationRole::Member);
@@ -789,7 +626,7 @@ mod tests {
     fn strip_prefix_handles_bare_and_prefixed() {
         assert_eq!(strip_auth0_prefix("auth0|abc123"), "abc123");
         assert_eq!(strip_auth0_prefix("google-oauth2|117xxx"), "117xxx");
-        assert_eq!(strip_auth0_prefix("samlp|azure|foo"), "azure|foo"); // only strips first
+        assert_eq!(strip_auth0_prefix("samlp|azure|foo"), "azure|foo");
         assert_eq!(strip_auth0_prefix("no-separator"), "no-separator");
     }
 

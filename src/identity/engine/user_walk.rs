@@ -1,10 +1,3 @@
-//! Key-cursor walks of the users of a realm (#644).
-//!
-//! An offset cursor walks every key before the offset, and a user deleted
-//! before the offset moves the next user onto a page the client already
-//! holds. A walk instead starts after the key of the last user it returned,
-//! so each step reads only its own entries.
-
 use std::ops::ControlFlow;
 
 use crate::core::{RealmId, UserId, MAX_PAGE_LIMIT};
@@ -16,7 +9,6 @@ use crate::identity::{keys, user_index, User};
 
 use super::EmbeddedIdentityEngine;
 
-/// The first key after `key`: `key` plus a zero byte.
 fn after_key(mut key: Vec<u8>) -> Vec<u8> {
     key.push(0);
     key
@@ -37,7 +29,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Walks the user records themselves: one read for each user.
     fn walk_all_users(
         &self,
         realm_id: &RealmId,
@@ -69,9 +60,6 @@ impl EmbeddedIdentityEngine {
         Ok(UserWalkPage { users, last, more })
     }
 
-    /// Walks the status sort index for `status`, then reads the record of
-    /// each entry. An entry whose record is gone or has another status is a
-    /// stale entry of a racing write: the walk skips it.
     fn walk_users_with_status(
         &self,
         realm_id: &RealmId,
@@ -168,8 +156,6 @@ impl EmbeddedIdentityEngine {
                 total,
             });
         }
-        // The page before `from` is the page after it in the other direction,
-        // read back to front.
         let back = match dir {
             SortDir::Asc => SortDir::Desc,
             SortDir::Desc => SortDir::Asc,
@@ -177,7 +163,6 @@ impl EmbeddedIdentityEngine {
         let start = user_index::index_key(&from, field, back);
         let mut users = self.walk_sort_index(realm_id, field, back, Some(start), limit + 1)?;
         if users.len() <= limit {
-            // At most a page comes before `from`: that is the first page.
             return first_page(self);
         }
         users.truncate(limit);
@@ -190,10 +175,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Up to `want` users from the sort index of `field` and `dir`, after the
-    /// index key `after` (exclusive) or from the start. An entry whose record
-    /// is gone or no longer has that key is a stale entry of a racing write:
-    /// the walk skips it and reads on.
     fn walk_sort_index(
         &self,
         realm_id: &RealmId,

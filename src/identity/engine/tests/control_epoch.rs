@@ -1,19 +1,3 @@
-//! The persisted control epoch only ever moves forward.
-//!
-//! Every local control write (JTI revocation, DPoP block, realm status change,
-//! session revocation) bumps the control epoch so other nodes reload their
-//! control caches. The bump used to be a read-then-write on the epoch row, so
-//! two concurrent bumps could interleave like this:
-//!
-//! ```text
-//! C reads 5 · D writes 6 · E writes 7 · C writes 6 · F reads 6, writes 7
-//! ```
-//!
-//! The persisted epoch went 7 → 6 → 7. A follower that had already reloaded at
-//! 7 treats F's 7 as nothing new, so F's control — a suspension, a DPoP block,
-//! a session revocation — never binds there. The bump must be one atomic
-//! increment: N bumps move the epoch by exactly N.
-
 use super::*;
 
 use std::sync::{Arc, Barrier};
@@ -68,10 +52,6 @@ fn concurrent_control_epoch_bumps_are_never_lost() {
     );
 }
 
-/// A control-epoch bump that cannot be persisted is alertable (M5): it used
-/// to log a warning and nothing else, so control propagation could stop
-/// unnoticed. It now logs at error level and counts in
-/// `hearth_control_epoch_bump_failures_total`.
 #[test]
 fn a_failed_control_epoch_bump_is_counted() {
     let (_dir, engine, _clock) = setup_engine();

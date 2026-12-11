@@ -1,29 +1,3 @@
-//! Per-realm RSA keys that sign RS256 ID tokens (task 26.55).
-//!
-//! OpenID Connect makes RS256 mandatory for ID tokens (Core §15.1, Discovery
-//! §3), so a client may register `id_token_signed_response_alg: RS256`. This
-//! module owns the realm's RSA key for exactly that, mirroring the Ed25519
-//! signing-key lifecycle in `mod.rs`:
-//!
-//! - **Storage** — `realm:idtoken_rsa:{uuid}` under the system realm,
-//!   HKEY-enveloped under the KEK like every other signing key, and swept by
-//!   the KEK enrolment pass.
-//! - **Provisioning** — lazily, on the write path: the first time a client in
-//!   the realm selects RS256 (registration, update, import), with a fallback
-//!   at ID-token issuance. `put_if_absent` makes concurrent provisioning
-//!   converge on one key, cluster-wide. Read paths (the JWKS) never write.
-//! - **Caching** — a sharded, wait-free cache guarded by the same per-realm
-//!   rotation epoch (`realm_key_epoch`) as the Ed25519 cache, so a rotation on
-//!   one node evicts the RSA key on every node, and a miss-fill racing a
-//!   rotation discards its stale insert (HEA-2096).
-//! - **Rotation** — `rotate_realm_signing_key` rotates the RSA key alongside
-//!   the Ed25519 key, with the same grace semantics; see
-//!   [`EmbeddedIdentityEngine::plan_realm_id_token_rsa_rotation`].
-//!
-//! Scope, restated because it is the point: this key signs ID tokens and
-//! nothing else, and no validation path for access, refresh, logout or
-//! required-action tokens ever consults it.
-
 use std::sync::Arc;
 
 use zeroize::Zeroizing;
@@ -39,30 +13,18 @@ use crate::storage::StorageEngine;
 use super::retired_keys::KeyFamily;
 use super::EmbeddedIdentityEngine;
 
-/// A retiring RSA ID-token key still inside its rotation grace period.
-///
-/// `deadline_secs` is the Unix-seconds instant (from the storage key) after
-/// which the key MUST NOT verify anything. Cached with the key so the
-/// deadline is re-checked against the live clock on every use.
 #[derive(Clone)]
 pub(super) struct RetiringRsaIdTokenKey {
-    /// Unix-seconds instant after which this key is no longer accepted.
     pub(super) deadline_secs: u64,
-    /// The retiring key material.
     pub(super) key: Arc<RsaIdTokenSigningKey>,
 }
 
-/// The key a particular client's ID tokens are signed with, resolved before
-/// any side effect of the grant so a key failure refuses the grant cleanly.
 pub(super) enum IdTokenSigner {
-    /// The realm's Ed25519 key — the key that signs the grant's access token.
     EdDsa(Arc<SigningKey>),
-    /// The realm's RSA ID-token key.
     Rs256(Arc<RsaIdTokenSigningKey>),
 }
 
 impl IdTokenSigner {
-    /// Signs `claims` as an ID token.
     pub(super) fn sign(&self, claims: &TokenClaims) -> Result<String, IdentityError> {
         match self {
             Self::EdDsa(key) => key.issue_token(claims),
@@ -72,7 +34,6 @@ impl IdTokenSigner {
 }
 
 impl EmbeddedIdentityEngine {
-    /// The configured key-encryption key, if any.
     fn id_token_kek(&self) -> Option<&[u8; 32]> {
         self.config
             .key_encryption_key
@@ -80,30 +41,12 @@ impl EmbeddedIdentityEngine {
             .map(|k| k.as_bytes())
     }
 
-    /// Parses a client's requested `id_token_signed_response_alg` (`None` is
-    /// EdDSA) — the validation half of [`Self::resolve_client_id_token_alg`],
-    /// with no key provisioned.
-    ///
-    /// # Errors
-    /// [`IdentityError::InvalidInput`] for anything but `RS256`/`EdDSA`.
     pub(super) fn parse_client_id_token_alg(
         requested: Option<&str>,
     ) -> Result<IdTokenSigningAlg, IdentityError> {
         requested.map_or(Ok(IdTokenSigningAlg::EdDsa), IdTokenSigningAlg::parse)
     }
 
-    /// Validates a client's requested `id_token_signed_response_alg` and, for
-    /// RS256, provisions the realm's RSA key.
-    ///
-    /// Every surface that creates or changes a client (register, update,
-    /// import) calls this before it persists the client, so an RS256 client
-    /// never exists without the key that signs its ID tokens, and a key
-    /// failure refuses the write instead of the client's first login. `None`
-    /// is the administrative default, EdDSA.
-    ///
-    /// # Errors
-    /// [`IdentityError::InvalidInput`] for anything but `RS256`/`EdDSA`, and
-    /// any provisioning error.
     pub(super) fn resolve_client_id_token_alg(
         &self,
         realm_id: &RealmId,
@@ -116,15 +59,6 @@ impl EmbeddedIdentityEngine {
         Ok(alg)
     }
 
-    /// Resolves how `client`'s ID tokens are signed.
-    ///
-    /// `ed_key` is the Ed25519 key the caller signs the grant's access token
-    /// with; an EdDSA client's ID token is signed with that same key, exactly
-    /// as before RS256 existed. An RS256 client provisions the realm's RSA key
-    /// on first use.
-    ///
-    /// # Errors
-    /// Any key-provisioning error.
     pub(super) fn id_token_signer(
         &self,
         realm_id: &RealmId,
@@ -141,12 +75,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Returns the realm's active RSA ID-token key, or `None` when the realm
-    /// has never needed one.
-    ///
-    /// Wait-free on a cache hit. The miss path is the Ed25519 one: snapshot the
-    /// rotation epoch before the storage read and discard the insert if a
-    /// rotation landed in between (HEA-2096).
     pub(super) fn load_realm_id_token_rsa_key(
         &self,
         realm_id: &RealmId,
@@ -173,20 +101,6 @@ impl EmbeddedIdentityEngine {
         Ok(Some(key))
     }
 
-    /// Returns the realm's RSA ID-token key, generating and persisting one
-    /// first if the realm has none.
-    ///
-    /// Generation (RSA-3072, off every hot path) happens outside any lock. The
-    /// write is `put_if_absent` under `realm_ops_lock`: the lock serialises it
-    /// against a rotation on this node, and `put_if_absent` is a single Raft
-    /// command in cluster mode, so two nodes provisioning at once converge on
-    /// whichever key committed first. The key is then re-read, so every caller
-    /// signs with the stored key and never with a losing candidate.
-    ///
-    /// # Errors
-    /// [`IdentityError::SystemRealmProtected`] for the system realm, which has
-    /// no OAuth clients and therefore no ID tokens; storage, KEK and key-load
-    /// errors otherwise.
     pub(super) fn ensure_realm_id_token_rsa_key(
         &self,
         realm_id: &RealmId,
@@ -224,7 +138,6 @@ impl EmbeddedIdentityEngine {
                 "RS256 ID-token signing key provisioned"
             );
         }
-        // Whoever won, the stored key is the realm's key.
         self.realm_id_token_rsa_keys.remove(realm_id);
         self.load_realm_id_token_rsa_key(realm_id)?
             .ok_or_else(|| IdentityError::Internal {
@@ -232,8 +145,6 @@ impl EmbeddedIdentityEngine {
             })
     }
 
-    /// Returns the realm's retiring RSA ID-token keys, cached like the
-    /// Ed25519 set. Callers MUST filter on `deadline_secs`.
     pub(super) fn get_or_load_realm_id_token_rsa_retiring_keys(
         &self,
         realm_id: &RealmId,
@@ -251,9 +162,6 @@ impl EmbeddedIdentityEngine {
         loaded
     }
 
-    /// Scans and decrypts a realm's retiring RSA ID-token keys. Undecodable
-    /// entries are skipped: a corrupt retiring key must not take down the
-    /// JWKS or logout.
     fn load_realm_id_token_rsa_retiring_keys(
         &self,
         realm_id: &RealmId,
@@ -285,10 +193,6 @@ impl EmbeddedIdentityEngine {
         out
     }
 
-    /// Deletes retiring RSA ID-token keys: `Some(now)` reaps those whose grace
-    /// window has closed, `None` reaps them all (realm delete, revoking
-    /// rotation). Takes `storage` by argument so the background realm-delete
-    /// cascade can call it. Best-effort; returns the number removed.
     pub(super) fn purge_realm_id_token_rsa_retiring_keys(
         storage: &Arc<dyn StorageEngine>,
         realm_id: &RealmId,
@@ -329,29 +233,6 @@ impl EmbeddedIdentityEngine {
         purged
     }
 
-    /// Plans the rotation of the realm's RSA ID-token key, if it has one, with
-    /// the same grace semantics as the Ed25519 rotation it runs inside: appends
-    /// its writes to the rotation's `puts` / `deletes`, which the caller
-    /// applies in ONE atomic batch together with the Ed25519 half and the
-    /// single key-epoch bump that evicts both families on every node.
-    ///
-    /// MUST be called with `realm_ops_lock` held. The caller generates
-    /// `new_key` before anything is planned, so a key-generation failure
-    /// leaves nothing rotated.
-    ///
-    /// - `new_key: None` — the realm has no RSA key and is left without one:
-    ///   rotation never provisions RS256 for a realm no client asked it of. A
-    ///   revoking rotation still purges any RSA retiring keys.
-    /// - `old_key: None` with `new_key: Some` — the stored key could not be
-    ///   loaded; it is replaced with no grace window, since nothing could
-    ///   verify with it anyway.
-    ///
-    /// A revoking rotation (`revoking`, i.e. grace 0) retires nothing and
-    /// purges every RSA retiring key, exactly as the Ed25519 half does. Every
-    /// kid the rotation retires or purges is recorded retired, so a restore
-    /// never reinstalls it.
-    ///
-    /// Returns `(old_kid, new_kid)` when a key is rotated.
     pub(super) fn plan_realm_id_token_rsa_rotation(
         &self,
         realm_id: &RealmId,
@@ -411,13 +292,6 @@ impl EmbeddedIdentityEngine {
         )))
     }
 
-    /// The RSA JWKs a realm publishes: its active ID-token key plus every
-    /// retiring one still inside its grace window.
-    ///
-    /// A realm with no RSA key publishes none. A key that exists but cannot be
-    /// loaded is logged and omitted rather than failing the whole JWKS — the
-    /// Ed25519 key in the same document verifies every access token the realm
-    /// has issued, and must stay reachable.
     pub(super) fn realm_id_token_rsa_jwks(&self, realm_id: &RealmId) -> Vec<Jwk> {
         let mut out = Vec::new();
         match self.load_realm_id_token_rsa_key(realm_id) {
@@ -451,12 +325,6 @@ impl EmbeddedIdentityEngine {
         out
     }
 
-    /// Verifies an RS256 ID token this realm issued, against the active RSA
-    /// key and then every in-grace retiring one.
-    ///
-    /// Only for the paths that receive back an ID token Hearth itself issued
-    /// (`id_token_hint`, revocation) — never for an access token. The
-    /// underlying verifier refuses anything but an RS256-signed `id_token`.
     pub(super) fn verify_realm_rs256_id_token(
         &self,
         realm_id: &RealmId,
@@ -486,12 +354,6 @@ impl EmbeddedIdentityEngine {
         Err(IdentityError::InvalidToken)
     }
 
-    /// Verifies an ID token Hearth issued in this realm, whichever algorithm
-    /// the client registered: the Ed25519 path first (unchanged, and still the
-    /// only one any other token type can pass), then the RS256 ID-token path.
-    ///
-    /// On failure the Ed25519 error is returned, so a caller cannot tell which
-    /// family refused the token.
     pub(super) fn verify_realm_issued_id_token(
         &self,
         realm_id: &RealmId,
@@ -505,8 +367,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Plaintext PKCS#8 of the realm's active RSA ID-token key, for backup
-    /// export. Unsealed because the destination's KEK is a different key.
     pub(super) fn export_realm_id_token_rsa_key_inner(
         &self,
         realm_id: &RealmId,
@@ -527,12 +387,6 @@ impl EmbeddedIdentityEngine {
         )?))
     }
 
-    /// Installs a restored RSA ID-token key, re-sealed under this node's KEK.
-    ///
-    /// Refuses material that does not load as an RSA key of at least
-    /// [`tokens::RSA_ID_TOKEN_MIN_MODULUS_BITS`], so an unusable key fails the
-    /// restore instead of the first RS256 login after it. An existing key is
-    /// kept unless `overwrite`.
     pub(super) fn import_realm_id_token_rsa_key_inner(
         &self,
         realm_id: &RealmId,
@@ -555,14 +409,9 @@ impl EmbeddedIdentityEngine {
         if exists && !overwrite {
             return Ok(ImportOutcome::Skipped);
         }
-        // Never install a key this realm rotated away from: an archive older
-        // than a (revoking) rotation still carries it.
         self.refuse_rotated_away_active_key(realm_id, KeyFamily::IdTokenRs256, archived.key_id())?;
         let body = crate::identity::key_encryption::wrap_key(pkcs8, self.id_token_kek())?;
         let mut puts = vec![(storage_key, body)];
-        // A key this install displaces is retired exactly as a rotation
-        // retires one, in the same batch, so a later restore cannot bring it
-        // back either.
         if exists {
             if let Ok(Some(current)) = self.load_realm_id_token_rsa_key(realm_id) {
                 if current.key_id() != archived.key_id() {
@@ -587,8 +436,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Retiring RSA ID-token keys still inside their grace window, as
-    /// plaintext PKCS#8, for backup export.
     pub(super) fn export_retiring_id_token_rsa_keys_inner(
         &self,
         realm_id: &RealmId,
@@ -625,8 +472,6 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    /// Re-installs one retiring RSA ID-token key under its original `kid` and
-    /// absolute deadline. A restore resumes a grace window, never restarts it.
     pub(super) fn import_retiring_id_token_rsa_key_inner(
         &self,
         realm_id: &RealmId,
@@ -638,19 +483,12 @@ impl EmbeddedIdentityEngine {
             return Ok(ImportOutcome::Skipped);
         }
         let usable = RsaIdTokenSigningKey::from_pkcs8(&key.pkcs8)?;
-        // The archive's `key_id` is only a label: check the kid the material
-        // produces, so a purged key cannot come back under another label
-        // (PR #358 follow-up).
         if usable.key_id() != key.key_id {
             return Err(IdentityError::InvalidInput {
                 reason: "retiring ID-token signing key's key_id does not match its key material"
                     .to_string(),
             });
         }
-        // A retiring key the realm recorded retired and no longer holds was
-        // purged — by a revoking rotation, the remedy for a leaked key. An
-        // archive made inside its grace window still carries it; reinstating
-        // it would let it verify ID tokens again.
         self.refuse_purged_retiring_key(realm_id, KeyFamily::IdTokenRs256, usable.key_id())?;
         let sys_realm = keys::system_realm_id();
         let storage_key =

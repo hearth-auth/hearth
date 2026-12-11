@@ -1,11 +1,3 @@
-//! G6 — the consent record an authorization request is checked against is
-//! keyed by the resource's canonical form (`core::Uri`), so every spelling of
-//! one protected resource reads the same record.
-//!
-//! The key used to be built from the raw `resource` string: a spelling
-//! differing only in case, default port or a trailing slash looked up a
-//! different key and missed the record entirely.
-
 use super::*;
 
 use crate::core::Uri;
@@ -45,7 +37,6 @@ fn every_spelling_of_a_resource_reads_the_same_consent_record() {
         .client_id()
         .clone();
 
-    // Consent granted under the canonical spelling.
     engine
         .grant_consent(
             &realm,

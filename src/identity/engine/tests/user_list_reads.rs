@@ -1,7 +1,3 @@
-//! A user-list page reads about one page of user records, not the realm
-//! (#644). The exact total comes from the count that the storage engine
-//! keeps.
-
 use super::*;
 
 use std::ops::ControlFlow;
@@ -10,8 +6,6 @@ use std::sync::Arc;
 
 use crate::storage::{EntryVisitor, ScanEntry, StorageError};
 
-/// Counts the user records (`usr:id:` keys) that reads walk or return. Every
-/// call goes through to the real engine, `count_prefix` included.
 pub(super) struct UserReadCountingStorage {
     inner: Arc<dyn StorageEngine>,
     pub(super) user_reads: AtomicUsize,
@@ -131,7 +125,6 @@ impl StorageEngine for UserReadCountingStorage {
     }
 }
 
-/// An engine on a real store, with every user record read counted.
 pub(super) fn counting_engine() -> (
     tempfile::TempDir,
     Arc<UserReadCountingStorage>,
@@ -189,16 +182,12 @@ fn a_first_user_page_reads_one_page_of_records_and_reports_the_exact_total() {
 
     assert_eq!(page.items.len(), PAGE as usize);
     assert_eq!(page.total, USERS as u64);
-    // One page of keys for the window plus one page of records for the
-    // values. A walk of the realm reads every user key at least once.
     assert!(
         reads <= 2 * PAGE as usize + 2,
         "a first page of {PAGE} read {reads} user keys or records"
     );
 }
 
-/// Every sort index holds exactly one entry per user record, at the key of
-/// that record's current value (#644).
 fn assert_sort_indexes_match_records(storage: &dyn StorageEngine, realm: &RealmId) {
     use crate::identity::user_index;
 
@@ -319,8 +308,6 @@ fn every_user_write_path_keeps_the_sort_indexes() {
     assert_sort_indexes_match_records(storage, &realm);
 }
 
-/// The order that a sorted user list promises: the column (a name without
-/// case), then the user id.
 pub(super) fn promised_order(users: &[User], field: UserSortField, dir: SortDir) -> Vec<UserId> {
     fn rank(status: UserStatus) -> u8 {
         match status {
@@ -366,7 +353,6 @@ fn a_sorted_page_without_search_text_reads_one_page_of_records() {
     let realm = create_test_realm(&engine);
     let mut users = Vec::with_capacity(USERS);
     for i in 0..USERS {
-        // Names in mixed case, and a status mix with many equal values.
         let name = if i % 2 == 0 {
             format!("user {:03}", (i * 7) % USERS)
         } else {
@@ -448,8 +434,6 @@ fn a_sorted_page_skips_a_stale_index_entry_and_stays_full() {
         })
         .collect();
 
-    // A race of two writes can leave an entry for a value that the record
-    // no longer holds. This one sorts first.
     let mut stale = users[5].clone();
     stale.set_display_name("Aaa".to_string());
     let stale_key =
@@ -474,9 +458,6 @@ fn a_sorted_page_skips_a_stale_index_entry_and_stays_full() {
     assert_eq!(page.total, 30);
 }
 
-/// A `PageRequest` built as a struct literal skips the clamp of
-/// `PageRequest::new`. A sorted page still holds at most `MAX_PAGE_LIMIT`
-/// users, so a caller cannot size the page (#644).
 #[test]
 fn a_sorted_page_holds_at_most_the_page_limit_for_an_unclamped_request() {
     use crate::core::MAX_PAGE_LIMIT;
@@ -512,8 +493,6 @@ fn a_sorted_page_holds_at_most_the_page_limit_for_an_unclamped_request() {
     assert_eq!(page.total, users as u64);
 }
 
-/// A status walk reads the records of the users with that status only, and a
-/// walk step after a cursor reads only its own users (#644).
 #[test]
 fn a_user_walk_reads_only_the_users_of_its_step() {
     use crate::identity::search::UserWalk;

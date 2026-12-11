@@ -1,8 +1,3 @@
-//! Embedded identity engine implementation.
-//!
-//! Implements `IdentityEngine` using the `StorageEngine` trait for persistence
-//! and `Clock` trait for deterministic timestamps.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,7 +21,6 @@ use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 use crate::identity::keys;
 use crate::identity::session_version::SessionVersionStore;
-/// Encodes bytes as lowercase hexadecimal.
 fn hex_encode(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -37,12 +31,6 @@ fn hex_encode(bytes: &[u8]) -> String {
         })
 }
 
-/// Fixed-capacity stack buffer implementing [`std::fmt::Write`] for zero-alloc
-/// key formatting on the token-validation hot path.
-///
-/// Writing past the capacity sets an overflow flag and returns
-/// [`std::fmt::Error`], letting callers fall back to a heap allocation for the
-/// rare oversized input while keeping the common case allocation-free.
 struct StackKeyBuf {
     buf: [u8; 128],
     len: usize,
@@ -58,15 +46,10 @@ impl StackKeyBuf {
         }
     }
 
-    /// Returns the written bytes as `&str`, or `None` if a write overflowed the
-    /// buffer (in which case the contents are truncated and must not be used).
     fn as_str(&self) -> Option<&str> {
         if self.overflow {
             return None;
         }
-        // Bytes originate exclusively from `write_str(&str)`, so they are valid
-        // UTF-8 by construction; `from_utf8` re-verifies rather than using
-        // `unsafe`.
         std::str::from_utf8(&self.buf[..self.len]).ok()
     }
 }
@@ -88,7 +71,6 @@ impl std::fmt::Write for StackKeyBuf {
     }
 }
 
-/// Validates capability list bounds: max 50 entries, max 256 chars each.
 fn validate_agent_capabilities(caps: &[String]) -> Result<(), crate::identity::IdentityError> {
     if caps.len() > 50 {
         return Err(crate::identity::IdentityError::InvalidInput {
@@ -110,19 +92,6 @@ use crate::identity::magic_link::{
     MAGIC_LINK_EXPIRY_MICROS, PASSWORD_RESET_EXPIRY_MICROS, SET_PASSWORD_EXPIRY_MICROS,
 };
 
-/// Enforces token size caps per openspec/specs/rbac-model/spec.md.
-///
-/// Operates on the *post-profile* claim payload that will actually be
-/// embedded in the JWT, not the raw `ResolvedPermissions`. This ensures
-/// scope-narrowed tokens are measured correctly.
-///
-/// Validates independently per `ClaimTarget` so that access-token and
-/// ID-token payloads (which may differ after `apply_claim_profile`) are
-/// each checked against the same numeric caps. Limit names include the
-/// target prefix so operators can tell which surface tripped.
-///
-/// Custom claims are intentionally excluded from the 8 KiB byte limit
-/// per the spec ("Serialized JWT claim bytes (`roles + groups + permissions`)").
 pub(crate) fn validate_claim_payload(
     target: ClaimTarget,
     roles: &[String],
@@ -181,64 +150,34 @@ pub(crate) fn validate_claim_payload(
     Ok(())
 }
 
-/// Email-verification token expiry: 24 hours in microseconds.
 const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
-/// Deleted-email reservation window (A-20): 90 days in microseconds.
 const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
 
-/// Email-change token expiry: 24 hours in microseconds (A-19).
 const EMAIL_CHANGE_TOKEN_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
-/// `prompt=none` probe rate-limit window: 1 hour in microseconds (A-37).
 const PROMPT_NONE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
 
-/// Maximum `prompt=none` probes per (realm, subject) per hour (A-37).
 const PROMPT_NONE_MAX_PROBES: u32 = 50;
 
-/// Most created-time index entries that one realm session page walks to fill
-/// a page with the sessions of a status filter (#847). A page that reaches
-/// it holds fewer sessions and still has a next page.
 const SESSION_PAGE_WALK_MAX: usize = 2_000;
 
-/// The result of one walk of a created-time session index (#847).
 #[derive(Default)]
 struct CreatedIndexWalk {
-    /// The sessions that the walk kept, in walk order.
     sessions: Vec<Session>,
-    /// The session of the first index entry walked.
     first_walked: Option<SessionId>,
-    /// The session of the last index entry walked.
     last_walked: Option<SessionId>,
-    /// `true` when an index entry follows the last one walked.
     more: bool,
 }
 
-/// Maximum tolerated clock skew between issuer and validator, in seconds.
-///
-/// Tokens with `iat > now + CLOCK_SKEW_SECS` are rejected as future-dated.
-/// 60 seconds matches common JWT library defaults and absorbs NTP drift without
-/// opening a meaningful replay window.
 const CLOCK_SKEW_SECS: i64 = 60;
 
-/// Revoked-JTI projection id prefix for a client-wide `client_credentials`
-/// cutoff (GA audit L5). The entry `{realm}:client-cutoff:{client_uuid}` holds
-/// the latest `exp` any sessionless token issued to that client before it was
-/// archived or deleted can carry. Real `jti`s are UUIDs, so it cannot collide.
 const CLIENT_TOKEN_CUTOFF_PREFIX: &str = "client-cutoff:";
 
-/// Revoked-JTI projection id prefix for an audience cutoff (openspec/specs/agent-identity/spec.md
-/// §2.5): the entry `{realm}:aud-cutoff:{hash}` holds the latest `exp` any
-/// token minted for a since-removed protected resource can carry, where
-/// `{hash}` is [`audience_cutoff_hash_hex`] of the resource's canonical URI.
 const AUDIENCE_TOKEN_CUTOFF_PREFIX: &str = "aud-cutoff:";
 
-/// Hex length of the audience-cutoff hash: the first 16 bytes of SHA-256.
 const AUDIENCE_CUTOFF_HASH_HEX_LEN: usize = 32;
 
-/// Writes the first 16 bytes of SHA-256(`aud`) as lowercase hex into `out`.
-///
-/// Hot-path safe: the digest and the hex live on the stack — no allocation.
 fn audience_cutoff_hash_hex(aud: &str, out: &mut [u8; AUDIENCE_CUTOFF_HASH_HEX_LEN]) {
     use sha2::Digest as _;
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -250,141 +189,65 @@ fn audience_cutoff_hash_hex(aud: &str, out: &mut [u8; AUDIENCE_CUTOFF_HASH_HEX_L
     }
 }
 
-/// How long the token-validation hot path may reuse its last epoch
-/// reconciliation before reading the rows again.
-///
-/// `validate_token` reconciles the control epoch and the realm signing-key
-/// epoch before consulting the token-claims cache, so a control asserted on
-/// another node binds even on a warm hit (task 24.6). Both reads touch storage
-/// and both allocate, which the hot path forbids — see the zero-allocation gate
-/// in `benches/validate_token.rs`.
-///
-/// Debouncing bounds the staleness instead of paying per call. 200 ms is below
-/// human perception for an operator revoking access, and it cuts the rows from
-/// one read per validation to five per second. Before task 24.6 a warm hit
-/// reconciled nothing at all, so the staleness this leaves is bounded where it
-/// used to run to the token's natural expiry.
-///
-/// Not configurable on purpose: an operator has no way to choose it well, and
-/// the cache-miss path reconciles unconditionally regardless.
 const EPOCH_SYNC_INTERVAL_MICROS: i64 = 200_000;
 
-/// Number of per-realm signing-key debounce windows (a power of two).
-///
-/// Realms are spread over the windows by a hash of their id; two realms that
-/// share a window share its debounce, exactly as every realm used to share
-/// one. 1,024 windows make that rare for any realistic realm count, and the
-/// replicated-write observer reconciles a rotation directly in cluster mode.
 const REALM_EPOCH_WINDOWS: usize = 1024;
 
-/// The debounce window of `realm_id`'s signing-key epoch: an allocation-free
-/// hash of the (random) UUID, masked to the table size.
 fn realm_epoch_window(realm_id: &RealmId) -> usize {
     let (hi, lo) = realm_id.as_uuid().as_u64_pair();
-    #[allow(clippy::cast_possible_truncation)] // masked to the table size below
+    #[allow(clippy::cast_possible_truncation)]
     let hash = (hi ^ lo) as usize;
     hash & (REALM_EPOCH_WINDOWS - 1)
 }
 
-/// Maximum entries in the in-process session cache (S12-F1).
 const SESSION_CACHE_MAX: usize = 4096;
 
-/// Most users a bulk import enqueues before it waits for their fsync (#536).
-///
-/// An enqueue can make the importing thread the group-commit leader, and the
-/// other writers wait for it until it waits too: a small chunk keeps that wait
-/// short, and one fsync still covers the whole chunk.
 const IMPORT_PIPELINE_DEPTH: usize = 64;
 
-/// Most users a restore enqueues before it waits for their fsync (#903).
-///
-/// The depth sets the users per fsync: at the live import's 64, users were
-/// the slowest member of a restore (about 7,000/s locally), while the other
-/// members share each fsync among [`WRITE_PIPELINE_DEPTH`] records. A restore
-/// stages users as fast as the other members stage records, so it takes their
-/// depth, and the same bound on how long it can hold the group-commit lead.
 const RESTORE_PIPELINE_DEPTH: usize = WRITE_PIPELINE_DEPTH;
 
-/// The rows that store one imported user, as `(key, value)` pairs.
 type ImportRows = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// One request of a bulk import chunk: its result, or the user whose write is
-/// enqueued and not yet durable.
 enum ImportSlot {
-    /// The request failed, or its write is durable.
     Done(Result<User, IdentityError>),
-    /// The user and its pending write (rows and `UserCreated` event).
     Pending(User, crate::audit::AuditPendingWrite),
 }
 
 impl ImportSlot {
-    /// Whether the enqueue of this write made the importing thread the
-    /// group-commit leader.
     fn leads_commit(&self) -> bool {
         matches!(self, Self::Pending(_, pending) if pending.handle.leads_commit())
     }
 }
 
-/// Persisted state for a pending email-verification token.
-///
-/// Stored under `email:verify:{sha256_hex_of_token}`. The plaintext
-/// token is never persisted — only its SHA-256 digest is used as the
-/// key. Verification is single-use: on success the entry is deleted.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StoredEmailVerification {
-    /// Stringified UUID of the user whose email is being verified.
     user_id: String,
-    /// Creation time in Unix microseconds.
     created_at_micros: i64,
-    /// Whether the token has already been consumed. Present for parity
-    /// with the magic-link record; `verify_email_token` also deletes the
-    /// entry outright on success.
     used: bool,
 }
 
-/// Tombstone written on `delete_user` to enforce the 90-day re-registration
-/// cooldown (A-20). Stored under `email:reserved:{email}`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StoredEmailReservation {
-    /// Unix microseconds when the account was deleted.
     reserved_at_micros: i64,
 }
 
-/// Tombstone written on `delete_organization` to enforce the post-delete slug
-/// cooldown window (A-5). Stored under `slug:org:{realm_uuid_bytes}:{slug}`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StoredSlugReservation {
-    /// The slug being held in cooldown.
     slug: String,
-    /// Unix microseconds when the cooldown expires.
     expires_at_micros: i64,
 }
 
-/// Pending email-address change record (A-19).
-///
-/// Written by `initiate_email_change`; consumed by `confirm_email_change`.
-/// Stored under `email:change:{sha256_hex_of_token}`. Single-use.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StoredEmailChangeToken {
-    /// Stringified UUID of the user requesting the change.
     user_id: String,
-    /// New address (normalized) awaiting verification.
     new_email: String,
-    /// Old address — needed by `confirm_email_change` to notify the
-    /// previous owner.
     old_email: String,
-    /// Creation time in Unix microseconds.
     created_at_micros: i64,
 }
 
-/// Per-subject sliding-window counter for `prompt=none` probes (A-37).
-///
-/// Stored under `rl:prompt_none:{user_uuid}` within the realm.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StoredPromptNoneTracker {
-    /// Number of probes recorded in the current window.
     count: u32,
-    /// Unix microseconds of the first probe in the current window.
     window_start_micros: i64,
 }
 
@@ -425,12 +288,14 @@ use crate::rbac::registry::{classify_scope_string, ScopeKind};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
 use crate::storage::StorageEngine;
 
+pub(super) mod aat;
 mod advisory_lock;
 pub(super) mod approval;
 mod audit_record;
 pub(crate) mod client_jwks;
 mod consent;
 mod control;
+pub(super) mod cross_realm;
 mod grant_family_revocation;
 mod id_token_keys;
 mod mfa_single_use;
@@ -445,14 +310,11 @@ mod scope_grant;
 mod search_merge;
 mod sharded_cache;
 mod single_use;
+pub(super) mod spiffe;
 mod start_up_window;
+pub(super) mod txn;
 mod user_search;
 mod user_walk;
-// Phase D engine modules
-pub(super) mod aat;
-pub(super) mod cross_realm;
-pub(super) mod spiffe;
-pub(super) mod txn;
 
 pub use start_up_window::StartUpWindow;
 
@@ -460,56 +322,20 @@ use audit_record::AuditGap;
 use retired_keys::KeyFamily;
 use sharded_cache::ShardedEpochMap;
 
-/// Context supplied to [`IdentityEngine::issue_tokens_with_context`] to
-/// influence which claims are embedded in the issued token pair.
-///
-/// All fields are optional. `Default::default()` produces a first-party,
-/// no-scope, no-org context that is equivalent to what the legacy
-/// `issue_tokens` call produced before this struct existed.
 #[derive(Clone, Debug, Default)]
 pub struct TokenIssuanceContext {
-    /// OAuth client the token is being issued for.
-    ///
-    /// `None` means a first-party session token (same sentinel as the
-    /// pre-context `issue_tokens` path).
     pub client_id: Option<crate::core::ClientId>,
-    /// Scopes that were granted for this token.
-    ///
-    /// Empty means no scope gating; all resolved permissions are included.
     pub granted_scopes: BTreeSet<String>,
-    /// Organization context (`oid` claim) to embed in the token.
-    ///
-    /// `None` means no org context.
     pub oid: Option<String>,
-    /// Optional RFC 8707 resource indicator. When present, the resource URI
-    /// is embedded in the access and refresh token `aud` claim and enables
-    /// audience-scoped scope resolution at token-issue time.
-    ///
-    /// `None` means no resource audience restriction.
     pub resource: Option<crate::core::Uri>,
-    /// RFC 7638 thumbprint of a DPoP key (RFC 9449) the caller validated on
-    /// the token request.
-    ///
-    /// When present, the access and refresh tokens carry `cnf.jkt` and the
-    /// grant family is bound to the key, so the refresh token rotates only
-    /// with a proof by the same key. `None` mints Bearer tokens.
     pub dpop_jkt: Option<String>,
 }
 
-/// Configuration for credential rate limiting.
-///
-/// Covers both per-account consecutive-failure lockout and per-IP sliding-window
-/// throttling. All values are configurable via `security.rate_limiting` in YAML.
 #[derive(Debug, Clone)]
 pub struct RateLimitConfig {
-    /// Maximum consecutive failed attempts before per-account lockout. Default: 5.
     pub max_failed_attempts: u32,
-    /// Per-account lockout duration in microseconds. Default: 300 s (5 min).
     pub lockout_duration_micros: i64,
-    /// Maximum failed logins from a single IP within the window before it is
-    /// blocked. Default: 10.
     pub ip_max_attempts: u32,
-    /// Per-IP sliding window length in microseconds. Default: 60 s.
     pub ip_window_micros: i64,
 }
 
@@ -517,77 +343,40 @@ impl Default for RateLimitConfig {
     fn default() -> Self {
         Self {
             max_failed_attempts: 5,
-            lockout_duration_micros: 5 * 60 * 1_000_000, // 5 minutes
+            lockout_duration_micros: 5 * 60 * 1_000_000,
             ip_max_attempts: 10,
-            ip_window_micros: 60 * 1_000_000, // 60 seconds
+            ip_window_micros: 60 * 1_000_000,
         }
     }
 }
 
-/// Configuration for session management.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
-    /// Session time-to-live in microseconds.
-    ///
-    /// Default: 24 hours (86,400,000,000 μs).
     pub ttl_micros: i64,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            // 24 hours in microseconds
             ttl_micros: 24 * 60 * 60 * 1_000_000,
         }
     }
 }
 
-/// Configuration for the identity engine.
 #[derive(Debug, Clone)]
 pub struct IdentityConfig {
-    /// Default status for newly created users.
     pub default_status: UserStatus,
-    /// Password hashing parameters.
     pub credential: CredentialConfig,
-    /// Session management parameters.
     pub session: SessionConfig,
-    /// Token issuance parameters.
     pub token: TokenConfig,
-    /// OIDC / OAuth 2.0 parameters.
     pub oidc: OidcConfig,
-    /// Rate limiting for credential verification.
     pub rate_limit: RateLimitConfig,
-    /// Periodic cleanup sweeper configuration.
     pub cleanup: crate::identity::cleanup::CleanupConfig,
-    /// Number of keys to delete per chunk in delete_realm cascade.
-    /// Defaults to 200. Applies both in sync and background mode.
     pub cascade_chunk_size: usize,
-    /// Realm item count above which delete_realm spawns a background task.
-    /// Below this threshold the cascade runs synchronously. Default: 1_000.
     pub cascade_background_threshold: usize,
-    /// A-5: Operator-configured list of slug names that are permanently reserved
-    /// and may never be used for org or realm slugs (e.g. `"admin"`, `"api"`).
-    ///
-    /// Defaults to an empty list; populated from `security.reserved_slugs` in
-    /// `hearth.yaml` at startup.  The list is normalised to lowercase at
-    /// startup so comparisons are case-insensitive.
     pub reserved_slugs: Vec<String>,
-    /// A-5: Duration (in seconds) for which a slug is reserved after the
-    /// org or realm that held it is deleted.
-    ///
-    /// Default: `30 * 86_400` (30 days).
     pub slug_cooldown_secs: u64,
-    /// AES-256-GCM key-encryption key (KEK) for protecting cryptographic key
-    /// material stored in the WAL at rest.
-    ///
-    /// When `None`, key bytes are stored unencrypted (legacy / dev mode).
-    /// When `Some`, every signing-key and DPoP-nonce-secret write is wrapped
-    /// in an HKEY envelope (see `key_encryption` module).  Existing plaintext
-    /// entries continue to be read transparently and are re-encrypted on the
-    /// next key rotation.
     pub key_encryption_key: Option<crate::identity::key_encryption::StorageKek>,
-    /// A-38: the deepest RFC 8693 `act` chain a token may carry, from
-    /// `security.max_act_chain_depth` (`1`–`32`, default `3`).
     pub max_act_chain_depth: u8,
 }
 
@@ -611,51 +400,33 @@ impl Default for IdentityConfig {
     }
 }
 
-/// The second factors a user holds that their realm can challenge.
-///
-/// One read of every factor store, so the login-path gate in
-/// `create_session` and `IdentityEngine::has_second_factor` cannot disagree
-/// about what counts (GA audit B4/B5).
 #[derive(Debug, Clone, Copy, Default)]
 struct HeldSecondFactors {
-    /// An enabled TOTP enrolment.
     totp: bool,
-    /// An email-OTP enrolment on a realm that offers `email_otp`.
     email_otp: bool,
-    /// A registered passkey on a realm that offers `webauthn`.
     webauthn: bool,
 }
 
 impl HeldSecondFactors {
-    /// Whether the user holds any second factor at all.
     fn any(self) -> bool {
         self.totp || self.email_otp || self.webauthn
     }
 
-    /// Whether the user holds a factor other than a passkey.
     fn any_besides_webauthn(self) -> bool {
         self.totp || self.email_otp
     }
 
-    /// Whether the user holds a factor other than email OTP.
     fn any_besides_email_otp(self) -> bool {
         self.totp || self.webauthn
     }
 }
 
-/// Tracks failed credential verification attempts for a single user.
 #[derive(Debug, Clone)]
 struct AttemptTracker {
-    /// Number of consecutive failed attempts.
     failed_count: u32,
-    /// Timestamp (Unix micros) of the most recent failure.
     last_failure_micros: i64,
 }
 
-/// How long `tracker`'s lockout still runs at `now_micros`, or `None` when it
-/// is not engaged (fewer than `max_attempts` failures, or the window has
-/// passed). Mirrors the refusal test in `check_rate_limit` /
-/// `check_mfa_rate_limit`.
 fn remaining_lockout(
     tracker: &AttemptTracker,
     max_attempts: u32,
@@ -673,20 +444,8 @@ fn remaining_lockout(
         .map(std::time::Duration::from_micros)
 }
 
-/// Prunes stale entries from an in-memory rate-tracker `HashMap`.
-///
-/// Removes all entries whose `last_failure_micros` is strictly before
-/// `cutoff_micros`. Returns the number of entries removed.
-///
-/// Called from `EmbeddedIdentityEngine::sweep_expired` after the storage
-/// sweep to bound memory growth in the five in-memory rate-tracker maps.
-/// How long a per-account failure count below the lockout threshold is kept
-/// with no new failure (#581). After that the account starts again from zero,
-/// as it does after a successful sign-in. A count at or above the threshold is
-/// kept: after the lockout ends, the next wrong password locks it again.
 const FAILURE_MEMORY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
-/// Reads one stored tracker blob: `(failed_count, last_failure_micros)`.
 fn parse_blob(value: &[u8]) -> Option<(u32, i64)> {
     let blob = serde_json::from_slice::<serde_json::Value>(value).ok()?;
     let failed_count = blob["failed_count"].as_u64().map(|v| v as u32)?;
@@ -694,8 +453,6 @@ fn parse_blob(value: &[u8]) -> Option<(u32, i64)> {
     Some((failed_count, last_failure_micros))
 }
 
-/// Whether `tracker` is a count below `max_attempts` whose last failure is at
-/// least [`FAILURE_MEMORY_MICROS`] before `now_micros`.
 fn failure_count_is_forgotten(
     tracker: &AttemptTracker,
     max_attempts: u32,
@@ -705,9 +462,6 @@ fn failure_count_is_forgotten(
         && now_micros.saturating_sub(tracker.last_failure_micros) >= FAILURE_MEMORY_MICROS
 }
 
-/// Removes the entries of `map` whose key starts with `prefix` and whose count
-/// is forgotten (see [`failure_count_is_forgotten`]). Returns how many it
-/// removed.
 fn forget_failure_counts(
     map: &mut HashMap<String, AttemptTracker>,
     prefix: &str,
@@ -727,450 +481,95 @@ fn prune_rate_tracker(map: &mut HashMap<String, AttemptTracker>, cutoff_micros: 
     before.saturating_sub(map.len() as u64)
 }
 
-/// The at-rest shape of a realm's SAML signing key: the RSA private key and
-/// the self-signed certificate that advertises it in SP metadata.
-///
-/// Persisted at `realm:saml_key:{realm}` under the system realm, sealed under
-/// the node's KEK. The backup exporter reads the *unsealed* form and the
-/// importer re-seals it under the destination's KEK — a sealed blob copied
-/// verbatim into another deployment is ciphertext nobody there can open.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SamlStoredKey {
-    /// PKCS#8 DER private key bytes.
     pub(crate) pkcs8: Vec<u8>,
-    /// DER-encoded self-signed certificate.
     pub(crate) cert: Vec<u8>,
 }
 
-/// A retiring per-realm signing key still inside its rotation grace period.
-///
-/// `deadline_secs` is the Unix-seconds instant (from the storage key encoded by
-/// [`keys::encode_realm_retiring_key`]) after which the key MUST NOT be used to
-/// verify a signature. Cached with the key material so `validate_token` can
-/// filter expired entries against the current clock without re-scanning storage
-/// (HEA-2090).
 #[derive(Clone)]
 struct RetiringSigningKey {
-    /// Unix-seconds instant after which this key is no longer accepted.
     deadline_secs: u64,
-    /// The retiring key material.
     key: Arc<SigningKey>,
 }
 
-/// Embedded identity engine backed by a `StorageEngine`.
-///
-/// Manages user CRUD operations with email uniqueness enforcement,
-/// input validation, and Unicode normalization. Supports multi-tenancy
-/// with per-realm signing keys and configuration.
 pub struct EmbeddedIdentityEngine {
-    /// The underlying storage engine.
     storage: Arc<dyn StorageEngine>,
-    /// Injectable clock for deterministic testing.
     clock: Arc<dyn Clock>,
-    /// Engine configuration (global defaults, overridable per-realm).
     config: IdentityConfig,
-    /// Claims-based RBAC engine used to resolve effective permissions
-    /// at token-issue time. See `openspec/specs/rbac-model/spec.md`.
     rbac: Arc<dyn crate::rbac::RbacEngine>,
-    /// Audit engine for recording security-critical mutations.
-    ///
-    /// Best-effort for non-destructive operations; returns
-    /// `AuditFailure` for destructive operations when appending fails.
     audit: Arc<dyn AuditEngine>,
-    /// Pre-computed dummy hash for timing-oracle prevention.
-    ///
-    /// When `verify_password` is called for a nonexistent user or missing
-    /// credential, we verify against this dummy hash so the response time
-    /// is indistinguishable from a real failed verification.
     dummy_hash: String,
-    /// Per-realm dummy hashes, keyed by realm.
-    ///
-    /// A realm that tunes `password_memory_cost` or `password_time_cost` makes
-    /// its real verifications cost more than the engine-wide dummy, so an
-    /// absent account answered measurably faster than a present one — measured
-    /// at +88 ms (audit 2026-08-28 §4.17#4). The dummy must cost what that
-    /// realm's real credentials cost.
-    ///
-    /// Cached because computing the dummy is itself an Argon2 hash: computing
-    /// one per attempt would make the absent-account arm cost *twice* a real
-    /// verification, replacing the oracle with its mirror image.
     dummy_hashes: Mutex<std::collections::HashMap<RealmId, String>>,
-    /// Per-node rate limiter for `OrphanedReferenceSkipped` audit events.
     orphan_audit: orphan_audit::OrphanAuditLimiter,
-    /// Per-node memo for SCIM `startIndex` paging of users (#644): where each
-    /// recent page ended, so the next page in sequence starts there.
     scim_page_memo: scim_paging::PositionMemo,
-    /// Default Ed25519 signing key for JWT token issuance (Phase 0 compat).
     signing_key: Arc<SigningKey>,
-    /// Per-realm Ed25519 signing keys, lazily loaded from storage.
-    ///
-    /// Each realm gets its own key pair so tokens from one realm cannot
-    /// validate in another.
-    ///
-    /// Hot-path readers call `load()` — one epoch-pinned load, no lock.
-    /// Writers `rcu()` only the affected shard; realm key ops are rare.
-    /// Wrapped in `Arc` so background delete tasks can hold a reference.
-    /// Sharded (HEA-1772) so an insert clones ~`1/N` of the map, not all of it.
     realm_signing_keys: Arc<ShardedEpochMap<RealmId, Arc<SigningKey>>>,
-    /// Per-realm retiring signing keys within their rotation grace period.
-    ///
-    /// After [`rotate_realm_signing_key`](Self::rotate_realm_signing_key) the
-    /// previous key is retained (with a `now + grace_period` deadline) so
-    /// tokens minted before the rotation keep validating until the grace period
-    /// ends — matching what `realm_jwks` advertises to third-party verifiers
-    /// (HEA-2090).
-    ///
-    /// Each cache entry is the full retiring-key set for a realm, cached
-    /// alongside `realm_signing_keys` so `validate_token` need not re-scan
-    /// storage per call. The active key is tried first; retiring keys are only
-    /// consulted when the active key fails to verify. Entries are cached with
-    /// their deadline and filtered by the current clock at read time, so an
-    /// expired retiring key is never accepted even before the cache entry is
-    /// invalidated. Invalidated on rotation and realm delete.
     realm_retiring_keys: Arc<ShardedEpochMap<RealmId, Arc<Vec<RetiringSigningKey>>>>,
-    /// Per-realm RSA keys that sign RS256 ID tokens (task 26.55), lazily
-    /// loaded. A realm is absent until a client in it selects RS256.
-    ///
-    /// Guarded by the same `realm_key_epoch` as `realm_signing_keys`, so a
-    /// rotation on any node evicts both key families together.
     realm_id_token_rsa_keys: Arc<ShardedEpochMap<RealmId, Arc<tokens::RsaIdTokenSigningKey>>>,
-    /// Per-realm retiring RSA ID-token keys still inside their rotation grace
-    /// period — the RS256 twin of `realm_retiring_keys`.
     realm_id_token_rsa_retiring_keys:
         Arc<ShardedEpochMap<RealmId, Arc<Vec<id_token_keys::RetiringRsaIdTokenKey>>>>,
-    /// Per-realm rotation epoch guarding the `realm_signing_keys` cache-miss
-    /// fill against a racing rotation (HEA-2096).
-    ///
-    /// `get_or_load_realm_signing_key` is an unsynchronised get-miss-load-insert:
-    /// a `rotate_realm_signing_key` that lands between the storage read and the
-    /// cache insert would otherwise have its `remove()` overwritten by the
-    /// loser's now-stale value, leaving the engine signing new tokens with the
-    /// key that was just retired until the *next* invalidation. Rotation bumps
-    /// this counter (under `realm_ops_lock`) before it clears the cache; the
-    /// miss path snapshots it before the storage read and, if it moved by the
-    /// time the load completes, discards its own insert so the next reader
-    /// reloads the freshly-rotated key. No lock and no cost on the cache-hit
-    /// hot path — only cache misses read the epoch.
     realm_key_epoch: Arc<ShardedEpochMap<RealmId, u64>>,
-    /// Keeps the control caches (`realm_status_cache`, `revoked_jti_cache`,
-    /// `blocked_dpop_jkt_cache`) coherent with storage.
-    ///
-    /// Each of those caches decides a control authoritatively on the
-    /// validation path and is written directly only by the node that served
-    /// the mutating request. A kill-switch thrown on one node therefore did
-    /// not bind on any other until that node restarted, while its own storage
-    /// already held the row that said so (audit 2026-08-28 §4.1 objection,
-    /// §4.16#5, §4.19#12; `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/follower-bypass-enumeration-2026-09-21.md`).
-    /// Every control write now bumps a replicated control epoch, and a node
-    /// whose caches trail it reloads them on a background thread. Validation
-    /// only compares epochs and signals that thread; it never takes a lock or
-    /// waits for a reload. See [`control`] for the ordering argument.
     control: Arc<control::ControlPlane>,
-    /// The background reloader and bump threads, joined when the engine drops so no thread
-    /// outlives the storage handle it reads.
     control_worker: Vec<std::thread::JoinHandle<()>>,
-    /// Micros timestamp before which the hot path skips control-epoch
-    /// reconciliation.
-    ///
-    /// Reconciling an epoch costs a storage read, and the validation hot path
-    /// may perform none. This bounds how often it pays for the (global)
-    /// control epoch. See [`Self::sync_epochs_debounced`] and
-    /// [`EPOCH_SYNC_INTERVAL_MICROS`].
     epoch_sync_after: AtomicI64,
-    /// Per-realm debounce windows for the signing-key epoch, indexed by
-    /// [`realm_epoch_window`] (audit GA 2026-09-28 M5).
-    ///
-    /// The key epoch is per realm, and sharing `epoch_sync_after` meant only
-    /// the realm of the request that won the window was reconciled: a busy
-    /// realm starved a quiet one whose key another node had revoked. Fixed
-    /// size and allocated once, so the hot path allocates nothing to use it.
     realm_epoch_due: Box<[AtomicI64]>,
-    /// Lock-free realm status cache for the `validate_token` hot path.
-    ///
-    /// Populated at startup and updated on every realm CRUD operation.
-    /// `validate_token` reads with `load()` — no lock, no storage call.
-    /// Writers (`create_realm`, `update_realm`, `delete_realm`) use `rcu()`.
-    /// Wrapped in `Arc` so background delete tasks can hold a reference.
     realm_status_cache: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
-    /// Per-realm RSA signing keys used for SAML metadata + response signing.
-    ///
-    /// Lazily loaded. Regeneration happens only on first SAML operation in
-    /// a realm that has no prior key — not on every startup.
-    ///
     // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
     realm_saml_keys: Mutex<HashMap<String, Arc<crate::identity::tokens::RsaSigningKey>>>,
-    /// Per-user failed attempt trackers for rate limiting.
-    ///
-    /// Key is `(RealmId, UserId)` serialized as a string to avoid
-    /// requiring `Hash` on the newtype wrappers.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Per-user failed MFA attempt trackers (separate from password rate limiting).
-    ///
-    /// Stricter limits: 5 attempts, 5-minute lockout. Key format: `mfa:{realm}:{user}`.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     mfa_attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Cached per-realm MFA at-rest DEK (32-byte random key, HEA-1724).
-    ///
-    /// Decoupled from the signing key so signing-key rotation cannot invalidate
-    /// TOTP blobs.  Lazy-initialized on first MFA operation per realm; never
-    /// evicted (realm IDs are stable and the key is write-once).
-    ///
     // INVARIANT: guard released before method returns; no .await in scope.
     mfa_dek_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
-    /// Per-email magic link rate trackers.
-    ///
-    /// Limits the number of magic link requests per email per hour.
-    /// Key format: `magic:{realm}:{email}`.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     magic_link_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Per-email password reset rate trackers.
-    ///
-    /// Limits the number of password reset requests per email per hour.
-    /// Key format: `reset:{realm}:{email}`.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     password_reset_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Per-email self-registration rate trackers.
-    ///
-    /// Limits the number of registration attempts per email per hour.
-    /// Key format: `reg-email:{realm}:{email}`.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     registration_email_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Per-IP self-registration rate trackers.
-    ///
-    /// Limits the number of registration attempts per source IP per hour,
-    /// across all realms and emails.
-    /// Key format: raw IP string.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Per-IP login rate trackers for credential-stuffing protection.
-    ///
-    /// Counts failed login attempts per source IP per realm within a sliding
-    /// window. Keyed by `"{realm_uuid}:{ip}"` so attacks on one realm do
-    /// not affect legitimate users on another.
-    ///
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     ip_login_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    /// Pending `WebAuthn` challenges awaiting completion.
     webauthn_challenges: WebAuthnChallengeStore,
-    /// Per-user locks for serializing concurrent `create_session` calls.
-    ///
-    /// Prevents TOCTOU races when enforcing `max_concurrent_sessions`: the
-    /// read (count live sessions) and the write (create or evict + create)
-    /// must be atomic per user. Key format: `"{realm_uuid}:{user_uuid}"`.
-    ///
-    /// Refcount-reclaimed (see [`advisory_lock`]): one entry per user with a
-    /// `create_session` in progress, not one per user who ever signed in
-    /// (#581).
-    ///
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     session_limit_locks: advisory_lock::AdvisoryLockMap,
-    /// Per-realm locks for atomic JTI check-and-consume in the JWT Bearer grant.
-    ///
-    /// Eliminates the TOCTOU window between `storage.get` and `storage.put`
-    /// in replay prevention.
-    ///
-    /// Refcount-reclaimed (see [`advisory_lock`]): one entry per realm that a
-    /// holder is using, not one per realm ID ever locked (#581).
-    ///
     // INVARIANT: inner (per-realm) guard held only across the sync JTI check-and-consume window; no .await in scope.
     jti_locks: advisory_lock::AdvisoryLockMap,
-    /// Per-token-hash locks for single-use enforcement of magic-link and
-    /// password-reset tokens.
-    ///
-    /// Eliminates the TOCTOU race between the `get` (reads `used=false`) and
-    /// the `put` (writes `used=true`). Without this lock two concurrent
-    /// requests for the same token can both pass the `used` check before
-    /// either writes back. Key: hex-encoded SHA-256 of the raw token.
     token_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// Per-request-id advisory lock for approval CAS state transitions.
-    ///
-    /// Eliminates the TOCTOU race in `approve_approval_request_inner`:
-    /// two concurrent `approve` calls could both read `Pending` before either
-    /// writes `Approved`, causing double capability-token issuance. Applies
-    /// equally to concurrent `deny` calls. The outer map guard is released
-    /// before acquiring the per-request inner lock so different request IDs
-    /// never contend.
-    ///
     // INVARIANT: outer guard released in scoped block before inner per-request lock is acquired.
     // INVARIANT: inner (per-request) guard held only across the sync read-check-mint-write window; no .await in scope.
     approval_locks: advisory_lock::AdvisoryLockMap,
-    /// Per-`(realm_id, txn_id)` advisory lock for single-use enforcement in
-    /// `issue_transaction_token_inner`.
-    ///
-    /// Eliminates the TOCTOU race between the guard read (`storage.get`) and
-    /// the guard write (`storage.put`) in that function: two concurrent
-    /// requests with the same `txn_id` could both pass the `get` check before
-    /// either writes the used marker, resulting in two independently valid
-    /// transaction tokens from one authorization. Key format:
-    /// `"{realm_uuid}:{txn_id}"` so locks are realm-scoped.
-    ///
     // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
     // INVARIANT: inner (per-txn) guard held only across the sync guard-read + sign + guard-write; no .await in scope.
     txn_locks: advisory_lock::AdvisoryLockMap,
-    /// Serializes realm-record lifecycle mutations (create/update/delete).
-    ///
-    /// Realm ops are not on the hot path, and a realm record and its
-    /// signing key MUST move together to avoid an orphaned "live realm
-    /// with no JWKS" state. A single coarse mutex is the simplest way to
-    /// guarantee atomicity of the record+key pair under concurrent
-    /// callers; a finer-grained per-realm lock could come later if
-    /// contention ever becomes measurable.
-    ///
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     realm_ops_lock: Mutex<()>,
-    /// Serializes org slug reservation and invitation acceptance.
-    ///
-    /// Guards the check-then-write sequence in create_organization and
-    /// accept_invitation so two concurrent callers cannot both win the
-    /// same slug or both accept the same invitation token.
-    ///
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
     org_write_lock: Mutex<()>,
-    /// Serializes the merges of the trigram search index (#644): the merger
-    /// assigns docids from a stored counter, so two merges must not run at
-    /// once. The guarded map holds the outbox cursor of each realm: the last
-    /// outbox key that a merge applied (#870).
     search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
-    /// HIBP k-anonymity breach-check client.
-    ///
-    /// Shared across all password-set/-change operations. Uses an injectable
-    /// transport so tests can stub out network I/O.
     hibp: Arc<crate::identity::hibp::HibpClient>,
-    /// Pre-token enrichment webhook client (HEA-1324, Gap C-3).
-    ///
-    /// Called before access token issuance when the realm has
-    /// `pre_token_webhook` configured. Uses an injectable transport so tests
-    /// can stub out network I/O without a real HTTP server.
     pre_token_client: Arc<crate::identity::pre_token_webhook::PreTokenWebhookClient>,
-    /// Approval webhook delivery client (Phase C.5, M7).
-    ///
-    /// Delivers `ApprovalWebhookPayload` when an approval request is created.
-    /// Injectable via `with_approval_transport` so tests capture deliveries
-    /// in-process without a real HTTP server.
     approval_client: Arc<crate::identity::approval_notifier::ApprovalWebhookClient>,
-    /// Session-version store for the `sv` claim (HEA-930).
-    ///
-    /// Provides bump, delta-feed, and snapshot operations on the `ssv:` key
-    /// namespace. Shared with the `SvBumper` trait implementation so the RBAC
-    /// engine can trigger bumps without importing from the identity layer.
     sv_store: Arc<SessionVersionStore>,
-    /// In-process session cache for the `validate_token` hot path (S12-F1).
-    ///
-    /// Key: `(RealmId, SessionId)`. Value: `Arc<Session>`.
-    /// Hot-path readers call `load()` — one epoch-pinned load, no lock, no I/O.
-    /// Writers use `rcu()` on `persist_session`. Bounded to [`SESSION_CACHE_MAX`].
     session_cache: Arc<control::SessionCache>,
-    /// Generation guarding [`Self::session_cache`] cache-miss fills against a
-    /// racing revocation, eviction or flush; see [`Self::get_session_arc`].
     session_cache_gen: Arc<AtomicU64>,
-    /// In-process token claims cache for the `validate_token` hot path (S12-F2).
-    ///
-    /// Key: SHA-256(`token_bytes`) as `[u8; 32]`. Value: `Arc<TokenClaims>`.
-    /// Eliminates `serde_json` allocation for repeated validations of the same
-    /// access token. Hot-path readers call `get()`. Bounded to
-    /// `config.token.claims_cache_max`; a full cache evicts expired then
-    /// soonest-to-expire entries rather than refusing inserts (HEA-1990).
     token_claims_cache: Arc<control::ClaimsCache>,
-    /// Monotonic generation counter guarding [`Self::token_claims_cache`]
-    /// against a flush-vs-in-flight-verify TOCTOU (HEA-2097).
-    ///
-    /// `validate_token`'s cache-miss branch performs an unsynchronised
-    /// verify-then-insert: a `flush_token_claims_cache` (from an emergency
-    /// `grace: 0` rotation or a realm delete) that lands *after* the verify but
-    /// *before* the insert would otherwise fail to cut off that just-verified
-    /// token, leaving it accepted until its own `exp`. Each flush bumps this
-    /// counter; the miss path snapshots it before the signature verify and the
-    /// insert discards itself if the counter moved by the time it runs, so a
-    /// raced insert can never re-memoize a token past the flush that was meant
-    /// to revoke it. No hot-path cost: only cache misses read the counter, and
-    /// the cache-hit read path is untouched. This is the claims-cache twin of
-    /// the `realm_key_epoch` guard on the signing-key cache.
     token_claims_cache_gen: Arc<AtomicU64>,
-    /// Per-realm DPoP nonce HMAC secrets (https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/AGENT_AUTH.md §13.2).
-    ///
-    /// Lazily populated: first call for a realm loads or generates the secret
-    /// from storage, subsequent calls return the cached value. The underlying
-    /// storage key is `agt:dpop:nonce-secret` in the realm's namespace.
-    ///
     // INVARIANT: guard released before any I/O or storage call.
     dpop_nonce_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
-    /// Hot-path DPoP JKT blocklist projection (§10.4).
-    ///
-    /// Key: JWK thumbprint string. Present = blocked; absent = allowed.
-    ///
-    /// Populated at startup by scanning `agt:dpop:block:jkt:*` across all realms.
-    /// Updated by `block_dpop_jkt` / `unblock_dpop_jkt`; each write `rcu()`s a
-    /// single shard. Modelled as a set via `V = ()`.
-    /// Hot-path readers call `contains_key()` — one epoch-pinned load, no lock, no syscall.
     blocked_dpop_jkt_cache: Arc<ShardedEpochMap<String, ()>>,
-    /// Hot-path JTI revocation projection (§10.5).
-    ///
-    /// Key: `"{realm_uuid}:{jti}"`. Value: expiry (Unix seconds); `i64::MAX`
-    /// for entries written before this projection existed (stored as `b"1"`).
-    ///
-    /// Populated at startup by scanning `oauth:revjti:*` across all realms.
-    /// Updated whenever a sessionless token is revoked; each write `rcu()`s a
-    /// single shard (HEA-1772) rather than cloning the whole projection.
-    /// Hot-path readers call `contains_key()` — one epoch-pinned load, no lock, no syscall.
-    ///
-    /// Expired entries remain until the next per-shard eviction sweep; an
-    /// expired token is rejected by the `exp` claim check before we reach this
-    /// cache, so stale entries are harmless.
     revoked_jti_cache: Arc<ShardedEpochMap<String, i64>>,
     // INVARIANT: guard released before method returns; no .await in scope.
     agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor,
-    /// Per-code-hash advisory lock for single-use enforcement of authorization codes.
-    ///
-    /// Eliminates the TOCTOU race between the `get` (reads the stored code) and
-    /// the `delete` (consumes it). Without this lock, two concurrent requests for
-    /// the same code can both load it before either deletes it, resulting in two
-    /// successful exchanges. Callers hold this lock across the entire
-    /// get → validate → delete → issue-tokens sequence. Key: SHA-256 hex of the
-    /// raw code value (same value used as the storage key via `encode_oauth_code`).
-    ///
     // INVARIANT: outer guard released in scoped block before inner per-code lock is acquired.
     // INVARIANT: inner (per-code) guard held only across the sync load + validate + delete window; no .await in scope.
     code_exchange_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// Per-`(realm, session)` advisory lock serialising every
-    /// read-modify-write of a session row (audit GA 2026-09-28 B7).
-    ///
-    /// `refresh_session` and `revoke_session` each load the row, change it and
-    /// write it back. Unserialised, a refresh that loaded the live row before
-    /// a revocation wrote it back un-revoked afterwards. Held only across the
-    /// synchronous load → modify → persist (cache update included); never
-    /// across an `.await`, and never while taking a grant-family lock.
     session_row_locks: advisory_lock::AdvisoryLockMap,
-    /// Per-`(realm, fid)` advisory lock serializing grant-family rotation.
-    ///
-    /// Without it, `rotate_grant_family` is an unsynchronised read-modify-write:
-    /// two concurrent presentations of the same refresh token both pass the
-    /// current-hash check and both mint a pair, and whichever caller's family
-    /// write lands last silently invalidates the other winner's refresh token
-    /// (audit 2026-08-28 §4.16#1). Callers hold this lock across the entire
-    /// load → hash-check → issue → rotate-write sequence.
-    ///
-    /// Refcount-reclaimed (see [`advisory_lock`]): one entry per family that
-    /// a holder is using, not one per family ever locked (#445).
-    ///
     // INVARIANT: inner (per-family) guard held only across the sync rotation window; no .await in scope.
     grant_family_locks: advisory_lock::AdvisoryLockMap,
-    /// Per-code advisory lock serializing one-time-code redemption.
-    ///
-    /// Every one-time-code verifier is an unsynchronised read-modify-write:
-    /// load the record, check it, write the consumed record back. Without this
-    /// lock two concurrent submissions of the same TOTP, recovery, SMS-OTP or
-    /// email-OTP code both load the not-yet-consumed record and both succeed
-    /// (audit 2026-08-28 §4.18#4). Callers hold this lock across the entire
-    /// load → verify → consume-write sequence. Key: see
-    /// [`Self::mfa_state_lock_key`] and [`Self::pending_otp_lock_key`].
-    ///
     // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
     // INVARIANT: inner (per-code) guard held only across the sync verify window; no .await in scope.
     otp_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -1184,39 +583,10 @@ impl std::fmt::Debug for EmbeddedIdentityEngine {
     }
 }
 
-/// Node-local projection maintenance for writes applied by the Raft state
-/// machine (audit 2026-08-28 §4.16#5).
-///
-/// On a follower, a sessionless-token revocation arrives only as a raw
-/// `oauth:revjti:` storage write, and a control asserted on another node only
-/// as a new control-epoch row. These callbacks project the first into the
-/// revoked-JTI cache and hand the second to the control-cache reloader.
-///
-/// They run on the state machine's apply path on EVERY node — the leader's own
-/// writes come back through here too — so they MUST NOT write to storage: a
-/// write is a Raft proposal, and a proposal made from inside an apply waits for
-/// that same apply (on the leader, a self-deadlock until `write_timeout`; a
-/// revocation took 10 s and then failed after its row had committed). Nothing
-/// here writes, proposes, or waits on I/O; the only lock taken is the control
-/// journal's, which is held for in-memory work alone.
 impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
-        // The RBAC decision cache is invalidated by a per-realm generation
-        // counter that only the node serving the mutation bumps, so a role or
-        // permission revoked on the leader kept resolving on every follower
-        // (task 23.16, `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/cluster-ga-readiness-2026-09-21.md` B-6).
-        // The identity engine is the node's single replicated-write observer,
-        // so it forwards the row; the RBAC engine decides whether it cares.
         self.rbac.on_replicated_row(realm_id, key);
-        // The audit engine caches each realm's signed chain head and prefers
-        // it over the persisted one, so leader-to-follower-to-leader flapping
-        // forks the HMAC chain (task 26.47). Same shape as the RBAC forward:
-        // the identity engine is this node's single observer and the audit
-        // engine decides whether it cares about the key.
         self.audit.on_replicated_row(realm_id, key);
-        // The replicated control epoch: another node (or, on the leader, this
-        // one) asserted a control. The reloader decides whether this node's
-        // caches already reflect it.
         if keys::is_system_realm(realm_id) && key == keys::encode_control_epoch().as_slice() {
             match crate::storage::decode_u64_counter(Some(value)) {
                 Ok(epoch) => self.control.signal(epoch),
@@ -1224,10 +594,6 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
             }
             return;
         }
-        // A signing-key rotation on another node. Without this arm a follower
-        // learned of it only from the debounced read on the validation path
-        // (audit GA 2026-09-28 M5). In-memory invalidation only; on the node
-        // that rotated, the local epoch already matches and this is a no-op.
         if keys::is_system_realm(realm_id) {
             if let Some(rotated) = keys::parse_realm_key_epoch_realm(key) {
                 if let Ok(epoch) = <[u8; 8]>::try_from(value).map(u64::from_le_bytes) {
@@ -1239,8 +605,6 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
-            // Cache projection only: no epoch bump (see the impl docs). The
-            // node that served the revocation bumped the epoch itself.
             self.control.apply(
                 Some(control::ControlOp::RevokeJti {
                     key: control::revoked_jti_cache_key(realm_id, &jti),
@@ -1252,15 +616,11 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     }
 
     fn on_replicated_delete(&self, realm_id: &RealmId, key: &[u8]) {
-        // A role unassignment reaches a follower as a delete, not a put, so
-        // this arm carries the same forward as `on_replicated_put`.
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
-            // Through the control plane like every other cache change, so a
-            // reload that scanned before this delete cannot resurrect it.
             self.control.apply(
                 Some(control::ControlOp::ForgetJti {
                     key: control::revoked_jti_cache_key(realm_id, &jti),
@@ -1271,8 +631,6 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     }
 
     fn on_leadership_acquired(&self) {
-        // Only a flag and an unpark: the control plane's bump thread makes the
-        // bump (a storage write must not run on the Raft watch task).
         self.control.on_leadership_acquired();
     }
 
@@ -1282,16 +640,6 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.rbac.on_replicated_snapshot();
         self.audit.on_replicated_snapshot();
-        // The whole key-space was replaced: rebuild every control cache. This
-        // runs on the blocking pool (see the state machine), so reloading
-        // inline is fine. The snapshot may carry a lower control epoch than
-        // this node had recorded, so the reload re-bases the epoch
-        // bookkeeping on it. It reads `store`, not the gated storage: the
-        // read gate refuses every read for the whole install, and must not
-        // reopen before the caches show the snapshot (OpenSpec change
-        // `cluster-read-fencing`, R4). On failure the install fails and the
-        // gate stays closed; a reset reload is queued for the background
-        // reloader all the same.
         self.control.reload_after_reset(store).map_err(|e| {
             tracing::error!(
                 error = %e,
@@ -1304,8 +652,6 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
 
 impl Drop for EmbeddedIdentityEngine {
     fn drop(&mut self) {
-        // Stop and join the reloader so it never outlives this engine's
-        // storage handle (a restart in the same process reopens the store).
         self.control.shutdown();
         for worker in std::mem::take(&mut self.control_worker) {
             let _ = worker.join();
@@ -1314,10 +660,6 @@ impl Drop for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    /// The realm's claim-profile mappings, without any mapping that targets a
-    /// Tier 1 claim. Config load refuses such a mapping, but a profile can
-    /// reach the engine without that check; core issuance alone writes Tier 1
-    /// claims (custom-permissions "Tier 1 claim names are reserved").
     fn claim_profile_overrides(
         &self,
         realm_id: &RealmId,
@@ -1382,17 +724,10 @@ impl EmbeddedIdentityEngine {
         let permissions = Self::claim_vector(claims.get("permissions"));
         claims.remove("roles");
         claims.remove("groups");
-        // `permissions` is Tier 1 too: the built-in mapping above is its only
-        // source. No other Tier 1 name may leave the profile.
         claims.retain(|name, _| !crate::rbac::registry::TIER1_CLAIMS.contains(&name.as_str()));
         (roles, groups, permissions, claims)
     }
 
-    /// Fires the pre-token enrichment webhook for a realm (if configured) and
-    /// returns extra claims to merge into the access token.
-    ///
-    /// Returns `Ok(extra)` on success (may be empty), respects the realm's
-    /// `on_error` policy on transport failure.
     pub(super) fn fire_pre_token_webhook(
         &self,
         realm_id: &RealmId,
@@ -1466,7 +801,6 @@ impl EmbeddedIdentityEngine {
         client: &OAuthClient,
         raw_scope: &str,
     ) -> Result<(), IdentityError> {
-        // RFC 6749 §3.3 character validation (must come first — gate all paths)
         validation::validate_scope_tokens(raw_scope)?;
         let requested: Vec<&str> = raw_scope
             .split_whitespace()
@@ -1480,16 +814,10 @@ impl EmbeddedIdentityEngine {
             });
         }
         for scope in requested {
-            // OIDC standard scopes (openid, profile, email, phone, address,
-            // offline_access) are protocol-level. They are always legal
-            // regardless of `declared_scopes` and are exempt from the
-            // ThirdParty-permission prohibition.
             if classify_scope_string(scope) == Some(ScopeKind::OidcStandard) {
                 continue;
             }
 
-            // Non-OIDC scopes must be in declared_scopes when the client
-            // has a non-empty declared set.
             if !client.declared_scopes().is_empty()
                 && !client
                     .declared_scopes()
@@ -1514,9 +842,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records [`AuditAction::MfaRequirementChanged`] when `realm`'s MFA
-    /// requirement differs from `previous` — the realm-update half of the
-    /// audit the spec `mfa-policy` asks for.
     fn audit_realm_mfa_change(
         &self,
         realm_id: &RealmId,
@@ -1531,8 +856,6 @@ impl EmbeddedIdentityEngine {
         self.record_mfa_requirement_changed(realm_id, audit_ctx.map(|c| &c.actor), previous, now)
     }
 
-    /// Records [`AuditAction::MfaRequirementChanged`] for a realm whose MFA
-    /// requirement went from `old` to `new` (spec `mfa-policy`).
     fn record_mfa_requirement_changed(
         &self,
         realm_id: &RealmId,
@@ -1553,18 +876,12 @@ impl EmbeddedIdentityEngine {
         )?)
     }
 
-    /// Suspends an agent and records `AgentSuspended` with `audit_ctx`: the
-    /// admin who asked, or the system and the signal that caused it (#621).
     fn suspend_agent_audited(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
         audit_ctx: Option<&crate::audit::AuditContext>,
     ) -> Result<Agent, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5). `revoke_agent` and `delete_agent` have
-        // always had this guard; suspend/reactivate did not, and task 26.11
-        // exposed both over HTTP.
         self.require_active_realm(realm_id)?;
         let mut agent = IdentityEngine::get_agent(self, realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
@@ -1595,10 +912,6 @@ impl EmbeddedIdentityEngine {
         Ok(agent)
     }
 
-    /// Creates a new identity engine, constructing a fresh
-    /// [`crate::rbac::EmbeddedRbacEngine`] sharing the same storage and
-    /// clock. Convenience for tests and benches that don't need to hold
-    /// a separate handle to the RBAC engine.
     pub fn new(
         storage: Arc<dyn StorageEngine>,
         clock: Arc<dyn Clock>,
@@ -1611,12 +924,6 @@ impl EmbeddedIdentityEngine {
         Self::with_rbac(storage, clock, config, rbac, audit)
     }
 
-    /// Creates a new identity engine wired to an explicit RBAC engine.
-    ///
-    /// Production wiring (where the rbac engine is shared with admin
-    /// surfaces) should use this constructor. Generates an Ed25519
-    /// signing key and pre-computes a dummy Argon2id hash on construction
-    /// for timing-oracle prevention during password verification.
     pub fn with_rbac(
         storage: Arc<dyn StorageEngine>,
         clock: Arc<dyn Clock>,
@@ -1626,9 +933,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Self, IdentityError> {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
         let kek = config.key_encryption_key.as_ref().map(|k| k.as_bytes());
-        // Must run before any signing key is read: it converts the legacy
-        // plaintext rows a pre-KEK boot left behind, after which the read
-        // paths refuse unenveloped material (audit 2026-08-28 §4.15#7).
         Self::enroll_store_in_key_encryption(&storage, kek)?;
         let signing_key = Arc::new(Self::load_or_persist_global_signing_key(&storage, kek)?);
         let mut engine =
@@ -1641,8 +945,6 @@ impl EmbeddedIdentityEngine {
         Ok(engine)
     }
 
-    /// The engine's fields over `storage`, with empty caches and no control
-    /// worker. [`Self::with_rbac`] and [`Self::read_view`] build on it.
     fn assemble(
         storage: Arc<dyn StorageEngine>,
         clock: Arc<dyn Clock>,
@@ -1741,11 +1043,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Passes every entry under `prefix` in `realm_id` to `each`, in key
-    /// order, one at a time, until the range ends or `each` breaks.
-    ///
-    /// The backup export walks are built on it, so a backup holds one record
-    /// at a time and not the whole realm (#866).
     fn walk_prefix(
         &self,
         realm_id: &RealmId,
@@ -1758,19 +1055,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// A read-only copy of this engine over `storage`, a storage snapshot
-    /// (#643). `rbac` and `audit` MUST read the same snapshot.
-    ///
-    /// A backup export reads through it while writes continue on the live
-    /// engine. The copy has empty caches, so every read comes from the
-    /// snapshot, the signing key included. It runs no start-up write and no
-    /// control worker.
-    ///
-    /// # Errors
-    ///
-    /// A storage error reading the signing key or the control state, or a
-    /// missing signing key (the snapshot refuses the write that would create
-    /// one).
     pub fn read_view(
         &self,
         storage: Arc<dyn StorageEngine>,
@@ -1796,14 +1080,8 @@ impl EmbeddedIdentityEngine {
         Ok(engine)
     }
 
-    /// Scans the WAL for all persisted rate-limit trackers and rehydrates the
-    /// in-memory maps.
-    ///
-    /// Called once at startup from [`Self::new`]. Entries whose rate-limit window
-    /// has already expired are silently skipped (they can never enforce a block).
     #[allow(clippy::too_many_lines)]
     fn restore_attempt_trackers_from_wal(&self) -> Result<(), IdentityError> {
-        // Collect all non-system realm IDs once; reuse for every tracker type.
         let sys_realm = keys::system_realm_id();
         let realm_prefix = keys::realm_id_scan_prefix();
         let realm_end = keys::prefix_end(&realm_prefix);
@@ -1824,7 +1102,6 @@ impl EmbeddedIdentityEngine {
             }
             let realm_id = realm.id();
 
-            // ── per-user password-failure trackers (attempt_trackers) ─────────
             {
                 let prefix = keys::attempt_tracker_scan_prefix();
                 let end = keys::prefix_end(&prefix);
@@ -1863,7 +1140,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            // ── per-IP login rate-limit trackers ──────────────────────────────
             {
                 let prefix = keys::ip_login_tracker_scan_prefix();
                 let end = keys::prefix_end(&prefix);
@@ -1888,8 +1164,6 @@ impl EmbeddedIdentityEngine {
                         let Ok(ip) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
                             continue;
                         };
-                        // In-memory key includes realm UUID so different realms
-                        // share a single HashMap without key collisions.
                         let mem_key = Self::ip_login_tracker_key(realm_id, ip);
                         map.insert(
                             mem_key,
@@ -1902,7 +1176,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            // ── per-user MFA failed-attempt trackers ──────────────────────────
             {
                 let prefix = keys::mfa_tracker_scan_prefix();
                 let end = keys::prefix_end(&prefix);
@@ -1940,7 +1213,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            // ── per-email magic-link rate-limit trackers ─────────��────────────
             {
                 let prefix = keys::magic_link_rl_scan_prefix();
                 let end = keys::prefix_end(&prefix);
@@ -1977,7 +1249,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            // ── per-email password-reset rate-limit trackers ──────────────────
             {
                 let prefix = keys::password_reset_rl_scan_prefix();
                 let end = keys::prefix_end(&prefix);
@@ -2014,7 +1285,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            // ── per-email registration rate-limit trackers ────────────────────
             {
                 let prefix = keys::registration_email_rl_scan_prefix();
                 let end = keys::prefix_end(&prefix);
@@ -2055,18 +1325,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Revokes `(realm, jti)` in this node's blocklist and bumps the cluster
-    /// control epoch, so every other node reloads its own. The caller has
-    /// already written the durable `oauth:revjti:` row.
-    ///
-    /// `is_token_jti_revoked` reads only this cache — no storage fallback — so
-    /// without the bump a token revoked here stayed valid on every other node
-    /// until it restarted (task 24.6, audit §4.16#5).
-    ///
-    /// For LOCAL revocations only. A replicated row is projected by the Raft
-    /// observer with [`control::ControlPlane::apply`] and no bump: the bump is
-    /// a storage write, which on a cluster leader is a Raft proposal made from
-    /// inside the state machine's own apply, and waits for itself.
     fn insert_revoked_jti_cache(&self, realm_id: &RealmId, jti: &str, exp_secs: i64) {
         self.publish_control(Some(control::ControlOp::RevokeJti {
             key: control::revoked_jti_cache_key(realm_id, jti),
@@ -2074,11 +1332,6 @@ impl EmbeddedIdentityEngine {
         }));
     }
 
-    /// Adds a DPoP JWK thumbprint to the server-side blocklist (§10.4).
-    ///
-    /// Writes the thumbprint to persistent storage and updates the hot-path
-    /// in-memory projection. After this call, every access token whose
-    /// `cnf.jkt` matches `jkt` will be rejected at `validate_token` time.
     pub(super) fn block_dpop_jkt_inner(
         &self,
         realm_id: &RealmId,
@@ -2088,16 +1341,10 @@ impl EmbeddedIdentityEngine {
         self.storage
             .put(realm_id, &key, b"")
             .map_err(Self::storage_err)?;
-        // Every other node's blocklist is a separate cache (task 24.6).
         self.publish_control(Some(control::ControlOp::BlockJkt(jkt.to_string())));
         Ok(())
     }
 
-    /// Removes a DPoP JWK thumbprint from the server-side blocklist (§10.4).
-    ///
-    /// Deletes the thumbprint from persistent storage and updates the hot-path
-    /// in-memory projection. After this call, tokens bound to `jkt` are
-    /// accepted again (subject to normal validation rules).
     pub(super) fn unblock_dpop_jkt_inner(
         &self,
         realm_id: &RealmId,
@@ -2111,9 +1358,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Creates a new identity engine with a pre-existing signing key.
-    ///
-    /// Used for testing with a known key or for key restoration from storage.
     pub fn with_signing_key(
         storage: Arc<dyn StorageEngine>,
         clock: Arc<dyn Clock>,
@@ -2210,9 +1454,6 @@ impl EmbeddedIdentityEngine {
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),
         };
-        // Best-effort: log but do not propagate initialization errors so
-        // existing test harnesses that pre-seed storage don't break on a
-        // duplicate-realm error. `new()` propagates; this constructor does not.
         engine.purge_legacy_oidc_rsa_keys();
         if let Err(e) = engine.seed_system_realm_if_absent() {
             tracing::warn!(error = %e, "with_signing_key: seed_system_realm_if_absent failed");
@@ -2228,10 +1469,6 @@ impl EmbeddedIdentityEngine {
         engine
     }
 
-    /// Replaces the HIBP client transport.
-    ///
-    /// Used in integration tests to inject a stub without network calls.
-    /// Follows the same pattern as `with_email_sender` / `StubHttpTransport`.
     pub fn with_hibp_transport(
         mut self,
         transport: std::sync::Arc<dyn crate::identity::hibp::HibpTransport>,
@@ -2240,10 +1477,6 @@ impl EmbeddedIdentityEngine {
         self
     }
 
-    /// Replaces the pre-token webhook transport.
-    ///
-    /// Used in integration tests to inject a stub without network calls.
-    /// Follows the same pattern as `with_hibp_transport`.
     pub fn with_pre_token_transport(
         mut self,
         transport: std::sync::Arc<dyn crate::identity::pre_token_webhook::PreTokenWebhookTransport>,
@@ -2254,11 +1487,6 @@ impl EmbeddedIdentityEngine {
         self
     }
 
-    /// Replaces the approval webhook transport (M7).
-    ///
-    /// Used in integration tests to capture approval webhook deliveries
-    /// in-process without making real HTTP calls. Follows the same pattern
-    /// as `with_pre_token_transport`.
     pub fn with_approval_transport(
         mut self,
         transport: std::sync::Arc<dyn crate::identity::approval_notifier::ApprovalWebhookTransport>,
@@ -2269,17 +1497,11 @@ impl EmbeddedIdentityEngine {
         self
     }
 
-    /// Ensures the reserved system realm exists in storage. Called from
-    /// both constructors. Idempotent — safe to run on every startup.
-    ///
-    /// The system realm is Hearth's private admin-user home. See
-    /// [`crate::identity::keys::system_realm_id`] for the invariants.
     fn seed_system_realm_if_absent(&self) -> Result<(), IdentityError> {
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
         let sys_realm = keys::system_realm_id();
         let realm_key = keys::encode_realm_id(&sys_realm);
 
-        // Already seeded? Skip.
         if self
             .storage
             .get(&sys_realm, &realm_key)
@@ -2301,8 +1523,6 @@ impl EmbeddedIdentityEngine {
         let realm_bytes = Self::serialize_realm(&realm)?;
         let realm_signing_key = SigningKey::generate()?;
         let key_storage_key = keys::encode_realm_signing_key(&sys_realm);
-        // Zeroizing ensures the local PKCS#8 copy is actively overwritten
-        // when dropped rather than relying on the allocator (HEA-750 M1).
         let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
         let kek = self
             .config
@@ -2310,9 +1530,6 @@ impl EmbeddedIdentityEngine {
             .as_ref()
             .map(|k| k.as_bytes());
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
-        // Note: we intentionally do NOT write a name index entry — that
-        // would let `get_realm_by_name("system")` find it, violating the
-        // "invisible to lookups" invariant.
 
         self.storage
             .put_batch(
@@ -2327,33 +1544,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Brings every signing key already in the store under the HKEY envelope
-    /// the first time a KEK-configured process opens it, then marks the store
-    /// enrolled.
-    ///
-    /// Before this, switching `security.key_encryption_key` on for an existing
-    /// data directory encrypted only what was written *afterwards*: every key
-    /// already on disk stayed in plaintext until somebody happened to rotate
-    /// it, and the read path accepted unenveloped material forever (audit
-    /// 2026-08-28 §4.15#7). The marker is what lets the read path switch to
-    /// [`unwrap_key_strict`](crate::identity::key_encryption::unwrap_key_strict)
-    /// afterwards: once every key has been through the envelope, an
-    /// unenveloped one is corruption or a downgrade, not a legacy row.
-    ///
-    /// Covers every family of stored key material:
-    ///
-    /// - System-realm scans — `sys:global:key`, `realm:key:*`,
-    ///   `realm:retiring:*`, `realm:saml_key:*`, and the RS256 ID-token keys
-    ///   `realm:idtoken_rsa:*` / `realm:idtoken_rsa_retiring:*`.
-    /// - A realm walk — `agt:dpop:nonce-secret`, `mfa:dek:key` and the audit
-    ///   chain's HMAC key, which are written into each tenant realm's own
-    ///   namespace and therefore cannot be reached by a system-realm scan
-    ///   (audit 2026-08-28 §25.9, §25.21). Three point reads per realm, not a
-    ///   scan of tenant data.
-    ///
-    /// Runs before `Self` exists, hence the `&Arc<dyn StorageEngine>`
-    /// argument. A no-op when no KEK is configured or the store is already
-    /// enrolled.
     fn enroll_store_in_key_encryption(
         storage: &Arc<dyn StorageEngine>,
         kek: Option<&[u8; 32]>,
@@ -2368,14 +1558,6 @@ impl EmbeddedIdentityEngine {
             return Ok(());
         }
 
-        // The list of stored keys covers the system-realm signing, SAML and
-        // ID-token key families and the per-realm keys (DPoP nonce secret,
-        // MFA data key, audit chain key). The per-realm keys live in each
-        // tenant realm's own namespace, so a system-realm scan never sees
-        // them (§25.9, §25.21). The audit chain key is load-bearing: both
-        // audit read paths use `unwrap_key_strict` (§25.21), so a plaintext
-        // chain key left out of the sweep would make every append and every
-        // integrity check fail on a store that enabled a KEK after the fact.
         let mut rewrapped = 0_usize;
         let stored = crate::identity::kek_rotation::stored_keys(storage.as_ref())
             .map_err(|e| IdentityError::Storage(Box::new(e)))?;
@@ -2390,9 +1572,6 @@ impl EmbeddedIdentityEngine {
             rewrapped += 1;
         }
 
-        // Written last: a crash mid-sweep leaves the marker absent, so the
-        // next start redoes the sweep rather than switching to strict reads
-        // over a half-migrated store.
         storage
             .put(&sys_realm, &marker, &[1_u8])
             .map_err(|e| IdentityError::Storage(Box::new(e)))?;
@@ -2403,16 +1582,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Loads the server-wide global signing key from storage, or generates and
-    /// persists a new one on first startup.
-    ///
-    /// Stored under the system realm namespace as `sys:global:key` — survives
-    /// `kill -9` via WAL fsync before returning. Called before `Self` is
-    /// constructed so it accepts `&Arc<dyn StorageEngine>` directly.
-    ///
-    /// When `kek` is `Some`, the stored bytes are AES-256-GCM-encrypted via the
-    /// HKEY envelope format (see `key_encryption` module).  Existing plaintext
-    /// entries written before encryption was enabled are read transparently.
     fn load_or_persist_global_signing_key(
         storage: &Arc<dyn StorageEngine>,
         kek: Option<&[u8; 32]>,
@@ -2428,7 +1597,6 @@ impl EmbeddedIdentityEngine {
             return SigningKey::from_pkcs8(&key_bytes);
         }
 
-        // First startup: generate, persist (WAL-synced), then return.
         let signing_key = SigningKey::generate()?;
         let plaintext = Zeroizing::new(signing_key.pkcs8_bytes().to_vec());
         let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
@@ -2439,23 +1607,14 @@ impl EmbeddedIdentityEngine {
         Ok(signing_key)
     }
 
-    /// Returns a reference to the signing key.
     pub fn signing_key(&self) -> &SigningKey {
         &self.signing_key
     }
 
-    // ===== Rate limiting helpers =====
-
-    /// Builds a tracker key from realm and user IDs.
     fn tracker_key(realm_id: &RealmId, user_id: &UserId) -> String {
         format!("{}:{}", realm_id.as_uuid(), user_id.as_uuid())
     }
 
-    /// Checks whether the given user is currently rate-limited.
-    ///
-    /// Uses realm-specific thresholds when configured, falling back to the
-    /// global `RateLimitConfig` defaults. Returns `Err(RateLimited)` if the
-    /// lockout window has not yet expired.
     fn check_rate_limit(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
         let key = Self::tracker_key(realm_id, user_id);
@@ -2467,17 +1626,11 @@ impl EmbeddedIdentityEngine {
                 if elapsed < lockout_micros {
                     return Err(IdentityError::RateLimited);
                 }
-                // Lockout window has expired — fall through and allow the attempt.
-                // The tracker will be cleared on success or updated on failure.
             }
         }
         Ok(())
     }
 
-    /// Records a failed verification attempt for the given user.
-    ///
-    /// Updates the in-memory tracker and persists the state to WAL so it
-    /// survives restarts. Returns the new consecutive failure count.
     fn record_failed_attempt(&self, realm_id: &RealmId, user_id: &UserId) -> u32 {
         let key = Self::tracker_key(realm_id, user_id);
         let now = self.clock.now().as_micros();
@@ -2492,15 +1645,12 @@ impl EmbeddedIdentityEngine {
         let last = tracker.last_failure_micros;
         drop(trackers);
 
-        // Persist to WAL (best-effort: don't fail the login path on storage errors)
         let wal_key = keys::encode_attempt_tracker(user_id);
         let blob = serde_json::json!({
             "failed_count": count,
             "last_failure_micros": last,
         });
         if let Ok(bytes) = serde_json::to_vec(&blob) {
-            // Node-local: per-node counters must persist on followers too
-            // (task 26.49).
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
@@ -2509,9 +1659,6 @@ impl EmbeddedIdentityEngine {
         count
     }
 
-    /// Clears the failed attempt tracker for the given user (on success).
-    ///
-    /// Removes the in-memory entry and deletes the WAL record.
     fn clear_attempts(&self, realm_id: &RealmId, user_id: &UserId) {
         let key = Self::tracker_key(realm_id, user_id);
         let mut trackers = self.attempt_trackers.lock().expect("tracker lock");
@@ -2519,14 +1666,11 @@ impl EmbeddedIdentityEngine {
         drop(trackers);
 
         let wal_key = keys::encode_attempt_tracker(user_id);
-        // Node-local: see the matching persist call (task 26.49).
         if let Err(e) = self.storage.delete_node_local(realm_id, &wal_key) {
             tracing::warn!(error = %e, "failed to clear persisted rate-limit tracker");
         }
     }
 
-    /// Returns the effective `(max_attempts, lockout_micros)` for the given
-    /// realm, preferring per-realm config over global defaults.
     fn effective_rate_limit(&self, realm_id: &RealmId) -> (u32, i64) {
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             let max = realm
@@ -2545,8 +1689,6 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    /// Returns the effective `(access_ttl_secs, refresh_ttl_secs)` for the
-    /// given realm, preferring per-realm overrides over global defaults.
     fn effective_token_ttl_secs(&self, realm_id: &RealmId) -> (i64, i64) {
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             let cfg = realm.config();
@@ -2566,9 +1708,6 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    /// Checks whether `method` is permitted by the realm's `allowed_auth_methods`
-    /// policy. Returns `Ok(())` when allowed (or when no restriction is configured),
-    /// `Err(AuthMethodNotAllowed)` when the method is explicitly excluded.
     fn check_allowed_auth_method(
         &self,
         realm_id: &RealmId,
@@ -2584,12 +1723,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    // ===== Per-IP login rate limiting helpers =====
-
-    /// The per-IP login tracker key. The address is bucketed under
-    /// [`crate::core::rate_limit_key_str`] — IPv6 per `/64` — so a host that
-    /// rotates through its `/64` does not get a fresh budget per address
-    /// (GA sweep 3, E-3).
     fn ip_login_tracker_key(realm_id: &RealmId, ip: &str) -> String {
         format!(
             "login-ip:{}:{}",
@@ -2598,9 +1731,6 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    /// Returns the remaining window microseconds for an IP that has already hit
-    /// its limit, used to compute `Retry-After` values. Returns 0 when the IP
-    /// is not currently blocked.
     pub fn ip_login_retry_after_micros(&self, realm_id: &RealmId, ip: &str) -> i64 {
         if ip.is_empty() {
             return 0;
@@ -2623,11 +1753,6 @@ impl EmbeddedIdentityEngine {
         0
     }
 
-    /// Checks whether the given IP has exceeded the per-IP login rate limit.
-    ///
-    /// Returns `Err(RateLimited)` if the IP has made more than
-    /// `config.rate_limit.ip_max_attempts` failed login attempts within the
-    /// sliding window. Passes through for trusted callers (empty IP).
     pub fn check_ip_login_rate_limit(
         &self,
         realm_id: &RealmId,
@@ -2653,11 +1778,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records a failed login attempt for the given IP.
-    ///
-    /// Updates the in-memory tracker and persists to WAL so counts survive
-    /// process restarts. Emits `IpLoginLimitExceeded` to the audit log the
-    /// first time the count reaches `config.rate_limit.ip_max_attempts`.
     pub fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {
         if ip.is_empty() {
             return;
@@ -2678,15 +1798,12 @@ impl EmbeddedIdentityEngine {
             tracker.failed_count
         };
 
-        // Persist to WAL so counts survive restarts (best-effort).
         let wal_key = keys::encode_ip_login_tracker(ip);
         let blob = serde_json::json!({
             "failed_count": new_count,
             "last_failure_micros": now,
         });
         if let Ok(bytes) = serde_json::to_vec(&blob) {
-            // Node-local: per-node counters must persist on followers too
-            // (task 26.49).
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
@@ -2708,22 +1825,10 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    // ===== MFA rate limiting helpers =====
-
-    /// MFA rate limit: 5 attempts, 5-minute lockout.
     const MFA_MAX_ATTEMPTS: u32 = 5;
-    /// MFA lockout duration: 5 minutes in microseconds.
     const MFA_LOCKOUT_MICROS: i64 = 5 * 60 * 1_000_000;
-    /// Size at which `otp_redemption_locks` sheds entries no caller still holds.
     const OTP_LOCK_MAP_PRUNE_THRESHOLD: usize = 1024;
 
-    // ===== Password-reset invalidation watermark =====
-
-    /// Records the moment before which every reset token for `user_id` is stale.
-    ///
-    /// Written when a password is set and when a newer reset link is issued
-    /// (audit 2026-08-28 §4.24#1). A watermark never moves backwards, so a
-    /// clock that steps back cannot revive a superseded link.
     fn set_password_reset_watermark(
         &self,
         realm_id: &RealmId,
@@ -2746,10 +1851,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// Returns the user's reset-token watermark, or `0` when none is recorded.
-    ///
-    /// A record written before this feature existed has no watermark, so it is
-    /// judged on its `used` flag and expiry alone.
     fn password_reset_watermark(
         &self,
         realm_id: &RealmId,
@@ -2773,11 +1874,6 @@ impl EmbeddedIdentityEngine {
             .unwrap_or(0))
     }
 
-    /// Counts one OTP issuance against the resend window stored at
-    /// `resend_key`, or refuses with `limit_err` once the window is full.
-    ///
-    /// The window and limit are the SMS ones (`StoredResendCount`): five
-    /// sends per fifteen minutes per recipient.
     fn count_otp_resend(
         &self,
         realm_id: &RealmId,
@@ -2818,12 +1914,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// Refuses a password the realm's HIBP breach check reports as
-    /// compromised (AC-1); fails open, audited, when HIBP is unreachable
-    /// (AC-3). A realm with `breach_check` off checks nothing.
-    ///
-    /// `subject` names the credential in the audit event: the user id, or
-    /// `registration` before an account exists.
     fn refuse_breached_password(
         &self,
         realm_id: &RealmId,
@@ -2844,7 +1934,6 @@ impl EmbeddedIdentityEngine {
         };
         match self.hibp.is_pwned(password.as_bytes(), api_key) {
             Ok(true) => {
-                // Compromised — reject and audit (AC-1).
                 self.record_audit(
                     realm_id,
                     None,
@@ -2857,7 +1946,6 @@ impl EmbeddedIdentityEngine {
             }
             Ok(false) => Ok(()),
             Err(e) => {
-                // HIBP unavailable — fail-open and audit (AC-3).
                 tracing::warn!(
                     subject = %subject,
                     reason = %e,
@@ -2875,18 +1963,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Reads which second factors `user_id` holds that the realm can
-    /// challenge.
-    ///
-    /// A method counts only when the realm offers it: an ABSENT `mfa_methods`
-    /// offers every method (the rule `require_mfa_method` enforces), a present
-    /// list offers what it names. An enabled TOTP enrolment always counts — it
-    /// predates `mfa_methods` becoming a restriction and the login paths
-    /// challenge it regardless. A passkey counts as a second factor (GA audit
-    /// B5): before, a user whose only factor was a passkey was treated as
-    /// holding nothing, so a stolen password alone opened the account and an
-    /// `mfa_required` realm pushed the password holder into enrolling a TOTP
-    /// of their own.
     fn held_second_factors(
         &self,
         realm_id: &RealmId,
@@ -2923,22 +1999,10 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Builds an MFA tracker key from realm and user IDs.
     fn mfa_tracker_key(realm_id: &RealmId, user_id: &UserId) -> String {
         format!("mfa:{}:{}", realm_id.as_uuid(), user_id.as_uuid())
     }
 
-    /// Checks whether the given user is currently MFA-rate-limited.
-    /// Refuses a second factor the realm's `mfa_methods` does not offer.
-    ///
-    /// `mfa_methods` is documented as restricting which factors may be
-    /// enrolled *and* presented, with an absent list meaning "all methods
-    /// allowed" (docs/guides/configuration-reference.md). Nothing read it that way: it was only
-    /// ever a positive trigger — inject an enrolment required-action, fire the
-    /// OIDC SMS interceptor — so a realm that listed `["webauthn"]` still let
-    /// every user enrol TOTP and log in with it (audit 2026-08-28 §4.18#10).
-    ///
-    /// A realm that cannot be loaded, or that sets no list, restricts nothing.
     fn require_mfa_method(
         &self,
         realm_id: &RealmId,
@@ -2977,7 +2041,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records a failed MFA attempt and persists to WAL.
     fn record_mfa_failed_attempt(&self, realm_id: &RealmId, user_id: &UserId) {
         let key = Self::mfa_tracker_key(realm_id, user_id);
         let now = self.clock.now().as_micros();
@@ -2997,51 +2060,34 @@ impl EmbeddedIdentityEngine {
             "last_failure_micros": now,
         });
         if let Ok(bytes) = serde_json::to_vec(&blob) {
-            // Node-local: per-node counters must persist on followers too
-            // (task 26.49).
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
         }
     }
 
-    /// Clears MFA failed attempts on success and removes the WAL entry.
     fn clear_mfa_attempts(&self, realm_id: &RealmId, user_id: &UserId) {
         let key = Self::mfa_tracker_key(realm_id, user_id);
         let mut trackers = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
         trackers.remove(&key);
         drop(trackers);
         let wal_key = keys::encode_mfa_tracker(user_id);
-        // Node-local: see the matching persist call (task 26.49).
         if let Err(e) = self.storage.delete_node_local(realm_id, &wal_key) {
             tracing::warn!(error = %e, "failed to clear persisted rate-limit tracker");
         }
     }
 
-    // ===== Magic link rate limiting helpers =====
-
-    /// Magic link rate limit: 3 requests per email per hour.
     const MAGIC_LINK_MAX_REQUESTS: u32 = 3;
-    /// Magic link rate limit window: 1 hour in microseconds.
     const MAGIC_LINK_RATE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
 
-    /// Builds a magic link rate tracker key from realm and email.
-    ///
-    /// The email is hashed, so the in-memory key matches the persisted one and
-    /// carries no address (§4.20#7).
     fn magic_link_tracker_key(realm_id: &RealmId, email: &str) -> String {
         Self::magic_link_tracker_key_hashed(realm_id, &keys::hash_rate_limit_email(email))
     }
 
-    /// Builds a magic link rate tracker key from an already-hashed email.
-    ///
-    /// Used by `rehydrate_rate_trackers`, which reads the digest back off the
-    /// persisted key and never sees the address.
     fn magic_link_tracker_key_hashed(realm_id: &RealmId, email_hash: &str) -> String {
         format!("magic:{}:{email_hash}", realm_id.as_uuid())
     }
 
-    /// Checks whether magic link requests for this email are rate-limited.
     fn check_magic_link_rate_limit(
         &self,
         realm_id: &RealmId,
@@ -3064,7 +2110,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records a magic link request for rate limiting and persists to WAL.
     fn record_magic_link_request(&self, realm_id: &RealmId, email: &str) {
         let key = Self::magic_link_tracker_key(realm_id, email);
         let now = self.clock.now().as_micros();
@@ -3087,35 +2132,23 @@ impl EmbeddedIdentityEngine {
             "last_failure_micros": now,
         });
         if let Ok(bytes) = serde_json::to_vec(&blob) {
-            // Node-local: per-node counters must persist on followers too
-            // (task 26.49).
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
         }
     }
 
-    // ===== Password reset rate limiting helpers =====
-
-    /// Password reset rate limit: 3 requests per email per 15 minutes.
     const PASSWORD_RESET_MAX_REQUESTS: u32 = 3;
-    /// Password reset rate limit window: 15 minutes in microseconds.
     const PASSWORD_RESET_RATE_WINDOW_MICROS: i64 = 15 * 60 * 1_000_000;
 
-    /// Builds a password reset rate tracker key from realm and email.
-    ///
-    /// The email is hashed, so the in-memory key matches the persisted one and
-    /// carries no address (§4.20#7).
     fn password_reset_tracker_key(realm_id: &RealmId, email: &str) -> String {
         Self::password_reset_tracker_key_hashed(realm_id, &keys::hash_rate_limit_email(email))
     }
 
-    /// Builds a password reset rate tracker key from an already-hashed email.
     fn password_reset_tracker_key_hashed(realm_id: &RealmId, email_hash: &str) -> String {
         format!("reset:{}:{email_hash}", realm_id.as_uuid())
     }
 
-    /// Checks whether password reset requests for this email are rate-limited.
     fn check_password_reset_rate_limit(
         &self,
         realm_id: &RealmId,
@@ -3138,7 +2171,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records a password reset request for rate limiting and persists to WAL.
     fn record_password_reset_request(&self, realm_id: &RealmId, email: &str) {
         let key = Self::password_reset_tracker_key(realm_id, email);
         let now = self.clock.now().as_micros();
@@ -3161,19 +2193,12 @@ impl EmbeddedIdentityEngine {
             "last_failure_micros": now,
         });
         if let Ok(bytes) = serde_json::to_vec(&blob) {
-            // Node-local: per-node counters must persist on followers too
-            // (task 26.49).
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
         }
     }
 
-    /// Issues a password link for `user_id`, stores it, and records the
-    /// request against the address's reset limit. Issuing a link supersedes
-    /// every earlier one: the watermark is written first, and only a token
-    /// stamped at or after it is redeemable (audit 2026-08-28 §4.24#1).
-    /// Returns the plaintext token, shown once.
     fn issue_password_link(
         &self,
         realm_id: &RealmId,
@@ -3206,8 +2231,6 @@ impl EmbeddedIdentityEngine {
         Ok(token.as_str().to_string())
     }
 
-    /// The lifetime of a password link: the realm's TTL for its purpose,
-    /// else 30 minutes for a reset and 72 hours for a set-password link.
     fn password_link_ttl_micros(&self, realm_id: &RealmId, purpose: PasswordLinkPurpose) -> i64 {
         let realm = self.get_realm(realm_id).ok().flatten();
         let config = realm.as_ref().map(crate::identity::Realm::config);
@@ -3221,9 +2244,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Whether a stored password link would redeem now: unused, not
-    /// superseded, issued for the user's current address, and not expired.
-    /// It reads only; redemption repeats every check under its lock.
     fn password_link_is_live(
         &self,
         realm_id: &RealmId,
@@ -3249,29 +2269,18 @@ impl EmbeddedIdentityEngine {
         Ok(age <= self.password_link_ttl_micros(realm_id, stored.purpose))
     }
 
-    // ===== Self-service registration rate limiting helpers =====
-
-    /// Registration rate limit: 3 attempts per email per hour.
     const REGISTRATION_EMAIL_MAX_REQUESTS: u32 = 3;
-    /// Registration rate limit: 10 attempts per IP per hour across realms.
     const REGISTRATION_IP_MAX_REQUESTS: u32 = 10;
-    /// Registration rate limit window: 1 hour in microseconds.
     const REGISTRATION_RATE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
 
-    /// Builds a registration email rate tracker key from realm and email.
-    ///
-    /// The email is hashed, so the in-memory key matches the persisted one and
-    /// carries no address (§4.20#7).
     fn registration_email_tracker_key(realm_id: &RealmId, email: &str) -> String {
         Self::registration_email_tracker_key_hashed(realm_id, &keys::hash_rate_limit_email(email))
     }
 
-    /// Builds a registration email rate tracker key from an already-hashed email.
     fn registration_email_tracker_key_hashed(realm_id: &RealmId, email_hash: &str) -> String {
         format!("reg-email:{}:{email_hash}", realm_id.as_uuid())
     }
 
-    /// Checks per-email and per-IP rate limits for a registration attempt.
     fn check_registration_rate_limit(
         &self,
         realm_id: &RealmId,
@@ -3280,7 +2289,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let now = self.clock.now().as_micros();
 
-        // Email bucket
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         {
             let trackers = self
@@ -3296,8 +2304,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // IP bucket (skipped if caller has no IP). IPv6 is bucketed per /64
-        // (GA sweep 3, E-3).
         if let Some(ip) = client_ip {
             let ip_key = crate::core::rate_limit_key_str(ip);
             let trackers = self
@@ -3316,11 +2322,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Records a registration attempt against both email and IP buckets.
-    ///
-    /// Persists the per-email counter to WAL so it survives restarts.
-    /// The per-IP counter remains in-memory only (IP churn makes persistence
-    /// low-value; WAL cleanup would require scanning across all realms).
     fn record_registration_attempt(
         &self,
         realm_id: &RealmId,
@@ -3349,8 +2350,6 @@ impl EmbeddedIdentityEngine {
             "last_failure_micros": now,
         });
         if let Ok(bytes) = serde_json::to_vec(&blob) {
-            // Node-local: per-node counters must persist on followers too
-            // (task 26.49).
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
@@ -3371,13 +2370,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Returns (or lazily creates) the dedicated per-realm MFA at-rest DEK.
-    ///
-    /// The DEK is a 32-byte random key stored under `mfa:dek:key` in the realm
-    /// namespace, independent of the Ed25519 signing key.  This decoupling
-    /// ensures signing-key rotation cannot invalidate existing TOTP blobs
-    /// (HEA-1724).  The key is KEK-wrapped when `key_encryption_key` is
-    /// configured.
     fn get_or_create_realm_mfa_dek(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {
         {
             let cache = self.mfa_dek_cache.lock().expect("mfa_dek_cache poisoned");
@@ -3399,8 +2391,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?
         {
             Some(raw) => {
-                // Strict: on a KEK-enrolled store an unenveloped DEK is a
-                // downgrade, not a legacy row (audit 2026-08-28 §25.9).
                 let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)
                     .map_err(|e| IdentityError::SigningError {
                         reason: format!("MFA DEK unwrap failed: {e}"),
@@ -3442,12 +2432,6 @@ impl EmbeddedIdentityEngine {
         Ok(key_bytes)
     }
 
-    /// Loads the stored MFA state for a user, decrypting sensitive fields.
-    ///
-    /// Uses the dedicated per-realm MFA DEK (HEA-1724).  Falls back to the
-    /// signing-key-derived DEK for blobs written before the dedicated key was
-    /// introduced, re-encrypting them under the new key on first access so
-    /// future loads don't require the signing key at all.
     fn load_mfa_state(
         &self,
         realm_id: &RealmId,
@@ -3464,9 +2448,6 @@ impl EmbeddedIdentityEngine {
                 match totp::deserialize_mfa_state(&b, &dek) {
                     Ok(state) => Ok(Some(state)),
                     Err(_) => {
-                        // Migration path: blob was encrypted under the signing-key-derived
-                        // DEK before HEA-1724. Fall back to the current signing key's DEK,
-                        // then re-encrypt so subsequent loads use the dedicated key.
                         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
                         let legacy_dek =
                             Zeroizing::new(totp::derive_totp_dek(signing_key.pkcs8_bytes())?);
@@ -3481,11 +2462,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Persists MFA state for a user, encrypting sensitive fields before write.
-    ///
-    /// Always uses the dedicated per-realm MFA DEK (HEA-1724); never the
-    /// signing key.  `secret_base32` and `pending_recovery_codes` are
-    /// AES-256-GCM encrypted under that DEK.
     fn save_mfa_state(
         &self,
         realm_id: &RealmId,
@@ -3500,14 +2476,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// The checks every non-admin account creation passes before it writes:
-    /// the system realm is reserved for Hearth admins and must be reached only
-    /// through `create_admin_user`, which also provisions the `realm.admin`
-    /// RBAC assignment atomically (without this guard an operator could
-    /// create a non-admin account in the system realm and gain a session
-    /// bound to it but without the admin role — harmless today, but a trap
-    /// for future refactors); the realm must be active; and the realm's user
-    /// quota (A-24) must have room.
     fn check_user_creation(
         &self,
         realm_id: &RealmId,
@@ -3528,10 +2496,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Creates a user with an explicit initial status, bypassing the
-    /// engine-wide `default_status`. Used by self-service registration
-    /// (always `PendingVerification`) while ordinary `create_user` continues
-    /// to honor the default.
     fn create_user_with_status(
         &self,
         realm_id: &RealmId,
@@ -3542,9 +2506,6 @@ impl EmbeddedIdentityEngine {
         self.create_user_record(realm_id, request, status, false, audit_ctx)
     }
 
-    /// [`Self::create_user_with_status`], also recording whether the email
-    /// address is already verified — written with the record, so the account
-    /// never exists with the wrong verification state.
     fn create_user_record(
         &self,
         realm_id: &RealmId,
@@ -3577,8 +2538,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateEmail);
         }
 
-        // A-20: reject if email was released by a delete_user within the last
-        // 90 days — prevents account-squatting and privilege re-inheritance.
         let reserved_key = keys::encode_email_reserved(&email);
         if let Some(bytes) = self
             .storage
@@ -3590,7 +2549,6 @@ impl EmbeddedIdentityEngine {
                 if now - reservation.reserved_at_micros < EMAIL_RESERVED_MICROS {
                     return Err(IdentityError::EmailReserved);
                 }
-                // Expired reservation — clean it up.
                 let _ = self.storage.delete(realm_id, &reserved_key);
             }
         }
@@ -3598,7 +2556,6 @@ impl EmbeddedIdentityEngine {
         let user_id = UserId::generate();
         let now = self.clock.now();
 
-        // Fetch realm config once for both default_required_actions and attribute_definitions.
         let realm_config = self
             .get_realm(realm_id)?
             .map(|r| r.config().clone())
@@ -3636,17 +2593,8 @@ impl EmbeddedIdentityEngine {
         }
 
         let user_bytes = Self::serialize_user(&user)?;
-        // 16 raw UUID bytes instead of the 36-char hex string: saves ~20 B/user.
         let user_id_bytes = keys::encode_user_id_value(&user_id);
         let id_key = keys::encode_user_id(&user_id);
-        // Collapse the email index and primary record into one atomic batch.
-        // `Memtable::put` deep-clones the entire map per call, so two separate
-        // puts reallocate the whole memtable twice; a single `put_batch` clones
-        // it once (O(N+B) not O(B·N)) and also makes the index and record land
-        // together on recovery — a crash can never leave the email pointer
-        // without its user, or vice versa (HEA-1896). The audit append below
-        // is already a single `put_batch` inside the audit engine.
-        // The sort indexes land in the same batch (#644).
         let mut entries = vec![(email_key, user_id_bytes), (id_key, user_bytes)];
         entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
         self.storage
@@ -3664,12 +2612,6 @@ impl EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    /// Validates `User.attributes` key/value constraints.
-    ///
-    /// Rules (from `openspec/specs/custom-permissions/spec.md § User attributes`):
-    /// - Key MUST be non-empty, ≤64 chars, ASCII alphanumeric / `_` / `-` / `.`.
-    /// - Value MUST be ≤1 KiB (1024 bytes).
-    /// - Total map size (sum of key + value lengths) MUST be ≤16 KiB.
     fn validate_user_attributes(
         attributes: &BTreeMap<String, String>,
     ) -> Result<(), IdentityError> {
@@ -3711,22 +2653,17 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Serializes a user to binary bytes (postcard via [`UserStorageRecord`]).
     fn serialize_user(user: &User) -> Result<Vec<u8>, IdentityError> {
         crate::codec::encode(&user.to_storage_record())
             .map_err(|reason| IdentityError::Serialization { reason })
     }
 
-    /// Deserializes a user from binary bytes (postcard via [`UserStorageRecord`]).
     fn deserialize_user(bytes: &[u8]) -> Result<User, IdentityError> {
         crate::codec::decode::<crate::identity::types::user::UserStorageRecord>(bytes)
             .map(User::from_storage_record)
             .map_err(|reason| IdentityError::Serialization { reason })
     }
 
-    /// Writes a changed user record and its sort index entries in one batch
-    /// (#644): every entry of the new value, and a delete of each entry of
-    /// `before` that the new value does not keep.
     fn write_user_record(
         &self,
         realm_id: &RealmId,
@@ -3741,11 +2678,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// One page of users in the order of a sort index (#644). The walk
-    /// reads `offset + limit` index keys and about `limit` user records, not
-    /// the realm. It skips an entry whose record is gone or holds a different
-    /// value (a race of two writes can leave one) and reads on to fill the
-    /// page. Positions count such entries, so a page can move by one.
     fn sorted_user_page(
         &self,
         realm_id: &RealmId,
@@ -3755,9 +2687,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<User>, IdentityError> {
         use crate::identity::user_index;
 
-        // `PageRequest`'s fields are public, so a struct literal can skip the
-        // clamp of `PageRequest::new`. Clamp again, and let the page grow
-        // with its users instead of sizing it from the request.
         let limit = page.limit.clamp(1, crate::core::MAX_PAGE_LIMIT);
         let prefix = user_index::index_prefix(field, dir);
         let mut items: Vec<User> = Vec::new();
@@ -3795,28 +2724,19 @@ impl EmbeddedIdentityEngine {
         Ok(items)
     }
 
-    /// Wraps a storage error into an `IdentityError`.
     fn storage_err(e: crate::storage::StorageError) -> IdentityError {
         IdentityError::Storage(Box::new(e))
     }
 
-    /// Refuses every credential while this node's storage serves no reads:
-    /// a cluster node out of contact with the leader, or lagging it beyond
-    /// the threshold (`cluster-consistency` V2). Token validation and the
-    /// session lookup serve from caches that the storage-level read fence
-    /// never sees, so they ask first. One atomic load and a clock read when
-    /// the node serves; never refuses on single-node storage.
     #[inline]
     fn require_serving_reads(&self) -> Result<(), IdentityError> {
         self.storage.serves_reads().map_err(Self::storage_err)
     }
 
-    /// Serializes a stored credential to binary bytes (postcard).
     fn serialize_credential(cred: &StoredCredential) -> Result<Vec<u8>, IdentityError> {
         crate::codec::encode(cred).map_err(|reason| IdentityError::Serialization { reason })
     }
 
-    /// Deserializes a stored credential from binary bytes (postcard).
     fn deserialize_credential(bytes: &[u8]) -> Result<StoredCredential, IdentityError> {
         crate::codec::decode(bytes).map_err(|reason| IdentityError::Serialization { reason })
     }
@@ -3833,11 +2753,6 @@ impl EmbeddedIdentityEngine {
         crate::codec::decode(bytes).map_err(|reason| IdentityError::Serialization { reason })
     }
 
-    /// Resolves per-realm password policy overrides.
-    ///
-    /// Returns `None` when the realm has no password policy configured or
-    /// when the realm record does not exist (legacy/test realms that rely on
-    /// storage namespace-only isolation).
     fn password_policy_for_realm(
         &self,
         realm_id: &RealmId,
@@ -3847,24 +2762,6 @@ impl EmbeddedIdentityEngine {
             .and_then(|r| r.config().password_policy.clone()))
     }
 
-    /// Refuses a realm Argon2id override that falls below the OWASP floor.
-    ///
-    /// `password_memory_cost` and `password_time_cost` reach this engine from
-    /// `hearth.yaml` **and** over the wire via realm create/update, and both
-    /// accepted arbitrarily low values (audit 2026-08-28 §4.17#6). The wire
-    /// path is validated here because a layer must not assume the one above it
-    /// validated; `hearth.yaml` is validated independently in
-    /// `config::validate`.
-    ///
-    /// Refuses rather than clamps: silently raising a cost the operator chose
-    /// changes login latency with no diagnostic, and silently lowering it is
-    /// the defect itself. An override that is absent is not second-guessed —
-    /// the unspecified half resolves against the engine base config.
-    ///
-    /// Skipped entirely when the engine's own base credential config is below
-    /// the floor. That is by definition a dev or test engine built from
-    /// [`CredentialConfig::fast_for_testing`], where a production floor on
-    /// realm overrides would refuse the cheap parameters the suite depends on.
     fn check_realm_argon2_floor(
         &self,
         config: &crate::identity::RealmConfig,
@@ -3885,10 +2782,6 @@ impl EmbeddedIdentityEngine {
             .map_err(|reason| IdentityError::InvalidInput { reason })
     }
 
-    /// Resolves the effective Argon2id settings for a realm.
-    ///
-    /// Starts with engine defaults and applies per-realm `password_memory_cost`
-    /// and `password_time_cost` overrides when present.
     fn credential_config_for_realm(
         &self,
         realm_id: &RealmId,
@@ -3905,14 +2798,6 @@ impl EmbeddedIdentityEngine {
         Ok(cfg)
     }
 
-    /// Resolves the effective magic-link lifetime for a realm, in microseconds.
-    ///
-    /// Reads `realms.<name>.auth.token.magic_link_ttl` (parsed into
-    /// [`RealmConfig::magic_link_ttl_micros`] and hard-capped at 30 minutes by
-    /// the A-14 config check) and falls back to the compiled-in
-    /// [`MAGIC_LINK_EXPIRY_MICROS`] default. A realm record that cannot be read
-    /// degrades to the default rather than failing the request — the caller is
-    /// mid-flow and a missing realm surfaces on the next lookup.
     fn magic_link_expiry_micros(&self, realm_id: &RealmId) -> i64 {
         self.get_realm(realm_id)
             .ok()
@@ -3921,25 +2806,6 @@ impl EmbeddedIdentityEngine {
             .unwrap_or(MAGIC_LINK_EXPIRY_MICROS)
     }
 
-    /// Refuses just-in-time account creation when the realm's
-    /// [`RegistrationPolicy`] does not permit a new account for `email`.
-    ///
-    /// 22.24 (audit 2026-08-28 §4.24#11). Flows that mint an account as a side
-    /// effect of proving control of an email address — magic-link redemption
-    /// is the one that had no check at all — must respect the same policy
-    /// `register_user` enforces, or the policy is advisory.
-    ///
-    /// The mapping is the policy's plain reading, minus the arm that cannot
-    /// apply:
-    ///
-    /// * `Disabled` — no self-service account may appear. Refuse.
-    /// * `Open` — allow.
-    /// * `DomainRestricted` — allow only an address in an allowed domain.
-    /// * `InviteOnly` — an invitation token is the precondition, and these
-    ///   flows carry none. Refuse; the operator invites the user instead.
-    ///
-    /// The realm is re-read here rather than threaded in: this runs once, on
-    /// the account-creation branch only, well off any hot path.
     fn require_jit_registration_allowed(
         &self,
         realm_id: &RealmId,
@@ -3975,13 +2841,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Returns the timing-defence dummy hash used when no real credential is
-    /// available for `realm_id`.
-    ///
-    /// Built from the realm's effective Argon2id settings, so verifying against
-    /// it costs what verifying that realm's real credentials costs. Falls back
-    /// to the engine-wide dummy when the realm record cannot be read, which is
-    /// the same cost as the untuned case.
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
         #[allow(clippy::expect_used)]
         // INVARIANT: the cache mutex guards a HashMap only; nothing it calls
@@ -4001,32 +2860,22 @@ impl EmbeddedIdentityEngine {
         hash
     }
 
-    /// Performs one password verification against the realm's dummy hash.
-    ///
-    /// Used by every arm of a login that cannot verify a real credential, so
-    /// that all of them do the same work before answering.
     fn dummy_verify_for_realm(&self, realm_id: &RealmId, password: &CleartextPassword) {
         let dummy = self.dummy_hash_for_realm(realm_id);
         let _ = credentials::verify_hash(password, &dummy);
     }
 
-    /// Serializes a session to binary bytes (postcard via [`SessionStorageRecord`]).
     fn serialize_session(session: &Session) -> Result<Vec<u8>, IdentityError> {
         crate::codec::encode(&session.to_storage_record())
             .map_err(|reason| IdentityError::Serialization { reason })
     }
 
-    /// Deserializes a session from binary bytes (postcard via [`SessionStorageRecord`]).
     fn deserialize_session(bytes: &[u8]) -> Result<Session, IdentityError> {
         crate::identity::types::session::decode_session_record(bytes)
             .map(Session::from_storage_record)
             .map_err(|reason| IdentityError::Serialization { reason })
     }
 
-    /// Loads a raw session from storage without validity checks.
-    ///
-    /// Returns the deserialized session regardless of expiry/revocation.
-    /// Used internally by methods that need to mutate the session.
     fn load_session_raw(
         &self,
         realm_id: &RealmId,
@@ -4043,27 +2892,16 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Every check `set_password` makes before it writes anything: realm
-    /// state, length and floor, the realm's policy, the breach check and
-    /// password history. Returns the history depth to rotate into.
-    ///
-    /// Split out so a caller that must spend a single-use artifact on the
-    /// change (a password-reset link) can refuse a bad password BEFORE the
-    /// claim, and so not burn the link on it (G4).
     fn vet_new_password(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         password: &CleartextPassword,
     ) -> Result<usize, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // Validate password length (DoS bound) and HSEC-003 floor.
         validation::validate_password_length(password.as_bytes())?;
         validation::validate_password_floor(password.as_bytes())?;
 
-        // Ensure the user exists.
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
@@ -4078,16 +2916,11 @@ impl EmbeddedIdentityEngine {
             )?;
         }
 
-        // HIBP k-anonymity breach check.
-        // Only the 5-char SHA-1 prefix is sent to the API; no PII leaves the process (AC-2).
         self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
 
-        // Resolve history depth from the realm's password policy.
         let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
 
-        // Check history before hashing to avoid the expensive hash on likely reuse.
         if history_depth > 0 {
-            // Reject immediate reuse of the current password.
             let current_key = keys::encode_credential_key(user_id);
             if let Some(bytes) = self
                 .storage
@@ -4118,8 +2951,6 @@ impl EmbeddedIdentityEngine {
         Ok(history_depth)
     }
 
-    /// The writing half of `set_password`, for a password
-    /// [`Self::vet_new_password`] accepted.
     fn store_vetted_password(
         &self,
         realm_id: &RealmId,
@@ -4133,7 +2964,6 @@ impl EmbeddedIdentityEngine {
         let cred_bytes = Self::serialize_credential(&cred)?;
         let cred_key = keys::encode_credential_key(user_id);
 
-        // Rotate the current credential into history before overwriting it.
         if history_depth > 0 {
             let old_bytes = self
                 .storage
@@ -4164,10 +2994,6 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &cred_key, &cred_bytes)
             .map_err(Self::storage_err)?;
 
-        // A password now exists that no outstanding reset link knows about, so
-        // every link issued before this moment is stale (audit 2026-08-28
-        // §4.24#1). Written after the credential lands, so a refused password
-        // leaves outstanding links alone.
         self.set_password_reset_watermark(realm_id, user_id, now)?;
 
         self.record_audit(
@@ -4178,8 +3004,6 @@ impl EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        // A-42: Revoke all sessions when a credential changes — phished or
-        // stale sessions must not survive a password reset or admin password set.
         if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
             tracing::warn!(
                 user_id = %user_id.as_uuid(),
@@ -4191,17 +3015,11 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Computes the SHA-256 hex digest of the given data.
     fn sha256_hex(data: &[u8]) -> String {
         let digest = ring::digest::digest(&ring::digest::SHA256, data);
         hex_encode(digest.as_ref())
     }
 
-    /// Performs grant family rotation during refresh token exchange.
-    ///
-    /// Validates the incoming refresh token against the family's current hash,
-    /// detects theft (replayed previously-rotated tokens), issues a new token
-    /// pair, and rotates the family's stored hash.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn rotate_grant_family(
         &self,
@@ -4216,10 +3034,6 @@ impl EmbeddedIdentityEngine {
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
-        // Serialize the whole load → hash-check → issue → rotate-write
-        // sequence per family. Without this, two concurrent presentations of
-        // one refresh token both pass the current-hash check below and both
-        // succeed (audit 2026-08-28 §4.16#1).
         let rotation_lock = self.grant_family_lock(realm_id, fid);
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
         let rotation_guard = rotation_lock.lock().expect("grant family lock poisoned");
@@ -4235,57 +3049,22 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // The tombstone, not just the row flag: a rotation elsewhere that read
-        // the row before a revocation can have written it back un-revoked (G6).
         if self.grant_family_is_revoked(realm_id, &family)? {
             return Err(IdentityError::TokenRevoked);
         }
 
-        // A client registered with `dpop_bound_access_tokens` refreshes only
-        // with a DPoP proof (checked below). A clientless family has no
-        // registration to require one; its DPoP binding, if any, is enforced
-        // above by `bound_jkt`.
         if let Some(ref client_id) = family.client_id {
-            // Fail closed when the owning client no longer exists. Skipping
-            // this arm on a missing client stripped the confidential-client
-            // authentication and DPoP gates below, so a deleted client's
-            // refresh tokens kept rotating with LESS authentication than
-            // before the deletion (audit 2026-08-28 §4.16#3).
             let Some(client) = self.get_client(realm_id, client_id)? else {
                 return Err(IdentityError::TokenRevoked);
             };
-            // B9: an archived client's families are revoked on archival; this
-            // gate also covers a family written while archival was running.
             Self::refuse_inactive_client(&client)?;
-            // The client must hold the refresh-token grant (GA audit M7), so
-            // withdrawing it — the console's refresh toggle — takes effect on
-            // refresh tokens already issued.
             if !client.allows_refresh_token() {
                 return Err(IdentityError::UnsupportedGrantType);
             }
             Self::require_dpop_for_bound_client(Some(&client), dpop_jkt)?;
 
-            // O1 (HEA-1755): confidential-client refresh binding.
-            //
-            // The refresh grant carried no client authentication and no
-            // token↔client binding, so a refresh token issued to one
-            // confidential client could be redeemed unauthenticated or by a
-            // different client. Require that the caller authenticated as the
-            // exact confidential client the family was issued to. Public
-            // clients are exempt — they have no credential to present and
-            // are already constrained by rotation + DPoP binding. A secretless
-            // client with an assertion key or a JWKS is not public: it binds
-            // like a secret holder (it authenticates with `private_key_jwt`).
-            //
-            // A request that names (or authenticated as) another client gets
-            // `invalid_grant`: RFC 6749 §5.2 names a grant "issued to another
-            // client" as that error (#639). A confidential family with no
-            // authenticated client at all is a client-authentication failure.
             let authenticated = bind_ctx.and_then(|c| c.authenticated_client_id.as_ref());
             if authenticated.is_some_and(|presented| presented != client_id) {
-                // GA audit L10: a public client proves nothing, but a request
-                // that NAMES a client must name the family's own. Otherwise
-                // one public client could redeem another's refresh token.
                 return Err(IdentityError::InvalidGrant {
                     reason: "the refresh token was issued to another client".to_string(),
                 });
@@ -4295,9 +3074,7 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Verify the incoming refresh token matches the current hash
         if !Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash) {
-            // THEFT DETECTED — a previously-rotated token is being reused.
             return Err(self.revoke_replayed_family(
                 realm_id,
                 &family_key,
@@ -4307,27 +3084,16 @@ impl EmbeddedIdentityEngine {
             ));
         }
 
-        // M1 (RFC 9449 §5): enforce DPoP key binding on the refresh path.
-        // If the grant family was bound to a DPoP key at issuance, the
-        // presented thumbprint must match — a stolen refresh token is unusable
-        // without the original private key.
         if let Some(ref required_jkt) = family.bound_jkt {
             if dpop_jkt != Some(required_jkt.as_str()) {
                 return Err(IdentityError::DPopBindingMismatch);
             }
         }
 
-        // #624 (OpenSpec `dpop`): the proof's `jti` is spent only after the
-        // key check above, so a proof from the wrong key cannot spend the
-        // holder's one-shot slot. It is spent before the rotation, so a
-        // replayed proof rotates nothing.
         if let Some(jti) = bind_ctx.and_then(|c| c.dpop_jti.as_deref()) {
             self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
         }
 
-        // A session that can no longer be refreshed ends the grant here,
-        // before RBAC and the pre-token webhook run. The session's new expiry
-        // is written with the rotation, which checks again (#890).
         {
             let row_lock = self.session_row_lock(realm_id, session_id);
             // INVARIANT: guard held only across the sync load + check; no .await in scope.
@@ -4337,21 +3103,10 @@ impl EmbeddedIdentityEngine {
             self.refreshable_session_locked(realm_id, session_id)?;
         }
 
-        // Re-resolve the subject's CURRENT authority instead of copying the
-        // presented token's RBAC claims verbatim. The copy re-minted a revoked
-        // role on every refresh, indefinitely — not a staleness window but a
-        // loop (audit 2026-08-28 §4.16#4). This mirrors
-        // `issue_tokens_with_context`: RBAC resolve, claim profile, size
-        // validation, and the pre-token webhook all run per rotation. Scope,
-        // `oid`, resources and AMR stay bound to the original grant — and so
-        // does the scope narrowing: resolving with no scope handed a token
-        // narrowed to a bundle at the exchange the user's full set, admin
-        // permissions included, on its first rotation (GA audit 3 B-4).
         use crate::identity::oidc::AccessTokenAuthorization;
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
-        // A refresh never switches resource (RFC 8707 §2.2).
         self.require_grant_resource(realm_id, resource, family.resources.first())?;
 
         let resolved_client = if let Some(ref cid) = family.client_id {
@@ -4359,8 +3114,6 @@ impl EmbeddedIdentityEngine {
         } else {
             None
         };
-        // The organization of the grant must still hold: active, and the
-        // user still a member (`scope-consent-integrity` design §1).
         let org_id = claims
             .oid
             .as_deref()
@@ -4377,8 +3130,6 @@ impl EmbeddedIdentityEngine {
             }
         }
         let grant_scopes = scope_grant::scope_list(claims.scope.as_deref());
-        // The consent row the grant was issued under (design §5). A scope the
-        // registry no longer defines ends it before re-resolution.
         let consent_key = resolved_client.as_ref().map(|c| ConsentKey {
             user_id: user_id.clone(),
             client_id: c.client_id().clone(),
@@ -4388,10 +3139,6 @@ impl EmbeddedIdentityEngine {
         if let (Some(client), Some(key)) = (resolved_client.as_ref(), consent_key.as_ref()) {
             self.require_refresh_scopes_defined(realm_id, client, key, &grant_scopes)?;
         }
-        // Re-resolve the grant's scopes against the current registry
-        // (scope-consent-integrity design §2): a scope the user no longer
-        // fully holds drops out; one the registry no longer knows ends the
-        // grant with `invalid_grant`.
         let resolved = self.grant_scopes(
             realm_id,
             &scope_grant::ScopeGrant {
@@ -4405,7 +3152,6 @@ impl EmbeddedIdentityEngine {
                 issuing: true,
             },
         )?;
-        // The stored consent must still cover what the grant now discloses.
         if let (Some(client), Some(key)) = (resolved_client.as_ref(), consent_key.as_ref()) {
             self.require_refresh_disclosure(realm_id, client, key, &resolved.granted_scopes)?;
         }
@@ -4463,18 +3209,10 @@ impl EmbeddedIdentityEngine {
         }
 
         let embedded = authz_mode == AccessTokenAuthorization::Embedded;
-        // The claim profile's output is final: an empty list means the profile
-        // released no permissions to this client (a third-party client under
-        // the default `first_party_only` gate). Falling back to the resolved
-        // set here handed every third-party client the user's full authority
-        // on its first refresh (GA audit B1).
         let effective_perms: Vec<String> = if embedded { permissions } else { Vec::new() };
         let effective_roles = if embedded { roles } else { Vec::new() };
         let effective_groups = if embedded { groups } else { Vec::new() };
 
-        // Org-scoped group paths, mirroring `issue_token_pair`'s construction.
-        // A storage miss or parse failure is non-fatal: the token is rotated
-        // without org_groups rather than hard-failing the refresh.
         let org_slug: Option<String> = claims.oid.as_deref().and_then(|oid_str| {
             let org_id = oid_str.parse::<crate::core::OrganizationId>().ok()?;
             match self.get_organization(realm_id, &org_id) {
@@ -4499,16 +3237,11 @@ impl EmbeddedIdentityEngine {
         let signing_key = self.get_signing_key_or_default(realm_id);
         let iat = now_secs;
 
-        // Apply per-realm token TTL overrides for the rotated pair.
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
 
         let aud = if family.resources.is_empty() {
             Audience::single(self.config.token.audience.clone())
         } else {
-            // Preserve the original resource set from the authorization
-            // grant. Per RFC 8707 §2, refresh tokens inherit the resource
-            // set; the client cannot widen or narrow via refresh. A new
-            // authorization request is required to change the resource set.
             Audience::with_resource(self.config.token.audience.clone(), &family.resources[0])
         };
 
@@ -4562,7 +3295,6 @@ impl EmbeddedIdentityEngine {
             permissions: effective_perms,
             act: None,
             amr: Vec::new(),
-            // M1 (RFC 9449 §5): propagate DPoP key binding to the rotated refresh token.
             cnf: family
                 .bound_jkt
                 .as_ref()
@@ -4574,8 +3306,6 @@ impl EmbeddedIdentityEngine {
         let new_access = signing_key.issue_token(&new_access_claims)?;
         let new_refresh = signing_key.issue_token(&new_refresh_claims)?;
 
-        // Rotate the family's current refresh hash, and extend its expiration
-        // to match the new refresh token (sliding).
         let mut rotated = family.clone();
         rotated.current_refresh_hash = Self::sha256_hex(new_refresh.as_bytes());
         rotated.expires_at = crate::core::Timestamp::from_micros(
@@ -4585,19 +3315,6 @@ impl EmbeddedIdentityEngine {
             reason: e.to_string(),
         })?;
 
-        // Claim the presented token's single use, as the last step — so a
-        // refusal above (DPoP, consent, step-up, webhook) leaves it
-        // redeemable. The family lock only queues this node's racers and the
-        // hash check above is a local read: a rotation that read the family
-        // before another node rotated it, and wrote after leadership moved to
-        // its own node, minted a second pair (G4). The claim is a replicated
-        // put-if-absent; losing it means the token was already rotated, which
-        // is the replay the hash check exists to catch, so it is refused the
-        // same way.
-        //
-        // The claim is the guard of the rotation's one write, with the family,
-        // the session and the audit event (#890): a refused or failed write
-        // spends nothing, so the client can retry with the same token.
         let presented_hash = Self::sha256_hex(refresh_token.as_bytes());
         let commit = self.commit_refresh_rotation(
             realm_id,
@@ -4607,11 +3324,6 @@ impl EmbeddedIdentityEngine {
             (family_key.clone(), updated),
         )?;
         if let refresh_commit::RotationCommit::AlreadyClaimed = commit {
-            // A revocation spends the family's current token too
-            // (`mark_grant_family_revoked`), writing its tombstone first. The
-            // claim was decided in the Raft log after that tombstone, so this
-            // node has applied it: a revoked family is refused as revoked, not
-            // answered as a theft that would also end the session.
             if self.grant_family_is_revoked(realm_id, &family)? {
                 return Err(IdentityError::TokenRevoked);
             }
@@ -4627,13 +3339,6 @@ impl EmbeddedIdentityEngine {
         Ok(TokenPair::new(new_access, new_refresh))
     }
 
-    /// Answers a replayed refresh token — one already rotated — by revoking
-    /// its grant family and cascading to the session. Returns the error the
-    /// caller is refused with.
-    ///
-    /// Takes the family lock's guard: `revoke_session` takes that same
-    /// per-family lock for its cascade (§4.16#2), and `std::sync::Mutex` is
-    /// not reentrant, so it is released before the cascade.
     fn revoke_replayed_family(
         &self,
         realm_id: &RealmId,
@@ -4659,12 +3364,6 @@ impl EmbeddedIdentityEngine {
             return e;
         }
         drop(rotation_guard);
-        // The caller is already being refused, and the grant family was
-        // marked revoked durably above, so the stolen token is dead either
-        // way. The session cascade is the extra blast-radius step; swapping
-        // `TokenRevoked` for a storage error would tell the client the wrong
-        // thing about why it was refused. A failure here is loud rather than
-        // silent (task 24.1).
         if let Err(e) = self.revoke_session(realm_id, session_id) {
             tracing::error!(
                 error = %e,
@@ -4676,65 +3375,31 @@ impl EmbeddedIdentityEngine {
         IdentityError::TokenRevoked
     }
 
-    /// Generates a random user code for device authorization.
-    ///
-    /// Delegates to [`crate::identity::user_code`], which draws from the
-    /// unambiguous RFC 8628 alphabet with rejection sampling. The previous
-    /// implementation here mapped a uniform byte with `byte % 28`; because
-    /// `256 = 9 * 28 + 4` that gave the first four symbols a tenth pre-image
-    /// (audit 2026-08-28 §4.25#4, task 22.26).
     fn generate_user_code(rng: &ring::rand::SystemRandom) -> Result<String, IdentityError> {
         crate::identity::user_code::generate_user_code_with(rng)
     }
 
-    /// Computes the PKCE S256 code challenge from a code verifier.
-    ///
-    /// `S256 = BASE64URL(SHA256(code_verifier))`
     fn pkce_s256_challenge(verifier: &str) -> String {
         let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
         URL_SAFE_NO_PAD.encode(digest.as_ref())
     }
 
-    /// Returns `true` when `verifier` is the S256 pre-image of the stored
-    /// `challenge` (RFC 7636 §4.6).
-    ///
-    /// The comparison is constant-time and length-blind
-    /// ([`crate::core::ct_eq_secret_str`]): a plain `!=` would return at the
-    /// first differing byte of the challenge.
     fn pkce_s256_verifier_matches(verifier: &str, challenge: &str) -> bool {
         crate::core::ct_eq_secret_str(&Self::pkce_s256_challenge(verifier), challenge)
     }
 
-    /// Returns `true` when `refresh_token` hashes to the family's stored
-    /// `current_refresh_hash`, compared in constant time.
     fn refresh_token_matches_hash(refresh_token: &str, stored_hash: &str) -> bool {
         crate::core::ct_eq_secret_str(&Self::sha256_hex(refresh_token.as_bytes()), stored_hash)
     }
 
-    /// Persists a session to storage and keeps the in-process cache consistent.
     fn persist_session(&self, realm_id: &RealmId, session: &Session) -> Result<(), IdentityError> {
         self.persist_session_with(realm_id, session, Vec::new())
     }
 
-    /// The created-time index entries of a new session (#847), for the
-    /// `extra` entries of its create write.
     fn session_created_index_puts(session: &Session) -> [(Vec<u8>, Vec<u8>); 2] {
         keys::session_created_keys(session.id(), session.created_at()).map(|key| (key, Vec::new()))
     }
 
-    /// Persists a session record together with `extra` index entries as a
-    /// **single** atomic write.
-    ///
-    /// `StorageEngine::put_batch` emits one WAL record for the whole batch, so
-    /// this costs one `fsync` on the production `SyncMode::EveryWrite` path
-    /// where separate `put` calls cost one each. `session_create` is
-    /// fsync-bound (HEA-1945), so collapsing a logically-atomic write into one
-    /// record is a directly proportional throughput win.
-    ///
-    /// It is also the more correct shape: the session body and its indexes
-    /// describe one fact, and writing them separately leaves a crash window in
-    /// which an index entry can survive pointing at a session that was never
-    /// persisted.
     fn persist_session_with(
         &self,
         realm_id: &RealmId,
@@ -4746,10 +3411,6 @@ impl EmbeddedIdentityEngine {
         let live_key = keys::encode_live_session(session.id());
         let mut batch = Vec::with_capacity(2 + extra.len());
         batch.push((id_key, session_bytes));
-        // The live-session index entry goes in the same atomic write as the
-        // record (#644): it exists exactly while the record is not revoked.
-        // A revocation also deletes the created-time index entries (#847); a
-        // create puts them in `extra`, and a refresh does not write them.
         if session.is_revoked() {
             batch.extend(extra);
             let [ascending, descending] =
@@ -4764,9 +3425,6 @@ impl EmbeddedIdentityEngine {
                 .put_batch(realm_id, &batch)
                 .map_err(Self::storage_err)?;
         }
-        // Update the cache after the storage write succeeds. The insert reads
-        // the row back rather than trusting `session`, so a revocation that
-        // lands in between is never overwritten in the cache.
         if session.is_valid(self.clock.now()) {
             self.session_cache_insert(realm_id, session);
         } else {
@@ -4775,19 +3433,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    // ===== Session cache helpers (S12-F1) =====
-
-    /// Warms the in-process cache for a session its caller has just written.
-    ///
-    /// The session is re-read from storage and inserted through the
-    /// generation-guarded [`Self::session_cache_fill`], never inserted as
-    /// passed: a revocation landing between the caller's storage write and
-    /// this insert has already evicted the key, and inserting the caller's
-    /// live copy afterwards resurrected the session in the cache while storage
-    /// said revoked (audit GA 2026-09-28 B7). A row that is no longer valid,
-    /// or that cannot be read, is evicted instead.
-    ///
-    /// Silently skips at capacity so the storage fallback stays available.
     fn session_cache_insert(&self, realm_id: &RealmId, session: &Session) {
         let gen_before_read = self.session_cache_gen.load(Ordering::SeqCst);
         let now = self.clock.now();
@@ -4799,19 +3444,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Cache-miss fill of a session read from storage, discarded if any
-    /// session write, eviction or flush happened since `gen_before_read` —
-    /// the generation snapshotted before the read. To bound a cached trust
-    /// decision, never write the entry if the generation moved (the HEA-2097
-    /// claims-cache rule, applied to sessions).
-    ///
-    /// Two checks, because an eviction that finds the key absent does not
-    /// touch the map, so the `rcu` compare-and-swap alone cannot see it: the
-    /// generation is re-read inside the `rcu`, and again after it behind a
-    /// `SeqCst` fence. Every invalidation bumps the generation, fences, then
-    /// looks at the map ([`Self::session_cache_invalidate`]). So either the
-    /// re-read here sees the bump and this fill removes its own entry, or the
-    /// invalidation sees the entry and removes it.
     fn session_cache_fill(&self, realm_id: &RealmId, session: &Arc<Session>, gen_before_read: u64) {
         if self.session_cache.load().len() >= SESSION_CACHE_MAX {
             return;
@@ -4830,30 +3462,17 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Evicts a session because a write changed it (revocation, expiry,
-    /// policy eviction), and fences off any cache-miss fill that read it
-    /// before the write (see [`Self::session_cache_fill`]).
     fn session_cache_invalidate(&self, realm_id: &RealmId, session_id: &SessionId) {
         self.session_cache_gen.fetch_add(1, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
         self.session_cache_evict(realm_id, session_id);
     }
 
-    /// Hot-path session lookup that returns the cached `Arc<Session>` without
-    /// deep-cloning the session body.
-    ///
-    /// Mirrors [`IdentityEngine::get_session`] semantics — validity and A-18
-    /// policy eviction — but avoids the `Session` clone on the zero-allocation
-    /// token validation path. On a warm cache hit this bumps the `Arc` refcount
-    /// only (no heap allocation). Returns `Ok(None)` for missing, revoked or
-    /// expired, or policy-evicted sessions.
     fn get_session_arc(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<Arc<Session>>, IdentityError> {
-        // Conditional span: only allocated when debug tracing is active to
-        // preserve the zero-allocation guarantee on the token validation path.
         let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
             tracing::debug_span!(
                 "hearth.auth.session_lookup",
@@ -4863,30 +3482,20 @@ impl EmbeddedIdentityEngine {
             .entered()
         });
 
-        // Before the session cache: a node out of contact may hold a session
-        // the cluster has revoked (V2).
         self.require_serving_reads()?;
 
         let now = self.clock.now();
 
-        // Hot path: check the in-process session cache (zero I/O, one atomic load).
         let cache_key = (realm_id.clone(), session_id.clone());
         {
             let cache = self.session_cache.load();
             if let Some(s) = cache.get(&cache_key) {
-                // Clone the Arc (refcount bump only) before dropping the guard.
                 let arc = Arc::clone(s);
                 drop(cache);
                 return if !arc.is_valid(now) {
                     self.session_cache_evict(realm_id, session_id);
                     Ok(None)
                 } else if arc.is_policy_expired(now) {
-                    // A-18: idle or absolute timeout. Reject fail-closed on the
-                    // read path; the eviction storage write + audit is deferred
-                    // to the background session GC sweep
-                    // (`sweep_expired_sessions`, driven by `sweep_expired`) so
-                    // token validation performs zero storage syscalls (C-5,
-                    // hot-path rule §"no read-path syscall").
                     Ok(None)
                 } else {
                     Ok(Some(arc))
@@ -4894,14 +3503,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Cache miss: load from storage and warm the cache on a valid result.
-        //
-        // Snapshot the cache generation BEFORE the read. A revocation that
-        // lands between the read and the insert writes its row and evicts a
-        // key that is not cached yet; inserting the live session read here
-        // afterwards would resurrect it for every later validation. The fill
-        // is dropped whenever the generation moved (see
-        // `session_cache_fill`).
         let gen_before_read = self.session_cache_gen.load(Ordering::SeqCst);
         let session = self.load_session_raw(realm_id, session_id)?;
         match session {
@@ -4910,17 +3511,10 @@ impl EmbeddedIdentityEngine {
                 self.session_cache_fill(realm_id, &arc, gen_before_read);
                 Ok(Some(arc))
             }
-            // Missing, revoked or expired, or policy-expired (A-18): reject
-            // fail-closed. The eviction of a policy-expired session is
-            // deferred to the background GC sweep (C-5): no storage write on
-            // the read path.
             _ => Ok(None),
         }
     }
 
-    /// Removes a session from the in-process cache after revocation or expiry.
-    ///
-    /// No-ops when the key is absent to avoid a pointless `rcu()` clone.
     fn session_cache_evict(&self, realm_id: &RealmId, session_id: &SessionId) {
         let key = (realm_id.clone(), session_id.clone());
         if !self.session_cache.load().contains_key(&key) {
@@ -4933,22 +3527,9 @@ impl EmbeddedIdentityEngine {
         });
     }
 
-    /// Drops every in-process cache entry scoped to `realm_id`.
-    ///
-    /// `delete_realm` sweeps the realm's storage key space directly rather
-    /// than replaying per-user deletes (audit 2026-08-28 §4.9#1), so it must
-    /// invalidate the realm-scoped caches those deletes used to evict — or a
-    /// deleted realm's session stays readable from the hot cache for the life
-    /// of the process. Token-claims caches are handled separately by
-    /// `flush_token_claims_cache`.
     fn purge_realm_caches(&self, realm_id: &RealmId) {
-        // Fence off any in-flight cache-miss fill of this realm's sessions
-        // (see `session_cache_fill`) before looking at the map.
         self.session_cache_gen.fetch_add(1, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
-        // Session cache: keyed by (realm, session). Rebuild without this realm.
-        // An owned snapshot for the scan: it walks every cached session, and an
-        // epoch pin held that long would stall reclamation process-wide.
         let has_sessions = self
             .session_cache
             .load_full()
@@ -4961,37 +3542,18 @@ impl EmbeddedIdentityEngine {
                 m
             });
         }
-        // Per-realm MFA data-encryption key cache.
         if let Ok(mut mfa) = self.mfa_dek_cache.lock() {
             mfa.remove(realm_id);
         }
-        // Per-realm timing-defence dummy hash: one entry per realm that
-        // nothing else removed (#581).
         if let Ok(mut dummies) = self.dummy_hashes.lock() {
             dummies.remove(realm_id);
         }
-        // Per-realm DPoP nonce HMAC secret. The cascade sweeps its storage key
-        // with the rest of the realm's key space, but the cached copy stayed
-        // live for the life of the process, so a realm re-created under the
-        // same ID kept signing nonces with the deleted realm's key
-        // (audit 2026-08-28 §4.20#6).
         if let Ok(mut nonce) = self.dpop_nonce_cache.lock() {
             nonce.remove(realm_id);
         }
-        // Signing-key rotation epoch. Not key material, but one entry per
-        // realm that nothing ever removed. A re-created realm starts from
-        // epoch 0 again, which is exactly what a never-rotated realm reads.
         self.realm_key_epoch.remove(realm_id);
     }
 
-    // ===== Session lifecycle policy helpers (A-18) =====
-
-    /// Evicts a policy-expired session (A-18). Marks revoked, evicts from
-    /// cache, bumps SV, and emits `SessionEvicted` audit.
-    ///
-    /// Does not take the session row lock: `refresh_session` calls it while
-    /// holding that lock, and the write it makes is a revocation, which a
-    /// concurrent writer holding the lock can only reinforce.
     fn evict_session_by_policy(
         &self,
         realm_id: &RealmId,
@@ -5027,8 +3589,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Proactively sweeps sessions past their idle or absolute timeout (A-18).
-    /// Short-circuits if the realm has no lifecycle policy (fail-open, §6.1).
     pub fn sweep_expired_sessions(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
         let (has_idle, has_abs) = if let Ok(Some(realm)) = self.get_realm(realm_id) {
             (
@@ -5043,9 +3603,6 @@ impl EmbeddedIdentityEngine {
         }
         let now = self.clock.now();
         let mut evicted: u64 = 0;
-        // One walk of the live-session index (#644): each live session is
-        // read once. An eviction deletes the index entry of a session the
-        // walk already passed, so it moves nothing after the cursor.
         let mut after: Option<Vec<u8>> = None;
         loop {
             let live_keys = self.live_session_keys_after(
@@ -5070,37 +3627,15 @@ impl EmbeddedIdentityEngine {
                     evicted += 1;
                 }
             }
-            // As in `bulk_revoke_sessions`: the walk ends on the first empty
-            // page, so no early-exit compare is left for an equivalent mutant.
         }
         Ok(evicted)
     }
 
-    // ===== Token claims cache helpers (S12-F2) =====
-
-    /// SHA-256 cache key for a raw JWT string.
-    ///
-    /// Returns `None` only if `ring`'s SHA-256 digest is not 32 bytes
-    /// (defensive; impossible in practice).
     pub(crate) fn token_cache_hash(token: &str) -> Option<[u8; 32]> {
         let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
         digest.as_ref().try_into().ok()
     }
 
-    /// Inserts parsed claims into the token claims cache, evicting to stay
-    /// within `config.token.claims_cache_max` (HEA-1990).
-    ///
-    /// This runs only on a cache **miss**, which already performed the Ed25519
-    /// verify + `serde_json` parse — it is off the zero-allocation hot path. The
-    /// cache is sharded, so the copy-on-write update and the eviction sweep cover
-    /// one shard of at most ~1,024 entries, not the whole cache (#445). The
-    /// hot-path read (`validate_token`) is unchanged: one lock-free
-    /// `EpochCell::load` plus an `Arc` refcount bump.
-    ///
-    /// A full shard drops expired entries first, then the soonest-to-expire
-    /// ones, so it always *replaces* rather than refusing inserts, and the
-    /// steady-state hit rate does not collapse once the first
-    /// `claims_cache_max` distinct tokens have been seen.
     fn token_claims_cache_insert(
         &self,
         key: [u8; 32],
@@ -5108,56 +3643,29 @@ impl EmbeddedIdentityEngine {
         gen_at_verify: u64,
     ) {
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        // Generation guard (HEA-2097): if a flush ran after the caller captured
-        // `gen_at_verify` (before its signature verify), the token this insert
-        // carries may have been signed by a key the flush was meant to stop
-        // trusting, so the insert is dropped and the flush wins. The cache
-        // re-reads it on every copy-on-write retry: a flush that lands mid-CAS
-        // bumps the counter before it swaps the shard, so the retry observing
-        // the new shard also observes the new generation.
         let gen = &self.token_claims_cache_gen;
         self.token_claims_cache.insert(key, claims, now_secs, || {
             gen.load(Ordering::Acquire) == gen_at_verify
         });
     }
 
-    // ===== Realm helpers =====
-
-    /// Serializes a realm record to JSON bytes.
     fn serialize_realm(realm: &Realm) -> Result<Vec<u8>, IdentityError> {
         serde_json::to_vec(realm).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })
     }
 
-    /// Deserializes a realm record from JSON bytes.
     fn deserialize_realm(bytes: &[u8]) -> Result<Realm, IdentityError> {
         serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })
     }
 
-    /// Gets the signing key for a realm, falling back to the default key.
-    ///
-    /// Used by token issuance paths where backward compatibility with
-    /// Phase 0 realms (which lack per-realm keys) is needed.
     fn get_signing_key_or_default(&self, realm_id: &RealmId) -> Arc<SigningKey> {
         self.get_or_load_realm_signing_key(realm_id)
             .unwrap_or_else(|_| Arc::clone(&self.signing_key))
     }
 
-    /// The batch entry that bumps `realm_id`'s persisted key epoch, and the
-    /// epoch it writes. A change to a realm's stored key material puts this
-    /// entry in the same atomic batch as the key rows, then calls
-    /// [`Self::evict_realm_key_caches_locked`]. Caller MUST hold
-    /// `realm_ops_lock`, which serialises the read-then-write bump so it
-    /// cannot lose an update.
-    ///
-    /// The epoch is *persisted*, so it replicates with the key material and
-    /// every other node can tell that its own cached key is stale. Read the
-    /// stored value rather than the local one: on a node that has never
-    /// rotated this realm the local counter is 0 and would hand back an epoch
-    /// another node has already used (§4.15#6).
     fn realm_key_epoch_bump_locked(&self, realm_id: &RealmId) -> (u64, (Vec<u8>, Vec<u8>)) {
         let next_epoch = self
             .read_persisted_key_epoch(realm_id)
@@ -5172,39 +3680,16 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    /// Makes a written change to a realm's key material visible on this node:
-    /// records the new `epoch` (already persisted by the change's batch, see
-    /// [`Self::realm_key_epoch_bump_locked`]) and evicts every key cache plus
-    /// the memoized token claims. Caller MUST hold `realm_ops_lock`.
-    ///
-    /// The epoch is bumped *before* the caches are cleared so a concurrent
-    /// cache-miss fill that snapshotted the old epoch and read the outgoing
-    /// key sees the change and discards its stale insert instead of
-    /// resurrecting it past the `remove()` below (HEA-2096).
     fn evict_realm_key_caches_locked(&self, realm_id: &RealmId, epoch: u64) {
         self.realm_key_epoch.insert(realm_id.clone(), epoch);
 
-        // Invalidate the active key cache so realm_jwks / token issuance pick up the new key.
         self.realm_signing_keys.remove(realm_id);
-        // Invalidate the retiring-key cache so a just-retired key is picked up
-        // on the next validation (HEA-2090).
         self.realm_retiring_keys.remove(realm_id);
-        // And the RS256 ID-token caches, for the same two reasons.
         self.realm_id_token_rsa_keys.remove(realm_id);
         self.realm_id_token_rsa_retiring_keys.remove(realm_id);
-        // Drop memoized claims: a token already validated under the outgoing key
-        // must be re-verified against the new key set, so an emergency rotation
-        // (grace 0) actually cuts it off instead of letting a warm cache entry
-        // carry it to its own `exp` (HEA-2093).
         self.flush_token_claims_cache();
     }
 
-    /// Whether the reserved system realm holds at least one user record.
-    ///
-    /// A system realm with no user is the state engine construction seeds
-    /// (`seed_system_realm_if_absent`): a record and a freshly generated key
-    /// that has signed nothing, because only a system-realm user can be issued
-    /// a system-realm token. A restore treats such a realm as absent.
     fn system_realm_has_users(&self) -> Result<bool, IdentityError> {
         let sys_realm = keys::system_realm_id();
         let prefix = keys::user_id_scan_prefix();
@@ -5216,10 +3701,6 @@ impl EmbeddedIdentityEngine {
         Ok(!entries.is_empty())
     }
 
-    /// Writes one imported user (and its credential) into `realm_id` with
-    /// `create_user`'s validation rules. Shared by `import_user` (tenant
-    /// realms) and `import_admin_user` (the system realm); the system-realm
-    /// guard lives in the callers.
     fn import_user_record(
         &self,
         realm_id: &RealmId,
@@ -5241,15 +3722,11 @@ impl EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    /// Validates one import request and builds the rows that store it: the
-    /// user and its email index, and the credential when one is supplied.
-    /// Writes nothing.
     fn prepare_import(
         &self,
         realm_id: &RealmId,
         request: &ImportUserRequest,
     ) -> Result<(User, ImportRows), IdentityError> {
-        // 1. Validate and normalize input (same invariants as create_user)
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
@@ -5265,7 +3742,6 @@ impl EmbeddedIdentityEngine {
             validation::validate_display_name(&request.display_name)?
         };
 
-        // 2. Check email uniqueness
         let email_key = keys::encode_user_email(&email);
         if self
             .storage
@@ -5276,8 +3752,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateEmail);
         }
 
-        // 3. Resolve user id — allow caller to preserve a foreign UUID,
-        //    but refuse to clobber an existing record at that id.
         let user_id = request.id.clone().unwrap_or_else(UserId::generate);
         let id_key = keys::encode_user_id(&user_id);
         if self
@@ -5292,8 +3766,6 @@ impl EmbeddedIdentityEngine {
         }
 
         let now = self.clock.now();
-        // Imports preserve the source state; required_actions are not inferred from realm defaults.
-        // A restore also keeps the state that only a Hearth backup carries (#672).
         let restored = request.restored.as_ref();
         let mut user = User::new(
             user_id.clone(),
@@ -5319,15 +3791,9 @@ impl EmbeddedIdentityEngine {
         let user_bytes = Self::serialize_user(&user)?;
         let user_id_bytes = keys::encode_user_id_value(&user_id);
 
-        // 4. If a credential was supplied, derive the algorithm from the
-        //    PHC prefix and prepare the credential write as part of the
-        //    same atomic batch. Preserving the foreign hash verbatim lets
-        //    the user authenticate with their existing password; the next
-        //    successful verify will auto-upgrade to Argon2id.
         let mut entries = Vec::with_capacity(10);
         entries.push((email_key, user_id_bytes));
         entries.push((id_key, user_bytes));
-        // The sort indexes land in the same batch (#644).
         entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
 
         if let Some(raw) = &request.credential {
@@ -5351,8 +3817,6 @@ impl EmbeddedIdentityEngine {
         Ok((user, entries))
     }
 
-    /// Imports the users of `requests`, `depth` at a time with shared fsyncs,
-    /// and returns one result per request, in order (#536, #903).
     fn import_users_in_chunks(
         &self,
         realm_id: &RealmId,
@@ -5376,19 +3840,6 @@ impl EmbeddedIdentityEngine {
         results
     }
 
-    /// Imports one chunk of users with shared fsyncs and appends one result
-    /// per request to `results`, in order (#536).
-    ///
-    /// Each user's rows and its `UserCreated` event go in ONE WAL record, as
-    /// a sign-in writes its session (HEA-1954). Every record of the chunk is
-    /// enqueued before the first durability wait, so one group commit covers
-    /// many users. One by one, each user waited for two fsyncs.
-    ///
-    /// An enqueue can make this thread the group-commit leader, and the other
-    /// writers then wait until it waits for durability itself. So the chunk
-    /// stays small, and every pending write is settled, by
-    /// [`settle_imports`](Self::settle_imports), before anything that can
-    /// itself wait for a commit.
     fn import_user_chunk(
         &self,
         realm_id: &RealmId,
@@ -5397,8 +3848,6 @@ impl EmbeddedIdentityEngine {
     ) {
         let mut slots: Vec<ImportSlot> = Vec::with_capacity(chunk.len());
         for request in chunk {
-            // An earlier record of this chunk is already in the memtable, so
-            // a repeated email or id fails here as it would one by one.
             let (user, entries) = match self.prepare_import(realm_id, request) {
                 Ok(prepared) => prepared,
                 Err(e) => {
@@ -5426,10 +3875,6 @@ impl EmbeddedIdentityEngine {
             );
             match merged {
                 Ok(pending) => slots.push(ImportSlot::Pending(user, pending)),
-                // No merged write (an audit engine without one, or an audit
-                // error before the enqueue): nothing of this user is written.
-                // Its own writes wait for a commit, so settle the others
-                // first, then import it as `import_user` does.
                 Err(_) => {
                     slots = self
                         .settle_imports(slots)
@@ -5443,15 +3888,6 @@ impl EmbeddedIdentityEngine {
         results.extend(self.settle_imports(slots));
     }
 
-    /// Waits until the pending imports of a chunk are durable, and returns
-    /// their results in order.
-    ///
-    /// The import whose enqueue made this thread the group-commit leader is
-    /// settled first: its wait commits every write of the chunk. A leader
-    /// steps down after a number of batches, with writers still queued, and
-    /// this thread can lead from a later user of the chunk while an earlier
-    /// one is still queued. A wait for that earlier user first never ends, and
-    /// every other write of the server waits too (#536).
     fn settle_imports(&self, mut slots: Vec<ImportSlot>) -> Vec<Result<User, IdentityError>> {
         if let Some(i) = slots.iter().position(ImportSlot::leads_commit) {
             let settled = self.settle_import(slots.remove(i));
@@ -5463,7 +3899,6 @@ impl EmbeddedIdentityEngine {
             .collect()
     }
 
-    /// Waits until a pending import is durable, and returns its result.
     fn settle_import(&self, slot: ImportSlot) -> Result<User, IdentityError> {
         match slot {
             ImportSlot::Done(result) => result,
@@ -5479,20 +3914,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Verifies a JWT signature against the realm-specific signing key, falling
-    /// back to any non-expired retiring key from a recent rotation.
-    ///
-    /// Fails closed (HEA-SEC-18): if the realm has no per-realm key, or if
-    /// verification against the active key and every in-grace retiring key
-    /// fails, returns an error. The legacy global-key fallback has been removed
-    /// — every realm is provisioned with its own key at creation time.
-    ///
-    /// The active key is tried first (the overwhelmingly common case, one
-    /// verify). Only when it fails are retiring keys consulted, so a token
-    /// minted before an operator rotated the realm's key keeps validating until
-    /// its grace period ends — mirroring what `realm_jwks` advertises to
-    /// third-party verifiers (HEA-2090). Retiring keys whose grace period has
-    /// elapsed are never tried.
     fn verify_token_signature_for_realm(
         &self,
         realm_id: &RealmId,
@@ -5502,36 +3923,22 @@ impl EmbeddedIdentityEngine {
             .map(|(claims, _)| claims)
     }
 
-    /// [`Self::verify_token_signature_for_realm`], additionally reporting which
-    /// key accepted the token: `true` when a retiring key was used.
-    ///
-    /// Callers that memoize the verify result MUST NOT cache a
-    /// retiring-key-verified token: the grace deadline is re-evaluated on every
-    /// verify, and a cached entry would let the token outlive it (HEA-2093).
     fn verify_token_signature_for_realm_detailed(
         &self,
         realm_id: &RealmId,
         token: &str,
     ) -> Result<(TokenClaims, bool), IdentityError> {
-        // Same reason as `realm_jwks`: without this a second node keeps
-        // *trusting* a key the operator revoked on the first (§4.15#6).
         self.sync_realm_key_epoch(realm_id);
-        // And without this it keeps honouring a realm the operator suspended,
-        // a token they revoked, and a DPoP key they blocked — all three decided
-        // by caches that answer "allow" on a miss (task 24.6).
         self.sync_control_epoch();
         let realm_key = self.get_or_load_realm_signing_key(realm_id)?;
         match tokens::verify_token_signature(token, realm_key.public_key_bytes()) {
             Ok(claims) => Ok((claims, false)),
             Err(active_err) => {
-                // Active key rejected the token. Before failing, try each
-                // retiring key still inside its grace period (fail-closed:
-                // expired retiring keys are skipped).
                 let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
                 let retiring = self.get_or_load_realm_retiring_keys(realm_id);
                 for entry in retiring.iter() {
                     if entry.deadline_secs <= now_secs {
-                        continue; // Grace period expired — must not be accepted.
+                        continue;
                     }
                     if let Ok(claims) =
                         tokens::verify_token_signature(token, entry.key.public_key_bytes())
@@ -5544,13 +3951,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Retrieves (or lazily loads from storage) the retiring signing keys for a
-    /// realm, cached alongside `realm_signing_keys` (HEA-2090).
-    ///
-    /// The returned set may include keys whose grace period has since elapsed;
-    /// callers MUST filter on `deadline_secs` against the current clock. The
-    /// cache is invalidated on rotation and realm delete, so it never misses a
-    /// newly-retired key.
     fn get_or_load_realm_retiring_keys(&self, realm_id: &RealmId) -> Arc<Vec<RetiringSigningKey>> {
         if let Some(keys) = self.realm_retiring_keys.get(realm_id) {
             return keys;
@@ -5561,11 +3961,6 @@ impl EmbeddedIdentityEngine {
         loaded
     }
 
-    /// Scans storage for a realm's retiring signing keys and decrypts them.
-    ///
-    /// Uses the same `realm:retiring:` scan + deadline parsing that `realm_jwks`
-    /// relies on. Undecodable or unwrappable entries are silently skipped —
-    /// a corrupt retiring key must never take down validation of live tokens.
     fn load_realm_retiring_keys(&self, realm_id: &RealmId) -> Vec<RetiringSigningKey> {
         let sys_realm = keys::system_realm_id();
         let scan_prefix = keys::realm_retiring_key_scan_prefix(realm_id);
@@ -5597,15 +3992,6 @@ impl EmbeddedIdentityEngine {
         out
     }
 
-    /// Decides what installing `archived` as the system realm's signing key
-    /// does, reading only: [`ImportOutcome::Skipped`] when it is already the
-    /// active key, or when the system realm holds operator accounts and
-    /// `overwrite` is `false` (a live system realm keeps the key its live
-    /// tokens are signed with); [`ImportOutcome::Created`] for a system realm
-    /// with no user (its seeded key has signed nothing);
-    /// [`ImportOutcome::Overwritten`] for a live key `overwrite` replaces. A
-    /// key the system realm rotated away from is refused whenever it would be
-    /// installed.
     fn plan_system_key_import(
         &self,
         current: &SigningKey,
@@ -5619,10 +4005,6 @@ impl EmbeddedIdentityEngine {
         if !pristine && !overwrite {
             return Ok(ImportOutcome::Skipped);
         }
-        // Never reinstall a key this system realm rotated away from — for
-        // instance one retired after a compromise. An archive older than the
-        // rotation still carries it, and installing it would re-arm every
-        // token its holder can mint.
         self.refuse_rotated_away_active_key(
             &keys::system_realm_id(),
             KeyFamily::Ed25519,
@@ -5635,21 +4017,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Deletes retiring signing-key blobs for a realm from system-realm storage.
-    ///
-    /// `cutoff_secs` selects what goes:
-    /// - `Some(now)` — only keys whose grace deadline has already elapsed
-    ///   (`deadline <= now`).
-    /// - `None` — every retiring key, used when the realm itself is deleted.
-    ///
-    /// A rotation does not come through here: it removes its retiring rows in
-    /// the same atomic batch that installs the new key and records the retired
-    /// kids ([`Self::retiring_rows_to_purge`]).
-    ///
-    /// Takes `storage` by argument rather than `&self` so the `delete_realm`
-    /// background cascade — which owns only a cloned storage handle — can reuse
-    /// it. Best-effort: a failure here must never abort a delete, so errors are
-    /// logged and the count of removed blobs is returned.
     fn purge_realm_retiring_keys(
         storage: &Arc<dyn StorageEngine>,
         realm_id: &RealmId,
@@ -5672,10 +4039,6 @@ impl EmbeddedIdentityEngine {
         let mut purged = 0usize;
         for entry in entries {
             if let Some(now_secs) = cutoff_secs {
-                // Keep keys still inside their grace window. An unparseable
-                // deadline is treated as expired: it can never be used to
-                // verify (`load_realm_retiring_keys` skips it too), so it is
-                // dead material that should not linger.
                 let live = keys::parse_retiring_key_deadline(&entry.key)
                     .is_some_and(|deadline| deadline > now_secs);
                 if live {
@@ -5683,9 +4046,6 @@ impl EmbeddedIdentityEngine {
                 }
             }
             if let Err(e) = storage.delete(&sys_realm, &entry.key) {
-                // A persistent delete failure silently retains wrapped (or,
-                // with no KEK configured, plaintext) private key material, so
-                // this is warn-worthy — it is off the hot path (HEA-2097).
                 tracing::warn!(
                     realm = %realm_id.as_uuid(),
                     error = %e,
@@ -5698,44 +4058,20 @@ impl EmbeddedIdentityEngine {
         purged
     }
 
-    /// Drops every memoized token-claims entry.
-    ///
-    /// A claims-cache hit skips the Ed25519 verify, so any event that changes
-    /// which keys are trusted (rotation, realm delete) must invalidate the
-    /// cache or an already-seen token keeps passing on the strength of a
-    /// verification performed under the old key set (HEA-2093). Rotation and
-    /// realm delete are rare, admin-gated operations; the cost is a cold cache
-    /// on the next few validations, not a hot-path change.
     fn flush_token_claims_cache(&self) {
-        // Bump the generation *before* clearing the map (HEA-2097). A racing
-        // cache-miss insert that snapshotted the old generation before its
-        // verify must observe the bump whenever it observes the emptied map;
-        // publishing the counter first (its write is carried by the map
-        // store's release) guarantees exactly that, so the insert discards
-        // itself instead of resurrecting a token this flush was meant to cut
-        // off. See `token_claims_cache_gen`.
         self.token_claims_cache_gen.fetch_add(1, Ordering::AcqRel);
         self.token_claims_cache.clear();
     }
 
-    /// Snapshots the token-claims-cache generation counter (HEA-2097).
-    ///
-    /// Read by `validate_token` before a signature verify and handed to
-    /// [`Self::token_claims_cache_insert`], which drops the insert if the
-    /// counter has since moved (i.e. a flush intervened).
     fn token_claims_cache_generation(&self) -> u64 {
         self.token_claims_cache_gen.load(Ordering::Acquire)
     }
 
-    /// Parses the session ID claim.
-    ///
-    /// Returns `Ok(None)` for sessionless tokens (`sid == "none"`).
     fn parse_session_id_claim(claims: &TokenClaims) -> Result<Option<SessionId>, IdentityError> {
         if claims.sid == "none" {
             return Ok(None);
         }
 
-        // The bare UUID, or `session_<uuid>` from a token issued before 4.0.
         claims
             .sid
             .parse::<SessionId>()
@@ -5743,7 +4079,6 @@ impl EmbeddedIdentityEngine {
             .map_err(|_| IdentityError::InvalidToken)
     }
 
-    /// Parses a user subject claim. A client or agent subject is not a user.
     fn parse_user_id_claim(claims: &TokenClaims) -> Result<UserId, IdentityError> {
         match crate::core::TokenSubject::parse(&claims.sub) {
             Some(crate::core::TokenSubject::User(user_id)) => Ok(user_id),
@@ -5753,76 +4088,24 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    /// Retrieves (or lazily loads from storage) the signing key for a realm.
-    ///
-    /// Checks the in-memory cache first, then loads from storage on cache miss.
-    /// Returns `RealmNotFound` if no per-realm key exists.
-    /// Reads the realm's persisted rotation epoch, in seconds-free `u64` form.
-    ///
-    /// Returns `0` for a realm that has never been rotated, matching the
-    /// in-memory default so the two are directly comparable.
-    /// Bumps the cluster control epoch so every other node reloads its
-    /// control caches (and drops its session and token-claims caches).
-    ///
-    /// Used directly by session revocation, whose enforcement on other nodes
-    /// lives in a session cache that answers from memory; the three control
-    /// caches go through [`Self::publish_control`] with their change.
-    ///
-    /// A failure to bump must not fail the control itself: the durable row
-    /// that carries the decision is already written, and refusing the
-    /// revocation because its epoch bump failed would trade a propagation
-    /// delay for an outright denial of the control. The failed bump is owed
-    /// instead, and the control-cache reloader retries it until it succeeds.
     fn bump_control_epoch(&self) {
         self.publish_control(None);
     }
 
-    /// Publishes a control whose durable row the caller has already written:
-    /// bumps the persisted control epoch, then applies `op` to this node's
-    /// control caches and records the epoch its own bump produced.
-    ///
-    /// The bump comes first so that a node which sees the new epoch and
-    /// reloads finds the row. The cache change goes through
-    /// [`control::ControlPlane::apply`], which orders it against a concurrent
-    /// reload so the reload cannot overwrite it. No lock is held across the
-    /// storage write.
-    ///
-    /// The bump is marked in flight until it is recorded, so the reloader does
-    /// not reload for it when the Raft observer (or a validation) sees the new
-    /// epoch first.
     fn publish_control(&self, op: Option<control::ControlOp>) {
         let _in_flight = self.control.begin_local_bump();
         let epoch = self.persist_control_epoch_bump();
         self.control.apply(op, epoch);
         if epoch.is_none() {
-            // Other nodes learn of the control only through the epoch: the
-            // reloader retries the bump until it succeeds.
             self.control.owe_bump();
         }
     }
 
-    /// Increments the persisted control epoch and returns the new value, or
-    /// `None` when the bump could not be persisted (best-effort, as below).
-    ///
-    /// One atomic [`StorageEngine::increment_u64`] — a Raft command whose
-    /// successor is computed at apply time in cluster mode. It used to be a
-    /// read followed by a write of the successor, so two concurrent bumps
-    /// could both write the same value, or a slow one could overwrite a faster
-    /// one's higher value and move the epoch backwards; a node that had already
-    /// reloaded at the higher value then ignored the later control entirely.
     fn persist_control_epoch_bump(&self) -> Option<u64> {
         let sys_realm = keys::system_realm_id();
         let key = keys::encode_control_epoch();
         match self.storage.increment_u64(&sys_realm, &key) {
-            // The caller records the value locally once it has applied the
-            // change to its own caches; otherwise this node would reload for
-            // no reason.
             Ok(next) => Some(next),
-            // Alertable, not silent (M5): the control is applied on this node
-            // regardless, and the caller records the bump as owed; the
-            // control-cache reloader retries it until it succeeds, which makes
-            // every other node reload. In a cluster a corrupted epoch row is
-            // repaired by the state machine on the next increment.
             Err(err) => {
                 crate::metrics::metrics()
                     .control_epoch_bump_failures_total
@@ -5838,31 +4121,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Reconciles both cluster epochs, at most once per
-    /// [`EPOCH_SYNC_INTERVAL_MICROS`].
-    ///
-    /// This is the form the epoch reconciliation takes on the validation hot
-    /// path. [`Self::sync_control_epoch`] and [`Self::sync_realm_key_epoch`]
-    /// each read a storage row, and the hot path may perform no storage read
-    /// and allocate nothing (`benches/validate_token.rs` gates the second at
-    /// zero). Inside a window this reads the clock and one atomic and returns.
-    ///
-    /// The deadline is claimed before the reads rather than after, so a burst
-    /// of concurrent validations sends one of them to storage and turns the
-    /// rest back at the comparison above. A racing thread that loses the
-    /// exchange returns rather than retrying: the winner is already performing
-    /// the very reconciliation it would repeat.
-    ///
-    /// The cache-miss path in
-    /// [`Self::verify_token_signature_for_realm_detailed`] keeps reconciling
-    /// unconditionally. It is already paying for an Ed25519 verify, so two
-    /// rows cost it nothing worth debouncing, and it means a token this engine
-    /// has never seen is always judged against fresh epochs.
-    ///
-    /// The control epoch is global and has one window. The signing-key epoch
-    /// is per realm and has one window per realm (`realm_epoch_due`): with a single shared window only the realm of the
-    /// winning request was reconciled, and a busy realm could keep a quiet
-    /// realm's revoked key trusted indefinitely (audit GA 2026-09-28 M5).
     fn sync_epochs_debounced(&self, realm_id: &RealmId) {
         let now = self.clock.now().as_micros();
         if Self::claim_window(&self.epoch_sync_after, now) {
@@ -5873,8 +4131,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Claims the debounce window `due` for this call if it has elapsed.
-    /// Returns `true` for exactly one caller per window.
     fn claim_window(due_at: &AtomicI64, now: i64) -> bool {
         let due = due_at.load(Ordering::Acquire);
         now >= due
@@ -5888,31 +4144,10 @@ impl EmbeddedIdentityEngine {
                 .is_ok()
     }
 
-    /// Claims `realm_id`'s signing-key debounce window for this call if it
-    /// has elapsed.
     fn claim_realm_window(&self, realm_id: &RealmId, now: i64) -> bool {
         Self::claim_window(&self.realm_epoch_due[realm_epoch_window(realm_id)], now)
     }
 
-    /// Signals the control-cache reloader when the persisted control epoch is
-    /// ahead of the one this node's caches reflect — that is, when another
-    /// node has asserted a control.
-    ///
-    /// Runs alongside [`Self::sync_realm_key_epoch`] on the validation path,
-    /// so it does nothing that path forbids beyond the one debounced storage
-    /// read: no lock, no reload. [`control::ControlPlane::signal`] is an
-    /// atomic compare and, when the epoch moved, a `fetch_max` and an
-    /// `unpark`; the reload itself runs on the reloader thread, so the
-    /// validation that noticed does not wait for it. In cluster mode the
-    /// replicated epoch row signals the reloader directly (see the
-    /// `ReplicatedWriteObserver` impl), so this is the fallback, not the
-    /// usual trigger.
-    ///
-    /// The reload is a full repopulate rather than an incremental one. Realm
-    /// statuses and blocked thumbprints are bounded by realm and blocklist
-    /// size; revoked identifiers are not, so a revocation elsewhere costs this
-    /// node one blocklist scan — coalesced, at most one per
-    /// `control::RELOAD_MIN_SPACING`.
     fn sync_control_epoch(&self) {
         let sys_realm = keys::system_realm_id();
         let key = keys::encode_control_epoch();
@@ -5921,8 +4156,6 @@ impl EmbeddedIdentityEngine {
                 Ok(persisted) => self.control.signal(persisted),
                 Err(err) => tracing::warn!(error = %err, "the control epoch row is corrupted"),
             },
-            // Fail soft, exactly as the key epoch does: a transient storage
-            // error must not take down token validation.
             Err(err) => tracing::warn!(error = %err, "could not read the control epoch"),
         }
     }
@@ -5942,49 +4175,24 @@ impl EmbeddedIdentityEngine {
                     "could not read the realm signing-key epoch; \
                      keeping the cached key for this call"
                 );
-                // Fail *soft* deliberately: a transient storage error must not
-                // take down token validation. The next call re-reads.
                 self.realm_key_epoch.get(realm_id).unwrap_or(0)
             }
         }
     }
 
-    /// Reconciles this process's signing-key caches with the epoch recorded in
-    /// storage, evicting them when another node has rotated the realm's key.
-    ///
-    /// `realm_signing_keys`, `realm_retiring_keys` and the token-claims cache
-    /// are process-local. `rotate_realm_signing_key` clears them on the node it
-    /// runs on and nowhere else, so a second node kept publishing the retired
-    /// `kid` in its JWKS and kept accepting tokens signed with it — including
-    /// after a revoking rotation, the remedy for a leaked key (audit 2026-08-28
-    /// §4.15#6).
-    ///
-    /// The epoch is an ordinary storage row under the system realm, so it
-    /// replicates through Raft with the key material itself; every node
-    /// therefore observes the bump without any new transport. Routing it
-    /// through storage rather than a `StorageEngine` trait default matters:
-    /// `serve` always installs a `ClusterStorageAdapter`, and a default method
-    /// would silently no-op in production.
     fn sync_realm_key_epoch(&self, realm_id: &RealmId) {
         let persisted = self.read_persisted_key_epoch(realm_id);
         self.observe_realm_key_epoch(realm_id, persisted);
     }
 
-    /// Invalidates `realm_id`'s signing-key caches when `persisted` — its
-    /// signing-key epoch as storage holds it — is ahead of the one this node
-    /// last acted on. In-memory only, so the Raft observer can call it with a
-    /// replicated row's value (audit GA 2026-09-28 M5).
     fn observe_realm_key_epoch(&self, realm_id: &RealmId, persisted: u64) {
         let local = self.realm_key_epoch.get(realm_id).unwrap_or(0);
         if persisted <= local {
             return;
         }
-        // Bump first so a concurrent cache-miss fill that snapshots the epoch
-        // discards its stale insert, exactly as the local rotation path does.
         self.realm_key_epoch.insert(realm_id.clone(), persisted);
         self.realm_signing_keys.remove(realm_id);
         self.realm_retiring_keys.remove(realm_id);
-        // The RS256 ID-token keys rotate under the same epoch (task 26.55).
         self.realm_id_token_rsa_keys.remove(realm_id);
         self.realm_id_token_rsa_retiring_keys.remove(realm_id);
         self.flush_token_claims_cache();
@@ -5999,18 +4207,12 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
     ) -> Result<Arc<SigningKey>, IdentityError> {
-        // Lock-free read: one epoch-pinned load, no locking.
         if let Some(key) = self.realm_signing_keys.get(realm_id) {
             return Ok(key);
         }
 
-        // Cache miss. Snapshot the rotation epoch *before* the storage read so a
-        // rotation that lands in the load window is detectable (HEA-2096). A
-        // missing entry is epoch 0 — the same value a never-rotated realm reads
-        // and bumps from, so the comparison below stays consistent.
         let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
 
-        // Cache miss: load key bytes from storage.
         let sys_realm = keys::system_realm_id();
         let key_storage_key = keys::encode_realm_signing_key(realm_id);
         let raw = self
@@ -6027,14 +4229,6 @@ impl EmbeddedIdentityEngine {
 
         let signing_key = Arc::new(SigningKey::from_pkcs8(&key_bytes)?);
 
-        // Publish, then verify no rotation intervened. Under concurrent loaders
-        // of the *same* key the last writer wins and all produce equivalent
-        // values, so the insert is safe. The danger is a rotation that landed
-        // between the epoch snapshot and now: our `signing_key` may be the
-        // just-retired key, and a plain insert would resurrect it past
-        // `rotate_realm_signing_key`'s own `remove()`. If the epoch moved,
-        // discard our entry so the next reader reloads the rotated key — worst
-        // case an extra cold fill, never a stale active key (HEA-2096).
         self.realm_signing_keys
             .insert(realm_id.clone(), Arc::clone(&signing_key));
         if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
@@ -6046,13 +4240,7 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    /// Marks every non-revoked session in a realm as revoked.
-    ///
-    /// Called on suspend/archive transitions. Skips per-session audit events;
-    /// the caller's `RealmUpdated` event covers the lifecycle change.
     fn bulk_revoke_sessions(&self, realm_id: &RealmId) {
-        // Walk the live-session index (#644), a page at a time: a revoked
-        // session has no index entry, so its record is not read again.
         let mut after: Option<Vec<u8>> = None;
         loop {
             let Ok(live_keys) = self.live_session_keys_after(
@@ -6073,19 +4261,11 @@ impl EmbeddedIdentityEngine {
                 let session_id = session.id().clone();
                 session.revoke();
                 let _ = self.persist_session(realm_id, &session);
-                // Drop the cached (still-valid) copy so subsequent
-                // get_session calls observe the revocation.
                 self.session_cache_invalidate(realm_id, &session_id);
             }
-            // The walk ends on the first empty page, one index read after
-            // the last session. A test of `len() < limit` here only saved
-            // that read; its `>` mutant was equivalent and no test could
-            // catch it (#641).
         }
     }
 
-    /// Up to `limit` keys of the live-session index (#644), in key order,
-    /// after `after` (exclusive) or from the start.
     fn live_session_keys_after(
         &self,
         realm_id: &RealmId,
@@ -6095,14 +4275,6 @@ impl EmbeddedIdentityEngine {
         self.prefix_keys_after(realm_id, &keys::live_session_scan_prefix(), after, limit)
     }
 
-    /// [`IdentityEngine::session_page_by_cursor`] with a walk bound of
-    /// `walk_max` index entries (#847).
-    ///
-    /// [`SessionPageCursor::Before`] walks the index of the other direction
-    /// from the cursor session and reverses the result, so a page has a
-    /// previous page without a reverse scan.
-    ///
-    /// [`SessionPageCursor::Before`]: crate::identity::search::SessionPageCursor::Before
     pub(crate) fn session_page_walk(
         &self,
         realm_id: &RealmId,
@@ -6123,8 +4295,6 @@ impl EmbeddedIdentityEngine {
             SortDir::Asc => SortDir::Desc,
             SortDir::Desc => SortDir::Asc,
         };
-        // The cursor key holds the created time, so the cursor record names
-        // it. A cursor session that no longer exists gives the first page.
         let (cursor_id, backward) = match cursor {
             SessionPageCursor::First => (None, false),
             SessionPageCursor::After(id) => (Some(id), false),
@@ -6154,12 +4324,9 @@ impl EmbeddedIdentityEngine {
         let cursor_id = cursor_session.map(|s| s.id().clone());
         let (prev, next) = if backward {
             walk.sessions.reverse();
-            // The walk went back from the cursor, so the cursor session
-            // comes after the page.
             let prev = if walk.more { walk.last_walked } else { None };
             (prev, walk.first_walked.or(cursor_id))
         } else {
-            // A page after a cursor has a page before it.
             let prev = cursor_id.map(|c| walk.first_walked.unwrap_or(c));
             let next = if walk.more { walk.last_walked } else { None };
             (prev, next)
@@ -6172,12 +4339,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    /// Walks the created-time index of `dir` after `after` (exclusive) or
-    /// from the start, and keeps the live sessions that `status` selects
-    /// (#847).
-    ///
-    /// The walk stops when it keeps `limit` sessions or walks `walk_max`
-    /// entries. `more` is `true` when an entry follows the last one walked.
     fn walk_created_index(
         &self,
         realm_id: &RealmId,
@@ -6196,7 +4357,6 @@ impl EmbeddedIdentityEngine {
         let mut walked = 0usize;
         let mut after = after.map(<[u8]>::to_vec);
         'walk: loop {
-            // One key more than the walk can take shows whether more follow.
             let want = (walk_max - walked).min(crate::core::MAX_PAGE_LIMIT as usize) + 1;
             let batch = self.prefix_keys_after(realm_id, &prefix, after.as_deref(), want)?;
             let short = batch.len() < want;
@@ -6233,8 +4393,6 @@ impl EmbeddedIdentityEngine {
         Ok(walk)
     }
 
-    /// Up to `limit` keys under `prefix`, after `after` (exclusive) or from
-    /// the start.
     fn prefix_keys_after(
         &self,
         realm_id: &RealmId,
@@ -6265,12 +4423,6 @@ impl EmbeddedIdentityEngine {
         Ok(found)
     }
 
-    /// The session record that a live-session index key names, if it exists
-    /// and is not revoked.
-    ///
-    /// The index entry and the record change in one atomic write, so a
-    /// missing or revoked record means a write that raced this read; the
-    /// caller skips it.
     fn live_session_record(
         &self,
         realm_id: &RealmId,
@@ -6290,8 +4442,6 @@ impl EmbeddedIdentityEngine {
         Ok((!session.is_revoked()).then_some(session))
     }
 
-    /// Returns `{base_issuer}/realms/{name}` for per-realm OIDC scoping.
-    /// Falls back to `base_issuer` when the realm cannot be loaded.
     fn realm_issuer_url(&self, realm_id: &RealmId) -> String {
         let base = &self.config.oidc.issuer;
         match self.get_realm(realm_id) {
@@ -6300,23 +4450,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Enforce that a realm exists and is `Active`.
-    ///
-    /// Call this at the top of every mutating operation. Both `Suspended` and
-    /// `Archived` realms return `RealmSuspended`; a missing realm returns
-    /// `RealmNotFound`.
-    ///
-    /// Archival is the incident-response freeze control, so every write
-    /// operation gates here (audit 2026-08-28 §4.20#5). The deliberate
-    /// exceptions, and why each is safe to omit:
-    /// - realm lifecycle — `update_realm` (the status-change mechanism),
-    ///   `delete_realm` (archival is its precondition), `rotate_realm_signing_key`;
-    /// - migration/restore — `import_realm`/`import_user`/`import_client`/
-    ///   `import_organization`, which populate a realm out of band;
-    /// - authentication and token/session verification — `validate_token`,
-    ///   `verify_*`, `complete_webauthn_authentication` — already fail closed
-    ///   on a non-active realm via the `realm_status_cache` check on the token
-    ///   path, so a frozen realm accepts no credential regardless.
     fn require_active_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
         let realm = self
             .get_realm(realm_id)?
@@ -6329,10 +4462,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Counts keys under `prefix` in the realm, up to `limit`, and returns
-    /// `QuotaExceeded` if the count is at or above `limit`. `current` in the
-    /// error is therefore at most `limit`. Fail-closed: a storage error becomes
-    /// `QuotaExceeded` to prevent unbounded growth on a count failure.
     fn check_resource_quota(
         &self,
         realm_id: &RealmId,
@@ -6347,12 +4476,10 @@ impl EmbeddedIdentityEngine {
                 current: 0,
             });
         }
-        // Walk keys only, and stop at the limit: a check costs at most `limit`
-        // keys and reads no record, however large the realm is (#630).
         let current = self
             .storage
             .count_prefix(realm_id, prefix, limit)
-            .unwrap_or(limit); // fail-closed
+            .unwrap_or(limit);
         if current >= limit {
             return Err(IdentityError::QuotaExceeded {
                 resource,
@@ -6379,9 +4506,6 @@ impl EmbeddedIdentityEngine {
             response_types_supported: vec!["code".to_string()],
             response_modes_supported: vec!["query".to_string(), "fragment".to_string()],
             subject_types_supported: vec!["public".to_string()],
-            // OIDC Discovery 1.0 §3: RS256 MUST be listed. It signs ID tokens
-            // only, for clients that registered it (task 26.55); every other
-            // token is EdDSA.
             id_token_signing_alg_values_supported:
                 crate::identity::oidc::IdTokenSigningAlg::SUPPORTED
                     .iter()
@@ -6428,14 +4552,11 @@ impl EmbeddedIdentityEngine {
                 "client_secret_post".to_string(),
                 "private_key_jwt".to_string(),
             ],
-            // Task 26.43: confidential clients only — never `none`.
             introspection_endpoint_auth_methods_supported: vec![
                 "client_secret_basic".to_string(),
                 "client_secret_post".to_string(),
                 "private_key_jwt".to_string(),
             ],
-            // The algorithms that a `private_key_jwt` assertion may use, at
-            // every endpoint that accepts one (RFC 8414 §2).
             token_endpoint_auth_signing_alg_values_supported: client_assertion_algs(),
             revocation_endpoint_auth_signing_alg_values_supported: client_assertion_algs(),
             introspection_endpoint_auth_signing_alg_values_supported: client_assertion_algs(),
@@ -6457,11 +4578,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Verifies a client_credentials (sessionless) token by checking the JTI
-    /// revocation projection. Returns `Ok(())` if the token is not revoked.
-    ///
-    /// Hot-path safe: reads `revoked_jti_cache` via a single epoch-pinned `load()` —
-    /// no lock, no syscall (§10.5).
     fn verify_client_credentials_token(
         &self,
         realm_id: &RealmId,
@@ -6473,14 +4589,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Returns `true` when a sessionless token was issued to a client that has
-    /// since been archived or deleted (GA audit L5): the revoked-JTI
-    /// projection holds a `client-cutoff:{client}` entry whose value is the
-    /// latest `exp` any pre-cutoff token can carry, and this token's `exp` is
-    /// not after it.
-    ///
-    /// Hot-path safe: the key is formatted into a stack buffer and looked up
-    /// with a single epoch-pinned `load()` — no allocation, lock or syscall.
     fn is_client_cut_off(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
         use std::fmt::Write as _;
         let Some(client_uuid) = claims.sub.strip_prefix("client_") else {
@@ -6501,8 +4609,6 @@ impl EmbeddedIdentityEngine {
                     .is_some_and(|cutoff| claims.exp <= cutoff);
             }
         }
-        // Oversized `sub` (never one Hearth issued to a client): off the warm
-        // path, one allocation keeps the check correct.
         let heap_key = format!(
             "{}:{CLIENT_TOKEN_CUTOFF_PREFIX}{client_uuid}",
             realm_id.as_uuid()
@@ -6512,18 +4618,6 @@ impl EmbeddedIdentityEngine {
             .is_some_and(|cutoff| claims.exp <= cutoff)
     }
 
-    /// Returns `true` when the token's `aud` names a protected resource that
-    /// has been removed since the token was minted (openspec/specs/mcp-authorization/spec.md): the
-    /// revoked-JTI projection holds an `aud-cutoff:{hash}` entry for that
-    /// `aud` value whose value is the latest `exp` any pre-removal token can
-    /// carry, and this token's `exp` is not after it.
-    ///
-    /// Hearth's own configured audience is never a protected resource and is
-    /// skipped, so a token for Hearth alone costs one string comparison.
-    ///
-    /// Hot-path safe: each other `aud` value is hashed on the stack and its
-    /// fixed-length key formatted into a stack buffer, then looked up with one
-    /// epoch-pinned `load()` — no allocation, lock or syscall.
     fn is_audience_cut_off(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
         match &claims.aud {
             crate::identity::tokens::Audience::Single(aud) => {
@@ -6535,7 +4629,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// One `aud` value's half of [`Self::is_audience_cut_off`].
     fn is_audience_value_cut_off(&self, realm_id: &RealmId, aud: &str, exp: i64) -> bool {
         use std::fmt::Write as _;
         if aud == self.config.token.audience {
@@ -6544,7 +4637,6 @@ impl EmbeddedIdentityEngine {
         let mut hex = [0u8; AUDIENCE_CUTOFF_HASH_HEX_LEN];
         audience_cutoff_hash_hex(aud, &mut hex);
         let Ok(hex) = std::str::from_utf8(&hex) else {
-            // Unreachable: the buffer holds only ASCII hex digits.
             return true;
         };
         let mut key = StackKeyBuf::new();
@@ -6558,42 +4650,25 @@ impl EmbeddedIdentityEngine {
                     .get(k)
                     .is_some_and(|cutoff| exp <= cutoff)
             }),
-            // Unreachable: the key is a fixed 80 bytes, within the buffer. Fail
-            // closed rather than skip the check.
             Err(_) => true,
         }
     }
 
-    /// Returns `true` when the token's `jti` appears in the revocation
-    /// projection (`revoked_jti_cache`). Both the sessionless
-    /// (client_credentials) path and the session-bound path consult this so a
-    /// revoked delegation grant is honored immediately rather than at natural
-    /// expiry (G1).
-    ///
-    /// Hot-path safe: a single epoch-pinned `load()` — no lock, no syscall (§10.5).
     fn is_token_jti_revoked(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
         let Some(ref jti) = claims.jti else {
             return false;
         };
         use std::fmt::Write as _;
-        // Hot-path zero-alloc: format the `{realm_uuid}:{jti}` composite key into
-        // a fixed stack buffer. A hyphenated UUID is 36 bytes; the buffer holds
-        // the UUID + ':' + a jti of up to ~91 bytes without touching the heap.
         let mut key = StackKeyBuf::new();
         if write!(key, "{}:{}", realm_id.as_uuid(), jti).is_ok() {
             if let Some(k) = key.as_str() {
                 return self.revoked_jti_cache.contains_key(k);
             }
         }
-        // Fallback (jti longer than the stack buffer, off the warm path): a
-        // single heap allocation keeps the check correct for oversized jtis.
         let heap_key = format!("{}:{}", realm_id.as_uuid(), jti);
         self.revoked_jti_cache.contains_key(heap_key.as_str())
     }
 
-    /// Emits `LoginFailed` and, when the lockout threshold is first reached,
-    /// `LoginLocked` to the audit log. Best-effort: audit failures are logged
-    /// but do not affect the caller's error path.
     fn emit_login_failed_audit(&self, realm_id: &RealmId, user_id: &UserId, attempt_count: u32) {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
         let user_id_str = user_id.as_uuid().to_string();
@@ -6630,18 +4705,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// Audits a failed second-factor verification.
-    ///
-    /// A *successful* verification emitted `CredentialVerified`; a failed one
-    /// emitted nothing at all, so a second-factor brute force left no trace in
-    /// the one log an operator reads (audit 2026-08-28 §4.14#7). The per-user
-    /// MFA attempt counter saw it; the audit trail did not.
-    ///
-    /// Reuses the existing `LoginFailed` vocabulary rather than inventing an
-    /// action — the abuse dashboard already counts and grades it — and
-    /// distinguishes the authentication stage in metadata. Best-effort,
-    /// exactly like [`Self::emit_login_failed_audit`]: a failed audit append
-    /// must not turn a wrong TOTP code into a 500.
     fn emit_mfa_failed_audit(&self, realm_id: &RealmId, user_id: &UserId, factor: &str) {
         let ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
@@ -6657,41 +4720,18 @@ impl EmbeddedIdentityEngine {
         .unwrap_or_else(AuditGap::already_failing);
     }
 
-    /// Returns the per-realm lock for JWT Bearer JTI operations, creating it on first use.
     fn jwt_bearer_jti_lock(&self, realm_id: &RealmId) -> advisory_lock::AdvisoryLock<'_> {
         advisory_lock::AdvisoryLock::acquire(&self.jti_locks, &realm_id.as_uuid().to_string())
     }
 
-    /// Returns a per-token-hash lock for single-use token redemption.
-    ///
-    /// Callers hold this lock across the get → check-used → mark-used sequence
-    /// to prevent two concurrent requests for the same token from both passing
-    /// the `used` check before either writes back.
-    ///
-    /// The returned handle reclaims its map entry when the last holder drops
-    /// it, so the map cannot grow with the number of distinct tokens ever
-    /// presented (audit 2026-08-28 §4.3#4).
     fn token_redemption_lock(&self, token_hash: &str) -> advisory_lock::AdvisoryLock<'_> {
         advisory_lock::AdvisoryLock::acquire(&self.token_redemption_locks, token_hash)
     }
 
-    /// Returns the per-code-hash advisory lock for authorization code single-use enforcement.
-    ///
-    /// Callers hold this lock across the entire get → validate → delete →
-    /// issue-tokens sequence to prevent two concurrent requests for the same
-    /// code from both loading it before either deletes it (TOCTOU / OAUTH-06).
-    ///
-    /// The returned handle reclaims its map entry when the last holder drops
-    /// it, so the map cannot grow with the number of distinct codes ever
-    /// presented (audit 2026-08-28 §4.3#4).
     fn code_exchange_lock(&self, code_hash: &str) -> advisory_lock::AdvisoryLock<'_> {
         advisory_lock::AdvisoryLock::acquire(&self.code_exchange_locks, code_hash)
     }
 
-    /// Returns the advisory lock serialising read-modify-writes of one
-    /// session row (see the `session_row_locks` field).
-    ///
-    /// Not reentrant. The entry is reclaimed when the last holder drops it.
     fn session_row_lock(
         &self,
         realm_id: &RealmId,
@@ -6701,55 +4741,24 @@ impl EmbeddedIdentityEngine {
         advisory_lock::AdvisoryLock::acquire(&self.session_row_locks, &key)
     }
 
-    /// Returns the per-`(realm_id, fid)` advisory lock serializing grant-family
-    /// rotation.
-    ///
-    /// Every reader-modifier-writer of an `oauth:family:` row takes it, not
-    /// just the rotation. `rotate_grant_family` holds it across the whole
-    /// load → hash-check → issue → rotate-write sequence, so two concurrent
-    /// presentations of one refresh token cannot both pass the current-hash
-    /// check (audit 2026-08-28 §4.16#1) — and that sequence is long enough
-    /// (RBAC resolution, claim profile, pre-token webhook) that any revoker
-    /// which did *not* take the lock had its write silently overwritten. So
-    /// `revoke_session`'s cascade (§4.16#2), the RFC 7009 `revoke_token`
-    /// handler (§4.16#7), the consent cascade (§4.16#11) and
-    /// `delete_client`'s cascade (§4.16#3) all take it too, and each re-reads
-    /// the row under it.
-    ///
-    /// The lock is **not** reentrant: a holder must release it before calling
-    /// anything that re-takes it, which is why `rotate_grant_family` drops its
-    /// guard before the theft-path `revoke_session`.
     fn grant_family_lock(&self, realm_id: &RealmId, fid: &str) -> advisory_lock::AdvisoryLock<'_> {
         let key = format!("{}:{}", realm_id.as_uuid(), fid);
         advisory_lock::AdvisoryLock::acquire(&self.grant_family_locks, &key)
     }
 
-    /// Lock key for the per-`(realm, user)` MFA state record.
-    ///
-    /// TOTP and recovery-code redemption both consume the one `MfaState`
-    /// record, so they share one key and serialize against each other.
     fn mfa_state_lock_key(realm_id: &RealmId, user_id: &UserId) -> String {
         format!("mfa-state:{}:{}", realm_id.as_uuid(), user_id.as_uuid())
     }
 
-    /// Lock key for a pending SMS or email OTP record, keyed by its nonce.
     fn pending_otp_lock_key(realm_id: &RealmId, channel: &str, nonce: &str) -> String {
         format!("otp:{}:{channel}:{nonce}", realm_id.as_uuid())
     }
 
-    /// Returns the per-code advisory lock for one-time-code single-use
-    /// enforcement (audit 2026-08-28 §4.18#4).
-    ///
-    /// Callers hold this lock across the entire load → verify → consume-write
-    /// sequence, so two concurrent submissions of one code cannot both read the
-    /// record before either writes it back consumed.
     fn otp_redemption_lock(&self, key: &str) -> Arc<Mutex<()>> {
         let mut map = self
             .otp_redemption_locks
             .lock()
             .expect("otp_redemption_locks poisoned");
-        // Drop entries no other caller still holds, so the map cannot grow
-        // without bound across the lifetime of the process.
         if map.len() > Self::OTP_LOCK_MAP_PRUNE_THRESHOLD {
             map.retain(|_, lock| Arc::strong_count(lock) > 1);
         }
@@ -6759,21 +4768,10 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    /// Returns a per-request-id advisory lock for approval state transitions.
-    ///
-    /// Callers hold this lock across the read → status-check → mint → write
-    /// sequence in `approve_approval_request_inner` and
-    /// `deny_approval_request_inner` to prevent two concurrent callers from
-    /// both passing the Pending check before either writes the final state.
     fn approval_request_lock(&self, request_id: &str) -> advisory_lock::AdvisoryLock<'_> {
         advisory_lock::AdvisoryLock::acquire(&self.approval_locks, request_id)
     }
 
-    /// Returns the per-`(realm_id, txn_id)` advisory lock for serializing
-    /// concurrent calls to `issue_transaction_token_inner`.
-    ///
-    /// The outer `txn_locks` map guard is released before returning so that
-    /// callers for different `txn_id` values never contend with each other.
     fn txn_advisory_lock(
         &self,
         realm_id: &RealmId,
@@ -6783,17 +4781,6 @@ impl EmbeddedIdentityEngine {
         advisory_lock::AdvisoryLock::acquire(&self.txn_locks, &key)
     }
 
-    /// Atomically checks and consumes a JWT Bearer assertion JTI for replay prevention.
-    ///
-    /// Stores the JTI with its expiry time (big-endian i64 `assertion_exp`). On lookup the
-    /// stored expiry is compared against `now`: if the original assertion is still within
-    /// its validity window (plus `CLOCK_SKEW_SECS`), the call is rejected as replay.
-    ///
-    /// Lazy expiry: entries are not proactively pruned; they become "expired" once
-    /// `now > stored_exp + CLOCK_SKEW_SECS`. Re-use of an expired JTI is safe because any
-    /// replayed assertion would also fail the `exp` check.
-    ///
-    /// The per-realm mutex eliminates the TOCTOU window between `get` and `put`.
     fn check_and_consume_jwt_bearer_jti(
         &self,
         realm_id: &RealmId,
@@ -6804,9 +4791,6 @@ impl EmbeddedIdentityEngine {
         let lock = self.jwt_bearer_jti_lock(realm_id);
         let _guard = lock.lock().expect("jwt bearer jti lock poisoned");
 
-        // G4: the first use is decided by one replicated put-if-absent, not by
-        // the local read below — across a cluster that read can be stale, and
-        // the lock above is node-local.
         if self
             .storage
             .put_if_absent(realm_id, &jti_key, &assertion_exp.to_be_bytes())
@@ -6814,7 +4798,6 @@ impl EmbeddedIdentityEngine {
         {
             return Ok(());
         }
-        // A marker exists: a replay unless it outlived its assertion.
         if let Some(stored) = self
             .storage
             .get(realm_id, &jti_key)
@@ -6834,7 +4817,6 @@ impl EmbeddedIdentityEngine {
                     reason: "assertion jti has already been used (replay)".to_string(),
                 });
             }
-            // Entry is past expiry — safe to overwrite with the new assertion's exp.
         }
         self.storage
             .put(realm_id, &jti_key, &assertion_exp.to_be_bytes())
@@ -6843,20 +4825,7 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-// Private cascade helpers — not part of the IdentityEngine trait.
 impl EmbeddedIdentityEngine {
-    /// Counts every key in a realm's key space. Used to decide whether to
-    /// background the `delete_realm` cascade.
-    ///
-    /// Counts the same full enumeration [`Self::sweep_realm_key_space`]
-    /// deletes, so the size decision is made over the work that will actually
-    /// be done. The hand-written prefix list this replaced knew nothing of
-    /// `cred:history:` or the `audit:*` families, so a realm whose bulk sat in
-    /// those families was sized at near zero and took the inline path
-    /// (audit 2026-08-28 §4.20#2).
-    ///
-    /// A scan failure counts as zero: the size decision is an optimisation,
-    /// and the cascade itself propagates the error.
     fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {
         self.storage
             .scan(realm_id, &[], &[0xFF; 256])
@@ -6864,28 +4833,7 @@ impl EmbeddedIdentityEngine {
             .unwrap_or(0)
     }
 
-    /// Runs the full cascade deletion for a realm in chunks of `chunk_size` keys.
-    ///
-    /// Deletes all realm data across every key prefix. The realm record itself
-    /// must have already been removed (or marked `DeletingInProgress`) before
-    /// this is called. This method is idempotent: re-running after a crash
-    /// converges to a clean state.
-    ///
-    /// Returns `(cascade_work_done, audit_needed)` where `cascade_work_done`
-    /// indicates whether any keys were actually deleted.
     #[allow(clippy::too_many_lines)]
-    /// Deletes every key in `realm_id`'s key space, in chunks, returning the
-    /// number of keys deleted.
-    ///
-    /// Full-key-space enumeration — `scan(realm, "", [0xFF; 256])`, the same
-    /// bound the cluster snapshot path uses — never a prefix allowlist. The
-    /// allowlists this replaced missed `cred:history:` and every `audit:*`
-    /// family, and shipped read paths served those survivors to the realm
-    /// ID's next occupant (audit 2026-08-28 §4.9#1). A key family that
-    /// exists is deleted whether or not any code here knows its name.
-    ///
-    /// Errors propagate: a fault mid-sweep leaves residue that the next
-    /// `delete_realm` retry converges on (the cascade is idempotent).
     fn sweep_realm_key_space(
         storage: &dyn StorageEngine,
         realm_id: &RealmId,
@@ -6902,26 +4850,6 @@ impl EmbeddedIdentityEngine {
         Ok(deleted)
     }
 
-    /// Runs the whole realm cascade and returns whether it deleted anything.
-    ///
-    /// This is the **only** cascade. `delete_realm` decides by realm size
-    /// whether to run it inline or on a spawned task, but both branches call
-    /// this one routine, so the size branch chooses *where* the cascade runs
-    /// and never *what* it does. The two hand-written cascades this replaced
-    /// disagreed — the backgrounded one never wrote the post-delete slug
-    /// cooldown, so a large realm's name could be re-claimed immediately while
-    /// a small realm's could not (audit 2026-08-28 §4.20#2).
-    ///
-    /// `existing_realm` is the realm record read before the cascade started.
-    /// `None` means a previous cascade already removed it and this call is a
-    /// retry converging on the residue.
-    ///
-    /// Takes `storage` and `clock` values by argument rather than `&self` so
-    /// the backgrounded cascade — which owns only a cloned storage handle —
-    /// calls exactly the same code.
-    ///
-    /// Errors propagate. A fault mid-cascade leaves residue that the next
-    /// `delete_realm` converges on; the cascade is idempotent.
     fn run_realm_cascade(
         storage: &Arc<dyn StorageEngine>,
         realm_id: &RealmId,
@@ -6933,30 +4861,14 @@ impl EmbeddedIdentityEngine {
         let sys_realm = keys::system_realm_id();
         let mut cascade_work_done = false;
 
-        // 1. Delete the realm record and its name index. Ordering matters: if
-        //    a fault lands mid-cascade the observable partial state is "realm
-        //    already gone, some cascade residue remains" — never the reverse
-        //    ("realm alive but signing key missing"), which would make
-        //    `realm_jwks()` fail for a realm the API still reports as live.
         if let Some(realm) = existing_realm {
             cascade_work_done = true;
             storage
                 .delete(&sys_realm, &keys::encode_realm_id(realm_id))
                 .map_err(Self::storage_err)?;
-            // Best-effort: a stale name index entry blocks nothing but the
-            // name, and the cooldown tombstone below holds that anyway.
             let _ = storage.delete(&sys_realm, &keys::encode_realm_name(realm.name()));
         }
 
-        // 2. Sweep the realm's ENTIRE key space — the same full enumeration
-        //    the cluster snapshot path uses. The hand-written prefix
-        //    allowlists this replaces missed `cred:history:` (Argon2id
-        //    hashes) and every `audit:*` family, and shipped read paths
-        //    served the survivors to the realm ID's next occupant
-        //    (audit 2026-08-28 §4.9#1). Raw key deletion instead of per-user
-        //    `delete_user` calls is what the background cascade always did;
-        //    every per-user side effect (email tombstones, indexes, audit
-        //    rows) is a realm-scoped key this sweep removes anyway.
         if Self::sweep_realm_key_space(storage.as_ref(), realm_id, chunk_size)
             .map_err(Self::storage_err)?
             > 0
@@ -6964,12 +4876,6 @@ impl EmbeddedIdentityEngine {
             cascade_work_done = true;
         }
 
-        // 2b. The realm's audit-chain anchor (system realm scope). It records
-        //     that the realm once had an audit chain, so a missing chain reads
-        //     as an erasure rather than a fresh realm (audit 2026-08-28
-        //     §4.14#4). A deleted realm has no chain by design, so the anchor
-        //     must go with it — otherwise `verify_integrity` would report a
-        //     re-imported realm holding the same ID as tampered.
         let anchor_key = crate::audit::keys::chain_anchor_key(realm_id);
         if storage
             .get(&sys_realm, &anchor_key)
@@ -6982,7 +4888,6 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 3. SAML per-realm RSA signing key (under system realm scope).
         let saml_key_storage_key = keys::encode_realm_saml_key(realm_id);
         if storage
             .get(&sys_realm, &saml_key_storage_key)
@@ -6995,8 +4900,6 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 4. Delete realm signing key (check existence first so we can attribute
-        //    cascade work even when only the signing key survives a prior crash).
         let key_storage_key = keys::encode_realm_signing_key(realm_id);
         if storage
             .get(&sys_realm, &key_storage_key)
@@ -7009,9 +4912,6 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 4b. Delete the rotation-epoch counter that goes with the key. It is
-        //     not secret, but leaving it behind would hand a realm re-created
-        //     under the same UUID an epoch from its predecessor.
         let epoch_storage_key = keys::encode_realm_key_epoch(realm_id);
         if storage
             .get(&sys_realm, &epoch_storage_key)
@@ -7024,15 +4924,10 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 5. Delete every retiring signing key. Like the active key above these
-        //    are wrapped private keys (plaintext when no KEK is configured) and
-        //    must not outlive the realm (HEA-2093).
         if Self::purge_realm_retiring_keys(storage, realm_id, None) > 0 {
             cascade_work_done = true;
         }
 
-        // 5b. The RS256 ID-token key and its retiring predecessors (task
-        //     26.55) — private keys under the system realm, like the above.
         let rsa_key_storage_key = keys::encode_realm_id_token_rsa_key(realm_id);
         if storage
             .get(&sys_realm, &rsa_key_storage_key)
@@ -7048,10 +4943,6 @@ impl EmbeddedIdentityEngine {
             cascade_work_done = true;
         }
 
-        // 6. A-5: write a post-delete realm name cooldown tombstone so the
-        //    freed name cannot be immediately re-claimed. Best-effort: a write
-        //    failure here is not fatal for the delete. Only written when the
-        //    realm existed.
         if let Some(realm) = existing_realm {
             let cooldown_micros = slug_cooldown_secs as i64 * 1_000_000;
             let reservation = StoredSlugReservation {
@@ -7067,13 +4958,6 @@ impl EmbeddedIdentityEngine {
         Ok(cascade_work_done)
     }
 
-    /// Returns `true` when the realm's `webauthn_user_verification` policy is
-    /// `required`, so every ceremony must prove user verification and not
-    /// merely user presence (audit 2026-08-28 B10).
-    ///
-    /// An unreadable realm is treated as not requiring it: the ceremony has
-    /// other realm-bound checks that fail first, and this must not turn a
-    /// storage hiccup into a lockout.
     fn realm_requires_user_verification(&self, realm_id: &RealmId) -> bool {
         self.get_realm(realm_id)
             .ok()
@@ -7083,12 +4967,7 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-// Private helpers that share the full update/delete logic with audit-context
-// parametrisation, so both the unattributed (actor="system") and attributed
-// (real admin actor) paths avoid code duplication.
 impl EmbeddedIdentityEngine {
-    /// Shared body of the two registration completions. `require_uv` makes
-    /// a credential that proved user presence only a refusal.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn complete_webauthn_registration_inner(
         &self,
@@ -7101,11 +4980,8 @@ impl EmbeddedIdentityEngine {
         client_extensions: &webauthn::ClientExtensionResults,
         require_uv: bool,
     ) -> Result<WebAuthnCredentialInfo, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "webauthn")?;
-        // Extract challenge from clientDataJSON to look up pending
         let client_data: serde_json::Value =
             serde_json::from_slice(client_data_json).map_err(|e| {
                 IdentityError::WebAuthnRegistrationFailed {
@@ -7119,11 +4995,6 @@ impl EmbeddedIdentityEngine {
                 reason: "missing challenge in clientDataJSON".to_string(),
             })?;
 
-        // SECURITY (audit 2026-08-28 §4.18#8): the challenge store is
-        // process-global. Redemption must prove the challenge was minted by
-        // *this* realm for *this* ceremony — otherwise a challenge issued to
-        // one tenant enrols a credential in another, and a login challenge
-        // enrols a passkey.
         let pending = self
             .webauthn_challenges
             .redeem(challenge_b64, realm_id, CeremonyType::Registration)
@@ -7131,16 +5002,12 @@ impl EmbeddedIdentityEngine {
                 reason: e.reason().to_string(),
             })?;
 
-        // The challenge was minted for one user; it must not enrol a
-        // credential for another (the RA-session and account ceremonies both
-        // name the user from their own session).
         if pending.user_id.as_ref() != Some(user_id) {
             return Err(IdentityError::WebAuthnRegistrationFailed {
                 reason: "challenge was issued to another user".to_string(),
             });
         }
 
-        // Check expiry
         let now = self.clock.now().as_micros();
         if now - pending.created_at > 5 * 60 * 1_000_000 {
             return Err(IdentityError::WebAuthnRegistrationFailed {
@@ -7148,16 +5015,12 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        // A-13: retrieve the realm's WebAuthn attestation policy (if any).
         let attestation_policy = self
             .get_realm(realm_id)
             .ok()
             .flatten()
             .and_then(|r| r.config().webauthn_attestation.clone());
 
-        // B10: a realm that requires user verification must not accept the
-        // enrolment of a credential that cannot prove it — such a credential
-        // would fail every subsequent login under the same policy.
         if require_uv && !webauthn::registration_user_verified(attestation_object)? {
             return Err(IdentityError::WebAuthnRegistrationFailed {
                 reason: "realm policy requires user verification; the authenticator proved user \
@@ -7176,7 +5039,6 @@ impl EmbeddedIdentityEngine {
             client_extensions,
         )?;
 
-        // Set discoverable from caller's request
         info = WebAuthnCredentialInfo {
             credential_id: info.credential_id().to_vec(),
             algorithm: info.algorithm(),
@@ -7185,7 +5047,6 @@ impl EmbeddedIdentityEngine {
         };
         stored.discoverable = discoverable;
 
-        // Persist credential
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(info.credential_id());
         let key = keys::encode_webauthn_credential(user_id, &cred_id_b64);
         let bytes = serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -7195,7 +5056,6 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &key, &bytes)
             .map_err(Self::storage_err)?;
 
-        // If discoverable, create the index entry
         if discoverable {
             let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
             let user_uuid_bytes = user_id.as_uuid().to_string().into_bytes();
@@ -7228,7 +5088,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        // 1. Load existing user
         let mut user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
@@ -7237,12 +5096,10 @@ impl EmbeddedIdentityEngine {
         let old_email = user.email().to_string();
         let mut email_changed = false;
 
-        // 2. Apply email change if requested
         if let Some(ref new_email) = request.email {
             let normalized = validation::validate_email(new_email)?;
 
             if normalized != old_email {
-                // Check uniqueness of new email
                 let new_email_key = keys::encode_user_email(&normalized);
                 let existing = self
                     .storage
@@ -7252,55 +5109,37 @@ impl EmbeddedIdentityEngine {
                     return Err(IdentityError::DuplicateEmail);
                 }
 
-                // Remove old email index
                 let old_email_key = keys::encode_user_email(&old_email);
                 self.storage
                     .delete(realm_id, &old_email_key)
                     .map_err(Self::storage_err)?;
 
-                // Write new email index (16 raw UUID bytes).
                 let user_id_bytes = keys::encode_user_id_value(user_id);
                 self.storage
                     .put(realm_id, &new_email_key, &user_id_bytes)
                     .map_err(Self::storage_err)?;
 
                 user.set_email(normalized);
-                // The new address is unproven: whoever changed it (an
-                // operator, SCIM) has not shown that the user receives mail
-                // there. `/userinfo` reports this flag as `email_verified`
-                // (GA audit round 3, B-8); the self-service change flow
-                // (`confirm_email_change`) proves the address and sets it.
                 user.set_email_verified(false);
                 email_changed = true;
             }
         }
 
-        // 3. Apply display name change if requested
         if let Some(ref new_name) = request.display_name {
             let normalized = validation::validate_display_name(new_name)?;
             user.set_display_name(normalized);
         }
 
-        // 3a. Apply first_name change if requested
         if let Some(ref new_first) = request.first_name {
             let normalized = validation::validate_name_part(new_first, "First name")?;
             user.set_first_name(normalized);
         }
 
-        // 3b. Apply last_name change if requested
         if let Some(ref new_last) = request.last_name {
             let normalized = validation::validate_name_part(new_last, "Last name")?;
             user.set_last_name(normalized);
         }
 
-        // 4. Apply status change if requested.
-        //
-        // The flag is `new_status == Disabled`, NOT "the status transitioned to
-        // Disabled". Because the session revocation below is now fail-closed,
-        // the caller retries after a failure — and on that retry the previous
-        // status is already `Disabled`, so a transition test would skip the
-        // revocation and report success a second time without ever performing
-        // it. Revocation is idempotent, so re-running it costs nothing.
         let status_disabled = if let Some(new_status) = request.status {
             user.set_status(new_status);
             new_status == crate::identity::types::UserStatus::Disabled
@@ -7308,7 +5147,6 @@ impl EmbeddedIdentityEngine {
             false
         };
 
-        // 4a. Replace attributes map if requested.
         if let Some(attributes) = &request.attributes {
             let user_attr_defs = self
                 .get_realm(realm_id)?
@@ -7318,20 +5156,16 @@ impl EmbeddedIdentityEngine {
             user.set_attributes(attributes.clone());
         }
 
-        // 4b. Replace required actions if requested.
         if let Some(actions) = request.required_actions.clone() {
             user.set_required_actions(actions);
         }
 
-        // 4e. Apply email_otp_enabled change if requested.
         if let Some(enabled) = request.email_otp_enabled {
             user.set_email_otp_enabled(enabled);
         }
 
-        // 5. Update timestamp
         user.set_updated_at(self.clock.now());
 
-        // 6. Write updated record, with its sort index entries (#644)
         let user_bytes = Self::serialize_user(&user)?;
         let id_key = keys::encode_user_id(user_id);
         self.write_user_record(realm_id, Some(&before), &user, (id_key, user_bytes))?;
@@ -7344,9 +5178,6 @@ impl EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        // A-42: Email address change is a security event — an attacker who
-        // hijacks the new address could receive password-reset emails.  Revoke
-        // all existing sessions so stale holders must re-authenticate.
         if email_changed {
             if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
                 tracing::warn!(
@@ -7357,19 +5188,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Security: disabling a user must immediately invalidate all existing
-        // sessions so that active access tokens cannot be used past revocation.
-        // Access tokens embed claims at issuance and are not re-checked on the
-        // hot path, so revocation is the only mechanism to enforce a disable.
-        //
-        // Fail closed. Swallowing the failure into a `tracing::warn!` and
-        // returning `Ok(user)` reported a disable that never happened: the
-        // operator saw a disabled user and an audit entry saying so, while the
-        // user's live access and refresh tokens kept working, because
-        // revocation is the only thing that stops them
-        // (audit 2026-08-28 §4.16#10). The user record is already persisted, so
-        // the disable is durable and the retry is a no-op on everything except
-        // the revocation it exists to complete.
         if status_disabled {
             let _revoked = self
                 .revoke_all_user_sessions(realm_id, user_id, None)
@@ -7394,21 +5212,8 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<(), IdentityError> {
-        // The primary record is the only handle on every row the cascade below
-        // removes, so it is deleted LAST — atomically with its email index.  The
-        // previous order deleted it first, which meant a fault anywhere in the
-        // cascade left the remaining rows unaddressable: `get_user` returned None
-        // and the retry refused with `UserNotFound` (audit 2026-08-28 §4.20#8).
         let Some(user) = self.get_user(realm_id, user_id)? else {
-            // Retry of a delete that faulted under the old order.  The user is
-            // gone, but its rows are not — sweep them so the retry is not a
-            // no-op, then report the user as absent as any caller expects.
             let mut found_any = self.cascade_user_rows(realm_id, user_id)?;
-            // The required-action generation names the user too (GA audit
-            // round 3, D-2). The first attempt deletes it with the record; a
-            // retry — or a revocation that raced the delete and re-created
-            // it — must sweep it here. Deleted after the cascade, which may
-            // revoke sessions and so bump it.
             found_any |= self.delete_ra_generation(realm_id, user_id)?;
             if found_any {
                 self.sweep_orphaned_email_index(realm_id, user_id)?;
@@ -7418,10 +5223,6 @@ impl EmbeddedIdentityEngine {
 
         self.cascade_user_rows(realm_id, user_id)?;
 
-        // A-20: write a 90-day reservation tombstone so the deleted email cannot
-        // be immediately re-registered by another actor.  Record, index and
-        // tombstone move in one atomic batch: no crash may leave an email index
-        // pointing at a record that is gone.
         let now_micros = self.clock.now().as_micros();
         let reservation = StoredEmailReservation {
             reserved_at_micros: now_micros,
@@ -7435,20 +5236,15 @@ impl EmbeddedIdentityEngine {
         self.storage
             .write_batch(
                 realm_id,
-                // The search outbox entry goes with the record (#644).
                 &std::iter::once((keys::encode_email_reserved(user.email()), reserved_bytes))
                     .chain(index_puts)
                     .collect::<Vec<_>>(),
                 &[
                     keys::encode_user_id(user_id),
                     keys::encode_user_email(user.email()),
-                    // The required-action generation (GA audit round 3, D-2)
-                    // names the user too; with the record gone no RA token
-                    // for it validates anyway.
                     keys::encode_ra_generation(user_id),
                 ]
                 .into_iter()
-                // The sort index entries go with the record (#644).
                 .chain(index_deletes)
                 .collect::<Vec<_>>(),
             )
@@ -7465,16 +5261,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Deletes every row keyed by `user_id`, leaving the primary record and the
-    /// email index to the caller.
-    ///
-    /// Returns `true` when at least one row was found, which is how the retry
-    /// path tells an orphaned user apart from a `user_id` that never existed —
-    /// a distinction that keeps `sweep_orphaned_email_index` off the path a
-    /// caller can drive with an arbitrary UUID.
-    ///
-    /// Every step is idempotent: a second run over a swept user deletes nothing
-    /// and returns `false`.
     fn cascade_user_rows(
         &self,
         realm_id: &RealmId,
@@ -7486,9 +5272,6 @@ impl EmbeddedIdentityEngine {
         Ok(found_any)
     }
 
-    /// Removes the user's password credential, TOTP state and WebAuthn keys.
-    ///
-    /// Part of [`cascade_user_rows`]; see it for the `bool` contract.
     fn cascade_user_credentials(
         &self,
         realm_id: &RealmId,
@@ -7496,7 +5279,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let mut found_any = false;
 
-        // 4. Delete credential (if any — best effort, ignore not-found)
         let cred_key = keys::encode_credential_key(user_id);
         if self
             .storage
@@ -7510,10 +5292,6 @@ impl EmbeddedIdentityEngine {
             .delete(realm_id, &cred_key)
             .map_err(Self::storage_err)?;
 
-        // 4a. Delete the password history and the password-reset watermark.
-        //     Both are keyed by user UUID and were swept by neither cascade, so
-        //     a deleted user left Argon2id hashes of its old passwords on disk
-        //     (audit 2026-08-28 §4.20#9).
         for key in [
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
@@ -7531,13 +5309,11 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 4b. Delete MFA state (if any — best effort)
         let mfa_key = keys::encode_mfa_totp_key(user_id);
         self.storage
             .delete(realm_id, &mfa_key)
             .map_err(Self::storage_err)?;
 
-        // 4c. Delete all WebAuthn credentials + discoverable index entries
         let webauthn_prefix = keys::encode_webauthn_credentials_prefix(user_id);
         let webauthn_end = keys::prefix_end(&webauthn_prefix);
         let webauthn_entries = self
@@ -7547,7 +5323,6 @@ impl EmbeddedIdentityEngine {
 
         found_any |= !webauthn_entries.is_empty();
         for entry in &webauthn_entries {
-            // If discoverable, delete the discoverable index entry
             if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&entry.value) {
                 if stored.discoverable {
                     let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
@@ -7556,7 +5331,6 @@ impl EmbeddedIdentityEngine {
                         .map_err(Self::storage_err)?;
                 }
             }
-            // Delete the credential itself
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
@@ -7565,9 +5339,6 @@ impl EmbeddedIdentityEngine {
         Ok(found_any)
     }
 
-    /// Removes the user's sessions, organization memberships and OAuth consents.
-    ///
-    /// Part of [`cascade_user_rows`]; see it for the `bool` contract.
     fn cascade_user_sessions_and_memberships(
         &self,
         realm_id: &RealmId,
@@ -7575,7 +5346,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let mut found_any = false;
 
-        // 5. Delete all sessions for this user
         let session_prefix = keys::encode_user_sessions_prefix(user_id);
         let session_end = keys::prefix_end(&session_prefix);
         let session_entries = self
@@ -7585,8 +5355,6 @@ impl EmbeddedIdentityEngine {
 
         found_any |= !session_entries.is_empty();
         for entry in &session_entries {
-            // Extract session UUID from the user-session index key
-            // Key format: "ses:user:{user_uuid}:{session_uuid}"
             let key_str =
                 std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
@@ -7598,8 +5366,6 @@ impl EmbeddedIdentityEngine {
                         keys::encode_session_id(&session_id),
                         keys::encode_live_session(&session_id),
                     ];
-                    // The created-time index keys hold the created time, so
-                    // the record names them (#847).
                     if let Some(session) = self.load_session_raw(realm_id, &session_id)? {
                         doomed.extend(keys::session_created_keys(
                             &session_id,
@@ -7609,26 +5375,18 @@ impl EmbeddedIdentityEngine {
                     self.storage
                         .write_batch(realm_id, &[], &doomed)
                         .map_err(Self::storage_err)?;
-                    // Evict from in-process cache so subsequent get_session
-                    // calls see the deletion rather than a stale cache hit.
                     self.session_cache_invalidate(realm_id, &session_id);
                 }
             }
 
-            // Delete the user-session index entry itself
-            // The scan returns keys without realm prefix, so re-use entry.key
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
         }
         if !session_entries.is_empty() {
-            // Every other node holds its own session cache, and a cache hit
-            // returns a live session without consulting storage: publish a
-            // control, as `revoke_session` does, so they drop theirs.
             self.bump_control_epoch();
         }
 
-        // 6. Delete all organization memberships for this user
         let org_membership_prefix = keys::membership_by_user_prefix(user_id);
         let org_membership_end = keys::prefix_end(&org_membership_prefix);
         let org_memberships = self
@@ -7639,19 +5397,16 @@ impl EmbeddedIdentityEngine {
         found_any |= !org_memberships.is_empty();
         for entry in &org_memberships {
             if let Ok(membership) = serde_json::from_slice::<OrganizationMembership>(&entry.value) {
-                // Delete forward index (org → user)
                 let fwd_key = keys::encode_membership_by_org(membership.org_id(), user_id);
                 self.storage
                     .delete(realm_id, &fwd_key)
                     .map_err(Self::storage_err)?;
             }
-            // Delete reverse index entry (user → org)
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
         }
 
-        // 7. Cascade: scrub all OAuth consent records for this user.
         let consent_prefix = keys::encode_consent_prefix_for_user(user_id);
         let consent_end = keys::prefix_end(&consent_prefix);
         let consent_entries = self
@@ -7668,10 +5423,6 @@ impl EmbeddedIdentityEngine {
         Ok(found_any)
     }
 
-    /// Removes the user's federation and SCIM links, RBAC
-    /// rows and owned agents.
-    ///
-    /// Part of [`cascade_user_rows`]; see it for the `bool` contract.
     fn cascade_user_links(
         &self,
         realm_id: &RealmId,
@@ -7679,13 +5430,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let mut found_any = false;
 
-        // 8. Cascade: scrub all federated external-identity links for
-        //    this user. Each forward index entry holds the external_sub
-        //    string as its value — we use it to compute the matching
-        //    reverse `fed:ext:{idp_id}:{external_sub}` key and delete
-        //    both in one pass. A user must be able to sign up freshly
-        //    via the same external identity after deletion, so both
-        //    directions MUST go.
         let fed_fwd_prefix = keys::encode_federation_ext_fwd_prefix_for_user(user_id);
         let fed_fwd_end = keys::prefix_end(&fed_fwd_prefix);
         let fed_fwd_entries = self
@@ -7694,7 +5438,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         found_any |= !fed_fwd_entries.is_empty();
         for entry in &fed_fwd_entries {
-            // Key format: fed:ext_fwd:{user_uuid}:{idp_uuid}
             let key_str = std::str::from_utf8(&entry.key).unwrap_or("");
             if let Some(idp_uuid_str) = key_str.rsplit(':').next() {
                 if let Ok(idp_uuid) = uuid::Uuid::parse_str(idp_uuid_str) {
@@ -7713,10 +5456,6 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 10. Cascade SCIM externalId mapping. Forward index holds the
-        //     external_id string as its value; use it to resolve the
-        //     reverse key. Both directions MUST go so a future SCIM POST
-        //     with the same externalId can reprovision.
         let scim_fwd_key = keys::encode_scim_ext_user_fwd_key(user_id);
         if let Some(ext_bytes) = self
             .storage
@@ -7735,14 +5474,12 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 12. Cascade: purge RBAC role assignments and group memberships.
         self.rbac
             .purge_user_from_realm(realm_id, user_id)
             .map_err(|e| IdentityError::Internal {
                 reason: format!("rbac cascade failed during delete_user: {e}"),
             })?;
 
-        // 13. Cascade: delete all agents owned by this user to prevent orphans.
         {
             let owner = AgentOwner::User(user_id.clone());
             let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
@@ -7767,15 +5504,6 @@ impl EmbeddedIdentityEngine {
         Ok(found_any)
     }
 
-    /// Deletes any email-index entry still pointing at `user_id`.
-    ///
-    /// The index is keyed by address, so a user whose primary record is already
-    /// gone cannot be found through it by key — only by value.  This walks the
-    /// realm's index once, which is why the caller runs it only after
-    /// `cascade_user_rows` has proved the user left rows behind (§4.20#8).
-    ///
-    /// Both index value encodings are matched: 16 raw UUID bytes (current) and
-    /// the 36-character hyphenated string three older writers emitted (HEA-1902).
     fn sweep_orphaned_email_index(
         &self,
         realm_id: &RealmId,
@@ -7801,16 +5529,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Validates an import request and builds the client it would create —
-    /// every rule [`IdentityEngine::import_client`] applies, with no storage
-    /// read or write, no existence check and no RSA key provisioned.
-    ///
-    /// The single source of those rules: `import_client` builds the client it
-    /// writes with it, and [`IdentityEngine::validate_import_client`] (a
-    /// backup restore's overwrite and dry-run modes) runs it alone, so the
-    /// check that decides whether a live client may be replaced cannot drift
-    /// from the one the replacement must pass.
-    #[allow(clippy::too_many_lines)] // one validated setter per client field
+    #[allow(clippy::too_many_lines)]
     fn build_imported_client(
         &self,
         request: &ImportClientRequest,
@@ -7846,7 +5565,6 @@ impl EmbeddedIdentityEngine {
 
         let client_id = request.id.clone().unwrap_or_else(ClientId::generate);
 
-        // A backup restore keeps the archived creation time (#675).
         let created_at = request.created_at.unwrap_or_else(|| self.clock.now());
         let grant_types = if request.grant_types.is_empty() {
             crate::identity::oidc::default_grant_types()
@@ -7854,9 +5572,6 @@ impl EmbeddedIdentityEngine {
             request.grant_types.clone()
         };
 
-        // The stored hash: computed from a plaintext secret (external provider,
-        // YAML), or taken verbatim from a Hearth backup — never re-hashed,
-        // since there is no plaintext, and only in a format Hearth can verify.
         let secret_hash = match (&request.client_secret, &request.client_secret_hash) {
             (Some(_), Some(_)) => {
                 return Err(IdentityError::InvalidInput {
@@ -7921,9 +5636,6 @@ impl EmbeddedIdentityEngine {
         client.set_cors_origins(request.cors_origins.clone());
         client.set_access_token_authorization(request.access_token_authorization);
         client.set_mfa_required(request.mfa_required.into());
-        // Credentials and the security profile, validated as a registration
-        // validates them and set in this same write, so the client is never
-        // stored weaker than requested — not even between two writes.
         if let Some(key) = request.assertion_public_key.as_deref() {
             Self::check_assertion_public_key(key)?;
         }
@@ -7943,10 +5655,6 @@ impl EmbeddedIdentityEngine {
         }
         client.set_jwks_uri(request.jwks_uri.clone());
         client.set_dpop_bound_access_tokens(request.dpop_bound_access_tokens);
-        // ID-token signing algorithm (task 26.55), parsed as a registration
-        // parses it (`import_client` then provisions the RSA key). A backup
-        // restore installs the archived RSA key first, so an RS256 client finds
-        // that key rather than minting a new one.
         client.set_id_token_signed_response_alg(Self::parse_client_id_token_alg(
             request.id_token_signed_response_alg.as_deref(),
         )?);
@@ -7956,7 +5664,6 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-/// Stable lower-case label for a realm status in audit metadata.
 fn realm_status_label(status: RealmStatus) -> &'static str {
     match status {
         RealmStatus::Active => "active",
@@ -7967,9 +5674,6 @@ fn realm_status_label(status: RealmStatus) -> &'static str {
 }
 
 impl EmbeddedIdentityEngine {
-    /// Shared body of [`IdentityEngine::create_organization`] and
-    /// [`IdentityEngine::create_scim_organization`]; `scim_provisioned` sets
-    /// the organization's SCIM marker in the same write.
     fn create_organization_impl(
         &self,
         realm_id: &RealmId,
@@ -7982,7 +5686,6 @@ impl EmbeddedIdentityEngine {
             });
         }
         self.require_active_realm(realm_id)?;
-        // A-24: enforce per-realm org quota before writing.
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_orgs {
@@ -7994,15 +5697,12 @@ impl EmbeddedIdentityEngine {
         let slug = validation::validate_slug(&request.slug)?;
         let name = validation::validate_display_name(&request.name)?;
 
-        // A-5: reject permanently reserved slugs (operator-configured list).
         let slug_lower = slug.to_ascii_lowercase();
         if self.config.reserved_slugs.iter().any(|r| r == &slug_lower) {
             return Err(IdentityError::ReservedSlug { slug: slug.clone() });
         }
 
-        // Acquire write lock before slug check to prevent TOCTOU (A-28)
         let _slug_guard = self.org_write_lock.lock().expect("org write lock");
-        // Check slug uniqueness
         let slug_key = keys::encode_org_slug(&slug);
         if self
             .storage
@@ -8013,7 +5713,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateOrgSlug);
         }
 
-        // A-5: check post-delete slug cooldown reservation.
         let reservation_key = keys::encode_org_slug_reservation(realm_id, &slug);
         if let Some(bytes) = self
             .storage
@@ -8025,7 +5724,6 @@ impl EmbeddedIdentityEngine {
                 if now_micros < reservation.expires_at_micros {
                     return Err(IdentityError::SlugInCooldown { slug: slug.clone() });
                 }
-                // Cooldown expired — clean up the stale reservation.
                 let _ = self.storage.delete(realm_id, &reservation_key);
             }
         }
@@ -8064,7 +5762,6 @@ impl EmbeddedIdentityEngine {
         let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
-        // Atomic: primary + slug index in one WAL record (A-28)
         self.storage
             .put_batch(
                 realm_id,
@@ -8086,15 +5783,7 @@ impl EmbeddedIdentityEngine {
         Ok(org)
     }
 
-    /// Shared body of [`IdentityEngine::update_realm`] and
-    /// [`IdentityEngine::set_realm_suspended`].
-    ///
-    /// `precondition` runs on the stored realm under the realm-ops lock, so a
-    /// lifecycle check cannot race a concurrent status change. `audit_ctx`
-    /// attributes the `RealmUpdated` event; on a status change its metadata
-    /// gains `previous_status` and `status`. Returns the status the realm had
-    /// before the update, and the updated realm.
-    #[allow(clippy::too_many_lines)] // one read-modify-write under the realm-ops lock
+    #[allow(clippy::too_many_lines)]
     fn update_realm_impl(
         &self,
         realm_id: &RealmId,
@@ -8109,28 +5798,14 @@ impl EmbeddedIdentityEngine {
         if matches!(request.name.as_deref(), Some(n) if n == keys::SYSTEM_REALM_NAME) {
             return Err(IdentityError::SystemRealmProtected { operation });
         }
-        // If the rename targets a new name, validate it the same way
-        // create_realm does — including the admin-URL reserved-keyword
-        // set (openspec/specs/ui-routing/spec.md R-4). Skip when name is unchanged.
         if let Some(ref new_name) = request.name {
             super::validation::validate_realm_name(new_name)?;
         }
-        // Serialize against create/delete so an in-flight delete can't
-        // race with this read-modify-write and resurrect an orphaned
-        // record after its signing key has already been removed.
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
         let mut realm = self
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
 
-        // Refuse updates against a realm whose cascade has already started.
-        // `delete_realm` releases the ops_lock after stamping
-        // `DeletingInProgress` so its (potentially long) cascade does not
-        // block create/update of *other* realms. Without this guard the
-        // update could re-put the realm record between the cascade's
-        // record-delete and signing-key-delete, leaving record=Some /
-        // key=None — the exact invariant the
-        // `simulation_concurrent_realm_ops_under_io_delay` test asserts.
         if realm.status() == RealmStatus::DeletingInProgress {
             return Err(IdentityError::RealmSuspended);
         }
@@ -8141,8 +5816,6 @@ impl EmbeddedIdentityEngine {
         let now = self.clock.now();
         let old_name = realm.name().to_string();
 
-        // SEC-20: reject webhook config without HMAC secret before mutating state.
-        // M7: also reject approval webhook URL with non-HTTPS scheme.
         if let Some(ref config) = request.config {
             if let Some(ref wh) = config.pre_token_webhook {
                 wh.validate()
@@ -8152,7 +5825,6 @@ impl EmbeddedIdentityEngine {
                 wh.validate()
                     .map_err(|reason| IdentityError::InvalidInput { reason })?;
             }
-            // 19.11: refuse an Argon2id override below the OWASP floor.
             self.check_realm_argon2_floor(config)?;
         }
 
@@ -8171,7 +5843,6 @@ impl EmbeddedIdentityEngine {
         let realm_key = keys::encode_realm_id(realm_id);
         let realm_bytes = Self::serialize_realm(&realm)?;
 
-        // If the name changed, update the name index atomically
         if realm.name() == old_name {
             self.storage
                 .put(&sys_realm, &realm_key, &realm_bytes)
@@ -8186,20 +5857,12 @@ impl EmbeddedIdentityEngine {
                     &[(realm_key, realm_bytes), (new_name_key, name_value)],
                 )
                 .map_err(Self::storage_err)?;
-            // Best-effort: remove old name index
             let _ = self.storage.delete(&sys_realm, &old_name_key);
         }
 
-        // Propagate status change to the lock-free cache so validate_token
-        // immediately reflects the new lifecycle state. Ordered before
-        // record_audit so the cache is consistent before any further writes,
-        // matching the ordering used in create_realm.
         if request.status.is_some() {
             let id = realm_id.clone();
             let status = realm.status();
-            // A status change decided here binds on every node only via the
-            // control epoch: `realm_status_cache` answers "active" on a miss
-            // and is written by the serving node alone (task 24.6).
             self.publish_control(Some(control::ControlOp::SetRealmStatus(id, status)));
         }
 
@@ -8232,10 +5895,6 @@ impl EmbeddedIdentityEngine {
         )?;
         self.audit_realm_mfa_change(realm_id, audit_ctx, previous_mfa, &realm)?;
 
-        // When suspending or archiving a realm, revoke all active sessions so
-        // existing tokens backed by those sessions fail immediately on the
-        // session-validity check inside validate_token (defense-in-depth on
-        // top of the realm-status check added to validate_token).
         if matches!(
             request.status,
             Some(RealmStatus::Suspended | RealmStatus::Archived | RealmStatus::DeletingInProgress)
@@ -8261,25 +5920,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         if micros <= 0 {
             return 0;
         }
-        // Round up to whole seconds
         (micros as u64).div_ceil(1_000_000)
     }
 
-    // ===== Realm lifecycle (Phase 1 Step 19) =====
-
     fn create_realm(&self, request: &CreateRealmRequest) -> Result<Realm, IdentityError> {
-        // Reserved name — the system realm is Hearth-managed.
         if request.name == keys::SYSTEM_REALM_NAME {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "create_realm",
             });
         }
-        // Slug shape + admin-URL keyword reservation (openspec/specs/ui-routing/spec.md R-4).
-        // Realm names ride in URL paths, so they must be URL-safe AND
-        // must not collide with any admin sub-resource keyword.
         super::validation::validate_realm_name(&request.name)?;
 
-        // A-5: reject operator-configured permanently reserved realm names.
         let name_lower = request.name.to_ascii_lowercase();
         if self.config.reserved_slugs.iter().any(|r| r == &name_lower) {
             return Err(IdentityError::ReservedSlug {
@@ -8287,19 +5938,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Serialize against other realm-record mutations so the atomic
-        // record+key `put_batch` below is never interleaved with another
-        // thread's update/delete. See `realm_ops_lock` docs.
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
 
-        // Reject duplicate names — if the name index already points at a
-        // realm, refuse rather than silently overwriting the index and
-        // leaving an orphaned realm record that the UUID scan would surface.
         if self.get_realm_by_name(&request.name)?.is_some() {
             return Err(IdentityError::DuplicateRealmName);
         }
 
-        // A-5: check post-delete realm name cooldown (system realm namespace).
         let sys_realm = keys::system_realm_id();
         let cooldown_key = keys::encode_realm_slug_reservation(&request.name);
         if let Some(bytes) = self
@@ -8314,7 +5958,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         slug: request.name.clone(),
                     });
                 }
-                // Cooldown expired — clean up the stale reservation.
                 let _ = self.storage.delete(&sys_realm, &cooldown_key);
             }
         }
@@ -8323,24 +5966,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
-        // SEC-20: reject webhook config without HMAC secret (claim-injection risk).
         if let Some(ref wh) = config.pre_token_webhook {
             wh.validate()
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;
         }
-        // M7: reject approval webhook URL with non-HTTPS scheme at registration time.
         if let Some(ref wh) = config.approval_webhook {
             wh.validate()
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;
         }
-        // 19.11: refuse an Argon2id override below the OWASP floor.
         self.check_realm_argon2_floor(&config)?;
 
-        // Generate a per-realm signing key
         let realm_signing_key = SigningKey::generate()?;
 
-        // Persist the realm record under the system realm namespace
-        // (sys_realm already declared above for cooldown check)
         let realm = Realm::new(
             realm_id.clone(),
             request.name.clone(),
@@ -8352,8 +5989,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let realm_bytes = Self::serialize_realm(&realm)?;
         let realm_key = keys::encode_realm_id(&realm_id);
         let key_storage_key = keys::encode_realm_signing_key(&realm_id);
-        // Zeroizing ensures the local PKCS#8 copy is actively overwritten
-        // when dropped rather than relying on the allocator (HEA-750 M1).
         let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
         let kek = self
             .config
@@ -8362,12 +5997,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map(|k| k.as_bytes());
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        // Name index: realm:name:{name} → realm UUID bytes
         let name_key = keys::encode_realm_name(&request.name);
         let name_value = realm_id.as_uuid().as_bytes().to_vec();
 
-        // Atomic three-entry write: the realm record, signing key, and
-        // name index land together or not at all.
         self.storage
             .put_batch(
                 &sys_realm,
@@ -8379,16 +6011,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             )
             .map_err(Self::storage_err)?;
 
-        // Cache signing key (lock-free reads on hot path).
         self.realm_signing_keys
             .insert(realm_id.clone(), Arc::new(realm_signing_key));
 
-        // Cache realm status for lock-free validate_token reads.
         {
             let id = realm_id.clone();
-            // A status change decided here binds on every node only via the
-            // control epoch: `realm_status_cache` answers "active" on a miss
-            // and is written by the serving node alone (task 24.6).
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 id,
                 RealmStatus::Active,
@@ -8420,10 +6047,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn get_realm_by_name(&self, name: &str) -> Result<Option<Realm>, IdentityError> {
-        // The reserved system realm is invisible to name lookups. Even
-        // though its record is in storage, we refuse to surface it here
-        // so that realm resolvers, registration policies, and admin UI
-        // dropdowns can never accidentally route into it.
         if name == keys::SYSTEM_REALM_NAME {
             return Ok(None);
         }
@@ -8514,9 +6137,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             status: Some(status),
             ..UpdateRealmRequest::default()
         };
-        // Only the runtime freeze moves: an archived (or deleting) realm
-        // follows `hearth.yaml` alone, so unsuspend must not revive it and
-        // suspend must not mask its archival.
         self.update_realm_impl(
             realm_id,
             &request,
@@ -8537,29 +6157,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Serialize against create/update so a concurrent update can't
-        // re-put a realm record after we've already removed its signing
-        // key. Without this lock, `record=Some key=None` would leak out
-        // and `realm_jwks()` would fail for a still-live-looking realm.
         let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
 
-        // Check whether the realm record exists. We do NOT early-return on
-        // missing record — a previous cascade may have crashed after deleting
-        // the record but before cleaning all key-spaces. Recovery requires us
-        // to scan every cascade prefix regardless. If no cascade work is found
-        // AND the record is absent, we return RealmNotFound at the end.
         let existing_realm = self.get_realm(realm_id)?;
         let realm_exists = existing_realm.is_some();
 
-        // The archival gate, enforced here rather than in each protocol
-        // adapter. REST and the `/ui` tree each carried their own copy and
-        // gRPC `DeleteRealm` carried none, so a gRPC admin could destroy a live
-        // tenant that REST would have refused (audit 2026-08-28 §4.20#10).
-        //
-        // `DeletingInProgress` passes: that realm's deletion was authorised on
-        // an earlier call that did not finish, and the retry is what converges
-        // the cascade (§4.20#3). A realm with no record passes too, for the
-        // same reason — the gate must never block a retry.
         if let Some(ref realm) = existing_realm {
             if !matches!(
                 realm.status(),
@@ -8569,19 +6171,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // 0. Delete the realm record FIRST. Ordering matters: if a fault
-        //    lands mid-cascade, the observable partial state is "realm
-        //    already gone, some cascade residue remains" — never the
-        //    reverse ("realm alive but signing key missing"), which would
-        //    make `realm_jwks()` fail for a realm the API still reports
-        //    as live. The idempotent cascade below converges on retry.
         let sys_realm = keys::system_realm_id();
         let realm_key = keys::encode_realm_id(realm_id);
 
         if realm_exists {
-            // Mark the realm as DeletingInProgress so concurrent requests
-            // are rejected by require_active_realm before we start the
-            // potentially-long cascade. (A-33)
             if let Some(ref t) = existing_realm {
                 let mut in_progress = t.clone();
                 in_progress.set_status(RealmStatus::DeletingInProgress);
@@ -8592,11 +6185,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 self.storage
                     .put(&sys_realm, &realm_key, &in_progress_bytes)
                     .map_err(Self::storage_err)?;
-                // Reflect the status change in the in-memory cache immediately.
                 let id = realm_id.clone();
-                // A status change decided here binds on every node only via the
-                // control epoch: `realm_status_cache` answers "active" on a miss
-                // and is written by the serving node alone (task 24.6).
                 self.publish_control(Some(control::ControlOp::SetRealmStatus(
                     id,
                     RealmStatus::DeletingInProgress,
@@ -8604,28 +6193,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Release the ops lock before the (potentially long) cascade so we
-        // do not block create/update of other realms. The DeletingInProgress
-        // status written above prevents new mutations from landing on this
-        // realm, so it is safe to proceed without holding the lock.
         drop(ops_guard);
 
-        // Tokens of a realm being deleted must stop validating on the strength
-        // of a memoized verify. Done here so both the background and the
-        // synchronous cascade below inherit it (HEA-2093).
         self.flush_token_claims_cache();
 
-        // Drop realm-scoped session and MFA caches now, on `self`. The
-        // background cascade below runs in a spawned task that captures only
-        // the storage handle and the key caches (Arc-shared), so it cannot
-        // reach these; without this a large realm's deleted sessions would
-        // stay readable from the hot cache (§4.9#1).
         self.purge_realm_caches(realm_id);
 
-        // Estimate the size of the cascade to decide whether to background it.
-        // The decision is *where* the cascade runs. Both branches call
-        // `run_realm_cascade`, so it is never a decision about what the
-        // cascade does (audit 2026-08-28 §4.20#2).
         let cascade_count = self.estimate_cascade_count(realm_id);
         let chunk_size = self.config.cascade_chunk_size;
         let background_threshold = self.config.cascade_background_threshold;
@@ -8633,9 +6206,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let slug_cooldown_secs = self.config.slug_cooldown_secs;
 
         if cascade_count > background_threshold {
-            // Large realm: spawn a background task and return immediately.
-            // The background task performs the full cascade and then cleans
-            // up the in-memory caches. (A-33)
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let storage = Arc::clone(&self.storage);
                 let audit = Arc::clone(&self.audit);
@@ -8654,10 +6224,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         "delete_realm: backgrounding large cascade"
                     );
 
-                    // The one cascade, run here instead of inline. A failure
-                    // leaves residue that a `delete_realm` retry converges on;
-                    // nothing can be propagated out of a spawned task, so it
-                    // is logged instead (audit 2026-08-28 §4.20#2).
                     let sys = keys::system_realm_id();
                     if let Err(e) = Self::run_realm_cascade(
                         &storage,
@@ -8675,12 +6241,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         );
                     }
 
-                    // Emit audit event (best-effort; no ? propagation in async
-                    // task). Scoped to the SYSTEM realm: the deleted realm's
-                    // own audit log was just swept, and appending under the
-                    // deleted realm would re-create `audit:*` keys — including
-                    // a fresh HMAC chain key — in a key space that must stay
-                    // empty (audit 2026-08-28 §4.9#1).
                     let audit_event = crate::audit::CreateAuditEvent {
                         realm_id: sys.clone(),
                         actor: "system".to_string(),
@@ -8690,17 +6250,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         metadata: None,
                     };
                     let _ = audit.append(&audit_event);
-                    // The cascade swept the realm's audit rows and HMAC key;
-                    // the audit engine's copies of them go too (#609).
                     audit.forget_realm(&realm_id_bg);
 
-                    // Remove from in-memory caches.
                     signing_keys.remove(&realm_id_bg);
                     retiring_keys.remove(&realm_id_bg);
                     rsa_id_token_keys.remove(&realm_id_bg);
                     rsa_id_token_retiring_keys.remove(&realm_id_bg);
-                    // Through the control plane, so a concurrent reload
-                    // cannot overwrite the removal.
                     control.apply(
                         Some(control::ControlOp::ForgetRealmStatus(realm_id_bg.clone())),
                         None,
@@ -8712,14 +6267,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     );
                 });
 
-                // Return Ok immediately; the background task will finish the work.
                 return Ok(());
             }
-            // No Tokio runtime available — fall through to synchronous cascade.
         }
 
-        // Inline cascade path (small realm, or no runtime for background). The
-        // same routine the backgrounded branch above runs.
         let cascade_work_done = Self::run_realm_cascade(
             &self.storage,
             realm_id,
@@ -8729,43 +6280,21 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             slug_cooldown_secs,
         )?;
 
-        // Remove from in-memory caches. Durable deletion already
-        // happened above; this drops the cached Arc and status entry.
         {
             let id = realm_id.clone();
             self.realm_signing_keys.remove(&id);
             self.realm_retiring_keys.remove(&id);
             self.realm_id_token_rsa_keys.remove(&id);
             self.realm_id_token_rsa_retiring_keys.remove(&id);
-            // A status change decided here binds on every node only via the
-            // control epoch: `realm_status_cache` answers "active" on a miss
-            // and is written by the serving node alone (task 24.6).
             self.publish_control(Some(control::ControlOp::ForgetRealmStatus(id)));
         }
-        // Drop realm-scoped session and MFA caches the key-space sweep does
-        // not reach; otherwise a deleted realm's session stays readable from
-        // the hot cache (§4.9#1).
         self.purge_realm_caches(realm_id);
-        // The cascade swept the realm's audit rows and HMAC key; the audit
-        // engine's copies of them go too (#609).
         self.audit.forget_realm(realm_id);
 
-        // Idempotency guard: if nothing existed for this realm anywhere, the
-        // caller is asking to delete something that was never created (or was
-        // already fully cleaned). Preserve the `RealmNotFound` contract for
-        // that case so the existing API stays stable.
         if !realm_exists && !cascade_work_done {
             return Err(IdentityError::RealmNotFound);
         }
 
-        // The A-5 post-delete slug cooldown tombstone is written inside
-        // `run_realm_cascade`, so both branches write it.
-
-        // Deletion evidence is scoped to the SYSTEM realm: the deleted
-        // realm's own audit log was just swept, and appending under the
-        // deleted realm would re-create `audit:*` keys — including a fresh
-        // HMAC chain key — in a key space that must stay empty
-        // (audit 2026-08-28 §4.9#1).
         self.record_audit(
             &sys_realm,
             None,
@@ -8778,27 +6307,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError> {
-        // A rotation performed on another node must stop this one publishing
-        // the retired kid (audit 2026-08-28 §4.15#6).
         self.sync_realm_key_epoch(realm_id);
         let active_key = self.get_or_load_realm_signing_key(realm_id)?;
         let mut jwks = active_key.to_jwks();
 
-        // Include retiring keys that have not yet passed their grace-period
-        // deadline. Shares the cached retiring-key set that `validate_token`
-        // uses, so JWKS advertisement and Hearth's own acceptance stay in
-        // lock-step (HEA-2090).
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
         for entry in self.get_or_load_realm_retiring_keys(realm_id).iter() {
             if entry.deadline_secs <= now_secs {
-                continue; // Grace period expired — omit from JWKS.
+                continue;
             }
             jwks.keys.extend(entry.key.to_jwks().keys);
         }
 
-        // RS256 ID-token keys (task 26.55): the active one and any still in
-        // their grace window. Present only once a client in the realm selected
-        // RS256; never provisioned from here, so this read path never writes.
         jwks.keys.extend(self.realm_id_token_rsa_jwks(realm_id));
 
         Ok(jwks)
@@ -8867,8 +6387,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .get_or_load_realm_signing_key(realm_id)
             .map_err(|_| RaTokenError::InvalidSignature)?;
         let claims = crate::identity::ra_token::validate(token, key.public_key_bytes(), now)?;
-        // The user's sessions were revoked after this token was minted (or
-        // the revocation state cannot be read): the flow is over.
         let user_id = uuid::Uuid::parse_str(&claims.sub)
             .map(UserId::new)
             .map_err(|_| RaTokenError::MalformedClaims)?;
@@ -8883,7 +6401,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         claims: &crate::identity::ra_token::RaClaims,
     ) -> Result<(), IdentityError> {
-        // A token minted before flows had ids cannot prove it has not ended.
         if claims.flow.is_empty() {
             return Err(IdentityError::InvalidToken);
         }
@@ -8903,20 +6420,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
 
-        // Ensure the realm exists before rotating.
         let sys_realm = keys::system_realm_id();
         let old_key = self.get_or_load_realm_signing_key(realm_id)?;
         let old_key_id = old_key.key_id().to_string();
-        // Zeroizing ensures both PKCS#8 copies are actively overwritten when
-        // dropped; put() takes &[u8] so Deref chain handles the coercion (HEA-750).
         let old_pkcs8 = Zeroizing::new(old_key.pkcs8_bytes().to_vec());
 
-        // The realm's RS256 ID-token key rotates alongside (task 26.55) — but
-        // only in a realm that has one. Its replacement is generated here,
-        // before any write, so a key-generation failure leaves the realm
-        // exactly as it was. An RSA key that cannot be loaded must not block
-        // what may be an emergency rotation: it is replaced without a grace
-        // window, since nothing could verify with it anyway.
         let (old_rsa, rsa_present) = match self.load_realm_id_token_rsa_key(realm_id) {
             Ok(Some(key)) => (Some(key), true),
             Ok(None) => (None, false),
@@ -8936,7 +6444,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             None
         };
 
-        // Generate the new active signing key.
         let new_key = SigningKey::generate()?;
         let new_pkcs8 = Zeroizing::new(new_key.pkcs8_bytes().to_vec());
         let kek = self
@@ -8946,29 +6453,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map(|k| k.as_bytes());
         let new_stored = crate::identity::key_encryption::wrap_key(&new_pkcs8, kek)?;
 
-        // Every write of the rotation lands in ONE atomic batch: the new key,
-        // the old key's retiring row, the purge of closed (or, revoking, all)
-        // retiring rows, the record of every kid the rotation retires, the RSA
-        // half, and the key-epoch bump. A crash can leave the realm before the
-        // rotation or after it, never with a new key whose predecessor is not
-        // recorded retired — the record a restore consults to refuse archived
-        // key material the realm rotated away from.
         let mut puts: Vec<(Vec<u8>, Vec<u8>)> =
             vec![(keys::encode_realm_signing_key(realm_id), new_stored)];
         let mut deletes: Vec<Vec<u8>> = Vec::new();
 
-        // Reap retiring keys whose grace window has already closed. They can
-        // never verify anything again, but they are wrapped (plaintext without
-        // a configured KEK) private keys that would otherwise accumulate one
-        // per rotation forever and be decrypted on every cache reload
-        // (HEA-2093).
-        //
-        // `grace_period_secs == 0` is a revoking rotation — the remedy for a
-        // leaked key (audit 2026-08-28 B9). It purges *every* retiring key,
-        // not only the expired ones: a key retired by an earlier rotation is
-        // still inside its own window, and leaving it live would let the
-        // holder of that key keep minting credentials after the operator was
-        // told the realm had been re-keyed.
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
         let revoking = grace_period_secs == 0;
         let cutoff = if revoking { None } else { Some(now_secs) };
@@ -8984,10 +6472,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             now_secs,
         ));
 
-        // Store the old key as a retiring key with its expiry deadline. A
-        // revoking rotation stores nothing: a deadline of `now` can never
-        // verify a token, and the row is a wrapped private key that would sit
-        // in storage until some later rotation reaped it.
         let deadline_secs = now_secs.saturating_add(grace_period_secs);
         if !revoking {
             let old_stored = crate::identity::key_encryption::wrap_key(&old_pkcs8, kek)?;
@@ -8997,8 +6481,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             ));
         }
 
-        // RS256 ID-token key: same grace, same purge rules, same batch, so
-        // the single epoch bump evicts both families on every node.
         let rsa_rotation = self.plan_realm_id_token_rsa_rotation(
             realm_id,
             old_rsa.as_deref(),
@@ -9041,8 +6523,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(())
     }
 
-    // ===== User CRUD =====
-
     fn create_user(
         &self,
         realm_id: &RealmId,
@@ -9059,9 +6539,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         email_verified: bool,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
-        // An address the upstream did not vouch for is unproven: the account
-        // waits for its owner to verify it, exactly like self-registration
-        // (GA audit round 3, G-3).
         let status = if email_verified {
             self.config.default_status
         } else {
@@ -9071,10 +6548,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {
-        // Bypasses the `create_user` system-realm guard deliberately.
-        // This is the sole public entry point that may create a record
-        // in the system realm; callers are responsible for assigning
-        // the `realm.admin` RBAC role after the user is persisted.
         let realm_id = keys::system_realm_id();
         self.create_user_with_status(&realm_id, request, self.config.default_status, None)
     }
@@ -9084,7 +6557,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Option<User>, IdentityError> {
-        // Conditional span: only allocated when debug tracing is active.
         let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
             tracing::debug_span!(
                 "hearth.auth.user_lookup",
@@ -9111,11 +6583,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         email: &str,
     ) -> Result<Option<User>, IdentityError> {
-        // Normalize the lookup email
         let normalized = validation::validate_email(email)?;
         let email_key = keys::encode_user_email(&normalized);
 
-        // Look up UserId from email index
         let id_bytes = self
             .storage
             .get(realm_id, &email_key)
@@ -9125,7 +6595,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Ok(None);
         };
 
-        // Parse the UserId from the canonical index value.
         let user_id =
             keys::decode_user_id_value(&id_bytes).ok_or_else(|| IdentityError::Serialization {
                 reason: "email index holds a malformed user id".to_string(),
@@ -9140,15 +6609,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, None)
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, None)
     }
@@ -9188,8 +6653,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         request: &UpdateUserRequest,
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))
     }
@@ -9200,8 +6663,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         audit_ctx: &AuditContext,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, Some(audit_ctx))
     }
@@ -9263,26 +6724,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         password: &CleartextPassword,
     ) -> Result<bool, IdentityError> {
-        // Enforce realm policy: password must be in the allowed_auth_methods list.
         self.check_allowed_auth_method(realm_id, "password")?;
 
-        // Lockout is decided AFTER the equal work below, not before it. A
-        // locked account is by definition an account that EXISTS, and the old
-        // early return answered roughly 12 ms faster than a nonexistent one,
-        // which turned the lockout control into an account-existence oracle
-        // (audit 2026-08-28 §4.17#5). The real credential is still never
-        // verified while locked — the dummy stands in for it, at the same cost.
         if let Err(locked) = self.check_rate_limit(realm_id, user_id) {
             self.dummy_verify_for_realm(realm_id, password);
             return Err(locked);
         }
 
-        // Check user exists
         let user = self.get_user(realm_id, user_id)?;
         if user.is_none() {
-            // Timing defense: verify against dummy hash so timing is
-            // indistinguishable from a real failed verification.
-            // Return generic error to prevent user enumeration.
             self.dummy_verify_for_realm(realm_id, password);
             let count = self.record_failed_attempt(realm_id, user_id);
             self.emit_login_failed_audit(realm_id, user_id, count);
@@ -9291,7 +6741,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Load credential
         let cred_key = keys::encode_credential_key(user_id);
         let cred_bytes = self
             .storage
@@ -9299,8 +6748,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         let Some(cred_bytes) = cred_bytes else {
-            // Timing defense: same as above.
-            // Return generic error to prevent credential enumeration.
             self.dummy_verify_for_realm(realm_id, password);
             let count = self.record_failed_attempt(realm_id, user_id);
             self.emit_login_failed_audit(realm_id, user_id, count);
@@ -9310,19 +6757,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         };
 
         let cred = Self::deserialize_credential(&cred_bytes)?;
-        // Pepper-aware verification. Returns (matches, needs_pepper_rehash).
-        // needs_pepper_rehash is true when the credential was verified with an
-        // older or absent pepper and should be re-hashed with the active pepper.
         let credential_cfg = self.credential_config_for_realm(realm_id)?;
         let (matches, needs_pepper_rehash) =
             credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
 
         if matches {
-            // Clear failed attempts on success
             self.clear_attempts(realm_id, user_id);
 
-            // Enforce password expiry policy before any mutation. Expired
-            // credentials should not be upgraded in place.
             let max_age_days = self
                 .password_policy_for_realm(realm_id)?
                 .and_then(|p| p.max_age_days);
@@ -9334,10 +6775,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 }
             }
 
-            // Determine whether this credential needs any rehash:
-            //   1. Legacy algorithm upgrade (bcrypt/scrypt/pbkdf2 → Argon2id)
-            //   2. Argon2 params changed (memory/time cost)
-            //   3. Pepper rotation (active version changed, or pepper newly added)
             let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
             let needs_param_rehash = !needs_algo_upgrade
                 && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
@@ -9345,7 +6782,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             if needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash {
                 let now = self.clock.now().as_micros();
                 let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
-                // Preserve original credential age for expiry-policy continuity.
                 upgraded.created_at = cred.created_at;
                 let upgraded_bytes = Self::serialize_credential(&upgraded)?;
                 self.storage
@@ -9365,8 +6801,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<bool, IdentityError> {
-        // A credential the realm no longer accepts cannot be presented, so it
-        // is not a step-up credential (audit 2026-08-28 §4.18#2).
         if self
             .check_allowed_auth_method(realm_id, "password")
             .is_err()
@@ -9388,7 +6822,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         old_password: &CleartextPassword,
         new_password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        // Verify old password (this also checks user existence and credential existence)
         let matches = self.verify_password(realm_id, user_id, old_password)?;
         if !matches {
             return Err(IdentityError::InvalidCredential {
@@ -9396,7 +6829,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Set the new password
         self.record_audit(
             realm_id,
             None,
@@ -9405,15 +6837,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
         self.set_password(realm_id, user_id, new_password)?;
-        // Bump sv for all active sessions — password change is a security event.
         let retention = self.sv_retention_secs(realm_id);
         if let Err(e) = self.bump_user_sv_inner(realm_id, user_id, retention) {
             tracing::warn!(realm=%realm_id, user=%user_id.as_uuid(), error=%e, "sv bump on password change failed");
         }
-        // D2 (HEA-1752): existing sessions are revoked by `set_password` above
-        // (A-42: any credential change revokes all of the user's sessions), so a
-        // stolen session cookie cannot outlive the credential. Guarded by the
-        // `change_password_revokes_existing_sessions` regression test.
         Ok(())
     }
 
@@ -9429,25 +6856,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         use sha2::Digest as _;
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
-        // Same-node submissions queue here; across a cluster the replicated
-        // put-if-absent inside `claim_single_use` decides (G4).
         let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
         let _guard = lock.lock().expect("token_redemption_lock poisoned");
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }
         let result = match self.change_password(realm_id, user_id, current_password, new_password) {
-            // A user with no password credential at all (federated or
-            // passkey-only, forced to set one) has no current password to
-            // prove: set it.
             Err(IdentityError::CredentialNotFound) => {
                 self.set_password(realm_id, user_id, new_password)
             }
             other => other,
         };
         if result.is_err() {
-            // Nothing was written: release the claim so the user can correct
-            // the submission and resubmit with the same session.
             if let Err(e) = self.storage.delete(realm_id, &marker) {
                 tracing::warn!(error = %e, "failed to release a refused UPDATE_PASSWORD claim");
             }
@@ -9469,12 +6889,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError> {
-        // Single validity path: delegate to `get_session_arc` so validity /
-        // A-18 policy-eviction semantics are defined in exactly one place and
-        // cannot drift (LOW-1). The owned-`Session` return deep-clones the
-        // cached `Arc` body here — off the zero-alloc hot path, which uses
-        // `get_session_arc` directly. The debug span lives in `get_session_arc`
-        // so it covers both callers (LOW-2).
         Ok(self
             .get_session_arc(realm_id, session_id)?
             .map(|arc| (*arc).clone()))
@@ -9485,14 +6899,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let session = {
-            // Serialise the row's read-modify-write against a racing refresh
-            // (audit GA 2026-09-28 B7). Released before the grant-family
-            // cascade below, which takes the family locks a refresh holds
-            // while it waits for this one.
             let row_lock = self.session_row_lock(realm_id, session_id);
             // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
             let _row = row_lock
@@ -9505,21 +6913,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             self.persist_session(realm_id, &session)?;
             session
         };
-        // A sign-out (or any revocation) also ends the user's required-action
-        // flows under way (GA audit round 3, D-2).
         self.bump_ra_generation(realm_id, session.user_id())?;
 
-        // Cascade: revoke all refresh-token grant families issued under this session.
-        //
-        // The read-modify-write below must hold the same per-family advisory
-        // lock `rotate_grant_family` holds, or it is a lost update: a rotation
-        // that has already loaded the family (revoked = false) and is working
-        // through RBAC resolution and the pre-token webhook writes the family
-        // back — un-revoked, with a freshly rotated hash — *after* this
-        // cascade's write. The holder of the token that rotation was serving
-        // keeps a live chain across the revocation, and because the token it
-        // presented was the current one, no theft event ever fires
-        // (audit 2026-08-28 §4.16#2).
         let sfam_prefix = keys::encode_session_grant_family_prefix(session_id);
         let sfam_end = keys::prefix_end(&sfam_prefix);
         if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
@@ -9535,8 +6930,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 let Ok(_guard) = lock.lock() else {
                     continue;
                 };
-                // Re-read under the lock: a rotation that was in flight when
-                // the scan ran has finished and rewritten the row by now.
                 if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
                     if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
                         if !fam.revoked {
@@ -9556,7 +6949,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Bump session version if sv tracking is enabled for this realm.
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if realm.config().session_version.enabled {
                 let retention = realm.config().session_version.delta_retention_seconds;
@@ -9582,9 +6974,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             &session_id.as_uuid().to_string(),
         )?;
 
-        // Every other node holds its own `session_cache`, and a cache hit
-        // returns a live session without consulting storage. Without this bump
-        // a session revoked here stays live everywhere else (task 24.6).
         self.bump_control_epoch();
 
         Ok(())
@@ -9595,9 +6984,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Session, IdentityError> {
-        // Serialise the row's read-modify-write against a racing revocation:
-        // a refresh that loaded the live row used to write it back un-revoked
-        // after the revocation's write (audit GA 2026-09-28 B7).
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
         let row = row_lock
@@ -9609,8 +6995,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.persist_session(realm_id, &session)?;
         drop(row);
 
-        // No audit event here: a refresh creates no session (#448). The
-        // refresh-token grant that calls this records `TokenRefreshed`.
         Ok(session)
     }
 
@@ -9628,7 +7012,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &end)
             .map_err(Self::storage_err)?;
 
-        // Resolve all sessions from the index, then apply offset window.
         let mut all: Vec<Session> = Vec::new();
         for entry in &index_entries {
             let key_str = String::from_utf8_lossy(&entry.key);
@@ -9650,9 +7033,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Exact total: this path already materialises the full result set, so
-        // capping the reported count only hides records from the admin UI
-        // pager (HEA-1614).
         let total = all.len() as u64;
         let start = (page.offset as usize).min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
@@ -9671,10 +7051,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
     ) -> Result<crate::core::PagedResult<Session>, IdentityError> {
-        // The live-session index holds one key per session that is not
-        // revoked (#644). The walk stops at the end of the page, and the
-        // exact total comes from the count that the storage engine keeps,
-        // not from a read of every session record.
         let prefix = keys::live_session_scan_prefix();
         let walk_cap = page.offset.saturating_add(u64::from(page.limit)).max(1);
         let (entries, _) = self
@@ -9718,11 +7094,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         keep: Option<&SessionId>,
     ) -> Result<u32, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // Revoke-all ends the user's required-action flows too, even when the
-        // user holds no session to revoke (GA audit round 3, D-2).
         self.bump_ra_generation(realm_id, user_id)?;
         let mut offset = 0u64;
         let batch = crate::core::MAX_PAGE_LIMIT;
@@ -9744,13 +7116,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     }
                 }
                 if session.is_valid(now) {
-                    // Do not discard the failure. This is the only mechanism
-                    // that stops a disabled user's already-issued access and
-                    // refresh tokens, and swallowing the error here made
-                    // `update_user(status = Disabled)` report a disable it had
-                    // not achieved (audit 2026-08-28 §4.16#10). A session that
-                    // disappeared between the page read and the revoke is
-                    // benign — it is already gone; anything else is fatal.
                     match self.revoke_session(realm_id, session.id()) {
                         Ok(()) => revoked += 1,
                         Err(IdentityError::SessionNotFound) => {}
@@ -9773,11 +7138,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     "count": revoked,
                 })),
             };
-            // `SessionsRevoked` is a `FailOperation` action (task 24.1). A
-            // bulk revocation is how a disable, a password change and an
-            // email change are enforced; answering `Ok(revoked)` with no
-            // durable record of it reports an enforcement that nobody can
-            // later prove happened.
             self.record_audit(
                 realm_id,
                 Some(&ctx),
@@ -9789,8 +7149,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         Ok(revoked)
     }
-
-    // ===== Token management =====
 
     fn issue_tokens(
         &self,
@@ -9815,7 +7173,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.issue_operator_token_impl(user_id, ttl, issuer)
     }
 
-    #[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+    #[allow(clippy::too_many_lines)]
     fn issue_tokens_with_context(
         &self,
         realm_id: &RealmId,
@@ -9823,14 +7181,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         session_id: &SessionId,
         ctx: &TokenIssuanceContext,
     ) -> Result<TokenPair, IdentityError> {
-        // Verify user exists
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
 
-        // Verify session exists and is owned by the given user (defense-in-depth:
-        // prevents callers from accidentally or maliciously cross-minting tokens
-        // for a user_id that doesn't own the referenced session).
         let session = self
             .get_session(realm_id, session_id)?
             .ok_or(IdentityError::SessionNotFound)?;
@@ -9839,15 +7193,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
 
         let now = self.clock.now();
-        // Resolve effective permissions via RBAC at token-issue time, narrowed
-        // by every permission-bearing granted scope — the rule the code
-        // exchange, refresh and live resolution share (GA audit 3 B-4).
-        // Resolve the OAuth client: use the caller-supplied client_id when
-        // present, otherwise fall back to the first-party sentinel used by
-        // the legacy session-token path.
-        // A named client that does not exist is refused rather than replaced
-        // by the first-party sentinel, which would release the user's
-        // permissions to whoever holds the token (GA audit B1).
         let resolved_client = if let Some(ref cid) = ctx.client_id {
             Some(
                 self.get_client(realm_id, cid)?
@@ -9856,17 +7201,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         } else {
             None
         };
-        // Organization-scoped assignments apply when the token is issued in
-        // an organization context (`rbac-model`).
         let rbac_org = self.active_org_context(
             realm_id,
             ctx.oid
                 .as_deref()
                 .and_then(|oid| oid.parse::<crate::core::OrganizationId>().ok()),
         );
-        // The scopes go through the one resolution entry point
-        // (scope-consent-integrity design §2), with the request rules: this
-        // is the first time the user's authority meets them (the device grant).
         let grant_scopes: Vec<String> = ctx.granted_scopes.iter().cloned().collect();
         let resolved = self.grant_scopes(
             realm_id,
@@ -9889,17 +7229,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let oid_ref = ctx.oid.as_deref();
 
-        // Resolve the org slug for org_groups path construction. A storage
-        // miss or parse failure is non-fatal: the token is still issued without
-        // org_groups rather than hard-failing a login.
         let org_slug_owned: Option<String> = if let Some(oid_str) = oid_ref {
             match oid_str.parse::<crate::core::OrganizationId>() {
                 Ok(org_id) => match self.get_organization(realm_id, &org_id) {
-                    // Suspension is a kill switch, not a hiring freeze: the
-                    // console promises that a suspended organisation blocks
-                    // its members from signing in through it, so refuse to
-                    // mint a token carrying this `oid` at all
-                    // (subsystem audit 2026-09-21, finding O-2).
                     Ok(Some(org)) if org.status() != OrganizationStatus::Active => {
                         return Err(IdentityError::OrganizationSuspended);
                     }
@@ -9933,8 +7265,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         };
         let org_slug_ref = org_slug_owned.as_deref();
 
-        // For Introspection/Decision modes, omit RBAC claims from the JWT:
-        // permissions are sourced live via /introspect or /oauth/authorize.
         use crate::identity::oidc::AccessTokenAuthorization;
         let authz_mode = effective_client.access_token_authorization();
         let access_resolved = if authz_mode == AccessTokenAuthorization::Embedded {
@@ -9955,7 +7285,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         );
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
-        // Pre-token enrichment webhook: fire before signing and merge extra claims.
         let scope_str: String = resolved.granted_scopes.join(" ");
         let client_id_str = ctx
             .client_id
@@ -9998,7 +7327,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             "token",
             &session_id.as_uuid().to_string(),
         )?;
-        // Apply per-realm token TTL overrides if configured.
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
         let effective_token_cfg = TokenConfig {
             access_token_ttl_secs: access_ttl_secs,
@@ -10006,15 +7334,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             ..self.config.token.clone()
         };
         let realm_issuer = self.realm_issuer_url(realm_id);
-        // The claim profile's output is final — see `rotate_grant_family`: an
-        // empty list is the profile withholding permissions from this client,
-        // not a gap to fill from the resolved set (GA audit B1).
         let effective_perms = if authz_mode == AccessTokenAuthorization::Embedded {
             &permissions
         } else {
             &empty_perm_strs
         };
-        // Embed sv claim when session-version tracking is enabled for this realm.
         let sv_claim = self.get_realm(realm_id).ok().flatten().and_then(|realm| {
             if realm.config().session_version.enabled {
                 Some(self.get_session_sv(realm_id, session_id))
@@ -10022,20 +7346,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 None
             }
         });
-        // Sign with the realm's per-realm signing key so tokens verify against
-        // the same key `validate_token`/`refresh_tokens` load for this realm.
-        // HEA-SEC-18 removed the global-key fallback from signature
-        // verification (fail-closed), so signing with the global `self.signing_key`
-        // here would produce tokens that never validate. Mirrors the refresh
-        // path, which already uses `get_signing_key_or_default`.
         let realm_signing_key = self.get_signing_key_or_default(realm_id);
-        // Every refresh token belongs to a grant family, so rotation and
-        // reuse detection apply to step-up-MFA, device-grant and
-        // password-reset refreshes exactly as they do to the
-        // authorization-code grant. `refresh_tokens` refuses a token that
-        // carries no `fid`, so omitting the family here does not degrade to a
-        // weaker path — it mints a token nothing will honour
-        // (audit 2026-08-28 §4.19#3, §4.16#6).
         let family_id = uuid::Uuid::new_v4().to_string();
         let pair = realm_signing_key.issue_token_pair(&IssueTokenRequest {
             sub: &user_id.to_string(),
@@ -10082,7 +7393,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             client_id: ctx.client_id.clone(),
             resources: ctx.resource.iter().cloned().collect(),
             amr_values: Vec::new(),
-            // RFC 9449 §5: the refresh path refuses a proof by any other key.
             bound_jkt: ctx.dpop_jkt.clone(),
             scope_narrowed: resolved.scope_narrowed,
         };
@@ -10097,7 +7407,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 &family_bytes,
             )
             .map_err(Self::storage_err)?;
-        // Index session → family for cascade revocation on session termination.
         let sfam_key = keys::encode_session_grant_family(session_id, &family_id);
         self.storage
             .put(realm_id, &sfam_key, &[])
@@ -10111,67 +7420,28 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<Arc<TokenClaims>, IdentityError> {
-        // Conditional span: only allocated when debug tracing is active.
-        // validate_token is on the zero-allocation hot path; this guard
-        // ensures no heap allocation occurs when debug is disabled.
         let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
             tracing::debug_span!(
                 "hearth.auth.token_validate",
                 "hearth.realm_id" = %realm_id,
-                // token sub/jti are populated after signature verification below
             )
             .entered()
         });
 
-        // Before any cache: a node out of contact with the cluster leader
-        // may hold claims, a session or a control the cluster has since
-        // revoked (cluster-consistency V2).
         self.require_serving_reads()?;
 
-        // Observe controls asserted on another node BEFORE the claims-cache
-        // lookup below. A warm cache hit returns without ever reaching
-        // signature verification, so a sync placed there — as the signing-key
-        // epoch's was — is skipped exactly when the token is most likely to be
-        // one an operator has just revoked (task 24.6). Both epochs are
-        // reconciled here for that reason.
-        //
-        // Debounced, because reconciling reads two storage rows and this path
-        // may read none: staleness is bounded by EPOCH_SYNC_INTERVAL_MICROS
-        // rather than eliminated.
         self.sync_epochs_debounced(realm_id);
 
-        // Resolve claims: check the in-process token claims cache first (S12-F2).
-        //
-        // A SHA-256 match on the raw JWT bytes guarantees content identity
-        // (the signature is part of the input), so a cache hit means the
-        // signature was already verified by a prior call on this engine
-        // instance. All semantic checks (expiry, realm binding, session
-        // validity) still run below — only the Ed25519 verify + serde parse
-        // are skipped on a cache hit.
-        // `claims` is an `Arc<TokenClaims>`: a warm cache hit bumps the refcount
-        // (zero heap allocation) instead of deep-cloning ~15 String/Vec/Option
-        // fields. The `Arc` is returned to the caller unchanged (HEA-1771).
         let claims: Arc<TokenClaims> = {
             let maybe_key = Self::token_cache_hash(token);
             let cached = maybe_key.and_then(|k| self.token_claims_cache.get(&k));
             match cached {
                 Some(arc) => arc,
                 None => {
-                    // Snapshot the claims-cache generation *before* the verify
-                    // (HEA-2097): a flush racing this verify-then-insert bumps
-                    // the counter, and the insert below discards itself if the
-                    // snapshot is stale, so a rotation/delete flush can never be
-                    // outrun by an in-flight validation re-memoizing the token.
                     let gen_at_verify = self.token_claims_cache_generation();
-                    // Cache miss: full Ed25519 verify + serde_json parse.
                     let (c, via_retiring_key) =
                         self.verify_token_signature_for_realm_detailed(realm_id, token)?;
                     let arc = Arc::new(c);
-                    // A token accepted by a *retiring* key is deliberately not
-                    // memoized: the grace deadline is checked inside the verify,
-                    // so caching would let the token stay valid past the end of
-                    // the grace window (HEA-2093). Tokens signed with the active
-                    // key — every token in steady state — still cache.
                     if let (Some(k), false) = (maybe_key, via_retiring_key) {
                         self.token_claims_cache_insert(k, Arc::clone(&arc), gen_at_verify);
                     }
@@ -10180,14 +7450,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         };
 
-        // Only accept access tokens — refresh tokens must not be accepted here.
         if claims.token_type != "access" {
             return Err(IdentityError::InvalidToken);
         }
 
-        // A-38: reject a token whose `act` chain is deeper than the configured
-        // ceiling. The count stops one link past it, so a long chain costs no
-        // more than a short one.
         if let Some(act) = &claims.act {
             let ceiling = usize::from(self.config.max_act_chain_depth);
             if act.depth_up_to(ceiling) > ceiling {
@@ -10195,46 +7461,27 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Enforce expiration before any session or permission check.
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
         if now_secs >= claims.exp {
             return Err(IdentityError::TokenExpired);
         }
-        // Reject tokens issued in the future beyond clock-skew tolerance.
         if claims.iat > now_secs + CLOCK_SKEW_SECS {
             return Err(IdentityError::InvalidToken);
         }
-        // Coherence: iat must not exceed exp (would be an invalid token).
         if claims.iat > claims.exp {
             return Err(IdentityError::InvalidToken);
         }
-        // RFC 7519 §4.1.5 — `nbf`. `TokenClaims::nbf` documents "the token
-        // MUST NOT be accepted before this time" and this validator did not
-        // implement it, so a token minted to become valid later was accepted
-        // the moment it was signed (audit 2026-08-28 §4.2#6, §4.19#10).
-        // Enforced here rather than withdrawn from the docs: it is one
-        // integer comparison on already-decoded claims — no allocation, no
-        // syscall, no lock, no yield — so the hot-path budget is unchanged.
         if let Some(nbf) = claims.nbf {
             if now_secs < nbf - CLOCK_SKEW_SECS {
                 return Err(IdentityError::InvalidToken);
             }
         }
 
-        // Zero-alloc realm binding check: parse tid as a RealmId (stack-only
-        // Uuid parse, no heap) and compare against the caller's realm_id.
         if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
             return Err(IdentityError::InvalidToken);
         }
 
-        // Fail-closed on realm lifecycle: suspended or archived realms must not
-        // accept tokens. Checked after signature verification so forged tokens
-        // never reach this path.
-        //
-        // Lock-free read from the epoch-reclaimed cache — no lock, no storage call.
-        // Absence from cache means realm is unknown (new or system realm);
-        // fail-open matches the original get_realm(None) behavior.
         {
             let status_cache = self.realm_status_cache.load();
             if let Some(&status) = status_cache.get(realm_id) {
@@ -10244,19 +7491,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // RFC 7519 §4.1.3 — audience must include the configured value.
         if !claims.aud.contains(&self.config.token.audience) {
             return Err(IdentityError::InvalidToken);
         }
 
-        // RFC 7519 §4.1.1 — issuer must originate from this Hearth instance.
-        // Tokens are minted with a per-realm issuer derived from `oidc.issuer`
-        // (`realm_issuer_url`: `{base}` or `{base}/realms/{name}`), while a few
-        // internal issuance paths fall back to the flat `token.issuer`. Accept
-        // either an exact `token.issuer` match or an issuer under the configured
-        // `oidc.issuer` base — a foreign instance carries neither, and the exact
-        // realm is already bound by the `tid` check above. Hot-path safe: string
-        // comparison and `strip_prefix` borrow, no allocation.
         let oidc_base = self.config.oidc.issuer.as_str();
         let issuer_ok = claims.iss == self.config.token.issuer
             || claims
@@ -10267,47 +7505,30 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        // §10.4 — DPoP JKT blocklist: reject tokens whose `cnf.jkt` thumbprint
-        // is server-blocked. Hot-path safe: single epoch-pinned `load()`, no syscall.
         if let Some(ref cnf) = claims.cnf {
             if self.blocked_dpop_jkt_cache.contains_key(cnf.jkt.as_str()) {
                 return Err(IdentityError::DPopJktBlocked);
             }
         }
 
-        // openspec/specs/mcp-authorization/spec.md: a token whose `aud` names a protected resource
-        // removed since it was minted stops validating, on both the
-        // session-bound and the sessionless path. Hot-path safe (see the fn).
         if self.is_audience_cut_off(realm_id, &claims) {
             return Err(IdentityError::InvalidToken);
         }
 
-        // Parse session ID from claims. Sessionless tokens (client_credentials,
-        // sid == "none") skip sub-session binding.
         let session_id = Self::parse_session_id_claim(&claims)?;
         let Some(sid) = session_id else {
             self.verify_client_credentials_token(realm_id, &claims)?;
             return Ok(claims);
         };
 
-        // G1: session-bound OBO / delegation tokens carry a `jti` that consent
-        // revocation projects into `revoked_jti_cache`. The sessionless path
-        // already consults this cache via `verify_client_credentials_token`;
-        // the session path must too, or a revoked delegation grant stays
-        // honored until the token's natural expiry (broken revocation).
         if self.is_token_jti_revoked(realm_id, &claims) {
             return Err(IdentityError::InvalidToken);
         }
 
-        // Look up session — this is the actual session-validity check.
-        // `get_session_arc` returns the cached `Arc<Session>` without deep-cloning
-        // the session body, preserving the zero-allocation hot path (HEA-1771).
         let session = self
             .get_session_arc(realm_id, &sid)?
             .ok_or(IdentityError::InvalidToken)?;
 
-        // Bind claims.sub to session owner (defense-in-depth against sub
-        // spoofing via a stolen-but-validly-signed token from another user).
         let user_id = Self::parse_user_id_claim(&claims)?;
         if session.user_id() != &user_id {
             return Err(IdentityError::InvalidToken);
@@ -10342,32 +7563,22 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
-        // A node out of contact accepts no refresh token (V2), whatever it
-        // would read first.
         self.require_serving_reads()?;
 
-        // Verify the Ed25519 signature against the realm's own key (and any
-        // in-grace retiring key). There is no global-key fallback — a realm
-        // with no key of its own fails closed. Rejects forged/tampered tokens
-        // at the crypto layer before any claim or session inspection.
         let claims = self.verify_token_signature_for_realm(realm_id, refresh_token)?;
 
-        // Must be a refresh token
         if claims.token_type != "refresh" {
             return Err(IdentityError::InvalidToken);
         }
 
-        // Verify realm matches
         if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
             return Err(IdentityError::InvalidToken);
         }
 
-        // RFC 7519 §4.1.3 — audience must include the configured value.
         if !claims.aud.contains(&self.config.token.audience) {
             return Err(IdentityError::InvalidToken);
         }
 
-        // Check expiration
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
         if now_secs >= claims.exp {
@@ -10380,19 +7591,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        // A refresh token always names a session and a user.
         let session_id = claims
             .sid
             .parse::<SessionId>()
             .map_err(|_| IdentityError::InvalidToken)?;
         let user_id = Self::parse_user_id_claim(&claims)?;
 
-        // Bind token subject to the referenced session. This prevents a
-        // mismatched `sub` from minting tokens for a different principal.
-        // Use load_session_raw so a revoked session (e.g. after revoke_token)
-        // is still visible for the ownership check. Actual revocation is
-        // enforced by rotate_grant_family (returns TokenRevoked) or by
-        // refresh_session on the legacy path (returns SessionNotFound).
         let session = self
             .load_session_raw(realm_id, &session_id)?
             .ok_or(IdentityError::InvalidToken)?;
@@ -10400,8 +7604,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        // Grant family rotation (if fid is present). Its one durable write
-        // records `TokenRefreshed` (#890).
         if let Some(ref fid) = claims.fid {
             self.rotate_grant_family(
                 realm_id,
@@ -10416,20 +7618,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 resource,
             )
         } else {
-            // No grant family — refuse.
-            //
-            // This used to fall through to `refresh_session` + `issue_tokens`,
-            // which minted a brand-new pair without consuming the presented
-            // token. That branch had no rotation, no reuse detection and none
-            // of the client-authentication, DPoP or consent gates
-            // `rotate_grant_family` applies, so a family-less refresh token
-            // replayed forever and could never raise a theft event
-            // (audit 2026-08-28 §4.16#6).
-            //
-            // Since every issuance path embeds an `fid` (task 8.9), the only
-            // tokens that reach here were minted by an older binary. Serving
-            // them through a weaker branch than the one they skip is the
-            // defect; they are refused and the holder re-authenticates.
             tracing::info!(
                 realm_id = %realm_id,
                 "refresh token presented without a grant family; refused"
@@ -10439,25 +7627,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn jwks(&self) -> JwksDocument {
-        // Ed25519 only: the global key plus the system realm's keys. RS256
-        // ID-token keys (task 26.55) live in the *realm* JWKS of a realm whose
-        // clients selected RS256; the system realm has no OAuth clients, so it
-        // never has one and this document never carries an RSA key.
-        //
-        // This document used to carry two more entries. An RSA-2048 `RS256`
-        // key Hearth never signs with, and an EC P-256 `ES256` key whose
-        // private half was regenerated on every process start — so a relying
-        // party that selected the ES256 entry cached a public key (under
-        // `max-age=3600`) whose private half no longer existed. Publishing a
-        // key invites verification against it; docs/dev/ARCHITECTURE.md §8.1 permits
-        // RS256/ES256 (MAY) but never required advertising keys that sign
-        // nothing (audit 2026-08-28 §4.2#4, §4.15#5).
         let mut keys = vec![self.signing_key.to_jwk()];
-        // Since HEA-1712, issue_tokens_with_context signs with per-realm keys.
-        // The bootstrap / session tokens for the system realm carry the
-        // system-realm kid, which the global JWKS must include so clients
-        // verifying against /.well-known/jwks.json can match it. Public keys
-        // are non-secret; this only exposes the control-plane realm's key.
         let sys_realm = keys::system_realm_id();
         match self.realm_jwks(&sys_realm) {
             Ok(realm_doc) => {
@@ -10476,15 +7646,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         JwksDocument { keys }
     }
 
-    // ===== OIDC / OAuth 2.0 =====
-
     fn register_client(
         &self,
         realm_id: &RealmId,
         request: &RegisterClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.register_client_inner(realm_id, request)
     }
@@ -10532,7 +7698,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         request: &AuthorizationRequest,
         bearer: &TokenClaims,
     ) -> Result<AuthorizationResponse, IdentityError> {
-        // The bearer token's own session supplies the proof.
         self.authorize_inner(
             realm_id,
             request,
@@ -10571,8 +7736,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.realm_oidc_discovery_inner(realm_id)
     }
 
-    // ===== OAuth 2.0 Extended (Step 22) =====
-
     #[tracing::instrument(
         level = "info",
         skip(self, request),
@@ -10587,9 +7750,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::ClientCredentialsRequest,
     ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
-        // Sessionless grants have no session for suspension to revoke, so the
-        // realm-status gate is the only thing that stops a suspended tenant's
-        // M2M plane minting fresh tokens (audit 2026-08-28 §4.19#6).
         self.require_active_realm(realm_id)?;
         self.client_credentials_token_inner(realm_id, request)
     }
@@ -10608,18 +7768,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::JwtBearerRequest,
     ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
-        // Sessionless grant — realm status is the only suspension control
-        // that reaches it (audit 2026-08-28 §4.19#6).
         self.require_active_realm(realm_id)?;
         self.jwt_bearer_token_inner(realm_id, request)
     }
 
-    /// Verifies a `private_key_jwt` client assertion per RFC 7523 §2.2.
-    ///
-    /// Validates signature, `iss == client_id`, `sub == client_id`, `exp`, `aud`,
-    /// and JTI replay protection. Returns `Ok(())` on success; returns
-    /// `InvalidClientAssertion` on any failure so callers cannot distinguish
-    /// individual check failures (enumeration resistance).
     fn verify_client_assertion(
         &self,
         realm_id: &RealmId,
@@ -10718,8 +7870,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.revoke_token_inner(realm_id, request)
     }
@@ -10729,12 +7879,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenIntrospectionRequest,
     ) -> Result<crate::identity::oidc::IntrospectionResponse, IdentityError> {
-        // A node out of contact cannot tell whether the token is active, so
-        // it answers unavailable, not `active: false` (V2).
         self.require_serving_reads()?;
-        // A suspended or archived realm's tokens are not active (audit
-        // 2026-08-28 §4.19#6). RFC 7662 semantics: report `active: false`
-        // rather than erroring, and fail closed on any status-read error.
         if self.require_active_realm(realm_id).is_err() {
             return Ok(crate::identity::oidc::IntrospectionResponse::inactive());
         }
@@ -10746,11 +7891,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::DecidePermissionRequest,
     ) -> Result<crate::identity::oidc::DecidePermissionResponse, IdentityError> {
-        // A node out of contact cannot judge the token: unavailable, not a
-        // denial a resource server would act on (V2).
         self.require_serving_reads()?;
-        // Fail closed: a non-active realm authorizes nothing (audit
-        // 2026-08-28 §4.19#6).
         if self.require_active_realm(realm_id).is_err() {
             return Ok(crate::identity::oidc::DecidePermissionResponse { allowed: false });
         }
@@ -10766,8 +7907,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::LiveTokenAuthority, IdentityError> {
         self.live_token_authority_inner(realm_id, claims, org_id, narrow_scope)
     }
-
-    // ===== MFA / TOTP (Step 23) =====
 
     #[cfg(feature = "dev-endpoints")]
     fn dev_totp_secret(
@@ -10786,33 +7925,24 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<TotpEnrollment, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // The realm must offer TOTP (audit 2026-08-28 §4.18#10).
         self.require_mfa_method(realm_id, "totp")?;
-        // Ensure user exists
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
 
-        // Check not already enrolled
         if let Some(existing) = self.load_mfa_state(realm_id, user_id)? {
             if existing.enabled {
                 return Err(IdentityError::MfaAlreadyEnabled);
             }
         }
 
-        // Generate secret + recovery codes (no hashing here — deferred to
-        // verify_totp_enrollment() so the enrollment page loads instantly).
         let secret = TotpSecret::generate()?;
         let secret_base32 = secret.to_base32();
         let provisioning_uri =
             totp::generate_provisioning_uri(&secret_base32, user.email(), "Hearth");
         let recovery_codes = totp::generate_recovery_codes()?;
 
-        // Store disabled state with plaintext recovery codes. Hashing is
-        // deferred to confirmation so this page load stays fast (~0ms vs ~3s).
         let state = StoredMfaState {
             secret_base32: secret_base32.clone(),
             enabled: false,
@@ -10841,29 +7971,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         })
     }
 
-    #[allow(clippy::cast_sign_loss)] // Timestamps are always positive
+    #[allow(clippy::cast_sign_loss)]
     fn verify_totp_enrollment(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         code: &str,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "totp")?;
 
-        // Activation guesses a live TOTP code exactly as `verify_totp` does,
-        // so it gets the same budget. Without it the forced-enrolment
-        // activation route was an unthrottled oracle against a pending secret
-        // (audit 2026-08-28 §4.18#7). Same mechanism, same counters: a burst
-        // spent here also throttles the challenge form.
         self.check_mfa_rate_limit(realm_id, user_id)?;
 
-        // Activation is the same read-modify-write on the MFA state record that
-        // redemption is, so it takes the same per-user lock: two concurrent
-        // activations must not both hash and write recovery codes
-        // (audit 2026-08-28 §4.18#4).
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
         // INVARIANT: sync window only — no `.await` between here and return.
@@ -10879,11 +7998,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::MfaAlreadyEnabled);
         }
 
-        // The guess budget is cluster-wide (G6): the node-local tracker above
-        // only counts this node's guesses.
         self.claim_mfa_guess(realm_id, user_id)?;
 
-        // Validate code against the stored secret
         let secret = TotpSecret::from_base32(&state.secret_base32)?;
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
         let matched_step = totp::validate_totp(secret.as_bytes(), code, now_secs, None)
@@ -10895,12 +8011,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .flatten();
 
         if let Some(step) = matched_step {
-            // Hash the pending plaintext recovery codes now (deferred from
-            // enroll_totp to keep page load fast).
             let recovery_hashes = if let Some(ref codes) = state.pending_recovery_codes {
                 totp::hash_recovery_codes(codes, &self.config.credential)?
             } else {
-                // Legacy path: codes were already hashed at enrollment time.
                 state.recovery_code_hashes.clone()
             };
 
@@ -10930,24 +8043,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
     }
 
-    #[allow(clippy::cast_sign_loss)] // Timestamps are always positive
+    #[allow(clippy::cast_sign_loss)]
     fn verify_totp(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         code: &str,
     ) -> Result<(), IdentityError> {
-        // A factor the realm no longer offers may not be presented
-        // (audit 2026-08-28 §4.18#10).
         self.require_mfa_method(realm_id, "totp")?;
 
-        // Rate limit check
         self.check_mfa_rate_limit(realm_id, user_id)?;
 
-        // Single-use under concurrency: hold the per-user lock across the
-        // load → validate → last-used-step write window, so two submissions of
-        // one code cannot both read a state that has not consumed it yet
-        // (audit 2026-08-28 §4.18#4).
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
         // INVARIANT: sync window only — no `.await` between here and return.
@@ -10963,16 +8069,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::MfaNotEnabled);
         }
 
-        // The guess budget is cluster-wide (G6): the node-local tracker above
-        // only counts this node's guesses.
         self.claim_mfa_guess(realm_id, user_id)?;
 
         let secret = TotpSecret::from_base32(&state.secret_base32)?;
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
-        // `last_used_step` is read from a record another node may have
-        // advanced since this node read it, so it cannot decide the single
-        // use across a cluster. The replicated step claim does: a code that
-        // lost it was already accepted — on any node — and is a replay (G6).
         let matched_step =
             totp::validate_totp(secret.as_bytes(), code, now_secs, state.last_used_step)
                 .map(|step| {
@@ -11011,15 +8111,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         code: &str,
     ) -> Result<(), IdentityError> {
-        // Recovery codes are TOTP's fallback, so they follow TOTP's
-        // availability (audit 2026-08-28 §4.18#10).
         self.require_mfa_method(realm_id, "totp")?;
 
-        // Rate limit check — same budget as TOTP to prevent recovery-code brute-force.
         self.check_mfa_rate_limit(realm_id, user_id)?;
 
-        // Single-use under concurrency: same per-user lock TOTP takes, because
-        // both consume the one MFA state record (audit 2026-08-28 §4.18#4).
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
         // INVARIANT: sync window only — no `.await` between here and return.
@@ -11035,13 +8130,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::MfaNotEnabled);
         }
 
-        // The guess budget is cluster-wide (G6).
         self.claim_mfa_guess(realm_id, user_id)?;
 
-        // The spend is decided by a replicated claim on the code, not by the
-        // record: a node whose read of the record predates another node's
-        // spend would accept the code again, and a stale write of the whole
-        // record can put a spent code's hash back (G6).
         let idx = match totp::verify_recovery_code(code, &state.recovery_code_hashes)? {
             Some(i) => match state.recovery_code_hashes[i].as_deref() {
                 Some(stored_hash)
@@ -11055,7 +8145,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         };
         match idx {
             Some(i) => {
-                // Mark recovery code as used
                 state.recovery_code_hashes[i] = None;
                 self.save_mfa_state(realm_id, user_id, &state)?;
                 self.clear_mfa_attempts(realm_id, user_id);
@@ -11099,8 +8188,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     "credential",
                     &user_id.as_uuid().to_string(),
                 )?;
-                // A-42: MFA removal weakens the credential posture — revoke
-                // all existing sessions so compromised devices cannot linger.
                 if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
                     tracing::warn!(
                         user_id = %user_id.as_uuid(),
@@ -11199,15 +8286,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         nonce: &str,
         exp_secs: u64,
     ) -> Result<bool, IdentityError> {
-        // M1a (HEA-1752): serialize the burned-check → burn write for this nonce
-        // under a per-nonce redemption lock so two concurrent MFA-challenge
-        // submissions replaying the same pending cookie cannot both pass the
-        // check before either persists the burn.
-        //
-        // G4: the lock is node-local and the burned-check is a local read, so
-        // across a cluster the burn itself decides: one replicated
-        // put-if-absent, evaluated by the Raft state machine. The lock stays
-        // so same-node racers queue instead of each proposing a write.
         let lock = self.token_redemption_lock(nonce);
         let _guard = lock.lock().expect("token_redemption_lock poisoned");
         let key = keys::encode_mfa_nonce_key(nonce);
@@ -11271,25 +8349,19 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(codes)
     }
 
-    // ===== WebAuthn / Passkeys (Step 24) =====
-
     fn start_webauthn_registration(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         options: &RegistrationOptions,
     ) -> Result<Vec<u8>, IdentityError> {
-        // The realm must offer passkeys (audit 2026-08-28 §4.18#10).
         self.require_mfa_method(realm_id, "webauthn")?;
-        // Ensure user exists
         self.get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
 
-        // Cleanup expired challenges
         let now = self.clock.now().as_micros();
         self.webauthn_challenges.cleanup_expired(now);
 
-        // Generate and store challenge
         let challenge = webauthn::generate_challenge()?;
         let pending = PendingWebAuthnChallenge {
             challenge: challenge.clone(),
@@ -11355,24 +8427,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: Option<&UserId>,
         options: &AuthenticationOptions,
     ) -> Result<Vec<u8>, IdentityError> {
-        // Deliberately NOT gated on `mfa_methods`. The same ceremony serves
-        // passwordless passkey *login*, which is governed by
-        // `allowed_auth_methods` — gating it here would make
-        // `mfa_methods: ["totp"]` silently disable passkey sign-in, a policy
-        // the operator expressed through a different key. `mfa_methods`
-        // restricts which factors may be enrolled, and which second-factor
-        // challenges a login offers (audit 2026-08-28 §4.18#10).
-        // If user_id provided, verify user exists
         if let Some(uid) = user_id {
             self.get_user(realm_id, uid)?
                 .ok_or(IdentityError::UserNotFound)?;
         }
 
-        // Cleanup expired challenges
         let now = self.clock.now().as_micros();
         self.webauthn_challenges.cleanup_expired(now);
 
-        // Generate and store challenge
         let challenge = webauthn::generate_challenge()?;
         let pending = PendingWebAuthnChallenge {
             challenge: challenge.clone(),
@@ -11392,9 +8454,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         params: &CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError> {
-        // See `start_webauthn_authentication`: this ceremony is also the
-        // passwordless login path, so `allowed_auth_methods` governs it, not
-        // `mfa_methods` (audit 2026-08-28 §4.18#10).
         let credential_id = params.credential_id;
         let client_data_json = params.client_data_json;
         let authenticator_data = params.authenticator_data;
@@ -11402,7 +8461,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let user_handle = params.user_handle;
         let origin = params.origin;
 
-        // Extract challenge from clientDataJSON to look up pending
         let client_data: serde_json::Value =
             serde_json::from_slice(client_data_json).map_err(|e| {
                 IdentityError::WebAuthnAuthenticationFailed {
@@ -11416,9 +8474,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: "missing challenge in clientDataJSON".to_string(),
             })?;
 
-        // SECURITY (audit 2026-08-28 §4.18#8): bind the redemption to the
-        // realm and the ceremony that minted the challenge — see the matching
-        // comment in `complete_webauthn_registration`.
         let pending = self
             .webauthn_challenges
             .redeem(challenge_b64, realm_id, CeremonyType::Authentication)
@@ -11426,7 +8481,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.reason().to_string(),
             })?;
 
-        // Check expiry
         let now = self.clock.now().as_micros();
         if now - pending.created_at > 5 * 60 * 1_000_000 {
             return Err(IdentityError::WebAuthnAuthenticationFailed {
@@ -11434,14 +8488,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Look up the credential by ID
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
-        // Determine which user owns this credential
         let owner_user_id = if let Some(uid) = pending.user_id.as_ref() {
             uid.clone()
         } else {
-            // Discoverable flow: look up user from discoverable index
             let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
             let user_uuid_bytes = self
                 .storage
@@ -11481,11 +8532,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             origin,
         )?;
 
-        // SECURITY (audit 2026-08-28 B10): `webauthn_user_verification: required`
-        // is a realm policy, and a policy the browser is merely *asked* to honour
-        // is not a policy. The authenticator's UV flag is the only proof that a
-        // PIN or biometric was collected, so enforce it on the response rather
-        // than trusting the request options the ceremony started with.
         if self.realm_requires_user_verification(realm_id) && !result.user_verified() {
             return Err(IdentityError::InvalidAssertion {
                 reason: "realm policy requires user verification; the authenticator proved user \
@@ -11494,17 +8540,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // SECURITY (HEA-1720): In the discoverable flow, `webauthn::complete_authentication`
-        // derives `user_id` from the client-supplied, unsigned `userHandle`. The discoverable
-        // index (keyed by credential_id) is authoritative for identity. Reject any mismatch to
-        // prevent userHandle-spoofing attacks that bypass authentication and take over accounts.
         if pending.user_id.is_none() && result.user_id() != &owner_user_id {
             return Err(IdentityError::InvalidAssertion {
                 reason: "userHandle does not match credential owner".into(),
             });
         }
 
-        // Update sign counter
         let mut updated = stored;
         updated.sign_count = result.sign_count();
         let updated_bytes =
@@ -11558,12 +8599,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         credential_id: &[u8],
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
-        // Delete credential record
         let cred_key = keys::encode_webauthn_credential(user_id, &cred_id_b64);
         let existing = self
             .storage
@@ -11574,7 +8612,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::WebAuthnCredentialNotFound);
         }
 
-        // Check if discoverable, delete index entry
         let stored: StoredWebAuthnCredential =
             serde_json::from_slice(&existing.expect("checked above")).map_err(|e| {
                 IdentityError::Serialization {
@@ -11645,39 +8682,25 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(())
     }
 
-    // ===== Magic Link / Passwordless (Step 25) =====
-
     fn request_magic_link(
         &self,
         realm_id: &RealmId,
         email: &str,
     ) -> Result<MagicLinkResponse, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // Enforce realm policy before any user-visible work.
         self.check_allowed_auth_method(realm_id, "magic_link")?;
 
-        // 1. Normalize email
         let normalized = validation::validate_email(email)?;
 
-        // 2. Check per-email rate limit (3 per hour)
         self.check_magic_link_rate_limit(realm_id, &normalized)?;
 
-        // 3. Look up user by email — capture user_id if exists (enumeration resistance: always succeed)
         let user_id = self
             .get_user_by_email(realm_id, &normalized)?
             .map(|u| u.id().as_uuid().to_string());
 
-        // HSS-008: invalidate all existing unexpired magic link tokens for this
-        // email before issuing a new one. Prevents a previously-intercepted link
-        // from remaining valid after the account holder requests a fresh one.
         let ml_prefix = keys::magic_link_token_scan_prefix();
         let ml_end = crate::storage::prefix_scan_end(&ml_prefix);
         let now_micros = self.clock.now().as_micros();
-        // The sweep and the redemption check MUST agree on the lifetime, or a
-        // link the realm still considers live is skipped here and survives its
-        // own supersession (audit §4.24#12).
         let expiry_micros = self.magic_link_expiry_micros(realm_id);
         if let Ok(entries) = self.storage.scan(realm_id, &ml_prefix, &ml_end) {
             for entry in entries {
@@ -11693,13 +8716,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // 4. Generate random token
         let token = magic_link::generate_magic_link_token()?;
 
-        // 5. SHA-256 hash the token
         let token_hash = Self::sha256_hex(token.as_str().as_bytes());
 
-        // 6. Store the magic link record
         let now = self.clock.now().as_micros();
         let stored = StoredMagicLink {
             email: normalized.clone(),
@@ -11716,10 +8736,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .put(realm_id, &key, &stored_bytes)
             .map_err(Self::storage_err)?;
 
-        // 7. Record rate limit event
         self.record_magic_link_request(realm_id, &normalized);
 
-        // 8. Return plaintext token (shown once)
         Ok(MagicLinkResponse::new(token.as_str().to_string()))
     }
 
@@ -11728,16 +8746,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<UserId, IdentityError> {
-        // 1. SHA-256 hash the incoming token
         let token_hash = Self::sha256_hex(token.as_bytes());
         let key = keys::encode_magic_link_token(&token_hash);
 
-        // Acquire per-token lock to prevent TOCTOU: two concurrent requests
-        // for the same token must not both pass the `used` check.
         let lock = self.token_redemption_lock(&token_hash);
         let _guard = lock.lock().expect("token_redemption_lock poisoned");
 
-        // 2. Look up stored record
         let bytes = self
             .storage
             .get(realm_id, &key)
@@ -11749,28 +8763,19 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // 3. Check if already used
         if stored.used {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
-        // 4. Check expiry — use the realm's `auth.token.magic_link_ttl` when
-        //    configured, else the compiled-in 15-minute default.
         let expiry_micros = self.magic_link_expiry_micros(realm_id);
         let now = self.clock.now().as_micros();
         if now - stored.created_at_micros > expiry_micros {
-            // Clean up stale record
             self.storage
                 .delete(realm_id, &key)
                 .map_err(Self::storage_err)?;
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
-        // 5. Claim the link's single use. The lock above only queues this
-        //    node's racers and `used` is a local read: a redemption that read
-        //    the link before another node spent it, and wrote after
-        //    leadership moved to its own node, was served too (G4). The claim
-        //    is one replicated put-if-absent the Raft state machine decides.
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_magic_link(&token_hash),
@@ -11779,8 +8784,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
-        // 5b. Record it on the link too: `used` is also how a newer link
-        //     supersedes this one, and the supersession sweep reads it.
         stored.used = true;
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -11790,7 +8793,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .put(realm_id, &key, &updated_bytes)
             .map_err(Self::storage_err)?;
 
-        // 6. Return existing user or create new one
         if let Some(user_id_str) = &stored.user_id {
             let uuid =
                 uuid::Uuid::parse_str(user_id_str).map_err(|e| IdentityError::Serialization {
@@ -11798,13 +8800,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 })?;
             Ok(UserId::new(uuid))
         } else {
-            // Email not registered at request time — create the user now, but
-            // only if the realm's registration policy actually allows a new
-            // account to appear (22.24, audit 2026-08-28 §4.24#11). This branch
-            // used to call `create_user` unconditionally, so a magic link was a
-            // complete bypass of `registration_policy`: a realm set to
-            // `disabled` or `invite_only` still grew an account for any address
-            // that could receive one link.
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
             let request = crate::identity::types::CreateUserRequest {
                 email: stored.email.clone(),
@@ -11816,25 +8811,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
     }
 
-    // ===== Self-service registration =====
-
-    #[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+    #[allow(clippy::too_many_lines)]
     fn register_user(
         &self,
         realm_id: &RealmId,
         request: &RegisterUserRequest,
     ) -> Result<RegisterUserResponse, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // The system realm never accepts self-registration — it is
-        // Hearth's admin home, not an application realm.
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "register_user",
             });
         }
-        // 1. Load realm and enforce active status.
         let realm = self
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
@@ -11847,13 +8835,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .clone()
             .unwrap_or_default();
 
-        // 2. Normalize and validate basic inputs before any storage.
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
         let display_name = if request.display_name.trim().is_empty() {
-            // UI labels display_name as optional — synthesize from first+last
-            // when blank, matching the same fallback used by create_user and import_user.
             let synthesized = format!("{first_name} {last_name}").trim().to_string();
             if synthesized.is_empty() {
                 return Err(IdentityError::InvalidInput {
@@ -11864,7 +8849,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         } else {
             validation::validate_display_name(&request.display_name)?
         };
-        // DoS bound check then HSEC-003 floor (unconditional, policy-independent).
         validation::validate_password_length(request.password.as_bytes())?;
         validation::validate_password_floor(request.password.as_bytes())?;
         if let Some(pw_policy) = realm.config().password_policy.as_ref() {
@@ -11876,7 +8860,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             )?;
         }
 
-        // 3. Enforce registration policy.
         match &policy {
             RegistrationPolicy::Disabled => {
                 return Err(IdentityError::RegistrationDisabled);
@@ -11898,8 +8881,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 let Some(token) = request.invitation_token.as_deref() else {
                     return Err(IdentityError::RegistrationRequiresInvitation);
                 };
-                // Minimum viable: token must correspond to a pending invitation
-                // for this realm whose invited email matches.
                 let token_hash = Self::sha256_hex(token.as_bytes());
                 let key = keys::encode_invitation_token(&token_hash);
                 let bytes = self
@@ -11919,38 +8900,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // 4. Rate limit on both buckets BEFORE any write.
         self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
 
-        // 5. Record the attempt unconditionally — duplicates and successes
-        // both count so brute-force enumeration is capped.
         self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
 
-        // 5a. The breach check runs BEFORE either arm below (GA audit L15).
-        // It used to run inside `set_password`, after the fresh arm had
-        // already created the account: a breached password left a
-        // PendingVerification account squatting the address, and the two arms
-        // answered differently — the duplicate arm's fake success against the
-        // fresh arm's refusal — so the refusal told a caller whether the
-        // address was registered.
         self.refuse_breached_password(realm_id, &request.password, "registration")?;
 
-        // 6. SECURITY: enumeration resistance. If the email is already
-        // registered, return a plausible-looking response with an unusable
-        // token rather than `DuplicateEmail`. A legitimate user retrying
-        // their own signup sees a harmless no-op; an attacker cannot
-        // distinguish registered emails via this endpoint.
         let email_key = keys::encode_user_email(&email);
         let existing = self
             .storage
             .get(realm_id, &email_key)
             .map_err(Self::storage_err)?;
         if existing.is_some() {
-            // The response has to *cost* the same as the fresh arm, not just
-            // look the same. Skipping Argon2id here made a registered address
-            // return in a fraction of the time a fresh one takes — a timing
-            // oracle for account existence (audit 2026-08-28 §4.24#4). Hash
-            // and discard so both arms pay the same KDF bill.
             let discarded = credentials::hash_password(
                 &request.password,
                 &self.config.credential,
@@ -11964,7 +8925,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // 7. Create the user in PendingVerification status.
         let user = self.create_user_with_status(
             realm_id,
             &CreateUserRequest {
@@ -11978,9 +8938,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             None,
         )?;
 
-        // 8. Store the password. Should it still be refused (the breach
-        // check can answer differently on a second call), the account just
-        // created is removed rather than left squatting the address.
         if let Err(e) = self.set_password(realm_id, user.id(), &request.password) {
             if let Err(cleanup) = self.delete_user(realm_id, user.id()) {
                 tracing::warn!(
@@ -11991,7 +8948,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(e);
         }
 
-        // 9. Issue a verification token.
         let verification_token = self.issue_email_verification_token(realm_id, user.id())?;
 
         let new_user_id = user.id().clone();
@@ -12012,34 +8968,24 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         })
     }
 
-    // ===== Password reset =====
-
     fn request_password_reset(
         &self,
         realm_id: &RealmId,
         email: &str,
     ) -> Result<Option<String>, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // 1. Normalize email
         let normalized = validation::validate_email(email)?;
 
-        // 2. Check per-email rate limit (3 per hour)
         self.check_password_reset_rate_limit(realm_id, &normalized)?;
 
-        // 3. Look up user by email — return None for unknown (enumeration resistance)
         let Some(user) = self.get_user_by_email(realm_id, &normalized)? else {
-            // Record the attempt even for unknown emails (prevents rate-limit bypass)
             self.record_password_reset_request(realm_id, &normalized);
             return Ok(None);
         };
 
-        // 4-7. Issue and store the link, and record the request.
         let token =
             self.issue_password_link(realm_id, user.id(), &normalized, PasswordLinkPurpose::Reset)?;
 
-        // 8. Return plaintext token (shown once)
         Ok(Some(token))
     }
 
@@ -12054,14 +9000,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
-        // A link to a password the realm refuses to accept leads nowhere.
         self.check_allowed_auth_method(realm_id, "password")?;
         let normalized = validation::validate_email(user.email())?;
-        // The same per-address limit as self-service reset.
         self.check_password_reset_rate_limit(realm_id, &normalized)?;
 
-        // The stored credential itself: `has_password_credential` also
-        // consults the realm's allowed methods, checked above.
         let has_password = self
             .storage
             .get(realm_id, &keys::encode_credential_key(user_id))
@@ -12114,19 +9056,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         token: &str,
         new_password: &CleartextPassword,
     ) -> Result<UserId, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // 1. SHA-256 hash the incoming token
         let token_hash = Self::sha256_hex(token.as_bytes());
         let key = keys::encode_password_reset_token(&token_hash);
 
-        // Acquire per-token lock to prevent TOCTOU: two concurrent reset
-        // requests with the same token must not both pass the `used` check.
         let lock = self.token_redemption_lock(&token_hash);
         let _guard = lock.lock().expect("token_redemption_lock poisoned");
 
-        // 2. Look up stored record
         let bytes = self
             .storage
             .get(realm_id, &key)
@@ -12138,13 +9074,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // 3. Check if already used
         if stored.used {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 
-        // 3b. Refuse a token that something has superseded: a password set out
-        //     of band, or a newer reset link (audit 2026-08-28 §4.24#1).
         let uuid =
             uuid::Uuid::parse_str(&stored.user_id).map_err(|e| IdentityError::Serialization {
                 reason: format!("invalid stored user_id: {e}"),
@@ -12154,8 +9087,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 
-        // 3c. Refuse a token issued for an address the account no longer holds.
-        //     A reset mail sent to the old inbox must not survive the change.
         let current_email = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::PasswordResetTokenInvalid)?
@@ -12165,28 +9096,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 
-        // 4. Check expiry: the realm's TTL for the link's purpose, else the
-        //    default (30 minutes for a reset, 72 hours for a set-password link).
         let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose);
         let now = self.clock.now().as_micros();
         if now - stored.created_at_micros > expiry_micros {
-            // Clean up stale record
             self.storage
                 .delete(realm_id, &key)
                 .map_err(Self::storage_err)?;
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 
-        // 5. Vet the new password FIRST. A password the realm's policy refuses
-        //    must not burn the link — the user retries on the same one.
         let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
 
-        // 6. Claim the link's single use, BEFORE the password is written. The
-        //    lock above only queues this node's racers, and `used` and the
-        //    watermark are local reads: a reset that read them before another
-        //    node spent the link, and wrote after leadership moved to its own
-        //    node, set a second password (G4). The claim is one replicated
-        //    put-if-absent the Raft state machine decides.
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_password_reset(&token_hash),
@@ -12196,7 +9116,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
         self.store_vetted_password(realm_id, &user_id, new_password, history_depth)?;
 
-        // 7. Record the consumption on the link too.
         stored.used = true;
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -12206,8 +9125,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .put(realm_id, &key, &updated_bytes)
             .map_err(Self::storage_err)?;
 
-        // 8. Invalidate all existing sessions — credential change should force re-auth.
-        // Revoke all sessions for this user via offset pagination.
         {
             let mut offset = 0u64;
             let batch = crate::core::MAX_PAGE_LIMIT;
@@ -12245,19 +9162,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(user_id)
     }
 
-    // ===== Email verification (onboarding) =====
-
     fn issue_email_verification_token(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<String, IdentityError> {
-        // Ensure the target user exists (don't bind tokens to nothing).
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
 
-        // Generate 32 random bytes, base64url-encoded.
         let rng = ring::rand::SystemRandom::new();
         let mut bytes = [0u8; 32];
         rng.fill(&mut bytes)
@@ -12266,7 +9179,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             })?;
         let token = URL_SAFE_NO_PAD.encode(bytes);
 
-        // Persist SHA-256(token) → StoredEmailVerification.
         let token_hash = Self::sha256_hex(token.as_bytes());
         let stored = StoredEmailVerification {
             user_id: user.id().as_uuid().to_string(),
@@ -12294,8 +9206,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let token_hash = Self::sha256_hex(token.as_bytes());
         let key = keys::encode_email_verify_token(&token_hash);
 
-        // Acquire per-token lock to prevent TOCTOU: two concurrent requests
-        // with the same token must not both transition the user to Active.
         let lock = self.token_redemption_lock(&token_hash);
         let _guard = lock.lock().expect("token_redemption_lock poisoned");
 
@@ -12316,23 +9226,16 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let now = self.clock.now().as_micros();
         if now - stored.created_at_micros > EMAIL_VERIFY_EXPIRY_MICROS {
-            // Best-effort cleanup; ignore failure.
             let _ = self.storage.delete(realm_id, &key);
             return Err(IdentityError::VerificationTokenInvalid);
         }
 
-        // Resolve stored user id back into a typed UserId.
         let uuid =
             uuid::Uuid::parse_str(&stored.user_id).map_err(|e| IdentityError::Serialization {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
 
-        // Claim the link's single use before acting on it. The lock above only
-        // queues this node's racers and `used` is a local read: a redemption
-        // that read the link before another node spent it, and wrote after
-        // leadership moved to its own node, was served too (G4). The claim is
-        // one replicated put-if-absent the Raft state machine decides.
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_email_verify(&token_hash),
@@ -12345,16 +9248,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::VerificationTokenInvalid);
         }
 
-        // Transition user to Active (from PendingVerification) and mark
-        // email_verified = true. For already-Active users we still set the
-        // verified flag — e.g. the RA VERIFY_EMAIL flow for admin-created users.
         let mut user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::VerificationTokenInvalid)?;
-        // A pending account's federated links survive only a verification
-        // completed in the browser that performed the federated login that
-        // created it (GA audit round 3, G-3). Removed BEFORE the account is
-        // activated, so the upstream identity never signs in to it.
         if user.status() == UserStatus::PendingVerification
             && origin == crate::identity::VerificationOrigin::Elsewhere
         {
@@ -12374,7 +9270,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             self.write_user_record(realm_id, Some(&before), &user, (user_key, user_bytes))?;
         }
 
-        // Delete the token entry so it cannot be reused.
         self.storage
             .delete(realm_id, &key)
             .map_err(Self::storage_err)?;
@@ -12382,31 +9277,25 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(user_id)
     }
 
-    // ===== A-19: Email-change re-verification =====
-
     fn initiate_email_change(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         new_email: &str,
     ) -> Result<String, IdentityError> {
-        // Validate and normalize the new address.
         let normalized = crate::identity::validation::validate_email(new_email)?;
 
-        // Load the user; capture the current email for the stored record.
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         let old_email = user.email().to_string();
 
-        // No-op if already at this address.
         if normalized == old_email {
             return Err(IdentityError::InvalidInput {
                 reason: "new email is the same as the current email".to_string(),
             });
         }
 
-        // Check that the target address is not already in use.
         let new_email_key = keys::encode_user_email(&normalized);
         if self
             .storage
@@ -12417,7 +9306,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateEmail);
         }
 
-        // A-20: reject if the target address is under a 90-day reservation.
         let reserved_key = keys::encode_email_reserved(&normalized);
         if let Some(bytes) = self
             .storage
@@ -12433,7 +9321,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Generate 32-byte random token; store SHA-256(token).
         let rng = ring::rand::SystemRandom::new();
         let mut buf = [0u8; 32];
         rng.fill(&mut buf)
@@ -12496,7 +9383,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             })?;
         let user_id = UserId::new(uuid);
 
-        // Re-check new address uniqueness (race-safe).
         let new_email_key = keys::encode_user_email(&stored.new_email);
         if self
             .storage
@@ -12507,21 +9393,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateEmail);
         }
 
-        // Load user; confirm email hasn't already changed externally.
         let mut user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::EmailChangeTokenInvalid)?;
         if user.email() != stored.old_email {
-            // The address was already changed by another path; invalidate.
             let _ = self.storage.delete(realm_id, &key);
             return Err(IdentityError::EmailChangeTokenInvalid);
         }
 
-        // Claim the token's single use before the first write. Every check
-        // above is a local read, and the delete below cannot decide it (a
-        // delete of an absent key succeeds): a confirmation on a node that had
-        // not applied another node's would swap the indexes and rewrite the
-        // user record a second time (G6).
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_email_change(&token_hash),
@@ -12534,7 +9413,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::EmailChangeTokenInvalid);
         }
 
-        // Swap email indexes: remove old, add new.
         let old_email_key = keys::encode_user_email(&stored.old_email);
         self.storage
             .delete(realm_id, &old_email_key)
@@ -12544,7 +9422,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .put(realm_id, &new_email_key, &user_id_bytes)
             .map_err(Self::storage_err)?;
 
-        // Update user record: new email, mark verified, bump timestamp.
         let before = user.clone();
         user.set_email(stored.new_email.clone());
         user.set_email_verified(true);
@@ -12553,7 +9430,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let id_key = keys::encode_user_id(&user_id);
         self.write_user_record(realm_id, Some(&before), &user, (id_key, user_bytes))?;
 
-        // Consume token (single-use).
         let _ = self.storage.delete(realm_id, &key);
 
         self.record_audit(
@@ -12564,7 +9440,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        // Revoke all sessions — email change is a security event.
         if let Err(e) = self.revoke_all_user_sessions(realm_id, &user_id, None) {
             tracing::warn!(
                 user_id = %user_id.as_uuid(),
@@ -12576,14 +9451,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    // ===== A-37: prompt=none silent-auth probe rate-limiting =====
-
-    /// Checks and records a `prompt=none` probe for the given subject.
-    ///
-    /// Returns `Ok(())` when under the rate limit and `Err(SilentAuthRateLimited)`
-    /// when the per-hour cap has been exceeded. The counter is incremented on
-    /// every call regardless of outcome. An `OidcSilentAuthProbed` audit event
-    /// is emitted on each probe.
     fn check_silent_auth_probe(
         &self,
         realm_id: &RealmId,
@@ -12594,7 +9461,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let now = self.clock.now().as_micros();
         let key = keys::encode_prompt_none_tracker(user_id);
 
-        // Load or initialise the tracker.
         let mut tracker = if let Some(bytes) = self
             .storage
             .get(realm_id, &key)
@@ -12613,20 +9479,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         };
 
-        // Reset window if expired.
         if now - tracker.window_start_micros >= PROMPT_NONE_WINDOW_MICROS {
             tracker.count = 0;
             tracker.window_start_micros = now;
         }
 
-        // Increment before the limit check so the count is always persisted.
         tracker.count = tracker.count.saturating_add(1);
 
         if let Ok(bytes) = serde_json::to_vec(&tracker) {
             let _ = self.storage.put(realm_id, &key, &bytes);
         }
 
-        // Emit audit — fail-open (LogOnly) if the append fails.
         let audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
             metadata: Some(serde_json::json!({
@@ -12651,8 +9514,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(())
     }
 
-    // ===== UserInfo (OIDC Core §5.3) =====
-
     fn userinfo(
         &self,
         realm_id: &RealmId,
@@ -12661,17 +9522,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.userinfo_inner(realm_id, access_token)
     }
 
-    // ===== Admin API (Step 27) =====
-
     fn list_users(
         &self,
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
     ) -> Result<crate::core::PagedResult<User>, IdentityError> {
         let prefix = keys::user_id_scan_prefix();
-        // The walk stops at the end of the page: the cap bounds it, and the
-        // exact total comes from the count that the storage engine keeps
-        // (#644), not from a walk of every user.
         let walk_cap = page.offset.saturating_add(u64::from(page.limit)).max(1);
         let (entries, _) = self
             .storage
@@ -12736,7 +9592,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::core::PagedResult<User>, IdentityError> {
         use crate::identity::search::{SortDir, UserSortField};
 
-        // A search with no sort column is in email order (#644).
         let (field, dir) = match sort_field {
             Some(field) => (field, sort_dir),
             None => (UserSortField::Email, SortDir::Asc),
@@ -12752,9 +9607,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Ok(found);
         }
 
-        // The query matches every user: walk the sort index for one page,
-        // and take the exact total from the count that the storage engine
-        // keeps.
         let items = self.sorted_user_page(realm_id, field, dir, page)?;
         let total = self
             .storage
@@ -12781,9 +9633,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .scan(&sys_realm, &prefix, &end)
             .map_err(Self::storage_err)?;
 
-        // Filter out the reserved system realm record. It lives in the same
-        // prefix space as application realms but must never surface on admin
-        // listings. Full-scan then slice so the filter doesn't skew offsets.
         let mut all: Vec<Realm> = Vec::new();
         for entry in &entries {
             let realm: Realm =
@@ -12796,9 +9645,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             all.push(realm);
         }
 
-        // Exact total: this path already materialises the full result set, so
-        // capping the reported count only hides records from the admin UI
-        // pager (HEA-1614).
         let total = all.len() as u64;
         let start = (page.offset as usize).min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
@@ -12923,18 +9769,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         request: &crate::identity::oidc::UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // The YAML-managed gate for credentials and the security profile
-        // (`require_pkce` included, #780), enforced here so REST and the console share it. Reconcile
-        // treats `hearth.yaml` as authoritative for these fields: a key added
-        // at runtime would be removed at the next restart or SIGHUP, and on a
-        // secretless client that makes it public.
-        // The access-token authorization mode is part of that profile: it
-        // decides who may introspect the realm's user tokens. A REST client
-        // may send the whole application record, so only a different mode is
-        // refused.
         let touches_credentials = request.jwks.is_some()
             || request.assertion_public_key.is_some()
             || request.dpop_bound_access_tokens.is_some()
@@ -12977,15 +9812,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
 
-        // The YAML-managed gate, enforced here rather than in each protocol
-        // adapter. Only the `/ui` tree checked it; REST and gRPC application
-        // delete did not, so either could remove an application that the next
-        // startup's reconcile would put straight back (audit 2026-08-28
-        // §4.20#10).
         if let Some(client) = self.get_client(realm_id, client_id)? {
             if client.is_yaml_managed() {
                 return Err(IdentityError::YamlManagedResource {
@@ -13002,8 +9830,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         requests: &[CreateUserRequest],
     ) -> Result<Vec<BulkResult<User>>, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.bulk_create_users_inner(realm_id, requests)
     }
@@ -13013,13 +9839,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_ids: &[UserId],
     ) -> Result<Vec<BulkResult<()>>, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.bulk_disable_users_inner(realm_id, user_ids)
     }
-
-    // ===== OAuth consent =====
 
     fn get_consent(
         &self,
@@ -13060,8 +9882,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<usize, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.revoke_all_consents_for_user_inner(realm_id, user_id)
     }
@@ -13122,19 +9942,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         )
     }
 
-    // ===== Migration / import (Phase 1 Step 30) =====
-
     fn import_realm(
         &self,
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
     ) -> Result<Realm, IdentityError> {
-        // The reserved system realm is never an import target. An
-        // external dump can legitimately be named "system" (Keycloak's
-        // default realm is called `master`, not `system`, but we
-        // defend against any collision anyway) — refuse rather than
-        // silently rename.
         if request.name == keys::SYSTEM_REALM_NAME {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "import_realm",
@@ -13147,18 +9960,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 });
             }
         }
-        // Serialize against other realm-record mutations so the atomic
-        // record+key `put_batch` below is never interleaved with another
-        // thread's update/delete. Mirrors `create_realm`.
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
 
         let realm_id = requested_id.unwrap_or_else(RealmId::generate);
 
-        // Refuse to clobber an existing realm record — callers may
-        // retry an idempotent import flow, in which case they want a
-        // clear DuplicateRealmName signal rather than a silent rewrite
-        // that would also generate a fresh signing key and invalidate
-        // every existing token under that realm.
         let sys_realm = keys::system_realm_id();
         let realm_key = keys::encode_realm_id(&realm_id);
         if self
@@ -13169,30 +9974,16 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         {
             return Err(IdentityError::DuplicateRealmName);
         }
-        // Also refuse when the *name* is already taken by a different realm.
-        // The name index below is what backs all public realm-name routing, so
-        // importing a second realm under an existing name would either clobber
-        // the incumbent's route or leave two realms fighting over one login URL
-        // (HEA-2143).
         if self.get_realm_by_name(&request.name)?.is_some() {
             return Err(IdentityError::DuplicateRealmName);
         }
 
         let now = self.clock.now();
         let config = request.config.clone().unwrap_or_default();
-        // Disaster-recovery restore path: when the caller supplies the
-        // original PKCS#8 bytes from a backup, install them verbatim
-        // so every pre-restore JWT keeps validating. A parse failure
-        // here is unrecoverable corruption — fail loudly rather than
-        // silently fall back to a fresh key (that would invalidate
-        // every token under the realm).
         let realm_signing_key = match signing_key_pkcs8 {
             Some(bytes) => SigningKey::from_pkcs8(bytes)?,
             None => SigningKey::generate()?,
         };
-        // Never restore a realm with a key it rotated away from. The record
-        // outlives the realm, so a deleted realm restored from an archive
-        // older than a revoking rotation does not get the revoked key back.
         self.refuse_rotated_away_active_key(
             &realm_id,
             KeyFamily::Ed25519,
@@ -13209,13 +10000,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         );
         let realm_bytes = Self::serialize_realm(&realm)?;
         let key_storage_key = keys::encode_realm_signing_key(&realm_id);
-        // Zeroizing ensures the local PKCS#8 copy is actively overwritten
-        // when dropped rather than relying on the allocator (HEA-750 M1).
         let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
-        // Wrap under the KEK exactly as `create_realm` does. Writing the raw
-        // PKCS#8 here would silently exempt every migrated/restored realm from
-        // at-rest key encryption — `unwrap_key` accepts unenveloped bytes on the
-        // legacy path, so the gap would never surface as an error (HEA-2143).
         let kek = self
             .config
             .key_encryption_key
@@ -13223,16 +10008,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map(|k| k.as_bytes());
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        // Name index: realm:name:{name} → realm UUID bytes. Without this entry
-        // the realm record exists and `GET /admin/realms` lists it, but every
-        // public name-routed endpoint (`/realms/{name}/token`,
-        // `/realms/{name}/.well-known/*`, `/ui/realms/{name}/login`) 404s —
-        // i.e. a migrated realm was unreachable by its users (HEA-2143).
         let name_key = keys::encode_realm_name(&request.name);
         let name_value = realm_id.as_uuid().as_bytes().to_vec();
 
-        // Atomic three-entry write: the realm record, signing key, and name
-        // index land together or not at all — mirrors `create_realm`.
         self.storage
             .put_batch(
                 &sys_realm,
@@ -13248,9 +10026,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             let id = realm_id.clone();
             self.realm_signing_keys
                 .insert(id.clone(), Arc::new(realm_signing_key));
-            // A status change decided here binds on every node only via the
-            // control epoch: `realm_status_cache` answers "active" on a miss
-            // and is written by the serving node alone (task 24.6).
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 id,
                 RealmStatus::Active,
@@ -13273,8 +10048,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &ImportUserRequest,
     ) -> Result<User, IdentityError> {
-        // The system realm is reached only through `import_admin_user`, the
-        // restore twin of `create_admin_user`.
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "import_user",
@@ -13300,9 +10073,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn import_admin_user(&self, request: &ImportUserRequest) -> Result<User, IdentityError> {
-        // Bypasses the `import_user` system-realm guard deliberately, exactly
-        // as `create_admin_user` bypasses `create_user`'s. Every validation
-        // rule is shared: both go through `import_user_record`.
         self.import_user_record(&keys::system_realm_id(), request)
     }
 
@@ -13311,7 +10081,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         pkcs8: &[u8],
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        // Refuse material that does not load before touching anything.
         let archived = SigningKey::from_pkcs8(pkcs8)?;
         let sys_realm = keys::system_realm_id();
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
@@ -13330,9 +10099,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map(|k| k.as_bytes());
         let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
         let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
-        // The key this install displaces is retired exactly as a rotation
-        // retires one — recorded in the same batch — so a later restore of an
-        // archive that still carries it never reinstalls it.
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
         let mut puts = vec![(keys::encode_realm_signing_key(&sys_realm), stored)];
         puts.extend(Self::retired_record_puts(
@@ -13390,20 +10156,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         password: &CleartextPassword,
         spec: &DemoSeedSpec,
     ) -> Result<DemoSeedOutcome, IdentityError> {
-        // Never seed the system realm.
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "seed_demo_users",
             });
         }
 
-        // Number of users committed per atomic `put_batch` write. Each user
-        // contributes 3 entries (email index, user record, shared credential);
-        // the advanced sentinel rides in the same batch so a crash mid-seed
-        // resumes exactly at the last committed chunk.
         const CHUNK: u64 = 2_000;
 
-        // Read the per-realm sentinel to make seeding idempotent/resumable.
         let count_key = keys::encode_demo_seed_count();
         let current: u64 = match self
             .storage
@@ -13425,15 +10185,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Hash the shared password ONCE; reuse the identical credential for
-        // every account. All users then authenticate with the same password.
         let now = self.clock.now();
         let cred_config = self.credential_config_for_realm(realm_id)?;
         let stored = credentials::hash_password(password, &cred_config, now.as_micros())?;
         let cred_bytes = Self::serialize_credential(&stored)?;
 
-        // Emit a progress log roughly every this many users so large realms
-        // show steady throughput in the background-seeding logs.
         const PROGRESS_EVERY: u64 = 100_000;
         let mut next_progress = current.saturating_add(PROGRESS_EVERY);
 
@@ -13468,8 +10224,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
             }
 
-            // Advance the sentinel inside the same atomic batch as this chunk's
-            // users, so resume after a crash is exact.
             entries.push((count_key.clone(), chunk_end.to_string().into_bytes()));
             self.storage
                 .put_batch(realm_id, &entries)
@@ -13488,7 +10242,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             next = chunk_end + 1;
         }
 
-        // One summary audit event for the whole seed run (not one per user).
         self.record_audit(
             realm_id,
             None,
@@ -13515,12 +10268,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
         let client = self.build_imported_client(request)?;
-        // An RS256 client needs the realm's RSA ID-token key, which
-        // `import_client` loads (or provisions). A stored key that does not
-        // unwrap or decode would fail there — after an overwrite restore has
-        // already deleted the live client — so it is loaded here, before
-        // anything is written or deleted. Read-only: a realm with no key yet
-        // is not provisioned by a validation (a dry run writes nothing).
         if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
         {
             self.load_realm_id_token_rsa_key(realm_id)?;
@@ -13538,9 +10285,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 operation: "import_client",
             });
         }
-        // The existence check comes before the build so an existing client
-        // (every `hearth.yaml` client on every restart) costs no Argon2id run
-        // for a plaintext secret it is not going to store.
         if let Some(id) = &request.id {
             if self
                 .storage
@@ -13554,9 +10298,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
         let client = self.build_imported_client(request)?;
-        // The one effect the build leaves out: an RS256 client needs the
-        // realm's RSA ID-token key, provisioned as a registration does. A
-        // backup restore installs the archived key first, so it is found.
         if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
         {
             self.ensure_realm_id_token_rsa_key(realm_id)?;
@@ -13580,8 +10321,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         Ok(client)
     }
-
-    // ===== Organizations =====
 
     fn create_organization(
         &self,
@@ -13650,8 +10389,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         request: &UpdateOrganizationRequest,
     ) -> Result<Organization, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
@@ -13725,20 +10462,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(org)
     }
 
-    #[allow(clippy::too_many_lines)] // A-5 cooldown + cascade delete legitimately long
+    #[allow(clippy::too_many_lines)]
     fn delete_organization(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let org = self
             .get_organization(realm_id, org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
 
-        // 1. Delete all memberships (forward + reverse indexes)
         let member_prefix = keys::membership_by_org_prefix(org_id);
         let member_end = keys::prefix_end(&member_prefix);
         let members = self
@@ -13747,21 +10481,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         for entry in &members {
-            // Parse membership to get user_id for reverse index
             if let Ok(membership) = serde_json::from_slice::<OrganizationMembership>(&entry.value) {
-                // Delete reverse index
                 let reverse_key = keys::encode_membership_by_user(membership.user_id(), org_id);
                 self.storage
                     .delete(realm_id, &reverse_key)
                     .map_err(Self::storage_err)?;
             }
-            // Delete forward index
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
         }
 
-        // 2. Delete all invitations
         let inv_list_prefix = keys::invitation_list_prefix(org_id);
         let inv_list_end = keys::prefix_end(&inv_list_prefix);
         let inv_list_entries = self
@@ -13770,7 +10500,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         for entry in &inv_list_entries {
-            // Extract invitation ID from list key to delete related records
             let key_str =
                 std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
@@ -13778,7 +10507,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             if let Some(inv_uuid_str) = key_str.rsplit(':').next() {
                 if let Ok(uuid) = uuid::Uuid::parse_str(inv_uuid_str) {
                     let inv_id = InvitationId::new(uuid);
-                    // Delete invitation primary record
                     let inv_key = keys::encode_invitation_id(&inv_id);
                     if let Some(inv_bytes) = self
                         .storage
@@ -13788,12 +10516,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         if let Ok(invitation) =
                             serde_json::from_slice::<OrganizationInvitation>(&inv_bytes)
                         {
-                            // Delete token index
                             let token_key = keys::encode_invitation_token(invitation.token_hash());
                             self.storage
                                 .delete(realm_id, &token_key)
                                 .map_err(Self::storage_err)?;
-                            // Delete email dedup index
                             let email_key =
                                 keys::encode_invitation_org_email(org_id, invitation.email());
                             self.storage
@@ -13806,20 +10532,16 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         .map_err(Self::storage_err)?;
                 }
             }
-            // Delete list index entry
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
         }
 
-        // 3. Delete slug index
         let slug_key = keys::encode_org_slug(org.slug());
         self.storage
             .delete(realm_id, &slug_key)
             .map_err(Self::storage_err)?;
 
-        // A-5: write a post-delete slug cooldown reservation so the freed slug
-        // cannot be immediately re-claimed by a new tenant.
         {
             let now_micros = self.clock.now().as_micros();
             let cooldown_micros = self.config.slug_cooldown_secs as i64 * 1_000_000;
@@ -13829,12 +10551,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             };
             if let Ok(bytes) = serde_json::to_vec(&reservation) {
                 let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
-                // Best-effort: a failed write here does not fail the delete.
                 let _ = self.storage.put(realm_id, &reservation_key, &bytes);
             }
         }
 
-        // 4. Cascade SCIM externalId mapping (forward + reverse).
         let scim_fwd_key = keys::encode_scim_ext_group_fwd_key(org_id);
         if let Some(ext_bytes) = self
             .storage
@@ -13852,7 +10572,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 5. Cascade: delete all agents owned by this organization
         {
             let owner = AgentOwner::Organization(org_id.clone());
             let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
@@ -13873,17 +10592,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // 6. Cascade: sweep every extra org-scoped role row in this org.
-        //    Scanned by org rather than per-member so rows belonging to users
-        //    who are no longer in the membership index go too
-        //    (subsystem audit 2026-09-21, finding O-1).
         self.rbac
             .purge_org_roles_for_org(realm_id, org_id)
             .map_err(|e| IdentityError::Internal {
                 reason: format!("rbac cascade failed during delete_organization: {e}"),
             })?;
 
-        // 7. Delete org record
         let id_key = keys::encode_org_id(org_id);
         self.storage
             .delete(realm_id, &id_key)
@@ -13946,8 +10660,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, OrganizationMembership>,
     ) -> Result<(), IdentityError> {
-        // The org->user index is authoritative; the user->org index stores the
-        // same bytes and is rebuilt from the record on import.
         self.walk_prefix(
             realm_id,
             &keys::membership_org_scan_prefix(),
@@ -14067,9 +10779,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         idp: &crate::identity::federation::IdpConfig,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        // The live API never creates this in the system realm, so a restore
-        // must not either (the `create_*` twin refuses it, or it has none that
-        // can reach the system realm).
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "import_identity_provider",
@@ -14102,9 +10811,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, FederationLinkExport>,
     ) -> Result<(), IdentityError> {
-        // Read the FORWARD index: its key carries both identifiers and its
-        // value carries the external subject, so one walk yields everything
-        // needed to rebuild both directions.
         self.walk_prefix(
             realm_id,
             &keys::fed_ext_fwd_scan_prefix(),
@@ -14199,8 +10905,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .key_encryption_key
             .as_ref()
             .map(|k| k.as_bytes());
-        // Unseal here: the destination's KEK is a different key, so a sealed
-        // blob copied verbatim restores ciphertext nothing there can open.
         let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
         Ok(Some(plaintext))
     }
@@ -14210,9 +10914,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         plaintext_json: &[u8],
     ) -> Result<(), IdentityError> {
-        // The live API never creates this in the system realm, so a restore
-        // must not either (the `create_*` twin refuses it, or it has none that
-        // can reach the system realm).
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "import_realm_saml_key",
@@ -14222,10 +10923,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             serde_json::from_slice(plaintext_json).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        // Prove the material is USABLE before writing it. A key that only
-        // looks present is exactly the failure this member exists to prevent:
-        // it would surface at the first SAML login, long after the restore was
-        // called a success.
         let _usable = crate::identity::tokens::RsaSigningKey::from_pkcs8_and_cert(
             &stored.pkcs8,
             &stored.cert,
@@ -14241,7 +10938,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.storage
             .put(&sys_realm, &storage_key, &body)
             .map_err(Self::storage_err)?;
-        // Drop any cached key for this realm so the restored one is picked up.
         self.realm_saml_keys
             .lock()
             .expect("saml key cache")
@@ -14336,9 +11032,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         use std::ops::ControlFlow;
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        // Walks one prefix and passes each `(id, value)` row to `pick`, which
-        // returns the record to export, if any. Returns whether `visit`
-        // stopped the walk.
         let mut walk = |prefix: Vec<u8>,
                         pick: &dyn Fn(String, &[u8]) -> Option<RevocationExport>|
          -> Result<bool, IdentityError> {
@@ -14374,8 +11067,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         })? {
             return Ok(());
         }
-        // Required-action generations (GA sweep 4). Generation 0 is the
-        // absent-row default and carries nothing a restore must keep.
         if walk(keys::ra_generation_scan_prefix(), &|user_id, value| {
             let generation = <[u8; 8]>::try_from(value).map_or(0, u64::from_le_bytes);
             (generation != 0).then_some(RevocationExport::RaGeneration {
@@ -14385,8 +11076,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         })? {
             return Ok(());
         }
-        // Spent required-action markers (GA sweep 4 round 2); an expired one
-        // guards nothing and is left to the sweep.
         for kind in keys::RA_CONSUMED_KINDS {
             if walk(keys::consumed_ra_scan_prefix(kind), &|hash, value| {
                 let expires_at = i64::from_le_bytes(<[u8; 8]>::try_from(value).ok()?);
@@ -14437,9 +11126,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             let Some(deadline_secs) = keys::parse_retiring_key_deadline(&entry.key) else {
                 continue;
             };
-            // A key past its grace deadline verifies nothing at the origin
-            // either; carrying it would put live private key material in the
-            // archive for no recovery value.
             if deadline_secs <= now_secs {
                 continue;
             }
@@ -14463,27 +11149,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
-        // A restore RESUMES a grace window, it never restarts one: the
-        // deadline is absolute. Past it, the origin would refuse the key too.
         if key.deadline_secs <= now_secs {
             return Ok(ImportOutcome::Skipped);
         }
-        // Refuse material that does not load, rather than storing a blob that
-        // `load_realm_retiring_keys` will silently drop at validation time.
         let usable = SigningKey::from_pkcs8(&key.pkcs8)?;
-        // The archive's `key_id` is only a label. Checked against the kid the
-        // material produces, a purged key cannot be smuggled back in under
-        // another label, and a key is never stored under a kid its tokens do
-        // not carry (PR #358 follow-up).
         if usable.key_id() != key.key_id {
             return Err(IdentityError::InvalidInput {
                 reason: "retiring signing key's key_id does not match its key material".to_string(),
             });
         }
-        // A key this realm recorded retired and that no longer has a retiring
-        // row was purged — by a revoking rotation, the remedy for a leaked
-        // key. An archive made inside its grace window still carries it;
-        // reinstating it would let it verify tokens again.
         self.refuse_purged_retiring_key(realm_id, KeyFamily::Ed25519, usable.key_id())?;
         let sys_realm = keys::system_realm_id();
         let storage_key = keys::encode_realm_retiring_key(realm_id, key.deadline_secs, &key.key_id);
@@ -14504,7 +11178,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.storage
             .put(&sys_realm, &storage_key, &body)
             .map_err(Self::storage_err)?;
-        // Drop the cached retiring-key set so validation picks the new one up.
         self.realm_retiring_keys.remove(realm_id);
         Ok(if exists {
             ImportOutcome::Overwritten
@@ -14520,10 +11193,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         role: OrganizationRole,
     ) -> Result<OrganizationMembership, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // Verify org exists and is active
         let org = self
             .get_organization(realm_id, org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
@@ -14531,11 +11201,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::OrganizationSuspended);
         }
 
-        // Verify user exists
         self.get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
 
-        // Check not already a member
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
         if self
             .storage
@@ -14546,7 +11214,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::AlreadyMember);
         }
 
-        // Check member limit
         if let Some(max) = org.config().max_members {
             let member_prefix = keys::membership_by_org_prefix(org_id);
             let member_end = keys::prefix_end(&member_prefix);
@@ -14569,12 +11236,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Write forward index (org → user)
         self.storage
             .put(realm_id, &fwd_key, &membership_bytes)
             .map_err(Self::storage_err)?;
 
-        // Write reverse index (user → org)
         let rev_key = keys::encode_membership_by_user(user_id, org_id);
         self.storage
             .put(realm_id, &rev_key, &membership_bytes)
@@ -14597,8 +11262,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
         let membership_bytes = self
@@ -14612,7 +11275,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Last-owner protection
         if membership.role() == OrganizationRole::Owner {
             let member_prefix = keys::membership_by_org_prefix(org_id);
             let member_end = keys::prefix_end(&member_prefix);
@@ -14632,21 +11294,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Delete forward index
         self.storage
             .delete(realm_id, &fwd_key)
             .map_err(Self::storage_err)?;
 
-        // Delete reverse index
         let rev_key = keys::encode_membership_by_user(user_id, org_id);
         self.storage
             .delete(realm_id, &rev_key)
             .map_err(Self::storage_err)?;
 
-        // Cascade: drop the member's extra org-scoped roles. `resolve_full`
-        // expands `rba:org_role:` rows without consulting membership, so a row
-        // left behind here is silently restored the moment the same `UserId`
-        // is re-added (subsystem audit 2026-09-21, finding O-1).
         self.rbac
             .purge_org_roles_for_user(realm_id, org_id, user_id)
             .map_err(|e| IdentityError::Internal {
@@ -14671,13 +11327,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         new_role: OrganizationRole,
     ) -> Result<OrganizationMembership, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // A suspended organisation must not hand out more authority than its
-        // members already hold. Removal stays available so an operator can
-        // still offboard people from a frozen tenant
-        // (subsystem audit 2026-09-21, finding O-2).
         let org = self
             .get_organization(realm_id, org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
@@ -14696,7 +11346,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Last-owner protection: if downgrading from Owner, ensure others exist
         if membership.role() == OrganizationRole::Owner && new_role != OrganizationRole::Owner {
             let member_prefix = keys::membership_by_org_prefix(org_id);
             let member_end = keys::prefix_end(&member_prefix);
@@ -14723,7 +11372,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Update both indexes
         self.storage
             .put(realm_id, &fwd_key, &updated_bytes)
             .map_err(Self::storage_err)?;
@@ -14876,7 +11524,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<(OrganizationInvitation, String), IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        // Verify org exists and is active
         let org = self
             .get_organization(realm_id, &request.org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
@@ -14886,7 +11533,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let email = validation::validate_email(&request.email)?;
 
-        // Check for duplicate pending invitation
         let dedup_key = keys::encode_invitation_org_email(&request.org_id, &email);
         if self
             .storage
@@ -14897,7 +11543,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateInvitation);
         }
 
-        // Check if already a member (by email → user lookup)
         if let Some(user) = self.get_user_by_email(realm_id, &email)? {
             if self
                 .get_membership(realm_id, &request.org_id, user.id())?
@@ -14907,7 +11552,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Generate token
         let rng = ring::rand::SystemRandom::new();
         let mut token_bytes = [0u8; 32];
         rng.fill(&mut token_bytes)
@@ -14916,7 +11560,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             })?;
         let plaintext_token = URL_SAFE_NO_PAD.encode(token_bytes);
 
-        // Hash token for storage
         let token_hash = {
             use ring::digest;
             let digest = digest::digest(&digest::SHA256, plaintext_token.as_bytes());
@@ -14924,7 +11567,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         };
 
         let now = self.clock.now();
-        // 7-day expiry
         let expires_at = now.add_micros(7 * 24 * 60 * 60 * 1_000_000);
 
         let invitation_id = InvitationId::generate();
@@ -14945,34 +11587,25 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Write primary record
         let id_key = keys::encode_invitation_id(&invitation_id);
         self.storage
             .put(realm_id, &id_key, &inv_bytes)
             .map_err(Self::storage_err)?;
 
-        // Write token index
         let token_key = keys::encode_invitation_token(&token_hash);
         self.storage
             .put(realm_id, &token_key, invitation_id.as_uuid().as_bytes())
             .map_err(Self::storage_err)?;
 
-        // Write email dedup index
         self.storage
             .put(realm_id, &dedup_key, invitation_id.as_uuid().as_bytes())
             .map_err(Self::storage_err)?;
 
-        // Write list index
         let list_key = keys::encode_invitation_list(&request.org_id, &invitation_id);
         self.storage
             .put(realm_id, &list_key, &[])
             .map_err(Self::storage_err)?;
 
-        // The invitation is the door into the organisation: record who opened
-        // it, for which address and at which role. Without this the only trace
-        // an accepted invitation leaves is a `GroupMemberAdded` event that
-        // names neither the inviter nor the invited address
-        // (subsystem audit 2026-09-21, finding O-4).
         let ctx = AuditContext {
             actor: Actor::User(request.invited_by.clone()),
             metadata: Some(serde_json::json!({
@@ -15000,19 +11633,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<OrganizationMembership, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        // Acquire write lock BEFORE loading the invitation to prevent
-        // double-spend: two concurrent accepts for the same token would
-        // both see Pending and both proceed without this lock. (A-28)
         let _inv_guard = self.org_write_lock.lock().expect("org write lock");
 
-        // Hash the token
         let token_hash = {
             use ring::digest;
             let digest = digest::digest(&digest::SHA256, token.as_bytes());
             hex_encode(digest.as_ref())
         };
 
-        // Look up by token hash
         let token_key = keys::encode_invitation_token(&token_hash);
         let inv_id_bytes = self
             .storage
@@ -15026,7 +11654,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             })?;
         let invitation_id = InvitationId::new(inv_uuid);
 
-        // Load invitation
         let inv_key = keys::encode_invitation_id(&invitation_id);
         let inv_bytes = self
             .storage
@@ -15039,19 +11666,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Re-check status under lock (prevents double-spend). (A-28)
         if invitation.status() != InvitationStatus::Pending {
             return Err(IdentityError::InvitationInvalid);
         }
 
-        // Validate expiry
         let now = self.clock.now();
         if now >= invitation.expires_at() {
             return Err(IdentityError::InvitationInvalid);
         }
 
-        // A refusal `add_member` would give must come before the claim below,
-        // which spends the invitation for good.
         let org = self
             .get_organization(realm_id, invitation.org_id())?
             .ok_or(IdentityError::OrganizationNotFound)?;
@@ -15067,13 +11690,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Claim the invitation's decision before the first write (G6). The
-        // status check above is a local read and the lock is node-local: an
-        // acceptance that read the invitation before another node accepted or
-        // revoked it, and wrote after leadership moved to its own node,
-        // admitted the invitee anyway — re-adding a member an admin had just
-        // removed, or accepting a revoked invitation. Accept and revoke claim
-        // the same replicated marker, so exactly one decides.
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_invitation(&invitation_id),
@@ -15082,13 +11698,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvitationInvalid);
         }
 
-        // Find or create user by email
         let existing_user = self.get_user_by_email(realm_id, invitation.email())?;
         let user_created = existing_user.is_none();
         let user = if let Some(u) = existing_user {
             u
         } else {
-            // Auto-create user for unknown email
             self.create_user(
                 realm_id,
                 &CreateUserRequest {
@@ -15099,28 +11713,20 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             )?
         };
 
-        // Add member
         let membership =
             self.add_member(realm_id, invitation.org_id(), user.id(), invitation.role())?;
 
-        // Mark invitation as accepted
         invitation.set_accepted();
         let updated_bytes =
             serde_json::to_vec(&invitation).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
 
-        // Remove dedup index so a new invitation can be sent if needed
         let dedup_key = keys::encode_invitation_org_email(invitation.org_id(), invitation.email());
-        // Atomic: status update + dedup removal in one WAL record (A-28)
         self.storage
             .write_batch(realm_id, &[(inv_key, updated_bytes)], &[dedup_key])
             .map_err(Self::storage_err)?;
 
-        // Record the redemption against the invitation, attributed to the user
-        // who now holds the membership — including the one auto-created above
-        // for an address that had no account (subsystem audit 2026-09-21,
-        // finding O-4).
         let ctx = AuditContext {
             actor: Actor::User(user.id().clone()),
             metadata: Some(serde_json::json!({
@@ -15146,8 +11752,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let inv_key = keys::encode_invitation_id(invitation_id);
         let inv_bytes = self
@@ -15164,9 +11768,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         if invitation.status() != InvitationStatus::Pending {
             return Err(IdentityError::InvitationInvalid);
         }
-        // The decision marker `accept_invitation` claims (G6): a revocation
-        // that loses it was preceded by an acceptance on some node, and must
-        // not overwrite it.
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_invitation(invitation_id),
@@ -15184,15 +11785,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .put(realm_id, &inv_key, &updated_bytes)
             .map_err(Self::storage_err)?;
 
-        // Clean up dedup index
         let dedup_key = keys::encode_invitation_org_email(invitation.org_id(), invitation.email());
         self.storage
             .delete(realm_id, &dedup_key)
             .map_err(Self::storage_err)?;
 
-        // Revocation is a security control, so its record is mandatory:
-        // `InvitationRevoked` is `FailOperation` and this `?` is what honours
-        // that (subsystem audit 2026-09-21, finding O-4).
         let ctx = AuditContext {
             actor: Actor::System,
             metadata: Some(serde_json::json!({
@@ -15243,7 +11840,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let mut items = Vec::new();
         for entry in entries.iter().take(limit + 1) {
-            // Extract invitation ID from list key
             let key_str =
                 std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
@@ -15277,8 +11873,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         Ok(Page { items, next_cursor })
     }
-
-    // ===== External IdP federation =====
 
     fn register_idp(
         &self,
@@ -15325,8 +11919,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         name: &str,
     ) -> Result<Option<crate::identity::federation::IdpConfig>, IdentityError> {
-        // Linear scan — N is tiny (realms have a handful of connectors
-        // at most). Avoids the cost of a secondary `fed:idp_name:` index.
         let prefix = keys::fed_idp_scan_prefix();
         let end = keys::prefix_end(&prefix);
         let entries = self
@@ -15371,13 +11963,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // Sever every external-identity link this connector owns before
-        // removing the connector record itself. Forward indexes
-        // `fed:ext_fwd:{user}:{idp}` are cleaned by first enumerating
-        // reverse entries and deriving `(user_id, sub)` from the value.
         let ext_prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
         let ext_end = keys::prefix_end(&ext_prefix);
         let ext_entries = self
@@ -15385,7 +11971,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .scan(realm_id, &ext_prefix, &ext_end)
             .map_err(Self::storage_err)?;
         for entry in &ext_entries {
-            // value = UserId UUID bytes (16)
             if entry.value.len() == 16 {
                 let mut b = [0u8; 16];
                 b.copy_from_slice(&entry.value);
@@ -15399,7 +11984,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
         }
-        // Now remove the connector record itself.
         self.record_audit(
             realm_id,
             None,
@@ -15431,7 +12015,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         state_token: &str,
     ) -> Result<crate::identity::federation::StateBag, IdentityError> {
-        // Single-use: claimed (G4) and deleted before we even validate.
         let bag: crate::identity::federation::StateBag = self.take_single_use_row(
             realm_id,
             &keys::encode_federation_state_key(state_token),
@@ -15463,7 +12046,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         ticket: &str,
     ) -> Result<crate::identity::federation::ConfirmLinkTicket, IdentityError> {
-        // Single-use: claimed (G4) and deleted before the expiry check.
         let t: crate::identity::federation::ConfirmLinkTicket = self.take_single_use_row(
             realm_id,
             &keys::encode_federation_confirm_key(ticket),
@@ -15505,10 +12087,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         external_sub: &str,
     ) -> Result<(), IdentityError> {
         let reverse_key = keys::encode_federation_ext_key(idp_id, external_sub);
-        // Refuse to re-home an external identity that already belongs
-        // to a different user. The owner must unlink first. This is
-        // also the guard against a malicious IdP trying to "steal" an
-        // already-linked account.
         if let Some(bytes) = self
             .storage
             .get(realm_id, &reverse_key)
@@ -15521,7 +12099,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 if &existing != user_id {
                     return Err(IdentityError::FederationAlreadyLinked);
                 }
-                // Same user re-linking — no-op write below is idempotent.
             }
         }
         let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
@@ -15626,23 +12203,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    // ===== SCIM externalId management =====
-
     fn set_scim_external_id(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         if external_id.is_empty() {
             return Err(IdentityError::InvalidInput {
                 reason: "externalId must not be empty".to_string(),
             });
         }
-        // Refuse to steal an externalId from another user.
         let reverse_key = keys::encode_scim_ext_user_key(external_id);
         if let Some(bytes) = self
             .storage
@@ -15658,7 +12230,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 }
             }
         }
-        // Retire any prior externalId for this user.
         let fwd_key = keys::encode_scim_ext_user_fwd_key(user_id);
         if let Some(old_ext) = self
             .storage
@@ -15757,8 +12328,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         if external_id.is_empty() {
             return Err(IdentityError::InvalidInput {
@@ -15872,15 +12441,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.get_organization(realm_id, &org_id)
     }
 
-    // ===== Webhooks =====
-
     fn create_webhook(
         &self,
         realm_id: &RealmId,
         req: &crate::identity::CreateWebhookRequest,
     ) -> Result<crate::identity::Webhook, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         use crate::identity::types::Webhook;
         let id = WebhookId::generate();
@@ -15939,7 +12504,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &end)
             .map_err(|e| IdentityError::Storage(Box::new(e)))?;
 
-        // Deserialize all, sort by insertion order, then apply page window.
         let mut all: Vec<Webhook> = Vec::with_capacity(entries.len());
         for entry in &entries {
             match serde_json::from_slice::<Webhook>(&entry.value) {
@@ -15951,9 +12515,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
         all.sort_by_key(|w| w.created_at);
 
-        // Exact total: this path already materialises the full result set, so
-        // capping the reported count only hides records from the admin UI
-        // pager (HEA-1614).
         let total = all.len() as u64;
         let start = (page.offset as usize).min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
@@ -15973,8 +12534,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         webhook_id: &WebhookId,
         req: &crate::identity::UpdateWebhookRequest,
     ) -> Result<crate::identity::Webhook, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         use crate::identity::types::Webhook;
         let existing = self
@@ -16005,8 +12564,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         webhook_id: &WebhookId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let key = keys::encode_webhook_id(webhook_id);
         match self
@@ -16024,10 +12581,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
     }
 
-    // =========================================================================
-    // Agents (openspec/specs/agent-identity/spec.md Phase A, HEA-1325)
-    // =========================================================================
-
     fn create_agent(
         &self,
         realm_id: &RealmId,
@@ -16041,7 +12594,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
         self.require_active_realm(realm_id)?;
 
-        // Validate display_name: 1–256 chars
         let name = request.display_name.trim();
         if name.is_empty() {
             return Err(IdentityError::InvalidInput {
@@ -16056,7 +12608,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         self.check_delegation_depth(request.max_delegation_depth)?;
 
-        // Validate description length
         if let Some(desc) = &request.description {
             if desc.len() > 2048 {
                 return Err(IdentityError::InvalidInput {
@@ -16068,7 +12619,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         validate_agent_capabilities(&request.capabilities)?;
         let endpoint_url = super::validation::agent_endpoint_url(request.endpoint_url.as_deref())?;
 
-        // Owner FK: the referenced user or org must exist in this realm.
         match &request.owner {
             AgentOwner::User(uid) => {
                 if self.get_user(realm_id, uid)?.is_none() {
@@ -16082,7 +12632,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // max_agents quota check
         if let Some(realm) = self.get_realm(realm_id)? {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_agents {
@@ -16120,7 +12669,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             &agent_id,
         );
 
-        // Atomic: primary record + owner index in one WAL entry
         self.storage
             .put_batch(
                 realm_id,
@@ -16172,8 +12720,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         request: &UpdateAgentRequest,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let key = keys::encode_agent_id(agent_id);
         let mut agent = self
@@ -16215,7 +12761,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
 
         if let Some(url) = request.endpoint_url.as_deref() {
-            // An empty string clears the endpoint.
             agent.set_endpoint_url(super::validation::agent_endpoint_url(Some(url))?);
         }
 
@@ -16249,14 +12794,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let agent = self
             .get_agent(realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
 
-        // 1. Cascade: delete all credentials for this agent
         let cred_prefix = keys::agent_credential_scan_prefix(agent_id);
         let cred_end = keys::prefix_end(&cred_prefix);
         let cred_entries = self
@@ -16269,9 +12811,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 2. Cascade: delete the SPIFFE workload-identity mapping, if any.
-        // A SPIFFE mapping is a credential: the SVID keeps presenting and the
-        // mapping keeps resolving to an agent UUID whose record is gone.
         let spiffe_index_key = keys::encode_spiffe_agent_index(agent_id);
         if let Some(spiffe_id_bytes) = self
             .storage
@@ -16288,13 +12827,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        // 3. Cascade: purge RBAC role assignments and group memberships.
-        // Agents share the RBAC subject namespace with users via the same UUID.
-        //
-        // A-2: this `Result` used to be discarded. A failed purge then produced
-        // a `204 No Content` over a surviving set of role assignments keyed by
-        // a UUID whose primary record had just been deleted — success reported
-        // for work that was never done.
         let agent_subject_id = UserId::new(*agent_id.as_uuid());
         self.rbac
             .purge_user_from_realm(realm_id, &agent_subject_id)
@@ -16302,13 +12834,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: format!("rbac cascade failed during delete_agent: {e}"),
             })?;
 
-        // 4. Delete the owner index, then the primary record.
-        //
-        // A-2 / audit §4.20#8: the primary record is the only handle the rest
-        // of the cascade can be addressed by, so it is removed LAST and every
-        // earlier step propagates its failure. A partial delete then leaves the
-        // agent still resolvable and the operation retryable, instead of
-        // stranding orphan rows under an unresolvable UUID.
         let id_key = keys::encode_agent_id(agent_id);
         let owner_index_key = keys::encode_agent_owner_index(
             agent.owner().storage_tag(),
@@ -16347,7 +12872,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let limit = crate::identity::cap_page_size(limit)?;
         let scan_by_owner = query.owner_id.is_some();
 
-        // Choose scan prefix: owner index or primary key space.
         let prefix = if let Some(owner) = &query.owner_id {
             keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str())
         } else {
@@ -16380,7 +12904,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let mut items: Vec<Agent> = Vec::new();
         for entry in entries.iter().take(limit + 1) {
             let agent: Agent = if scan_by_owner {
-                // Owner-index: value is empty; agent UUID is the trailing segment.
                 let key_str = String::from_utf8_lossy(&entry.key);
                 let agent_uuid_str = key_str.rsplit(':').next().unwrap_or("");
                 let uuid = uuid::Uuid::parse_str(agent_uuid_str).map_err(|_| {
@@ -16390,7 +12913,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 })?;
                 match self.get_agent(realm_id, &AgentId::new(uuid))? {
                     Some(a) => a,
-                    None => continue, // stale index entry
+                    None => continue,
                 }
             } else {
                 serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
@@ -16398,7 +12921,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 })?
             };
 
-            // Optional in-memory filters
             if let Some(status_filter) = query.status {
                 if agent.status() != status_filter {
                     continue;
@@ -16443,9 +12965,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5). Reactivation is the more dangerous half
-        // of the pair — it restores a live agent inside a frozen realm.
         self.require_active_realm(realm_id)?;
         let mut agent = self
             .get_agent(realm_id, agent_id)?
@@ -16487,14 +13006,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let mut agent = self
             .get_agent(realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
 
-        // Revocation is idempotent — revoking an already-revoked agent is a no-op.
         if agent.status() == AgentStatus::Revoked {
             return Ok(agent);
         }
@@ -16525,8 +13041,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(agent)
     }
 
-    // ── A.3 Agent credentials ────────────────────────────────────────────────
-
     fn create_agent_api_key(
         &self,
         realm_id: &RealmId,
@@ -16534,10 +13048,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         request: &CreateAgentApiKeyRequest,
         caller: Option<&crate::core::UserId>,
     ) -> Result<CreateAgentApiKeyResponse, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
-        // Agent must exist and be active
         let agent = self
             .get_agent(realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
@@ -16545,7 +13056,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::AgentRevoked);
         }
 
-        // Validate label
         let label = request.label.trim();
         if label.is_empty() || label.len() > 256 {
             return Err(IdentityError::InvalidInput {
@@ -16553,7 +13063,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Enforce max_credentials_per_agent quota (default 25, active only)
         const MAX_CREDENTIALS_PER_AGENT: usize = 25;
         let cred_prefix = keys::agent_credential_scan_prefix(agent_id);
         let cred_end = keys::prefix_end(&cred_prefix);
@@ -16577,7 +13086,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // Generate 256 bits of entropy → hex-encode as plaintext key
         let mut raw = [0u8; 32];
         ring::rand::SystemRandom::new()
             .fill(&mut raw)
@@ -16586,12 +13094,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             })?;
         let plaintext_hex = hex::encode(raw);
 
-        // Store only the SHA-256 hash
         use sha2::{Digest, Sha256};
         let hash_bytes = Sha256::digest(raw);
         let hash_hex = hex::encode(hash_bytes);
-        // Zeroize raw entropy from the stack to prevent key material lingering in memory.
-        // sha2::Digest::digest() takes raw by copy ([u8;32]: Copy) so raw remains here.
         raw.zeroize();
 
         let cred_id = AgentCredentialId::generate();
@@ -16660,8 +13165,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         cred_id: &AgentCredentialId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let cred_key = keys::encode_agent_credential(agent_id, cred_id);
         let bytes = self
@@ -16675,7 +13178,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        // Verify the credential belongs to the given agent
         if cred.agent_id() != agent_id {
             return Err(IdentityError::AgentCredentialNotFound);
         }
@@ -16711,7 +13213,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         plaintext_key_hex: &str,
     ) -> Result<bool, IdentityError> {
-        // D.6: Record every attempt (correct key or not) against the rate monitor.
         use crate::abuse::agent_monitor::RateDecision;
         match self.agent_rate_monitor.check_and_record(
             realm_id,
@@ -16726,8 +13227,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         actor: crate::audit::Actor::System,
                         metadata: Some(serde_json::json!({ "signal": "agent_rate_limit" })),
                     };
-                    // The request is refused either way, but a suspension that
-                    // did not happen must be seen (#621).
                     if let Err(e) = self.suspend_agent_audited(realm_id, agent_id, Some(&ctx)) {
                         tracing::error!(
                             error = %e,
@@ -16741,21 +13240,18 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             RateDecision::Allow => {}
         }
 
-        // Only an Active agent's keys authenticate: revoking or suspending
-        // the agent disables every key it holds.
         let agent = IdentityEngine::get_agent(self, realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
         if agent.status() != AgentStatus::Active {
             return Err(IdentityError::AgentRevoked);
         }
 
-        // Compute SHA-256 of the supplied plaintext
         use sha2::{Digest, Sha256};
         use subtle::ConstantTimeEq;
 
         let raw = match hex::decode(plaintext_key_hex) {
             Ok(b) => b,
-            Err(_) => return Ok(false), // malformed key never matches
+            Err(_) => return Ok(false),
         };
         let candidate_hash = hex::encode(Sha256::digest(&raw));
 
@@ -16767,7 +13263,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             if cred.kind() != AgentCredentialKind::ApiKey {
                 continue;
             }
-            // Constant-time comparison to prevent timing attacks
             let stored = cred.credential_hash().as_bytes();
             let candidate = candidate_hash.as_bytes();
             if stored.len() == candidate.len() && stored.ct_eq(candidate).unwrap_u8() == 1 {
@@ -16776,8 +13271,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
         Ok(false)
     }
-
-    // ===== Periodic cleanup =====
 
     fn merge_search_index(
         &self,
@@ -16802,8 +13295,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             &self.config.cleanup,
         );
 
-        // Prune in-memory rate-tracker maps. Each map uses 2× its window as the
-        // cutoff: an entry older than two full windows is outside any active window.
         let now = self.clock.now().as_micros();
         stats.rate_trackers_pruned += prune_rate_tracker(
             &mut self
@@ -16841,11 +13332,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             now - self.config.rate_limit.ip_window_micros * 2,
         );
 
-        // Purge stale WAL entries for the 5 WAL-persisted rate-limit tracker
-        // types.  We delete any entry whose last-failure timestamp is older than
-        // 2× its window — the same threshold used for the in-memory prune above.
-        // Best-effort: storage errors are silently swallowed (stats.errors is
-        // incremented for the audit log entry).
         let rl_sweep_specs: &[(&[u8], i64)] = &[
             (
                 &keys::ip_login_tracker_scan_prefix(),
@@ -16891,10 +13377,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // #581: forget this realm's per-account failure counts below the
-        // lockout threshold after FAILURE_MEMORY_MICROS with no new failure.
-        // The password counts are stored node-local and loaded at startup, so
-        // their rows go too. The MFA rows are already pruned above.
         let (max_attempts, _) = self.effective_rate_limit(realm_id);
         stats.rate_trackers_pruned += forget_failure_counts(
             &mut self.attempt_trackers.lock().expect("tracker lock"),
@@ -16925,7 +13407,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     if !failure_count_is_forgotten(&tracker, max_attempts, now) {
                         continue;
                     }
-                    // Node-local, like the write in `record_failed_attempt`.
                     if self
                         .storage
                         .delete_node_local(realm_id, &entry.key)
@@ -16938,10 +13419,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             Err(_) => stats.errors += 1,
         }
 
-        // C-5: evict A-18 idle/absolute-timeout sessions. Policy-expired
-        // sessions are rejected fail-closed on the read path with zero storage
-        // writes; the deferred eviction (revoke + audit + SV bump) happens here
-        // on the periodic sweep. Fail-open on error — the next tick retries.
         match self.sweep_expired_sessions(realm_id) {
             Ok(n) => stats.sessions_evicted += n,
             Err(e) => {
@@ -16954,7 +13431,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // D.6: evict idle agent-rate windows to bound memory.
         self.agent_rate_monitor
             .prune_idle(std::time::Instant::now());
 
@@ -16997,8 +13473,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Self::active_org_context(self, realm_id, org_id)
     }
 
-    // ===== SAML =====
-
     fn get_or_create_saml_signing_key(
         &self,
         realm_id: &RealmId,
@@ -17026,8 +13500,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .get(&sys_realm, &storage_key)
             .map_err(Self::storage_err)?
         {
-            // Strict: on a KEK-enrolled store an unenveloped SAML key is a
-            // downgrade, not a legacy row (audit 2026-08-28 §25.9).
             let json_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
             let stored: Stored =
                 serde_json::from_slice(&json_bytes).map_err(|e| IdentityError::Serialization {
@@ -17065,12 +13537,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         &self,
         bag: &crate::identity::federation::saml::SamlStateBag,
     ) -> Result<(), IdentityError> {
-        // 22.11 (audit 2026-08-28 §4.10#9): `GET …/federation/saml/begin` is
-        // unauthenticated, and before this every call leaked one permanent row
-        // unless the browser came back through the ACS. Reclaim what has aged
-        // out, then refuse once the realm is at its ceiling — the key space
-        // must not be an anonymous write amplifier. The purge keeps the scan
-        // bounded by the cap itself.
         let now_secs = self.clock.now().as_micros() / 1_000_000;
         let live = crate::identity::cleanup::sweep_saml_states(
             &bag.realm_id,
@@ -17109,9 +13575,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<crate::identity::federation::saml::SamlStateBag, IdentityError> {
-        // Single-use: claimed (G4) and deleted before the TTL check. The
-        // get-then-delete this replaced took no lock, so even one node could
-        // hand the same RelayState to two concurrent ACS posts.
         let bag: crate::identity::federation::saml::SamlStateBag = self.take_single_use_row(
             realm_id,
             &keys::encode_saml_state_key(token),
@@ -17122,7 +13585,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     .add_micros(crate::identity::federation::saml::SAML_STATE_TTL_SECS * 1_000_000)
             },
         )?;
-        // TTL — the sweeper deletes anything older, this refuses a straggler.
         let age_secs = (self.clock.now().as_micros() - bag.created_at.as_micros()) / 1_000_000;
         if age_secs > crate::identity::federation::saml::SAML_STATE_TTL_SECS {
             return Err(IdentityError::FederationInvalidState);
@@ -17138,15 +13600,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         expires_at_secs: i64,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_saml_assertion_id(idp_id, assertion_id);
-        // 22.11 (audit 2026-08-28 §4.10#9): the sentinel used to be an empty
-        // value with no expiry, so the `saml:asn:` key space grew by one row
-        // per successful login and never shrank. Record when the guarded
-        // assertion stops being replayable so the cleanup sweeper can reclaim
-        // it; the format matches the JAR/DPoP JTI sentinels.
-        //
-        // G4: check and record are one replicated put-if-absent. The read
-        // this replaced took no lock at all, and across a cluster it could be
-        // stale, so one captured SAMLResponse could log in twice.
         if self
             .storage
             .put_if_absent(realm_id, &key, &expires_at_secs.to_le_bytes())
@@ -17159,8 +13612,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn is_storage_healthy(&self) -> bool {
-        // Probe the storage engine with a get on a known-absent sentinel key.
-        // Success (even returning None) confirms the storage layer is live.
         let probe_realm = keys::system_realm_id();
         self.storage.get(&probe_realm, b"health:probe").is_ok()
     }
@@ -17228,10 +13679,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let mut failure = None;
         let mut stopped = false;
 
-        // TOTP state — decrypted via `load_mfa_state`, which handles the
-        // per-realm MFA DEK and the legacy signing-key-derived fallback. The
-        // plaintext travels only inside the archive, which encrypts every
-        // section (audit 2026-08-28 §4.18#5).
         let prefix = keys::mfa_totp_scan_prefix();
         self.walk_prefix(realm_id, &prefix, &mut |key, _| {
             let Some(uuid) = key
@@ -17273,8 +13720,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Ok(());
         }
 
-        // WebAuthn passkeys — public-key material, stored as plaintext JSON;
-        // exported verbatim. Key format: `webauthn:cred:{user_uuid}:{cred_b64}`.
         let prefix = keys::webauthn_credential_scan_prefix();
         self.walk_prefix(realm_id, &prefix, &mut |key, value| {
             let Some(uuid) = key
@@ -17403,13 +13848,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<String, IdentityError> {
         use crate::identity::otp::{self as otp_mod, StoredOtp, OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS};
 
-        // The realm must offer email OTP (audit 2026-08-28 §4.18#10).
         self.require_mfa_method(realm_id, "email_otp")?;
 
-        // Per-address resend throttle, mirroring the per-phone SMS one
-        // (GA audit M12). Without it every render of the login challenge
-        // mailed a fresh code, each good for five guesses: an unbounded
-        // guessing budget, and a flood of the victim's inbox.
         let resend_suffix = otp_mod::recipient_resend_key_suffix(&email.to_ascii_lowercase());
         self.count_otp_resend(
             realm_id,
@@ -17450,8 +13890,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         email_service
             .send_otp_email(email, digits.as_str(), realm_branding)
-            // An SMTP rejection names the recipient; the reason is logged, so
-            // the address is masked in it (GA audit L21).
             .map_err(|e| IdentityError::Internal {
                 reason: format!(
                     "email OTP delivery failed: {}",
@@ -17477,8 +13915,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.require_mfa_method(realm_id, "email_otp")?;
         let otp_key = keys::encode_email_pending_otp(nonce);
 
-        // Single-use under concurrency: hold the per-nonce lock across the
-        // load → verify → delete window (audit 2026-08-28 §4.18#4).
         let redemption_lock =
             self.otp_redemption_lock(&Self::pending_otp_lock_key(realm_id, "email", nonce));
         // INVARIANT: sync window only — no `.await` between here and return.
@@ -17502,8 +13938,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidEmailOtp);
         }
 
-        // One guess of the code's cluster-wide budget, spent before the check
-        // (G6; see `verify_sms_otp`).
         let Some(slot) = self.claim_guess_slot(
             realm_id,
             &keys::encode_guess_slot_prefix("email-otp", nonce),
@@ -17519,8 +13953,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         match result {
             Ok(()) => {
-                // Claim the code's single use before deleting the record (G4;
-                // see `verify_sms_otp`).
                 if !self.claim_single_use(
                     realm_id,
                     &keys::encode_consumed_otp("email", nonce),
@@ -17607,21 +14039,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         use crate::identity::dpop::DPOP_MAX_AGE_SECS;
 
-        // Record a proof only under a realm that exists: the realm ID comes
-        // from the request, and an unknown one must not get stored rows (#581).
         self.get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
 
         let jti_key = keys::encode_dpop_jti(jti);
-        // Reuse the per-realm JTI lock to close the TOCTOU window between
-        // the storage get (replay check) and the storage put (recording).
         let lock = self.jwt_bearer_jti_lock(realm_id);
         let _guard = lock.lock().expect("jti lock poisoned");
 
-        // G4: record-and-check in one replicated put-if-absent. A local `get`
-        // can be stale across a cluster and the lock above is node-local, so
-        // a proof replayed to a node that had not applied the first record
-        // was accepted again.
         let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS);
         if self
             .storage
@@ -17635,7 +14059,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {
-        // Fast path: return cached secret without touching storage.
         {
             let cache = self
                 .dpop_nonce_cache
@@ -17646,11 +14069,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             }
         }
 
-        // Slow path: load from storage or generate a fresh secret, for a realm
-        // that exists only. The token endpoint asks for the secret of any realm
-        // ID a request names, so without this check each unknown ID added a
-        // cache entry and a stored row (#581). Callers fall back to the
-        // process-wide nonce on an error.
         self.get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
 
@@ -17666,8 +14084,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .get(realm_id, &secret_key)
             .map_err(Self::storage_err)?
         {
-            // Strict: on a KEK-enrolled store an unenveloped nonce secret is
-            // a downgrade, not a legacy row (audit 2026-08-28 §25.9).
             let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
             plaintext
                 .as_slice()
@@ -17692,7 +14108,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             bytes
         };
 
-        // Cache the loaded/generated secret.
         let mut cache = self
             .dpop_nonce_cache
             .lock()
@@ -17701,15 +14116,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(secret)
     }
 
-    // ── B.1 Protected Resource Registration (openspec/specs/mcp-authorization/spec.md) ─────────────
-
     fn register_protected_resource(
         &self,
         realm_id: &RealmId,
         request: &RegisterProtectedResourceRequest,
     ) -> Result<ProtectedResource, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let canonical = Self::validate_protected_resource_request(request)?;
         let uri_key = keys::encode_resource_server_uri_index(canonical.as_str());
@@ -17812,8 +14223,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         resource_id: &crate::core::ResourceServerId,
         request: &UpdateProtectedResourceRequest,
     ) -> Result<ProtectedResource, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self
@@ -17866,8 +14275,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self
@@ -17879,10 +14286,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        // openspec/specs/mcp-authorization/spec.md: removing a resource stops its tokens. Done
-        // before the registry rows go, so a failure leaves the resource
-        // registered (and the removal retried) rather than removed with its
-        // tokens still live.
         let canonical =
             crate::core::Uri::try_from(resource.resource_uri.clone()).map_err(|_| {
                 IdentityError::Internal {
@@ -17925,10 +14328,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         declared: &[RegisterProtectedResourceRequest],
     ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
-        // Validate the whole declared set before writing anything, so a bad
-        // entry leaves the registry as it was rather than half-reconciled.
-        // Everything is keyed by the canonical `resource_uri`, so two spellings
-        // of one URI are one (duplicate) entry.
         let mut canonical: Vec<String> = Vec::with_capacity(declared.len());
         let mut declared_uris: HashSet<String> = HashSet::with_capacity(declared.len());
         for request in declared {
@@ -17947,9 +14346,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let existing = self.list_protected_resources(realm_id)?;
         let mut report = ProtectedResourceReconcileReport::default();
 
-        // Removals first: the registry is an allowlist of token-exchange
-        // targets, so if a later write fails the registry is left narrower
-        // than declared, never wider.
         for resource in &existing {
             if !declared_uris.contains(resource.resource_uri.as_str()) {
                 self.delete_protected_resource(realm_id, &resource.id)?;
@@ -17993,8 +14389,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(report)
     }
 
-    // ── B.4 RFC 8693 Token Exchange ───────────────────────────────────────────
-
     #[allow(clippy::too_many_lines)]
     fn rfc8693_token_exchange(
         &self,
@@ -18004,21 +14398,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         use crate::identity::mcp::intersect_three;
         use crate::identity::tokens::ActClaim;
 
-        // The delegation grant is sessionless: realm status is the only
-        // suspension control that reaches it (audit 2026-08-28 §4.19#6).
         self.require_active_realm(realm_id)?;
 
-        // 0. Per-client exchange policy (GA audit M8, B9). The protocol layer
-        //    authenticated `client_id`; this decides whether that client may
-        //    exchange at all: it must be a registered Active client, hold the
-        //    token-exchange grant, and be confidential — a public client's
-        //    `client_id` is public, so "authenticating" it proves nothing.
         self.require_token_exchange_client(realm_id, &request.client_id)?;
 
         let now_micros = self.clock.now().as_micros();
         let now_secs = now_micros / 1_000_000;
 
-        // 1. Validate subject_token_type.
         const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
         if request.subject_token_type != ACCESS_TOKEN_TYPE {
             return Err(IdentityError::TokenExchangeRejected {
@@ -18030,12 +14416,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // 2. Cryptographically verify and validate the subject token.
-        // validate_token checks Ed25519 signature against the realm's key, expiry,
-        // and realm binding — a token signed by a different realm's key is rejected
-        // here, making a separate tid guard unnecessary.
-        // A node out of contact answers unavailable, not `invalid_grant` for
-        // a subject token that may be valid (V2).
         self.require_serving_reads()?;
         let subject_claims = self
             .validate_token(realm_id, &request.subject_token)
@@ -18045,15 +14425,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             })?;
         let subject_remaining = subject_claims.exp.saturating_sub(now_secs);
 
-        // HEA-2024 (F2): preserve the DPoP sender constraint across the exchange.
-        // If the subject token is bound to a key (`cnf.jkt`), the caller MUST prove
-        // possession of that same key by presenting a DPoP proof whose thumbprint
-        // matches. `request.dpop_jkt` carries the thumbprint of the validated proof
-        // from the protocol layer (`None` when no proof was presented). Without this
-        // check a stolen DPoP-bound subject token could be laundered into a token
-        // re-bound to the attacker's key (the new `cnf` is set from `request.dpop_jkt`
-        // downstream). Requiring an exact match blocks both the no-proof and
-        // wrong-key cases.
         if let Some(ref subject_cnf) = subject_claims.cnf {
             match request.dpop_jkt {
                 Some(ref presented_jkt) if *presented_jkt == subject_cnf.jkt => {}
@@ -18067,22 +14438,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 }
             }
         }
-        // #624 (OpenSpec `dpop`): the proof's `jti` is spent only after the
-        // `cnf.jkt` check above, so a proof from the wrong key cannot spend the
-        // holder's one-shot slot.
         if let Some(ref jti) = request.dpop_jti {
             self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
         }
 
-        // 3. Validate actor_token if present (B.5 OBO).
-        // Returns (actor_sub, actor_scope_owned, actor_permissions_owned) — the actor's scope
-        // ceiling (RFC 8693 §4.4) and the actor's own RBAC permission set (openspec/specs/rbac-token-claims/spec.md,
-        // HEA-1726). Both are used to intersect the delegated token's effective authorization.
         let (actor_sub, actor_scope_owned, actor_permissions_owned) =
             if let Some(ref actor_jwt) = request.actor_token {
-                // RFC 8693 §2.1: `actor_token_type` is REQUIRED with an
-                // `actor_token`. The actor token is a Hearth-signed JWT, so
-                // only the JWT token type is accepted.
                 const JWT_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
                 if request.actor_token_type.as_deref() != Some(JWT_TOKEN_TYPE) {
                     return Err(IdentityError::TokenExchangeRejected {
@@ -18091,9 +14452,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     });
                 }
 
-                // F3 (HEA-1466): verify actor_token signature with the realm key before reading any
-                // claims. The prior jwt_payload_json path was unverified — fresh forgeries with
-                // arbitrary sub claims bypassed the JTI replay guard (confused-deputy attack).
                 let actor_claims = self
                     .verify_token_signature_for_realm(realm_id, actor_jwt)
                     .map_err(|_| IdentityError::TokenExchangeRejected {
@@ -18101,7 +14459,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         oauth_error: "invalid_grant",
                     })?;
 
-                // Only access tokens are valid actor assertions; refresh tokens must be rejected.
                 if actor_claims.token_type != "access" {
                     return Err(IdentityError::TokenExchangeRejected {
                         reason: "actor_token must be an access token".to_string(),
@@ -18109,7 +14466,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     });
                 }
 
-                // Reject expired actor tokens (verify_token_signature_for_realm does not check exp).
                 if actor_claims.exp <= now_secs {
                     return Err(IdentityError::TokenExchangeRejected {
                         reason: "actor_token has expired".to_string(),
@@ -18117,9 +14473,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                     });
                 }
 
-                // F3: assert actor_token.sub == client_id — the entity presenting the delegation
-                // must own the actor_token. Without this check, any holder of a valid Hearth token
-                // for principal A could impersonate principal B in the act chain.
                 if crate::core::TokenSubject::parse(&actor_claims.sub)
                     != Some(crate::core::TokenSubject::Client(request.client_id.clone()))
                 {
@@ -18138,40 +14491,21 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 let actor_exp = actor_claims.exp;
                 self.check_and_record_actor_jti(realm_id, &actor_jti, now_secs, actor_exp)?;
 
-                // Scope ceiling: actor's token scope narrows delegation per RFC 8693 §4.4.
-                // - Absent claim → actor doesn't restrict beyond the subject's own scope.
-                // - Explicit empty string → zero permissions → EmptyScopeIntersection downstream.
                 let scope = actor_claims
                     .scope
                     .unwrap_or_else(|| subject_claims.scope.clone().unwrap_or_default());
 
-                // `act.sub` names the acting client by its issued client_id
-                // (the actor token's own `sub` is Hearth's `client_<uuid>`
-                // subject form, checked above).
                 (
                     crate::identity::tokens::issued_client_id(&request.client_id),
                     scope,
                     actor_claims.permissions.clone(),
                 )
             } else {
-                // No actor_token: the exchanging client itself is the actor.
-                // Its scope ceiling matches the subject's own scope, so scope
-                // narrows only to subject ∩ requested. Its permission ceiling
-                // is its own RBAC permission set, and a client holds none, so
-                // the delegated token carries no permissions
-                // (openspec/specs/rbac-token-claims/spec.md).
                 let actor_sub = crate::identity::tokens::issued_client_id(&request.client_id);
                 let actor_scope = subject_claims.scope.clone().unwrap_or_default();
                 (actor_sub, actor_scope, Vec::new())
             };
 
-        // G3 / A-8: an agent that is not Active must not participate in a
-        // delegation chain — neither as the immediate actor nor anywhere in the
-        // subject's existing `act` chain. Previously a revoked actor resolved
-        // to `None` in `resolve_agent_max_depth`, which fell back to the
-        // loosest global ceiling (fail-open) instead of blocking the exchange;
-        // and `Suspended` — the status the abuse monitor applies automatically
-        // — was not matched at all. Reject any non-Active agent outright.
         if self.agent_sub_is_not_active(realm_id, &actor_sub)? {
             return Err(IdentityError::TokenExchangeRejected {
                 reason: "actor is not an active agent".to_string(),
@@ -18189,20 +14523,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             chain_entry = act.act.as_deref();
         }
 
-        // 4. Delegation depth check.
-        // The subject token passed `validate_token`, so its chain is within the
-        // ceiling and the bounded count is its exact depth.
         let existing_depth = subject_claims.act.as_ref().map_or(0, |a| {
             a.depth_up_to(usize::from(self.config.max_act_chain_depth))
         });
         let new_depth = existing_depth + 1;
 
-        // The effective ceiling is the minimum of:
-        //   (a) the new actor's own max_delegation_depth, and
-        //   (b) every prior agent in the existing act chain — each agent's
-        //       limit acts as a ceiling over all sub-delegations it allows.
-        // This prevents an intermediate agent with a loose limit from
-        // extending a chain beyond what the original delegator permitted.
         let actor_ceiling = self.actor_depth_ceiling(realm_id, &actor_sub)?;
         let chain_ceiling =
             self.chain_depth_ceiling(realm_id, subject_claims.act.as_ref(), actor_ceiling)?;
@@ -18214,7 +14539,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             });
         }
 
-        // 5. Scope intersection (RFC 8693 §4.4: effective ⊆ actor_scope ∩ subject_scope).
         let subject_scope = subject_claims.scope.as_deref().unwrap_or("");
         let effective_scope =
             intersect_three(subject_scope, &actor_scope_owned, request.scope.as_deref());
@@ -18222,22 +14546,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::EmptyScopeIntersection);
         }
 
-        // 6. Lifetime: min(subject_remaining, configured access_token_ttl).
         let ttl = subject_remaining.min(self.config.token.access_token_ttl_secs);
         let exp = now_secs + ttl;
 
-        // 7. Build act chain.
         let new_act = ActClaim {
             sub: actor_sub.clone(),
             act: subject_claims.act.clone().map(Box::new),
         };
 
-        // 8. Audience. A requested `resource` or `audience` must either be an
-        //    audience the subject token already carries (narrowing) or name a
-        //    protected resource registered in this realm (GA audit M8): taken
-        //    verbatim, it let the holder of a token for one resource server
-        //    mint a token another would accept.
-        //    A registered target is matched and minted in its canonical form.
         let resource_target = request
             .resource
             .as_deref()
@@ -18259,8 +14575,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             subject_claims.aud.clone()
         };
 
-        // openspec/specs/rbac-token-claims/spec.md (HEA-1726): effective permissions are the
-        // intersection of the subject's grants and the actor's own grants.
         let permissions: Vec<String> = {
             let actor_perm_set: std::collections::HashSet<&str> =
                 actor_permissions_owned.iter().map(|s| s.as_str()).collect();
@@ -18272,9 +14586,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 .collect()
         };
 
-        // 9. Pre-token webhook (#763): the exchange issues an access token, so
-        //    the realm's webhook runs and its `on_error` policy applies, as for
-        //    the other user grants.
         let extra_claims = self.fire_pre_token_webhook(
             realm_id,
             &subject_claims.sub,
@@ -18292,7 +14603,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             extra_claims,
         );
 
-        // 10. Issue token.
         let signing_key = self.get_signing_key_or_default(realm_id);
         let jti = uuid::Uuid::new_v4().to_string();
         let issued_claims = crate::identity::tokens::TokenClaims {
@@ -18310,20 +14620,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             fid: subject_claims.fid.clone(),
             scope: Some(effective_scope.clone()),
             nonce: None,
-            // No `azp`: the RFC 7662 audience gate reads `azp` to narrow who
-            // may introspect, and a resource server receiving this delegated
-            // token must keep introspecting it exactly as it would the
-            // subject token. The client it was issued to is recorded instead
-            // by `act.sub` (the exchanging client — enforced above), which is
-            // what RFC 7009 §2.1 revocation ownership reads for it.
             azp: None,
             cnf: request
                 .dpop_jkt
                 .as_ref()
                 .map(|jkt| crate::identity::tokens::CnfClaim { jkt: jkt.clone() }),
-            // openspec/specs/rbac-token-claims/spec.md (HEA-1726): effective permissions are the intersection of the
-            // subject's grants and the actor's own grants. roles/groups are cleared because they
-            // reflect only the subject's identity and do not represent the effective actor grants.
             roles: Vec::new(),
             groups: Vec::new(),
             org_groups: Vec::new(),
@@ -18335,7 +14636,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         };
         let access_token = signing_key.issue_token(&issued_claims)?;
 
-        // 11. Audit.
         let audit_ctx = AuditContext {
             actor: Actor::System,
             metadata: Some(serde_json::json!({
@@ -18351,8 +14651,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 "dpop_jkt": request.dpop_jkt,
             })),
         };
-        // The token is handed out only once the delegation is on record: a
-        // failed write fails the exchange (spec `delegated-authorization`).
         self.record_audit(
             realm_id,
             Some(&audit_ctx),
@@ -18361,7 +14659,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             &jti,
         )?;
 
-        // 12. Persist delegation grant for self-service consent management (§3.5).
         let delegation_id = uuid::Uuid::new_v4().to_string();
         let now_ts = self.clock.now();
         let expires_ts = crate::core::Timestamp::from_micros(exp * 1_000_000);
@@ -18376,13 +14673,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             token_jti: jti.clone(),
             parent_token_jti: subject_claims.jti.clone(),
         };
-        // A grant that is not stored cannot be revoked, so a failed write
-        // fails the exchange: the token is never handed out.
         self.store_delegation_grant_inner(realm_id, &grant)?;
-        // Store, then re-check (delegation-chain-integrity design §2): a
-        // revoke of the parent that scanned for onward grants before this
-        // grant's index row existed has already blocklisted the parent's
-        // `jti`, and this read sees it.
         if let Some(parent_jti) = &grant.parent_token_jti {
             if self.jti_revoked_in_storage(realm_id, parent_jti)? {
                 self.revoke_delegation_tree(realm_id, grant, "parent_revoked")?;
@@ -18415,9 +14706,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         exp_secs: i64,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_actor_jti(jti);
-        // One atomic step (GA audit L9): the old read-then-write let
-        // concurrent exchanges presenting one actor token all pass.
-        // `put_if_absent` is atomic here and Raft-routed in cluster mode.
         let fresh = self
             .storage
             .put_if_absent(realm_id, &key, &exp_secs.to_le_bytes())
@@ -18442,8 +14730,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         delegation_id: &str,
         user_sub: &str,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.revoke_delegation_grant_inner(realm_id, delegation_id, user_sub)
     }
@@ -18453,12 +14739,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::types::CreateApprovalRequestInput,
     ) -> Result<crate::identity::types::ApprovalRequest, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         let approval = self.create_approval_request_inner(realm_id, request)?;
-        // C.5: attempt immediate webhook delivery; outbox entry is already
-        // WAL-durable so failures are safe (recovery scan will retry).
         self.notify_approval_webhook_inner(realm_id, &approval);
         Ok(approval)
     }
@@ -18507,8 +14789,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.validate_capability_token_inner(realm_id, token, tool_name, action, caller_sub)
     }
 
-    // ── Phase D.1: AATs ─────────────────────────────────────────────────────
-
     fn issue_aat(
         &self,
         realm_id: &RealmId,
@@ -18535,13 +14815,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.revoke_aat_inner(realm_id, jti)
     }
-
-    // ── Phase D.3: Transaction Tokens ───────────────────────────────────────
 
     fn issue_transaction_token(
         &self,
@@ -18559,8 +14835,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.consume_transaction_token_inner(realm_id, token)
     }
 
-    // ── Phase D: DPoP JKT blocklist (§10.4) ─────────────────────────────────
-
     fn block_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError> {
         self.block_dpop_jkt_inner(realm_id, jkt)
     }
@@ -18569,15 +14843,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.unblock_dpop_jkt_inner(realm_id, jkt)
     }
 
-    // ── Phase D.4: Cross-Realm Trust Policies ───────────────────────────────
-
     fn create_cross_realm_policy(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::types::CreateCrossRealmPolicyRequest,
     ) -> Result<crate::identity::types::CrossRealmTrustPolicy, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.create_cross_realm_policy_inner(realm_id, request)
     }
@@ -18602,8 +14872,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         policy_id: &str,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.delete_cross_realm_policy_inner(realm_id, policy_id)
     }
@@ -18617,15 +14885,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.check_cross_realm_policy_inner(target_realm, source_realm, capability)
     }
 
-    // ── Phase D.7: SPIFFE / Workload Identity ───────────────────────────────
-
     fn register_spiffe_mapping(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::types::RegisterSpiffeIdRequest,
     ) -> Result<crate::identity::types::SpiffeIdentityMapping, IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.register_spiffe_mapping_inner(realm_id, request)
     }
@@ -18643,8 +14907,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         agent_id: &AgentId,
     ) -> Result<(), IdentityError> {
-        // Archival is a freeze: refuse mutations on a non-active realm
-        // (audit 2026-08-28 §4.20#5).
         self.require_active_realm(realm_id)?;
         self.delete_spiffe_mapping_inner(realm_id, agent_id)
     }
@@ -18658,23 +14920,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 }
 
-/// M2 private helpers for token exchange.
 impl EmbeddedIdentityEngine {
-    /// Resolves the `max_delegation_depth` for an actor subject string.
-    ///
-    /// Returns `Ok(None)` when the actor is not a registered agent in this
-    /// realm, signalling that the configured act-chain ceiling applies.
-    ///
-    /// A-8: the storage read is propagated rather than swallowed with `.ok()?`.
-    /// Answering `None` on an I/O fault meant "not a registered agent", which
-    /// selects the *loosest* ceiling — the original G3 fail-open, one layer
-    /// down from the one that was fixed.
     fn resolve_agent_max_depth(
         &self,
         realm_id: &RealmId,
         actor_sub: &str,
     ) -> Result<Option<u8>, IdentityError> {
-        // Accept bare UUID, "agt_<uuid>", or "agent:agt_<uuid>" forms.
         let raw = actor_sub
             .strip_prefix("agent:agt_")
             .or_else(|| actor_sub.strip_prefix("agt_"))
@@ -18692,26 +14943,6 @@ impl EmbeddedIdentityEngine {
         Ok(Some(agent.max_delegation_depth()))
     }
 
-    /// Returns `true` when `sub` names an agent that must not participate in a
-    /// delegation chain.
-    ///
-    /// That is any registered agent whose status is not
-    /// [`AgentStatus::Active`], plus a subject explicitly shaped as an agent
-    /// (`agt_…` / `agent:agt_…`) that no longer resolves to a record in this
-    /// realm — the state a deleted agent leaves behind.
-    ///
-    /// Plain clients and users (bare UUIDs that resolve to no agent) and
-    /// unparseable IDs return `false`; this gate never speaks for non-agent
-    /// subjects.
-    ///
-    /// A-8: the predicate used to match only [`AgentStatus::Revoked`], while
-    /// `Suspended` is the state the abuse monitor applies *automatically* when
-    /// an agent trips the credential rate limit. The automatic response to
-    /// credential abuse therefore did not stop the abused agent from
-    /// performing token exchange or from continuing to delegate. The storage
-    /// error is propagated for the same reason as in
-    /// [`Self::resolve_agent_max_depth`] — an I/O fault must not read as
-    /// "allowed".
     fn agent_sub_is_not_active(
         &self,
         realm_id: &RealmId,
@@ -18728,23 +14959,10 @@ impl EmbeddedIdentityEngine {
         let agent_id = crate::core::AgentId::new(uuid);
         match self.get_agent(realm_id, &agent_id)? {
             Some(agent) => Ok(!matches!(agent.status(), AgentStatus::Active)),
-            // An `agt_`-shaped subject with no record is a deleted agent.
             None => Ok(explicit_agent),
         }
     }
 
-    /// Returns the effective delegation depth ceiling for the new token.
-    ///
-    /// Takes the minimum of `actor_ceiling` and every prior agent's
-    /// `max_delegation_depth` found in the existing `act` chain. This
-    /// prevents a loose-limit intermediate agent from extending a chain
-    /// beyond what an earlier, stricter delegator permitted (L2).
-    /// The deepest chain a token exchanged by `actor_sub` may reach.
-    ///
-    /// A registered, active agent gets its own `max_delegation_depth`, capped
-    /// at the configured act-chain ceiling: a depth stored under a higher
-    /// ceiling is not trusted after the operator lowers it. Any other actor
-    /// gets the ceiling.
     fn actor_depth_ceiling(
         &self,
         realm_id: &RealmId,
@@ -18756,8 +14974,6 @@ impl EmbeddedIdentityEngine {
             .map_or(ceiling, |depth| depth.min(ceiling)))
     }
 
-    /// Refuses an agent `max_delegation_depth` outside `1` to the configured
-    /// act-chain ceiling (`security.max_act_chain_depth`).
     fn check_delegation_depth(&self, depth: u8) -> Result<(), IdentityError> {
         let ceiling = self.config.max_act_chain_depth;
         if depth == 0 || depth > ceiling {
@@ -18789,21 +15005,13 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-/// Generates and stores a new OTP then dispatches the SMS.
 impl EmbeddedIdentityEngine {}
 
-/// Classifies a PHC-formatted hash string into a [`PasswordAlgorithm`].
-///
-/// Used by `import_user` to tag an externally supplied hash. Returns
-/// `None` for prefixes this code base does not know how to verify, so
-/// the caller can fail fast rather than storing an unverifiable
-/// credential.
 fn classify_phc_algorithm(phc: &str) -> Option<crate::identity::credentials::PasswordAlgorithm> {
     use crate::identity::credentials::PasswordAlgorithm;
     if phc.starts_with("$argon2id$") {
         Some(PasswordAlgorithm::Argon2id)
     } else if phc.starts_with("$2a$") || phc.starts_with("$2b$") || phc.starts_with("$2y$") {
-        // `$2y$` is PHP's name for `$2b$`; `verify_hash` accepts all three (#703).
         Some(PasswordAlgorithm::Bcrypt)
     } else if phc.starts_with("$scrypt$") {
         Some(PasswordAlgorithm::Scrypt)
@@ -18815,12 +15023,6 @@ fn classify_phc_algorithm(phc: &str) -> Option<crate::identity::credentials::Pas
 }
 
 impl EmbeddedIdentityEngine {
-    /// Removes every federated link of `user_id`, auditing each removal as
-    /// `federation_account_unlinked` with the reason. Used when a
-    /// `PendingVerification` account's address is verified outside the
-    /// browser that performed the federated login which created it
-    /// (GA audit round 3, G-3): the address owner activates the account, and
-    /// the upstream identity that named their address does not come with it.
     fn drop_federated_links_on_verification(
         &self,
         realm_id: &RealmId,
@@ -18861,13 +15063,6 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    /// Creates a session derived from another one — the token session of an
-    /// authorization-code exchange or a device grant. It records `mfa_proof`,
-    /// the proof the authorizing session made, and passes every check
-    /// `create_session` makes except the second-factor gates, which that
-    /// session already cleared (GA audit round 3, D-7). It used to be created
-    /// with `MfaProof::Inherited`, which later gates read as a proved factor
-    /// whatever the authorizing session had proved.
     pub(crate) fn create_derived_session(
         &self,
         realm_id: &RealmId,
@@ -18885,9 +15080,7 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    /// `create_session`, with the second-factor gates skipped for a
-    /// `derived` session (see [`Self::create_derived_session`]).
-    #[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+    #[allow(clippy::too_many_lines)]
     fn create_session_gated(
         &self,
         realm_id: &RealmId,
@@ -18897,13 +15090,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        // The realm's `cidr_policy` binds every path that ends in a session,
-        // not only the web password form that used to be its one reader
-        // (GA audit M13): magic links, passkeys,
-        // federation and SAML all authenticate too.
         self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
 
-        // A-24: enforce per-realm total session quota before writing.
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_sessions {
@@ -18913,36 +15101,13 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // A derived session (a code exchange, a device grant) cleared these
-        // gates when the session that authorized it was created; it records
-        // that session's proof and is not judged again (GA audit round 3, D-7).
         if !derived {
-            // Enforce the mfa_required policy on factor **use** (audit 2026-08-28
-            // §4.18#3). The old gate asked whether the user had a factor enrolled,
-            // so federation, the ROPC grant and the device grant — none of which
-            // run a challenge — issued sessions to MFA-required users on the
-            // strength of the enrolment alone. The caller now states what this
-            // ceremony proved; `MfaProof::None` is the default, so a path that says
-            // nothing is refused.
-            //
-            // One resolver decides (spec `mfa-policy`): the realm, the user's
-            // organizations and roles. A client's own requirement is checked
-            // where the client is known — the authorize and device gates.
             if !context.mfa_proof.satisfies_mfa_required()
                 && self.effective_mfa_requirement(realm_id, user_id, None)?
             {
                 return Err(IdentityError::MfaRequired);
             }
 
-            // Enforce `webauthn_required` on factor **use** too (audit 2026-08-28
-            // §4.18#3, task 25.26). Task 20.14 wired the key only into the
-            // enrolment interceptor (`inject_enroll_mfa_if_needed`), which asks
-            // whether the account *holds* a passkey. Once it did, the login could
-            // still be completed with TOTP, a recovery code or an OTP, so an
-            // operator who turned the key on after a phishing incident got a
-            // passkey sitting unused in the account and no phishing resistance on
-            // the wire. Only `MfaProof::ProvedWebAuthn` — a WebAuthn assertion
-            // that proved user verification — clears this.
             if !context.mfa_proof.satisfies_webauthn_required() {
                 if let Ok(Some(realm)) = self.get_realm(realm_id) {
                     if realm.config().webauthn_required.unwrap_or(false) {
@@ -18952,10 +15117,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Ensure the user exists and is permitted to start a session.
-        // Unverified users must complete the email-verification flow first;
-        // disabled users are blocked entirely (distinguished from
-        // `UserNotFound` because an operator deliberately disabled them).
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
@@ -18966,14 +15127,6 @@ impl EmbeddedIdentityEngine {
         }
 
         if !derived {
-            // A second factor the USER holds binds on every login path, whatever
-            // the realm's policy (GA audit B4/B5). The gates above read realm
-            // policy only, so a magic link, a federated login or a password
-            // login that never challenged an enrolled TOTP, OTP or passkey opened
-            // a full session: the factor existed to stop exactly that. Every path
-            // that proves a factor says so in `mfa_proof`; a path that proved
-            // nothing is refused for a user who holds one, and must send the user
-            // to the factor's challenge instead.
             match context.mfa_proof {
                 crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
                 crate::identity::MfaProof::None => {
@@ -18981,8 +15134,6 @@ impl EmbeddedIdentityEngine {
                         return Err(IdentityError::MfaRequired);
                     }
                 }
-                // An email OTP proved the email-OTP factor; it still owes any
-                // other factor the user enrolled.
                 crate::identity::MfaProof::EmailOtp => {
                     if self
                         .held_second_factors(realm_id, user_id)?
@@ -18991,8 +15142,6 @@ impl EmbeddedIdentityEngine {
                         return Err(IdentityError::MfaRequired);
                     }
                 }
-                // A UV-less passkey used the passkey the account holds; it still
-                // owes any other factor the user enrolled.
                 crate::identity::MfaProof::PasskeyPossession => {
                     if self
                         .held_second_factors(realm_id, user_id)?
@@ -19004,15 +15153,11 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Enforce per-realm concurrent session limit when configured.
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(limit) = realm.config().max_concurrent_sessions {
                 let policy = realm.config().session_over_limit_policy.clone();
                 let lock_key = format!("{}:{}", realm_id.as_uuid(), user_id.as_uuid());
 
-                // Acquire per-user lock — serializes the count-check + create
-                // sequence to prevent TOCTOU races under concurrent logins.
-                // INVARIANT: inner guard held only across the sync session count-check + write window; no .await in scope.
                 let user_lock =
                     advisory_lock::AdvisoryLock::acquire(&self.session_limit_locks, &lock_key);
                 let _guard = user_lock
@@ -19020,9 +15165,6 @@ impl EmbeddedIdentityEngine {
                     .expect("session_limit_locks user lock poisoned");
 
                 let now = self.clock.now();
-                // Use a large-but-safe limit (u32::MAX avoids the take(limit+1)
-                // overflow that usize::MAX would cause inside list_sessions_by_user).
-                // Use max page limit to get all sessions; the engine now counts via total.
                 let page = self.list_sessions_by_user(
                     realm_id,
                     user_id,
@@ -19032,14 +15174,6 @@ impl EmbeddedIdentityEngine {
                 let active = live.len() as u32;
 
                 if active >= limit {
-                    // `evicted` is the count that actually succeeded, and
-                    // `required` the count the limit needs (task 24.1). They
-                    // used to be the same number: the loop below discarded
-                    // every `revoke_session` error, audited the number of
-                    // *attempts* as `"evicted"`, and let the new session
-                    // through. A failing revocation therefore took the realm
-                    // over `max_concurrent_sessions` while the audit log said
-                    // the limit had been enforced.
                     let (evicted, required) = match &policy {
                         SessionLimitPolicy::RejectNew => {
                             let ctx = AuditContext {
@@ -19098,9 +15232,6 @@ impl EmbeddedIdentityEngine {
                         &user_id.as_uuid().to_string(),
                     )?;
 
-                    // Fail closed. Admitting the new session here is the whole
-                    // defect: the limit exists to cap concurrent sessions, and
-                    // an eviction that did not happen does not make room.
                     if evicted < required {
                         return Err(IdentityError::SessionLimitExceeded { limit, active });
                     }
@@ -19108,17 +15239,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        // Capture per-realm lifecycle timeouts once and embed them in the
-        // session record so hot-path get_session avoids a realm lookup (A-18).
-        //
-        // `session_ttl_micros` is captured in the same lookup (task 25.25). It
-        // is the landing field for `auth.session_ttl` and
-        // `realms.<name>.session_ttl`, both of which parsed, validated, reached
-        // `RealmConfig` — and were then never read: every session expired on
-        // the compiled-in 24 h `SessionConfig::default()`, which `main.rs` never
-        // overrides either. An operator who shortened a realm's session
-        // lifetime got a clean boot, a clean `config validate` and 24 h
-        // sessions. Widening the liveness registry to `auth.*` is what found it.
         let (idle_timeout_secs, absolute_timeout_secs, realm_session_ttl_micros) =
             if let Ok(Some(realm)) = self.get_realm(realm_id) {
                 (
@@ -19130,18 +15250,8 @@ impl EmbeddedIdentityEngine {
                 (None, None, None)
             };
 
-        // Generate session
-        //
-        // 22.27 (audit 2026-08-28 §4.25#5): the session ID is an unguessable
-        // handle, so it is drawn with a full 128 bits rather than
-        // `SessionId::generate()`'s UUID v4, which reserves the version nibble
-        // and the variant bits and carries only 122. It is still a `Uuid`, so
-        // storage keys, cookie encoding, and the wire shape are unchanged.
         let session_id = SessionId::new(crate::core::random_secret_uuid());
         let now = self.clock.now();
-        // A realm's own `session_ttl` wins; the engine-wide default is the
-        // fallback. A non-positive stored value is ignored rather than honoured:
-        // it would expire the session before it was written.
         let ttl_micros = realm_session_ttl_micros
             .filter(|t| *t > 0)
             .unwrap_or(self.config.session.ttl_micros);
@@ -19156,20 +15266,6 @@ impl EmbeddedIdentityEngine {
             absolute_timeout_secs,
         );
 
-        // ── Merged write: session + index + audit event → 1 WAL record (HEA-1954) ──
-        //
-        // Build the session and index KV pairs, then pass them alongside the
-        // audit KV pairs via `with_pending_append`'s closure so that all writes
-        // land in a single `enqueue_batch` call — one fsync, one WAL record.
-        //
-        // Failure model:
-        //  • MergedAppendNotSupported → non-embedded audit engine; fall back to
-        //    the two-record path (session write + separate audit append).
-        //  • Other Err → audit setup failed before enqueue; session not written.
-        //    SessionCreated is LogOnly so we write the session alone and attempt
-        //    a standalone audit append.
-        //  • Ok + await failure → both session and audit failed together; return
-        //    storage error.
         let session_bytes = Self::serialize_session(&session)?;
         let id_key = keys::encode_session_id(session.id());
         let user_session_key = keys::encode_user_session(user_id, &session_id);
@@ -19178,8 +15274,6 @@ impl EmbeddedIdentityEngine {
             (keys::encode_live_session(&session_id), Vec::new()),
             (user_session_key, Vec::new()),
         ];
-        // The created-time indexes change only at create and removal, never
-        // at a refresh (#847).
         session_kvs.extend(Self::session_created_index_puts(&session));
 
         let session_audit_ctx = AuditContext {
@@ -19203,7 +15297,6 @@ impl EmbeddedIdentityEngine {
         let merged = self.audit.with_pending_append(
             &audit_request,
             Box::new(move |audit_kvs| {
-                // Combine session KV pairs with audit KV pairs in a single batch.
                 let mut combined = session_kvs;
                 combined.extend_from_slice(audit_kvs);
                 storage_for_enqueue.enqueue_batch(&realm_id_for_enqueue, &combined)
@@ -19226,7 +15319,6 @@ impl EmbeddedIdentityEngine {
                 dur.map_err(Self::storage_err)?;
             }
             Err(crate::audit::AuditError::MergedAppendNotSupported) => {
-                // Non-embedded audit engine: two-record fallback (HEA-1945 behaviour).
                 let user_session_key = keys::encode_user_session(user_id, &session_id);
                 let mut index = vec![(user_session_key, Vec::new())];
                 index.extend(Self::session_created_index_puts(&session));
@@ -19240,8 +15332,6 @@ impl EmbeddedIdentityEngine {
                 )?;
             }
             Err(e) => {
-                // Audit setup failed before the enqueue; session not yet written.
-                // SessionCreated is LogOnly: write session without merged audit.
                 tracing::warn!(
                     error = %e,
                     "audit pre-enqueue failed for SessionCreated (LogOnly); \
@@ -19260,8 +15350,6 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    /// The user's current required-action generation (`0` until the first
-    /// revocation). See [`keys::encode_ra_generation`].
     pub(crate) fn ra_generation(
         &self,
         realm_id: &RealmId,
@@ -19276,10 +15364,6 @@ impl EmbeddedIdentityEngine {
             .map_or(0, u64::from_le_bytes))
     }
 
-    /// Ends every required-action flow under way for `user_id` by bumping
-    /// the user's required-action generation (GA audit round 3, D-2). Called
-    /// whenever one of the user's sessions is revoked. Serialised per user so
-    /// two concurrent bumps cannot both write the same successor.
     pub(crate) fn bump_ra_generation(
         &self,
         realm_id: &RealmId,
@@ -19293,9 +15377,6 @@ impl EmbeddedIdentityEngine {
         let _guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A user that does not exist has no flow to end, and a row written
-        // for it would name a user that is gone (GA sweep 4 round 2):
-        // `revoke_all_user_sessions` accepts any user id.
         if self.get_user(realm_id, user_id)?.is_none() {
             return Ok(());
         }
@@ -19309,8 +15390,6 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    /// Deletes the user's required-action generation row; `true` when one
-    /// was there. Serialised with [`Self::bump_ra_generation`].
     fn delete_ra_generation(
         &self,
         realm_id: &RealmId,
@@ -19338,12 +15417,10 @@ impl EmbeddedIdentityEngine {
         Ok(existed)
     }
 
-    /// Returns the current session-version for `session_id`, or `1` if not tracked.
     pub(crate) fn get_session_sv(&self, realm_id: &RealmId, session_id: &SessionId) -> u64 {
         self.sv_store.get_version(realm_id, session_id).unwrap_or(1)
     }
 
-    /// Bumps session versions for all active sessions of `user_id`.
     pub(crate) fn bump_user_sv_inner(
         &self,
         realm_id: &RealmId,
@@ -19354,7 +15431,6 @@ impl EmbeddedIdentityEngine {
             .bump_user_sessions(realm_id, user_id, retention_secs)
     }
 
-    /// Returns the sv `delta_retention_seconds` config for a realm, or 3600 as default.
     pub(crate) fn sv_retention_secs(&self, realm_id: &RealmId) -> u64 {
         self.get_realm(realm_id)
             .ok()
@@ -19396,89 +15472,46 @@ mod tests {
     use crate::identity::RealmConfig;
     use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-    /// Refresh-rotation family coverage, revocation lost-update races and the
-    /// consent cascade (audit 2026-08-28 §4.16#2, #6, #7, #10, #11).
     mod refresh_races;
 
-    /// AAT validation checks every chain link against its minted record.
     mod aat_chain_links;
-    /// `security.max_act_chain_depth` bounds validation, exchange and agents.
     mod act_chain_ceiling;
-    /// A request past `expires_at` with no decision reads `Expired` (#632).
     mod approval_expiry;
-    /// A delegation whose audit record fails to write issues no token (#621).
     mod delegation_audit_required;
-    /// A revoke racing an onward exchange cannot leave the onward token alive.
     mod delegation_revoke_race;
 
-    /// Hot-path epoch reconciliation: debounced storage reads, bounded staleness.
     mod epoch_sync_debounce;
-    /// A node that joins a running cluster waits for its start-up window
-    /// with no deadline (cluster-membership-changes 3.5); a node that leads
-    /// while its reads are fenced waits in either window (#983); a start-up
-    /// read fenced after the window opened is waited out too (#991).
     mod join_window;
-    /// A node whose storage serves no reads accepts no credential, also
-    /// from a warm cache (cluster-read-fencing V2).
     mod read_fence;
 
-    /// Every spelling of a resource reads the one consent record (G6).
     mod authorize_resource_consent;
-    /// A bulk import shares each fsync among many users (#536).
     mod bulk_import;
-    /// A client assertion's `aud` must name the realm's issuer.
     mod client_assertion_audience;
-    /// `private_key_jwt` assertion-JTI replay markers carry an expiry and are swept.
     mod client_assertion_jti;
-    /// A presented assertion field is a `private_key_jwt` attempt, never ignored.
     mod client_assertion_presence;
-    /// `client_credentials` authenticates before revealing existence or grants.
     mod client_credentials_oracle;
-    /// The persisted control epoch is bumped atomically and never moves back.
     mod control_epoch;
-    /// Control-cache reloads: lock-free validation, retries, ordering, coverage.
     mod control_reload;
-    /// Login abuse resistance: realm-cost dummy verify, breach check before
-    /// registration writes, single-use required-action tokens (GA audit).
     mod ga_login_hardening;
-    /// An RS256 client's realm key is checked before an overwrite deletes it.
     mod import_client_rs256_key;
-    /// Tokens with the prefixed IDs of releases before 4.0 stay valid.
     mod legacy_prefixed_ids;
-    /// A cross-realm migration lists the source users with one walk (#644).
     mod migration_user_walk;
-    /// A PAR `request_uri` is consumed exactly once under concurrency.
     mod par_consume_race;
-    /// The admin password email: set-password and reset links.
     mod password_email;
-    /// A refresh-token grant is one durable write; a refused one leaves its
-    /// token redeemable (#890).
     mod refresh_durable_write;
-    /// A retiring key is checked by the kid its material produces, not its label.
     mod retiring_key_import_kid;
-    /// Concurrent revocations survive a racing control-cache reload.
     mod revocation_reload_races;
-    /// A signing-key rotation lands in one atomic storage batch.
     mod rotation_atomicity;
-    /// Each user write puts a search outbox entry; the merger builds the index (#644).
     mod search_index_merge;
-    /// PKCE challenge and refresh-token hash compare in constant time.
     mod secret_compare;
-    /// The realm session list pages in created-time order (#847).
     mod session_created_index;
-    /// A session-cache fill never resurrects a session revoked while it ran.
     mod session_fill_race;
-    /// The realm session list and the timeout sweep read live sessions only (#644).
     mod session_list_reads;
-    /// A session revocation is never undone by a racing refresh or create.
     mod session_rmw_race;
     mod stale_read_single_use;
-    /// A user-list page reads one page of records, not the realm (#644).
     mod user_list_reads;
     mod user_search_index;
 
-    /// Stub HIBP transport for unit tests — always reports passwords as not compromised.
-    /// Prevents unit tests from making real network calls when HIBP is default-on.
     struct NeverPwnedStub;
     impl HibpTransport for NeverPwnedStub {
         fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
@@ -19511,14 +15544,6 @@ mod tests {
         (dir, engine, clock)
     }
 
-    // ===== #445: expired sessions are deleted =====
-
-    /// A sign-in writes a session row and a user-index row. Before #445 only
-    /// deleting the user removed them, so every sign-in left both behind for
-    /// good and the stored data grew with every sign-in ever made. The cleanup
-    /// sweep now deletes a session an hour after it expires: a refresh that
-    /// extends a session writes it back within one request, so by then
-    /// nothing can extend it.
     #[test]
     fn the_cleanup_sweep_deletes_a_session_an_hour_after_it_expires() {
         let (_dir, engine, clock) = setup_engine();
@@ -19556,18 +15581,6 @@ mod tests {
         );
     }
 
-    // ===== 22.2: per-code / per-token advisory-lock map reclamation =====
-
-    /// `code_exchange_locks` and `token_redemption_locks` are keyed by a value
-    /// an unauthenticated caller controls the cardinality of — one entry per
-    /// distinct authorization code and per distinct magic-link / reset token
-    /// ever presented, valid or not. Nothing ever removed an entry, so the maps
-    /// grew for the life of the process (audit 2026-08-28 §4.3#4).
-    ///
-    /// Reclamation is by refcount, not by capacity: the entry is dropped when
-    /// the last holder releases it, so a lock another task is already holding
-    /// (or is about to take, having cloned the handle under the map lock) is
-    /// never removed out from under it.
     #[test]
     fn advisory_lock_maps_do_not_grow_without_bound() {
         let (_dir, engine, _clock) = setup_engine();
@@ -19602,9 +15615,6 @@ mod tests {
         );
     }
 
-    /// The reclamation must not evict an entry a second holder still needs:
-    /// two handles to the same key must resolve to the *same* mutex, and the
-    /// entry must survive until both are dropped.
     #[test]
     fn advisory_lock_entry_survives_while_another_holder_exists() {
         let (_dir, engine, _clock) = setup_engine();
@@ -19636,13 +15646,6 @@ mod tests {
         );
     }
 
-    /// `grant_family_locks`, `approval_locks` and `txn_locks` had the same
-    /// insert-only shape as the maps above. Every login creates a grant
-    /// family, and every refresh, revocation and consent cascade takes its
-    /// lock, so `grant_family_locks` gained one entry per login and kept it
-    /// for the life of the process: about 150–200 bytes per login, without
-    /// a bound (#445). Approval requests and transactions grew the other two
-    /// the same way.
     #[test]
     fn per_family_approval_and_txn_lock_maps_do_not_grow_without_bound() {
         let (_dir, engine, _clock) = setup_engine();
@@ -19673,14 +15676,7 @@ mod tests {
         );
     }
 
-    // ===== HEA-2096: signing-key cache-miss vs. rotation race =====
-
-    /// A one-shot rendezvous the [`GatedStorage`] decorator uses to park a
-    /// cache-miss `get` for one specific storage key, letting the test drive a
-    /// rotation into the exact window between the storage read and the cache
-    /// insert.
     struct RotationGate {
-        /// The storage key whose `get` should trip the gate; `None` once fired.
         armed_key: std::sync::Mutex<Option<Vec<u8>>>,
         reached: std::sync::Mutex<bool>,
         reached_cv: std::sync::Condvar,
@@ -19699,13 +15695,10 @@ mod tests {
             }
         }
 
-        /// Arms the gate to fire on the next `get` of `key`.
         fn arm(&self, key: Vec<u8>) {
             *self.armed_key.lock().expect("armed_key lock") = Some(key);
         }
 
-        /// Called from the decorator's `get`. If `key` is the armed key, fires
-        /// once: signals the driver and blocks until [`release`](Self::release).
         fn maybe_trip(&self, key: &[u8]) {
             let hit = {
                 let mut armed = self.armed_key.lock().expect("armed_key lock");
@@ -19727,7 +15720,6 @@ mod tests {
             }
         }
 
-        /// Blocks until a reader has parked at the gate.
         fn wait_reached(&self) {
             let mut r = self.reached.lock().expect("reached lock");
             while !*r {
@@ -19735,16 +15727,12 @@ mod tests {
             }
         }
 
-        /// Releases the parked reader.
         fn release(&self) {
             *self.release.lock().expect("release lock") = true;
             self.release_cv.notify_all();
         }
     }
 
-    /// Storage decorator that parks a single, specific `get` on a [`RotationGate`]
-    /// so a test can interleave a rotation with a signing-key cache-miss fill.
-    /// Every other operation delegates straight through.
     struct GatedStorage {
         inner: Arc<dyn StorageEngine>,
         gate: Arc<RotationGate>,
@@ -19756,8 +15744,6 @@ mod tests {
             realm_id: &RealmId,
             key: &[u8],
         ) -> Result<Option<Vec<u8>>, crate::storage::StorageError> {
-            // Read the value first so the parked reader observes the
-            // pre-rotation (outgoing) key, then park before returning.
             let val = self.inner.get(realm_id, key)?;
             self.gate.maybe_trip(key);
             Ok(val)
@@ -19835,30 +15821,21 @@ mod tests {
         (dir, engine, gate)
     }
 
-    /// Regression for HEA-2096: a rotation that lands between a signing-key
-    /// cache miss's storage read and its insert must NOT leave the just-retired
-    /// key cached as the realm's active signing key. The epoch guard forces the
-    /// racing reader to discard its stale insert.
     #[test]
     fn signing_key_cache_miss_racing_rotation_discards_stale_key() {
         let (_dir, engine, gate) = setup_engine_gated();
         let engine = Arc::new(engine);
         let realm = create_test_realm(&engine);
 
-        // The key in use before the rotation.
         let old_kid = engine
             .get_or_load_realm_signing_key(&realm)
             .expect("load active key")
             .key_id()
             .to_string();
 
-        // Force the reader down the cache-miss path and arm the gate on the
-        // signing-key storage read.
         engine.realm_signing_keys.remove(&realm);
         gate.arm(keys::encode_realm_signing_key(&realm));
 
-        // Reader: reads the outgoing key from storage, then parks at the gate
-        // before it can publish — exactly the get-miss-load-insert window.
         let reader_engine = Arc::clone(&engine);
         let reader_realm = realm.clone();
         let reader = std::thread::spawn(move || {
@@ -19869,13 +15846,11 @@ mod tests {
                 .to_string()
         });
 
-        // Rotate only once the reader is parked mid-load.
         gate.wait_reached();
         engine
             .rotate_realm_signing_key(&realm, 3600)
             .expect("rotate");
 
-        // Let the parked reader finish its (now-stale) publish attempt.
         gate.release();
         let reader_kid = reader.join().expect("reader join");
         assert_eq!(
@@ -19883,8 +15858,6 @@ mod tests {
             "reader returns the key it read, which was live at read time"
         );
 
-        // The stale insert must not have survived: the cache holds either
-        // nothing (reader discarded it) or the rotated key — never the old kid.
         let cached_after = engine
             .realm_signing_keys
             .get(&realm)
@@ -19895,7 +15868,6 @@ mod tests {
             "raced rotation must not leave the retired key cached as active"
         );
 
-        // And a fresh resolve returns the rotated active key.
         let resolved = engine
             .get_or_load_realm_signing_key(&realm)
             .expect("post-rotation load")
@@ -19907,13 +15879,6 @@ mod tests {
         );
     }
 
-    // ===== HEA-2097: claims-cache flush-vs-in-flight-verify TOCTOU =====
-
-    /// Regression for HEA-2097 (guard, deterministic): an insert that carries a
-    /// generation captured *before* a `flush_token_claims_cache` must discard
-    /// itself, while an insert carrying the *current* generation must land.
-    /// This pins the exact ordering — a raced insert lands after the flush yet
-    /// leaves the cache empty — without depending on thread scheduling.
     #[test]
     fn claims_cache_insert_with_stale_generation_is_discarded() {
         let (_dir, engine, clock) = setup_engine();
@@ -19929,8 +15894,6 @@ mod tests {
         let token = pair.access_token();
         let key = EmbeddedIdentityEngine::token_cache_hash(token).expect("token hash");
 
-        // The verified-but-not-yet-memoized claims an in-flight validate_token
-        // holds, and the generation it snapshotted before its verify.
         let claims = Arc::new(
             engine
                 .verify_token_signature_for_realm(&realm, token)
@@ -19938,18 +15901,14 @@ mod tests {
         );
         let gen_before = engine.token_claims_cache_generation();
 
-        // A racing rotation/delete flushes the claims cache first.
         engine.flush_token_claims_cache();
 
-        // The now-stale insert must be dropped: the token is not re-memoized.
         engine.token_claims_cache_insert(key, Arc::clone(&claims), gen_before);
         assert!(
             engine.token_claims_cache.get(&key).is_none(),
             "an insert carrying a pre-flush generation must be discarded"
         );
 
-        // Non-vacuous control: an insert with the current generation lands, so
-        // the guard rejects only stale inserts rather than everything.
         let gen_now = engine.token_claims_cache_generation();
         engine.token_claims_cache_insert(key, Arc::clone(&claims), gen_now);
         assert!(
@@ -19958,12 +15917,6 @@ mod tests {
         );
     }
 
-    /// Regression for HEA-2097 (end-to-end): verify a token under the active
-    /// key, run an emergency `grace: 0` rotation (which flushes the claims
-    /// cache and immediately retires the old key), then let the in-flight
-    /// validation's stale insert land. The token MUST be rejected on the next
-    /// validation — without the generation guard the stale insert would
-    /// re-memoize it and it would keep passing until its own `exp`.
     #[test]
     fn stale_insert_after_grace0_rotation_does_not_resurrect_token() {
         let (_dir, engine, clock) = setup_engine();
@@ -19979,8 +15932,6 @@ mod tests {
         let token = pair.access_token().to_string();
         let key = EmbeddedIdentityEngine::token_cache_hash(&token).expect("token hash");
 
-        // In-flight validate_token: snapshot the generation, then verify under
-        // the still-active key (via_retiring_key = false, so it would cache).
         let gen_before = engine.token_claims_cache_generation();
         let claims = Arc::new(
             engine
@@ -19988,20 +15939,14 @@ mod tests {
                 .expect("verify under active key"),
         );
 
-        // Emergency rotation: retires the old key with a zero grace window and
-        // flushes the claims cache.
         engine
             .rotate_realm_signing_key(&realm, 0)
             .expect("grace-0 rotation");
 
-        // The validation's now-stale insert lands *after* the flush.
         engine.token_claims_cache_insert(key, Arc::clone(&claims), gen_before);
 
-        // Advance so the retiring key's deadline is strictly in the past.
         clock.advance(1_000_000);
 
-        // Next validation must reject: the old key is retired-and-expired, the
-        // new key never signed this token, and the stale insert was discarded.
         let err = engine
             .validate_token(&realm, &token)
             .expect_err("token must be rejected after a grace-0 rotation");
@@ -20014,8 +15959,6 @@ mod tests {
             "the stale insert must not have resurrected the token in the cache"
         );
     }
-
-    // ===== Scenario 1: Create user with required fields succeeds =====
 
     #[test]
     fn create_user_with_required_fields_succeeds() {
@@ -20066,8 +16009,6 @@ mod tests {
 
         assert_ne!(user1.id(), user2.id());
     }
-
-    // ===== Scenario 2: Read user by ID and by email =====
 
     #[test]
     fn read_user_by_id_returns_correct_record() {
@@ -20137,8 +16078,6 @@ mod tests {
         assert!(result.is_none());
     }
 
-    // ===== Scenario 3: Update user persists changes =====
-
     #[test]
     fn update_user_persists_changes() {
         let (_dir, engine, clock) = setup_engine();
@@ -20155,7 +16094,7 @@ mod tests {
             )
             .expect("create");
 
-        clock.advance(1_000_000); // advance 1 second
+        clock.advance(1_000_000);
 
         let updated = engine
             .update_user(
@@ -20169,11 +16108,10 @@ mod tests {
             .expect("update");
 
         assert_eq!(updated.display_name(), "Alice Smith");
-        assert_eq!(updated.email(), "alice@example.com"); // unchanged
-        assert_eq!(updated.created_at(), created.created_at()); // unchanged
-        assert!(updated.updated_at() > created.updated_at()); // advanced
+        assert_eq!(updated.email(), "alice@example.com");
+        assert_eq!(updated.created_at(), created.created_at());
+        assert!(updated.updated_at() > created.updated_at());
 
-        // Verify persistence
         let fetched = engine
             .get_user(&realm, created.id())
             .expect("get")
@@ -20210,13 +16148,11 @@ mod tests {
             )
             .expect("update");
 
-        // Old email should not resolve
         let old_lookup = engine
             .get_user_by_email(&realm, "old@example.com")
             .expect("get");
         assert!(old_lookup.is_none());
 
-        // New email should resolve
         let new_lookup = engine
             .get_user_by_email(&realm, "new@example.com")
             .expect("get")
@@ -20256,8 +16192,6 @@ mod tests {
 
     #[test]
     fn disabling_user_revokes_all_sessions() {
-        // Security: disabling a user must immediately invalidate existing
-        // sessions so JWT holders cannot continue operating past the disable.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
@@ -20272,7 +16206,6 @@ mod tests {
             )
             .expect("create user");
 
-        // Create two sessions for this user.
         engine
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("create session 1");
@@ -20291,7 +16224,6 @@ mod tests {
             "expected 2 active sessions before disable"
         );
 
-        // Disable the user.
         engine
             .update_user(
                 &realm,
@@ -20306,9 +16238,6 @@ mod tests {
         let after = engine
             .list_sessions_by_user(&realm, user.id(), &page_all)
             .expect("list after");
-        // list_sessions_by_user includes revoked sessions (index is kept for
-        // audit); verify each session is marked revoked rather than asserting
-        // count == 0.
         assert_eq!(
             after.items.len(),
             2,
@@ -20331,8 +16260,6 @@ mod tests {
         assert!(matches!(err, IdentityError::UserNotFound));
     }
 
-    // ===== Scenario 4: Delete user removes record =====
-
     #[test]
     fn delete_user_removes_record() {
         let (_dir, engine, _clock) = setup_engine();
@@ -20351,11 +16278,9 @@ mod tests {
 
         engine.delete_user(&realm, created.id()).expect("delete");
 
-        // Should not be found by ID
         let by_id = engine.get_user(&realm, created.id()).expect("get");
         assert!(by_id.is_none());
 
-        // Should not be found by email
         let by_email = engine
             .get_user_by_email(&realm, "alice@example.com")
             .expect("get");
@@ -20391,8 +16316,6 @@ mod tests {
 
         engine.delete_user(&realm, created.id()).expect("delete");
 
-        // A-20: email is reserved for 90 days after deletion.
-        // Advance clock past the reservation window before re-creating.
         clock.advance(91 * 24 * 60 * 60 * 1_000_000);
 
         let new_user = engine
@@ -20408,8 +16331,6 @@ mod tests {
 
         assert_ne!(new_user.id(), created.id());
     }
-
-    // ===== Scenario 5: Duplicate email rejected =====
 
     #[test]
     fn duplicate_email_rejected() {
@@ -20509,8 +16430,6 @@ mod tests {
         assert!(matches!(err, IdentityError::DuplicateEmail));
     }
 
-    // ===== Adversarial: null bytes and unicode =====
-
     #[test]
     fn null_bytes_in_email_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -20552,7 +16471,6 @@ mod tests {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
-        // Create with decomposed é
         engine
             .create_user(
                 &realm,
@@ -20564,7 +16482,6 @@ mod tests {
             )
             .expect("create");
 
-        // Try to create with composed é — should be duplicate
         let err = engine
             .create_user(
                 &realm,
@@ -20577,8 +16494,6 @@ mod tests {
             .expect_err("should fail");
         assert!(matches!(err, IdentityError::DuplicateEmail));
     }
-
-    // ===== Adversarial: oversized input =====
 
     #[test]
     fn oversized_email_rejected() {
@@ -20617,8 +16532,6 @@ mod tests {
         assert!(matches!(err, IdentityError::InvalidInput { .. }));
     }
 
-    // ===== Cross-realm isolation =====
-
     #[test]
     fn cross_realm_isolation() {
         let (_dir, engine, _clock) = setup_engine();
@@ -20636,7 +16549,6 @@ mod tests {
             )
             .expect("create");
 
-        // Same email in different realm should succeed
         let alice_b = engine
             .create_user(
                 &realm_b,
@@ -20650,20 +16562,15 @@ mod tests {
 
         assert_ne!(alice.id(), alice_b.id());
 
-        // Can't see realm A's user from realm B
         let not_found = engine.get_user(&realm_b, alice.id()).expect("get");
         assert!(not_found.is_none());
     }
-
-    // ===== Send + Sync =====
 
     #[test]
     fn engine_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<EmbeddedIdentityEngine>();
     }
-
-    // ===== Credential Scenario 1: set_password + verify_password =====
 
     fn create_test_user(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> User {
         engine
@@ -20691,9 +16598,6 @@ mod tests {
 
     #[test]
     fn the_session_limit_lock_map_keeps_no_entry_after_the_lock_is_released() {
-        // #581: with `max_concurrent_sessions` set, each user who ever signed
-        // in kept one lock entry. The map must hold an entry only while a
-        // `create_session` holds the lock.
         let (_dir, engine, _clock) = setup_engine();
         let realm = engine
             .create_realm(&CreateRealmRequest {
@@ -20722,10 +16626,6 @@ mod tests {
         );
     }
 
-    /// Declares `scopes` in `realm`'s scope registry as bundles that grant no
-    /// permission, keeping the bundles already there. The registry refuses a
-    /// scope it does not define, so a fixture that mints a token with a
-    /// made-up scope declares it first.
     fn declare_test_scopes(engine: &EmbeddedIdentityEngine, realm: &RealmId, scopes: &[&str]) {
         let mut specs: Vec<crate::rbac::ScopeSpec> = engine
             .rbac
@@ -20753,11 +16653,6 @@ mod tests {
             .expect("declare scopes");
     }
 
-    /// Retires `realm` so `delete_realm` will accept it.
-    ///
-    /// The archival gate lives in `delete_realm` rather than in each protocol
-    /// adapter (audit 2026-08-28 §4.20#10), so a test that deletes a realm it
-    /// just created must archive it first, exactly as an operator would.
     fn archive_test_realm(engine: &EmbeddedIdentityEngine, realm_id: &RealmId) {
         engine
             .update_realm(
@@ -20827,7 +16722,6 @@ mod tests {
         let err = engine
             .verify_password(&realm, &UserId::generate(), &pw)
             .expect_err("should fail");
-        // Returns generic InvalidCredential to prevent user enumeration
         assert!(matches!(err, IdentityError::InvalidCredential { .. }));
     }
 
@@ -20841,29 +16735,9 @@ mod tests {
         let err = engine
             .verify_password(&realm, user.id(), &pw)
             .expect_err("should fail");
-        // Returns generic InvalidCredential to prevent credential enumeration
         assert!(matches!(err, IdentityError::InvalidCredential { .. }));
     }
 
-    // ===== 19.9 / 19.10: login timing must not depend on account state =====
-    //
-    // Audit 2026-08-28 §4.17#4 and §4.17#5 are the same oracle from two sides:
-    //
-    //   §4.17#4 — the absent-user dummy hash was built once from the ENGINE
-    //             base Argon2 config. A realm that tunes `password_memory_cost`
-    //             up hashed real credentials far more expensively than the
-    //             dummy, so "no such user" answered ~88 ms faster.
-    //   §4.17#5 — `check_rate_limit` returned RateLimited BEFORE any hashing,
-    //             so a locked (therefore EXISTING) account answered ~12 ms
-    //             faster than a nonexistent one.
-    //
-    // Both are asserted structurally, never by wall clock: the dummy hash must
-    // carry the realm's Argon2 parameters, and every arm must perform the same
-    // number of `verify_hash` calls before the outcome is decided.
-
-    /// Extracts `m=`, `t=` and `p=` from an Argon2 PHC string.
-    ///
-    /// Returns `(memory_cost_kib, time_cost, parallelism)`.
     fn argon2_params_of(phc: &str) -> (u32, u32, u32) {
         let params = phc.split('$').nth(3).expect("PHC params segment");
         let mut memory_kib = 0;
@@ -20901,16 +16775,6 @@ mod tests {
             .clone()
     }
 
-    // ===== 19.11: the OWASP Argon2id floor on the wire =====
-    //
-    // `password_memory_cost` / `password_time_cost` arrive both from
-    // `hearth.yaml` and from the realm create/update API. `config::validate`
-    // guards the YAML door; these guard the wire door, because the identity
-    // layer must not assume the protocol layer above it validated.
-
-    /// Builds an engine whose BASE credential config is the shipped production
-    /// default, which is what arms the per-realm floor. `setup_engine` uses
-    /// `fast_for_testing`, which deliberately opts out.
     fn setup_production_engine() -> (tempfile::TempDir, EmbeddedIdentityEngine) {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -20963,8 +16827,6 @@ mod tests {
 
     #[test]
     fn create_realm_refuses_a_lone_time_cost_that_drops_below_the_floor() {
-        // Only `time_cost` is overridden; memory resolves to the engine base
-        // (19456 KiB), which at t=1 is below the 47104-KiB one-pass set.
         let (_dir, engine) = setup_production_engine();
         let err = create_realm_with_argon2(&engine, None, Some(1))
             .expect_err("t=1 against the 19456-KiB base must be refused");
@@ -21004,37 +16866,17 @@ mod tests {
             matches!(&err, IdentityError::InvalidInput { reason } if reason.contains("OWASP")),
             "expected an InvalidInput naming OWASP, got: {err:?}"
         );
-        // And the refusal must not have been written.
         let stored = engine.get_realm(realm.id()).expect("get").expect("present");
         assert_eq!(stored.config().password_memory_cost, None);
     }
 
     #[test]
     fn a_test_engine_below_the_floor_does_not_enforce_it_on_realms() {
-        // `fast_for_testing` is itself below the floor; enforcing a production
-        // floor on realm overrides there would refuse the cheap parameters the
-        // whole suite (and the 19.9/19.10 timing tests below) depend on.
         let (_dir, engine, _clock) = setup_engine();
         create_realm_with_argon2(&engine, Some(1_024), Some(1))
             .expect("a fast_for_testing engine must not enforce the production floor");
     }
 
-    // ----- 22.25: client-authentication timing parity (§4.25#3) -----
-    //
-    // Measured by COUNTING verifications, never by wall clock. The property is
-    // structural: how much hashing happens must depend only on whether the
-    // caller presented a secret, never on whether the client exists or what
-    // type it is.
-    //
-    // 26.43 follow-up: a Hearth-GENERATED secret is stored as a SHA-256 digest,
-    // so the common arm is one fast verification and zero Argon2id runs, and
-    // the unknown / public arms must match THAT — an Argon2id dummy there
-    // would both reveal existence and keep the amplification on random ids.
-
-    /// Registers a confidential client whose secret the CALLER chose
-    /// (`RegisterClientRequest::client_secret`). Unknown entropy, so it is
-    /// stored as Argon2id — the same cost class as a legacy pre-fast-hash
-    /// secret.
     fn register_confidential_client(
         engine: &EmbeddedIdentityEngine,
         realm: &RealmId,
@@ -21056,8 +16898,6 @@ mod tests {
             .expect("register confidential client")
     }
 
-    /// Registers a confidential client with a Hearth-generated secret — what
-    /// `POST /register`, the console, and secret rotation produce.
     fn register_generated_client(
         engine: &EmbeddedIdentityEngine,
         realm: &RealmId,
@@ -21078,7 +16918,6 @@ mod tests {
         (client, secret)
     }
 
-    /// Runs `f`, returning `(argon2_verifications, fast_verifications)`.
     fn secret_work(f: impl FnOnce()) -> (u64, u64) {
         let slow = credentials::hash_verification_count();
         let fast = credentials::fast_secret_verification_count();
@@ -21089,7 +16928,6 @@ mod tests {
         )
     }
 
-    /// Reads a client's stored secret hash back out of storage.
     fn stored_secret_hash(
         engine: &EmbeddedIdentityEngine,
         realm: &RealmId,
@@ -21104,9 +16942,6 @@ mod tests {
             .to_string()
     }
 
-    /// The defect: an unknown `client_id` returned before any hashing while a
-    /// registered confidential client paid for a verification, so response
-    /// time over an unauthenticated endpoint said whether the client existed.
     #[test]
     fn unknown_and_registered_clients_hash_the_same_number_of_times() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21135,13 +16970,11 @@ mod tests {
         );
     }
 
-    /// A public client (no stored secret) must not be distinguishable from a
-    /// confidential one by how long a presented secret takes to reject.
     #[test]
     fn public_and_confidential_clients_hash_the_same_number_of_times() {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
-        let public = register_test_client(&engine, &realm); // client_secret: None
+        let public = register_test_client(&engine, &realm);
         let (confidential, _secret) = register_generated_client(&engine, &realm);
 
         let public_work = secret_work(|| {
@@ -21158,8 +16991,6 @@ mod tests {
         assert_eq!(public_work, (0, 1));
     }
 
-    /// The introspection endpoint's confidential-only twin keeps the same
-    /// rule on every arm, and never spends Argon2id on a fast client.
     #[test]
     fn confidential_only_auth_does_equal_fast_work_on_every_arm() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21182,8 +17013,6 @@ mod tests {
         }
     }
 
-    /// The other half of the rule: presenting no secret costs no hashing on
-    /// any arm, so the public-client token path stays off every hash.
     #[test]
     fn omitting_the_secret_costs_no_hashing_on_any_arm() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21208,10 +17037,6 @@ mod tests {
         }
     }
 
-    /// A caller-chosen (or pre-existing Argon2id) secret keeps verifying, on
-    /// the Argon2id path. That arm is slower than the fast arms — a known,
-    /// documented residual: we cannot prove such a secret is high-entropy, so
-    /// it cannot move to the fast hash, and cannot be silently re-hashed.
     #[test]
     fn caller_chosen_and_legacy_argon2_secrets_still_authenticate() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21228,12 +17053,9 @@ mod tests {
                 .is_ok());
         });
         assert_eq!(work, (1, 0));
-        // Not re-hashed on success: provenance is unprovable from the hash.
         assert!(stored_secret_hash(&engine, &realm, client.client_id()).starts_with("$argon2id$"));
     }
 
-    /// Correct credentials still authenticate, and wrong ones still do not —
-    /// the equalisation must not have loosened the decision.
     #[test]
     fn equalised_client_auth_still_decides_correctly() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21269,8 +17091,6 @@ mod tests {
             engine.authenticate_client(&realm, &unknown, None),
             Err(IdentityError::InvalidClientSecret)
         ));
-        // Public client: client_id alone suffices, and a stray secret is
-        // ignored exactly as before.
         assert!(engine
             .authenticate_client(&realm, public.client_id(), None)
             .is_ok());
@@ -21278,8 +17098,6 @@ mod tests {
             .authenticate_client(&realm, public.client_id(), Some("stray"))
             .is_ok());
     }
-
-    // ----- 26.43 follow-up: fast hashing for Hearth-generated secrets -----
 
     #[test]
     fn a_generated_secret_is_stored_in_the_fast_format() {
@@ -21322,9 +17140,6 @@ mod tests {
         );
     }
 
-    /// Rotation moves a client onto the fast format — including one whose
-    /// previous secret was a legacy Argon2id hash — and the new secret carries
-    /// 256 bits.
     #[test]
     fn regenerating_a_secret_produces_the_fast_format() {
         use base64::Engine as _;
@@ -21357,9 +17172,6 @@ mod tests {
         );
     }
 
-    // ----- 22.24: magic-link redemption honours registration_policy -----
-
-    /// Creates a realm whose `registration_policy` is `policy`.
     fn realm_with_registration_policy(
         engine: &EmbeddedIdentityEngine,
         policy: RegistrationPolicy,
@@ -21377,8 +17189,6 @@ mod tests {
             .clone()
     }
 
-    /// Requests a magic link for an address with no account and returns the
-    /// raw token.
     fn magic_link_for_unknown_address(
         engine: &EmbeddedIdentityEngine,
         realm: &RealmId,
@@ -21391,9 +17201,6 @@ mod tests {
             .to_string()
     }
 
-    /// The defect (§4.24#11): redeeming a magic link for an unknown address
-    /// created an account with no policy check at all, so a realm set to
-    /// `disabled` still grew accounts for anyone who could receive a link.
     #[test]
     fn magic_link_does_not_create_an_account_when_registration_is_disabled() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21417,8 +17224,6 @@ mod tests {
         );
     }
 
-    /// `invite_only` carries no invitation token through a magic link, so the
-    /// account must not appear either.
     #[test]
     fn magic_link_does_not_create_an_account_under_invite_only() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21436,7 +17241,6 @@ mod tests {
             .is_none());
     }
 
-    /// `domain_restricted` admits an allowed domain and refuses the rest.
     #[test]
     fn magic_link_respects_domain_restriction() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21467,7 +17271,6 @@ mod tests {
             .is_some());
     }
 
-    /// `open` keeps the documented just-in-time behaviour.
     #[test]
     fn magic_link_still_provisions_under_an_open_policy() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21485,8 +17288,6 @@ mod tests {
         assert_eq!(user.id(), &user_id);
     }
 
-    /// An *existing* user's magic link is unaffected by the policy — the
-    /// policy governs account creation, not sign-in.
     #[test]
     fn magic_link_for_an_existing_user_ignores_the_registration_policy() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21506,8 +17307,6 @@ mod tests {
             *user.id()
         );
     }
-
-    // ----- 19.9 -----
 
     #[test]
     fn dummy_hash_is_built_from_the_realms_argon2_parameters() {
@@ -21555,7 +17354,6 @@ mod tests {
         );
     }
 
-    /// #581: a deleted realm's dummy hash does not stay in memory.
     #[test]
     fn deleting_a_realm_drops_its_dummy_hash() {
         let (_dir, engine, _clock) = setup_engine();
@@ -21579,12 +17377,6 @@ mod tests {
         );
     }
 
-    /// Creates a realm with one user (so the audit engine caches the realm's
-    /// chain lock and HMAC key), deletes the realm, and returns whether the
-    /// audit engine still holds state for it.
-    ///
-    /// `background_threshold` picks the cascade branch: `usize::MAX` forces the
-    /// synchronous path, `0` forces the backgrounded one.
     async fn audit_holds_realm_state_after_delete(background_threshold: usize) -> bool {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -21617,8 +17409,6 @@ mod tests {
 
         archive_test_realm(&engine, &realm);
         engine.delete_realm(&realm).expect("delete realm");
-        // The backgrounded cascade is a spawned task with no `.await` in it;
-        // yield so it runs to completion on the current-thread runtime.
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
@@ -21626,8 +17416,6 @@ mod tests {
         audit.holds_realm_state(&realm)
     }
 
-    /// #609: a deleted realm's audit chain lock and HMAC key do not stay in
-    /// memory, on the synchronous cascade path.
     #[tokio::test]
     async fn deleting_a_realm_drops_its_audit_state() {
         assert!(
@@ -21636,7 +17424,6 @@ mod tests {
         );
     }
 
-    /// #609: the same on the backgrounded cascade path.
     #[tokio::test]
     async fn deleting_a_large_realm_drops_its_audit_state() {
         assert!(
@@ -21647,14 +17434,10 @@ mod tests {
 
     #[test]
     fn absent_user_hashes_exactly_once_on_a_tuned_realm() {
-        // The per-realm dummy hash must be memoised: computing it inside the
-        // login path would double the work and re-open the oracle from the
-        // other direction.
         let (_dir, engine, _clock) = setup_engine();
         let tuned = realm_with_argon2(&engine, 1024, 1);
         let pw = CleartextPassword::from_string("password12".to_string());
 
-        // Warm the cache the same way the first absent-user login would.
         let _ = engine.verify_password(&tuned, &UserId::generate(), &pw);
 
         let before = credentials::hash_verification_count();
@@ -21665,8 +17448,6 @@ mod tests {
             "an absent-user login must perform exactly one hash verification"
         );
     }
-
-    // ----- 19.10 -----
 
     #[test]
     fn locked_account_still_performs_the_password_hash() {
@@ -21711,7 +17492,6 @@ mod tests {
             let wrong = CleartextPassword::from_string(format!("wrong-{i}"));
             let _ = engine.verify_password(&realm, user.id(), &wrong);
         }
-        // Warm the realm's dummy-hash cache.
         let _ = engine.verify_password(&realm, &UserId::generate(), &pw);
 
         let a = credentials::hash_verification_count();
@@ -21746,8 +17526,6 @@ mod tests {
             let _ = engine.verify_password(&realm, user.id(), &wrong);
         }
 
-        // Running the hash before the lockout decision must not leak the
-        // verdict, and must not clear the lockout either.
         for _ in 0..2 {
             let result = engine.verify_password(&realm, user.id(), &pw);
             assert!(
@@ -21763,7 +17541,6 @@ mod tests {
         let realm = create_test_realm(&engine);
         let credless = create_test_user(&engine, &realm);
         let pw = CleartextPassword::from_string("password12".to_string());
-        // Warm the dummy-hash cache.
         let _ = engine.verify_password(&realm, &UserId::generate(), &pw);
 
         let a = credentials::hash_verification_count();
@@ -21778,8 +17555,6 @@ mod tests {
             "no-credential and absent-user arms must match"
         );
     }
-
-    // ===== Credential Scenario 3: Password change =====
 
     #[test]
     fn change_password_succeeds() {
@@ -21798,14 +17573,12 @@ mod tests {
             .change_password(&realm, user.id(), &old_for_change, &new_pw)
             .expect("change password");
 
-        // Old password should no longer verify
         let old_check = CleartextPassword::from_string("old-password".to_string());
         let result = engine
             .verify_password(&realm, user.id(), &old_check)
             .expect("verify old");
         assert!(!result, "old password should no longer verify");
 
-        // New password should verify
         let new_check = CleartextPassword::from_string("new-password".to_string());
         let result = engine
             .verify_password(&realm, user.id(), &new_check)
@@ -21831,7 +17604,6 @@ mod tests {
             .expect_err("should fail");
         assert!(matches!(err, IdentityError::InvalidCredential { .. }));
 
-        // Original password should still work
         let orig = CleartextPassword::from_string("real-password".to_string());
         let result = engine
             .verify_password(&realm, user.id(), &orig)
@@ -21839,14 +17611,8 @@ mod tests {
         assert!(result, "original password should still verify");
     }
 
-    // ===== Delete cascades to credentials =====
-
     #[test]
     fn delete_user_sweeps_rows_orphaned_by_a_fault_mid_cascade() {
-        // §4.20#8: the cascade deleted the primary record first, so a fault partway
-        // through left every remaining row unaddressable — `get_user` returned None
-        // and `delete_user` then refused with `UserNotFound`. Reproduce that state
-        // and require the retry to clear it.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -21857,7 +17623,6 @@ mod tests {
             .set_password(&realm, &user_id, &pw)
             .expect("set password");
 
-        // Simulate the old order's fault window: primary record gone, cascade rows left.
         engine
             .storage
             .delete(&realm, &keys::encode_user_id(&user_id))
@@ -21891,8 +17656,6 @@ mod tests {
 
     #[test]
     fn a_retried_delete_user_removes_the_required_action_generation() {
-        // GA sweep 4: the retry path (record already gone) swept every cascade
-        // row but left `ra:gen:{user}` — a key naming a deleted user.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -21927,14 +17690,11 @@ mod tests {
 
     #[test]
     fn a_retried_delete_user_whose_only_leftover_is_the_generation_removes_it() {
-        // A generation row is proof the user existed: the retry sweeps it even
-        // when every other row is already gone.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
         let user_id = user.id().clone();
         engine.delete_user(&realm, &user_id).expect("delete");
-        // A revocation that raced the delete wrote the row back.
         engine
             .storage
             .put(
@@ -21960,9 +17720,6 @@ mod tests {
 
     #[test]
     fn revoking_a_deleted_users_sessions_does_not_recreate_the_generation() {
-        // GA sweep 4 round 2: `revoke_all_user_sessions` bumped `ra:gen` for
-        // any user id, so revoking a deleted (or never-existing) user's
-        // sessions wrote a row naming a user that is gone.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -21987,7 +17744,6 @@ mod tests {
                 "no generation row for a user that does not exist"
             );
         }
-        // The control: a live user's revocation still bumps it.
         let live = create_test_user(&engine, &realm);
         let before = engine.ra_generation(&realm, live.id()).expect("read");
         engine
@@ -22001,8 +17757,6 @@ mod tests {
 
     #[test]
     fn delete_user_keeps_the_primary_record_until_the_cascade_finishes() {
-        // §4.20#8: the primary record is the only handle on the remaining rows, so
-        // it must be removed last — atomically with its email index.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -22015,7 +17769,6 @@ mod tests {
 
         engine.delete_user(&realm, &user_id).expect("delete");
 
-        // Both halves land together: neither the record nor its index survives.
         assert!(
             engine
                 .storage
@@ -22032,7 +17785,6 @@ mod tests {
                 .is_none(),
             "email index must be gone"
         );
-        // A second call is a clean no-op, not a wedge.
         assert!(
             matches!(
                 engine.delete_user(&realm, &user_id),
@@ -22055,7 +17807,6 @@ mod tests {
 
         engine.delete_user(&realm, user.id()).expect("delete");
 
-        // Verify should fail with generic InvalidCredential (enumeration resistance)
         let pw_check = CleartextPassword::from_string("valid-password1".to_string());
         let err = engine
             .verify_password(&realm, user.id(), &pw_check)
@@ -22063,10 +17814,8 @@ mod tests {
         assert!(matches!(err, IdentityError::InvalidCredential { .. }));
     }
 
-    // ===== Adversarial: Timing oracle prevention =====
-
     #[test]
-    #[allow(clippy::cast_precision_loss)] // Precision loss acceptable for timing ratio
+    #[allow(clippy::cast_precision_loss)]
     fn verify_nonexistent_user_takes_comparable_time() {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
@@ -22077,22 +17826,16 @@ mod tests {
             .set_password(&realm, user.id(), &pw)
             .expect("set password");
 
-        // Time a real failed verification
         let wrong = CleartextPassword::from_string("wrong".to_string());
         let start_real = std::time::Instant::now();
         let _ = engine.verify_password(&realm, user.id(), &wrong);
         let real_time = start_real.elapsed();
 
-        // Time a nonexistent user verification
         let fake = CleartextPassword::from_string("wrong".to_string());
         let start_fake = std::time::Instant::now();
         let _ = engine.verify_password(&realm, &UserId::generate(), &fake);
         let fake_time = start_fake.elapsed();
 
-        // Both should take roughly the same time. We allow 10x tolerance
-        // because we're testing on CI with variable load, but the key
-        // property is that fake_time is NOT near-zero (i.e., we did
-        // actually compute the dummy hash).
         let ratio = if real_time > fake_time {
             real_time.as_nanos() as f64 / fake_time.as_nanos().max(1) as f64
         } else {
@@ -22104,8 +17847,6 @@ mod tests {
             "timing ratio {ratio:.1}x too large: real={real_time:?}, fake={fake_time:?}"
         );
     }
-
-    // ===== Session Scenario 1: Create session returns valid ID bound to user =====
 
     #[test]
     fn create_session_returns_valid_session() {
@@ -22119,7 +17860,6 @@ mod tests {
 
         assert_eq!(session.user_id(), user.id());
         assert_eq!(session.created_at(), Timestamp::from_micros(1_000_000));
-        // TTL is 24 hours = 86_400_000_000 μs
         let expected_expiry = Timestamp::from_micros(1_000_000 + 86_400_000_000);
         assert_eq!(session.expires_at(), expected_expiry);
         assert_eq!(session.last_refreshed_at(), session.created_at());
@@ -22135,8 +17875,6 @@ mod tests {
             .expect_err("should fail");
         assert!(matches!(err, IdentityError::UserNotFound));
     }
-
-    // ===== Session metadata round-trip =====
 
     #[test]
     fn session_with_full_context_persists_metadata() {
@@ -22160,7 +17898,6 @@ mod tests {
         assert_eq!(session.device_label(), Some("Chrome, Mac OSX"));
         assert!(session.user_agent_raw().is_some());
 
-        // Verify round-trip through storage
         let fetched = engine
             .get_session(&realm, session.id())
             .expect("get session")
@@ -22196,8 +17933,6 @@ mod tests {
 
     #[test]
     fn session_deserialized_without_metadata_fields_has_none() {
-        // Simulate a session serialized before metadata fields were added.
-        // SessionId/UserId serialize as bare UUIDs (serde newtype over Uuid).
         let old_json = r#"{
             "id": "00000000-0000-0000-0000-000000000001",
             "user_id": "00000000-0000-0000-0000-000000000002",
@@ -22213,8 +17948,6 @@ mod tests {
         assert!(session.user_agent_raw().is_none());
         assert!(session.device_label().is_none());
     }
-
-    // ===== Session Scenario 2: Lookup session by ID =====
 
     #[test]
     fn lookup_session_by_id_returns_correct_data() {
@@ -22248,8 +17981,6 @@ mod tests {
         assert!(result.is_none());
     }
 
-    // ===== Session Scenario 3: Revoke session =====
-
     #[test]
     fn revoke_session_immediate_invalidation() {
         let (_dir, engine, _clock) = setup_engine();
@@ -22260,10 +17991,8 @@ mod tests {
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("create session");
 
-        // Revoke it
         engine.revoke_session(&realm, session.id()).expect("revoke");
 
-        // Lookup should return None
         let result = engine.get_session(&realm, session.id()).expect("get");
         assert!(result.is_none(), "revoked session should not be found");
     }
@@ -22279,8 +18008,6 @@ mod tests {
         assert!(matches!(err, IdentityError::SessionNotFound));
     }
 
-    // ===== Session Scenario 4: TTL expiration =====
-
     #[test]
     fn session_expires_after_ttl() {
         let (_dir, engine, clock) = setup_engine();
@@ -22291,15 +18018,12 @@ mod tests {
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("create session");
 
-        // Session should be valid now
         let valid = engine.get_session(&realm, session.id()).expect("get");
         assert!(valid.is_some(), "session should be valid before TTL");
 
-        // Advance clock past TTL (24 hours + 1 microsecond)
         let ttl = 24 * 60 * 60 * 1_000_000_i64;
         clock.advance(ttl + 1);
 
-        // Session should now be expired
         let expired = engine.get_session(&realm, session.id()).expect("get");
         assert!(expired.is_none(), "session should be expired after TTL");
     }
@@ -22314,7 +18038,6 @@ mod tests {
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("create session");
 
-        // Advance clock to 1 μs before expiry
         let ttl = 24 * 60 * 60 * 1_000_000_i64;
         clock.advance(ttl - 1);
 
@@ -22324,8 +18047,6 @@ mod tests {
             "session should still be valid 1μs before expiry"
         );
     }
-
-    // ===== Session Scenario 5: Refresh session extends TTL =====
 
     #[test]
     fn refresh_session_extends_ttl() {
@@ -22339,23 +18060,18 @@ mod tests {
 
         let ttl = 24 * 60 * 60 * 1_000_000_i64;
 
-        // Advance 12 hours (half TTL)
         clock.advance(ttl / 2);
 
-        // Refresh the session
         let refreshed = engine
             .refresh_session(&realm, session.id())
             .expect("refresh");
 
-        // Expiry should be 24h from now (not original creation)
         let now = clock.now();
         assert_eq!(refreshed.expires_at(), now.add_micros(ttl));
         assert_eq!(refreshed.last_refreshed_at(), now);
 
-        // Original created_at should be preserved
         assert_eq!(refreshed.created_at(), session.created_at());
 
-        // Advance another 23 hours — would have expired without refresh
         clock.advance(ttl - ttl / 2 + 1_000_000);
 
         let still_valid = engine.get_session(&realm, session.id()).expect("get");
@@ -22375,7 +18091,6 @@ mod tests {
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("create session");
 
-        // Advance past TTL
         let ttl = 24 * 60 * 60 * 1_000_000_i64;
         clock.advance(ttl + 1);
 
@@ -22403,8 +18118,6 @@ mod tests {
         assert!(matches!(err, IdentityError::SessionNotFound));
     }
 
-    /// #448: extending a session's expiry creates no session, so it must not
-    /// append a `SessionCreated` audit event. Only `create_session` does.
     #[test]
     fn refresh_session_records_no_session_created_audit_event() {
         let (_dir, engine, clock, audit) = setup_engine_with_audit();
@@ -22434,10 +18147,6 @@ mod tests {
         );
     }
 
-    // #641 (cargo-mutants survivors): session policy eviction, the realm
-    // session TTL, and bulk revocation and sweep past the first page.
-
-    /// A realm with the given idle and absolute session timeouts.
     fn create_realm_with_session_policy(
         engine: &EmbeddedIdentityEngine,
         idle_timeout_secs: Option<u32>,
@@ -22457,7 +18166,6 @@ mod tests {
             .clone()
     }
 
-    /// The realm's audit events with `action`.
     fn audit_events(
         audit: &EmbeddedAuditEngine,
         realm_id: &RealmId,
@@ -22468,8 +18176,6 @@ mod tests {
         audit.query(&query).expect("query audit")
     }
 
-    /// The `reason` metadata of the realm's one `SessionEvicted` event for
-    /// `session`.
     fn eviction_reason(
         audit: &EmbeddedAuditEngine,
         realm_id: &RealmId,
@@ -22487,8 +18193,6 @@ mod tests {
             .to_string()
     }
 
-    /// A refresh exactly at the idle deadline evicts the session: it is
-    /// revoked and audited with the reason `idle_timeout`.
     #[test]
     fn refresh_session_at_the_idle_deadline_evicts_with_reason_idle_timeout() {
         let (_dir, engine, clock, audit) = setup_engine_with_audit();
@@ -22511,8 +18215,6 @@ mod tests {
         assert!(stored.is_revoked(), "an evicted session must be revoked");
     }
 
-    /// A refresh exactly at the absolute deadline evicts the session with the
-    /// reason `absolute_timeout`.
     #[test]
     fn refresh_session_at_the_absolute_deadline_evicts_with_reason_absolute_timeout() {
         let (_dir, engine, clock, audit) = setup_engine_with_audit();
@@ -22533,8 +18235,6 @@ mod tests {
         );
     }
 
-    /// A revoked session past its idle deadline is refused, but it is not
-    /// evicted again: eviction applies only to a session that is still valid.
     #[test]
     fn refresh_session_of_a_revoked_session_records_no_eviction() {
         let (_dir, engine, clock, audit) = setup_engine_with_audit();
@@ -22558,7 +18258,6 @@ mod tests {
         );
     }
 
-    /// `revoke_all_user_sessions` revokes every session, past the first page.
     #[test]
     fn revoke_all_user_sessions_revokes_past_the_first_page() {
         let (_dir, engine, _clock) = setup_engine();
@@ -22590,8 +18289,6 @@ mod tests {
         }
     }
 
-    /// `revoke_all_user_sessions` records one `SessionsRevoked` event when it
-    /// revokes sessions, and none when there is nothing to revoke.
     #[test]
     fn revoke_all_user_sessions_audits_only_a_non_empty_revocation() {
         let (_dir, engine, _clock, audit) = setup_engine_with_audit();
@@ -22625,8 +18322,6 @@ mod tests {
         );
     }
 
-    /// A positive realm `session_ttl_micros` sets the session lifetime; a zero
-    /// or negative one is ignored and the engine default applies.
     #[test]
     fn create_session_honours_a_positive_realm_session_ttl_only() {
         let (_dir, engine, clock) = setup_engine();
@@ -22659,9 +18354,6 @@ mod tests {
         }
     }
 
-    /// `cascade_user_sessions_and_memberships` reports whether it found a row:
-    /// `false` for a user with none, `true` for each kind of row alone, and
-    /// `false` again once the cascade removed that row.
     #[test]
     fn cascade_user_sessions_and_memberships_reports_each_kind_of_row() {
         let (_dir, engine, _clock) = setup_engine();
@@ -22694,8 +18386,6 @@ mod tests {
         }
     }
 
-    /// The `sv` claim carries the session's current version, not the
-    /// initial one.
     #[test]
     fn issued_access_token_carries_the_current_session_version() {
         let (_dir, engine, _clock) = setup_engine();
@@ -22726,10 +18416,6 @@ mod tests {
         assert_eq!(claims.sv, Some(bumped));
     }
 
-    /// One sweep evicts every policy-expired session in the realm, also past
-    /// the first page. Each eviction drops a session from the listing, so
-    /// the sweep must not skip the sessions that move up into the page
-    /// it already read.
     #[test]
     fn sweep_expired_sessions_evicts_every_expired_session_past_the_first_page() {
         let (_dir, engine, clock) = setup_engine();
@@ -22764,8 +18450,6 @@ mod tests {
         assert_eq!(left.total, 0, "no policy-expired session may stay live");
     }
 
-    /// A suspend revokes every live session of the realm, also past the
-    /// first page of the live-session index.
     #[test]
     fn suspend_revokes_every_session_past_the_first_page() {
         let (_dir, engine, _clock) = setup_engine();
@@ -22799,8 +18483,6 @@ mod tests {
         assert_eq!(left.total, 0, "a suspend must revoke every live session");
     }
 
-    /// The sweep evicts only the policy-expired sessions, also when live
-    /// sessions sit between them on every page.
     #[test]
     fn sweep_expired_sessions_keeps_live_sessions_between_expired_ones() {
         let (_dir, engine, clock) = setup_engine();
@@ -22824,8 +18506,6 @@ mod tests {
                     .expect("create session");
             }
         };
-        // Session IDs are random, so the older and the newer sessions
-        // interleave in the listing.
         create();
         clock.advance(300 * 1_000_000);
         create();
@@ -22842,15 +18522,12 @@ mod tests {
         assert_eq!(left.total, each, "the newer sessions must stay live");
     }
 
-    // ===== Delete cascades to sessions =====
-
     #[test]
     fn delete_user_cascades_sessions() {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
 
-        // Create multiple sessions
         let s1 = engine
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("session 1");
@@ -22858,34 +18535,24 @@ mod tests {
             .create_session(&realm, user.id(), &SessionContext::default())
             .expect("session 2");
 
-        // Both should be valid
         assert!(engine.get_session(&realm, s1.id()).expect("get").is_some());
         assert!(engine.get_session(&realm, s2.id()).expect("get").is_some());
 
-        // Delete user
         engine.delete_user(&realm, user.id()).expect("delete");
 
-        // Both sessions should be gone
         assert!(engine.get_session(&realm, s1.id()).expect("get").is_none());
         assert!(engine.get_session(&realm, s2.id()).expect("get").is_none());
     }
-
-    // ===== Property tests =====
 
     mod proptests {
         use super::*;
         use proptest::prelude::*;
 
-        /// Strategy for generating a valid email address.
         fn valid_email() -> impl Strategy<Value = String> {
             ("[a-z]{1,20}@[a-z]{1,10}\\.[a-z]{2,4}").prop_map(|s| s)
         }
 
         proptest! {
-            /// Property: Random CRUD sequences maintain consistent user count.
-            ///
-            /// After creating N users and deleting M of them, exactly N-M
-            /// users should be retrievable.
             #[test]
             fn crud_sequences_maintain_count(
                 emails in proptest::collection::hash_set(valid_email(), 1..10),
@@ -22894,7 +18561,6 @@ mod tests {
                 let realm = create_test_realm(&engine);
                 let mut created_ids = Vec::new();
 
-                // Create all users
                 for (i, email) in emails.iter().enumerate() {
                     let user = engine.create_user(&realm, &CreateUserRequest {
                         email: email.clone(),
@@ -22904,32 +18570,27 @@ mod tests {
                     created_ids.push(user.id().clone());
                 }
 
-                // All should be retrievable
                 for id in &created_ids {
                     let user = engine.get_user(&realm, id).expect("get");
                     prop_assert!(user.is_some(), "created user should be found");
                 }
 
-                // Delete half
                 let to_delete = created_ids.len() / 2;
                 for id in &created_ids[..to_delete] {
                     engine.delete_user(&realm, id).expect("delete");
                 }
 
-                // Deleted should be gone
                 for id in &created_ids[..to_delete] {
                     let user = engine.get_user(&realm, id).expect("get");
                     prop_assert!(user.is_none(), "deleted user should not be found");
                 }
 
-                // Remaining should still exist
                 for id in &created_ids[to_delete..] {
                     let user = engine.get_user(&realm, id).expect("get");
                     prop_assert!(user.is_some(), "remaining user should be found");
                 }
             }
 
-            /// Property: Email uniqueness holds under random creation sequences.
             #[test]
             fn email_uniqueness_under_random_creation(
                 email in valid_email(),
@@ -22938,7 +18599,6 @@ mod tests {
                 let (_dir, engine, _clock) = setup_engine();
                 let realm = create_test_realm(&engine);
 
-                // First creation should succeed
                 let result = engine.create_user(&realm, &CreateUserRequest {
                     email: email.clone(),
                     display_name: "User 0".to_string(),
@@ -22946,7 +18606,6 @@ mod tests {
                 });
                 prop_assert!(result.is_ok(), "first creation should succeed");
 
-                // Subsequent creations with same email should fail
                 for i in 1..n {
                     let result = engine.create_user(&realm, &CreateUserRequest {
                         email: email.clone(),
@@ -22963,7 +18622,6 @@ mod tests {
                 }
             }
 
-            /// Property: Random create/revoke sequences maintain consistent active session count.
             #[test]
             fn session_create_revoke_maintains_count(
                 n_create in 1..8usize,
@@ -22977,7 +18635,6 @@ mod tests {
                     ..Default::default()
                 }).expect("create user");
 
-                // Create N sessions
                 let mut session_ids = Vec::new();
                 for _ in 0..n_create {
                     let session = engine
@@ -22986,20 +18643,17 @@ mod tests {
                     session_ids.push(session.id().clone());
                 }
 
-                // All should be valid
                 for id in &session_ids {
                     let s = engine.get_session(&realm, id).expect("get");
                     prop_assert!(s.is_some(), "created session should be valid");
                 }
 
-                // Revoke a proportion of them
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
                 let n_revoke = (n_create as f64 * n_revoke_ratio) as usize;
                 for id in &session_ids[..n_revoke] {
                     engine.revoke_session(&realm, id).expect("revoke");
                 }
 
-                // Count active sessions
                 let active_count = session_ids
                     .iter()
                     .filter(|id| engine.get_session(&realm, id).expect("get").is_some())
@@ -23012,7 +18666,6 @@ mod tests {
                 );
             }
 
-            /// Property: No session ID collisions across many generations.
             #[test]
             fn no_session_id_collisions(n in 10..100usize) {
                 let (_dir, engine, _clock) = setup_engine();
@@ -23035,10 +18688,6 @@ mod tests {
             }
         }
     }
-
-    // ===================================================================
-    //  OIDC / OAuth 2.0 Unit Tests (Step 15)
-    // ===================================================================
 
     fn pkce_challenge(verifier: &str) -> String {
         let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
@@ -23066,12 +18715,6 @@ mod tests {
             .expect("register client")
     }
 
-    /// Audit 2026-08-28 §4.20#1: a consent record outlived client deletion,
-    /// and the deterministic YAML `ClientId` handed it to whatever application
-    /// next claimed the key. The scrub matched consent keys by
-    /// `ends_with(client_uuid)`, but the canonical key is
-    /// `oauth:consent:{user}:{client}:_realm:_default` — it ends with
-    /// `_default`, so every extended-key consent survived.
     #[test]
     fn deleting_a_client_scrubs_its_extended_key_consent() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23079,7 +18722,6 @@ mod tests {
         let client = register_test_client(&engine, &realm);
         let user = create_test_user(&engine, &realm);
 
-        // Grant consent — written under the canonical extended key.
         engine
             .grant_consent(
                 &realm,
@@ -23131,7 +18773,6 @@ mod tests {
             "consent must be scrubbed when the client is deleted"
         );
 
-        // The raw key space carries no residual consent for this client either.
         let residual = engine
             .storage
             .scan(
@@ -23149,8 +18790,6 @@ mod tests {
             );
         }
     }
-
-    // ===== Unit Test 1: Generate authorization code with correct parameters =====
 
     #[test]
     fn generate_authorization_code_with_correct_params() {
@@ -23181,13 +18820,9 @@ mod tests {
             )
             .expect("authorize should succeed");
 
-        // Code should be non-empty base64url
         assert!(!response.code().is_empty(), "code must not be empty");
-        // State should be echoed back
         assert_eq!(response.state(), "random-state-value");
     }
-
-    // ===== Unit Test 2: Exchange authorization code returns tokens =====
 
     #[test]
     fn exchange_authorization_code_returns_tokens() {
@@ -23240,20 +18875,16 @@ mod tests {
         assert_eq!(token_response.token_type(), "Bearer");
         assert!(token_response.expires_in() > 0);
 
-        // Verify access token is valid via session lookup
         let claims = engine
             .validate_token(&realm, token_response.access_token())
             .expect("validate access token");
         assert_eq!(claims.sub, user.id().to_string());
 
-        // Verify ID token is a valid JWT with correct claims
         let id_claims =
             tokens::decode_claims_unverified(token_response.id_token()).expect("decode id token");
         assert_eq!(id_claims.sub, user.id().to_string());
         assert_eq!(id_claims.token_type, "id_token");
     }
-
-    // ===== Unit Test 3: Authorization code single-use =====
 
     #[test]
     fn authorization_code_single_use() {
@@ -23284,7 +18915,6 @@ mod tests {
             )
             .expect("authorize");
 
-        // First exchange succeeds
         let result1 = engine.exchange_authorization_code(
             &realm,
             &TokenExchangeRequest {
@@ -23300,7 +18930,6 @@ mod tests {
         );
         assert!(result1.is_ok(), "first exchange should succeed");
 
-        // Second exchange with same code fails
         let result2 = engine.exchange_authorization_code(
             &realm,
             &TokenExchangeRequest {
@@ -23320,10 +18949,6 @@ mod tests {
         );
     }
 
-    /// A second use of a code ends the grant of the first exchange (#783,
-    /// RFC 9700 §4.5): the access token of the first exchange no longer
-    /// validates. The exchange records its session in the spent code row, so
-    /// the second use can find it.
     #[test]
     fn a_reused_code_ends_the_grant_of_the_first_exchange() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23381,8 +19006,6 @@ mod tests {
         );
     }
 
-    /// A public client cannot drop the PKCE requirement (#780): only a
-    /// confidential client may register with `require_pkce: false`.
     #[test]
     fn a_public_client_cannot_register_without_pkce() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23403,8 +19026,6 @@ mod tests {
             "a public client with require_pkce: false must be refused, got: {result:?}"
         );
     }
-
-    // ===== Unit Test 4: Authorization code expiration =====
 
     #[test]
     fn authorization_code_expiration() {
@@ -23435,10 +19056,8 @@ mod tests {
             )
             .expect("authorize");
 
-        // Advance clock past the authorization code TTL (default: 600 seconds)
-        clock.advance(601 * 1_000_000); // 601 seconds in microseconds
+        clock.advance(601 * 1_000_000);
 
-        // Exchange should fail due to expiration
         let result = engine.exchange_authorization_code(
             &realm,
             &TokenExchangeRequest {
@@ -23457,8 +19076,6 @@ mod tests {
             "expired code must be rejected, got: {result:?}"
         );
     }
-
-    // ===== Unit Test 5: Discovery document returns correct metadata =====
 
     #[test]
     fn discovery_document_correct_metadata() {
@@ -23480,12 +19097,6 @@ mod tests {
             .code_challenge_methods_supported
             .contains(&"S256".to_string()));
     }
-
-    // ===================================================================
-    //  OIDC Adversarial Tests (Step 15)
-    // ===================================================================
-
-    // ===== Adversarial Test 1: Authorization code reuse rejected =====
 
     #[test]
     fn adversarial_authorization_code_reuse_rejected() {
@@ -23516,7 +19127,6 @@ mod tests {
             )
             .expect("authorize");
 
-        // Use the code
         engine
             .exchange_authorization_code(
                 &realm,
@@ -23533,7 +19143,6 @@ mod tests {
             )
             .expect("first exchange");
 
-        // Attempt reuse — must fail
         let reuse = engine.exchange_authorization_code(
             &realm,
             &TokenExchangeRequest {
@@ -23553,7 +19162,6 @@ mod tests {
         );
     }
 
-    /// Mints a PKCE authorization code for `user` at `client` (#783 tests).
     fn mint_test_code(
         engine: &EmbeddedIdentityEngine,
         realm: &RealmId,
@@ -23598,9 +19206,6 @@ mod tests {
         }
     }
 
-    /// #783: a reuse that arrives while the first exchange still issues its
-    /// tokens finds no grant to revoke. It leaves a reuse mark, and the first
-    /// exchange ends its own grant when it sees that mark.
     #[test]
     fn code_exchange_that_sees_a_reuse_mark_ends_its_own_grant() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23609,7 +19214,6 @@ mod tests {
         let user = create_test_user(&engine, &realm);
         let code = mint_test_code(&engine, &realm, &client, &user);
         let code_hash = EmbeddedIdentityEngine::sha256_hex(code.as_bytes());
-        // A reuse marked the code while this exchange was in progress.
         engine
             .storage
             .put(
@@ -23635,8 +19239,6 @@ mod tests {
         );
     }
 
-    /// #783: a redemption that loses the single-use claim (the first exchange
-    /// is still in progress, on this node or another) writes the reuse mark.
     #[test]
     fn code_redemption_that_loses_the_claim_writes_a_reuse_mark() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23645,7 +19247,6 @@ mod tests {
         let user = create_test_user(&engine, &realm);
         let code = mint_test_code(&engine, &realm, &client, &user);
         let code_hash = EmbeddedIdentityEngine::sha256_hex(code.as_bytes());
-        // The first exchange has claimed the code and is still issuing.
         assert!(engine
             .claim_single_use(
                 &realm,
@@ -23671,8 +19272,6 @@ mod tests {
         );
     }
 
-    // ===== Adversarial Test 2: Open redirect via non-registered URI rejected =====
-
     #[test]
     fn adversarial_open_redirect_non_registered_uri_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23680,7 +19279,6 @@ mod tests {
         let client = register_test_client(&engine, &realm);
         let user = create_test_user(&engine, &realm);
 
-        // Attempt to authorize with an unregistered redirect URI
         let result = engine.authorize(
             &realm,
             &AuthorizationRequest {
@@ -23706,8 +19304,6 @@ mod tests {
         );
     }
 
-    // ===== Adversarial Test 3: CSRF — missing state causes rejection =====
-
     #[test]
     fn adversarial_csrf_missing_state_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -23715,7 +19311,6 @@ mod tests {
         let client = register_test_client(&engine, &realm);
         let user = create_test_user(&engine, &realm);
 
-        // Attempt to authorize with empty state
         let result = engine.authorize(
             &realm,
             &AuthorizationRequest {
@@ -23723,7 +19318,7 @@ mod tests {
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
                 scope: "openid".to_string(),
-                state: String::new(), // empty state
+                state: String::new(),
                 response_type: "code".to_string(),
                 user_id: user.id().clone(),
                 code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
@@ -23740,8 +19335,6 @@ mod tests {
             "missing state must be rejected, got: {result:?}"
         );
     }
-
-    // ===== Adversarial: Credential rate limiting =====
 
     fn setup_engine_with_rate_limit(
         max_attempts: u32,
@@ -23776,15 +19369,6 @@ mod tests {
         (dir, engine, clock)
     }
 
-    // ----- 19.10 -----
-
-    /// Every arm of a failed login must perform the same number of password
-    /// hash verifications.
-    ///
-    /// This is asserted structurally, by counting hash invocations, rather than
-    /// by timing. A wall-clock assertion would be flaky, and `make test-quality`
-    /// bans `sleep` in tests. The count is the thing that actually causes the
-    /// timing difference, so counting it is the stronger check.
     #[test]
     fn locked_absent_and_wrong_password_logins_all_do_one_hash() {
         let (_dir, engine, _clock) = setup_engine_with_rate_limit(3, 10_000_000);
@@ -23797,13 +19381,11 @@ mod tests {
 
         let attempt = CleartextPassword::from_string("wrong-pw-9999".to_string());
 
-        // Arm 1 — the account exists and the password is wrong.
         let before = credentials::hash_verification_count();
         let result = engine.verify_password(&realm, user.id(), &attempt);
         assert!(matches!(result, Ok(false)), "got {result:?}");
         let wrong_password = credentials::hash_verification_count() - before;
 
-        // Arm 2 — no such account.
         let absent = UserId::new(uuid::Uuid::new_v4());
         let before = credentials::hash_verification_count();
         let result = engine.verify_password(&realm, &absent, &attempt);
@@ -23813,8 +19395,6 @@ mod tests {
         );
         let unknown_user = credentials::hash_verification_count() - before;
 
-        // Arm 3 — the account exists and is locked out. Two more failures take
-        // the user over the configured limit of three.
         for _ in 0..2 {
             let _ = engine.verify_password(&realm, user.id(), &attempt);
         }
@@ -23836,11 +19416,6 @@ mod tests {
         );
     }
 
-    /// A locked account must never have its real credential checked.
-    ///
-    /// The equal-work fix must not turn the lockout into a free oracle for
-    /// password correctness: presenting the CORRECT password while locked must
-    /// still be refused, and must cost the same one hash as any other arm.
     #[test]
     fn a_locked_account_does_not_verify_the_real_credential() {
         let (_dir, engine, _clock) = setup_engine_with_rate_limit(1, 10_000_000);
@@ -23870,8 +19445,7 @@ mod tests {
 
     #[test]
     fn rate_limiting_engages_after_max_failures() {
-        // Configure: lockout after 3 failed attempts, 10-second lockout
-        let lockout_micros = 10_000_000; // 10 seconds
+        let lockout_micros = 10_000_000;
         let (_dir, engine, _clock) = setup_engine_with_rate_limit(3, lockout_micros);
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -23881,7 +19455,6 @@ mod tests {
             .set_password(&realm, user.id(), &pw)
             .expect("set password");
 
-        // 3 wrong attempts
         for i in 0..3 {
             let wrong = CleartextPassword::from_string(format!("wrong-{i}"));
             let result = engine.verify_password(&realm, user.id(), &wrong);
@@ -23892,7 +19465,6 @@ mod tests {
             assert!(!result.expect("ok"), "wrong password should not verify");
         }
 
-        // 4th attempt: should be rate limited even with the correct password
         let correct = CleartextPassword::from_string("correct-pw12".to_string());
         let result = engine.verify_password(&realm, user.id(), &correct);
         assert!(
@@ -23913,7 +19485,6 @@ mod tests {
             .set_password(&realm, user.id(), &pw)
             .expect("set password");
 
-        // 2 wrong attempts (below threshold)
         for _ in 0..2 {
             let wrong = CleartextPassword::from_string("wrong".to_string());
             let result = engine
@@ -23922,14 +19493,12 @@ mod tests {
             assert!(!result);
         }
 
-        // Correct password resets the counter
         let correct = CleartextPassword::from_string("my-password1".to_string());
         let result = engine
             .verify_password(&realm, user.id(), &correct)
             .expect("should succeed");
         assert!(result);
 
-        // 2 more wrong attempts should succeed (counter was reset)
         for _ in 0..2 {
             let wrong = CleartextPassword::from_string("wrong".to_string());
             let result = engine
@@ -23941,7 +19510,7 @@ mod tests {
 
     #[test]
     fn rate_limiting_expires_after_lockout_window() {
-        let lockout_micros = 10_000_000; // 10 seconds
+        let lockout_micros = 10_000_000;
         let (_dir, engine, clock) = setup_engine_with_rate_limit(3, lockout_micros);
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -23951,13 +19520,11 @@ mod tests {
             .set_password(&realm, user.id(), &pw)
             .expect("set password");
 
-        // Trigger lockout: 3 failures
         for i in 0..3 {
             let wrong = CleartextPassword::from_string(format!("wrong-{i}"));
             let _ = engine.verify_password(&realm, user.id(), &wrong);
         }
 
-        // Confirm locked out
         let correct = CleartextPassword::from_string("my-password1".to_string());
         assert!(
             matches!(
@@ -23967,18 +19534,14 @@ mod tests {
             "should be locked out"
         );
 
-        // Advance clock past lockout window
         clock.advance(lockout_micros + 1);
 
-        // Should be able to verify again
         let correct = CleartextPassword::from_string("my-password1".to_string());
         let result = engine
             .verify_password(&realm, user.id(), &correct)
             .expect("should be allowed after lockout expires");
         assert!(result, "correct password should verify after lockout");
     }
-
-    // ===== WAL persistence: attempt tracker survives restart =====
 
     fn open_engine_at(
         dir: &tempfile::TempDir,
@@ -24013,7 +19576,7 @@ mod tests {
 
     #[test]
     fn wal_lockout_survives_restart() {
-        let lockout_micros = 60_000_000; // 60 s — well beyond test duration
+        let lockout_micros = 60_000_000;
         let dir = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
 
@@ -24031,7 +19594,6 @@ mod tests {
                     &CleartextPassword::from_string("valid-password1".to_string()),
                 )
                 .expect("set password");
-            // 3 failures → lockout written to WAL
             for i in 0..3 {
                 let _ = engine.verify_password(
                     &realm,
@@ -24050,9 +19612,8 @@ mod tests {
                 ),
                 "should be locked out before restart"
             );
-        } // engine dropped — simulates restart
+        }
 
-        // Reopen same storage with a fresh engine instance
         let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
         let result = engine2.verify_password(
             &realm,
@@ -24067,7 +19628,7 @@ mod tests {
 
     #[test]
     fn wal_expired_lockout_cleared_on_restart() {
-        let lockout_micros = 10_000_000; // 10 s
+        let lockout_micros = 10_000_000;
         let dir = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
 
@@ -24094,11 +19655,9 @@ mod tests {
             }
         }
 
-        // Advance clock past lockout window before reopening
         clock.advance(lockout_micros + 1);
 
         let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
-        // WAL entry should be ignored because it is expired — login should succeed
         let result = engine2.verify_password(
             &realm,
             &user_id,
@@ -24110,15 +19669,10 @@ mod tests {
         );
     }
 
-    // ===== Rate-limit durability: WAL-persisted trackers survive restart (HEA-1669) =====
-
     #[test]
     #[allow(clippy::too_many_lines)]
     fn wal_rate_trackers_survive_restart() {
-        // HEA-1669: all five secondary rate-limit trackers are now WAL-persisted and
-        // must survive a process restart.  Only registration_ip_rate_trackers remains
-        // in-memory only (IP churn makes persistence low-value).
-        let lockout_micros = 60_000_000; // 60 s — well beyond test duration
+        let lockout_micros = 60_000_000;
         let dir = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
         let ip = "192.0.2.1";
@@ -24138,22 +19692,18 @@ mod tests {
                 )
                 .expect("set password");
 
-            // One failed attempt → written to WAL by record_failed_attempt
             let _ = engine.verify_password(
                 &realm,
                 &user_id,
                 &CleartextPassword::from_string("wrong-pw".to_string()),
             );
 
-            // Drive each WAL-backed tracker via its official record path.
             engine.record_ip_login_attempt(&realm, ip);
             engine.record_mfa_failed_attempt(&realm, &user_id);
             engine.record_magic_link_request(&realm, test_email);
             engine.record_password_reset_request(&realm, test_email);
             engine.record_registration_attempt(&realm, test_email, None);
 
-            // Registration-IP tracker is still in-memory only — seed it directly
-            // to confirm it does NOT survive.
             let now = clock.now().as_micros();
             engine
                 .registration_ip_rate_trackers
@@ -24166,12 +19716,10 @@ mod tests {
                         last_failure_micros: now,
                     },
                 );
-        } // engine dropped — simulates a server restart
+        }
 
-        // Reopen from the same storage directory
         let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
 
-        // All WAL-persisted trackers must survive restart
         assert_eq!(
             engine2.attempt_trackers.lock().expect("lock").len(),
             1,
@@ -24211,7 +19759,6 @@ mod tests {
             "registration_email_rate_trackers must survive restart (HEA-1669)"
         );
 
-        // Per-IP registration tracker is intentionally still in-memory only
         assert!(
             engine2
                 .registration_ip_rate_trackers
@@ -24224,9 +19771,6 @@ mod tests {
 
     #[test]
     fn wal_rate_limit_keys_do_not_carry_the_plaintext_email() {
-        // §4.20#7: the three per-email rate-limit counters outlive both the user and
-        // the realm — the maintenance sweep only reaches a live realm — so the key
-        // itself must not carry the subject's address.
         let dir = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
         let engine = open_engine_at(&dir, 3, 60_000_000, Arc::clone(&clock));
@@ -24259,9 +19803,7 @@ mod tests {
 
     #[test]
     fn ip_login_rate_limit_survives_restart_mid_brute_force() {
-        // Regression test for HEA-1669: an IP that has accrued failed login attempts
-        // must remain rate-limited after a process restart.
-        let lockout_micros = 60_000_000; // 60 s
+        let lockout_micros = 60_000_000;
         let dir = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
         let test_ip = "10.0.0.99";
@@ -24271,13 +19813,11 @@ mod tests {
             let engine = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
             realm = create_test_realm(&engine);
 
-            // Accumulate ip_max_attempts failed login attempts from one IP
             let ip_max = engine.config.rate_limit.ip_max_attempts;
             for _ in 0..ip_max {
                 engine.record_ip_login_attempt(&realm, test_ip);
             }
 
-            // Confirm the IP is now rate-limited
             assert!(
                 matches!(
                     engine.check_ip_login_rate_limit(&realm, test_ip),
@@ -24285,12 +19825,10 @@ mod tests {
                 ),
                 "IP should be rate-limited before restart"
             );
-        } // engine dropped — simulates restart
+        }
 
-        // Reopen from the same storage directory
         let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
 
-        // The IP must still be rate-limited (WAL-persisted counter survived restart)
         assert!(
             matches!(
                 engine2.check_ip_login_rate_limit(&realm, test_ip),
@@ -24299,8 +19837,6 @@ mod tests {
             "IP rate limit must persist across restart (HEA-1669)"
         );
     }
-
-    // ===== Adversarial: Nonce reuse detection =====
 
     fn setup_engine_with_nonce_enforcement(
     ) -> (tempfile::TempDir, EmbeddedIdentityEngine, Arc<FakeClock>) {
@@ -24336,7 +19872,6 @@ mod tests {
         let client = register_test_client(&engine, &realm);
         let user = create_test_user(&engine, &realm);
 
-        // First request with nonce succeeds
         let result = engine.authorize(
             &realm,
             &AuthorizationRequest {
@@ -24358,7 +19893,6 @@ mod tests {
         );
         assert!(result.is_ok(), "first use of nonce should succeed");
 
-        // Second request with same nonce should be rejected
         let result = engine.authorize(
             &realm,
             &AuthorizationRequest {
@@ -24383,7 +19917,6 @@ mod tests {
             "reused nonce must be rejected, got: {result:?}"
         );
 
-        // Different nonce should succeed
         let result = engine.authorize(
             &realm,
             &AuthorizationRequest {
@@ -24408,8 +19941,6 @@ mod tests {
 
     #[test]
     fn nonce_reusable_after_ttl_expiry() {
-        // After the authorization_code_ttl_secs window has passed, a previously
-        // used nonce must be accepted again (the old entry should have been swept).
         let (_dir, engine, clock) = setup_engine_with_nonce_enforcement();
         let realm = create_test_realm(&engine);
         let client = register_test_client(&engine, &realm);
@@ -24432,7 +19963,6 @@ mod tests {
             request: None,
         };
 
-        // Use the nonce at t=0.
         assert!(
             engine
                 .authorize(&realm, &make_request("expiry-nonce", "state-1"))
@@ -24440,7 +19970,6 @@ mod tests {
             "first use must succeed"
         );
 
-        // Immediate reuse must still be rejected.
         assert!(
             matches!(
                 engine.authorize(&realm, &make_request("expiry-nonce", "state-2")),
@@ -24449,12 +19978,9 @@ mod tests {
             "same nonce reused before TTL must be rejected"
         );
 
-        // Advance past the authorization_code_ttl_secs (default 60 s = 60_000_000 µs).
         let ttl_micros = engine.config.oidc.authorization_code_ttl_secs * 1_000_000;
         clock.advance(ttl_micros);
 
-        // The expired entry should be swept on the next call; the nonce is
-        // now acceptable again because its original auth-code has expired.
         assert!(
             engine
                 .authorize(&realm, &make_request("expiry-nonce", "state-3"))
@@ -24465,11 +19991,6 @@ mod tests {
 
     #[test]
     fn nonce_replay_set_is_scoped_per_client() {
-        // O3 (HEA-1757): the replay set is keyed by realm+client, so an identical
-        // nonce chosen independently by two different clients in the same realm
-        // must both be accepted. A global (unscoped) key would spuriously reject
-        // the second client's authorization as a replay — a cross-client
-        // availability leak. This test fails against the pre-fix global key.
         let (_dir, engine, _clock) = setup_engine_with_nonce_enforcement();
         let realm = create_test_realm(&engine);
         let client_a = register_test_client(&engine, &realm);
@@ -24493,7 +20014,6 @@ mod tests {
             request: None,
         };
 
-        // Client A burns the nonce.
         assert!(
             engine
                 .authorize(&realm, &make_request(client_a.client_id(), "state-a"))
@@ -24501,8 +20021,6 @@ mod tests {
             "client A first use of the nonce must succeed"
         );
 
-        // Client B independently uses the SAME nonce string — must still succeed
-        // because the replay set is scoped per client.
         assert!(
             engine
                 .authorize(&realm, &make_request(client_b.client_id(), "state-b"))
@@ -24510,7 +20028,6 @@ mod tests {
             "identical nonce from a different client must not be treated as replay"
         );
 
-        // But client A reusing its own nonce is still rejected.
         assert!(
             matches!(
                 engine.authorize(&realm, &make_request(client_a.client_id(), "state-a2")),
@@ -24522,9 +20039,6 @@ mod tests {
 
     #[test]
     fn nonce_set_does_not_grow_unbounded() {
-        // Repeatedly issue distinct nonces and advance the clock past the TTL
-        // between batches.  The set must stay bounded to one TTL window rather
-        // than accumulating every nonce ever used.
         let (_dir, engine, clock) = setup_engine_with_nonce_enforcement();
         let realm = create_test_realm(&engine);
         let client = register_test_client(&engine, &realm);
@@ -24532,7 +20046,6 @@ mod tests {
 
         let ttl_micros = engine.config.oidc.authorization_code_ttl_secs * 1_000_000;
 
-        // Batch A: insert 5 nonces.
         for i in 0..5u32 {
             let req = AuthorizationRequest {
                 organization: None,
@@ -24553,15 +20066,10 @@ mod tests {
             assert!(engine.authorize(&realm, &req).is_ok());
         }
 
-        // Batch A nonces are present — in *storage*, not a process-local map.
-        // 22.21: the sentinel must be a replicated row, or a replay simply
-        // moves to another node.
         assert_eq!(count_nonce_sentinels(&engine, &realm), 5, "5 after batch A");
 
-        // Advance past TTL — batch A nonces are now stale.
         clock.advance(ttl_micros);
 
-        // Batch B: insert 3 new nonces (triggers sweep of batch A).
         for i in 0..3u32 {
             let req = AuthorizationRequest {
                 organization: None,
@@ -24582,17 +20090,12 @@ mod tests {
             assert!(engine.authorize(&realm, &req).is_ok());
         }
 
-        // 22.21: `/authorize` does NOT sweep. The old implementation ran a
-        // full `retain` over the whole set under a global mutex on every
-        // single authorization request; reclamation belongs to the periodic
-        // cleanup pass, so all 8 rows are still here.
         assert_eq!(
             count_nonce_sentinels(&engine, &realm),
             8,
             "authorize must not sweep the nonce store on the request path"
         );
 
-        // The periodic sweep is what reclaims batch A.
         let now_secs = clock.now().as_micros() / 1_000_000;
         let deleted =
             crate::identity::cleanup::sweep_oidc_nonces(&realm, engine.storage.as_ref(), now_secs)
@@ -24605,7 +20108,6 @@ mod tests {
         );
     }
 
-    /// Counts live `oauth:nonce:` replay sentinels in a realm.
     fn count_nonce_sentinels(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> usize {
         let prefix = keys::oidc_nonce_scan_prefix();
         let end = keys::prefix_end(&prefix);
@@ -24615,14 +20117,6 @@ mod tests {
             .expect("scan nonce sentinels")
             .len()
     }
-
-    // ===== Session simulation tests — see simulation/ crate =====
-
-    // ===== Phase 1 Step 19: Multi-Tenancy =====
-    //
-    // Test scenarios from https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md § Multi-Tenancy
-
-    // --- Unit Scenario 1: Create realm with configuration returns assigned RealmId ---
 
     #[test]
     fn create_realm_returns_assigned_id() {
@@ -24638,7 +20132,6 @@ mod tests {
         assert_eq!(realm.name(), "acme-corp");
         assert_eq!(realm.status(), RealmStatus::Active);
 
-        // Should be retrievable
         let loaded = engine
             .get_realm(realm.id())
             .expect("get realm")
@@ -24652,7 +20145,7 @@ mod tests {
         let (_dir, engine, _clock) = setup_engine();
 
         let config = RealmConfig {
-            session_ttl_micros: Some(3_600_000_000), // 1 hour
+            session_ttl_micros: Some(3_600_000_000),
             password_memory_cost: Some(65536),
             password_time_cost: Some(3),
             ..RealmConfig::default()
@@ -24698,15 +20191,12 @@ mod tests {
             "expected DuplicateRealmName, got {err:?}"
         );
 
-        // Confirm only one realm record exists for that name
         let realm = engine
             .get_realm_by_name("duplicate-corp")
             .expect("get_realm_by_name")
             .expect("realm should exist");
         assert_eq!(realm.name(), "duplicate-corp");
     }
-
-    // --- Unit Scenario 2: Realm-scoped user creation; cross-realm lookup returns not-found ---
 
     #[test]
     fn realm_scoped_user_isolation() {
@@ -24725,7 +20215,6 @@ mod tests {
             })
             .expect("create realm B");
 
-        // Create user in realm A
         let user_a = engine
             .create_user(
                 realm_a.id(),
@@ -24737,19 +20226,16 @@ mod tests {
             )
             .expect("create user in A");
 
-        // User should be visible in realm A
         let found = engine
             .get_user(realm_a.id(), user_a.id())
             .expect("get user in A");
         assert!(found.is_some());
 
-        // User should NOT be visible in realm B
         let not_found = engine
             .get_user(realm_b.id(), user_a.id())
             .expect("get user in B");
         assert!(not_found.is_none());
 
-        // Same email can be used in realm B (different namespace)
         let user_b = engine
             .create_user(
                 realm_b.id(),
@@ -24762,8 +20248,6 @@ mod tests {
             .expect("create same email in B");
         assert_ne!(user_a.id(), user_b.id());
     }
-
-    // --- Unit Scenario 3: Per-realm signing keys ---
 
     #[test]
     fn per_realm_signing_keys_are_independent() {
@@ -24785,16 +20269,12 @@ mod tests {
         let jwks_a = engine.realm_jwks(realm_a.id()).expect("jwks A");
         let jwks_b = engine.realm_jwks(realm_b.id()).expect("jwks B");
 
-        // Each realm should have exactly one key
         assert_eq!(jwks_a.keys.len(), 1);
         assert_eq!(jwks_b.keys.len(), 1);
 
-        // Keys should be different
         assert_ne!(jwks_a.keys[0].kid, jwks_b.keys[0].kid);
         assert_ne!(jwks_a.keys[0].x, jwks_b.keys[0].x);
     }
-
-    // --- Unit Scenario 4: Realm configuration update ---
 
     #[test]
     fn update_realm_config_applies_only_to_target() {
@@ -24807,12 +20287,10 @@ mod tests {
             })
             .expect("create realm");
 
-        // Default config should have no overrides
         assert!(realm.config().session_ttl_micros.is_none());
 
-        // Update config
         let new_config = RealmConfig {
-            session_ttl_micros: Some(7_200_000_000), // 2 hours
+            session_ttl_micros: Some(7_200_000_000),
             password_memory_cost: Some(32768),
             ..RealmConfig::default()
         };
@@ -24830,7 +20308,6 @@ mod tests {
         assert_eq!(updated.name(), "updated-name");
         assert_eq!(updated.config(), &new_config);
 
-        // Persisted
         let loaded = engine
             .get_realm(realm.id())
             .expect("get")
@@ -24854,8 +20331,6 @@ mod tests {
             .expect_err("should fail");
         assert!(matches!(err, IdentityError::RealmNotFound));
     }
-
-    // --- SEC-20: pre-token webhook HMAC enforcement ---
 
     #[test]
     fn update_realm_rejects_webhook_config_without_hmac_secret() {
@@ -24993,14 +20468,6 @@ mod tests {
         );
     }
 
-    // --- Unit Scenario 5: Cascading realm deletion ---
-
-    /// Audit 2026-08-28 §4.9#1: `delete_realm` swept hand-written prefix
-    /// allowlists instead of the realm's key space, so `cred:history:`
-    /// Argon2id hashes and the `audit:*` families survived deletion and were
-    /// served to the realm ID's next occupant. Deletion must leave the
-    /// realm's entire key space empty — asserted with the same full
-    /// enumeration the cluster snapshot path uses.
     #[test]
     fn delete_realm_leaves_no_keys_in_the_realms_key_space() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -25043,8 +20510,6 @@ mod tests {
             )
             .expect("create user");
 
-        // Two password writes so `cred:history:` (Argon2id hashes) exists —
-        // one of the two families the audit found surviving deletion.
         let pw1 = CleartextPassword::from_string("valid-password123".to_string());
         engine
             .set_password(&realm_id, user.id(), &pw1)
@@ -25056,9 +20521,6 @@ mod tests {
         engine
             .create_session(&realm_id, user.id(), &SessionContext::default())
             .expect("create session");
-
-        // The operations above also wrote `audit:*` rows — the other
-        // surviving family — into the realm's key space.
 
         archive_test_realm(&engine, &realm_id);
         engine.delete_realm(&realm_id).expect("delete realm");
@@ -25077,15 +20539,6 @@ mod tests {
         );
     }
 
-    /// Creates one realm with a user and a password, deletes it, and returns
-    /// every key left in the system realm afterwards, with the realm's UUID
-    /// replaced by `<realm>` so two runs are comparable.
-    ///
-    /// `background_threshold` picks the cascade branch: `usize::MAX` forces the
-    /// synchronous path, `0` forces the backgrounded one.
-    ///
-    /// `audit:` keys are excluded — both paths write a `RealmDeleted` row, but
-    /// the row's key carries a per-event identifier that differs between runs.
     async fn system_realm_keys_after_realm_delete(background_threshold: usize) -> Vec<String> {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -25135,9 +20588,6 @@ mod tests {
         archive_test_realm(&engine, &realm_id);
         engine.delete_realm(&realm_id).expect("delete realm");
 
-        // The backgrounded cascade is a spawned task whose body has no `.await`
-        // in it, so one yield on the current-thread test runtime runs it to
-        // completion. Yield several times so the test does not rest on that.
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
@@ -25154,12 +20604,6 @@ mod tests {
         survivors
     }
 
-    /// Audit 2026-08-28 §4.20#2: realm deletion chose between two cascade
-    /// implementations by realm size, and the two did not do the same work.
-    ///
-    /// The size branch may decide *where* a cascade runs. It must never decide
-    /// *what* the cascade does, or deletion completeness depends on how big a
-    /// tenant happens to be.
     #[tokio::test]
     async fn both_cascade_branches_leave_the_same_system_realm_state() {
         let synchronous = system_realm_keys_after_realm_delete(usize::MAX).await;
@@ -25172,17 +20616,12 @@ mod tests {
         );
     }
 
-    /// Audit 2026-08-28 §4.20#5: realm archival is the incident-response
-    /// freeze control, but 11 of 16 mutating engine operations still wrote an
-    /// archived realm — `set_password`, `delete_user` and `register_client`
-    /// among them. An archived realm must refuse every mutation.
     #[test]
     fn archived_realm_refuses_mutations() {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
 
-        // Archive the realm.
         engine
             .update_realm(
                 &realm,
@@ -25194,7 +20633,6 @@ mod tests {
             )
             .expect("archive realm");
 
-        // set_password — the audit named this one.
         let pw = CleartextPassword::from_string("valid-password789".to_string());
         assert!(
             matches!(
@@ -25204,7 +20642,6 @@ mod tests {
             "set_password must be refused on an archived realm"
         );
 
-        // register_client — the audit named this one.
         assert!(
             matches!(
                 engine.register_client(
@@ -25221,7 +20658,6 @@ mod tests {
             "register_client must be refused on an archived realm"
         );
 
-        // delete_user — the audit named this one.
         assert!(
             matches!(
                 engine.delete_user(&realm, user.id()),
@@ -25230,9 +20666,7 @@ mod tests {
             "delete_user must be refused on an archived realm"
         );
 
-        // A revoke of an existing session must also be refused.
         let session = {
-            // Un-archive briefly to mint a session, then re-archive.
             engine
                 .update_realm(
                     &realm,
@@ -25266,8 +20700,6 @@ mod tests {
             "revoke_session must be refused on an archived realm"
         );
 
-        // delete_realm itself MUST still work on an archived realm — archival
-        // is the precondition for permanent deletion, not a block on it.
         engine
             .delete_realm(&realm)
             .expect("delete_realm must succeed on an archived realm");
@@ -25284,7 +20716,6 @@ mod tests {
             })
             .expect("create realm");
 
-        // Create users
         let user1 = engine
             .create_user(
                 realm.id(),
@@ -25306,26 +20737,21 @@ mod tests {
             )
             .expect("create user 2");
 
-        // Set passwords
         let pw = CleartextPassword::from_string("valid-password123".to_string());
         engine
             .set_password(realm.id(), user1.id(), &pw)
             .expect("set password");
 
-        // Create sessions
         let session = engine
             .create_session(realm.id(), user1.id(), &SessionContext::default())
             .expect("create session");
 
-        // Delete realm
         archive_test_realm(&engine, realm.id());
         engine.delete_realm(realm.id()).expect("delete realm");
 
-        // Realm record should be gone
         let loaded = engine.get_realm(realm.id()).expect("get realm");
         assert!(loaded.is_none(), "realm record should be deleted");
 
-        // Users should be gone
         assert!(engine
             .get_user(realm.id(), user1.id())
             .expect("get")
@@ -25335,13 +20761,11 @@ mod tests {
             .expect("get")
             .is_none());
 
-        // Session should be gone
         assert!(engine
             .get_session(realm.id(), session.id())
             .expect("get")
             .is_none());
 
-        // Signing key should be gone
         let jwks_err = engine.realm_jwks(realm.id());
         assert!(jwks_err.is_err(), "signing key should be deleted");
     }
@@ -25356,9 +20780,6 @@ mod tests {
         assert!(matches!(err, IdentityError::RealmNotFound));
     }
 
-    // ===== HEA-736: validate_token hot-path fix tests =====
-
-    /// AC-4: create_realm immediately reflects Active status in the cache.
     #[test]
     fn realm_status_cache_active_after_create() {
         let (_dir, engine, _clock) = setup_engine();
@@ -25373,8 +20794,6 @@ mod tests {
         );
     }
 
-    /// AC-4: update_realm(Suspended) immediately updates cache and causes
-    /// validate_token to return RealmSuspended without a storage read.
     #[test]
     fn validate_token_reflects_suspend_via_cache() {
         let (_dir, engine, clock) = setup_engine();
@@ -25388,15 +20807,12 @@ mod tests {
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
 
-        // Advance clock by 1 second so the token iat < now.
         clock.advance(1_000_000);
 
-        // Token must be valid for an Active realm.
         engine
             .validate_token(&realm_id, pair.access_token())
             .expect("token valid for active realm");
 
-        // Suspend the realm — cache must update atomically.
         engine
             .update_realm(
                 &realm_id,
@@ -25408,7 +20824,6 @@ mod tests {
             )
             .expect("suspend realm");
 
-        // Cache must reflect Suspended immediately.
         {
             let cache = engine.realm_status_cache.load();
             assert_eq!(
@@ -25418,8 +20833,6 @@ mod tests {
             );
         }
 
-        // validate_token must now return RealmSuspended (reads from cache,
-        // not from storage — no get_realm syscall on this path).
         let err = engine
             .validate_token(&realm_id, pair.access_token())
             .expect_err("suspended realm must reject tokens");
@@ -25429,14 +20842,11 @@ mod tests {
         );
     }
 
-    /// AC-4: delete_realm removes the realm from the status cache so that
-    /// validate_token fails-open (no RealmSuspended) for unknown realm IDs.
     #[test]
     fn realm_status_cache_cleared_after_delete() {
         let (_dir, engine, _clock) = setup_engine();
         let realm_id = create_test_realm(&engine);
 
-        // Confirm it is in the cache.
         assert!(
             engine.realm_status_cache.load().contains_key(&realm_id),
             "realm must be in cache after create"
@@ -25445,16 +20855,12 @@ mod tests {
         archive_test_realm(&engine, &realm_id);
         engine.delete_realm(&realm_id).expect("delete realm");
 
-        // Must be gone from cache.
         assert!(
             !engine.realm_status_cache.load().contains_key(&realm_id),
             "realm must be removed from cache after delete"
         );
     }
 
-    /// AC-4: a newly opened engine on existing storage scans and populates
-    /// the realm status cache via `populate_realm_status_cache`, so
-    /// `validate_token` works correctly without requiring any CRUD after start.
     #[test]
     fn realm_status_cache_populated_on_restart() {
         use crate::audit::EmbeddedAuditEngine;
@@ -25464,7 +20870,6 @@ mod tests {
         let realm_id;
         let suspended_id;
 
-        // --- First engine: create realms then close ---
         {
             let config = StorageConfig::dev(dir.path().to_path_buf());
             let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("open"))
@@ -25507,7 +20912,6 @@ mod tests {
                 .expect("suspend");
         }
 
-        // --- Second engine on same storage: should repopulate cache ---
         {
             let config = StorageConfig::dev(dir.path().to_path_buf());
             let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("reopen"))
@@ -25542,10 +20946,6 @@ mod tests {
         }
     }
 
-    // ===== S12-F1: Session cache tests =====
-
-    /// S12-F1/AC-1: valid session is inserted into the cache by `create_session`
-    /// so the next `validate_token` call resolves from memory, not storage.
     #[test]
     fn session_cache_populated_on_create() {
         let (_dir, engine, clock) = setup_engine();
@@ -25562,8 +20962,7 @@ mod tests {
             "session must be in cache immediately after create_session"
         );
 
-        // validate_token must succeed (exercises hot-path cache hit).
-        clock.advance(1_000_000); // iat < now
+        clock.advance(1_000_000);
         let pair = engine
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
@@ -25572,8 +20971,6 @@ mod tests {
             .expect("validate_token must succeed from session cache");
     }
 
-    /// S12-F1/AC-2: `revoke_session` evicts the session from the cache so
-    /// `validate_token` returns `InvalidToken` without finding a stale entry.
     #[test]
     fn session_cache_evicted_on_revoke() {
         let (_dir, engine, clock) = setup_engine();
@@ -25613,8 +21010,6 @@ mod tests {
         );
     }
 
-    /// S12-F1/AC-3: an expired session is lazily evicted from the cache on
-    /// the first `get_session` call after its TTL passes.
     #[test]
     fn session_cache_lazy_evict_on_expiry() {
         let (_dir, engine, clock) = setup_engine();
@@ -25624,9 +21019,8 @@ mod tests {
         let session = engine
             .create_session(&realm_id, user.id(), &SessionContext::default())
             .expect("create session");
-        clock.advance(1_000_000); // iat < now for token issue
+        clock.advance(1_000_000);
 
-        // Advance past session TTL (default 7 days).
         clock.advance(8 * 24 * 60 * 60 * 1_000_000);
 
         let key = (realm_id.clone(), session.id().clone());
@@ -25635,7 +21029,6 @@ mod tests {
             "session should still be in cache before first post-expiry access"
         );
 
-        // get_session triggers lazy eviction.
         let result = engine
             .get_session(&realm_id, session.id())
             .expect("get_session must not error");
@@ -25647,13 +21040,8 @@ mod tests {
         );
     }
 
-    /// #641 (cargo-mutants survivors): `session_cache_insert` warms the cache
-    /// only with a session that is still valid and not policy-expired. A row
-    /// that has expired, or that is past its idle timeout, is evicted, not
-    /// cached.
     #[test]
     fn session_cache_insert_evicts_a_session_that_is_no_longer_live() {
-        // Expired: past the session TTL (default 7 days).
         let (_dir, engine, clock) = setup_engine();
         let realm_id = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm_id);
@@ -25670,7 +21058,6 @@ mod tests {
             "an expired session must be evicted, not cached"
         );
 
-        // Policy-expired: valid by TTL, but past the realm's idle timeout.
         let realm_id = engine
             .create_realm(&CreateRealmRequest {
                 name: format!("test-realm-{}", uuid::Uuid::new_v4()),
@@ -25697,9 +21084,6 @@ mod tests {
         );
     }
 
-    /// Test-only storage decorator that counts mutating operations. Used to
-    /// assert that the token-validation read path issues zero storage writes
-    /// when it encounters an A-18 policy-expired session (C-5).
     struct CountingWriteStorage {
         inner: Arc<dyn StorageEngine>,
         writes: std::sync::atomic::AtomicUsize,
@@ -25797,10 +21181,6 @@ mod tests {
         }
     }
 
-    /// C-5: `validate_token`'s read path MUST NOT write to storage when it
-    /// encounters an A-18 policy-expired session. The session is still
-    /// rejected fail-closed on read; the eviction storage write is deferred to
-    /// the background GC sweep (`sweep_expired`).
     #[test]
     fn c5_policy_expired_read_path_performs_no_storage_write() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -25828,9 +21208,6 @@ mod tests {
         .expect("engine creation")
         .with_hibp_transport(Arc::new(NeverPwnedStub));
 
-        // Realm with a 5-minute idle timeout. Kept below the 15-minute access
-        // token TTL so `validate_token` reaches the session policy-expiry check
-        // (rather than short-circuiting on JWT `exp`) after the clock advance.
         let realm_id = engine
             .create_realm(&CreateRealmRequest {
                 name: format!("test-realm-{}", uuid::Uuid::new_v4()),
@@ -25857,11 +21234,8 @@ mod tests {
             "session must be cached before idle timeout"
         );
 
-        // Advance 10 minutes: past the 5-minute idle timeout but within the
-        // 15-minute access-token TTL and the multi-day session TTL.
         clock.advance(10 * 60 * 1_000_000);
 
-        // Read path MUST reject the session (fail-closed) with zero writes.
         let writes_before = counting.writes();
         let arc = engine
             .get_session_arc(&realm_id, session.id())
@@ -25876,7 +21250,6 @@ mod tests {
             "read path must perform zero storage writes for a policy-expired session"
         );
 
-        // The full validate_token hot path must also reject fail-closed with no write.
         let before_validate = counting.writes();
         let err = engine
             .validate_token(&realm_id, pair.access_token())
@@ -25891,8 +21264,6 @@ mod tests {
             "validate_token read path must perform zero storage writes"
         );
 
-        // The deferred eviction is performed by the background sweep, which
-        // DOES write (persist revoke + audit + SV bump).
         let before_sweep = counting.writes();
         let stats = engine.sweep_expired(&realm_id).expect("sweep");
         assert_eq!(
@@ -25905,11 +21276,6 @@ mod tests {
         );
     }
 
-    /// Test-only storage decorator that counts individual `put` calls
-    /// separately from batched `put_batch` calls. Used to prove that
-    /// `create_user` collapses its two user-key writes into a single
-    /// `put_batch` (HEA-1896) — every `put` deep-clones the whole memtable, so
-    /// two puts reallocate it twice where one batch reallocates it once.
     struct PutOpCountingStorage {
         inner: Arc<dyn StorageEngine>,
         puts: std::sync::atomic::AtomicUsize,
@@ -26010,12 +21376,6 @@ mod tests {
         }
     }
 
-    /// HEA-1896: `create_user` must persist its two user keys (the
-    /// `usr:email:` index and the `usr:id:` primary record) in a single
-    /// `put_batch`, not two individual `put`s. `Memtable::put` deep-clones the
-    /// entire `BTreeMap` on every call, so two puts reallocate the whole
-    /// memtable twice; one batch clones it once. This regression test fails
-    /// (puts == 2) before the batching change and passes (puts == 0) after.
     #[test]
     fn hea1896_create_user_batches_user_key_writes() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -26052,7 +21412,6 @@ mod tests {
             .id()
             .clone();
 
-        // Measure only the create_user write path.
         counting.reset();
 
         engine
@@ -26079,17 +21438,10 @@ mod tests {
         );
     }
 
-    /// HEA-1783 (LOW-1): `get_session` and `get_session_arc` MUST agree on
-    /// validity for every state — present/valid, revoked, and A-18
-    /// policy-expired — because `get_session` now delegates to
-    /// `get_session_arc` (single validity path, no drift). A future policy
-    /// check added to one path can no longer be missed by the other.
     #[test]
     fn get_session_and_arc_agree_on_validity() {
         let (_dir, engine, clock) = setup_engine();
 
-        // Realm with a 5-minute idle timeout so we can drive A-18 policy expiry
-        // without exceeding the multi-day session TTL.
         let realm_id = engine
             .create_realm(&CreateRealmRequest {
                 name: format!("test-realm-{}", uuid::Uuid::new_v4()),
@@ -26103,7 +21455,6 @@ mod tests {
             .clone();
         let user = create_test_user(&engine, &realm_id);
 
-        // --- Case 1: present + valid → both return Some, identical body. ---
         let session = engine
             .create_session(&realm_id, user.id(), &SessionContext::default())
             .expect("create session");
@@ -26120,8 +21471,7 @@ mod tests {
             "valid session: both paths must return byte-identical Session"
         );
 
-        // --- Case 2: A-18 policy-expired → both fail-closed with None. ---
-        clock.advance(10 * 60 * 1_000_000); // 10 min > 5 min idle timeout
+        clock.advance(10 * 60 * 1_000_000);
         let owned = engine.get_session(&realm_id, &sid).expect("get_session");
         let arc = engine
             .get_session_arc(&realm_id, &sid)
@@ -26131,7 +21481,6 @@ mod tests {
             "policy-expired session: both paths must reject fail-closed"
         );
 
-        // --- Case 3: revoked → both return None. ---
         let session2 = engine
             .create_session(&realm_id, user.id(), &SessionContext::default())
             .expect("create session 2");
@@ -26148,7 +21497,6 @@ mod tests {
             "revoked session: both paths must return None"
         );
 
-        // --- Case 4: absent → both return None. ---
         let missing = SessionId::generate();
         let owned = engine
             .get_session(&realm_id, &missing)
@@ -26162,10 +21510,6 @@ mod tests {
         );
     }
 
-    // ===== S12-F2: Token claims cache tests =====
-
-    /// S12-F2/AC-1: after `validate_token` succeeds, parsed claims are present
-    /// in the token claims cache keyed by SHA-256 of the raw JWT.
     #[test]
     fn token_claims_cache_populated_on_validate_token() {
         let (_dir, engine, clock) = setup_engine();
@@ -26202,9 +21546,6 @@ mod tests {
         );
     }
 
-    /// S12-F2/AC-2: a cache hit on token claims does NOT bypass the session
-    /// validity check — `validate_token` must still return `InvalidToken` for
-    /// a revoked session even when claims are already cached.
     #[test]
     fn token_claims_cache_hit_still_enforces_session_check() {
         let (_dir, engine, clock) = setup_engine();
@@ -26218,7 +21559,6 @@ mod tests {
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
 
-        // Prime the token claims cache.
         engine
             .validate_token(&realm_id, pair.access_token())
             .expect("first validate_token must succeed");
@@ -26230,7 +21570,6 @@ mod tests {
             "token claims must be cached"
         );
 
-        // Revoke the session — the session check must still fire.
         engine
             .revoke_session(&realm_id, session.id())
             .expect("revoke session");
@@ -26244,9 +21583,6 @@ mod tests {
         );
     }
 
-    /// Builds an engine whose token-claims cache is capped at `max` entries,
-    /// so eviction behaviour is exercised without minting tens of thousands of
-    /// tokens. Mirrors [`setup_engine`].
     fn setup_engine_with_claims_cache_max(
         max: usize,
     ) -> (tempfile::TempDir, EmbeddedIdentityEngine, Arc<FakeClock>) {
@@ -26278,8 +21614,6 @@ mod tests {
         (dir, engine, clock)
     }
 
-    /// #445: the engine sizes its claims cache from `token.claims_cache_max`, so
-    /// the default cache is sharded and an insert copies one shard of it.
     #[test]
     fn the_engine_shards_a_default_sized_claims_cache() {
         let (_dir, engine, _clock) = setup_engine_with_claims_cache_max(65_536);
@@ -26287,9 +21621,6 @@ mod tests {
         assert_eq!(engine.token_claims_cache.shard_max(), 1_024);
     }
 
-    /// HEA-1990/AC-1: once the cache is full, further inserts must **replace**
-    /// entries, not be refused. The most-recently-validated token must remain
-    /// resolvable from the cache (under the pre-fix code it never landed).
     #[test]
     fn token_claims_cache_evicts_when_full_keeping_recent() {
         const MAX: usize = 4;
@@ -26301,7 +21632,6 @@ mod tests {
             .expect("create session");
         clock.advance(1_000_000);
 
-        // Mint and validate MAX + 2 distinct tokens (distinct `jti`).
         let mut tokens = Vec::new();
         for _ in 0..MAX + 2 {
             let pair = engine
@@ -26313,13 +21643,11 @@ mod tests {
             tokens.push(pair.access_token().to_string());
         }
 
-        // The cache never exceeds its configured bound.
         assert!(
             engine.token_claims_cache.len() <= MAX,
             "cache must stay within its configured maximum"
         );
 
-        // The most-recent token is still resolvable — the whole point of the fix.
         let newest = tokens.last().expect("at least one token");
         let key = EmbeddedIdentityEngine::token_cache_hash(newest)
             .expect("SHA-256 must produce a 32-byte key");
@@ -26329,9 +21657,6 @@ mod tests {
         );
     }
 
-    /// HEA-1990/AC-2: a full cache of expired tokens must not permanently block
-    /// fresh inserts. After the access-token TTL elapses, a newly-validated
-    /// token must land (the pre-fix code refused it forever).
     #[test]
     fn token_claims_cache_ttl_sweep_admits_fresh_after_expiry() {
         const MAX: usize = 4;
@@ -26343,7 +21668,6 @@ mod tests {
             .expect("create session");
         clock.advance(1_000_000);
 
-        // Fill the cache to capacity with tokens issued at T0.
         for _ in 0..MAX {
             let pair = engine
                 .issue_tokens(&realm_id, user.id(), session.id())
@@ -26358,8 +21682,6 @@ mod tests {
             "cache should be full before TTL expiry"
         );
 
-        // Advance past the access-token TTL so every cached entry is expired,
-        // then mint + validate a fresh token.
         let ttl = engine.config.token.access_token_ttl_secs;
         clock.advance((ttl + 1) * 1_000_000);
         let fresh = engine
@@ -26376,16 +21698,12 @@ mod tests {
             cache.contains_key(&key),
             "fresh token must land in cache after the TTL sweep evicts dead entries"
         );
-        // The dead entries were swept, not retained alongside the fresh one.
         assert!(
             cache.len() <= MAX,
             "expired entries must be evicted, not accumulated"
         );
     }
 
-    /// SEC-1 (HEA-742): a corrupted realm record in storage causes engine
-    /// initialization to fail rather than silently omitting the realm from the
-    /// cache (fail-closed, not fail-open).
     #[test]
     fn populate_realm_status_cache_fails_hard_on_corrupted_record() {
         use crate::audit::EmbeddedAuditEngine;
@@ -26393,7 +21711,6 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // --- First engine: create a realm, then close ---
         let realm_id;
         {
             let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -26417,7 +21734,6 @@ mod tests {
 
             realm_id = create_test_realm(&engine);
 
-            // Corrupt the realm record in storage with non-JSON garbage bytes.
             let sys_realm = keys::system_realm_id();
             let realm_key = keys::encode_realm_id(&realm_id);
             storage
@@ -26425,7 +21741,6 @@ mod tests {
                 .expect("corrupt put");
         }
 
-        // --- Second engine on same storage: must refuse to initialize ---
         {
             let config = StorageConfig::dev(dir.path().to_path_buf());
             let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("reopen"))
@@ -26453,33 +21768,19 @@ mod tests {
         }
     }
 
-    // ===== Phase 1 Step 19: Multi-Tenancy Property Tests =====
-
     mod realm_proptests {
         use super::*;
         use proptest::prelude::*;
 
-        /// Strategy for generating a valid realm name.
-        ///
-        /// Realm names must be ASCII alphanumeric, hyphens, or underscores
-        /// only (1-63 chars), and must not collide with reserved admin
-        /// URL keywords. We prefix every generated name with `r-` to
-        /// guarantee uniqueness from the reserved set.
         fn valid_realm_name() -> impl Strategy<Value = String> {
             "[a-z0-9_-]{3,30}".prop_map(|s| format!("r-{}", s.trim_matches('-')))
         }
 
-        /// Strategy for generating a valid email address.
         fn valid_email() -> impl Strategy<Value = String> {
             ("[a-z]{1,20}@[a-z]{1,10}\\.[a-z]{2,4}").prop_map(|s| s)
         }
 
         proptest! {
-            /// Property: Random operations across N realms never produce
-            /// cross-realm data leaks.
-            ///
-            /// Creates users with the same email in multiple realms, then
-            /// verifies each realm only sees its own users.
             #[test]
             fn no_cross_realm_data_leaks(
                 n_realms in 2..5usize,
@@ -26488,7 +21789,6 @@ mod tests {
                 let (_dir, engine, _clock) = setup_engine();
                 let mut realms = Vec::new();
 
-                // Create N realms
                 for i in 0..n_realms {
                     let realm = engine.create_realm(&CreateRealmRequest {
                         name: format!("realm-{i}"),
@@ -26497,7 +21797,6 @@ mod tests {
                     realms.push(realm);
                 }
 
-                // Create same set of users in each realm
                 let mut user_ids: Vec<Vec<UserId>> = Vec::new();
                 for realm in &realms {
                     let mut ids = Vec::new();
@@ -26512,7 +21811,6 @@ mod tests {
                     user_ids.push(ids);
                 }
 
-                // Verify: each realm's users are only visible in that realm
                 for (t_idx, _realm) in realms.iter().enumerate() {
                     for (other_idx, other_realm) in realms.iter().enumerate() {
                         for user_id in &user_ids[t_idx] {
@@ -26530,8 +21828,6 @@ mod tests {
                 }
             }
 
-            /// Property: Random create/delete realm sequences maintain
-            /// consistent realm count and clean storage.
             #[test]
             fn create_delete_maintains_consistent_count(
                 names in proptest::collection::hash_set(valid_realm_name(), 2..8),
@@ -26540,7 +21836,6 @@ mod tests {
                 let (_dir, engine, _clock) = setup_engine();
                 let mut created_realms = Vec::new();
 
-                // Create all realms
                 for name in &names {
                     let realm = engine.create_realm(&CreateRealmRequest {
                         name: name.clone(),
@@ -26549,13 +21844,11 @@ mod tests {
                     created_realms.push(realm);
                 }
 
-                // All should be retrievable
                 for realm in &created_realms {
                     let loaded = engine.get_realm(realm.id()).expect("get");
                     prop_assert!(loaded.is_some(), "created realm should be found");
                 }
 
-                // Delete every other realm
                 let to_delete: Vec<_> = created_realms.iter()
                     .enumerate()
                     .filter(|(i, _)| i % 2 == 0)
@@ -26567,13 +21860,11 @@ mod tests {
                     engine.delete_realm(realm_id).expect("delete");
                 }
 
-                // Deleted should be gone
                 for realm_id in &to_delete {
                     let loaded = engine.get_realm(realm_id).expect("get");
                     prop_assert!(loaded.is_none(), "deleted realm should not be found");
                 }
 
-                // Remaining should still exist
                 for (i, realm) in created_realms.iter().enumerate() {
                     if i % 2 != 0 {
                         let loaded = engine.get_realm(realm.id()).expect("get");
@@ -26582,10 +21873,6 @@ mod tests {
                 }
             }
 
-            /// Property: Realm key rotation under concurrent token issuance.
-            ///
-            /// Tokens issued before key rotation remain valid (they're validated
-            /// via session lookup, not signature verification on the hot path).
             #[test]
             fn realm_key_rotation_preserves_in_flight_tokens(
                 _seed in 0..100u32,
@@ -26606,19 +21893,13 @@ mod tests {
                 let session = engine.create_session(realm.id(), user.id(), &SessionContext::default())
                     .expect("create session");
 
-                // Issue tokens with current key
                 let tokens = engine.issue_tokens(realm.id(), user.id(), session.id())
                     .expect("issue tokens");
 
-                // Tokens should validate (session-based validation)
                 let claims = engine.validate_token(realm.id(), tokens.access_token())
                     .expect("validate before rotation");
                 prop_assert_eq!(&claims.sub, &user.id().to_string());
 
-                // Token still validates after rotation because the hot-path
-                // validation uses session lookup, not signature re-verification.
-                // The JWKS key ID may have changed, but existing sessions are
-                // unaffected.
                 let new_claims = engine.validate_token(realm.id(), tokens.access_token())
                     .expect("validate after rotation");
                 prop_assert_eq!(&new_claims.sub, &user.id().to_string());
@@ -26640,8 +21921,6 @@ mod tests {
             .issue_tokens(&realm_id, session_user.id(), session.id())
             .expect("issue token pair");
 
-        // Re-sign with a mismatched subject to ensure refresh validates that
-        // session ownership matches the token subject, even for legacy tokens.
         let mut forged_claims = tokens::decode_claims_unverified(token_pair.refresh_token())
             .expect("decode refresh claims");
         forged_claims.sub = forged_subject.id().to_string();
@@ -26658,14 +21937,7 @@ mod tests {
             "subject/session mismatch must be rejected, got: {result:?}"
         );
     }
-    // ===== 19.2: a failed second factor must be audited (§4.14#7) =====
-    //
-    // A *successful* TOTP or recovery-code verification emitted
-    // `CredentialVerified`. A failed one emitted nothing, so a second-factor
-    // brute force was visible only in an in-memory attempt counter and left
-    // the audit trail — the one log an operator reads — empty.
 
-    /// `setup_engine` drops its audit engine; these tests need to read it back.
     fn setup_engine_with_audit() -> (
         tempfile::TempDir,
         EmbeddedIdentityEngine,
@@ -26696,8 +21968,7 @@ mod tests {
         (dir, engine, clock, audit)
     }
 
-    /// Enrols TOTP and returns the recovery codes the enrolment issued.
-    #[allow(clippy::cast_sign_loss)] // Test timestamps are always positive
+    #[allow(clippy::cast_sign_loss)]
     fn enrol_totp(
         engine: &EmbeddedIdentityEngine,
         clock: &FakeClock,
@@ -26783,8 +22054,6 @@ mod tests {
 
     #[test]
     fn a_successful_second_factor_records_no_login_failure() {
-        // Guards against the fix over-firing: the success arm must stay clean,
-        // or the abuse dashboard's failure counter becomes meaningless.
         let (_dir, engine, clock, audit) = setup_engine_with_audit();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -26801,8 +22070,6 @@ mod tests {
 
     #[test]
     fn the_audit_chain_still_verifies_after_a_failed_second_factor() {
-        // The audit log is a keyed-HMAC chain. A write added on a conditional
-        // path must not skip or reorder a link.
         let (_dir, engine, clock, audit) = setup_engine_with_audit();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -26820,19 +22087,15 @@ mod tests {
         );
     }
 
-    // ===== Adversarial: MFA brute-force lockout (Scenario F1) =====
-
     #[test]
-    #[allow(clippy::cast_sign_loss)] // Test timestamps are always positive
+    #[allow(clippy::cast_sign_loss)]
     fn mfa_brute_force_lockout() {
         let (_dir, engine, clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
 
-        // Enroll TOTP
         let enrollment = engine.enroll_totp(&realm, user.id()).expect("enroll");
 
-        // Activate MFA
         let now_secs = (clock.now().as_micros() / 1_000_000) as u64;
         let secret_bytes = data_encoding::BASE32_NOPAD
             .decode(enrollment.secret_base32.as_bytes())
@@ -26842,7 +22105,6 @@ mod tests {
             .verify_totp_enrollment(&realm, user.id(), &code)
             .expect("verify enrollment");
 
-        // 5 wrong codes
         for _ in 0..5 {
             let err = engine.verify_totp(&realm, user.id(), "000000");
             assert!(
@@ -26851,9 +22113,7 @@ mod tests {
             );
         }
 
-        // 6th attempt (correct code) should be rate limited
-        // Advance time just slightly so we get a fresh step
-        clock.advance(30_000_000); // 30 seconds
+        clock.advance(30_000_000);
         let now_secs2 = (clock.now().as_micros() / 1_000_000) as u64;
         let correct_code = crate::identity::totp::compute_totp(&secret_bytes, now_secs2 / 30);
         let err = engine
@@ -26864,7 +22124,6 @@ mod tests {
             "should be RateLimited, got: {err:?}"
         );
 
-        // Advance clock past 5 min lockout (5 * 60 * 1_000_000 = 300_000_000 μs)
         clock.advance(300_000_000);
         let now_secs3 = (clock.now().as_micros() / 1_000_000) as u64;
         let correct_code2 = crate::identity::totp::compute_totp(&secret_bytes, now_secs3 / 30);
@@ -26873,16 +22132,13 @@ mod tests {
             .expect("should succeed after lockout expires");
     }
 
-    // ===== Adversarial: TOTP replay protection (Scenario F2) =====
-
     #[test]
-    #[allow(clippy::cast_sign_loss)] // Test timestamps are always positive
+    #[allow(clippy::cast_sign_loss)]
     fn mfa_replay_protection() {
         let (_dir, engine, clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
 
-        // Enroll + activate TOTP
         let enrollment = engine.enroll_totp(&realm, user.id()).expect("enroll");
         let secret_bytes = data_encoding::BASE32_NOPAD
             .decode(enrollment.secret_base32.as_bytes())
@@ -26895,18 +22151,15 @@ mod tests {
             .verify_totp_enrollment(&realm, user.id(), &code)
             .expect("verify enrollment");
 
-        // Advance to next step so we have a fresh code
-        clock.advance(30_000_000); // 30 seconds
+        clock.advance(30_000_000);
         let now_secs2 = (clock.now().as_micros() / 1_000_000) as u64;
         let step2 = now_secs2 / 30;
         let code2 = crate::identity::totp::compute_totp(&secret_bytes, step2);
 
-        // First use succeeds
         engine
             .verify_totp(&realm, user.id(), &code2)
             .expect("first use should succeed");
 
-        // Replay same code — should fail
         let err = engine
             .verify_totp(&realm, user.id(), &code2)
             .expect_err("replay should fail");
@@ -26915,7 +22168,6 @@ mod tests {
             "replay should be InvalidMfaCode, got: {err:?}"
         );
 
-        // Advance to next step — new code should work
         clock.advance(30_000_000);
         let now_secs3 = (clock.now().as_micros() / 1_000_000) as u64;
         let step3 = now_secs3 / 30;
@@ -26925,9 +22177,6 @@ mod tests {
             .expect("next step should succeed");
     }
 
-    // ===== Magic Link / Passwordless (Step 25) unit tests =====
-
-    /// Helper: creates a realm and user with email for magic link tests.
     fn setup_magic_link_user(engine: &EmbeddedIdentityEngine) -> (RealmId, crate::identity::User) {
         let realm = engine
             .create_realm(&crate::identity::CreateRealmRequest {
@@ -26948,7 +22197,6 @@ mod tests {
         (realm.id().clone(), user)
     }
 
-    // Test A: Generate magic link token bound to email with correct expiration
     #[test]
     fn magic_link_request_returns_nonempty_token() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -26974,18 +22222,15 @@ mod tests {
 
         let (realm, user) = setup_magic_link_user(&engine);
 
-        // Request magic link
         let response = engine
             .request_magic_link(&realm, user.email())
             .expect("request_magic_link");
 
-        // Token should be non-empty
         assert!(
             !response.token().is_empty(),
             "magic link token should not be empty"
         );
 
-        // Verify stored record
         let token_hash = EmbeddedIdentityEngine::sha256_hex(response.token().as_bytes());
         let key = keys::encode_magic_link_token(&token_hash);
         let stored_bytes = engine
@@ -27004,7 +22249,6 @@ mod tests {
         );
     }
 
-    // Test B: Validate magic link token — correct token returns associated user
     #[test]
     fn magic_link_validate_returns_correct_user() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -27030,7 +22274,6 @@ mod tests {
 
         let (realm, user) = setup_magic_link_user(&engine);
 
-        // Request and validate
         let response = engine
             .request_magic_link(&realm, user.email())
             .expect("request_magic_link");
@@ -27045,7 +22288,6 @@ mod tests {
         );
     }
 
-    // Test C: Expired magic link token rejected
     #[test]
     fn magic_link_expired_token_rejected() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -27071,15 +22313,12 @@ mod tests {
 
         let (realm, user) = setup_magic_link_user(&engine);
 
-        // Request magic link
         let response = engine
             .request_magic_link(&realm, user.email())
             .expect("request_magic_link");
 
-        // Advance clock past 15-minute expiry
         clock.advance(MAGIC_LINK_EXPIRY_MICROS + 1_000_000);
 
-        // Validate should fail
         let err = engine
             .validate_magic_link(&realm, response.token())
             .expect_err("should fail for expired token");
@@ -27089,7 +22328,6 @@ mod tests {
         );
     }
 
-    // Test D: Single-use — second validation rejected
     #[test]
     fn magic_link_single_use_enforced() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -27115,7 +22353,6 @@ mod tests {
 
         let (realm, user) = setup_magic_link_user(&engine);
 
-        // Request and validate once (succeeds)
         let response = engine
             .request_magic_link(&realm, user.email())
             .expect("request_magic_link");
@@ -27123,7 +22360,6 @@ mod tests {
             .validate_magic_link(&realm, response.token())
             .expect("first validation should succeed");
 
-        // Second validation should fail
         let err = engine
             .validate_magic_link(&realm, response.token())
             .expect_err("second validation should fail");
@@ -27132,10 +22368,6 @@ mod tests {
             "should be MagicLinkTokenInvalid, got: {err:?}"
         );
     }
-
-    // consent_records_are_realm_isolated moved to tests/identity_oauth.rs (HEA-1131)
-
-    // ===== SCIM externalId tests =====
 
     fn create_scim_user(engine: &EmbeddedIdentityEngine, realm: &RealmId, email: &str) -> UserId {
         engine
@@ -27218,7 +22450,6 @@ mod tests {
         engine
             .set_scim_external_id(realm.id(), &user, "v2")
             .expect("v2");
-        // Old externalId must no longer resolve.
         assert!(engine
             .find_user_by_scim_external_id(realm.id(), "v1")
             .expect("find v1")
@@ -27240,7 +22471,6 @@ mod tests {
             .expect("create realm");
         let user = create_scim_user(&engine, realm.id(), "a@x.com");
 
-        // Clearing when unset is a no-op.
         engine
             .clear_scim_external_id(realm.id(), &user)
             .expect("clear empty");
@@ -27251,7 +22481,6 @@ mod tests {
         engine
             .clear_scim_external_id(realm.id(), &user)
             .expect("clear");
-        // A second clear is also fine.
         engine
             .clear_scim_external_id(realm.id(), &user)
             .expect("clear again");
@@ -27279,9 +22508,6 @@ mod tests {
             .find_user_by_scim_external_id(realm.id(), "okta-abc")
             .expect("find")
             .is_none());
-        // Re-creating a user and assigning the same externalId should
-        // succeed because the cascade freed it.
-        // A-20: advance clock past 90-day email reservation window.
         clock.advance(91 * 24 * 60 * 60 * 1_000_000);
         let reborn = create_scim_user(&engine, realm.id(), "a@x.com");
         engine
@@ -27309,7 +22535,6 @@ mod tests {
         engine
             .set_scim_external_id(r1.id(), &u1, "same-id")
             .expect("r1");
-        // Same externalId is allowed in r2 because index is realm-scoped.
         engine
             .set_scim_external_id(r2.id(), &u2, "same-id")
             .expect("r2");
@@ -27331,15 +22556,6 @@ mod tests {
         );
     }
 
-    // ===== HEA-123: JWT signature verification regression tests =====
-
-    /// Regression: forged access token with escalated permissions rejected
-    ///
-    /// Vulnerability class: Missing JWT signature verification (CWE-347).
-    /// An attacker with no access to Hearth's Ed25519 signing key crafts a
-    /// valid-looking JWT that claims admin permissions. With
-    /// `decode_claims_unverified` this would succeed; after HEA-123,
-    /// `verify_token_signature_for_realm` cryptographically rejects it.
     #[test]
     fn forged_access_token_with_escalated_permissions_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27352,13 +22568,10 @@ mod tests {
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
 
-        // Real token validates
         engine
             .validate_token(&realm_id, tokens.access_token())
             .expect("real token should validate");
 
-        // Craft a forged token with escalated permissions, signed by an
-        // attacker-controlled key (not Hearth's key).
         let attacker_key = SigningKey::generate().expect("attacker keygen");
         let real_claims = tokens::decode_claims_unverified(tokens.access_token()).expect("decode");
         let forged_claims = TokenClaims {
@@ -27377,12 +22590,6 @@ mod tests {
         );
     }
 
-    /// Regression: forged refresh token without valid signature rejected
-    ///
-    /// Vulnerability class: Missing JWT signature verification on refresh
-    /// (CWE-347). An attacker with a stolen-but-expired refresh token could
-    /// re-sign it with a new key and mint new tokens. HEA-123 ensures
-    /// `verify_token_signature_for_realm` blocks forged refresh tokens.
     #[test]
     fn forged_refresh_token_rejected() {
         use crate::identity::oidc::AuthorizationRequest;
@@ -27407,7 +22614,6 @@ mod tests {
                 },
             )
             .expect("register client");
-        // A third-party client refreshes only under a stored consent.
         engine
             .grant_consent(
                 &realm_id,
@@ -27462,17 +22668,15 @@ mod tests {
             )
             .expect("exchange");
 
-        // Real refresh works
         engine
             .refresh_tokens(&realm_id, response.refresh_token(), None, None)
             .expect("legitimate refresh should succeed");
 
-        // Craft a forged refresh token with a different signing key
         let attacker_key = SigningKey::generate().expect("attacker keygen");
         let real_claims =
             tokens::decode_claims_unverified(response.refresh_token()).expect("decode");
         let forged_claims = TokenClaims {
-            exp: real_claims.exp + 86400, // extend lifetime
+            exp: real_claims.exp + 86400,
             token_type: "refresh".to_string(),
             ..real_claims
         };
@@ -27484,12 +22688,6 @@ mod tests {
         assert!(result.is_err(), "forged refresh token must be rejected");
     }
 
-    /// Regression: forged revoke token silently ignored (RFC 7009)
-    ///
-    /// Vulnerability class: Missing JWT signature verification on revocation
-    /// (CWE-347). An attacker with a forged token containing a real `sid`
-    /// could revoke a victim's session without ever knowing their credentials.
-    /// HEA-123 ensures forged tokens produce silent 200 OK without action.
     #[test]
     fn forged_revoke_token_silently_ignored() {
         use crate::identity::oidc::TokenRevocationRequest;
@@ -27504,7 +22702,6 @@ mod tests {
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
 
-        // Craft a forged revocation token targeting a real session
         let attacker_key = SigningKey::generate().expect("attacker keygen");
         let real_claims = tokens::decode_claims_unverified(tokens.access_token()).expect("decode");
         let forged_claims = TokenClaims {
@@ -27515,7 +22712,6 @@ mod tests {
             .issue_token(&forged_claims)
             .expect("issue forged revoke");
 
-        // RFC 7009: forged token revocation should silently succeed
         engine
             .revoke_token(
                 &realm_id,
@@ -27527,7 +22723,6 @@ mod tests {
             )
             .expect("forged revoke should silently succeed per RFC 7009");
 
-        // The real session must NOT be revoked
         let result = engine.validate_token(&realm_id, tokens.access_token());
         assert!(
             result.is_ok(),
@@ -27535,12 +22730,6 @@ mod tests {
         );
     }
 
-    /// Regression: forged token introspection shows inactive (RFC 7662)
-    ///
-    /// Vulnerability class: Missing JWT signature verification on introspection
-    /// (CWE-347). An attacker could craft a token that appears active to the
-    /// introspection endpoint, bypassing resource-server authorization checks.
-    /// HEA-123 ensures forged tokens return `active: false`.
     #[test]
     fn forged_introspection_shows_inactive() {
         use crate::identity::oidc::TokenIntrospectionRequest;
@@ -27555,7 +22744,6 @@ mod tests {
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
 
-        // Real introspection shows active
         let real_response = engine
             .introspect_token(
                 &realm_id,
@@ -27568,7 +22756,6 @@ mod tests {
             .expect("real introspection");
         assert!(real_response.active, "real token should be active");
 
-        // Craft a forged token with valid-looking claims but wrong key
         let attacker_key = SigningKey::generate().expect("attacker keygen");
         let real_claims = tokens::decode_claims_unverified(tokens.access_token()).expect("decode");
         let forged_claims = TokenClaims {
@@ -27598,18 +22785,6 @@ mod tests {
         );
     }
 
-    // =====================================================================
-    // 18.3 (audit 2026-08-28 §4.2#6, §4.19#10) — `TokenClaims::nbf`.
-    //
-    // The field documents "the token MUST NOT be accepted before this time"
-    // and no token-accepting path read it, so a realm-signed token minted to
-    // become valid in an hour authorized the moment it was signed. The claim
-    // is enforced rather than withdrawn: it is one integer comparison on
-    // already-decoded claims, which costs the hot path nothing.
-    // =====================================================================
-
-    /// Re-signs `base` with the realm's own signing key, so the resulting
-    /// token differs from a genuine one only in the claims the caller changed.
     fn resign_for_realm(
         engine: &EmbeddedIdentityEngine,
         realm_id: &RealmId,
@@ -27621,9 +22796,6 @@ mod tests {
         key.issue_token(claims).expect("re-issue token")
     }
 
-    /// Mints a realm-signed access token whose `nbf` is `offset_secs` away
-    /// from the engine's current time, and returns it with a control token
-    /// carrying the identical claims minus the `nbf`.
     fn nbf_token_pair(
         engine: &EmbeddedIdentityEngine,
         realm_id: &RealmId,
@@ -27654,8 +22826,6 @@ mod tests {
             .expect("session");
         let (control, not_yet) = nbf_token_pair(&engine, &realm_id, user.id(), session.id(), 3600);
 
-        // Control first: the same claims re-signed without an `nbf` validate,
-        // so the rejection below is the `nbf` and not the re-signing.
         engine
             .validate_token(&realm_id, &control)
             .expect("a re-signed token with no nbf must still validate");
@@ -27669,8 +22839,6 @@ mod tests {
         );
     }
 
-    /// The tolerance is the same `CLOCK_SKEW_SECS` the `iat` check uses: an
-    /// `nbf` a few seconds ahead is NTP drift, not a future-dated token.
     #[test]
     fn validate_token_accepts_nbf_within_clock_skew() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27692,12 +22860,6 @@ mod tests {
             .expect("an nbf inside the clock-skew window must be accepted");
     }
 
-    // #641 (cargo-mutants survivors): the edges of the time checks in
-    // `validate_token`, and the issuer check. Each test re-signs a genuine
-    // access token with one claim changed.
-
-    /// A genuine access token's claims, and the engine's current time in
-    /// seconds.
     fn access_claims_now(
         engine: &EmbeddedIdentityEngine,
         realm_id: &RealmId,
@@ -27713,8 +22875,6 @@ mod tests {
         (claims, engine.clock.now().as_micros() / 1_000_000)
     }
 
-    /// `iat` exactly at the end of the clock-skew window is accepted; one
-    /// second past it is not.
     #[test]
     fn validate_token_accepts_iat_at_the_clock_skew_edge() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27742,7 +22902,6 @@ mod tests {
         );
     }
 
-    /// `iat == exp` is coherent and accepted; `iat > exp` is not.
     #[test]
     fn validate_token_accepts_iat_equal_to_exp_and_rejects_iat_after_exp() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27772,8 +22931,6 @@ mod tests {
         );
     }
 
-    /// `nbf` exactly at the end of the clock-skew window is accepted; one
-    /// second past it is not.
     #[test]
     fn validate_token_accepts_nbf_at_the_clock_skew_edge() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27801,8 +22958,6 @@ mod tests {
         );
     }
 
-    /// A token signed with the realm's key but naming a foreign issuer is
-    /// rejected (RFC 7519 §4.1.1). The configured `token.issuer` is accepted.
     #[test]
     fn validate_token_rejects_a_foreign_issuer() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27833,7 +22988,6 @@ mod tests {
         );
     }
 
-    /// A genuine refresh token for a new user and session.
     fn genuine_refresh_token(engine: &EmbeddedIdentityEngine, realm_id: &RealmId) -> String {
         let user = create_test_user(engine, realm_id);
         let session = engine
@@ -27846,10 +23000,6 @@ mod tests {
             .to_string()
     }
 
-    /// The refresh grant applies the same `iat` clock-skew edge as
-    /// `validate_token`. The token is genuine; the clock moves back so that
-    /// its `iat` is just past, then exactly at, the edge. The rejection comes
-    /// from the claim checks, before any rotation state changes.
     #[test]
     fn refresh_tokens_accepts_iat_at_the_clock_skew_edge() {
         let (_dir, engine, clock) = setup_engine();
@@ -27871,11 +23021,6 @@ mod tests {
             .expect("a refresh token with an iat at the clock-skew edge must be accepted");
     }
 
-    /// The refresh grant accepts `iat == exp` and rejects `iat > exp` at the
-    /// claim checks. A re-signed token does not match the grant family's
-    /// current token, so a token that passes the claim checks is refused
-    /// later as `TokenRevoked`; a token the claim checks refuse is
-    /// `InvalidToken`.
     #[test]
     fn refresh_tokens_claim_checks_accept_iat_equal_to_exp_and_reject_iat_after_exp() {
         let (_dir, engine, _clock) = setup_engine();
@@ -27914,8 +23059,6 @@ mod tests {
         );
     }
 
-    /// RFC 7662 `active` for `claims`, re-signed with the realm key and
-    /// introspected by `client` (or by no client).
     fn introspect_resigned(
         engine: &EmbeddedIdentityEngine,
         realm_id: &RealmId,
@@ -27937,8 +23080,6 @@ mod tests {
             .active
     }
 
-    /// Introspection applies the `iat` and `nbf` clock-skew edges and the
-    /// `iat <= exp` coherence rule exactly as `validate_token` does.
     #[test]
     fn introspection_applies_the_time_claim_edges() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28000,9 +23141,6 @@ mod tests {
         );
     }
 
-    /// RFC 7662 §2: a client may introspect a token whose `azp` names it,
-    /// even when `aud` does not, and may not introspect a token whose `azp`
-    /// names another client.
     #[test]
     fn introspection_by_a_client_follows_the_token_azp() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28036,11 +23174,6 @@ mod tests {
         );
     }
 
-    // #641 (cargo-mutants survivors): OAuth checks on the decision endpoint,
-    // introspection metadata, client trust level and bulk disable.
-
-    /// RFC 8707 on the decision endpoint: a token answers only for a resource
-    /// its `aud` names.
     #[test]
     fn decide_answers_only_for_a_resource_the_token_audience_names() {
         use crate::identity::oidc::DecidePermissionRequest;
@@ -28118,9 +23251,6 @@ mod tests {
         );
     }
 
-    /// RFC 7662 §2.2: introspection reports the client of a sessionless
-    /// client token from its `client_<uuid>` subject when the token has no
-    /// `client_id` claim.
     #[test]
     fn introspection_reports_the_client_of_a_sessionless_client_token() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28150,8 +23280,6 @@ mod tests {
         assert_eq!(response.client_id, Some(tokens::issued_client_id(&client)));
     }
 
-    /// Setting a client's trust level sets whether it requires consent: a
-    /// third-party client does, a first-party client does not.
     #[test]
     fn update_client_trust_level_sets_require_consent() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28176,8 +23304,6 @@ mod tests {
         }
     }
 
-    /// `bulk_disable_users` disables each user and reports one result per
-    /// user, in order.
     #[test]
     fn bulk_disable_users_disables_each_user() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28203,8 +23329,6 @@ mod tests {
         }
     }
 
-    /// An organization that requires MFA is found past the first page of the
-    /// user's organizations.
     #[test]
     fn org_requires_mfa_reads_past_the_first_page_of_organizations() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28267,10 +23391,6 @@ mod tests {
         );
     }
 
-    // #641 (cargo-mutants survivors that only integration binaries outside
-    // the nightly lists caught): lib tests for the same behaviour.
-
-    /// Records `user`'s consent to `client` for the `openid` scope.
     fn grant_openid_consent(
         engine: &EmbeddedIdentityEngine,
         realm_id: &RealmId,
@@ -28294,8 +23414,6 @@ mod tests {
             .expect("grant consent");
     }
 
-    /// A refresh token of a DPoP-bound grant family refreshes only with the
-    /// key it is bound to.
     #[test]
     fn refresh_tokens_of_a_dpop_bound_family_requires_the_bound_key() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28336,8 +23454,6 @@ mod tests {
             .expect("a refresh with the bound key must succeed");
     }
 
-    /// The access token of a refresh carries the user's permissions when the
-    /// client embeds them (the default mode).
     #[test]
     fn refreshed_access_token_carries_the_permissions_of_an_embedded_client() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28395,8 +23511,6 @@ mod tests {
         );
     }
 
-    /// A retired signing key still verifies the tokens it signed until its
-    /// grace deadline, and not after it.
     #[test]
     fn a_retired_signing_key_verifies_tokens_until_its_grace_deadline() {
         let (_dir, engine, clock) = setup_engine();
@@ -28427,8 +23541,6 @@ mod tests {
         );
     }
 
-    /// `revoke_all_user_sessions` with `keep` revokes every other session of
-    /// the user and keeps that one.
     #[test]
     fn revoke_all_user_sessions_keeps_only_the_named_session() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28455,8 +23567,6 @@ mod tests {
         assert!(!live(other.id()), "every other session must be revoked");
     }
 
-    /// A token in the context of an organization is refused once the
-    /// organization is suspended.
     #[test]
     fn an_organization_context_token_is_refused_once_the_organization_is_suspended() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28505,8 +23615,6 @@ mod tests {
         );
     }
 
-    /// In a realm that requires MFA, a new session needs a proved second
-    /// factor.
     #[test]
     fn create_session_needs_a_second_factor_in_a_realm_that_requires_mfa() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28542,8 +23650,6 @@ mod tests {
             .expect("a session with a proved second factor is allowed");
     }
 
-    /// A user who holds a second factor needs to prove it for a new session,
-    /// whatever the realm's policy.
     #[test]
     fn create_session_needs_the_second_factor_that_the_user_holds() {
         let (_dir, engine, clock) = setup_engine();
@@ -28570,8 +23676,6 @@ mod tests {
             .expect("a session with the factor proved is allowed");
     }
 
-    /// `mfa_required_roles` requires MFA for a user who holds a listed role,
-    /// and only for that user.
     #[test]
     fn mfa_required_roles_applies_only_to_a_user_with_a_listed_role() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28632,7 +23736,6 @@ mod tests {
         );
     }
 
-    /// Issues a token pair to `client` for a new user, through a session.
     fn client_token_pair(
         engine: &EmbeddedIdentityEngine,
         realm_id: &RealmId,
@@ -28657,8 +23760,6 @@ mod tests {
             .expect("issue tokens")
     }
 
-    /// An update that does not archive a client keeps the client's grants.
-    /// The update that archives it revokes them.
     #[test]
     fn update_client_revokes_the_client_grants_only_when_it_archives_the_client() {
         use crate::identity::oidc::UpdateClientRequest;
@@ -28700,8 +23801,6 @@ mod tests {
         );
     }
 
-    /// A revocation by the client that a token was issued to takes effect,
-    /// for an access token and for a refresh token.
     #[test]
     fn revoke_token_by_the_client_it_was_issued_to_takes_effect() {
         use crate::identity::oidc::TokenRevocationRequest;
@@ -28741,7 +23840,6 @@ mod tests {
         );
     }
 
-    /// A registration that lists the ROPC `password` grant is refused.
     #[test]
     fn register_client_refuses_the_password_grant() {
         let (_dir, engine, _clock) = setup_engine();
@@ -28761,8 +23859,6 @@ mod tests {
         );
     }
 
-    /// An assertion key must be a base64url-encoded 32-byte Ed25519 public
-    /// key.
     #[test]
     fn check_assertion_public_key_accepts_only_a_32_byte_key() {
         assert!(EmbeddedIdentityEngine::check_assertion_public_key(
@@ -28784,8 +23880,6 @@ mod tests {
         }
     }
 
-    /// The jwt-bearer grant accepts an assertion that expires exactly 600
-    /// seconds from now and refuses one that expires 601 seconds from now.
     #[test]
     fn jwt_bearer_accepts_an_assertion_lifetime_of_exactly_600_seconds() {
         use crate::identity::oidc::UpdateClientRequest;
@@ -28852,8 +23946,6 @@ mod tests {
         );
     }
 
-    /// Revoking a delegation also revokes the delegations exchanged onward
-    /// from its token.
     #[test]
     fn revoking_a_delegation_revokes_the_delegations_exchanged_from_it() {
         use crate::identity::{Rfc8693Request, TokenIssuanceContext};
@@ -28951,8 +24043,6 @@ mod tests {
         );
     }
 
-    /// A revocation of an ID token by the client it was issued to (its
-    /// `azp`) ends the session behind it.
     #[test]
     fn revoke_id_token_by_its_authorized_party_ends_the_session() {
         use crate::identity::oidc::TokenRevocationRequest;
@@ -28988,9 +24078,6 @@ mod tests {
         );
     }
 
-    /// A sessionless client token whose `aud` names no client is visible
-    /// to introspection by the client it was issued to (its subject), and
-    /// not by a different client.
     #[test]
     fn only_the_owning_client_introspects_its_sessionless_token() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29040,8 +24127,6 @@ mod tests {
         );
     }
 
-    /// Introspection is a token-accepting path too: RFC 7662 `active` must be
-    /// false for a token that has not yet become valid.
     #[test]
     fn introspection_reports_a_not_yet_valid_token_inactive() {
         use crate::identity::oidc::TokenIntrospectionRequest;
@@ -29078,7 +24163,6 @@ mod tests {
         );
     }
 
-    /// The authorization decision endpoint is the third acceptance path.
     #[test]
     fn decide_refuses_a_not_yet_valid_token() {
         use crate::identity::oidc::DecidePermissionRequest;
@@ -29093,10 +24177,6 @@ mod tests {
             .issue_tokens(&realm_id, user.id(), session.id())
             .expect("issue tokens");
 
-        // `decide` resolves permissions through the RBAC engine; it does NOT
-        // read the token's `permissions` claim. Injecting one into the claims
-        // therefore leaves the control `false` and the test vacuous, so grant
-        // the permission for real.
         let role = engine
             .rbac
             .create_role(
@@ -29163,13 +24243,10 @@ mod tests {
         );
     }
 
-    // ===== Password reset TTL =====
-
     #[test]
     fn password_reset_token_expires_after_configured_ttl() {
         let (_dir, engine, clock) = setup_engine();
 
-        // Create a realm with a 5-minute password reset TTL.
         let short_ttl_micros: i64 = 5 * 60 * 1_000_000;
         let realm_req = crate::identity::CreateRealmRequest {
             name: format!("ttl-test-{}", uuid::Uuid::new_v4()),
@@ -29188,13 +24265,11 @@ mod tests {
             )
             .expect("set password");
 
-        // Issue a reset token.
         let token = engine
             .request_password_reset(realm.id(), user.email())
             .expect("request reset")
             .expect("known user should produce token");
 
-        // Token is valid immediately.
         engine
             .reset_password_with_token(
                 realm.id(),
@@ -29203,7 +24278,6 @@ mod tests {
             )
             .expect("reset should succeed within TTL");
 
-        // Issue a second token and advance the clock past the TTL.
         let token2 = engine
             .request_password_reset(realm.id(), user.email())
             .expect("request second reset")
@@ -29223,9 +24297,6 @@ mod tests {
         );
     }
 
-    // ===== Magic-link TTL (audit §4.24#12, task 20.15) =====
-
-    /// Creates a realm whose magic-link TTL is `ttl_micros` and a user in it.
     fn magic_link_realm_with_ttl(
         engine: &EmbeddedIdentityEngine,
         ttl_micros: i64,
@@ -29252,8 +24323,6 @@ mod tests {
         (realm.id().clone(), user)
     }
 
-    /// A realm that shortens `auth.token.magic_link_ttl` below the compiled-in
-    /// 15 minutes must have its links expire at the configured instant.
     #[test]
     fn magic_link_expires_at_realm_configured_short_ttl() {
         let (_dir, engine, clock) = setup_engine();
@@ -29274,9 +24343,6 @@ mod tests {
         );
     }
 
-    /// A realm that lengthens the TTL (up to the A-14 30-minute cap) must keep
-    /// its links valid past the compiled-in 15-minute constant. This is the arm
-    /// that fails when `magic_link_ttl_micros` is stored and never read.
     #[test]
     fn magic_link_honours_realm_configured_long_ttl() {
         let (_dir, engine, clock) = setup_engine();
@@ -29286,7 +24352,6 @@ mod tests {
         let response = engine
             .request_magic_link(&realm, user.email())
             .expect("request_magic_link");
-        // Past the compiled-in 15-minute default, inside the realm's 30 minutes.
         clock.advance(20 * 60 * 1_000_000);
 
         let validated = engine
@@ -29299,10 +24364,6 @@ mod tests {
         );
     }
 
-    /// The prior-token invalidation sweep in `request_magic_link` must use the
-    /// same realm TTL: with the compiled-in constant a still-live 20-minute-old
-    /// token under a 30-minute realm TTL is skipped by the sweep and stays
-    /// usable after a fresh link is issued (HSS-008 regression).
     #[test]
     fn magic_link_reissue_invalidates_prior_token_under_long_realm_ttl() {
         let (_dir, engine, clock) = setup_engine();
@@ -29326,16 +24387,11 @@ mod tests {
         );
     }
 
-    // ==========================================================================
-    // HEA-501: Security Phase A — PKCE mandatory, redirect URI hardening, RFC 9207 iss
-    // ==========================================================================
-
-    // F-01: Public client must supply PKCE S256
     #[test]
     fn public_client_requires_pkce_s256() {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
-        let client = register_test_client(&engine, &realm); // public client
+        let client = register_test_client(&engine, &realm);
         let user = create_test_user(&engine, &realm);
         assert!(
             !client.is_confidential(),
@@ -29369,7 +24425,6 @@ mod tests {
         );
     }
 
-    // F-01: Plain PKCE method must be rejected even when challenge is present
     #[test]
     fn pkce_challenge_without_s256_method_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29377,7 +24432,6 @@ mod tests {
         let client = register_test_client(&engine, &realm);
         let user = create_test_user(&engine, &realm);
 
-        // challenge present but no method supplied
         let err = engine
             .authorize(
                 &realm,
@@ -29405,7 +24459,6 @@ mod tests {
         );
     }
 
-    // F-01: Confidential client without PKCE must always be rejected (RFC 9700 §2.1.1)
     #[test]
     fn confidential_client_without_pkce_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29452,7 +24505,6 @@ mod tests {
         );
     }
 
-    // F-02: Redirect URI with fragment must be rejected at registration
     #[test]
     fn redirect_uri_fragment_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29478,7 +24530,6 @@ mod tests {
         );
     }
 
-    // F-02: Redirect URI with wildcard must be rejected
     #[test]
     fn redirect_uri_wildcard_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29504,7 +24555,6 @@ mod tests {
         );
     }
 
-    // F-02: Non-localhost http URI must be rejected
     #[test]
     fn redirect_uri_http_non_localhost_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29530,7 +24580,6 @@ mod tests {
         );
     }
 
-    // F-02: localhost http URI must be allowed (RFC 8252 §8.3)
     #[test]
     fn redirect_uri_http_localhost_allowed() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29552,7 +24601,6 @@ mod tests {
             .expect("localhost http must be allowed");
     }
 
-    // F-15: Scope with invalid characters must be rejected
     #[test]
     fn scope_with_invalid_characters_rejected() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29587,7 +24635,6 @@ mod tests {
         );
     }
 
-    // F-07: Authorization response includes iss
     #[test]
     fn authorization_response_includes_iss() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29625,7 +24672,6 @@ mod tests {
         );
     }
 
-    // F-07: Discovery document advertises authorization_response_iss_parameter_supported
     #[test]
     fn discovery_doc_includes_iss_parameter_supported() {
         let (_dir, engine, _clock) = setup_engine();
@@ -29635,8 +24681,6 @@ mod tests {
             "discovery must advertise iss parameter support"
         );
     }
-
-    // ===== HEA-801: required_actions / default_required_actions =====
 
     #[test]
     fn new_user_has_empty_required_actions_when_realm_has_no_defaults() {
@@ -29722,7 +24766,6 @@ mod tests {
             )
             .expect("create user");
 
-        // Read back from storage to verify the field was persisted.
         let fetched = engine
             .get_user(realm.id(), created.id())
             .expect("get user")
@@ -29735,10 +24778,6 @@ mod tests {
         );
     }
 
-    // ===== Security gap fixes (HEA-836 re-review) =====
-
-    /// NEW-MED-1: verify_recovery_code must check the per-user MFA rate limit so
-    /// that recovery-code attempts cannot bypass the lockout that TOTP enforces.
     #[test]
     #[allow(clippy::cast_sign_loss)]
     fn recovery_code_respects_mfa_rate_limit() {
@@ -29746,7 +24785,6 @@ mod tests {
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
 
-        // Enroll and activate TOTP.
         let enrollment = engine.enroll_totp(&realm, user.id()).expect("enroll");
         let secret_bytes = data_encoding::BASE32_NOPAD
             .decode(enrollment.secret_base32.as_bytes())
@@ -29757,12 +24795,10 @@ mod tests {
             .verify_totp_enrollment(&realm, user.id(), &code)
             .expect("activate");
 
-        // Exhaust the 5-attempt MFA budget with wrong TOTP codes.
         for _ in 0..5 {
             let _ = engine.verify_totp(&realm, user.id(), "000000");
         }
 
-        // Recovery-code attempt must now return RateLimited, not InvalidMfaCode.
         let err = engine
             .verify_recovery_code(&realm, user.id(), "AAAAA-BBBBB")
             .expect_err("should be rate limited");
@@ -29771,11 +24807,6 @@ mod tests {
             "expected RateLimited after MFA lockout, got: {err:?}"
         );
     }
-
-    // ===== PAR (RFC 9126) unit tests =====
-    //
-    // These live here rather than in tests/par.rs because `consume_par`
-    // returns `StoredPushedAuthorizationRequest` which is pub(crate).
 
     fn par_setup_engine_and_public_client() -> (
         tempfile::TempDir,
@@ -29900,7 +24931,7 @@ mod tests {
             )
             .expect("push");
 
-        clock.advance(91 * 1_000_000); // 91 seconds past the 90-second TTL
+        clock.advance(91 * 1_000_000);
 
         let result = engine.consume_par(&realm, &resp.request_uri);
         assert!(
@@ -29937,14 +24968,8 @@ mod tests {
         );
     }
 
-    // ===== Failure-count memory (#581) =====
-
     #[test]
     fn sweep_expired_forgets_a_below_threshold_failure_count_after_a_day() {
-        // A count below the lockout threshold with no new failure for a day
-        // is forgotten, in memory and in storage, as a successful sign-in
-        // forgets it. Before, it stayed until the user's next success, so the
-        // maps grew with every account that ever had a wrong password.
         let (_dir, engine, clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -29997,8 +25022,6 @@ mod tests {
 
     #[test]
     fn sweep_expired_keeps_a_failure_count_at_the_lockout_threshold() {
-        // A locked account keeps its count however old it is: after the
-        // lockout ends, the next wrong password locks the account again.
         let (_dir, engine, clock) = setup_engine();
         let realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
@@ -30025,14 +25048,11 @@ mod tests {
         );
     }
 
-    // ===== Rate Tracker Pruning Tests (HEA-1127) =====
-
     #[test]
     fn sweep_expired_prunes_stale_rate_tracker_entries() {
         let (_dir, engine, clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
-        // Insert two entries at T0 (the engine's initial clock time).
         let t0 = clock.now().as_micros();
         {
             let mut map = engine.magic_link_rate_trackers.lock().expect("lock");
@@ -30052,11 +25072,8 @@ mod tests {
             );
         }
 
-        // Advance 3 hours so the two entries are beyond the 2×window cutoff
-        // (MAGIC_LINK_RATE_WINDOW_MICROS = 1 h; cutoff = now - 2 h).
         clock.advance(3 * 60 * 60 * 1_000_000);
 
-        // Insert one fresh entry at the new "now".
         let t_fresh = clock.now().as_micros();
         {
             let mut map = engine.magic_link_rate_trackers.lock().expect("lock");
@@ -30101,7 +25118,6 @@ mod tests {
             );
         }
 
-        // Clock not advanced — entry is well within any window.
         let stats = engine.sweep_expired(&realm).expect("sweep");
 
         assert_eq!(
@@ -30120,7 +25136,6 @@ mod tests {
 
         let t0 = clock.now().as_micros();
 
-        // Insert one stale entry in each of the five maps.
         engine
             .magic_link_rate_trackers
             .lock()
@@ -30173,10 +25188,6 @@ mod tests {
             },
         );
 
-        // Advance far enough to stale out all five maps.
-        // password_reset window is the smallest (15 min); 2×15 min = 30 min.
-        // ip_login window comes from config.rate_limit.ip_window_micros (default 1 h).
-        // Use 3 hours to be safe across all windows.
         clock.advance(3 * 60 * 60 * 1_000_000);
 
         let stats = engine.sweep_expired(&realm).expect("sweep");
@@ -30187,11 +25198,6 @@ mod tests {
         );
     }
 
-    // L2 regression: chain_depth_ceiling uses the minimum of all prior agents' limits.
-    //
-    // A strict delegator (max_delegation_depth=2) in the act chain must cap all
-    // subsequent sub-delegations even when the next actor has a higher limit (10).
-
     #[test]
     fn chain_depth_ceiling_honors_strict_prior_delegator() {
         use crate::identity::tokens::ActClaim;
@@ -30200,7 +25206,6 @@ mod tests {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
-        // Register agent A with max_delegation_depth = 2 (the strict cap).
         let owner = create_test_user(&engine, &realm);
         let agent_a = engine
             .create_agent(
@@ -30217,16 +25222,12 @@ mod tests {
             )
             .expect("create agent A");
 
-        // Build an act chain that includes agent A as a prior delegator.
-        // This represents a token already delegated through agent A.
         let agent_a_sub = format!("{}", agent_a.id());
         let existing_act = ActClaim {
             sub: agent_a_sub,
             act: None,
         };
 
-        // A new actor arrives with a much looser limit (10).
-        // The ceiling should be min(10, agent_a.max_delegation_depth=2) = 2.
         let ceiling = engine
             .chain_depth_ceiling(&realm, Some(&existing_act), 10)
             .expect("chain ceiling");
@@ -30244,7 +25245,6 @@ mod tests {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
-        // Register agent A with a looser limit (max_delegation_depth = 3).
         let owner = create_test_user(&engine, &realm);
         let agent_a = engine
             .create_agent(
@@ -30267,7 +25267,6 @@ mod tests {
             act: None,
         };
 
-        // New actor has a tighter ceiling (2) — that should be the result.
         let ceiling = engine
             .chain_depth_ceiling(&realm, Some(&existing_act), 2)
             .expect("chain ceiling");
@@ -30282,7 +25281,6 @@ mod tests {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
-        // With no prior act chain, the ceiling equals the actor's own limit.
         let ceiling = engine
             .chain_depth_ceiling(&realm, None, 5)
             .expect("chain ceiling");
@@ -30292,13 +25290,6 @@ mod tests {
         );
     }
 
-    // G3 regression (HEA-1753): a revoked agent anywhere in the delegation chain
-    // must cause token exchange to be rejected. Previously a revoked agent
-    // resolved to `None` in `resolve_agent_max_depth`, which fell back to the
-    // loosest global ceiling (fail-open) and was silently ignored in the chain.
-
-    // A-8 (2026-09-21) widened this predicate from `Revoked` to "not Active"
-    // and made a deleted agent's `agt_`-shaped subject non-participating.
     #[test]
     fn agent_sub_is_not_active_distinguishes_every_status_and_nonagent() {
         use crate::identity::{AgentOwner, CreateAgentRequest};
@@ -30339,8 +25330,6 @@ mod tests {
             "a bare-UUID non-agent subject must never be flagged"
         );
 
-        // Suspended — the status the abuse monitor applies automatically —
-        // must be flagged just like Revoked.
         let suspended = make("suspended-agent");
         let suspended_sub = crate::core::TokenSubject::Agent(suspended.id().clone()).to_string();
         engine
@@ -30362,8 +25351,6 @@ mod tests {
             "reactivation must restore delegation"
         );
 
-        // A deleted agent leaves an `agt_`-shaped subject that resolves to
-        // nothing; that must not read as "an unknown non-agent, allow".
         let deleted = make("deleted-agent");
         let deleted_sub = crate::core::TokenSubject::Agent(deleted.id().clone()).to_string();
         engine
@@ -30399,7 +25386,6 @@ mod tests {
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
-        // Agent A is a prior delegator recorded in the subject token's act chain.
         let owner = create_test_user(&engine, &realm);
         let agent_a = engine
             .create_agent(
@@ -30417,8 +25403,6 @@ mod tests {
             .expect("create agent A");
         let agent_a_sub = format!("{}", agent_a.id());
 
-        // Build a valid, session-bound subject token, then re-sign it with an
-        // `act` chain naming agent A (issuance API does not expose act directly).
         declare_test_scopes(&engine, &realm, &["mcp:tools:invoke"]);
         let subject = create_test_user(&engine, &realm);
         let session = engine
@@ -30451,8 +25435,6 @@ mod tests {
             .issue_token(&claims)
             .expect("re-sign subject token with act chain");
 
-        // GA audit M8: the exchanging client must be a registered,
-        // confidential client holding the token-exchange grant.
         let client_id =
             engine
                 .register_client(
@@ -30485,14 +25467,12 @@ mod tests {
             dpop_jti: None,
         };
 
-        // Control: with agent A active, the exchange succeeds.
         let before = engine.rfc8693_token_exchange(&realm, &make_req());
         assert!(
             before.is_ok(),
             "exchange with an active agent in the act chain should succeed, got: {before:?}"
         );
 
-        // Revoke agent A — the same exchange must now be rejected.
         engine
             .revoke_agent(&realm, agent_a.id(), None)
             .expect("revoke agent A");
@@ -30507,17 +25487,8 @@ mod tests {
         );
     }
 
-    /// `decide` honours a revoked delegation (audit 2026-08-28 §4.19#5).
-    ///
-    /// Revoking a delegation projects its token's `jti` into the revocation
-    /// blocklist while the subject's session stays alive. A delegated token
-    /// carries only the actor ∩ subject permissions, and no issuance path
-    /// gives an actor permissions, so the test re-signs the issued delegated
-    /// token with one permission (same `jti`, `sid` and `act`) to make the
-    /// before/after observable: `decide` allows it, then denies it once the
-    /// delegation is revoked.
     #[test]
-    #[allow(clippy::too_many_lines)] // role + session + exchange + before/after decisions
+    #[allow(clippy::too_many_lines)]
     fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
         use crate::identity::oidc::DecidePermissionRequest;
         use crate::identity::tokens::decode_claims_unverified;
@@ -30553,8 +25524,6 @@ mod tests {
                 },
             )
             .expect("assign role");
-        // The token's scope is a bundle of `tools.invoke`, so `decide` (which
-        // narrows by the token's scopes) can allow the control below.
         engine
             .rbac
             .reconcile_scopes(
@@ -30671,8 +25640,6 @@ mod tests {
         );
     }
 
-    // ===== DPoP storage tests (HEA-1410) =====
-
     #[test]
     fn check_and_record_dpop_jti_rejects_replay() {
         let (_dir, engine, _clock) = setup_engine();
@@ -30726,14 +25693,6 @@ mod tests {
         );
     }
 
-    /// Audit 2026-08-28 §4.20#6: key material must not outlive its realm.
-    ///
-    /// The realm's DPoP nonce HMAC secret is cached in memory on first use.
-    /// The delete cascade sweeps its storage key with the rest of the realm's
-    /// key space, but `purge_realm_caches` did not drop the cached copy, so the
-    /// secret stayed live for the life of the process — and a realm re-created
-    /// under the same ID silently kept signing nonces with the deleted realm's
-    /// key.
     #[test]
     fn dpop_nonce_secret_does_not_outlive_the_realm() {
         let (_dir, engine, _clock) = setup_engine();
@@ -30756,7 +25715,6 @@ mod tests {
             "the deleted realm's DPoP nonce HMAC key must not stay in memory"
         );
 
-        // Re-create the realm under its old ID, as a backup restore would.
         engine
             .import_realm(
                 &CreateRealmRequest {
@@ -30813,13 +25771,9 @@ mod tests {
 
     #[test]
     fn get_realm_dpop_nonce_secret_refuses_an_unknown_realm() {
-        // #581: the token endpoint asks for the secret of any realm ID a
-        // request names. An ID that names no realm must not get a stored or
-        // cached secret, or the map and the store grow with every such ID.
         let (_dir, engine, _clock) = setup_engine();
         let unknown = RealmId::new(uuid::Uuid::new_v4());
 
-        // Keep only the error: a message must not print a secret.
         let err = engine.get_realm_dpop_nonce_secret(&unknown).err();
 
         assert!(
@@ -30846,8 +25800,6 @@ mod tests {
 
     #[test]
     fn check_and_record_dpop_jti_refuses_an_unknown_realm() {
-        // #581: a DPoP proof's jti is recorded under the realm the request
-        // names. An ID that names no realm must not get a stored row.
         let (_dir, engine, _clock) = setup_engine();
         let unknown = RealmId::new(uuid::Uuid::new_v4());
         let now = 1_700_000_000;
@@ -30867,7 +25819,6 @@ mod tests {
             "no jti row may be stored for an unknown realm"
         );
 
-        // A realm that exists still records the jti and refuses a replay.
         let realm = create_test_realm(&engine);
         engine
             .check_and_record_dpop_jti(&realm, "jti-1", now)
@@ -30883,8 +25834,6 @@ mod tests {
 
     #[test]
     fn the_jti_lock_map_keeps_no_entry_after_the_lock_is_released() {
-        // #581: one lock entry per realm ever seen grew without a limit. The
-        // map must hold an entry only while a caller holds the lock.
         let (_dir, engine, _clock) = setup_engine();
         let realm = create_test_realm(&engine);
 
@@ -30904,9 +25853,6 @@ mod tests {
 
     #[test]
     fn get_realm_dpop_nonce_secret_survives_restart() {
-        // Simulate persistence across restarts by rebuilding the engine from
-        // the same storage directory. The second engine instance must load the
-        // same secret that the first one generated.
         let dir = tempfile::tempdir().expect("tempdir");
         let storage_cfg = StorageConfig::dev(dir.path().to_path_buf());
 
@@ -30938,7 +25884,6 @@ mod tests {
         assert_ne!(secret1, [0u8; 32], "secret must not be zero key");
         drop(engine1);
 
-        // Re-open the same storage — equivalent to a server restart.
         let engine2 = make_engine(storage_cfg, 2_000_000);
         let secret2 = engine2
             .get_realm_dpop_nonce_secret(&realm)
@@ -30949,15 +25894,6 @@ mod tests {
             "nonce secret must survive a server restart"
         );
     }
-
-    // ===== §4.2#4 / §4.15#5: the JWKS publishes only what Hearth signs with =====
-    //
-    // Replaces the HEA-1655 OIDC RSA persistence tests. That key family — a
-    // server-wide RSA-2048 keypair under `sys:oidc:rsa:key`, plus its retiring
-    // rows — existed only to fill the `RS256` entry in this document. Hearth
-    // never signed anything with it, it was the one key family written without
-    // the HKEY envelope (§4.15#4), and the sibling `ES256` key was regenerated
-    // on every process start. All three are gone; these tests hold the line.
 
     #[test]
     fn global_jwks_publishes_eddsa_only() {
@@ -30999,7 +25935,6 @@ mod tests {
         )
         .expect("engine");
 
-        // Materialising the JWKS is what used to generate and persist the key.
         let _ = engine.jwks();
 
         let prefix = keys::legacy_oidc_rsa_scan_prefix();
@@ -31014,8 +25949,6 @@ mod tests {
         );
     }
 
-    // ===== Property test: per-account lockout is independent of source IP (HEA-1669) =====
-
     mod rate_limit_property {
         use super::*;
         use proptest::prelude::*;
@@ -31026,16 +25959,11 @@ mod tests {
                 ..Default::default()
             })]
 
-            /// A per-account lockout (via `attempt_trackers`) must trigger even when
-            /// every failed attempt comes from a different source IP.  This verifies
-            /// that the account-level rate limiter is independent of the IP limiter
-            /// and cannot be bypassed by rotating source addresses.
             #[test]
             fn per_account_lockout_triggers_independent_of_source_ip(
-                // Each iteration gets a distinct attempt count in [1..10].
                 max_attempts in 1u32..=5u32,
             ) {
-                let lockout_micros = 60_000_000_i64; // 60 s
+                let lockout_micros = 60_000_000_i64;
                 let (_dir, engine, _clock) = setup_engine_with_rate_limit(
                     max_attempts,
                     lockout_micros,
@@ -31048,13 +25976,9 @@ mod tests {
                     .set_password(&realm, user.id(), &pw)
                     .expect("set password");
 
-                // Drive max_attempts failures from distinct IPs — the account-level
-                // counter should trigger regardless of the IP diversity.
                 for i in 0..max_attempts {
                     let distinct_ip = format!("10.{}.{}.{}", i / 256, i % 256, 1);
-                    // Record the IP attempt (should NOT cause the account block alone).
                     engine.record_ip_login_attempt(&realm, &distinct_ip);
-                    // The actual account failure goes through verify_password.
                     let _ = engine.verify_password(
                         &realm,
                         user.id(),
@@ -31062,7 +25986,6 @@ mod tests {
                     );
                 }
 
-                // The account must be locked out regardless of IP diversity.
                 let result = engine.verify_password(
                     &realm,
                     user.id(),
@@ -31077,12 +26000,6 @@ mod tests {
         }
     }
 
-    // ===== L6: Email-verify token redemption lock =====
-
-    /// Verify that `verify_email_token` is idempotent-safe: the second call with
-    /// the same token returns `VerificationTokenInvalid` after the first succeeds.
-    /// This regression-tests the TOCTOU fix (token_redemption_lock added to
-    /// verify_email_token).
     #[test]
     fn email_verify_token_cannot_be_redeemed_twice() {
         let (_dir, engine, _clock) = setup_engine();
@@ -31093,11 +26010,9 @@ mod tests {
             .issue_email_verification_token(&realm, user.id())
             .expect("issue token");
 
-        // First redemption must succeed.
         let result1 = engine.verify_email_token(&realm, &token);
         assert!(result1.is_ok(), "first redemption should succeed");
 
-        // Second redemption with the same token must fail — token is deleted on use.
         let result2 = engine.verify_email_token(&realm, &token);
         assert!(
             matches!(result2, Err(IdentityError::VerificationTokenInvalid)),

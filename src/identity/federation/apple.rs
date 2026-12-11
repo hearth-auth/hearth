@@ -1,26 +1,3 @@
-//! `AppleConnector` — Sign In with Apple relying-party implementation.
-//!
-//! Apple Sign In diverges from generic OIDC in three ways that prevent
-//! the `GenericOidcConnector` from covering it without custom code:
-//!
-//! 1. **`private_key_jwt` client auth** — instead of a static
-//!    `client_secret`, each token-endpoint call presents a dynamically
-//!    generated ES256 JWT signed with the operator's P-256 private key.
-//!    Claims: `iss=team_id`, `sub=client_id`,
-//!    `aud="https://appleid.apple.com"`, short `exp`.
-//!
-//! 2. **`response_mode=form_post`** — Apple HTTP POSTs the authorization
-//!    response (code + state) to the redirect URI instead of encoding it
-//!    as query parameters.  The web handler must accept POST at the
-//!    callback route and extract `code`, `state`, and the optional `user`
-//!    field from the form body.
-//!
-//! 3. **First-login-only name** — Apple includes the user's given name and
-//!    family name in the `user` form field exactly once (first consent).
-//!    The ID token never contains name claims.  The name must be read from
-//!    `StateBag::apple_user_json`, which the web handler populates from the
-//!    POST body before calling `FederationService::callback`.
-
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,21 +13,14 @@ use crate::identity::federation::types::{
 };
 use crate::identity::IdentityError;
 
-/// Apple Sign In connector.
 pub struct AppleConnector {
     config: IdpConfig,
-    /// Apple-specific config (team_id, key_id, private_key_pem).
     apple: AppleConfig,
     http: Arc<dyn FederationHttpTransport>,
     redirect_uri: String,
 }
 
 impl AppleConnector {
-    /// Creates a new Apple connector from a persisted [`IdpConfig`].
-    ///
-    /// Returns an error when `config.apple` is absent — this indicates a
-    /// misconfigured IdP record that should never reach production (the
-    /// reconciler validates this at write time).
     pub fn new(
         config: IdpConfig,
         http: Arc<dyn FederationHttpTransport>,
@@ -81,14 +51,6 @@ impl IdpConnector for AppleConnector {
         &self.config.display_name
     }
 
-    /// Builds the Apple Sign In authorization URL.
-    ///
-    /// Key differences from generic OIDC:
-    /// - `response_mode=form_post` — required by Apple; instructs it to POST
-    ///   the callback rather than redirecting with query params.
-    /// - No `code_challenge` — Apple Sign In does not support PKCE.
-    /// - `nonce` is included for replay protection (Apple echoes it in the
-    ///   ID token).
     fn begin(&self, state: &StateBag) -> Result<AuthorizeUrl, IdentityError> {
         let scopes = self.config.scopes.join(" ");
         let query = form_urlencoded::Serializer::new(String::new())
@@ -111,15 +73,7 @@ impl IdpConnector for AppleConnector {
         )))
     }
 
-    /// Exchanges an authorization code for an Apple identity.
-    ///
-    /// Generates a `client_secret` JWT (ES256 signed with the operator's
-    /// P-256 key), exchanges the code at Apple's token endpoint, verifies
-    /// the returned RS256 ID token, and extracts identity claims.
-    ///
-    /// First-login name is read from `state.apple_user_json` when present.
     fn exchange(&self, code: &str, state: &StateBag) -> Result<ExternalIdentity, IdentityError> {
-        // 1. Generate the client_secret JWT (ES256, 5-minute expiry).
         let client_secret = build_client_secret_jwt(
             &self.apple.team_id,
             &self.apple.key_id,
@@ -127,8 +81,6 @@ impl IdpConnector for AppleConnector {
             self.apple.private_key_pem.expose_secret(),
         )?;
 
-        // 2. POST the token endpoint.
-        // Apple does not support PKCE, so code_verifier is omitted.
         let body = form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "authorization_code")
             .append_pair("code", code)
@@ -161,7 +113,6 @@ impl IdpConnector for AppleConnector {
             }
         })?;
 
-        // 3. Parse the JWT header to locate the signing key.
         let (header_b64, payload_b64, _) = split_jwt(&parsed.id_token)?;
         let header: JwtHeader = serde_json::from_slice(
             &URL_SAFE_NO_PAD
@@ -170,19 +121,16 @@ impl IdpConnector for AppleConnector {
         )
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
 
-        // Apple signs ID tokens with RS256 only.
         if header.alg != "RS256" {
             return Err(IdentityError::FederationTokenVerificationFailed);
         }
 
-        // 4. Fetch JWKS and verify the signature.
         let jwks = fetch_apple_jwks(&self.config, &*self.http)?;
         let key = select_jwk(&jwks, header.kid.as_deref())
             .ok_or(IdentityError::FederationTokenVerificationFailed)?;
         verify_rs256(&parsed.id_token, key)
             .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
 
-        // 5. Decode and validate claims.
         let payload_bytes = URL_SAFE_NO_PAD
             .decode(payload_b64)
             .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
@@ -191,13 +139,9 @@ impl IdpConnector for AppleConnector {
 
         verify_apple_claims(&claims, &self.config, state, now_unix())?;
 
-        // 6. Extract name from first-login user JSON (if present).
         let (first_name, last_name) = extract_name(state.apple_user_json.as_deref());
 
         let email = claims.email.clone().unwrap_or_default();
-        // Apple always considers its own email addresses verified.  When the
-        // claim is a string (`"true"` / `"false"`) we normalize it; absent
-        // means the scope wasn't granted — treat as unverified.
         let email_verified = claims.email_verified_as_bool().unwrap_or(false);
         let display_name = build_display_name(first_name.as_deref(), last_name.as_deref(), &email);
 
@@ -214,12 +158,6 @@ impl IdpConnector for AppleConnector {
     }
 }
 
-// ---------- JWT construction for client_secret ----------
-
-/// Builds the ES256-signed client_secret JWT for Apple's token endpoint.
-///
-/// Called once per `exchange()`. The JWT carries a 5-minute window so
-/// Apple's token endpoint will accept it even under moderate clock skew.
 pub(crate) fn build_client_secret_jwt(
     team_id: &str,
     key_id: &str,
@@ -265,8 +203,6 @@ pub(crate) fn build_client_secret_jwt(
     Ok(format!("{signing_input}.{sig_b64}"))
 }
 
-/// Loads the Sign In with Apple ES256 key from its PKCS#8 PEM — the one
-/// parser both the token exchange and configuration validation use.
 fn load_private_key(
     private_key_pem: &str,
     rng: &ring::rand::SystemRandom,
@@ -283,19 +219,10 @@ fn load_private_key(
     })
 }
 
-/// Checks an `apple_private_key_pem` with exactly the parser the token
-/// exchange uses, so configuration load refuses a key the first Sign In with
-/// Apple would fail on (GA audit 3, round 3).
-///
-/// # Errors
-///
-/// Returns an error when the PEM is not base64 PKCS#8 or not a P-256 ECDSA
-/// key. The error carries no key material.
 pub fn validate_private_key_pem(private_key_pem: &str) -> Result<(), IdentityError> {
     load_private_key(private_key_pem, &ring::rand::SystemRandom::new()).map(|_| ())
 }
 
-/// Decodes a PEM-wrapped PKCS#8 key block into raw DER bytes.
 fn pem_to_der(pem: &str) -> Result<Vec<u8>, IdentityError> {
     let b64: String = pem
         .lines()
@@ -310,11 +237,6 @@ fn pem_to_der(pem: &str) -> Result<Vec<u8>, IdentityError> {
         })
 }
 
-// ---------- JWKS helpers ----------
-
-/// Selects the signing key by `kid`. When no `kid` is given and there is
-/// exactly one key, falls through — some Apple key rotations emit a
-/// single-key JWKS without a `kid` during the transition window.
 fn select_jwk<'a>(jwks: &'a JwksDoc, kid: Option<&str>) -> Option<&'a Jwk> {
     if let Some(k) = kid {
         jwks.keys.iter().find(|j| j.kid.as_deref() == Some(k))
@@ -355,14 +277,6 @@ fn fetch_apple_jwks(
     })
 }
 
-// ---------- Claims ----------
-
-/// Apple-specific ID token claims.
-///
-/// Apple sends `email_verified` as either a JSON bool or the string
-/// `"true"` / `"false"` depending on the SDK version and platform.
-/// We use `Option<serde_json::Value>` and normalise in
-/// `email_verified_as_bool()`.
 #[derive(Debug, Deserialize)]
 struct AppleIdTokenClaims {
     iss: String,
@@ -375,7 +289,6 @@ struct AppleIdTokenClaims {
     #[serde(default)]
     #[allow(dead_code)]
     iat: Option<i64>,
-    /// Authorized party (OIDC Core §2) — checked per §3.1.3.7 (22.20).
     #[serde(default)]
     azp: Option<String>,
     #[serde(default)]
@@ -396,7 +309,6 @@ impl AppleIdTokenClaims {
     }
 }
 
-/// Validates Apple ID token claims: issuer, audience, expiry, nonce.
 fn verify_apple_claims(
     claims: &AppleIdTokenClaims,
     cfg: &IdpConfig,
@@ -409,8 +321,6 @@ fn verify_apple_claims(
     if !audience_contains(&claims.aud, &cfg.client_id) {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
-    // 22.20 (audit 2026-08-28 §4.22#13) — OIDC Core §3.1.3.7 steps 3-4.
-    // Shared with the generic OIDC connector so the two cannot drift.
     crate::identity::federation::oidc::verify_azp(
         &claims.aud,
         claims.azp.as_deref(),
@@ -425,7 +335,6 @@ fn verify_apple_claims(
             return Err(IdentityError::FederationTokenVerificationFailed);
         }
     }
-    // Nonce replay protection — must match when present.
     match claims.nonce.as_deref() {
         Some(n) if n == state.nonce => {}
         _ => return Err(IdentityError::FederationTokenVerificationFailed),
@@ -443,14 +352,6 @@ fn audience_contains(aud: &Option<serde_json::Value>, client_id: &str) -> bool {
     }
 }
 
-// ---------- Name extraction ----------
-
-/// Extracts `(first_name, last_name)` from Apple's first-login `user` JSON.
-///
-/// Shape: `{"name":{"firstName":"Alice","lastName":"Smith"},"email":"..."}`
-///
-/// Returns `(None, None)` when the field is absent (all subsequent logins)
-/// or when parsing fails.
 fn extract_name(user_json: Option<&str>) -> (Option<String>, Option<String>) {
     let json = match user_json {
         Some(j) if !j.is_empty() => j,
@@ -481,7 +382,6 @@ fn extract_name(user_json: Option<&str>) -> (Option<String>, Option<String>) {
     (first, last)
 }
 
-/// Builds a display name from first/last name or email local-part.
 fn build_display_name(first: Option<&str>, last: Option<&str>, email: &str) -> String {
     match (first, last) {
         (Some(f), Some(l)) => format!("{f} {l}"),
@@ -493,8 +393,6 @@ fn build_display_name(first: Option<&str>, last: Option<&str>, email: &str) -> S
             .unwrap_or_default(),
     }
 }
-
-// ---------- Helpers ----------
 
 fn split_jwt(jwt: &str) -> Result<(&str, &str, &str), IdentityError> {
     let mut parts = jwt.splitn(3, '.');
@@ -526,8 +424,6 @@ fn now_unix() -> i64 {
         .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
-
-// ---------- Tests ----------
 
 #[cfg(test)]
 mod tests {
@@ -581,10 +477,6 @@ mod tests {
         }
     }
 
-    /// Generates a fresh P-256 PKCS#8 private key as PEM.
-    ///
-    /// Used only in tests — the key is ephemeral and has no real-world
-    /// identity.
     fn test_p256_pkcs8_pem() -> String {
         use ring::rand::SystemRandom;
         use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
@@ -594,8 +486,6 @@ mod tests {
         let b64 = BASE64_STD.encode(doc.as_ref());
         format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n")
     }
-
-    // ----- begin() URL construction -----
 
     #[test]
     fn begin_emits_form_post_response_mode() {
@@ -615,7 +505,6 @@ mod tests {
         assert!(url.contains("client_id=com.example.app"));
         assert!(url.contains("state=st"));
         assert!(url.contains("nonce=nonce-abc"));
-        // PKCE must NOT be included — Apple doesn't support it.
         assert!(
             !url.contains("code_challenge"),
             "Apple does not support PKCE"
@@ -634,8 +523,6 @@ mod tests {
             "scope must include name and email"
         );
     }
-
-    // ----- client_secret JWT construction -----
 
     #[test]
     fn client_secret_jwt_has_correct_header_and_claims() {
@@ -671,8 +558,6 @@ mod tests {
             Err(IdentityError::FederationUpstreamError { .. })
         ));
     }
-
-    // ----- Name extraction -----
 
     #[test]
     fn extract_name_parses_first_and_last() {
@@ -711,8 +596,6 @@ mod tests {
         assert!(last.is_none());
     }
 
-    // ----- Display name synthesis -----
-
     #[test]
     fn display_name_from_full_name() {
         assert_eq!(
@@ -730,8 +613,6 @@ mod tests {
     fn display_name_from_email_when_no_name() {
         assert_eq!(build_display_name(None, None, "alice@example.com"), "alice");
     }
-
-    // ----- exchange() error paths (via stub) -----
 
     #[test]
     fn exchange_rejects_token_endpoint_5xx() {
@@ -799,14 +680,11 @@ mod tests {
             token_body,
         );
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
-        // JWT with >3 parts is rejected during split.
         assert!(matches!(
             conn.exchange("code", &sample_state("n")),
             Err(IdentityError::FederationTokenVerificationFailed)
         ));
     }
-
-    // ----- AppleConfig missing -----
 
     #[test]
     fn new_fails_when_apple_config_absent() {
@@ -819,13 +697,10 @@ mod tests {
         ));
     }
 
-    // ----- pem_to_der -----
-
     #[test]
     fn pem_to_der_strips_headers() {
         let pem = test_p256_pkcs8_pem();
         let der = pem_to_der(&pem).expect("parse");
-        // PKCS#8 for P-256 is at least 100 bytes.
         assert!(der.len() > 100, "DER must be non-trivial");
     }
 
@@ -836,8 +711,6 @@ mod tests {
             Err(IdentityError::FederationUpstreamError { .. })
         ));
     }
-
-    // ----- Claims validation -----
 
     fn sample_apple_claims(nonce: &str, now: i64) -> AppleIdTokenClaims {
         AppleIdTokenClaims {
@@ -892,7 +765,6 @@ mod tests {
         let state = sample_state("nnn");
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
         claims.exp = 1_700_000_000;
-        // now = exp + 90 → outside 60s leeway
         assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_090).is_err());
     }
 
@@ -906,8 +778,6 @@ mod tests {
 
     #[test]
     fn apple_claims_reject_absent_nonce() {
-        // Apple always echoes the nonce we send. Absence means the token
-        // was tampered with or produced by a non-compliant provider — reject.
         let cfg = sample_apple_config_for_claims();
         let state = sample_state("expected");
         let mut claims = sample_apple_claims("expected", 1_700_000_000);

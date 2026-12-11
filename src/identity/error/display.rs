@@ -1,5 +1,3 @@
-//! `Display` impl for `IdentityError`.
-
 use std::fmt;
 
 use super::IdentityError;
@@ -203,7 +201,6 @@ impl fmt::Display for IdentityError {
             Self::JwtBearerAssertionInvalid { reason } => {
                 write!(f, "invalid JWT bearer assertion: {reason}")
             }
-            // A-20: the same text as `DuplicateEmail`, wherever it is shown.
             Self::EmailReserved => write!(f, "a user with this email already exists"),
             Self::EmailChangeTokenInvalid => {
                 write!(f, "email change token is invalid or has expired")
@@ -242,7 +239,6 @@ impl fmt::Display for IdentityError {
                 write!(f, "pre-token webhook failed: {reason}")
             }
             Self::Saml(e) => write!(f, "{e}"),
-            // M2
             Self::ProtectedResourceNotFound => write!(f, "protected resource not found"),
             Self::DuplicateResourceUri => {
                 write!(
@@ -269,7 +265,6 @@ impl fmt::Display for IdentityError {
                 write!(f, "scope intersection is empty — exchange rejected")
             }
             Self::ActorTokenReplayed => write!(f, "actor token jti has already been used"),
-            // Phase C
             Self::ToolAccessDenied { tool } => {
                 write!(f, "access to tool `{tool}` is explicitly denied")
             }
@@ -282,7 +277,6 @@ impl fmt::Display for IdentityError {
                 "approval request is not pending (current status: {current_status})"
             ),
             Self::ApprovalRequestExpired => write!(f, "approval request has expired"),
-            // Phase D
             Self::AatScopeEscalation => {
                 write!(f, "AAT derivation rejected: child scope exceeds parent")
             }

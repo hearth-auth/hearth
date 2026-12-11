@@ -1,19 +1,3 @@
-//! Periodic cleanup of expired OAuth entities.
-//!
-//! Sweeps expired authorization codes, device codes, pending
-//! authorization tickets, grant families and sessions from storage. Called
-//! by a background task at a configurable interval.
-//!
-//! # Race semantics
-//!
-//! The sweeper may delete a code between issue and redemption.
-//! `exchange_authorization_code()` returns `InvalidAuthorizationCode`
-//! for missing keys — identical error to a legitimate double-submit.
-//! OAuth clients must already handle `invalid_grant` responses.
-//!
-//! Device code polling returns `DeviceCodeExpired` (`expired_token`)
-//! for missing keys, so a swept device code surfaces as a clean expiry.
-
 use crate::core::{Clock, RealmId, Timestamp};
 use crate::identity::federation::saml::SAML_STATE_TTL_SECS;
 use crate::identity::keys;
@@ -23,20 +7,10 @@ use crate::identity::oidc::{
 use crate::identity::types::PendingAuthorizationRequest;
 use crate::storage::StorageEngine;
 
-/// Configuration for the periodic cleanup sweeper.
 #[derive(Debug, Clone)]
 pub struct CleanupConfig {
-    /// Whether periodic cleanup is enabled.
     pub enabled: bool,
-    /// Interval in seconds between OAuth entity cleanup sweeps. 0 disables
-    /// the background task even when `enabled` is true.
     pub interval_secs: u64,
-    /// Maximum entities to delete per type per sweep, for authorization
-    /// codes, device codes, pending tickets and PAR requests. Bounds
-    /// worst-case sweep latency on the first run after feature enablement.
-    /// Kinds that every sign-in creates (grant families, their session index
-    /// rows, sessions) are not capped: a cap below the sign-in rate lets
-    /// expired rows pile up without bound (#445).
     pub max_per_type: usize,
 }
 
@@ -50,111 +24,33 @@ impl Default for CleanupConfig {
     }
 }
 
-/// Deletion counts from a single sweep pass.
 #[derive(Debug, Default, Clone)]
 pub struct CleanupStats {
-    /// Authorization codes swept.
     pub auth_codes_deleted: u64,
-    /// Device codes swept.
     pub device_codes_deleted: u64,
-    /// Pending authorization tickets swept.
     pub pending_tickets_deleted: u64,
-    /// Grant families swept.
     pub grant_families_deleted: u64,
-    /// Pushed authorization requests swept.
     pub par_requests_deleted: u64,
-    /// JAR (RFC 9101) JTI replay-store entries swept.
     pub jar_jtis_deleted: u64,
-    /// DPoP proof JTI replay-cache entries swept.
     pub dpop_jtis_deleted: u64,
-    /// Actor token JTI replay-cache entries swept (RFC 8693 B.5).
     pub actor_jtis_deleted: u64,
-    /// `private_key_jwt` client-assertion JTI replay markers (`oauth:ca-jti:`)
-    /// swept (RFC 7523 §2.2).
-    ///
-    /// One marker is written per assertion-authenticated request at the token
-    /// endpoint, `/introspect` and `/revoke`. It only has to outlive the
-    /// assertion it guards; past `exp` + clock skew the assertion fails its own
-    /// expiry check and the marker is dead weight.
     pub client_assertion_jtis_deleted: u64,
-    /// SAML SP-side request-state bags swept (`saml:state:`).
-    ///
-    /// This key space is written by an unauthenticated GET
-    /// (`…/federation/saml/begin`) and, before 22.11, was only ever removed
-    /// by a matching ACS POST — an abandoned login leaked a row forever.
     pub saml_states_deleted: u64,
-    /// SAML assertion replay sentinels swept (`saml:asn:`).
-    ///
-    /// Each sentinel only needs to outlive the assertion it guards; past that
-    /// point the assertion's own `NotOnOrAfter` rejects any replay.
     pub saml_assertions_deleted: u64,
-    /// OIDC `nonce` replay sentinels (`oauth:nonce:`) swept (22.21).
-    ///
-    /// A sentinel only has to outlive the authorization code it guards: once
-    /// the code's TTL has passed, a replayed `/authorize` carrying the same
-    /// nonce cannot yield a usable code anyway. Before 22.21 the replay set
-    /// was an in-process `HashMap` swept on every `/authorize`; it is now
-    /// replicated storage swept here, once per cleanup pass.
     pub oidc_nonces_deleted: u64,
-    /// Single-use redemption markers (`consumed:`) swept (G4).
-    ///
-    /// One marker is claimed per redeemed PAR `request_uri`, authorization
-    /// code and device code. It only has to outlive the artifact it guards
-    /// (plus the clock-skew grace); past that the artifact's own expiry check
-    /// refuses any second redemption.
     pub consumed_markers_deleted: u64,
-    /// Revoked-JTI blocklist entries (`oauth:revjti:`) swept (22.13).
-    ///
-    /// A blocklist entry only has to outlive the revoked token it names: once
-    /// the token's own `exp` has passed, validation rejects it on the expiry
-    /// check and the row is dead weight. Legacy rows that carry no expiry are
-    /// never swept — deleting one would silently un-revoke a live token.
     pub revoked_jtis_deleted: u64,
-    /// Session → grant-family index rows (`oauth:session_fam:`) reclaimed (22.13).
-    ///
-    /// A row is written when a grant family is created and removed when the
-    /// session is revoked. A family that merely *expires* is reclaimed by
-    /// `sweep_grant_families` and used to leave its index row behind forever.
     pub session_family_rows_deleted: u64,
-    /// Token session → authorizing session links (`oauth:session_parent:`)
-    /// reclaimed once the token session row is gone. RP-initiated logout
-    /// deletes the link it follows; a token session that expires leaves its
-    /// link to this sweep.
     pub session_parent_rows_deleted: u64,
-    /// Delegation parent-index rows (`dgrant:parent:`) swept.
-    ///
-    /// A row links an exchange's subject token to the grant it created, so a
-    /// revoke can reach onward exchanges. Once the child token has expired
-    /// there is nothing left to revoke, and the row is dead weight.
     pub delegation_parent_rows_deleted: u64,
-    /// Records of minted AATs (`aat:rec:`) swept once the AAT has expired.
-    ///
-    /// AAT validation reads the record of every chain link. An expired AAT
-    /// fails its own `exp` check first, so its record is dead weight.
     pub aat_records_deleted: u64,
-    /// A-18 idle/absolute-timeout sessions evicted by the background sweep.
-    ///
-    /// Policy-expired sessions are rejected fail-closed on the read path with
-    /// zero storage writes (C-5); the actual eviction (revoke + audit + SV
-    /// bump) is performed here on the periodic sweep.
     pub sessions_evicted: u64,
-    /// Sessions deleted an hour after their expiry: the `ses:id` row and its
-    /// `ses:user` index row (#445).
-    ///
-    /// Nothing else deletes an expired session; before this sweep every
-    /// sign-in left both rows behind for good.
     pub sessions_deleted: u64,
-    /// In-memory rate-tracker entries pruned across all five maps.
-    ///
-    /// Rate tracker `HashMap`s are not backed by storage; they are pruned
-    /// in the engine's `sweep_expired` after the storage sweep completes.
     pub rate_trackers_pruned: u64,
-    /// Number of entity-type sweeps that encountered an error.
     pub errors: u64,
 }
 
 impl CleanupStats {
-    /// Total entities deleted across all types.
     pub fn total_deleted(&self) -> u64 {
         self.auth_codes_deleted
             + self.device_codes_deleted
@@ -180,17 +76,6 @@ impl CleanupStats {
     }
 }
 
-/// Runs all entity-type sweeps for a single realm.
-///
-/// Errors from individual sweeps are logged and counted in
-/// [`CleanupStats::errors`]; the function always returns `CleanupStats`
-/// (best-effort). The next tick retries any failed sweeps.
-/// Records one sweep's outcome into `slot`, counting and logging a failure.
-///
-/// Every sweep in [`sweep_expired`] has the same shape: on success record the
-/// count, on failure count an error and warn. Keeping that shape in one place
-/// means a sweep added later cannot quietly drop its error — the class of
-/// defect the audit found across the protocol layer's audit writes.
 fn record<E: std::fmt::Display>(
     realm_id: &RealmId,
     slot: &mut u64,
@@ -212,7 +97,6 @@ fn record<E: std::fmt::Display>(
     }
 }
 
-// One `record` call per key space; splitting it would only scatter the list.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn sweep_expired(
     realm_id: &RealmId,
@@ -339,9 +223,6 @@ pub(crate) fn sweep_expired(
         sweep_revoked_jtis(realm_id, storage, now_secs),
     );
 
-    // Ordered after `sweep_grant_families`: that sweep is what turns a live
-    // index row into an orphan, so running it first lets the same tick reclaim
-    // both halves instead of leaving the index a tick behind.
     record(
         realm_id,
         &mut stats.session_family_rows_deleted,
@@ -356,8 +237,6 @@ pub(crate) fn sweep_expired(
         "expired session",
         sweep_sessions(realm_id, storage, now),
     );
-    // Ordered after `sweep_sessions`, which deletes the session rows these
-    // links name: one tick reclaims both.
     record(
         realm_id,
         &mut stats.session_parent_rows_deleted,
@@ -370,32 +249,8 @@ pub(crate) fn sweep_expired(
     stats
 }
 
-// --- the walk every sweep shares ---
-
-/// The most rows one pass of a sweep picks for deletion before deleting them.
-///
-/// A sweep walks its prefix with [`StorageEngine::visit_entries`] and holds
-/// only the rows it is about to delete, never the rows it keeps. It used to
-/// collect every row under the prefix first: one `consumed:refresh:` marker
-/// per refresh-token rotation, kept for the refresh token's lifetime (7 days
-/// by default), so each five-minute sweep copied hundreds of thousands of live
-/// rows an hour of traffic, and its peak heap grew for a week (#445).
 const SWEEP_CHUNK: usize = 512;
 
-/// Walks every row under `prefix` without collecting the range, and deletes
-/// the rows `select` picks: at most `limit` of them, or all with `None`.
-///
-/// `select` reads one row and returns what `delete` needs to remove it, or
-/// `None` to keep it; an error stops the sweep after the rows already picked
-/// are deleted, as the row-by-row loops this replaces did. `delete` adds the
-/// keys that remove one picked row to the chunk's batch, and returns whether
-/// the row is to be removed. Deletes never run inside a walk: a pass picks up
-/// to [`SWEEP_CHUNK`] rows, deletes them in ONE durable write, and the next
-/// pass resumes after the last row picked.
-///
-/// One durable write per row capped a sweep at about a hundred deletes a
-/// second on a cloud disk: fewer than a server under sign-in load expires, so
-/// the expired rows piled up without bound (#536).
 fn sweep_prefix<T, D>(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -441,8 +296,6 @@ where
         })?;
 
         let full = picked.len() >= chunk;
-        // The walk resumes just after the last row picked: its key plus a
-        // zero byte is the next possible key.
         let resume = picked.last().map(|(key, _)| {
             let mut next = key.clone();
             next.push(0);
@@ -455,13 +308,11 @@ where
                 Ok(true) => removed += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    // An error of the walk came first: it is the one reported.
                     failure = failure.or(Some(e));
                     break;
                 }
             }
         }
-        // The rows planned before an error still go, as they did one by one.
         if !batch.is_empty() {
             storage.write_batch(realm_id, &[], &batch)?;
         }
@@ -476,15 +327,11 @@ where
     }
 }
 
-/// Adds one row to the batch that [`sweep_prefix`] deletes.
 fn delete_row(key: &[u8], batch: &mut Vec<Vec<u8>>) -> bool {
     batch.push(key.to_vec());
     true
 }
 
-/// Sweeps a prefix whose rows each hold an 8-byte little-endian `i64` expiry
-/// in Unix seconds, deleting those at or before `now_secs`. A row of any other
-/// size (a legacy encoding without an expiry) is kept.
 fn sweep_le_expiring(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -505,8 +352,6 @@ fn sweep_le_expiring(
         |key, (), batch| Ok(delete_row(key, batch)),
     )
 }
-
-// --- per-entity sweep helpers ---
 
 fn sweep_auth_codes(
     realm_id: &RealmId,
@@ -557,8 +402,6 @@ fn sweep_device_codes(
         },
         |key, user_code, batch| {
             batch.push(key.to_vec());
-            // Also clean up the user_code → device_code index, in the same
-            // write as the device code.
             batch.push(keys::encode_user_code(&user_code));
             Ok(true)
         },
@@ -609,8 +452,6 @@ fn sweep_grant_families(
         },
         |key, family_id, batch| {
             batch.push(key.to_vec());
-            // The revocation tombstone lives exactly as long as the row it
-            // guards; nothing else removes it (G6).
             batch.push(keys::encode_grant_family_revoked(&family_id));
             Ok(true)
         },
@@ -641,12 +482,6 @@ fn sweep_par_requests(
     )
 }
 
-/// Scans all `oauth:jar-jti:*` keys in `realm_id` and deletes entries whose
-/// 8-byte little-endian i64 expiry (Unix seconds) is <= `now_secs`.
-///
-/// Returns the number of evicted entries. Errors are propagated to the caller,
-/// which should log at WARN level and continue — partial sweeps are safe because
-/// replay prevention still fires on the read path for any entry still present.
 pub(crate) fn sweep_jar_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -655,12 +490,6 @@ pub(crate) fn sweep_jar_jtis(
     sweep_le_expiring(realm_id, storage, &keys::jar_jti_scan_prefix(), now_secs)
 }
 
-/// Scans all `agt:dpop:jti:*` keys in `realm_id` and deletes entries whose
-/// 8-byte little-endian i64 expiry (Unix seconds) is <= `now_secs`.
-///
-/// Returns the number of evicted entries. Partial sweeps are safe because
-/// replay prevention fires on the storage read path for any entry still
-/// present.
 pub(crate) fn sweep_dpop_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -669,10 +498,6 @@ pub(crate) fn sweep_dpop_jtis(
     sweep_le_expiring(realm_id, storage, &keys::dpop_jti_scan_prefix(), now_secs)
 }
 
-/// Evicts expired actor-token JTI entries (RFC 8693 §3.3 replay prevention).
-///
-/// Each entry stores an 8-byte little-endian `i64` Unix-seconds expiry.
-/// Entries are deleted once `expires_at <= now_secs`.
 pub(crate) fn sweep_actor_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -681,11 +506,6 @@ pub(crate) fn sweep_actor_jtis(
     sweep_le_expiring(realm_id, storage, &keys::actor_jti_scan_prefix(), now_secs)
 }
 
-/// Evicts delegation parent-index rows (`dgrant:parent:`) whose child token
-/// has expired.
-///
-/// Each row stores the child token's `exp` as an 8-byte little-endian `i64`
-/// (Unix seconds). A row of another size is left for realm-cascade deletion.
 pub(crate) fn sweep_delegation_parent_index(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -699,10 +519,6 @@ pub(crate) fn sweep_delegation_parent_index(
     )
 }
 
-/// Evicts the records of expired AATs (`aat:rec:`).
-///
-/// A record is the minted claims as JSON; only its `exp` (Unix seconds) is
-/// read. A record that does not parse is left for realm-cascade deletion.
 pub(crate) fn sweep_aat_records(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -727,18 +543,6 @@ pub(crate) fn sweep_aat_records(
     )
 }
 
-/// Evicts expired `private_key_jwt` client-assertion JTI markers
-/// (`oauth:ca-jti:`, RFC 7523 §2.2 replay prevention).
-///
-/// `verify_client_assertion` writes one marker per assertion-authenticated
-/// request at the token endpoint, `/introspect` and `/revoke`. Each stores an
-/// 8-byte little-endian `i64`: the assertion's `exp` plus clock skew, in Unix
-/// seconds. Past that instant the assertion fails its own expiry check on every
-/// node, so the marker no longer prevents anything and is deleted here.
-///
-/// Rows that are not exactly 8 bytes are the legacy `b"1"` encoding, which
-/// records no expiry; they are left for realm-cascade deletion rather than
-/// guessed at.
 pub(crate) fn sweep_client_assertion_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -752,17 +556,6 @@ pub(crate) fn sweep_client_assertion_jtis(
     )
 }
 
-/// Reclaims expired SAML SP-side request state (`saml:state:` — audit
-/// 2026-08-28 §4.10#9).
-///
-/// Every `GET …/federation/saml/begin` writes one bag. Only a matching ACS
-/// POST removed it, so every abandoned or attacker-issued login leaked a row
-/// permanently — and the writer is unauthenticated. Entries older than
-/// [`SAML_STATE_TTL_SECS`] are already refused on the read path; this deletes
-/// them.
-///
-/// A bag whose JSON no longer deserializes is left in place for realm-cascade
-/// deletion rather than silently dropped.
 pub(crate) fn sweep_saml_states(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -786,17 +579,6 @@ pub(crate) fn sweep_saml_states(
     )
 }
 
-/// Reclaims expired SAML assertion replay sentinels (`saml:asn:` — audit
-/// 2026-08-28 §4.10#9).
-///
-/// Each sentinel stores an 8-byte little-endian `i64` Unix-seconds expiry
-/// derived from the assertion's own `NotOnOrAfter` plus the SP clock skew.
-/// Once that moment passes the assertion cannot be replayed anyway — its
-/// validity window closed — so the sentinel has no further work to do.
-///
-/// Sentinels written before 22.11 stored an empty value. Those fail the
-/// 8-byte conversion and are left for realm-cascade deletion, exactly as the
-/// JAR/DPoP JTI sweeps treat their own legacy entries.
 pub(crate) fn sweep_saml_assertions(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -810,17 +592,6 @@ pub(crate) fn sweep_saml_assertions(
     )
 }
 
-/// Reclaims expired OIDC `nonce` replay sentinels (`oauth:nonce:` — 22.21).
-///
-/// Each sentinel stores an 8-byte little-endian `i64` Unix-seconds expiry: the
-/// instant the authorization code the nonce guards would itself have expired.
-/// Past that point a replayed nonce buys the attacker nothing, so the sentinel
-/// is dead weight.
-///
-/// This replaces a full `retain` over an in-process map that ran on **every**
-/// `/authorize` call while holding a global mutex — the reclamation work is
-/// the same, but it now happens once per sweep instead of once per request,
-/// and off the request path entirely.
 pub(crate) fn sweep_oidc_nonces(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -829,12 +600,6 @@ pub(crate) fn sweep_oidc_nonces(
     sweep_le_expiring(realm_id, storage, &keys::oidc_nonce_scan_prefix(), now_secs)
 }
 
-/// Reclaims expired single-use redemption markers (`consumed:` — G4).
-///
-/// The value is an 8-byte little-endian `i64` expiry in Unix seconds: the
-/// guarded artifact's own expiry plus the clock-skew grace. A marker whose
-/// value is anything else cannot be dated and is kept — deleting it could make
-/// a still-live artifact redeemable again, so the sweep fails closed.
 pub(crate) fn sweep_consumed_markers(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -859,28 +624,11 @@ pub(crate) fn sweep_consumed_markers(
     )
 }
 
-/// Reclaims expired entries from the sessionless-token revocation blocklist.
-///
-/// `oauth:revjti:{jti}` rows are written by RFC 7009 revocation and by agent
-/// token revocation. The value is an 8-byte little-endian `i64` holding the
-/// revoked token's own `exp` in Unix seconds; once that instant has passed the
-/// token is rejected on the ordinary expiry check and the row serves no
-/// purpose. Nothing ever deleted these rows, so the blocklist grew for the
-/// life of the realm (audit 2026-08-28 §4.16#13).
-///
-/// Rows whose value is not exactly 8 bytes are the legacy `b"1"` encoding,
-/// which carries no expiry. They are left in place: the hot-path projection
-/// treats them as `i64::MAX`, so deleting one would un-revoke a live token.
-///
-/// Deleting an expired row cannot resurrect a token. The hot-path
-/// revoked-JTI projection self-evicts on the same `exp`, so the cache and the
-/// key space agree without any cross-layer invalidation.
 pub(crate) fn sweep_revoked_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
 ) -> Result<u64, crate::storage::StorageError> {
-    // Legacy `b"1"` (no expiry) or malformed rows are never reclaimed.
     sweep_le_expiring(
         realm_id,
         storage,
@@ -889,19 +637,6 @@ pub(crate) fn sweep_revoked_jtis(
     )
 }
 
-/// Reclaims `oauth:session_fam:` index rows whose grant family is gone.
-///
-/// The row exists so that revoking a session can cascade into every refresh
-/// token family the session issued. It is written at family creation (after
-/// the family record itself) and deleted on session revocation — but a family
-/// that simply expires is reclaimed by [`sweep_grant_families`], which leaves
-/// the index row behind with nothing to point at. Those rows accumulated
-/// forever (audit 2026-08-28 §4.16#13).
-///
-/// A row is reclaimed only when its family record is absent, which is exact
-/// rather than time-based: the family record is always written before the
-/// index row, so "family missing" can only mean the family has been deleted,
-/// never that it is about to be created.
 pub(crate) fn sweep_session_family_index(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -911,12 +646,8 @@ pub(crate) fn sweep_session_family_index(
         storage,
         &keys::session_grant_family_scan_prefix(),
         None,
-        // A row we cannot parse is left alone rather than guessed at.
         |key, _| Ok(keys::decode_session_grant_family_id(key).map(keys::encode_grant_family)),
         |key, family_key, batch| {
-            // An uncached read: this check runs for every index row on every
-            // sweep, and caching the families would fill the hot tier and the
-            // block cache with rows no request reads (#445).
             if storage.get_uncached(realm_id, &family_key)?.is_some() {
                 return Ok(false);
             }
@@ -925,16 +656,6 @@ pub(crate) fn sweep_session_family_index(
     )
 }
 
-/// Reclaims `oauth:session_parent:` links whose token session is gone.
-///
-/// The authorization-code exchange writes a link from the token session it
-/// opens to the session that authorized the code, and RP-initiated logout
-/// follows and deletes it. A token session that expires instead is deleted
-/// by [`sweep_sessions`] and leaves its link behind.
-///
-/// A link is reclaimed only when its token session row is absent. The
-/// exchange writes the session row before the link, so "missing" can only
-/// mean "deleted", never "about to be created".
 pub(crate) fn sweep_session_parent_links(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -944,10 +665,8 @@ pub(crate) fn sweep_session_parent_links(
         storage,
         &keys::session_parent_scan_prefix(),
         None,
-        // A row we cannot parse is left alone rather than guessed at.
         |key, _| Ok(keys::decode_session_parent_key(key).map(|s| keys::encode_session_id(&s))),
         |key, session_key, batch| {
-            // Uncached, as in `sweep_session_family_index` (#445).
             if storage.get_uncached(realm_id, &session_key)?.is_some() {
                 return Ok(false);
             }
@@ -956,19 +675,8 @@ pub(crate) fn sweep_session_parent_links(
     )
 }
 
-/// How long after its expiry a session is deleted.
-///
-/// A refresh extends a session only while it is valid, and writes it back
-/// within that one request. An hour past its expiry, no refresh can still be
-/// writing a session, so the sweep cannot delete one that a refresh extended.
 const SESSION_DELETE_GRACE_MICROS: i64 = 3_600 * 1_000_000;
 
-/// Deletes the sessions that expired more than
-/// [`SESSION_DELETE_GRACE_MICROS`] ago: the `ses:id` row, its `ses:user`
-/// index row, its `ses:live` index row and its two `ses:ct` index rows, in
-/// one write. A revoked session goes too, once its own expiry
-/// passes. Nothing else deletes an expired session, so before this sweep
-/// every sign-in left both rows behind for good (#445).
 fn sweep_sessions(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -979,7 +687,6 @@ fn sweep_sessions(
         storage,
         &keys::session_id_scan_prefix(),
         None,
-        // A row we cannot decode is left alone rather than guessed at.
         |_, value| {
             let Ok(record) = crate::identity::types::session::decode_session_record(value) else {
                 return Ok(None);
@@ -1001,9 +708,6 @@ fn sweep_sessions(
         },
         |key, index_keys, batch| {
             batch.push(key.to_vec());
-            // A session that expired without a revocation still has its
-            // live-session index entry (#644) and its created-time index
-            // entries (#847).
             if let Some(live_key) = keys::live_session_key_of_record(key) {
                 batch.push(live_key);
             }
@@ -1035,11 +739,9 @@ mod tests {
         FakeClock::new(Timestamp::from_micros(micros))
     }
 
-    const T0: i64 = 1_700_000_000_000_000; // base timestamp in micros
+    const T0: i64 = 1_700_000_000_000_000;
     const ONE_HOUR: i64 = 3_600_000_000;
     const TEN_MINUTES: i64 = 600_000_000;
-
-    // --- auth codes ---
 
     #[test]
     fn sweep_auth_codes_deletes_expired() {
@@ -1113,8 +815,6 @@ mod tests {
         assert!(s.get(&realm, &key).expect("get").is_some());
     }
 
-    // --- device codes ---
-
     #[test]
     fn sweep_device_codes_deletes_expired() {
         let (s, _dir) = storage();
@@ -1185,8 +885,6 @@ mod tests {
         assert_eq!(stats.device_codes_deleted, 0);
         assert!(s.get(&realm, &dc_key).expect("get").is_some());
     }
-
-    // --- pending tickets ---
 
     #[test]
     fn sweep_pending_tickets_deletes_expired() {
@@ -1267,8 +965,6 @@ mod tests {
         assert_eq!(stats.pending_tickets_deleted, 0);
         assert!(s.get(&realm, &key).expect("get").is_some());
     }
-
-    // --- grant families ---
 
     #[test]
     fn sweep_grant_families_deletes_expired() {
@@ -1387,8 +1083,6 @@ mod tests {
         );
     }
 
-    // --- max_per_type ---
-
     #[test]
     fn sweep_respects_max_per_type() {
         let (s, _dir) = storage();
@@ -1429,10 +1123,6 @@ mod tests {
         assert_eq!(stats.auth_codes_deleted, 3);
     }
 
-    // --- total deleted ---
-
-    /// An expired grant family with its revocation tombstone, as a sign-in
-    /// leaves it once its refresh token lifetime has passed.
     fn seed_expired_family(s: &EmbeddedStorageEngine, realm: &RealmId, id: &str) {
         s.put(
             realm,
@@ -1442,7 +1132,6 @@ mod tests {
         .expect("put family");
     }
 
-    /// The stored row of a grant family that expired at `T0 + ONE_HOUR`.
     fn expired_family_bytes(realm: &RealmId, id: &str) -> Vec<u8> {
         let family = StoredGrantFamily {
             family_id: id.into(),
@@ -1461,10 +1150,6 @@ mod tests {
         serde_json::to_vec(&family).expect("serialize")
     }
 
-    /// Every sign-in creates a grant family. A sweep capped at `max_per_type`
-    /// (1,000 per 5 minutes, 3.3 a second) fell behind any server signing in
-    /// more users than that, and expired families piled up without bound
-    /// (#445). One sweep now deletes every expired family.
     #[test]
     fn one_sweep_deletes_every_expired_grant_family_whatever_max_per_type() {
         let (s, _dir) = storage();
@@ -1486,8 +1171,6 @@ mod tests {
         }
     }
 
-    /// The session-family index row of a deleted family goes in the same
-    /// sweep, or the index rows pile up in place of the families (#445).
     #[test]
     fn one_sweep_reclaims_every_orphaned_session_family_row_whatever_max_per_type() {
         let (s, _dir) = storage();
@@ -1512,8 +1195,6 @@ mod tests {
         }
     }
 
-    /// Storage that fsyncs every write, as in production: its WAL sync count
-    /// is the number of durable writes.
     fn durable_storage() -> (EmbeddedStorageEngine, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut config = crate::storage::StorageConfig::dev(dir.path().to_path_buf());
@@ -1522,10 +1203,6 @@ mod tests {
         (engine, dir)
     }
 
-    /// A sweep that waited for one fsync per deleted row made about 100
-    /// deletes a second. A server under sign-in load expires more rows than
-    /// that, so the expired rows piled up without bound (#536). Each chunk of
-    /// rows now goes in one durable write.
     #[test]
     fn a_sweep_deletes_each_chunk_of_expired_rows_in_one_durable_write() {
         let (s, _dir) = durable_storage();
@@ -1567,8 +1244,6 @@ mod tests {
         for (key, _) in &rows {
             assert!(s.get(&realm, key).expect("get").is_none());
         }
-        // Three sweeps have rows to delete: the families (with their
-        // tombstones), the orphaned index rows and the markers.
         let chunks = 3 * n.div_ceil(SWEEP_CHUNK) as u64;
         let syncs = s.wal_sync_count() - before;
         assert!(
@@ -1591,11 +1266,8 @@ mod tests {
         assert_eq!(stats.total_deleted(), 15);
     }
 
-    const NOW_SECS: i64 = 1_700_000_000; // fixed base time in Unix seconds
+    const NOW_SECS: i64 = 1_700_000_000;
 
-    // --- JAR JTI sweep ---
-
-    /// Seed a JAR JTI entry with the given expiry (Unix seconds) directly into storage.
     fn seed_jar_jti(s: &EmbeddedStorageEngine, realm: &RealmId, jti: &str, expires_at: i64) {
         let key = keys::encode_jar_jti(jti);
         s.put(realm, &key, &expires_at.to_le_bytes())
@@ -1715,7 +1387,6 @@ mod tests {
         let realm = RealmId::generate();
         let clock = fake_clock(T0 + ONE_HOUR);
 
-        // Store an expired JAR JTI (expiry 30 min before "now").
         let expires_at_secs = (T0 + ONE_HOUR) / 1_000_000 - 1800;
         seed_jar_jti(&s, &realm, "jar-expired", expires_at_secs);
 
@@ -1726,8 +1397,6 @@ mod tests {
             "sweep_expired must include JAR JTI sweep"
         );
     }
-
-    // ── single-use redemption markers (`consumed:`) ─────────────────────
 
     fn seed_marker(s: &EmbeddedStorageEngine, realm: &RealmId, key: &[u8], expires_at: i64) {
         s.put(realm, key, &expires_at.to_le_bytes())
@@ -1773,8 +1442,6 @@ mod tests {
         }
     }
 
-    /// A marker whose expiry cannot be read is kept: deleting it could make a
-    /// still-live artifact redeemable again, so the sweep fails closed.
     #[test]
     fn sweep_consumed_markers_keeps_a_marker_it_cannot_date() {
         let (s, _dir) = storage();
@@ -1825,8 +1492,6 @@ mod tests {
         assert_eq!(stats.errors, 0);
         assert!(stats.total_deleted() >= 1);
     }
-
-    // --- private_key_jwt client-assertion JTI sweep ---
 
     fn seed_ca_jti(s: &EmbeddedStorageEngine, realm: &RealmId, jti: &str, expires_at: i64) {
         s.put(
@@ -1922,8 +1587,6 @@ mod tests {
         assert_eq!(stats.errors, 0);
     }
 
-    // --- DPoP JTI sweep ---
-
     fn seed_dpop_jti(s: &EmbeddedStorageEngine, realm: &RealmId, jti: &str, expires_at: i64) {
         let key = keys::encode_dpop_jti(jti);
         s.put(realm, &key, &expires_at.to_le_bytes())
@@ -2013,14 +1676,12 @@ mod tests {
         let (s, _dir) = storage();
         let realm = RealmId::generate();
 
-        // Seed a valid expired entry, a legacy b"1" entry, and a malformed entry.
         seed_jar_jti(&s, &realm, "expired-ok", NOW_SECS - 1);
         let legacy_key = keys::encode_jar_jti("legacy-jti");
         s.put(&realm, &legacy_key, b"1").expect("put legacy");
         let bad_key = keys::encode_jar_jti("malformed-jti");
         s.put(&realm, &bad_key, b"bad").expect("put malformed");
 
-        // Must not panic; only the valid expired entry is deleted.
         let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS).expect("sweep with legacy/malformed");
         assert_eq!(deleted, 1, "only the valid expired entry should be deleted");
         assert!(
@@ -2032,12 +1693,6 @@ mod tests {
             "malformed entry must survive"
         );
     }
-
-    // ==================================================================
-    // 22.11 (audit 2026-08-28 §4.10#9) — the two unbounded SAML key
-    // spaces. `saml:state:` is written by an unauthenticated GET; both
-    // grew forever because nothing ever reclaimed them.
-    // ==================================================================
 
     fn seed_saml_state(
         s: &EmbeddedStorageEngine,
@@ -2079,7 +1734,6 @@ mod tests {
         let (s, _dir) = storage();
         let realm = RealmId::generate();
 
-        // TTL is 600 s, so anything created more than 600 s ago is expired.
         seed_saml_state(&s, &realm, "stale-1", NOW_SECS - 601);
         seed_saml_state(&s, &realm, "stale-2", NOW_SECS - 7200);
         seed_saml_state(&s, &realm, "fresh-1", NOW_SECS - 30);
@@ -2167,12 +1821,6 @@ mod tests {
         );
     }
 
-    // --- 22.13: revoked-JTI blocklist + session→grant-family index ---
-
-    /// `oauth:revjti:` is written on every sessionless-token revocation and,
-    /// before this sweep, was never deleted: the blocklist grew for the life of
-    /// the realm even though an entry is only load-bearing until the revoked
-    /// token's own `exp` passes (audit 2026-08-28 §4.16#13).
     #[test]
     fn sweep_expired_reclaims_expired_revoked_jtis() {
         let (s, _dir) = storage();
@@ -2186,8 +1834,6 @@ mod tests {
         let live = keys::encode_revoked_jti("jti-live");
         s.put(&realm, &live, &(now_secs + 3600).to_le_bytes())
             .expect("put live");
-        // Legacy entries carry no expiry and must be left alone: deleting one
-        // would un-revoke a token that is still valid.
         let legacy = keys::encode_revoked_jti("jti-legacy");
         s.put(&realm, &legacy, b"1").expect("put legacy");
 
@@ -2211,9 +1857,6 @@ mod tests {
         );
     }
 
-    /// `oauth:session_fam:` rows are written at grant-family creation and only
-    /// removed when the session is revoked. A family that simply expires (swept
-    /// by `sweep_grant_families`) left its index row behind forever.
     #[test]
     fn sweep_expired_reclaims_orphaned_session_family_index_rows() {
         let (s, _dir) = storage();
@@ -2221,7 +1864,6 @@ mod tests {
         let clock = fake_clock(T0 + ONE_HOUR);
         let session_id = crate::core::SessionId::generate();
 
-        // Family A is still live — its index row must survive.
         let live_family = StoredGrantFamily {
             family_id: "fam-live".into(),
             current_refresh_hash: "h".into(),
@@ -2245,7 +1887,6 @@ mod tests {
         let live_row = keys::encode_session_grant_family(&session_id, "fam-live");
         s.put(&realm, &live_row, &[]).expect("put live row");
 
-        // Family B no longer exists — its index row is unreachable garbage.
         let orphan_row = keys::encode_session_grant_family(&session_id, "fam-gone");
         s.put(&realm, &orphan_row, &[]).expect("put orphan row");
 
@@ -2301,10 +1942,6 @@ mod tests {
         );
     }
 
-    /// The session-family sweep looks up the grant family of every index row,
-    /// every five minutes. A caching lookup promoted each family into the hot
-    /// tier and put its SST block in the block cache, so the sweep alone filled
-    /// both caches with rows no request reads (#445).
     #[test]
     fn the_session_family_sweep_caches_none_of_the_families_it_checks() {
         let (s, _dir) = storage();

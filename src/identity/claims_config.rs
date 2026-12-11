@@ -1,5 +1,3 @@
-//! Declarative claim-profile configuration.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +7,6 @@ use crate::core::{ClientId, Timestamp};
 use crate::identity::oidc::{ClientTrustLevel, OAuthClient};
 use crate::identity::User;
 
-/// Closed set of canonical user fields exposed to claim mappers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CanonicalUserField {
@@ -30,7 +27,6 @@ pub enum CanonicalUserField {
     UpdatedAt,
 }
 
-/// Source from which a claim value is produced.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum ClaimSource {
@@ -45,7 +41,6 @@ pub enum ClaimSource {
     Omit,
 }
 
-/// A single declarative claim mapping.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClaimMapping {
     pub claim: String,
@@ -60,10 +55,6 @@ pub struct ClaimMapping {
     pub first_party_only: bool,
     #[serde(default)]
     pub required_scopes: Option<Vec<String>>,
-    /// Release gate: the managed clients that may receive the claim, by
-    /// client ID. Config load resolves each `allowed_clients` slug of
-    /// `hearth.yaml` to its managed client's ID, so a client is matched by
-    /// identity, never by a name another registration could copy.
     #[serde(default)]
     pub allowed_clients: Option<Vec<ClientId>>,
 }
@@ -72,7 +63,6 @@ const fn default_true() -> bool {
     true
 }
 
-/// Realm claim profile metadata.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClaimProfile {
     #[serde(default)]
@@ -81,7 +71,6 @@ pub struct ClaimProfile {
     pub updated_at: Option<Timestamp>,
 }
 
-/// Token target for per-surface claim evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ClaimTarget {
     AccessToken,
@@ -90,7 +79,6 @@ pub enum ClaimTarget {
 }
 
 impl ClaimTarget {
-    /// The target's name in a consent disclosure (`claim@target`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AccessToken => "access_token",
@@ -100,7 +88,6 @@ impl ClaimTarget {
     }
 }
 
-/// Inputs required to evaluate a claim mapping.
 #[derive(Clone, Debug)]
 pub struct ClaimEvaluationContext<'a> {
     pub user: &'a User,
@@ -113,7 +100,6 @@ pub struct ClaimEvaluationContext<'a> {
 }
 
 impl ClaimMapping {
-    /// Returns true if this mapping is configured for `target`.
     pub fn includes_target(&self, target: ClaimTarget) -> bool {
         match target {
             ClaimTarget::AccessToken => self.include_in_access_token,
@@ -122,7 +108,6 @@ impl ClaimMapping {
         }
     }
 
-    /// Whether all release gates pass.
     pub fn gates_pass(&self, client: &OAuthClient, granted_scopes: &BTreeSet<String>) -> bool {
         if self.first_party_only && client.trust_level() != ClientTrustLevel::FirstParty {
             return false;
@@ -143,7 +128,6 @@ impl ClaimMapping {
         true
     }
 
-    /// Evaluates the mapping into a JSON value. `None` means omit.
     pub fn evaluate(&self, ctx: &ClaimEvaluationContext<'_>) -> Option<Value> {
         match &self.source {
             ClaimSource::RolesFromAssignments => Some(Value::Array(
@@ -179,9 +163,6 @@ impl ClaimMapping {
     }
 }
 
-/// A text field's claim value: `None` (the claim is left out) when the
-/// field is empty. OIDC Core §5.3.2: a claim with no value is omitted, not
-/// sent as an empty string (#639).
 fn text_claim(value: &str) -> Option<Value> {
     (!value.is_empty()).then(|| Value::String(value.to_string()))
 }
@@ -208,8 +189,7 @@ fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<Valu
     }
 }
 
-/// Default built-in mappings.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub fn default_claim_profile() -> Vec<ClaimMapping> {
     vec![
         ClaimMapping {
@@ -353,19 +333,6 @@ pub fn default_claim_profile() -> Vec<ClaimMapping> {
     ]
 }
 
-/// The `first_party_only` value a YAML mapping inherits when the operator
-/// declares no release gate for it.
-///
-/// Two rules, from `openspec/specs/custom-permissions/spec.md` § "Safe defaults for Tier 3 custom
-/// claims" and the `claims.mappings[].first_party_only` row in
-/// `docs/guides/configuration-reference.md`:
-///
-/// * A mapping that **overrides a built-in claim** inherits that claim's
-///   built-in gate. Overriding `email` keeps it released to third-party
-///   clients; overriding `roles` keeps it withheld.
-/// * A mapping for **any other claim** — a Tier 3 custom claim — defaults to
-///   `true`. Over-disclosure of a claim Hearth knows nothing about is opt-in
-///   (audit 2026-08-28 §4.13#3).
 #[must_use]
 pub fn default_first_party_only_for(claim: &str) -> bool {
     default_claim_profile()
@@ -374,7 +341,6 @@ pub fn default_first_party_only_for(claim: &str) -> bool {
         .map_or(true, |m| m.first_party_only)
 }
 
-/// Merges defaults and overrides using the layered fallback model.
 pub fn resolve_claims_for_target(
     target: ClaimTarget,
     overrides: &[ClaimMapping],
@@ -408,11 +374,6 @@ pub fn resolve_claims_for_target(
     out
 }
 
-/// The `(claim, target)` pairs the profile releases to `client` for
-/// `granted_scopes`: a claim is released to a target when a mapping for it
-/// includes the target and its release gates pass. Values are not evaluated,
-/// so the set does not depend on the user's data. The consent disclosure is
-/// built from it (`scope-consent-integrity` design §5).
 pub fn released_claim_targets(
     overrides: &[ClaimMapping],
     client: &OAuthClient,
@@ -436,7 +397,6 @@ pub fn released_claim_targets(
     out
 }
 
-/// Converts a resolved claim map into a top-level JSON object.
 pub fn to_json_object(claims: BTreeMap<String, Value>) -> Map<String, Value> {
     claims.into_iter().collect()
 }

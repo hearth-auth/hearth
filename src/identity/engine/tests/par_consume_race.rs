@@ -1,8 +1,3 @@
-//! GA audit 2026-09-28 L9 — PAR `request_uri` consumption was check-then-write
-//! (read, test `used`, set `used`, write back), so concurrent authorizations
-//! presenting one `request_uri` could each consume it. Consumption is now a
-//! single `put_if_absent` on a per-`request_uri` marker.
-
 use super::*;
 
 use std::sync::Barrier;
@@ -77,10 +72,6 @@ fn a_par_request_uri_is_consumed_once_under_concurrency() {
     }
 }
 
-/// G4 — consumption is decided by a replicated `put_if_absent` on an
-/// `consumed:par:` marker (linearizable through Raft in cluster mode).
-/// The marker is dated to the `request_uri`'s own expiry plus the clock-skew
-/// grace, the periodic sweep keeps it until then, and reclaims it after.
 #[test]
 fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
     let (_dir, engine, clock) = setup_engine();
@@ -141,7 +132,6 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
         "the marker lives for the request_uri's TTL plus the skew grace"
     );
 
-    // Past the request_uri's own expiry, inside the grace: the marker stays.
     let now_secs = clock.now().as_micros() / 1_000_000;
     clock.advance((par_expiry_secs - now_secs + 1) * 1_000_000);
     let stats = engine.sweep_expired(&realm).expect("sweep");
@@ -152,7 +142,6 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
         .expect("get")
         .is_some());
 
-    // Past the grace: reclaimed.
     clock.advance(crate::identity::engine::single_use::CONSUMED_MARKER_GRACE_SECS * 1_000_000);
     let stats = engine.sweep_expired(&realm).expect("sweep");
     assert_eq!(stats.consumed_markers_deleted, 1);

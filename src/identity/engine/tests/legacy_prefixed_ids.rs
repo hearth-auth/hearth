@@ -1,13 +1,7 @@
-//! Tokens issued before 4.0 carry prefixed IDs (`sub` = `user_<uuid>`,
-//! `sid` = `session_<uuid>`, `tid` = `realm_<uuid>`). Hearth now issues bare
-//! UUIDs, and it still accepts the old forms until those tokens expire
-//! (OpenSpec change `bare-entity-ids`).
-
 use super::*;
 
 use crate::identity::tokens::decode_claims_unverified;
 
-/// Re-signs `token` with the claim forms a release before 4.0 issued.
 fn with_legacy_ids(engine: &EmbeddedIdentityEngine, realm: &RealmId, token: &str) -> String {
     let mut claims = decode_claims_unverified(token).expect("decode");
     claims.sub = format!("user_{}", claims.sub);
@@ -41,8 +35,6 @@ fn a_token_with_prefixed_ids_stays_valid() {
         .expect("a token with prefixed IDs validates");
     assert_eq!(claims.sub, format!("user_{}", user.id().as_uuid()));
 
-    // UserInfo echoes the token's `sub`, which equals the `sub` of the ID
-    // token the relying party holds (OIDC Core §5.3.2).
     let info = engine
         .userinfo(&realm, &legacy)
         .expect("userinfo reads a prefixed sub");
@@ -62,8 +54,6 @@ fn a_refresh_token_with_prefixed_ids_still_refreshes() {
         .expect("issue");
 
     let legacy = with_legacy_ids(&engine, &realm, tokens.refresh_token());
-    // The grant family stores the hash of its current refresh token. Make
-    // the re-signed token the current one, as if it had been issued so.
     let fid = decode_claims_unverified(&legacy)
         .expect("decode")
         .fid

@@ -1,7 +1,3 @@
-//! The `aud` of a `private_key_jwt` assertion (review L-FAPI-1): it must
-//! name the realm's issuer, as a single string or as one value of an array
-//! (RFC 7523 §3).
-
 use super::*;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -9,7 +5,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::identity::oidc::UpdateClientRequest;
 use crate::identity::tokens::{Audience, JwtAssertionClaims};
 
-/// A secretless client with an Ed25519 assertion key.
 fn register(
     engine: &EmbeddedIdentityEngine,
     realm: &RealmId,

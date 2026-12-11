@@ -1,17 +1,7 @@
-//! A restore checks a retiring key against the realm's retired records by the
-//! kid its key material produces, never by the label the archive gives it
-//! (PR #358 follow-up to the GA audit 2026-09-28).
-//!
-//! `import_retiring_signing_key` refused a key the realm had purged — the
-//! remedy for a leaked key — by looking its archive `key_id` up in the retired
-//! records. The label is just a string in the archive: the same key material
-//! under another label passed the check and was reinstated.
-
 use super::*;
 
 use crate::identity::tokens::SigningKey;
 
-/// Far beyond the test clock, so the grace window is still open.
 const DEADLINE_SECS: u64 = 10_000_000_000;
 
 #[test]
@@ -26,7 +16,6 @@ fn a_purged_signing_key_is_refused_under_any_archive_label() {
         .key_id()
         .to_string();
 
-    // A revoking rotation: the key is retired with no grace, and recorded.
     engine
         .rotate_realm_signing_key(&realm, 0)
         .expect("revoking rotation");

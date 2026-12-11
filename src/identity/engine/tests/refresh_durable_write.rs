@@ -1,18 +1,3 @@
-//! A refresh-token grant is ONE durable write (#890).
-//!
-//! A refresh made four durable writes, one after the other: its
-//! `TokenRefreshed` audit event, the session's sliding expiry, the presented
-//! token's single-use claim and the grant family's new hash. Each waited for
-//! its own WAL sync. A refresh held a place of `storage.max_writes_in_flight`
-//! four times in a row, and the write limit refused refreshes near 900/s on a
-//! c7i.large.
-//!
-//! The claim and the family write were also two writes. When the write limit
-//! refused the family write, the claim was already durable: the client got a
-//! retryable `503`, and its retry with the same token was refused as a replay,
-//! which revoked the grant family and the session (`refresh:400` in the load
-//! test).
-
 use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +7,6 @@ use crate::audit::AuditQuery;
 use crate::storage::wal::SyncMode;
 use crate::storage::{ClusterUnavailableCause, ScanEntry, StorageDurabilityHandle, StorageError};
 
-/// An identity engine over a storage engine that syncs every write, as in
-/// production, so `wal_sync_count` counts the durable writes.
 fn synced_engine() -> (
     tempfile::TempDir,
     EmbeddedIdentityEngine,
@@ -53,7 +36,6 @@ fn synced_engine() -> (
     (dir, engine, storage, audit)
 }
 
-/// The `TokenRefreshed` events of `realm_id`.
 fn refreshed_events(audit: &EmbeddedAuditEngine, realm_id: &RealmId) -> usize {
     audit
         .query(&AuditQuery {
@@ -70,9 +52,6 @@ fn refreshed_events(audit: &EmbeddedAuditEngine, realm_id: &RealmId) -> usize {
         .len()
 }
 
-/// One refresh is one WAL sync, and that one write holds everything the
-/// refresh changes: the next token works, the session's expiry slides and
-/// the `TokenRefreshed` event is recorded.
 #[test]
 fn a_refresh_makes_one_durable_write() {
     let (_dir, engine, storage, audit) = synced_engine();
@@ -84,7 +63,6 @@ fn a_refresh_makes_one_durable_write() {
     let first = engine
         .issue_tokens(&realm_id, user.id(), session.id())
         .expect("issue tokens");
-    // The first refresh of a realm may write the audit chain's anchor once.
     let second = engine
         .refresh_tokens(&realm_id, first.refresh_token(), None, None)
         .expect("first refresh");
@@ -128,8 +106,6 @@ fn a_refresh_makes_one_durable_write() {
     );
 }
 
-/// Refuses, as a full write limit does, the first write that would rotate
-/// the grant family `target`: before it starts, so nothing of it is written.
 struct RefuseFamilyWrite {
     inner: Arc<dyn StorageEngine>,
     target: Mutex<Option<Vec<u8>>>,
@@ -137,7 +113,6 @@ struct RefuseFamilyWrite {
 }
 
 impl RefuseFamilyWrite {
-    /// The write-limit refusal for a write whose keys include the target.
     fn refuse<'k>(&self, mut keys: impl Iterator<Item = &'k [u8]>) -> Result<(), StorageError> {
         let mut target = self.target.lock().expect("target lock");
         let hit = target
@@ -245,10 +220,6 @@ impl StorageEngine for RefuseFamilyWrite {
     }
 }
 
-/// A refresh that the write limit refuses (`503`, retry later) changes
-/// nothing: its retry with the same token succeeds, and the grant family and
-/// the session stay live. Before #890 the refusal could fall after the
-/// token's single-use claim, so the retry was answered as a replay.
 #[test]
 fn a_refresh_refused_by_the_write_limit_leaves_its_token_redeemable() {
     let dir = tempfile::tempdir().expect("tempdir");

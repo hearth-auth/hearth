@@ -1,5 +1,3 @@
-//! `std::error::Error::source` impl for `IdentityError`.
-
 use super::IdentityError;
 
 impl std::error::Error for IdentityError {
@@ -120,7 +118,6 @@ impl std::error::Error for IdentityError {
             | Self::AgentRateLimitExceeded
             | Self::AgentCredentialNotFound
             | Self::PreTokenWebhookFailed { .. }
-            // M2
             | Self::ProtectedResourceNotFound
             | Self::DuplicateResourceUri
             | Self::TokenExchangeRejected { .. }
@@ -129,13 +126,11 @@ impl std::error::Error for IdentityError {
             | Self::EmptyScopeIntersection
             | Self::InvalidScope { .. }
             | Self::ActorTokenReplayed
-            // Phase C
             | Self::ToolAccessDenied { .. }
             | Self::ToolApprovalRequired { .. }
             | Self::ApprovalRequestNotFound
             | Self::ApprovalRequestNotPending { .. }
             | Self::ApprovalRequestExpired
-            // Phase D
             | Self::AatScopeEscalation
             | Self::AatChainBroken { .. }
             | Self::AatRevoked

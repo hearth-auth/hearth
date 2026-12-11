@@ -1,24 +1,3 @@
-//! User search on the trigram search index (#644). See
-//! `identity/search_index.rs` for the index and `search_merge.rs` for the
-//! merger that keeps it.
-//!
-//! A search first finds its candidates in an index, then reads the record of
-//! each candidate and keeps the users that match. The candidates are:
-//!
-//! | Query | Candidates |
-//! |-------|------------|
-//! | 1 or 2 characters | the users whose email starts with it (email index) |
-//! | text of 3 or more characters | the users whose index entry holds every trigram of the text, and every user with a write that the merger has not applied |
-//! | `"exact"` of fewer than 3 characters | the email index entry and the name index entries of that text |
-//! | glob with no 3 literal characters in a row | the email and name index entries that start with its first literal |
-//!
-//! A glob that has no 3 literal characters in a row and does not start with
-//! a literal has no candidates in an index, and the search refuses it.
-//!
-//! The total is the exact number of matches. Up to [`IN_MEMORY_SORT_MAX`]
-//! matches are sorted in memory; with more, the search walks the sort index
-//! of the column and keeps the matches until the page is full.
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
@@ -30,31 +9,19 @@ use crate::identity::{keys, user_index, User};
 
 use super::EmbeddedIdentityEngine;
 
-/// The largest number of matches that a search sorts in memory.
 pub(super) const IN_MEMORY_SORT_MAX: usize = 10_000;
 
-/// The largest number of query trigrams that a search reads. More trigrams
-/// give fewer candidates, but each one is a read of its posting blocks.
 const MAX_QUERY_TRIGRAMS: usize = 16;
 
-/// The number of index entries that one step of an index walk reads.
 const WALK_STEP: usize = 256;
 
-/// How a search finds its candidates.
 enum Plan {
-    /// The users whose email starts with this text. The email index is
-    /// written with the record, so each entry is a match.
     EmailPrefix(String),
-    /// The users whose index entry holds all of these trigrams, and the
-    /// users with a pending write.
     Trigrams(BTreeSet<Trigram>),
-    /// The users whose email or lowercase name starts with this text.
     FieldPrefix(String),
-    /// The users whose email or lowercase name is this text.
     FieldExact(String),
 }
 
-/// The plan of `query`, or `None` for a query that matches every user.
 fn plan_of(query: &str, matcher: &SearchQuery) -> Result<Option<Plan>, IdentityError> {
     let q = query.trim();
     let chars = q.chars().count();
@@ -69,7 +36,6 @@ fn plan_of(query: &str, matcher: &SearchQuery) -> Result<Option<Plan>, IdentityE
             Plan::Trigrams(si::trigrams_of(text))
         }
         SearchQuery::Exact(text) => Plan::FieldExact(text.clone()),
-        // A glob of stars only matches every user.
         SearchQuery::Glob(segments) if segments.iter().all(|s| *s == GlobSegment::Star) => {
             return Ok(None);
         }
@@ -95,13 +61,9 @@ fn plan_of(query: &str, matcher: &SearchQuery) -> Result<Option<Plan>, IdentityE
     }))
 }
 
-/// A user and its key in the sort index of the page.
 type Keyed = (Vec<u8>, User);
 
 impl EmbeddedIdentityEngine {
-    /// One page of the users of `realm_id` that match `query`, in the order
-    /// of `field` and `dir`, with the exact total. With `None`, the query
-    /// matches every user and the caller lists the realm instead.
     pub(super) fn search_users_indexed(
         &self,
         realm_id: &RealmId,
@@ -159,7 +121,6 @@ impl EmbeddedIdentityEngine {
         Ok(Some(PagedResult::new(items, total, page.offset, limit)))
     }
 
-    /// A page and the total of the users whose email starts with `prefix`.
     #[allow(clippy::too_many_arguments)]
     fn email_prefix_page(
         &self,
@@ -171,8 +132,6 @@ impl EmbeddedIdentityEngine {
         dir: SortDir,
         sort_max: usize,
     ) -> Result<(Vec<User>, u64), IdentityError> {
-        // The email index is in email order, so its entries are the matches
-        // in the order of an email-ascending page.
         let ids = self.email_prefix_ids(realm_id, prefix)?;
         let total = ids.len() as u64;
         if (field, dir) == (UserSortField::Email, SortDir::Asc) {
@@ -201,7 +160,6 @@ impl EmbeddedIdentityEngine {
         Ok((page_of_sorted(kept, offset, take), total))
     }
 
-    /// The candidate users of `plan`, each once.
     fn candidates(&self, realm_id: &RealmId, plan: &Plan) -> Result<Vec<UserId>, IdentityError> {
         match plan {
             Plan::EmailPrefix(prefix) => self.email_prefix_ids(realm_id, prefix),
@@ -230,10 +188,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    /// The users whose index entry holds every trigram of `trigrams` (at
-    /// most [`MAX_QUERY_TRIGRAMS`] of them), then the users with a pending
-    /// write. A pending user comes only from the outbox, so an index entry
-    /// that its write makes stale is not a candidate.
     fn trigram_candidates(
         &self,
         realm_id: &RealmId,
@@ -241,8 +195,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<UserId>, IdentityError> {
         let pending: BTreeSet<UserId> = self.pending_search_users(realm_id)?;
 
-        // Read the posting blocks of each trigram, and intersect them from
-        // the trigram with the fewest documents.
         let mut lists: Vec<BTreeMap<u64, PostingBlock>> = Vec::new();
         for trigram in spread(trigrams, MAX_QUERY_TRIGRAMS) {
             let list = self.posting_list(realm_id, &trigram)?;
@@ -290,7 +242,6 @@ impl EmbeddedIdentityEngine {
         Ok(ids)
     }
 
-    /// The users named by the outbox of `realm_id`.
     fn pending_search_users(&self, realm_id: &RealmId) -> Result<BTreeSet<UserId>, IdentityError> {
         let end = keys::prefix_end(si::OUTBOX_PREFIX);
         let mut users = BTreeSet::new();
@@ -305,7 +256,6 @@ impl EmbeddedIdentityEngine {
         Ok(users)
     }
 
-    /// The posting blocks of `trigram`, by bucket.
     fn posting_list(
         &self,
         realm_id: &RealmId,
@@ -328,8 +278,6 @@ impl EmbeddedIdentityEngine {
         Ok(list)
     }
 
-    /// The users of the email index entries that start with `prefix`, in
-    /// email order.
     fn email_prefix_ids(
         &self,
         realm_id: &RealmId,
@@ -349,7 +297,6 @@ impl EmbeddedIdentityEngine {
         Ok(ids)
     }
 
-    /// The users of the name-ascending index entries under `start`.
     fn name_index_ids(
         &self,
         realm_id: &RealmId,
@@ -370,7 +317,6 @@ impl EmbeddedIdentityEngine {
         Ok(ids)
     }
 
-    /// The record of `user_id`, or `None` when it is gone.
     fn read_user(
         &self,
         realm_id: &RealmId,
@@ -383,10 +329,6 @@ impl EmbeddedIdentityEngine {
             .transpose()
     }
 
-    /// Walks the sort index of `field` and `dir` from its start, skips the
-    /// first `skip` users that `is_match` keeps, and returns the next `take`
-    /// of them. A stale entry (its record is gone or has another key) is
-    /// skipped.
     fn walk_sort_index_matching(
         &self,
         realm_id: &RealmId,
@@ -443,7 +385,6 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-/// Sorts `kept` by key and returns the users at `offset`, at most `take`.
 fn page_of_sorted(mut kept: Vec<Keyed>, offset: usize, take: usize) -> Vec<User> {
     kept.sort_by(|a, b| a.0.cmp(&b.0));
     kept.into_iter()
@@ -453,7 +394,6 @@ fn page_of_sorted(mut kept: Vec<Keyed>, offset: usize, take: usize) -> Vec<User>
         .collect()
 }
 
-/// `ids` without repeats, in first-seen order.
 fn unique(ids: Vec<UserId>) -> Vec<UserId> {
     let mut seen = HashSet::new();
     ids.into_iter()
@@ -461,7 +401,6 @@ fn unique(ids: Vec<UserId>) -> Vec<UserId> {
         .collect()
 }
 
-/// At most `max` trigrams of `trigrams`, spread over the whole set.
 fn spread(trigrams: &BTreeSet<Trigram>, max: usize) -> Vec<Trigram> {
     let all: Vec<Trigram> = trigrams.iter().copied().collect();
     if all.len() <= max {

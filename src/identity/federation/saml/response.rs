@@ -1,5 +1,3 @@
-//! `<Response>` and `<Assertion>` XML construction, parsing, and validation.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::authn_request::{format_xsd_datetime, parse_xsd_datetime};
@@ -10,30 +8,15 @@ use crate::core::Timestamp;
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 
-/// The `urn:oasis:names:tc:SAML:2.0:cm:bearer` subject-confirmation method.
 const CM_BEARER: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 
-/// A `<SubjectConfirmationData>` carried by a bearer `<SubjectConfirmation>`
-/// *inside* an `<Assertion>`.
-///
-/// These are the bindings the SAML 2.0 Web Browser SSO profile (§4.1.4.3)
-/// requires an SP to check, and they live inside the element the IdP signs.
-/// The `<Response>`-level `Destination` and `InResponseTo` are unsigned
-/// whenever only the assertion carries a signature, so these are the copies
-/// that actually bind the assertion to this SP and to this login attempt
-/// (audit 2026-08-28 §4.10#5).
 #[derive(Debug, Clone, Default)]
 pub struct BearerConfirmation {
-    /// `Recipient` — the ACS URL the IdP minted this assertion for.
     pub recipient: Option<String>,
-    /// `NotOnOrAfter` — the bearer window, independent of `Conditions`.
     pub not_on_or_after: Option<Timestamp>,
-    /// `InResponseTo` — the `AuthnRequest` ID this answers, absent for
-    /// unsolicited (IdP-initiated) responses.
     pub in_response_to: Option<String>,
 }
 
-/// Parsed `<Assertion>` contents relevant to the consuming SP.
 #[derive(Debug, Clone)]
 pub struct Assertion {
     pub id: String,
@@ -42,23 +25,14 @@ pub struct Assertion {
     pub subject_name_id_format: Option<String>,
     pub not_before: Option<Timestamp>,
     pub not_on_or_after: Option<Timestamp>,
-    /// One entry per `<saml:AudienceRestriction>` in `<Conditions>`, each
-    /// holding that restriction's `<saml:Audience>` values in document order.
-    /// SAML Core §2.5.1.4: the assertion is addressed to this SP only if EVERY
-    /// restriction lists it (any position within a restriction).
     pub audience_restrictions: Vec<Vec<String>>,
     pub attributes: BTreeMap<String, Vec<String>>,
     pub in_response_to: Option<String>,
     pub session_index: Option<String>,
     pub destination: Option<String>,
-    /// Bearer `<SubjectConfirmationData>` elements found *within this
-    /// assertion*. Never populated from a `<SubjectConfirmation>` that sits
-    /// outside every `<saml:Assertion>` — the consumed bindings must come
-    /// from the same element whose signature was verified.
     pub bearer_confirmations: Vec<BearerConfirmation>,
 }
 
-/// Parsed `<Response>` structure.
 #[derive(Debug, Clone)]
 pub struct SamlResponse {
     pub id: String,
@@ -70,7 +44,6 @@ pub struct SamlResponse {
     pub assertions: Vec<Assertion>,
 }
 
-/// Builder for an IdP-issued `<Response>` with a single `<Assertion>`.
 pub struct ResponseBuilder<'a> {
     pub response_id: &'a str,
     pub in_response_to: Option<&'a str>,
@@ -87,9 +60,6 @@ pub struct ResponseBuilder<'a> {
     pub attributes: &'a BTreeMap<String, Vec<String>>,
 }
 
-/// Builds the XML for an IdP-issued `<Response>` with one `<Assertion>`.
-/// Neither element is signed; signing is performed separately via the
-/// `signature` module.
 #[must_use]
 pub fn build_response_xml(b: &ResponseBuilder<'_>) -> String {
     let mut attrs_xml = String::new();
@@ -146,31 +116,6 @@ pub fn build_response_xml(b: &ResponseBuilder<'_>) -> String {
     )
 }
 
-/// Parses a SAML `<Response>` and its `<Assertion>` children.
-///
-/// Structural, not positional-by-name: every field is read only from the
-/// place the SAML 2.0 core schema defines for it (`Response/Assertion/
-/// Subject/NameID`, `Response/Assertion/Conditions`, …), decided from the
-/// element's parent. An element with a SAML name anywhere else — inside an
-/// `<AttributeValue>`, inside `<Advice>`, or at the wrong level — is ignored
-/// rather than overwriting the real field.
-///
-/// Signature-wrapping hardening (GA audit 3, G-1):
-/// - The document is read through [`walk_outside_signatures`], so nothing
-///   inside a `<ds:Signature>` — the region the enveloped-signature transform
-///   removes from the digest — is ever read.
-/// - Inside one `<Assertion>`, a second `<Issuer>`, `<Subject>`, subject
-///   `<NameID>`, `<Conditions>`, or a second `<Attribute>` with the same
-///   `Name`, is rejected rather than resolved last-write-wins. At the
-///   `<Response>` level a second `<Issuer>`, `<Status>` or top-level
-///   `<StatusCode>` is rejected likewise.
-///
-/// # Errors
-///
-/// Returns [`SamlError::Parse`] on malformed XML, a `DOCTYPE`, more than
-/// `MAX_SAML_XML_EVENTS` events, a duplicate field as above, encrypted
-/// content (`EncryptedAssertion`, `EncryptedID`, `EncryptedAttribute`), or a
-/// Response missing its `ID`, `IssueInstant` or `StatusCode`.
 pub fn parse_response(xml: &[u8]) -> Result<SamlResponse, IdentityError> {
     let mut parser = ResponseParser::default();
     walk_outside_signatures(xml, |step| match step {
@@ -187,52 +132,28 @@ pub fn parse_response(xml: &[u8]) -> Result<SamlResponse, IdentityError> {
     parser.finish()
 }
 
-/// Where an element sits in a `<samlp:Response>`, decided from its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Node {
-    /// The root `<samlp:Response>`.
     Response,
-    /// `Response/Status`.
     Status,
-    /// `Response/Status/StatusCode` (the top-level code only).
     StatusCode,
-    /// `Response/Issuer`.
     ResponseIssuer,
-    /// `Response/Assertion`.
     Assertion,
-    /// `Assertion/Issuer`.
     AssertionIssuer,
-    /// `Assertion/Subject`.
     Subject,
-    /// `Assertion/Subject/NameID`.
     NameId,
-    /// `Assertion/Subject/SubjectConfirmation`.
-    SubjectConfirmation {
-        /// `Method` is the bearer confirmation method.
-        bearer: bool,
-    },
-    /// `Assertion/Conditions`.
+    SubjectConfirmation { bearer: bool },
     Conditions,
-    /// `Assertion/Conditions/AudienceRestriction`.
     AudienceRestriction,
-    /// `Assertion/Conditions/AudienceRestriction/Audience`.
     Audience,
-    /// `Assertion/AttributeStatement`.
     AttributeStatement,
-    /// `Assertion/AttributeStatement/Attribute`.
     Attribute,
-    /// `Assertion/AttributeStatement/Attribute/AttributeValue`.
     AttributeValue,
-    /// `Response/EncryptedAssertion`, `Subject/EncryptedID` or
-    /// `AttributeStatement/EncryptedAttribute`. There is no decryption path,
-    /// so the document is refused rather than read without that content.
     Encrypted,
-    /// Anything else. Nothing inside it is read.
     Other,
 }
 
 impl Node {
-    /// Classifies `e` given its parent node.
     fn classify(parent: Option<Node>, e: ElementRef<'_>) -> Node {
         let is = |namespace: &str, local: &str| e.is(namespace, local);
         match parent {
@@ -264,7 +185,6 @@ impl Node {
         }
     }
 
-    /// Whether the element's text content is a field value.
     fn captures_text(self) -> bool {
         matches!(
             self,
@@ -277,7 +197,6 @@ impl Node {
     }
 }
 
-/// An `<Assertion>` being parsed, with the fields that may appear only once.
 struct AssertionInProgress {
     assertion: Assertion,
     seen_issuer: bool,
@@ -287,7 +206,6 @@ struct AssertionInProgress {
     attribute_names: BTreeSet<String>,
 }
 
-/// Rejects the second occurrence of a single-valued field.
 fn once(seen: &mut bool, what: &str) -> Result<(), IdentityError> {
     if std::mem::replace(seen, true) {
         return Err(parse_err(format!("duplicate {what}")));
@@ -295,7 +213,6 @@ fn once(seen: &mut bool, what: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// State for [`parse_response`].
 #[derive(Default)]
 struct ResponseParser {
     stack: Vec<Node>,
@@ -310,10 +227,6 @@ struct ResponseParser {
     seen_status_code: bool,
     assertions: Vec<Assertion>,
     current: Option<AssertionInProgress>,
-    // Text content is accumulated here across `Text` steps and committed to
-    // the capturing element's field when it closes. quick-xml 0.41 tokenizes
-    // `&amp;`-style references into standalone events, so a single value may
-    // span several steps.
     text: String,
     attr_name: Option<String>,
     attr_values: Vec<String>,
@@ -373,8 +286,6 @@ impl ResponseParser {
         Ok(())
     }
 
-    /// Elements the parser reads for an attribute but does not descend into:
-    /// `<SubjectConfirmationData>` and `<AuthnStatement>`.
     fn open_other(&mut self, e: ElementRef<'_>) {
         let parent = self.stack.last().copied();
         let Some(ref mut cur) = self.current else {
@@ -382,8 +293,6 @@ impl ResponseParser {
         };
         let a = &mut cur.assertion;
         match parent {
-            // Only a bearer confirmation inside this assertion's `<Subject>`
-            // counts — see `Assertion::bearer_confirmations`.
             Some(Node::SubjectConfirmation { bearer: true })
                 if e.is(ns::SAML, "SubjectConfirmationData") =>
             {
@@ -448,8 +357,6 @@ impl ResponseParser {
             }
             return;
         }
-        // Commit captured text. Empty content is not committed, matching the
-        // pre-0.41 single-`Text`-event behaviour.
         let value = if node.captures_text() && !self.text.is_empty() {
             Some(std::mem::take(&mut self.text))
         } else {
@@ -496,37 +403,20 @@ impl ResponseParser {
     }
 }
 
-/// Validates a SAML `<Response>` + `<Assertion>` for an SP.
-///
-/// Returns the assertion on success. Caller should have already verified
-/// XML-DSIG signatures on the signed element before calling this.
 pub struct ValidateParams<'a> {
-    /// This SP's entity ID.
     pub sp_entity_id: &'a str,
-    /// The ACS URL; must match `Destination`.
     pub acs_url: &'a str,
-    /// Expected IdP entity ID.
     pub idp_entity_id: &'a str,
-    /// Expected `InResponseTo` (the AuthnRequest ID we issued), or None
-    /// for IdP-initiated SSO.
     pub expected_in_response_to: Option<&'a str>,
-    /// Current time.
     pub now: Timestamp,
-    /// Clock-skew tolerance in seconds.
     pub clock_skew_secs: i64,
 }
 
-/// Validates and extracts a single assertion from a parsed response.
-///
-/// On success returns the assertion. The caller is responsible for the
-/// replay check (the assertion ID must not be reused) — this is done
-/// externally against storage.
-#[allow(clippy::too_many_lines)] // Each block is one normative SAML check.
+#[allow(clippy::too_many_lines)]
 pub fn extract_and_validate_assertion(
     resp: &SamlResponse,
     p: &ValidateParams<'_>,
 ) -> Result<Assertion, IdentityError> {
-    // Status must be Success.
     if !resp.status_code.ends_with("status:Success") {
         return Err(IdentityError::Saml(SamlError::InvalidAuthnRequest {
             reason: format!("non-success status: {}", resp.status_code),
@@ -541,26 +431,16 @@ pub fn extract_and_validate_assertion(
     }
     let a = resp.assertions[0].clone();
 
-    // Destination check (on the Response element).
     if let Some(ref d) = resp.destination {
         if d != p.acs_url {
             return Err(IdentityError::Saml(SamlError::DestinationMismatch));
         }
     }
 
-    // Issuer check. The assertion's own `<Issuer>` must name the registered
-    // IdP: it is the issuer the assertion's signature vouches for. The
-    // Response-level `<Issuer>` is optional (SAML Core §3.2.2), but when
-    // present it must name the IdP too.
     if a.issuer != p.idp_entity_id || (!resp.issuer.is_empty() && resp.issuer != p.idp_entity_id) {
         return Err(IdentityError::Saml(SamlError::IssuerMismatch));
     }
 
-    // Audience check — SAML Core §2.5.1.4. Within one `<AudienceRestriction>`
-    // the assertion is addressed to this SP if ANY `<Audience>` names it;
-    // several restrictions are a conjunction, so EACH must name it. The Web
-    // Browser SSO profile (§4.1.4.2) requires at least one restriction naming
-    // the SP, so none at all is refused too.
     let addressed_to_us = !a.audience_restrictions.is_empty()
         && a.audience_restrictions
             .iter()
@@ -569,13 +449,6 @@ pub fn extract_and_validate_assertion(
         return Err(IdentityError::Saml(SamlError::AudienceMismatch));
     }
 
-    // Timestamps.
-    //
-    // S4 (HEA-1751): the assertion MUST carry a `Conditions/NotOnOrAfter`
-    // bound. An assertion with no expiry never ages out and can be replayed
-    // indefinitely, so a missing upper bound is rejected outright rather
-    // than silently skipped. `NotBefore` remains optional per the SAML
-    // profile (many IdPs omit it).
     let now_micros = p.now.as_micros();
     let skew = p.clock_skew_secs * 1_000_000;
     if let Some(nb) = a.not_before {
@@ -590,8 +463,6 @@ pub fn extract_and_validate_assertion(
         return Err(IdentityError::Saml(SamlError::Expired));
     }
 
-    // InResponseTo (Response level — unsigned when only the assertion is
-    // signed, so the authoritative copy is the one checked below).
     if let Some(expected) = p.expected_in_response_to {
         match &resp.in_response_to {
             Some(got) if got == expected => {}
@@ -603,21 +474,6 @@ pub fn extract_and_validate_assertion(
         }
     }
 
-    // The signed `<SubjectConfirmationData>` bindings (audit 2026-08-28
-    // §4.10#5, SAML 2.0 profiles §4.1.4.3).
-    //
-    // These three attributes are what actually bind a bearer assertion to
-    // *this* SP and to *this* login attempt, and — unlike their `<Response>`
-    // level twins — they sit inside the element the IdP signed. They were
-    // parsed nowhere and enforced nowhere: an assertion minted for another
-    // service provider, or one whose bearer window had closed, was accepted
-    // as long as the outer envelope looked right.
-    //
-    // `a` is the single assertion the caller has already tied to the verified
-    // signature (`SamlSpService::complete_inner` refuses a document with more
-    // than one `<saml:Assertion>` and compares the consumed ID against the
-    // verified one), and `bearer_confirmations` is populated only from inside
-    // an `<Assertion>` — so these bindings come from the verified element.
     let confirmation = match a.bearer_confirmations.as_slice() {
         [one] => one,
         [] => {
@@ -626,22 +482,17 @@ pub fn extract_and_validate_assertion(
             }))
         }
         _ => {
-            // Two bearer confirmations make "the" Recipient ambiguous, which
-            // is exactly the ambiguity a wrapping attack wants. Refuse.
             return Err(IdentityError::Saml(SamlError::InvalidAuthnRequest {
                 reason: "multiple bearer SubjectConfirmationData elements".to_string(),
             }));
         }
     };
 
-    // Recipient MUST name this SP's ACS URL.
     match &confirmation.recipient {
         Some(r) if r == p.acs_url => {}
         _ => return Err(IdentityError::Saml(SamlError::DestinationMismatch)),
     }
 
-    // The bearer NotOnOrAfter is mandatory and is its own window — it is
-    // typically far tighter than `Conditions/NotOnOrAfter`.
     let bearer_noa = confirmation
         .not_on_or_after
         .ok_or(IdentityError::Saml(SamlError::Expired))?;
@@ -649,9 +500,6 @@ pub fn extract_and_validate_assertion(
         return Err(IdentityError::Saml(SamlError::Expired));
     }
 
-    // InResponseTo MUST name the AuthnRequest we issued. When we issued none
-    // (unsolicited / IdP-initiated) there is nothing to bind against and the
-    // attribute is not consulted.
     if let Some(expected) = p.expected_in_response_to {
         match confirmation.in_response_to.as_deref() {
             Some(got) if got == expected => {}
@@ -703,11 +551,6 @@ mod tests {
         assert_eq!(a.audience_restrictions, [["https://sp.example"]]);
     }
 
-    /// quick-xml 0.41 tokenizes `&amp;`-style references into standalone
-    /// `GeneralRef` events, splitting text runs. A value like an Issuer URI or
-    /// a NameID that contains an escaped character must still be parsed in full
-    /// — the pre-upgrade "capture the first Text event" logic would truncate at
-    /// the entity. This guards that regression.
     #[test]
     fn parse_preserves_escaped_entities_in_text() {
         let xml = concat!(
@@ -782,11 +625,6 @@ mod tests {
 
     #[test]
     fn validate_rejects_assertion_missing_not_on_or_after() {
-        // S4 (HEA-1751): an assertion whose `<Conditions>` carries an
-        // AudienceRestriction but no `NotOnOrAfter` bound must be rejected —
-        // otherwise it never expires and is replayable forever. The audience
-        // check passes first (so we know we reach the timestamp gate), then
-        // the missing upper bound trips `Expired`.
         let xml = concat!(
             r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" "#,
             r#"xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" "#,
@@ -832,15 +670,6 @@ mod tests {
         assert!(result.is_err(), "DOCTYPE in SAML Response must be rejected");
     }
 
-    // ==================================================================
-    // 19.4 (audit 2026-08-28 §4.10#5) — the signed
-    // `<SubjectConfirmationData>` bindings.
-    // ==================================================================
-
-    /// Builds a `<Response>` whose bearer `<SubjectConfirmationData>` carries
-    /// the supplied attribute string. Every other field is valid for
-    /// `sp_entity_id = https://sp.example`, `acs_url = https://sp.example/acs`
-    /// and `now = 2023-11-14T22:13:20Z` (1 700 000 000).
     fn response_with_subject_confirmation(scd_attrs: &str) -> Vec<u8> {
         format!(
             concat!(
@@ -887,8 +716,6 @@ mod tests {
         )
     }
 
-    /// Control: a fully-bound bearer confirmation is accepted, so the three
-    /// rejection tests below cannot pass vacuously.
     #[test]
     fn validate_accepts_well_formed_bearer_subject_confirmation() {
         let res = validate_fixture(
@@ -901,9 +728,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5: `Recipient` names a different service provider. The assertion
-    /// was minted for someone else and must not be honoured here — even though
-    /// the outer `Destination` is ours.
     #[test]
     fn validate_rejects_subject_confirmation_recipient_mismatch() {
         let res = validate_fixture(
@@ -919,8 +743,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5: the bearer `NotOnOrAfter` is a tighter bound than
-    /// `Conditions/NotOnOrAfter` and must be enforced independently.
     #[test]
     fn validate_rejects_expired_bearer_subject_confirmation() {
         let res = validate_fixture(
@@ -933,8 +755,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5: a missing bearer `NotOnOrAfter` leaves the bearer token
-    /// unbounded in time.
     #[test]
     fn validate_rejects_bearer_confirmation_without_not_on_or_after() {
         let res = validate_fixture(
@@ -947,10 +767,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5: `InResponseTo` inside the signed assertion must name the
-    /// `AuthnRequest` this SP issued. The `<Response>`-level `InResponseTo`
-    /// is unsigned when only the assertion is signed, so this is the binding
-    /// that actually matters.
     #[test]
     fn validate_rejects_subject_confirmation_in_response_to_mismatch() {
         let res = validate_fixture(
@@ -966,9 +782,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5: an assertion that carries no `InResponseTo` inside the signed
-    /// element is not bound to the login attempt we started, even when the
-    /// unsigned `<Response>` envelope carries the right value.
     #[test]
     fn validate_rejects_bearer_confirmation_missing_in_response_to() {
         let res = validate_fixture(
@@ -985,8 +798,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5: an assertion with no bearer `<SubjectConfirmation>` at all
-    /// carries none of the three bindings, so it must not be accepted.
     #[test]
     fn validate_rejects_assertion_without_bearer_subject_confirmation() {
         let xml = concat!(
@@ -1026,8 +837,6 @@ mod tests {
         );
     }
 
-    /// §4.10#5 + XSW: two bearer confirmations make "the" recipient
-    /// ambiguous. Refuse rather than pick one.
     #[test]
     fn validate_rejects_multiple_bearer_subject_confirmations() {
         let xml = concat!(
@@ -1074,21 +883,12 @@ mod tests {
         );
     }
 
-    // ==================================================================
-    // GA audit 3, G-1 — the parser never reads inside a `<ds:Signature>`
-    // and refuses duplicate single-valued fields.
-    // ==================================================================
-
-    /// A Response whose single assertion carries `extra` just before
-    /// `</saml:Assertion>`. Everything else matches `sample_builder`.
     fn response_with_assertion_tail(extra: &str) -> String {
         let xml = build_response_xml(&sample_builder());
         assert!(xml.contains("</saml:Assertion>"));
         xml.replacen("</saml:Assertion>", &format!("{extra}</saml:Assertion>"), 1)
     }
 
-    /// Everything a wrapping attack would plant, inside a `<ds:Signature>`
-    /// placed after the real fields (where last-write-wins used to take it).
     #[test]
     fn parse_never_reads_inside_a_signature() {
         let xml = response_with_assertion_tail(concat!(
@@ -1119,8 +919,6 @@ mod tests {
         assert!(a.attributes.is_empty(), "attributes: {:?}", a.attributes);
     }
 
-    /// A second occurrence of a single-valued field inside one assertion is
-    /// refused rather than resolved last-write-wins.
     #[test]
     fn parse_rejects_duplicate_single_valued_fields() {
         let cases = [
@@ -1159,7 +957,6 @@ mod tests {
         }
     }
 
-    /// Two `<NameID>` elements inside the one `<Subject>` are refused.
     #[test]
     fn parse_rejects_duplicate_subject_name_id() {
         let xml = build_response_xml(&sample_builder()).replacen(
@@ -1175,8 +972,6 @@ mod tests {
         );
     }
 
-    /// The same, one level up: a second Response-level `<Issuer>` or
-    /// `<Status>`.
     #[test]
     fn parse_rejects_duplicate_response_level_fields() {
         let base = build_response_xml(&sample_builder());
@@ -1209,9 +1004,6 @@ mod tests {
         }
     }
 
-    /// A `<NameID>` that is not the Subject's — here the value of an
-    /// `eduPersonTargetedID`-style attribute — is not the subject. The old
-    /// parser took the last `<NameID>` anywhere in the assertion.
     #[test]
     fn parse_takes_the_subject_name_id_only_from_subject() {
         let xml = response_with_assertion_tail(concat!(
@@ -1226,8 +1018,6 @@ mod tests {
         );
     }
 
-    /// A second top-level element is a second document; its fields must not
-    /// be merged into the first.
     #[test]
     fn parse_rejects_a_second_root_element() {
         let xml = format!(
@@ -1242,17 +1032,9 @@ mod tests {
         );
     }
 
-    // ==================================================================
-    // GA audit 3 round 2 — `<AudienceRestriction>` semantics (SAML Core
-    // §2.5.1.4): within one restriction ANY `<Audience>` may name this SP;
-    // with several restrictions, EACH must name it.
-    // ==================================================================
-
     const OTHER_SP: &str = "https://other-sp.example";
     const THIS_SP: &str = "https://sp.example";
 
-    /// Validates a Response whose `<Conditions>` carries one
-    /// `<AudienceRestriction>` per inner slice. Everything else is valid.
     fn validate_audiences(restrictions: &[&[&str]]) -> Result<Assertion, IdentityError> {
         let conditions: String = restrictions
             .iter()
@@ -1302,23 +1084,17 @@ mod tests {
         );
     }
 
-    /// Any audience of a restriction may be this SP — its position does not
-    /// matter. The old parser kept only the LAST `<Audience>`, so `[sp, other]`
-    /// was refused.
     #[test]
     fn audience_restriction_accepts_this_sp_anywhere_in_the_list() {
         validate_audiences(&[&[OTHER_SP, THIS_SP]]).expect("[other, sp] must be accepted");
         validate_audiences(&[&[THIS_SP, OTHER_SP]]).expect("[sp, other] must be accepted");
     }
 
-    /// A restriction that does not name this SP refuses the assertion.
     #[test]
     fn audience_restriction_without_this_sp_rejected() {
         assert_audience_mismatch(validate_audiences(&[&[OTHER_SP]]), "[other]");
     }
 
-    /// Several restrictions are a conjunction: each must name this SP. The
-    /// old parser kept only the last audience, so `[other], [sp]` passed.
     #[test]
     fn every_audience_restriction_must_name_this_sp() {
         assert_audience_mismatch(
@@ -1333,19 +1109,12 @@ mod tests {
             .expect("two restrictions that both name this SP must be accepted");
     }
 
-    /// The Web Browser SSO profile (§4.1.4.2) requires a restriction naming
-    /// the SP: none at all, or an empty one, is refused.
     #[test]
     fn missing_or_empty_audience_restriction_rejected() {
         assert_audience_mismatch(validate_audiences(&[]), "no restriction");
         assert_audience_mismatch(validate_audiences(&[&[]]), "empty restriction");
     }
 
-    /// The parser must attribute a `<SubjectConfirmationData>` to the
-    /// assertion that encloses it — never to a sibling placed outside every
-    /// `<saml:Assertion>`. This is the parse-side half of the
-    /// signature-wrapping defence: `verify_signed_element` authenticates one
-    /// element, and only bindings inside that element may be read.
     #[test]
     fn parse_ignores_subject_confirmation_outside_any_assertion() {
         let xml = concat!(
@@ -1353,7 +1122,6 @@ mod tests {
             r#"xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" "#,
             r#"IssueInstant="2023-11-14T00:00:00Z" Destination="https://sp.example/acs">"#,
             r#"<saml:Issuer>https://idp.example</saml:Issuer>"#,
-            // Decoy: a bearer confirmation that belongs to no assertion.
             r#"<saml:Subject><saml:SubjectConfirmation "#,
             r#"Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">"#,
             r#"<saml:SubjectConfirmationData Recipient="https://sp.example/acs" "#,
@@ -1377,17 +1145,10 @@ mod tests {
         );
     }
 
-    // ==================================================================
-    // Issuer binding: the assertion's own `<Issuer>` must name the
-    // registered IdP; a Response-level `<Issuer>`, when present, too.
-    // ==================================================================
-
     const WELL_BOUND_SCD: &str = r#"InResponseTo="_req1" Recipient="https://sp.example/acs" NotOnOrAfter="2099-01-01T00:00:00Z""#;
     const IDP_ISSUER: &str = "<saml:Issuer>https://idp.example</saml:Issuer>";
     const OTHER_ISSUER: &str = "<saml:Issuer>https://other-idp.example</saml:Issuer>";
 
-    /// The well-bound fixture with its Response-level and assertion-level
-    /// `<Issuer>` elements replaced (`""` removes one).
     fn validate_with_issuers(
         response_issuer: &str,
         assertion_issuer: &str,
@@ -1468,10 +1229,6 @@ mod tests {
             "assertion has no issuer",
         );
     }
-
-    // ==================================================================
-    // Encrypted content is not supported and is refused, never skipped.
-    // ==================================================================
 
     fn assert_encrypted_rejected(xml: &str, case: &str) {
         let err = parse_response(xml.as_bytes())

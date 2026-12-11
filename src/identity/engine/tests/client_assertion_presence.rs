@@ -1,15 +1,3 @@
-//! Defence in depth for `private_key_jwt`: a request that carries
-//! `client_assertion` or `client_assertion_type` has attempted assertion
-//! authentication, and the ENGINE refuses it unless the type is the
-//! jwt-bearer URN, the assertion is present, and it verifies.
-//!
-//! The engine used to verify only when the type was exactly the URN and
-//! otherwise fell through — to "no assertion" at the `authorization_code`
-//! exchange (so a secret-holding client that sent a junk assertion and no
-//! secret got tokens whenever the protocol layer deferred to the engine) and
-//! to the secret check at `client_credentials` (so a junk assertion rode along
-//! with a valid secret).
-
 use super::*;
 
 use crate::identity::oidc::{ClientCredentialsRequest, TokenExchangeRequest};
@@ -17,10 +5,8 @@ use crate::identity::AuthorizationRequest;
 
 const REDIRECT: &str = "https://app.example.com/callback";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-/// S256 of [`PKCE_VERIFIER`] (RFC 7636 Appendix B).
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-/// Every malformed shape: `(client_assertion_type, client_assertion)`.
 const MALFORMED: [(Option<&str>, Option<&str>); 4] = [
     (None, Some("junk")),
     (Some("urn:x"), Some("junk")),
@@ -62,7 +48,6 @@ fn code_for(engine: &EmbeddedIdentityEngine, realm: &RealmId, client: &ClientId)
 fn the_code_exchange_refuses_a_malformed_assertion() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
-    // A secret-holding client: no assertion key, no JWKS.
     let (client, _secret) = register_generated_client(&engine, &realm);
     for (assertion_type, assertion) in MALFORMED {
         let outcome = engine.exchange_authorization_code(
@@ -114,7 +99,6 @@ fn client_credentials_refuses_a_malformed_assertion_beside_a_valid_secret() {
             client_assertion: assertion.map(str::to_string),
             resource: None,
         };
-    // Control: the secret alone works.
     let issued = engine
         .client_credentials_token(&realm, &request(None, None))
         .expect("the secret alone must authenticate");

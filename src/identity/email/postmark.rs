@@ -1,17 +1,8 @@
-//! `Postmark` email adapter.
-//!
-//! Delivers email via the `Postmark` API:
-//! `POST https://api.postmarkapp.com/email`
-
 use super::http::{HttpRequest, HttpTransport};
 use super::{reject_crlf, ApiKey, EmailError, EmailMessage, EmailSender};
 
-/// `Postmark` API base URL.
 const POSTMARK_API_URL: &str = "https://api.postmarkapp.com/email";
 
-/// An [`EmailSender`] that delivers via the `Postmark` API.
-///
-/// Generic over [`HttpTransport`] for testability.
 pub struct PostmarkEmailSender<H: HttpTransport> {
     transport: H,
     server_token: ApiKey,
@@ -19,7 +10,6 @@ pub struct PostmarkEmailSender<H: HttpTransport> {
 }
 
 impl<H: HttpTransport> PostmarkEmailSender<H> {
-    /// Creates a new `Postmark` sender.
     pub fn new(transport: H, server_token: ApiKey, from: String) -> Self {
         Self {
             transport,
@@ -88,12 +78,7 @@ impl<H: HttpTransport> EmailSender for PostmarkEmailSender<H> {
     }
 }
 
-/// Truncates a response body for error messages.
 fn truncate_body(body: &str) -> &str {
-    // `&body[..200]` panics when byte 200 lands inside a multi-byte UTF-8
-    // character, and this runs on a provider's own error body — a remote
-    // party's bytes decide whether the process survives. Walk back to the
-    // nearest character boundary instead.
     if body.len() <= 200 {
         return body;
     }
@@ -110,13 +95,8 @@ mod tests {
 
     use crate::identity::email::http::StubHttpTransport;
 
-    // 23.12: `truncate_body` byte-sliced the provider's error body at 200,
-    // which panics when byte 200 falls inside a multi-byte UTF-8 character.
-    // The body belongs to the remote party, so the remote party chose
-    // whether this call panicked.
     #[test]
     fn truncate_body_does_not_panic_on_a_multibyte_boundary() {
-        // 199 ASCII bytes, then a 3-byte character occupying bytes 199..202.
         let body = format!("{}\u{20ac}tail", "a".repeat(199));
         assert!(
             !body.is_char_boundary(200),

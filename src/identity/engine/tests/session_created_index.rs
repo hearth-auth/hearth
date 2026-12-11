@@ -1,11 +1,3 @@
-//! The realm session list pages in created-time order with a key cursor
-//! (#847).
-//!
-//! Before, a page read one page of the live-session index, which is in
-//! session-id (random) order, and the status filter and the sort applied to
-//! that page only. "Newest first" did not show the newest sessions, and a
-//! filtered page could show fewer rows than exist.
-
 use super::*;
 
 use std::collections::BTreeSet;
@@ -17,7 +9,6 @@ use crate::identity::search::{SessionCursorPage, SessionPageCursor, SessionStatu
 
 const MINUTE: i64 = 60 * 1_000_000;
 
-/// Creates `n` sessions for `user`, one minute apart, oldest first.
 fn sessions_a_minute_apart(
     engine: &EmbeddedIdentityEngine,
     clock: &FakeClock,
@@ -52,7 +43,6 @@ fn ids(sessions: &[Session]) -> Vec<SessionId> {
     sessions.iter().map(|s| s.id().clone()).collect()
 }
 
-/// Every page from the first, following `next`, in order.
 fn walk_all(
     engine: &EmbeddedIdentityEngine,
     realm: &RealmId,
@@ -126,7 +116,6 @@ fn pages_walk_every_live_session_once_in_created_order() {
             pages.len()
         );
 
-        // The previous page of the second page is the first page.
         let back = page(
             &engine,
             &realm,
@@ -154,7 +143,6 @@ fn a_status_filter_fills_the_page_from_the_walk() {
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
     let old = sessions_a_minute_apart(&engine, &clock, &realm, &user, 15);
-    // Every old session is past its expiry; the sweep did not run.
     clock.advance(IdentityConfig::default().session.ttl_micros);
     let new = sessions_a_minute_apart(&engine, &clock, &realm, &user, 15);
 

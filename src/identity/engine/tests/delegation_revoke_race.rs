@@ -1,14 +1,3 @@
-//! A delegation revoked while a token exchange runs on its token cannot leave
-//! the onward token alive (`delegation-chain-integrity` design §2).
-//!
-//! The revoke walk finds onward grants through the `dgrant:parent:` index. An
-//! exchange that validated its subject token before the revoke, but writes its
-//! index row after the revoke's scan, is not found by the walk. The exchange
-//! therefore re-reads its parent's revoked-`jti` row after it stores its own
-//! grant. `RevokeParentOnIndexWrite` puts a revoke exactly into that window: it
-//! writes the parent's blocklist row the moment the exchange writes its index
-//! row, as a revoke on another node would.
-
 use super::*;
 
 use crate::identity::Rfc8693Request;
@@ -16,8 +5,6 @@ use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
 const PARENT_INDEX_PREFIX: &[u8] = b"dgrant:parent:";
 
-/// Writes the parent token's revoked-`jti` row before forwarding the write of
-/// a `dgrant:parent:{jti}:{id}` index row.
 struct RevokeParentOnIndexWrite {
     inner: Arc<dyn StorageEngine>,
 }
@@ -189,8 +176,6 @@ fn an_exchange_racing_a_revoke_of_its_parent_fails_and_leaves_no_live_grant() {
         .client_id()
         .clone();
 
-    // The parent token is revoked between this exchange's validation of it
-    // and the write of the onward grant's index row.
     let result = engine.rfc8693_token_exchange(
         &realm,
         &Rfc8693Request {

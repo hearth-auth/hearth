@@ -1,7 +1,3 @@
-//! A user search reads the trigram search index, not every user record of
-//! the realm (#644). Its matches and its total stay exact: a search also
-//! reads the users whose writes the merger has not applied yet.
-
 use super::*;
 
 use std::sync::atomic::Ordering;
@@ -90,7 +86,6 @@ fn a_search_sees_the_writes_that_the_merger_has_not_applied() {
     let gone = create(&engine, &realm, "gone@example.com", "Walrus Three");
     merge_all(&engine, &realm);
 
-    // None of these writes is merged.
     engine
         .update_user(
             &realm,
@@ -170,7 +165,6 @@ fn a_glob_with_no_usable_text_is_refused_as_too_broad() {
             "{query}: {result:?}"
         );
     }
-    // A glob with three characters in a row, or a start, is not too broad.
     assert_eq!(
         emails(&search(&engine, &realm, "*exa*")),
         ["ab@example.com"]
@@ -179,9 +173,6 @@ fn a_glob_with_no_usable_text_is_refused_as_too_broad() {
     assert_eq!(emails(&search(&engine, &realm, "z?d")), ["ab@example.com"]);
 }
 
-/// What a search promises, from a scan of every user record: the users that
-/// match, in the order of the sort index, and their number. `None` when the
-/// query is too broad.
 fn promised(
     users: &[User],
     query: &str,
@@ -218,7 +209,6 @@ fn promised(
     Some(found.into_iter().map(|u| u.id().clone()).collect())
 }
 
-/// All user records of `realm`.
 fn all_users(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<User> {
     let prefix = keys::user_id_scan_prefix();
     engine
@@ -259,9 +249,6 @@ fn query_strategy() -> impl proptest::strategy::Strategy<Value = String> {
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
 
-    /// A search gives the users, order and total of a scan of every record,
-    /// with writes that the merger has and has not applied, for an in-memory
-    /// sort and for a walk of the sort index.
     #[test]
     fn a_search_equals_a_scan_of_every_record(
         names in proptest::collection::vec((text_strategy(), text_strategy()), 1..25),
@@ -280,7 +267,6 @@ proptest::proptest! {
             })
             .collect();
         merge_all(&engine, &realm);
-        // These writes stay in the outbox.
         for (u, name) in &renames {
             let user = &users[u % users.len()];
             engine
@@ -324,7 +310,6 @@ proptest::proptest! {
                         continue;
                     };
                     let Some((total, items)) = got.expect("search") else {
-                        // The query matches every user.
                         proptest::prop_assert_eq!(all.len(), records.len(), "{:?}", query);
                         continue;
                     };

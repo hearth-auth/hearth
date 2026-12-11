@@ -1,44 +1,18 @@
-//! Hardcoded presets for well-known providers.
-//!
-//! YAML operators write `type: google` (or `microsoft` / `apple` /
-//! `github`) and get correct issuer/endpoint/scope defaults without
-//! having to look them up. The `oidc` (generic) and `github` types
-//! require operators to supply all endpoints themselves.
-//!
-//! If a provider rotates an endpoint (rare but it happens — Microsoft
-//! has done it), operators can still override any field in YAML.
-
 use crate::identity::federation::types::IdpKind;
 
-/// A preset fills in protocol constants for a well-known provider.
-///
-/// Only the fields providers differ on are in the preset; operator
-/// YAML supplies `client_id`, `client_secret`, and (optionally)
-/// `display_name`.
 #[derive(Debug, Clone)]
 pub struct Preset {
-    /// Operator-assigned name (matches the preset label).
     pub name: &'static str,
-    /// Kind — OIDC for google/microsoft/apple, GitHub for github.
     pub kind: IdpKind,
-    /// Default `display_name` (used on the login button).
     pub display_name: &'static str,
-    /// Default issuer URL.
     pub issuer: &'static str,
-    /// Default authorization endpoint.
     pub authorization_endpoint: &'static str,
-    /// Default token endpoint.
     pub token_endpoint: &'static str,
-    /// Default userinfo endpoint (or `None`).
     pub userinfo_endpoint: Option<&'static str>,
-    /// Default JWKS URL (or `None` for OAuth2-only providers).
     pub jwks_uri: Option<&'static str>,
-    /// Default OAuth scopes.
     pub default_scopes: &'static [&'static str],
 }
 
-/// Looks up a preset by name. `None` for names that aren't hardcoded
-/// (operators must use `type: oidc` and supply endpoints themselves).
 pub fn lookup(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == name)
 }
@@ -58,9 +32,6 @@ const PRESETS: &[Preset] = &[
     Preset {
         name: "microsoft",
         kind: IdpKind::Oidc,
-        // "common" endpoint works for both personal and work/school
-        // tenants. Single-tenant deployments override `issuer` and the
-        // endpoints with their tenant id.
         display_name: "Microsoft",
         issuer: "https://login.microsoftonline.com/common/v2.0",
         authorization_endpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
@@ -71,15 +42,13 @@ const PRESETS: &[Preset] = &[
     },
     Preset {
         name: "apple",
-        // Apple requires private_key_jwt + form_post — cannot use generic OIDC.
         kind: IdpKind::Apple,
         display_name: "Apple",
         issuer: "https://appleid.apple.com",
         authorization_endpoint: "https://appleid.apple.com/auth/authorize",
         token_endpoint: "https://appleid.apple.com/auth/token",
-        userinfo_endpoint: None, // Apple inlines claims in the ID token.
+        userinfo_endpoint: None,
         jwks_uri: Some("https://appleid.apple.com/auth/keys"),
-        // "name" and "email" are the two available scopes; "openid" is implicit.
         default_scopes: &["name", "email"],
     },
     Preset {
@@ -90,7 +59,7 @@ const PRESETS: &[Preset] = &[
         authorization_endpoint: "https://github.com/login/oauth/authorize",
         token_endpoint: "https://github.com/login/oauth/access_token",
         userinfo_endpoint: Some("https://api.github.com/user"),
-        jwks_uri: None, // no OIDC / no JWKS.
+        jwks_uri: None,
         default_scopes: &["read:user", "user:email"],
     },
 ];

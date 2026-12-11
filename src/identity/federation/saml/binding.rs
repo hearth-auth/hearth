@@ -1,5 +1,3 @@
-//! HTTP-Redirect (DEFLATE + base64 + URL) and HTTP-POST bindings.
-
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use flate2::write::DeflateEncoder;
@@ -9,22 +7,12 @@ use std::io::Write as _;
 use super::xml::parse_err;
 use crate::identity::error::IdentityError;
 
-/// Builds a fully-qualified redirect URL per SAML HTTP-Redirect binding.
-///
-/// `base` is the upstream SSO or SLO URL. `saml_xml` is the raw
-/// `<AuthnRequest>` or `<LogoutRequest>` XML. `relay_state` is an
-/// opaque echo token. Signature parameters are not included in this
-/// minimal implementation — Hearth as SP sends unsigned redirect
-/// requests (per config default). Signed redirect bindings require
-/// URL-encoded signing of a specific parameter concatenation which we
-/// leave as a later enhancement.
 pub fn build_redirect_url(
     base: &str,
     param_name: &str,
     saml_xml: &[u8],
     relay_state: Option<&str>,
 ) -> Result<String, IdentityError> {
-    // DEFLATE (raw, no zlib wrapper).
     let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
     enc.write_all(saml_xml)
         .map_err(|e| parse_err(format!("deflate: {e}")))?;
@@ -43,8 +31,6 @@ pub fn build_redirect_url(
     Ok(out)
 }
 
-/// Decodes an inbound HTTP-POST form body SAML payload (base64 only,
-/// no DEFLATE).
 pub fn parse_post_form_saml(b64_value: &str) -> Result<Vec<u8>, IdentityError> {
     B64.decode(b64_value.trim().as_bytes())
         .map_err(|e| parse_err(format!("base64 decode: {e}")))
@@ -70,9 +56,6 @@ mod tests {
     use super::*;
     use flate2::write::DeflateDecoder;
 
-    /// Reverses `build_redirect_url` for one parameter: percent-decode,
-    /// base64-decode, inflate. Test-only — Hearth no longer receives
-    /// HTTP-Redirect messages (the IdP side was removed in 3.0.0).
     fn decode_param(param: &str) -> Vec<u8> {
         let bytes = param.as_bytes();
         let mut unescaped = Vec::with_capacity(bytes.len());

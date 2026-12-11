@@ -1,17 +1,8 @@
-//! `SendGrid` email adapter.
-//!
-//! Delivers email via the `SendGrid` v3 API:
-//! `POST https://api.sendgrid.com/v3/mail/send`
-
 use super::http::{HttpRequest, HttpTransport};
 use super::{reject_crlf, ApiKey, EmailError, EmailMessage, EmailSender};
 
-/// `SendGrid` API base URL.
 const SENDGRID_API_URL: &str = "https://api.sendgrid.com/v3/mail/send";
 
-/// An [`EmailSender`] that delivers via the `SendGrid` v3 API.
-///
-/// Generic over [`HttpTransport`] for testability.
 pub struct SendgridEmailSender<H: HttpTransport> {
     transport: H,
     api_key: ApiKey,
@@ -19,7 +10,6 @@ pub struct SendgridEmailSender<H: HttpTransport> {
 }
 
 impl<H: HttpTransport> SendgridEmailSender<H> {
-    /// Creates a new `SendGrid` sender.
     pub fn new(transport: H, api_key: ApiKey, from: String) -> Self {
         Self {
             transport,
@@ -70,7 +60,6 @@ impl<H: HttpTransport> EmailSender for SendgridEmailSender<H> {
 
         let response = self.transport.post(&request)?;
 
-        // SendGrid returns 202 Accepted for successful sends.
         if response.status >= 400 {
             return Err(EmailError::Transport {
                 reason: format!(
@@ -90,12 +79,7 @@ impl<H: HttpTransport> EmailSender for SendgridEmailSender<H> {
     }
 }
 
-/// Truncates a response body for error messages (avoids giant blobs in logs).
 fn truncate_body(body: &str) -> &str {
-    // `&body[..200]` panics when byte 200 lands inside a multi-byte UTF-8
-    // character, and this runs on a provider's own error body — a remote
-    // party's bytes decide whether the process survives. Walk back to the
-    // nearest character boundary instead.
     if body.len() <= 200 {
         return body;
     }
@@ -112,13 +96,8 @@ mod tests {
 
     use crate::identity::email::http::StubHttpTransport;
 
-    // 23.12: `truncate_body` byte-sliced the provider's error body at 200,
-    // which panics when byte 200 falls inside a multi-byte UTF-8 character.
-    // The body belongs to the remote party, so the remote party chose
-    // whether this call panicked.
     #[test]
     fn truncate_body_does_not_panic_on_a_multibyte_boundary() {
-        // 199 ASCII bytes, then a 3-byte character occupying bytes 199..202.
         let body = format!("{}\u{20ac}tail", "a".repeat(199));
         assert!(
             !body.is_char_boundary(200),

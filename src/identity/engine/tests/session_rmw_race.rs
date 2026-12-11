@@ -1,18 +1,3 @@
-//! A session revocation must never be undone by a racing write of the same
-//! session row (audit GA 2026-09-28 B7).
-//!
-//! `refresh_session` and `revoke_session` both read, modify and write the one
-//! session row. With nothing serialising them, a refresh that read the live row
-//! before the revocation wrote it back un-revoked after — `/revoke` answered
-//! 200 and the session stayed live in storage. Separately, a session write
-//! re-inserted the session into the in-process cache *after* its storage write
-//! with no generation check, so a revocation landing between the two left the
-//! cache serving a session storage calls revoked.
-//!
-//! Each race is driven with a storage double that parks one operation at the
-//! exact point of the interleaving until the revocation has run (or, once the
-//! row is serialised, until it is provably blocked behind the parked writer).
-
 use super::*;
 
 use std::sync::mpsc;
@@ -22,14 +7,10 @@ use std::time::Duration;
 use crate::core::PageRequest;
 use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
-/// Where the storage double parks the next matching call.
 #[derive(Default)]
 struct Arms {
-    /// Park after the first `get` of this key has read the row.
     get: Option<Vec<u8>>,
-    /// Park after the first `put_batch` containing this key has written.
     put_batch_key: Option<Vec<u8>>,
-    /// Park after the next `await_batch_durable` returns.
     durable: bool,
 }
 
@@ -50,7 +31,6 @@ impl ParkingStorage {
         }
     }
 
-    /// Arms the double and returns (parked signal, release handle).
     fn arm(&self, arms: Arms) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (parked_tx, parked_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -236,12 +216,6 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Runs `revoke_session` on its own thread and gives it `grace` to finish.
-///
-/// Before the fix it always finishes (nothing serialises it against the
-/// parked writer); once the row is serialised it blocks behind the parked
-/// writer until that writer is released. Either way the returned handle
-/// joins it.
 fn revoke_in_background(
     f: &Fixture,
     session: &SessionId,
@@ -262,7 +236,6 @@ fn revoke_in_background(
     handle
 }
 
-/// Asserts the session is revoked both in storage and in what the node serves.
 fn assert_revoked_everywhere(f: &Fixture, session: &SessionId, what: &str) {
     let now = f.engine.clock.now();
     let stored = f
@@ -292,7 +265,6 @@ fn a_revocation_racing_a_refresh_read_modify_write_is_not_undone() {
         .create_session(&f.realm, &f.user, &SessionContext::default())
         .expect("session");
 
-    // Park the refresh right after it read the live row.
     let (parked, release) = f.storage.arm(Arms {
         get: Some(keys::encode_session_id(session.id())),
         ..Arms::default()
@@ -309,7 +281,6 @@ fn a_revocation_racing_a_refresh_read_modify_write_is_not_undone() {
 
     let revoker = revoke_in_background(&f, session.id(), Duration::from_millis(500));
     release.send(()).expect("release the refresh");
-    // Linearised before the revocation, so the refresh itself may succeed.
     let _ = refresher.join().expect("refresher");
     revoker.join().expect("revoker").expect("revoke_session");
 
@@ -324,7 +295,6 @@ fn a_revocation_between_a_refresh_write_and_its_cache_insert_is_not_undone() {
         .create_session(&f.realm, &f.user, &SessionContext::default())
         .expect("session");
 
-    // Park the refresh after its storage write, before its cache update.
     let (parked, release) = f.storage.arm(Arms {
         put_batch_key: Some(keys::encode_session_id(session.id())),
         ..Arms::default()
@@ -351,7 +321,6 @@ fn a_revocation_between_a_refresh_write_and_its_cache_insert_is_not_undone() {
 fn a_revocation_between_a_session_create_and_its_cache_insert_is_not_undone() {
     let f = fixture();
 
-    // Park the creation after its batch is durable, before its cache insert.
     let (parked, release) = f.storage.arm(Arms {
         durable: true,
         ..Arms::default()

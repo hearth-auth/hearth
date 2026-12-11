@@ -1,11 +1,3 @@
-//! A node out of contact accepts no credential (`cluster-consistency` V2).
-//!
-//! `validate_token` and the session lookup serve from in-memory caches, so
-//! the storage-level read fence never sees them. They ask
-//! [`StorageEngine::serves_reads`] first, and answer its error: the protocol
-//! layer turns it into `503` with `HEARTH_CLUSTER_UNAVAILABLE`. The refresh
-//! path asks too, so a refresh fails the same way whatever it reads first.
-
 use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,9 +7,6 @@ use crate::storage::{
     ClusterUnavailableCause, RetryClass, ScanEntry, StorageDurabilityHandle, StorageError,
 };
 
-/// Storage whose read gate the test opens and closes. Every read and write
-/// passes straight through: only `serves_reads` changes, so a refusal proves
-/// the caller asked the gate, not that a storage read failed.
 struct GatedStorage {
     inner: Arc<dyn StorageEngine>,
     open: AtomicBool,
@@ -117,8 +106,6 @@ impl StorageEngine for GatedStorage {
     }
 }
 
-/// An engine over open gated storage, a realm, a user, a session and its
-/// tokens.
 struct Fixture {
     _dir: tempfile::TempDir,
     storage: Arc<GatedStorage>,
@@ -192,8 +179,6 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Whether `err` is the unavailable storage error the protocol layer answers
-/// `503` `HEARTH_CLUSTER_UNAVAILABLE`.
 fn is_unavailable(err: &IdentityError) -> bool {
     matches!(err, IdentityError::Storage(e)
         if StorageError::retry_class_of(&**e) == Some(RetryClass::Unavailable))
@@ -203,7 +188,6 @@ fn is_unavailable(err: &IdentityError) -> bool {
 fn a_closed_gate_refuses_a_token_the_claims_cache_holds() {
     let f = fixture();
     let token = f.pair.access_token();
-    // Warm the claims cache and the session cache.
     let warm = f.engine.validate_token(&f.realm, token).expect("warm");
 
     f.storage.set_open(false);
@@ -243,9 +227,6 @@ fn a_closed_gate_refuses_a_refresh() {
     assert!(is_unavailable(&err), "{err:?}");
 }
 
-/// Introspection and the permission decision answer an unchecked token
-/// `active: false` / `allowed: false`. A closed gate is no such answer: the
-/// token may be valid, so they return the unavailable error instead.
 #[test]
 fn a_closed_gate_refuses_introspection_and_a_permission_decision() {
     let f = fixture();

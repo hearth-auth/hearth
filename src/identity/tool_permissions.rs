@@ -1,65 +1,26 @@
-//! Tool-level permission grammar and evaluation (openspec/specs/tool-permissions/spec.md).
-//!
-//! Permission convention:
-//! - `tool.{name}.invoke` — may invoke without approval.
-//! - `tool.{name}.invoke_with_approval` — requires human approval.
-//! - `tool.{name}.deny` — explicitly denied; overrides any grant.
-//!
-//! Tool groups use `toolgroup.{group}.{action}` and map to member tools via
-//! a realm-config `ToolGroupMap` (a static deployment concern, not RBAC state).
-//!
-//! Evaluation order: **deny wins**. If the effective permission set contains a
-//! `deny` for the tool (directly or via a group), the decision is always
-//! `Deny`, regardless of other grants.
-
 use std::collections::HashMap;
 
-// ─── Types ───────────────────────────────────────────────────────────────────
-
-/// The three possible per-tool permission kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPermissionKind {
-    /// Agent may invoke the tool without approval.
     Invoke,
-    /// Agent must obtain human approval before invocation.
     InvokeWithApproval,
-    /// Agent is explicitly denied access (highest precedence).
     Deny,
 }
 
-/// Outcome of `evaluate_tool_access`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolAccessDecision {
-    /// Invocation is allowed without further action.
     Allow,
-    /// Invocation requires a human-approved capability token.
     RequireApproval,
-    /// Invocation is denied; no path to invoke exists.
     Deny,
 }
 
-/// Mapping from tool-group name to the set of tool names it contains.
-///
-/// Populated from realm config (YAML `tool_registry.groups`); not an RBAC
-/// concept.  An empty map disables all group-based grants.
 pub type ToolGroupMap = HashMap<String, Vec<String>>;
 
-// ─── Parsing ─────────────────────────────────────────────────────────────────
-
-/// Parses a `tool.{name}.{action}` permission string.
-///
-/// Returns `Some((tool_name, kind))` when the string matches the `tool.*`
-/// namespace and carries a recognized action.  Returns `None` otherwise —
-/// callers should treat non-`tool.*` permissions as unrelated grants.
-///
-/// # Format
-/// `tool.{name}.invoke` | `tool.{name}.invoke_with_approval` | `tool.{name}.deny`
 pub fn parse_tool_permission(perm: &str) -> Option<(String, ToolPermissionKind)> {
     let rest = perm.strip_prefix("tool.")?;
-    // Must have exactly two dots remaining: name.action
     let dot = rest.rfind('.')?;
     if dot == 0 {
-        return None; // empty tool name
+        return None;
     }
     let tool_name = &rest[..dot];
     let action = &rest[dot + 1..];
@@ -75,10 +36,6 @@ pub fn parse_tool_permission(perm: &str) -> Option<(String, ToolPermissionKind)>
     Some((tool_name.to_string(), kind))
 }
 
-/// Parses a `toolgroup.{group}.{action}` permission string.
-///
-/// Returns `Some((group_name, kind))` when the string matches the
-/// `toolgroup.*` namespace.  Returns `None` otherwise.
 pub fn parse_toolgroup_permission(perm: &str) -> Option<(String, ToolPermissionKind)> {
     let rest = perm.strip_prefix("toolgroup.")?;
     let dot = rest.rfind('.')?;
@@ -99,18 +56,6 @@ pub fn parse_toolgroup_permission(perm: &str) -> Option<(String, ToolPermissionK
     Some((group_name.to_string(), kind))
 }
 
-// ─── Evaluation ──────────────────────────────────────────────────────────────
-
-/// Evaluates whether the caller may invoke `tool_name` given its resolved
-/// permission set and the realm's tool-group mapping.
-///
-/// **Deny wins** — a `deny` for the tool (via direct permission or group
-/// membership) produces `Deny` regardless of any co-present `invoke` grant.
-///
-/// Evaluation proceeds in three passes:
-/// 1. Direct `tool.{name}.*` permissions for the requested tool.
-/// 2. `toolgroup.{group}.*` permissions where the tool is a group member.
-/// 3. Absence of any matching permission yields `Deny`.
 pub fn evaluate_tool_access(
     permissions: &[String],
     tool_name: &str,
@@ -119,7 +64,6 @@ pub fn evaluate_tool_access(
     let mut best = ToolAccessDecision::Deny;
     let mut has_any = false;
 
-    // --- Pass 1: direct tool.* permissions ---
     for perm in permissions {
         if let Some((perm_tool, kind)) = parse_tool_permission(perm) {
             if perm_tool != tool_name {
@@ -128,7 +72,6 @@ pub fn evaluate_tool_access(
             has_any = true;
             match kind {
                 ToolPermissionKind::Deny => {
-                    // Deny is terminal — return immediately.
                     return ToolAccessDecision::Deny;
                 }
                 ToolPermissionKind::Invoke => {
@@ -143,7 +86,6 @@ pub fn evaluate_tool_access(
         }
     }
 
-    // --- Pass 2: toolgroup.* permissions ---
     for perm in permissions {
         if let Some((group_name, kind)) = parse_toolgroup_permission(perm) {
             let members = match groups.get(&group_name) {
@@ -173,18 +115,10 @@ pub fn evaluate_tool_access(
     if has_any {
         best
     } else {
-        // No matching permission at all — implicit deny.
         ToolAccessDecision::Deny
     }
 }
 
-// ─── Scope intersection utility ──────────────────────────────────────────────
-
-/// Filters a space-delimited scope string to keep only `tool.*` and
-/// `toolgroup.*` scopes — the actor's effective tool-permission scope.
-///
-/// Used to narrow the RFC 8693 scope intersection to tool-relevant
-/// capabilities when the actor is an agent (C.3 scope attenuation).
 #[allow(dead_code)]
 pub fn extract_tool_scopes(scope: &str) -> String {
     scope
@@ -193,8 +127,6 @@ pub fn extract_tool_scopes(scope: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

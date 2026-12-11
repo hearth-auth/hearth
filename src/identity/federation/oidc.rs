@@ -1,23 +1,3 @@
-//! `GenericOidcConnector` — OIDC Core 1.0 relying-party implementation.
-//!
-//! One connector code path covers every OIDC-compliant upstream
-//! (Google, Microsoft, Apple, Okta, Auth0, Azure AD, Keycloak, Zitadel)
-//! — they differ only in `issuer`, `scopes`, and the occasional claim
-//! rename. Provider-specific YAML presets (`src/identity/federation/presets.rs`,
-//! coming in Checkpoint C) fill in the known constants so operators
-//! can write `type: google` and get correct defaults.
-//!
-//! This module provides:
-//!
-//! - [`DiscoveryDocument`] — parsed `/.well-known/openid-configuration`.
-//! - [`JwksDoc`] + [`Jwk`] — parsed upstream JWKS.
-//! - [`verify_rs256`] — RS256 signature verification over JWKS keys.
-//! - [`verify_id_token_claims`] — iss/aud/exp/nonce/iat validation.
-//!
-//! Full `begin()` / `exchange()` flow wiring happens in
-//! `GenericOidcConnector::{begin,exchange}` (below) and is orchestrated
-//! by the upcoming `FederationService`.
-
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,137 +11,76 @@ use crate::identity::federation::state::pkce_s256_challenge;
 use crate::identity::federation::types::{ExternalIdentity, IdpConfig, IdpKind, StateBag};
 use crate::identity::IdentityError;
 
-/// The subset of OIDC discovery metadata Hearth actually consumes.
-///
-/// Extra fields from the upstream document are deliberately ignored via
-/// `#[serde(default)]` and `deny_unknown_fields = false` (serde's
-/// default) so provider quirks don't break parsing.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveryDocument {
-    /// The `iss` value that must appear in every ID token from this
-    /// provider. Used for issuer binding during verification.
     pub issuer: String,
-    /// URL to redirect the user agent to for authorization.
     pub authorization_endpoint: String,
-    /// URL where `code` is exchanged for tokens.
     pub token_endpoint: String,
-    /// URL returning user claims. Optional per OIDC Core §5.3.
     #[serde(default)]
     pub userinfo_endpoint: Option<String>,
-    /// URL returning the issuer's signing keys.
     pub jwks_uri: String,
 }
 
-/// A parsed JWKS document (collection of signing keys).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JwksDoc {
-    /// The key set.
     pub keys: Vec<Jwk>,
 }
 
-/// A single JWKS entry.
-///
-/// Covers RSA (`RS256`, `PS256`), EC (`ES256`), and OKP/Ed25519 (`EdDSA`)
-/// key types for upstream OIDC federation and JAR (RFC 9101) client
-/// request-object signing.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Jwk {
-    /// Key type (`"RSA"`, `"EC"`, or `"OKP"`).
     pub kty: String,
-    /// Intended algorithm (`"RS256"`, `"ES256"`, `"EdDSA"`, etc.), or `None`.
     #[serde(default)]
     pub alg: Option<String>,
-    /// Key ID. Used to select the right key from a JWKS by `kid` header.
     #[serde(default)]
     pub kid: Option<String>,
-    /// RSA modulus, base64url no-pad. Present for `kty == "RSA"`.
     #[serde(default)]
     pub n: Option<String>,
-    /// RSA exponent, base64url no-pad. Present for `kty == "RSA"`.
     #[serde(default)]
     pub e: Option<String>,
-    /// X coordinate, base64url no-pad.
-    /// Ed25519 public key for `kty == "OKP"`, or EC x-coordinate for `kty == "EC"`.
     #[serde(default)]
     pub x: Option<String>,
-    /// Y coordinate, base64url no-pad. Present for `kty == "EC"` (P-256 etc.).
     #[serde(default)]
     pub y: Option<String>,
-    /// Curve name. `"Ed25519"` for OKP; `"P-256"` for EC.
     #[serde(default)]
     pub crv: Option<String>,
 }
 
-/// The claims Hearth reads from an upstream ID token.
-///
-/// Extra claims are ignored. Provider-specific claim renames (e.g.,
-/// Azure AD's `upn`) are applied by the caller via
-/// `IdpConfig::claim_mappings` *before* this struct is populated — the
-/// struct itself carries normalized OIDC names.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IdTokenClaims {
-    /// Issuer — must match `IdpConfig::issuer`.
     pub iss: String,
-    /// Subject — the upstream-stable external identity.
     pub sub: String,
-    /// Audience. OIDC allows both string and array; Hearth accepts
-    /// both via a custom helper below.
     #[serde(default)]
     pub aud: Option<serde_json::Value>,
-    /// Not-before timestamp (Unix seconds).
     #[serde(default)]
     pub nbf: Option<i64>,
-    /// Expiry timestamp (Unix seconds). Required.
     pub exp: i64,
-    /// Issued-at timestamp (Unix seconds).
     #[serde(default)]
     pub iat: Option<i64>,
-    /// Authorized party (OIDC Core §2). Names the client the token was
-    /// issued *for* when `aud` carries more than one value.
     #[serde(default)]
     pub azp: Option<String>,
-    /// Replay-prevention nonce — must equal the `nonce` Hearth sent in
-    /// the authorize request (echoed verbatim by compliant providers).
     #[serde(default)]
     pub nonce: Option<String>,
-    /// Email address, normalized lowercase.
     #[serde(default)]
     pub email: Option<String>,
-    /// Whether the upstream considers the email verified.
     #[serde(default)]
     pub email_verified: Option<bool>,
-    /// Best-effort display name (optional per Core §5.1).
     #[serde(default)]
     pub name: Option<String>,
-    /// First (given) name (optional per Core §5.1).
     #[serde(default)]
     pub given_name: Option<String>,
-    /// Last (family) name (optional per Core §5.1).
     #[serde(default)]
     pub family_name: Option<String>,
-    /// Optional picture URL (Core §5.1).
     #[serde(default)]
     pub picture: Option<String>,
 }
 
-/// A generic OIDC relying-party connector.
-///
-/// Holds the per-connector config plus an injectable HTTP transport.
-/// Tests swap in [`super::http::StubFederationTransport`] to drive
-/// happy and sad paths without live network.
 pub struct GenericOidcConnector {
-    /// The connector's persisted config.
     pub(crate) config: IdpConfig,
-    /// Where to send HTTP (token / JWKS / userinfo).
     pub(crate) http: Arc<dyn FederationHttpTransport>,
-    /// Redirect URI this connector was registered with. Built from
-    /// `server.base_url + /ui/federation/callback` at `FederationService`
-    /// construction.
     pub(crate) redirect_uri: String,
 }
 
 impl GenericOidcConnector {
-    /// Creates a new connector from a persisted [`IdpConfig`].
     pub fn new(
         config: IdpConfig,
         http: Arc<dyn FederationHttpTransport>,
@@ -174,7 +93,6 @@ impl GenericOidcConnector {
         }
     }
 
-    /// Returns the redirect URI registered at the upstream IdP.
     pub fn redirect_uri(&self) -> &str {
         &self.redirect_uri
     }
@@ -198,7 +116,6 @@ impl IdpConnector for GenericOidcConnector {
     }
 }
 
-/// Builds the upstream authorize URL with PKCE + nonce + state.
 fn build_authorize_url(
     cfg: &IdpConfig,
     redirect_uri: &str,
@@ -227,7 +144,6 @@ fn build_authorize_url(
     )))
 }
 
-/// Orchestrates the code → ID token → ExternalIdentity flow.
 fn exchange_code(
     cfg: &IdpConfig,
     http: &dyn FederationHttpTransport,
@@ -235,7 +151,6 @@ fn exchange_code(
     code: &str,
     state: &StateBag,
 ) -> Result<ExternalIdentity, IdentityError> {
-    // 1. POST the token endpoint.
     let body = form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("code", code)
@@ -269,7 +184,6 @@ fn exchange_code(
         }
     })?;
 
-    // 2. Parse JWT header → pick signing key → verify signature.
     let (header_b64, payload_b64, _sig_b64) = split_jwt(&parsed.id_token)?;
     let header: JwtHeader = serde_json::from_slice(
         &URL_SAFE_NO_PAD
@@ -279,9 +193,6 @@ fn exchange_code(
     .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
 
     if header.alg != "RS256" {
-        // v1 supports only RS256. The overwhelming majority of OIDC
-        // providers sign with it; ES256 / EdDSA are straightforward
-        // follow-ups but not in scope.
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
 
@@ -291,7 +202,6 @@ fn exchange_code(
     verify_rs256(&parsed.id_token, key)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
 
-    // 3. Decode claims, apply per-connector renames, validate iss / aud / exp / nonce.
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
@@ -302,11 +212,9 @@ fn exchange_code(
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
     verify_id_token_claims(&claims, cfg, state, now_unix())?;
 
-    // 4. Map claims → ExternalIdentity.
     Ok(claims_to_identity(&claims, cfg))
 }
 
-/// JWT header (we only need alg + kid).
 #[derive(Deserialize)]
 struct JwtHeader {
     alg: String,
@@ -362,10 +270,6 @@ fn fetch_jwks(
 }
 
 fn select_jwk<'a>(jwks: &'a JwksDoc, kid: Option<&str>) -> Option<&'a Jwk> {
-    // Prefer exact kid match. If the token carries no kid and there's
-    // exactly one key, fall through — some providers (like Apple)
-    // historically emit single-key sets without kid on rotation
-    // transitions.
     if let Some(k) = kid {
         jwks.keys.iter().find(|j| j.kid.as_deref() == Some(k))
     } else if jwks.keys.len() == 1 {
@@ -375,10 +279,6 @@ fn select_jwk<'a>(jwks: &'a JwksDoc, kid: Option<&str>) -> Option<&'a Jwk> {
     }
 }
 
-/// Verifies an RS256-signed JWT against a JWKS key.
-///
-/// Returns `Ok(())` on valid signature; a generic
-/// `FederationTokenVerificationFailed` otherwise.
 pub fn verify_rs256(jwt: &str, key: &Jwk) -> Result<(), IdentityError> {
     if key.kty != "RSA" {
         return Err(IdentityError::FederationTokenVerificationFailed);
@@ -406,7 +306,7 @@ pub fn verify_rs256(jwt: &str, key: &Jwk) -> Result<(), IdentityError> {
         .ok_or(IdentityError::FederationTokenVerificationFailed)?
         + dot1
         + 1;
-    let signed = &jwt[..dot2]; // header.payload
+    let signed = &jwt[..dot2];
     let sig_b64 = &jwt[dot2 + 1..];
     let sig = URL_SAFE_NO_PAD
         .decode(sig_b64)
@@ -425,10 +325,6 @@ pub fn verify_rs256(jwt: &str, key: &Jwk) -> Result<(), IdentityError> {
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)
 }
 
-/// Validates the non-cryptographic claims of an ID token: issuer,
-/// audience, lifetime, and nonce.
-///
-/// `now_unix_secs` is injected so tests can pin the clock.
 pub fn verify_id_token_claims(
     claims: &IdTokenClaims,
     cfg: &IdpConfig,
@@ -441,11 +337,7 @@ pub fn verify_id_token_claims(
     if !audience_contains(&claims.aud, &cfg.client_id) {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
-    // 22.20 (audit 2026-08-28 §4.22#13) — OIDC Core §3.1.3.7 steps 3-4.
     verify_azp(&claims.aud, claims.azp.as_deref(), &cfg.client_id)?;
-    // Configurable clock-skew allowance on both edges (default 60 s, max
-    // 300 s — enforced at reconcile time). Operators with enterprise IdPs
-    // that drift can raise this via `federation.<idp>.leeway_seconds`.
     let leeway = i64::from(cfg.leeway_seconds);
     if claims.exp + leeway < now_unix_secs {
         return Err(IdentityError::FederationTokenVerificationFailed);
@@ -455,10 +347,6 @@ pub fn verify_id_token_claims(
             return Err(IdentityError::FederationTokenVerificationFailed);
         }
     }
-    // Nonce MUST match if the upstream echoed one. If the provider
-    // omitted it entirely (rare but RFC-legal when Hearth didn't send
-    // one) we skip the check. We always send a nonce, so missing is
-    // effectively "provider bug" — treat as failure.
     match claims.nonce.as_deref() {
         Some(n) if n == state.nonce => {}
         _ => return Err(IdentityError::FederationTokenVerificationFailed),
@@ -466,15 +354,6 @@ pub fn verify_id_token_claims(
     Ok(())
 }
 
-/// Enforces OIDC Core §3.1.3.7 steps 3-4 on the `azp` claim.
-///
-/// Step 3: when the ID token's `aud` holds more than one audience, `azp` MUST
-/// be present. Step 4: when `azp` is present it MUST equal our `client_id`.
-///
-/// Without this an ID token minted for a *different* relying party — one that
-/// merely lists Hearth's `client_id` among its audiences — verifies here and
-/// logs that RP's user into the Hearth realm. `aud` membership alone does not
-/// say the token was issued to us.
 pub(crate) fn verify_azp(
     aud: &Option<serde_json::Value>,
     azp: Option<&str>,
@@ -482,10 +361,8 @@ pub(crate) fn verify_azp(
 ) -> Result<(), IdentityError> {
     let multi_valued = matches!(aud, Some(serde_json::Value::Array(xs)) if xs.len() > 1);
     match azp {
-        // Step 4 — present, so it must name us, multi-valued or not.
         Some(p) if p == client_id => Ok(()),
         Some(_) => Err(IdentityError::FederationTokenVerificationFailed),
-        // Step 3 — absent is only legal for a single audience.
         None if multi_valued => Err(IdentityError::FederationTokenVerificationFailed),
         None => Ok(()),
     }
@@ -501,17 +378,6 @@ fn audience_contains(aud: &Option<serde_json::Value>, client_id: &str) -> bool {
     }
 }
 
-/// Applies `cfg.claim_mappings` to a raw JSON payload in-place before it is
-/// deserialized into [`IdTokenClaims`].
-///
-/// Each entry `{ target_field: source_claim }` copies the value at
-/// `source_claim` in the payload to `target_field`, overwriting any
-/// existing value.  This lets operators point Hearth at IdPs that use
-/// non-standard claim names (e.g. Azure AD sends `upn` instead of `email`).
-///
-/// Only operates on `serde_json::Value::Object` payloads; silently
-/// no-ops for anything else (malformed tokens are caught later by
-/// `serde_json::from_value::<IdTokenClaims>`).
 fn apply_claim_mappings(payload: &mut serde_json::Value, cfg: &IdpConfig) {
     if cfg.claim_mappings.is_empty() {
         return;
@@ -539,16 +405,6 @@ fn claims_to_identity(claims: &IdTokenClaims, cfg: &IdpConfig) -> ExternalIdenti
     }
 }
 
-/// Validates the optional RFC 9207 `iss` authorization-response parameter.
-///
-/// When an authorization server includes `iss` in the redirect back to the
-/// relying party, the RP MUST validate it matches the configured issuer for
-/// this IdP connector.  A mismatch indicates a potential IdP-mixup attack
-/// where an attacker has substituted a callback (or authorization code) from
-/// a different authorization server.
-///
-/// Fail-closed on mismatch; fail-open on absence — not all authorization
-/// servers send the parameter (RFC 9207 is optional for the AS side).
 pub fn verify_iss_param(
     iss_hint: Option<&str>,
     expected_issuer: &str,
@@ -561,12 +417,6 @@ pub fn verify_iss_param(
     Ok(())
 }
 
-/// Fuzz entry point: attempts to parse arbitrary bytes as an ID token
-/// claims payload. Must never panic, only return `Ok` or `Err`.
-///
-/// Exposed publicly so the `fuzz/fuzz_targets/federation_claims.rs`
-/// target can exercise the parser under `cargo fuzz` without taking a
-/// dependency on private module internals.
 pub fn fuzz_parse_id_token_claims(bytes: &[u8]) -> Result<IdTokenClaims, serde_json::Error> {
     serde_json::from_slice(bytes)
 }
@@ -644,9 +494,6 @@ mod tests {
         }
     }
 
-    // ===== 22.20 — azp (OIDC Core §3.1.3.7 steps 3-4) =====
-
-    /// A single-audience token needs no `azp`. Unchanged behaviour.
     #[test]
     fn single_audience_without_azp_is_accepted() {
         let cfg = sample_config();
@@ -655,9 +502,6 @@ mod tests {
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_000).is_ok());
     }
 
-    /// The defect: a token minted for another relying party that merely lists
-    /// our `client_id` in `aud`. `aud` membership passes; `azp` names the
-    /// other RP, so step 4 must reject it.
     #[test]
     fn multi_audience_with_foreign_azp_is_rejected() {
         let cfg = sample_config();
@@ -674,7 +518,6 @@ mod tests {
         );
     }
 
-    /// Step 3: multi-valued `aud` with no `azp` at all is a protocol error.
     #[test]
     fn multi_audience_without_azp_is_rejected() {
         let cfg = sample_config();
@@ -688,7 +531,6 @@ mod tests {
         ));
     }
 
-    /// Multi-valued `aud` naming us in `azp` is the legal case.
     #[test]
     fn multi_audience_with_our_azp_is_accepted() {
         let cfg = sample_config();
@@ -699,7 +541,6 @@ mod tests {
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_000).is_ok());
     }
 
-    /// Step 4 binds even when `aud` is a bare string.
     #[test]
     fn single_audience_with_foreign_azp_is_rejected() {
         let cfg = sample_config();
@@ -712,7 +553,6 @@ mod tests {
         ));
     }
 
-    /// A one-element array is not "more than one audience".
     #[test]
     fn single_element_array_audience_needs_no_azp() {
         let cfg = sample_config();
@@ -722,8 +562,6 @@ mod tests {
         claims.azp = None;
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_000).is_ok());
     }
-
-    // ===== Discovery document =====
 
     #[test]
     fn discovery_parses_google_style_document() {
@@ -756,8 +594,6 @@ mod tests {
         let doc: DiscoveryDocument = serde_json::from_str(body).expect("parse");
         assert!(doc.userinfo_endpoint.is_none());
     }
-
-    // ===== JWKS parsing =====
 
     #[test]
     fn jwks_parses_rsa_keys() {
@@ -857,8 +693,6 @@ mod tests {
         assert!(select_jwk(&jwks, None).is_none());
     }
 
-    // ===== Claim verification =====
-
     #[test]
     fn claims_valid_pass_verification() {
         let cfg = sample_config();
@@ -894,8 +728,6 @@ mod tests {
         let state = sample_state("nnn", "vvv");
         let mut claims = sample_claims("nnn", 1_700_000_000);
         claims.aud = Some(serde_json::json!(["other", "client-abc"]));
-        // OIDC Core 3.1.3.7 step 3: a multi-valued `aud` REQUIRES `azp`, and
-        // step 4 requires it to equal our client id (task 22.20).
         claims.azp = Some("client-abc".to_string());
         verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).expect("aud array ok");
     }
@@ -906,7 +738,6 @@ mod tests {
         let state = sample_state("nnn", "vvv");
         let mut claims = sample_claims("nnn", 1_700_000_000);
         claims.exp = 1_700_000_000;
-        // Now = claims.exp + 90 → outside 60s skew.
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_090).is_err());
     }
 
@@ -916,7 +747,6 @@ mod tests {
         let state = sample_state("nnn", "vvv");
         let mut claims = sample_claims("nnn", 1_700_000_000);
         claims.exp = 1_700_000_000;
-        // Now = claims.exp + 30 → within 60s skew.
         verify_id_token_claims(&claims, &cfg, &state, 1_700_000_030).expect("skew ok");
     }
 
@@ -937,8 +767,6 @@ mod tests {
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
-    // ===== begin() URL builder =====
-
     #[test]
     fn begin_emits_url_with_required_params() {
         let cfg = sample_config();
@@ -954,8 +782,6 @@ mod tests {
         assert!(url.contains("code_challenge="));
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("scope=openid+email") || url.contains("scope=openid%20email"));
-        // The literal verifier MUST NOT appear in the URL — only the
-        // challenge does. Regression guard.
         assert!(!url.contains("verifier-abc"));
     }
 
@@ -970,8 +796,6 @@ mod tests {
         assert!(url.starts_with("https://idp.example/auth?tenant=acme&"));
         assert!(url.contains("client_id=client-abc"));
     }
-
-    // ===== exchange() orchestration sad paths (via stub) =====
 
     #[test]
     fn exchange_rejects_token_endpoint_5xx() {
@@ -1002,7 +826,6 @@ mod tests {
     #[test]
     fn exchange_rejects_non_rs256_algorithm() {
         let cfg = sample_config();
-        // Craft a JWT with alg=HS256 — Hearth must refuse it outright.
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(br#"{"iss":"whatever"}"#);
         let jwt = format!("{header}.{payload}.signature");
@@ -1042,8 +865,6 @@ mod tests {
         assert_eq!(id.idp_id, cfg.id);
     }
 
-    // ===== apply_claim_mappings =====
-
     #[test]
     fn apply_claim_mappings_renames_upn_to_email() {
         let mut cfg = sample_config();
@@ -1057,7 +878,6 @@ mod tests {
         });
         apply_claim_mappings(&mut payload, &cfg);
         assert_eq!(payload["email"], "alice@corp.example");
-        // Upstream field preserved.
         assert_eq!(payload["upn"], "alice@corp.example");
     }
 
@@ -1066,7 +886,6 @@ mod tests {
         let mut cfg = sample_config();
         cfg.claim_mappings
             .insert("email".to_string(), "upn".to_string());
-        // "upn" not present — "email" should remain absent too.
         let mut payload = serde_json::json!({ "sub": "ext-1" });
         apply_claim_mappings(&mut payload, &cfg);
         assert!(payload.get("email").is_none());
@@ -1074,7 +893,7 @@ mod tests {
 
     #[test]
     fn apply_claim_mappings_is_no_op_when_mappings_empty() {
-        let cfg = sample_config(); // claim_mappings: BTreeMap::new()
+        let cfg = sample_config();
         let mut payload = serde_json::json!({ "email": "original@example.com" });
         apply_claim_mappings(&mut payload, &cfg);
         assert_eq!(payload["email"], "original@example.com");

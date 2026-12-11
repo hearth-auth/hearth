@@ -1,6 +1,3 @@
-//! A cross-realm migration lists the source users with one walk, not with
-//! offset pages that each walk the realm up to their offset (#644).
-
 use super::*;
 
 use std::sync::atomic::Ordering;
@@ -12,7 +9,6 @@ use crate::identity::migration::cross_realm::{
     execute_cross_realm_migration, CrossRealmMigrateOptions,
 };
 
-/// The user-record reads of one copy migration of `users` users.
 fn migration_user_reads(users: u64) -> usize {
     let (_dir, counting, engine) = counting_engine();
     let src = create_test_realm(&engine);
@@ -56,11 +52,8 @@ fn migration_user_reads(users: u64) -> usize {
 
 #[test]
 fn a_migration_reads_each_source_user_a_fixed_number_of_times() {
-    // Before the fix: 6,004 and 17,009 reads (each offset page walked the
-    // user keys up to its offset).
     let small = migration_user_reads(1_000);
     let large = migration_user_reads(2_000);
     assert!(large <= small * 2 + 100, "small {small}, large {large}");
-    // After the fix: 3,000 and 6,000 reads (3 per user).
     assert!(large <= 4 * 2_000, "large {large}");
 }

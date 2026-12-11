@@ -1,35 +1,16 @@
-//! Retired signing-key records: which key ids each realm rotated away from.
-//!
-//! A backup archive carries the realm's active signing key and every retiring
-//! key still inside its grace window. Restored into a realm that has since
-//! rotated — above all a revoking rotation (grace 0), the remedy for a leaked
-//! key — those keys would verify tokens again. So every rotation records, per
-//! realm and per key family, the key it retires and every retiring key it
-//! purges (`realm:retired:{uuid}:{family}:{kid}`, in the same atomic batch as
-//! the rotation itself), a restore that displaces a live key records the key
-//! it displaces, and every restore path refuses archived key material whose
-//! kid is recorded. The records hold no key material and are never deleted,
-//! not even with the realm: a realm deleted and restored from an old archive
-//! must not get a revoked key back either.
-
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 
 use super::EmbeddedIdentityEngine;
 
-/// One of a realm's two signing-key families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum KeyFamily {
-    /// The Ed25519 key that signs access, refresh and (for EdDSA clients) ID
-    /// tokens.
     Ed25519,
-    /// The RSA key that signs RS256 ID tokens (task 26.55).
     IdTokenRs256,
 }
 
 impl KeyFamily {
-    /// Storage key of the retired record for `kid`.
     fn retired_record(self, realm_id: &RealmId, kid: &str) -> Vec<u8> {
         match self {
             Self::Ed25519 => keys::encode_realm_retired_signing_kid(realm_id, kid),
@@ -37,7 +18,6 @@ impl KeyFamily {
         }
     }
 
-    /// Scan prefix of the family's retiring-key rows for `realm_id`.
     fn retiring_prefix(self, realm_id: &RealmId) -> Vec<u8> {
         match self {
             Self::Ed25519 => keys::realm_retiring_key_scan_prefix(realm_id),
@@ -45,7 +25,6 @@ impl KeyFamily {
         }
     }
 
-    /// The kid a retiring-key row names.
     fn retiring_kid(self, row: &[u8]) -> Option<String> {
         match self {
             Self::Ed25519 => keys::parse_retiring_key_id(row),
@@ -53,7 +32,6 @@ impl KeyFamily {
         }
     }
 
-    /// The grace deadline a retiring-key row carries.
     fn retiring_deadline(self, row: &[u8]) -> Option<u64> {
         match self {
             Self::Ed25519 => keys::parse_retiring_key_deadline(row),
@@ -61,7 +39,6 @@ impl KeyFamily {
         }
     }
 
-    /// How a refusal names the key.
     fn describe(self) -> &'static str {
         match self {
             Self::Ed25519 => "signing key",
@@ -70,18 +47,12 @@ impl KeyFamily {
     }
 }
 
-/// The retiring-key rows a rotation removes, with the kid each names.
 pub(super) struct RetiringPurge {
-    /// Storage keys to delete, under the system realm.
     pub(super) rows: Vec<Vec<u8>>,
-    /// The kids of those rows, for the retired record.
     pub(super) kids: Vec<String>,
 }
 
 impl EmbeddedIdentityEngine {
-    /// Batch entries recording every kid in `kids` as retired by `realm_id`,
-    /// stamped `now_secs`. Written in the same batch as the change that
-    /// retires them, so the record exists exactly when the change does.
     pub(super) fn retired_record_puts(
         realm_id: &RealmId,
         family: KeyFamily,
@@ -94,10 +65,6 @@ impl EmbeddedIdentityEngine {
             .collect()
     }
 
-    /// The retiring-key rows of `family` a rotation removes: those whose grace
-    /// window closed by `cutoff_secs`, or every one for `None` (a revoking
-    /// rotation). An unparseable deadline counts as closed — such a row can
-    /// never verify anything.
     pub(super) fn retiring_rows_to_purge(
         &self,
         realm_id: &RealmId,
@@ -132,8 +99,6 @@ impl EmbeddedIdentityEngine {
         Ok(purge)
     }
 
-    /// Whether `realm_id` still holds a retiring row of `family` for `kid`
-    /// (any deadline).
     pub(super) fn retiring_key_is_live(
         &self,
         realm_id: &RealmId,
@@ -151,8 +116,6 @@ impl EmbeddedIdentityEngine {
             .any(|e| family.retiring_kid(&e.key).as_deref() == Some(kid)))
     }
 
-    /// Whether a rotation (or a restore that displaced it) recorded `kid` as
-    /// retired by `realm_id`.
     pub(super) fn key_is_recorded_retired(
         &self,
         realm_id: &RealmId,
@@ -169,10 +132,6 @@ impl EmbeddedIdentityEngine {
             .is_some())
     }
 
-    /// Refuses to install `kid` as the ACTIVE key of `family` in `realm_id`
-    /// when the realm rotated away from it: a record names it, or it is one of
-    /// the realm's retiring keys (still trusted for its window, but no longer
-    /// the key the realm signs with).
     pub(super) fn refuse_rotated_away_active_key(
         &self,
         realm_id: &RealmId,
@@ -187,11 +146,6 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    /// Refuses to reinstate `kid` as a RETIRING key of `family` when the realm
-    /// recorded it retired and no longer holds its retiring row: the row was
-    /// purged — by a revoking rotation, the remedy for a leaked key, or at the
-    /// end of its window. A key whose row is still there is left to the
-    /// caller's usual exists-check.
     pub(super) fn refuse_purged_retiring_key(
         &self,
         realm_id: &RealmId,

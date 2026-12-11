@@ -1,15 +1,8 @@
-//! `security.max_act_chain_depth`: one configured act-chain ceiling, read by
-//! token validation, token exchange and the agent depth limits.
-//!
-//! Scenarios of `abuse-prevention` "A-38 Delegation-chain depth cap" and
-//! `agent-identity` "The agent record".
-
 use super::*;
 
 use crate::identity::tokens::{decode_claims_unverified, ActClaim};
 use crate::identity::{AgentOwner, CreateAgentRequest, UpdateAgentRequest};
 
-/// Builds an engine over `storage` whose act-chain ceiling is `ceiling`.
 fn engine_on(storage: &Arc<dyn StorageEngine>, ceiling: u8) -> EmbeddedIdentityEngine {
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
     let audit = Arc::new(EmbeddedAuditEngine::new(
@@ -38,7 +31,6 @@ fn open_storage() -> (tempfile::TempDir, Arc<dyn StorageEngine>) {
     (dir, storage)
 }
 
-/// An `act` chain of `depth` links.
 fn chain(depth: usize) -> ActClaim {
     let mut act = ActClaim {
         sub: "actor-0".to_string(),
@@ -53,7 +45,6 @@ fn chain(depth: usize) -> ActClaim {
     act
 }
 
-/// A realm-signed access token for a new user, carrying `act`.
 fn token_with_act(engine: &EmbeddedIdentityEngine, realm: &RealmId, act: ActClaim) -> String {
     let user = create_test_user(engine, realm);
     let session = engine
@@ -211,7 +202,6 @@ fn a_lowered_ceiling_caps_a_stored_depth() {
     );
     drop(before);
 
-    // The operator lowers the ceiling to 3 and restarts.
     let after = engine_on(&storage, 3);
     assert_eq!(
         after

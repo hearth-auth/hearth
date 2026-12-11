@@ -1,12 +1,3 @@
-//! Audit of registry references that permission resolution skipped.
-//!
-//! `rbac` resolution skips a reference to a registry entry that `hearth.yaml`
-//! no longer defines and returns it in [`ResolvedPermissions::orphans`]. The
-//! identity layer writes one `OrphanedReferenceSkipped` audit event per realm
-//! and reference per hour (custom-permissions "Registry reload is lazy and
-//! non-destructive"). The window is kept per node: a cluster-wide window would
-//! put a replicated write on the token path.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -16,15 +7,10 @@ use crate::rbac::{OrphanKind, OrphanRef};
 
 use super::{AuditGap, EmbeddedIdentityEngine};
 
-/// One event per `(realm, reference)` per hour.
 const ORPHAN_AUDIT_WINDOW_MICROS: i64 = 3_600 * 1_000_000;
 
-/// Upper bound on remembered keys. When full, expired keys are evicted; when
-/// it is still full, the event is not written, so memory stays bounded however
-/// many distinct orphans exist.
 const ORPHAN_AUDIT_MAX_KEYS: usize = 10_000;
 
-/// Per-node rate limiter for `OrphanedReferenceSkipped` audit events.
 pub(super) struct OrphanAuditLimiter {
     last_written: Mutex<HashMap<(RealmId, OrphanRef), Timestamp>>,
 }
@@ -36,8 +22,6 @@ impl OrphanAuditLimiter {
         }
     }
 
-    /// Returns `true`, and records `now`, when an event for `orphan` in
-    /// `realm_id` may be written at `now`.
     fn admit(&self, realm_id: &RealmId, orphan: &OrphanRef, now: Timestamp) -> bool {
         let mut last = self
             .last_written
@@ -68,8 +52,6 @@ fn kind_label(kind: OrphanKind) -> &'static str {
 }
 
 impl EmbeddedIdentityEngine {
-    /// Writes `OrphanedReferenceSkipped` for each skipped reference, at most
-    /// once per realm and reference per hour on this node.
     pub(super) fn audit_orphans(
         &self,
         realm_id: &RealmId,

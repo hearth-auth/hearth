@@ -1,20 +1,3 @@
-//! Credential storage: password hashing, verification, and types.
-//!
-//! Uses Argon2id as the primary hashing algorithm (OWASP recommended).
-//! Supports verification of bcrypt and scrypt hashes for migration scenarios.
-//! All cleartext passwords are wrapped in `Zeroize`-on-drop types.
-//!
-//! # Pepper rotation
-//!
-//! When `CredentialConfig::pepper` is set, a server-side secret is applied to
-//! the password bytes via HMAC-SHA256 before Argon2id hashing. The pepper
-//! version is stored in `StoredCredential::pepper_version` so that rotation is
-//! possible: on login, both the active pepper and, during the configured grace
-//! window, the previous pepper are tried. A credential verified with the
-//! previous pepper has `needs_rehash = true` set in the return from
-//! [`verify_password_with_pepper`], signalling the engine to lazily re-hash
-//! with the active pepper.
-
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -32,12 +15,6 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::identity::error::IdentityError;
 
-/// A secret pepper key used to pre-hash passwords before Argon2id.
-///
-/// Zeroed from memory on drop. Does NOT implement `Debug` content-revealing
-/// output, `Display`, or `Serialize` to prevent accidental secret exposure.
-///
-/// The key MUST be at least 32 bytes (256 bits).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct PepperKey {
     bytes: Vec<u8>,
@@ -50,9 +27,6 @@ impl fmt::Debug for PepperKey {
 }
 
 impl PepperKey {
-    /// Creates a new pepper key from raw bytes.
-    ///
-    /// Returns an error if fewer than 32 bytes are supplied.
     pub fn new(bytes: Vec<u8>) -> Result<Self, IdentityError> {
         if bytes.len() < 32 {
             return Err(IdentityError::InvalidInput {
@@ -62,10 +36,6 @@ impl PepperKey {
         Ok(Self { bytes })
     }
 
-    /// Creates a pepper key from a hex-encoded string.
-    ///
-    /// Accepts uppercase or lowercase hex. Returns an error if the string is
-    /// not valid hex or is shorter than 64 hex chars (32 bytes).
     pub fn from_hex(hex: &str) -> Result<Self, IdentityError> {
         let bytes = hex::decode(hex).map_err(|e| IdentityError::InvalidInput {
             reason: format!("invalid pepper hex: {e}"),
@@ -78,34 +48,14 @@ impl PepperKey {
     }
 }
 
-/// Configuration for server-side Argon2 pepper rotation.
-///
-/// When present in `CredentialConfig`, a pepper is applied via
-/// HMAC-SHA256 before password hashing. The `active_version` is embedded in
-/// `StoredCredential::pepper_version`. The `previous_*` fields allow graceful
-/// rotation: both peppers are tried on login during the operator-controlled
-/// grace window.
 #[derive(Debug, Clone)]
 pub struct PepperConfig {
-    /// Version identifier for the active (current) pepper.
     pub active_version: u32,
-    /// The currently active pepper key — used for all new and rehashed credentials.
     pub active_key: PepperKey,
-    /// Version identifier for the previous pepper, if a rotation is in progress.
-    ///
-    /// When set, credentials carrying this version are accepted on login and
-    /// lazily re-hashed with the active pepper. Remove this field once the
-    /// grace window has elapsed and all active users have logged in.
     pub previous_version: Option<u32>,
-    /// The previous pepper key. Must be `Some` iff `previous_version` is `Some`.
     pub previous_key: Option<PepperKey>,
 }
 
-/// A cleartext password that is zeroed from memory on drop.
-///
-/// **Security**: This type intentionally does NOT implement `Display`,
-/// `Serialize`, or content-revealing `Debug`. The `Debug` impl prints
-/// a redacted placeholder.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CleartextPassword {
     bytes: Vec<u8>,
@@ -118,57 +68,35 @@ impl fmt::Debug for CleartextPassword {
 }
 
 impl CleartextPassword {
-    /// Creates a new cleartext password from raw bytes.
     pub fn new(bytes: Vec<u8>) -> Self {
         Self { bytes }
     }
 
-    /// Creates a new cleartext password from a string.
     pub fn from_string(s: String) -> Self {
         Self {
             bytes: s.into_bytes(),
         }
     }
 
-    /// Returns the password bytes.
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 }
 
-/// The hashing algorithm used for a stored credential.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PasswordAlgorithm {
-    /// Argon2id — the recommended algorithm.
     Argon2id,
-    /// Bcrypt — supported for migration from legacy systems.
     Bcrypt,
-    /// Scrypt — supported for migration from legacy systems.
     Scrypt,
-    /// PBKDF2-HMAC-SHA256 — supported for migration from Keycloak and
-    /// similar legacy systems. Verification only: new credentials are
-    /// always hashed with Argon2id.
     Pbkdf2Sha256,
 }
 
-/// A stored password credential.
-///
-/// Contains the hashed password in PHC string format along with metadata.
-/// The `Debug` implementation redacts the hash field to prevent accidental
-/// exposure in logs.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredCredential {
-    /// The hashing algorithm used.
     pub algorithm: PasswordAlgorithm,
-    /// The password hash in PHC string format.
     pub hash: String,
-    /// When this credential was created (Unix microseconds).
     pub created_at: i64,
-    /// Pepper version used when hashing. `None` means no pepper was applied.
-    ///
-    /// Introduced in A-46. Existing credentials without this field deserialize
-    /// to `None` via `serde(default)` — backward-compatible.
     #[serde(default)]
     pub pepper_version: Option<u32>,
 }
@@ -184,33 +112,18 @@ impl fmt::Debug for StoredCredential {
     }
 }
 
-/// Configuration for password hashing parameters.
-///
-/// Defaults follow OWASP recommendations for Argon2id:
-/// - 19 MiB memory cost
-/// - 2 iterations (time cost)
-/// - 1 degree of parallelism
 #[derive(Debug, Clone)]
 pub struct CredentialConfig {
-    /// Memory cost in KiB for Argon2id.
     pub memory_cost_kib: u32,
-    /// Number of iterations (time cost) for Argon2id.
     pub time_cost: u32,
-    /// Degree of parallelism for Argon2id.
     pub parallelism: u32,
-    /// Optional pepper configuration.
-    ///
-    /// When `Some`, all new credentials are peppered with
-    /// `HMAC-SHA256(key=active_key, msg=password)` before Argon2id hashing.
-    /// Existing un-peppered credentials are lazily re-hashed on the next
-    /// successful login.
     pub pepper: Option<PepperConfig>,
 }
 
 impl Default for CredentialConfig {
     fn default() -> Self {
         Self {
-            memory_cost_kib: 19_456, // 19 MiB per OWASP
+            memory_cost_kib: 19_456,
             time_cost: 2,
             parallelism: 1,
             pepper: None,
@@ -218,40 +131,14 @@ impl Default for CredentialConfig {
     }
 }
 
-/// OWASP-recommended Argon2id memory cost, in KiB, for the two-iteration
-/// parameter set (`m=19456, t=2, p=1`).
 pub const OWASP_ARGON2_MIN_MEMORY_KIB_T2: u32 = 19_456;
 
-/// OWASP-recommended Argon2id memory cost, in KiB, for the one-iteration
-/// parameter set (`m=47104, t=1, p=1`).
 pub const OWASP_ARGON2_MIN_MEMORY_KIB_T1: u32 = 47_104;
 
-/// The highest Argon2 memory cost (KiB) a stored hash may carry: 1 GiB. A
-/// hash above it is refused by every verifier (task 26.36), so no
-/// configuration may ask Hearth to mint one.
 pub const ARGON2_MAX_MEMORY_KIB: u32 = work_factor::MAX_ARGON2_M;
-/// The highest Argon2 time cost (passes) a stored hash may carry: 64.
 pub const ARGON2_MAX_TIME_COST: u32 = work_factor::MAX_ARGON2_T;
-/// The highest Argon2 parallelism (lanes) a stored hash may carry: 16.
 pub const ARGON2_MAX_PARALLELISM: u32 = work_factor::MAX_ARGON2_P;
 
-/// Checks an Argon2id `(memory_cost_kib, time_cost)` pair against the OWASP
-/// Password Storage Cheat Sheet floor.
-///
-/// The cheat sheet publishes two equivalent-strength parameter sets:
-/// `m=19456 KiB, t=2, p=1` and `m=47104 KiB, t=1, p=1`. A pair is accepted
-/// when it is at least as strong as one of them; `t=0` is never accepted.
-///
-/// Returns the operator-facing refusal reason on failure. Callers at a
-/// configuration boundary (`hearth.yaml` parsing, the realm create/update
-/// API) refuse rather than clamp: silently raising a cost an operator
-/// deliberately set would change login latency without telling anyone, and
-/// silently lowering it is the defect this guards against.
-///
-/// # Errors
-///
-/// Returns `Err` with a human-readable reason when the pair is weaker than
-/// both published parameter sets.
 pub fn validate_argon2_cost(memory_cost_kib: u32, time_cost: u32) -> Result<(), String> {
     let ok = (time_cost >= 2 && memory_cost_kib >= OWASP_ARGON2_MIN_MEMORY_KIB_T2)
         || (time_cost >= 1 && memory_cost_kib >= OWASP_ARGON2_MIN_MEMORY_KIB_T1);
@@ -268,30 +155,20 @@ pub fn validate_argon2_cost(memory_cost_kib: u32, time_cost: u32) -> Result<(), 
 }
 
 impl CredentialConfig {
-    /// Returns `true` when these parameters meet the OWASP Argon2id floor.
-    ///
-    /// [`CredentialConfig::fast_for_testing`] deliberately does not, which is
-    /// how the engine recognises a test/dev configuration and declines to
-    /// enforce the per-realm floor on it.
     #[must_use]
     pub fn meets_owasp_floor(&self) -> bool {
         validate_argon2_cost(self.memory_cost_kib, self.time_cost).is_ok()
     }
 
-    /// Returns a fast configuration suitable for tests.
-    ///
-    /// Uses minimal parameters to keep test execution fast while still
-    /// exercising the hashing pipeline.
     pub fn fast_for_testing() -> Self {
         Self {
-            memory_cost_kib: 256, // 256 KiB — fast enough for tests
+            memory_cost_kib: 256,
             time_cost: 1,
             parallelism: 1,
             pepper: None,
         }
     }
 
-    /// Returns a fast test configuration with an active pepper.
     pub fn fast_for_testing_with_pepper(active_version: u32, active_key: PepperKey) -> Self {
         Self {
             pepper: Some(PepperConfig {
@@ -304,7 +181,6 @@ impl CredentialConfig {
         }
     }
 
-    /// Builds an `Argon2` hasher from this configuration.
     fn to_argon2(&self) -> Result<Argon2<'static>, IdentityError> {
         let params =
             argon2::Params::new(self.memory_cost_kib, self.time_cost, self.parallelism, None)
@@ -319,10 +195,6 @@ impl CredentialConfig {
     }
 }
 
-/// Applies HMAC-SHA256(key=pepper, msg=password) and returns the 32-byte digest.
-///
-/// The result is used as the effective password input to Argon2, keeping the
-/// pepper secret from the stored hash while providing meaningful pre-hashing.
 fn apply_pepper(password_bytes: &[u8], pepper: &PepperKey) -> Vec<u8> {
     type HmacSha256 = Hmac<Sha256>;
     let mut mac = HmacSha256::new_from_slice(pepper.as_bytes())
@@ -331,13 +203,6 @@ fn apply_pepper(password_bytes: &[u8], pepper: &PepperKey) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-/// Hashes a password using Argon2id with the given configuration.
-///
-/// When `config.pepper` is set, the password is pre-hashed via
-/// `HMAC-SHA256(key=active_key, msg=password)` before Argon2id hashing, and
-/// the resulting `StoredCredential` carries the active pepper version.
-///
-/// Returns a `StoredCredential` with the hash in PHC string format.
 pub fn hash_password(
     password: &CleartextPassword,
     config: &CredentialConfig,
@@ -346,7 +211,6 @@ pub fn hash_password(
     let argon2 = config.to_argon2()?;
     let salt = SaltString::generate(&mut OsRng);
 
-    // Apply pepper if configured — HMAC output replaces raw password bytes.
     let (effective_input, pepper_version) = if let Some(pepper_cfg) = &config.pepper {
         let peppered = apply_pepper(password.as_bytes(), &pepper_cfg.active_key);
         (peppered, Some(pepper_cfg.active_version))
@@ -369,12 +233,7 @@ pub fn hash_password(
     })
 }
 
-/// Verifies a password against a stored credential.
-///
-/// Supports Argon2id, bcrypt, and scrypt hash formats. The algorithm
-/// is determined from the PHC string prefix, not the `algorithm` field,
-/// ensuring correct verification regardless of metadata.
-#[allow(dead_code)] // pepper-unaware callers and test utilities use this
+#[allow(dead_code)]
 pub(crate) fn verify_password(
     password: &CleartextPassword,
     credential: &StoredCredential,
@@ -382,81 +241,43 @@ pub(crate) fn verify_password(
     verify_hash(password, &credential.hash)
 }
 
-/// Verifies a password with pepper support, returning `(matches, needs_rehash)`.
-///
-/// - `matches`: whether the supplied password is correct.
-/// - `needs_rehash`: whether the credential should be re-hashed with the
-///   active pepper on the next successful login. This is `true` when the
-///   credential was verified with a previous or absent pepper.
-///
-/// # Pepper verification order
-///
-/// 1. If no pepper is configured and credential has no pepper version:
-///    plain `verify_hash` path (no change from pre-A-46 behaviour).
-/// 2. If pepper is configured and credential's version matches the active one:
-///    verify with active pepper, `needs_rehash = false`.
-/// 3. If credential's version matches the previous pepper (rotation in progress):
-///    verify with previous pepper, `needs_rehash = true`.
-/// 4. If credential has no pepper version but pepper is now configured:
-///    verify without pepper (legacy credential), `needs_rehash = true` on match.
-/// 5. Credential pepper version unrecognised (rotation complete, grace window
-///    closed by operator removing `previous`): reject with `matches = false`.
 pub fn verify_password_with_pepper(
     password: &CleartextPassword,
     credential: &StoredCredential,
     config: &CredentialConfig,
 ) -> Result<(bool, bool), IdentityError> {
     let Some(pepper_cfg) = &config.pepper else {
-        // No pepper configured at all — verify without pepper.
         let matches = verify_hash(password, &credential.hash)?;
-        // If the stored credential somehow has a pepper version, flag for rehash
-        // (e.g., pepper was removed from config — unusual but defensive).
         let needs_rehash = matches && credential.pepper_version.is_some();
         return Ok((matches, needs_rehash));
     };
 
-    // Determine which pepper key to use based on stored version.
     match credential.pepper_version {
         Some(v) if v == pepper_cfg.active_version => {
-            // Up-to-date — use active pepper.
             let peppered = apply_pepper(password.as_bytes(), &pepper_cfg.active_key);
             let pw_peppered = CleartextPassword::new(peppered);
             let matches = verify_hash(&pw_peppered, &credential.hash)?;
             Ok((matches, false))
         }
         Some(v) if pepper_cfg.previous_version == Some(v) && pepper_cfg.previous_key.is_some() => {
-            // Grace window: previous pepper accepted, rehash triggered on success.
             let prev_key = pepper_cfg.previous_key.as_ref().expect("checked is_some");
             let peppered = apply_pepper(password.as_bytes(), prev_key);
             let pw_peppered = CleartextPassword::new(peppered);
             let matches = verify_hash(&pw_peppered, &credential.hash)?;
-            Ok((matches, matches)) // needs_rehash only when password is correct
+            Ok((matches, matches))
         }
-        Some(_) => {
-            // Unrecognised pepper version — grace window closed. Reject.
-            Ok((false, false))
-        }
+        Some(_) => Ok((false, false)),
         None => {
-            // Legacy credential with no pepper. Verify without pepper and
-            // flag for rehash so the next successful login upgrades it.
             let matches = verify_hash(password, &credential.hash)?;
             Ok((matches, matches))
         }
     }
 }
 
-/// Returns `true` if the Argon2id hash was produced with parameters that differ
-/// from `config`, meaning the credential should be transparently re-hashed on
-/// the next successful login.
-///
-/// Always returns `false` for non-Argon2id hash strings (those are handled by
-/// the separate legacy-algorithm upgrade path).
 pub(crate) fn argon2_params_need_rehash(hash_str: &str, config: &CredentialConfig) -> bool {
     if !hash_str.starts_with("$argon2id$") {
         return false;
     }
-    // Argon2id PHC format: $argon2id$v=19$m=N,t=N,p=N$<salt>$<hash>
-    // Locate the params segment — the one that contains "m=" (memory cost).
     let mut m: Option<u32> = None;
     let mut t: Option<u32> = None;
     let mut p: Option<u32> = None;
@@ -468,7 +289,6 @@ pub(crate) fn argon2_params_need_rehash(hash_str: &str, config: &CredentialConfi
                 } else if let Some(v) = kv.strip_prefix("t=") {
                     t = v.parse().ok();
                 } else if let Some(v) = kv.strip_prefix("p=") {
-                    // HSS-010: parallelism must match; a stale `p` forces rehash
                     p = v.parse().ok();
                 }
             }
@@ -480,70 +300,23 @@ pub(crate) fn argon2_params_need_rehash(hash_str: &str, config: &CredentialConfi
         || p.map_or(false, |v| v != config.parallelism)
 }
 
-/// Process-wide count of Argon2/bcrypt/scrypt verification invocations —
-/// [`verify_hash`] (passwords) and [`verify_raw_secret`] (client secrets).
-///
-/// Instrumentation only — never a security control. Timing-parity tests assert
-/// *structurally* that the account-exists, account-absent and account-locked
-/// arms of a login all perform the same number of hash verifications, rather
-/// than asserting a flaky wall-clock difference (audit §4.17#4, §4.17#5).
-/// 22.25 (§4.25#3) extends the same technique to client authentication, which
-/// is why `verify_raw_secret` counts too.
 static HASH_VERIFICATIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Returns the number of password-hash verifications performed since start-up.
-///
-/// A monotonically increasing counter; only differences between two reads are
-/// meaningful. Off the hot path — password verification never runs there.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn hash_verification_count() -> u64 {
     HASH_VERIFICATIONS.load(Ordering::Relaxed)
 }
 
-/// Verifies a password against a hash string.
-///
-/// Dispatches to the correct algorithm based on the hash prefix.
-/// Ceilings on the work factors a stored hash may ask this server to spend.
-///
-/// # Task 26.36 (extends 26.31)
-///
-/// Every verifier reads its cost parameters out of the hash string, so the
-/// stored record — not the operator — decides how much CPU and memory a single
-/// login attempt costs. Task 26.31 bounded PBKDF2; these are its siblings, and
-/// leaving them unbounded is the validation asymmetry this codebase keeps
-/// finding. Measured against the crate sources at the pinned versions:
-///
-/// | Algorithm | What the crate enforces | What that allows |
-/// |---|---|---|
-/// | bcrypt 0.19.3 | cost 4..=31 | cost 31 is 2^31 rounds — hours per attempt |
-/// | argon2 0.5 | `MAX_M_COST` and `MAX_T_COST` are both `u32::MAX` | a 4 TiB allocation request |
-/// | scrypt 0.11 | `log_n < 64` | `ln=30` with `r=8` is ~1 TiB |
-///
-/// The ceilings below sit far above every published recommendation, so no real
-/// deployment is affected. OWASP 2023 recommends bcrypt cost 10, argon2id
-/// `m=19456,t=2,p=1`, and scrypt `ln=17`.
 mod work_factor {
-    /// bcrypt cost. 17 is 2^17 rounds — roughly 128 times OWASP's cost 10.
     pub(super) const MAX_BCRYPT_COST: u32 = 17;
-    /// argon2 memory in KiB. 1 GiB, about 55 times OWASP's 19 MiB.
     pub(super) const MAX_ARGON2_M: u32 = 1_048_576;
-    /// argon2 passes. 64, about 32 times OWASP's 2.
     pub(super) const MAX_ARGON2_T: u32 = 64;
-    /// argon2 lanes.
     pub(super) const MAX_ARGON2_P: u32 = 16;
-    /// scrypt `log2(N)`. 20 is N = 1,048,576 — 8 times OWASP's `ln=17`.
     pub(super) const MAX_SCRYPT_LN: u32 = 20;
-    /// scrypt block size.
     pub(super) const MAX_SCRYPT_R: u32 = 32;
-    /// scrypt parallelism.
     pub(super) const MAX_SCRYPT_P: u32 = 16;
 }
 
-/// Reads `name` out of a PHC parameter string and refuses it above `max`.
-///
-/// An absent parameter is not an error: the algorithm's own default applies,
-/// and a default is by definition not attacker-chosen. A parameter that will
-/// not parse as a decimal is left to the verifier, which rejects the hash.
 fn phc_param_within(
     parsed: &PasswordHash<'_>,
     name: &str,
@@ -568,36 +341,21 @@ fn phc_param_within(
     Ok(())
 }
 
-/// Refuses an Argon2 PHC string whose `m`, `t` or `p` is above the
-/// [`work_factor`] ceilings.
-///
-/// Shared by every Argon2 verifier and by the restore-time validation of a
-/// stored client-secret hash, so a password, a client secret and a backup
-/// record are all held to the same ceilings.
 fn argon2_params_within(parsed: &PasswordHash<'_>) -> Result<(), IdentityError> {
     phc_param_within(parsed, "m", work_factor::MAX_ARGON2_M, "argon2")?;
     phc_param_within(parsed, "t", work_factor::MAX_ARGON2_T, "argon2")?;
     phc_param_within(parsed, "p", work_factor::MAX_ARGON2_P, "argon2")
 }
 
-/// Refuses a scrypt PHC string whose `ln`, `r` or `p` is above the
-/// [`work_factor`] ceilings. scrypt's memory is `128 * 2^ln * r` bytes, so
-/// both parameters are allocation inputs.
 fn scrypt_params_within(parsed: &PasswordHash<'_>) -> Result<(), IdentityError> {
     phc_param_within(parsed, "ln", work_factor::MAX_SCRYPT_LN, "scrypt")?;
     phc_param_within(parsed, "r", work_factor::MAX_SCRYPT_R, "scrypt")?;
     phc_param_within(parsed, "p", work_factor::MAX_SCRYPT_P, "scrypt")
 }
 
-/// Set once the first over-ceiling client-secret hash has been logged, so a
-/// client hammered with authentication attempts cannot flood the log.
 static OVER_CEILING_SECRET_HASH_LOGGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Refuses a bcrypt hash whose cost is above [`work_factor::MAX_BCRYPT_COST`].
-///
-/// The cost is the two digits after the version tag: `$2b$<cost>$<salt+hash>`.
-/// A hash this cannot parse is left to `bcrypt::verify`, which rejects it.
 fn bcrypt_cost_within_limit(hash_str: &str) -> Result<(), IdentityError> {
     let Some(rest) = hash_str.get(4..) else {
         return Ok(());
@@ -626,38 +384,27 @@ pub(crate) fn verify_hash(
     hash_str: &str,
 ) -> Result<bool, IdentityError> {
     HASH_VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
-    // Try bcrypt first — bcrypt hashes start with "$2b$", "$2a$", or "$2y$".
-    // "$2y$" is a PHP-introduced cosmetic variant, functionally identical to "$2b$".
     if hash_str.starts_with("$2b$") || hash_str.starts_with("$2a$") || hash_str.starts_with("$2y$")
     {
-        // Refuse BEFORE the KDF runs — the point is not to compute it (26.36).
         bcrypt_cost_within_limit(hash_str)?;
         return Ok(bcrypt::verify(password.as_bytes(), hash_str).unwrap_or(false));
     }
 
-    // PBKDF2-SHA256: `$pbkdf2-sha256$i=N$<salt-b64>$<hash-b64>`.
-    // The `password-hash` crate does not ship a PBKDF2 verifier, so we
-    // parse the PHC string manually and compare in constant time.
     if hash_str.starts_with("$pbkdf2-sha256$") {
         return verify_pbkdf2_sha256(password.as_bytes(), hash_str);
     }
 
-    // Parse as PHC string for argon2id and scrypt
     let parsed = PasswordHash::new(hash_str).map_err(|e| IdentityError::InvalidInput {
         reason: format!("invalid password hash format: {e}"),
     })?;
 
-    // Dispatch based on algorithm identifier in the PHC string
     let alg_id = parsed.algorithm;
     if alg_id == argon2::ARGON2ID_IDENT {
-        // Refuse BEFORE the KDF runs (26.36). `m` is memory in KiB, so an
-        // unbounded one is an allocation request, not merely slow.
         argon2_params_within(&parsed)?;
         Ok(Argon2::default()
             .verify_password(password.as_bytes(), &parsed)
             .is_ok())
     } else if alg_id == scrypt::ALG_ID {
-        // Refuse BEFORE the KDF runs (26.36).
         scrypt_params_within(&parsed)?;
         Ok(scrypt::Scrypt
             .verify_password(password.as_bytes(), &parsed)
@@ -669,34 +416,8 @@ pub(crate) fn verify_hash(
     }
 }
 
-/// Upper bound on the PBKDF2 iteration count this server will verify against.
-///
-/// # Task 26.31
-///
-/// The iteration count is read out of the stored hash string, and only a
-/// non-zero check stood between it and the KDF. A record carrying
-/// `i=4294967295` therefore made every login attempt for that account spend
-/// 4.3 billion HMAC rounds — the attacker chooses how much CPU the server
-/// burns, once per attempt, for as long as the record exists.
-///
-/// Such a record does not have to be forged over the wire. `hearth migrate`
-/// imports hash strings verbatim from a Keycloak or Auth0 export, which is a
-/// file, and a file is not a trusted input just because an operator handed it
-/// over.
-///
-/// The ceiling is set well above anything a real exporter produces: Keycloak's
-/// current default is 210,000, its historical one 27,500, and OWASP's 2023
-/// recommendation for PBKDF2-HMAC-SHA256 is 600,000. Two million is over three
-/// times the OWASP figure and costs roughly two seconds, which bounds the
-/// damage while leaving room for a deployment that deliberately hardened its
-/// own parameters.
 const PBKDF2_MAX_ITERATIONS: u32 = 2_000_000;
 
-/// Parses and bounds the `i=<n>` parameter of a PBKDF2 PHC string.
-///
-/// Separate from the verifier so the bound can be tested without deriving
-/// anything: a test that ran two million rounds to prove two million rounds
-/// are allowed would be the denial of service it is guarding against.
 fn pbkdf2_iterations(params: &str) -> Result<u32, IdentityError> {
     let iterations = params
         .strip_prefix("i=")
@@ -709,7 +430,6 @@ fn pbkdf2_iterations(params: &str) -> Result<u32, IdentityError> {
             reason: "pbkdf2 iterations must be non-zero".to_string(),
         });
     }
-    // Refuse BEFORE the KDF runs — the point is not to compute it (task 26.31).
     if iterations > PBKDF2_MAX_ITERATIONS {
         return Err(IdentityError::InvalidInput {
             reason: format!(
@@ -722,21 +442,12 @@ fn pbkdf2_iterations(params: &str) -> Result<u32, IdentityError> {
     Ok(iterations)
 }
 
-/// The parts of a `$pbkdf2-sha256$i=<n>$<salt>$<digest>` PHC string.
 struct Pbkdf2Sha256Hash {
     iterations: u32,
     salt: Vec<u8>,
     digest: Vec<u8>,
 }
 
-/// Verifies a password against a PBKDF2-HMAC-SHA256 PHC string.
-///
-/// Format: `$pbkdf2-sha256$i=<iterations>$<salt-b64>$<hash-b64>`.
-///
-/// Base64 encoding is the PHC standard-no-padding variant. The hash
-/// length in the PHC string determines how many derived bytes to
-/// compute; this matches Keycloak's default of 32 bytes but also
-/// supports other sizes produced by alternative exporters.
 fn verify_pbkdf2_sha256(password: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
     let parsed = parse_pbkdf2_sha256(hash_str)?;
     let mut derived = vec![0u8; parsed.digest.len()];
@@ -746,17 +457,11 @@ fn verify_pbkdf2_sha256(password: &[u8], hash_str: &str) -> Result<bool, Identit
         },
     )?;
 
-    // Constant-time equality — prevents timing oracles on hash comparison.
     Ok(derived.ct_eq(&parsed.digest).into())
 }
 
-/// Parses a PBKDF2-HMAC-SHA256 PHC string, bounds its iteration count with
-/// [`pbkdf2_iterations`] and refuses a digest shorter than
-/// [`PBKDF2_MIN_DIGEST_BYTES`]. Runs no key derivation.
 fn parse_pbkdf2_sha256(hash_str: &str) -> Result<Pbkdf2Sha256Hash, IdentityError> {
     let mut parts = hash_str.split('$');
-    // The PHC string starts with an empty segment because of the
-    // leading '$'; skip it, then consume the four payload segments.
     let _empty = parts.next();
     let algo = parts.next().ok_or_else(|| IdentityError::InvalidInput {
         reason: "invalid pbkdf2 hash: missing algorithm".to_string(),
@@ -807,27 +512,8 @@ fn parse_pbkdf2_sha256(hash_str: &str) -> Result<Pbkdf2Sha256Hash, IdentityError
     })
 }
 
-/// The shortest PBKDF2 digest that sign-in verifies and a user import stores,
-/// in bytes.
-///
-/// Keycloak writes 32 bytes for `pbkdf2-sha256`. 16 bytes (128 bits) is the
-/// floor for a digest that keeps the strength of a password hash.
 const PBKDF2_MIN_DIGEST_BYTES: usize = 16;
 
-/// Checks a password hash that a user import hands over, without running the
-/// key derivation (#701).
-///
-/// Accepts the formats that sign-in verifies and that the import stores:
-/// bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` and `$pbkdf2-sha256$`.
-/// Refuses a malformed hash, and a hash whose work factor is above the
-/// [`work_factor`] ceilings or [`PBKDF2_MAX_ITERATIONS`]: sign-in refuses such
-/// a hash, so the user could never sign in with it. No key derivation runs, so
-/// an import of many users stays fast.
-///
-/// # Errors
-///
-/// [`IdentityError::InvalidInput`] that names the problem. The reason never
-/// contains the hash.
 pub(crate) fn check_importable_hash(hash_str: &str) -> Result<(), IdentityError> {
     let invalid = |reason: String| IdentityError::InvalidInput { reason };
     if hash_str.starts_with("$2a$") || hash_str.starts_with("$2b$") || hash_str.starts_with("$2y$")
@@ -849,7 +535,6 @@ pub(crate) fn check_importable_hash(hash_str: &str) -> Result<(), IdentityError>
                 "password hash has no salt or no digest".to_string(),
             ));
         }
-        // The ceilings first, so that a costly hash gets the ceiling error.
         if parsed.algorithm == argon2::ARGON2ID_IDENT {
             argon2_params_within(&parsed)?;
             argon2::Params::try_from(&parsed)
@@ -868,10 +553,6 @@ pub(crate) fn check_importable_hash(hash_str: &str) -> Result<(), IdentityError>
     ))
 }
 
-/// Hashes a raw secret (e.g., client secret) with Argon2id.
-///
-/// Returns the PHC-formatted hash string. Used for confidential OAuth
-/// client authentication where we don't have a `CleartextPassword` wrapper.
 pub(crate) fn hash_raw_secret(
     secret: &[u8],
     config: &CredentialConfig,
@@ -886,25 +567,11 @@ pub(crate) fn hash_raw_secret(
     Ok(hash.to_string())
 }
 
-/// Verifies a raw secret against an Argon2id hash string.
-///
-/// Returns `true` if the secret matches the hash.
-///
-/// Counted in [`hash_verification_count`] so timing-parity tests can assert
-/// that every arm of client authentication does the same amount of work
-/// (22.25). The Argon2 parameters come from the parsed PHC string, not from
-/// the `Argon2::default()` instance, so a dummy hash minted with the realm's
-/// own `CredentialConfig` costs exactly what a real one costs.
 pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
     HASH_VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
     let parsed = PasswordHash::new(hash_str).map_err(|e| IdentityError::InvalidInput {
         reason: format!("invalid hash format: {e}"),
     })?;
-    // The stored hash chooses the Argon2 cost, and a restored one is taken
-    // verbatim. Refuse one above the password ceilings BEFORE the KDF runs:
-    // `m` is an allocation size (argon2 0.5 accepts u32::MAX KiB — 4 TiB).
-    // A refusal is a non-match, not an error, so the caller's behaviour is
-    // exactly that of a wrong secret.
     if let Err(e) = argon2_params_within(&parsed) {
         if OVER_CEILING_SECRET_HASH_LOGGED.swap(true, Ordering::Relaxed) {
             tracing::debug!(reason = %e, "refused to verify a secret against an over-ceiling hash");
@@ -920,54 +587,18 @@ pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, I
     Ok(Argon2::default().verify_password(secret, &parsed).is_ok())
 }
 
-/// Self-describing prefix of a fast client-secret hash.
-///
-/// # Format
-///
-/// `$hearth-sha256$v=1$<digest>`, where `<digest>` is the unpadded standard
-/// base64 (the PHC "B64" alphabet) of `SHA-256(secret)` — 43 characters. The
-/// shape follows the PHC string format (`$<id>$v=<version>$<hash>`), so it can
-/// never be mistaken for an Argon2id PHC string (`$argon2id$v=19$m=…`) or any
-/// other stored hash: detection is a prefix test on the algorithm id, and
-/// every stored value that does not carry this prefix is verified as before.
-///
-/// # Why unkeyed, unsalted SHA-256 is enough — for GENERATED secrets only
-///
-/// Only a [`GeneratedClientSecret`](crate::identity::oidc::GeneratedClientSecret)
-/// is ever hashed this way: 32 bytes (256 bits) from the OS CSPRNG. A slow,
-/// salted KDF exists to make guessing a LOW-entropy secret expensive; against
-/// a uniformly random 256-bit preimage, a single SHA-256 is already out of
-/// reach (2^256 work, 2^128 even under Grover), and a salt adds nothing because
-/// two generated secrets never collide. It is unkeyed deliberately: a keyed
-/// digest (HMAC with a server secret) would add a key that must be identical
-/// on every Raft node, survive backup/restore, and fail closed when missing —
-/// real operational risk bought for no security the entropy does not already
-/// provide. A caller-chosen secret has no entropy guarantee and stays on
-/// Argon2id ([`hash_raw_secret`]).
 pub(crate) const FAST_CLIENT_SECRET_PREFIX: &str = "$hearth-sha256$v=1$";
 
-/// A well-formed fast hash that no presented secret is expected to match; the
-/// unknown-client and public-client arms verify against it so that they cost
-/// exactly what the common (fast) arm costs.
 const DUMMY_FAST_CLIENT_SECRET_HASH: &str =
     "$hearth-sha256$v=1$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-/// Process-wide count of fast (SHA-256) client-secret verifications.
-///
-/// Instrumentation only, like [`HASH_VERIFICATIONS`]: timing-parity tests
-/// assert that every arm of client authentication performs the same
-/// `(Argon2id, fast)` work pair.
 static FAST_SECRET_VERIFICATIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Returns the number of fast client-secret verifications since start-up.
-///
-/// Only differences between two reads are meaningful.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn fast_secret_verification_count() -> u64 {
     FAST_SECRET_VERIFICATIONS.load(Ordering::Relaxed)
 }
 
-/// Renders `SHA-256(secret)` in the fast client-secret format.
 fn fast_client_secret_digest(secret: &[u8]) -> String {
     use sha2::Digest as _;
     let digest = Sha256::digest(secret);
@@ -977,33 +608,16 @@ fn fast_client_secret_digest(secret: &[u8]) -> String {
     out
 }
 
-/// Hashes a Hearth-generated client secret into the fast storage format.
-///
-/// Takes the [`GeneratedClientSecret`](crate::identity::oidc::GeneratedClientSecret)
-/// type, not a string, so only a CSPRNG-minted secret can reach the fast hash;
-/// see [`FAST_CLIENT_SECRET_PREFIX`] for why that is sufficient.
 pub(crate) fn hash_generated_client_secret(
     secret: &crate::identity::oidc::GeneratedClientSecret,
 ) -> String {
     fast_client_secret_digest(secret.expose().as_bytes())
 }
 
-/// Whether `stored` is a fast client-secret hash (as opposed to a PHC string).
 pub(crate) fn is_fast_client_secret_hash(stored: &str) -> bool {
     stored.starts_with(FAST_CLIENT_SECRET_PREFIX)
 }
 
-/// Checks that `stored` is a client-secret hash Hearth can verify, in one of
-/// the two formats it writes: an Argon2id PHC string (`$argon2id$…`, a
-/// caller-chosen secret) or the fast format (`$hearth-sha256$v=1$` + the
-/// 43-character unpadded base64 of a 32-byte digest, a generated secret).
-///
-/// Used where a stored hash is taken as-is rather than computed here — a
-/// backup restore — so the hash is kept verbatim (never re-hashed: there is no
-/// plaintext) and anything else is refused. A value in an unknown format could
-/// never authenticate its client, and dropping it would leave the client
-/// public. An Argon2id hash whose `m`/`t`/`p` is above the verifier's
-/// ceilings is refused too: [`verify_raw_secret`] would refuse to verify it.
 pub(crate) fn validate_stored_client_secret_hash(stored: &str) -> Result<(), IdentityError> {
     if let Some(digest) = stored.strip_prefix(FAST_CLIENT_SECRET_PREFIX) {
         let decodes_to_a_digest = digest.len() == 43
@@ -1019,9 +633,6 @@ pub(crate) fn validate_stored_client_secret_hash(stored: &str) -> Result<(), Ide
     }
     if let Ok(parsed) = PasswordHash::new(stored) {
         if parsed.algorithm.as_str() == "argon2id" && parsed.hash.is_some() {
-            // The same ceilings the verifier enforces: a hash above them could
-            // never authenticate its client, and would have let the archive
-            // choose the server's memory cost per attempt.
             return argon2_params_within(&parsed);
         }
     }
@@ -1032,26 +643,12 @@ pub(crate) fn validate_stored_client_secret_hash(stored: &str) -> Result<(), Ide
     })
 }
 
-/// Fast-format verification: one SHA-256 of the presented secret, then a
-/// length-blind constant-time comparison of the two encoded digests
-/// ([`crate::core::secrets::ct_eq_secret_str`]). A malformed stored value
-/// simply never matches.
 fn verify_fast_client_secret(secret: &[u8], stored: &str) -> bool {
     FAST_SECRET_VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
     let presented = fast_client_secret_digest(secret);
     crate::core::secrets::ct_eq_secret_str(&presented, stored)
 }
 
-/// Verifies a presented client secret against its stored hash, dispatching on
-/// the stored format.
-///
-/// - `$hearth-sha256$v=1$…` → one SHA-256 + constant-time compare (a secret
-///   Hearth generated);
-/// - anything else → [`verify_raw_secret`], i.e. Argon2id (a caller-chosen
-///   secret, or one stored before the fast format existed). Such a hash is
-///   never re-hashed on a successful verification: its provenance cannot be
-///   proven from the hash, so it might be low-entropy. Rotating the secret is
-///   what moves a client onto the fast format.
 pub(crate) fn verify_client_secret(secret: &[u8], stored: &str) -> Result<bool, IdentityError> {
     if is_fast_client_secret_hash(stored) {
         return Ok(verify_fast_client_secret(secret, stored));
@@ -1059,21 +656,10 @@ pub(crate) fn verify_client_secret(secret: &[u8], stored: &str) -> Result<bool, 
     verify_raw_secret(secret, stored)
 }
 
-/// The work a presented secret costs when there is no stored hash to check it
-/// against (unknown client, public client): exactly one fast verification,
-/// the cost of the common arm. It deliberately does NOT run Argon2id — that
-/// would make an unknown `client_id` slower than a known generated-secret
-/// client (an existence oracle) and let anyone spend server Argon2id time with
-/// random client ids.
 pub(crate) fn verify_dummy_client_secret(secret: &[u8]) {
     let _ = verify_fast_client_secret(secret, DUMMY_FAST_CLIENT_SECRET_HASH);
 }
 
-/// Pre-computes a dummy hash for timing-oracle prevention.
-///
-/// When `verify_password` is called for a nonexistent user, we verify
-/// against this dummy hash so the response time is indistinguishable
-/// from a real failed verification.
 pub(crate) fn compute_dummy_hash(config: &CredentialConfig) -> String {
     let argon2 = config.to_argon2().expect("default config should be valid");
     let salt = SaltString::generate(&mut OsRng);
@@ -1092,26 +678,21 @@ mod tests {
         CredentialConfig::fast_for_testing()
     }
 
-    // ===== 19.11: OWASP Argon2id cost floor =====
-
     #[test]
     fn owasp_floor_accepts_both_published_parameter_sets() {
-        // OWASP Password Storage Cheat Sheet, Argon2id: m=19456 KiB / t=2 / p=1,
-        // or m=47104 KiB / t=1 / p=1.
         assert!(validate_argon2_cost(19_456, 2).is_ok());
         assert!(validate_argon2_cost(47_104, 1).is_ok());
-        // Anything stronger than a published set is fine too.
         assert!(validate_argon2_cost(65_536, 3).is_ok());
     }
 
     #[test]
     fn owasp_floor_rejects_costs_below_the_published_sets() {
         for (m, t) in [
-            (19_455_u32, 2_u32), // one KiB under the t=2 set
-            (256, 1),            // fast_for_testing values, arbitrary-low case
-            (47_103, 1),         // one KiB under the t=1 set
-            (1_024, 3),          // high iterations cannot buy back memory
-            (65_536, 0),         // zero iterations is never acceptable
+            (19_455_u32, 2_u32),
+            (256, 1),
+            (47_103, 1),
+            (1_024, 3),
+            (65_536, 0),
         ] {
             let err = validate_argon2_cost(m, t)
                 .expect_err(&format!("m={m} t={t} must be refused by the OWASP floor"));
@@ -1145,8 +726,6 @@ mod tests {
         assert!(CredentialConfig::default().meets_owasp_floor());
     }
 
-    // ===== CleartextPassword =====
-
     #[test]
     fn cleartext_password_debug_is_redacted() {
         let pw = CleartextPassword::from_string("supersecret".to_string());
@@ -1172,8 +751,6 @@ mod tests {
         let pw = CleartextPassword::new(vec![0x00, 0xFF, 0x42]);
         assert_eq!(pw.as_bytes(), &[0x00, 0xFF, 0x42]);
     }
-
-    // ===== StoredCredential =====
 
     #[test]
     fn stored_credential_debug_redacts_hash() {
@@ -1216,7 +793,6 @@ mod tests {
 
     #[test]
     fn stored_credential_pepper_version_serde_default() {
-        // Old credentials serialized without pepper_version must deserialize to None.
         let json =
             r#"{"algorithm":"Argon2id","hash":"$argon2id$v=19$m=256,t=1,p=1$x$y","created_at":0}"#;
         let cred: StoredCredential = serde_json::from_str(json).expect("deserialize legacy");
@@ -1225,8 +801,6 @@ mod tests {
             "legacy credentials must deserialize with pepper_version=None"
         );
     }
-
-    // ===== Scenario 1: Hash + verify =====
 
     #[test]
     fn hash_and_verify_correct_password() {
@@ -1263,18 +837,14 @@ mod tests {
         let cred1 = hash_password(&pw1, &config, 1_000_000).expect("hash1");
         let cred2 = hash_password(&pw2, &config, 1_000_000).expect("hash2");
 
-        // Different salts should produce different hashes
         assert_ne!(
             cred1.hash, cred2.hash,
             "same password should produce different hashes (different salts)"
         );
     }
 
-    // ===== Scenario 2: Multi-algorithm verification =====
-
     #[test]
     fn verify_bcrypt_hash() {
-        // Generate a bcrypt hash
         let hash = bcrypt::hash(b"bcrypt-password", bcrypt::DEFAULT_COST).expect("bcrypt hash");
         let pw = CleartextPassword::from_string("bcrypt-password".to_string());
         let result = verify_hash(&pw, &hash).expect("verify");
@@ -1290,9 +860,6 @@ mod tests {
 
     #[test]
     fn verify_bcrypt_2y_hash() {
-        // $2y$ is the PHP-introduced variant of bcrypt, functionally identical to $2b$.
-        // Auth0 exports from PHP-backed tenants may use this prefix.
-        // Generate a real $2b$ hash, then swap the prefix to $2y$ to simulate the import.
         let canonical = bcrypt::hash(b"TestMigration1!", 4).expect("bcrypt hash");
         let php_variant = canonical.replacen("$2b$", "$2y$", 1);
         assert!(php_variant.starts_with("$2y$"), "prefix swap sanity check");
@@ -1309,7 +876,6 @@ mod tests {
     #[test]
     fn verify_scrypt_hash() {
         use password_hash::PasswordHasher;
-        // Generate a scrypt hash with minimal params for test speed
         let params = scrypt::Params::new(8, 1, 1, 32).expect("scrypt params");
         let salt = SaltString::generate(&mut OsRng);
         let scrypt_hasher = scrypt::Scrypt;
@@ -1329,9 +895,6 @@ mod tests {
         );
     }
 
-    // ===== PBKDF2-SHA256 verification (migration path) =====
-
-    /// Helper: builds a PBKDF2-SHA256 PHC string for a given password.
     fn build_pbkdf2_phc(password: &[u8], iterations: u32, salt: &[u8]) -> String {
         let mut derived = [0u8; 32];
         pbkdf2::<Hmac<Sha256>>(password, salt, iterations, &mut derived)
@@ -1343,22 +906,10 @@ mod tests {
         )
     }
 
-    /// Task 26.36 — the PBKDF2 ceiling's three siblings.
-    ///
-    /// Every verifier reads its cost parameters out of the hash string, so
-    /// bounding only PBKDF2 would have been the validation asymmetry this
-    /// codebase keeps finding. Measured against the pinned crate sources:
-    /// bcrypt 0.19.3 allows cost up to 31 (2^31 rounds — hours per attempt),
-    /// argon2 0.5 sets both `MAX_M_COST` and `MAX_T_COST` to `u32::MAX` (a
-    /// 4 TiB allocation request), and scrypt 0.11 allows `log_n` below 64.
-    ///
-    /// Each refusal must happen BEFORE the KDF runs, which is why these use
-    /// absurd parameters that would otherwise never return.
     #[test]
     fn sibling_verifiers_refuse_an_absurd_work_factor() {
         let pw = CleartextPassword::from_string("pw".to_string());
 
-        // bcrypt: cost 31 is inside the crate's own range and still ruinous.
         let err = verify_hash(
             &pw,
             "$2b$31$abcdefghijklmnopqrstuvwxyz012345678901234567890123",
@@ -1366,7 +917,6 @@ mod tests {
         .expect_err("bcrypt cost 31 must be refused");
         assert!(err.to_string().contains("bcrypt cost 31"), "got: {err}");
 
-        // argon2: `m` is memory in KiB, so this asks for four terabytes.
         let err = verify_hash(
             &pw,
             "$argon2id$v=19$m=4294967295,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYQ",
@@ -1374,7 +924,6 @@ mod tests {
         .expect_err("a four-terabyte argon2 memory parameter must be refused");
         assert!(err.to_string().contains("argon2 parameter m"), "got: {err}");
 
-        // scrypt: memory is 128 * 2^ln * r bytes.
         let err = verify_hash(
             &pw,
             "$scrypt$ln=40,r=8,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYQ",
@@ -1386,24 +935,16 @@ mod tests {
         );
     }
 
-    /// Controls — every published recommendation must still verify.
-    ///
-    /// Without these, a check that refused every hash would satisfy the test
-    /// above while locking out every account in the realm. These are OWASP's
-    /// 2023 figures and the defaults each crate ships.
     #[test]
     fn sibling_verifiers_still_accept_recommended_parameters() {
         let pw = CleartextPassword::from_string("correct horse".to_string());
 
-        // Round-trip through the real hasher: whatever it produces by default
-        // must remain verifiable, which no hard-coded fixture proves.
         let stored = hash_password(&pw, &CredentialConfig::default(), 0).expect("hash");
         assert!(
             verify_hash(&pw, &stored.hash).expect("verify"),
             "the default argon2 parameters must still verify"
         );
 
-        // bcrypt at OWASP's recommended cost 10, and at a hardened 14.
         for cost in [10u32, 14] {
             let h = bcrypt::hash(pw.as_bytes(), cost).expect("bcrypt hash");
             assert!(
@@ -1413,16 +954,6 @@ mod tests {
         }
     }
 
-    /// Task 26.31 — the stored hash must not choose the server's CPU cost.
-    ///
-    /// `iterations` was read straight out of the hash string with only a
-    /// non-zero check between it and the KDF. A record carrying `i=4294967295`
-    /// made every login attempt for that account spend 4.3 billion HMAC
-    /// rounds, once per attempt, for as long as the record existed.
-    ///
-    /// It does not have to be forged over the wire: `hearth migrate` imports
-    /// these strings verbatim from a Keycloak or Auth0 export, and a file is
-    /// not trusted input just because an operator handed it over.
     #[test]
     fn pbkdf2_iterations_are_bounded() {
         let err = pbkdf2_iterations(&format!("i={}", u32::MAX))
@@ -1437,12 +968,6 @@ mod tests {
         assert!(err.to_string().contains("exceeds the maximum"));
     }
 
-    /// Controls — the ceiling is inclusive, and real-world counts still pass.
-    ///
-    /// Without these, a check that refused every PBKDF2 hash would satisfy the
-    /// test above while locking out every migrated account. Keycloak's current
-    /// default is 210,000 and its historical one 27,500; OWASP recommends
-    /// 600,000. All three must remain verifiable.
     #[test]
     fn pbkdf2_iterations_still_accepts_real_world_counts() {
         assert_eq!(
@@ -1458,7 +983,6 @@ mod tests {
         }
     }
 
-    /// The pre-existing zero check must survive the refactor.
     #[test]
     fn pbkdf2_iterations_still_refuses_zero() {
         assert!(pbkdf2_iterations("i=0").is_err());
@@ -1467,8 +991,6 @@ mod tests {
 
     #[test]
     fn verify_pbkdf2_sha256_correct_password() {
-        // 27,500 is Keycloak's historical default; we use a smaller value
-        // here purely for test speed. The verifier is identical either way.
         let phc = build_pbkdf2_phc(b"keycloak-password", 1000, b"keycloak-salt-16");
         let pw = CleartextPassword::from_string("keycloak-password".to_string());
         assert!(
@@ -1489,9 +1011,6 @@ mod tests {
 
     #[test]
     fn verify_pbkdf2_sha256_via_stored_credential() {
-        // Round-trips through the public `verify_password` entry point so
-        // a Keycloak-migrated credential works end-to-end without any
-        // special-casing at the engine layer.
         let phc = build_pbkdf2_phc(b"migrated-password", 1000, b"stable-salt-abc");
         let cred = StoredCredential {
             algorithm: PasswordAlgorithm::Pbkdf2Sha256,
@@ -1506,7 +1025,6 @@ mod tests {
     #[test]
     fn verify_pbkdf2_sha256_rejects_malformed_phc() {
         let pw = CleartextPassword::from_string("x".to_string());
-        // Missing iterations parameter
         let bad = "$pbkdf2-sha256$i=$c2FsdA$aGFzaA";
         assert!(verify_hash(&pw, bad).is_err(), "malformed PHC must error");
     }
@@ -1545,8 +1063,6 @@ mod tests {
         );
     }
 
-    // ===== Scenario 4 (P1): Custom params =====
-
     #[test]
     fn custom_params_respected() {
         let config = CredentialConfig {
@@ -1558,7 +1074,6 @@ mod tests {
         let pw = CleartextPassword::from_string("test-password".to_string());
         let cred = hash_password(&pw, &config, 1_000_000).expect("hash");
 
-        // PHC string should reflect custom memory cost
         assert!(
             cred.hash.contains("m=512"),
             "hash should contain m=512: {}",
@@ -1570,17 +1085,10 @@ mod tests {
             cred.hash
         );
 
-        // Should still verify
         let result = verify_password(&pw, &cred).expect("verify");
         assert!(result, "custom-params hash should still verify");
     }
 
-    // ===== Default parameter pins (OWASP 2023 compliance regression guard) =====
-
-    /// Pins the `CredentialConfig::default()` values to the OWASP 2023 minimum.
-    ///
-    /// If this test fails, a change accidentally regressed the security floor.
-    /// Any intentional reduction MUST be reviewed and the CHANGELOG updated.
     #[test]
     fn default_credential_config_meets_owasp_2023_minimum() {
         let config = CredentialConfig::default();
@@ -1598,8 +1106,6 @@ mod tests {
         );
     }
 
-    // ===== argon2_params_need_rehash =====
-
     #[test]
     fn params_need_rehash_detects_memory_change() {
         let config = CredentialConfig {
@@ -1611,10 +1117,8 @@ mod tests {
         let pw = CleartextPassword::from_string("pw".to_string());
         let cred = hash_password(&pw, &config, 0).expect("hash");
 
-        // Same params → no rehash needed
         assert!(!argon2_params_need_rehash(&cred.hash, &config));
 
-        // Different memory cost → rehash needed
         let new_config = CredentialConfig {
             memory_cost_kib: 1024,
             ..config.clone()
@@ -1642,7 +1146,6 @@ mod tests {
 
     #[test]
     fn params_need_rehash_detects_parallelism_change() {
-        // HSS-010: parallelism (`p`) must be included in the stale-params check.
         let config = CredentialConfig {
             memory_cost_kib: 512,
             time_cost: 2,
@@ -1665,12 +1168,9 @@ mod tests {
     #[test]
     fn params_need_rehash_false_for_non_argon2id() {
         let config = CredentialConfig::default();
-        // bcrypt hash should never trigger Argon2 param rehash
         let bcrypt_hash = "$2b$12$fakebcrypthashfakebcrypthashfakebcrypthashfakebcrypt";
         assert!(!argon2_params_need_rehash(bcrypt_hash, &config));
     }
-
-    // ===== Dummy hash for timing =====
 
     #[test]
     fn dummy_hash_is_valid_argon2id() {
@@ -1681,12 +1181,9 @@ mod tests {
             "dummy hash should be argon2id"
         );
 
-        // Should be verifiable (against the dummy password, not a real one)
         let parsed = PasswordHash::new(&dummy).expect("should parse as PHC");
         assert_eq!(parsed.algorithm, argon2::ARGON2ID_IDENT);
     }
-
-    // ===== Adversarial: Debug/Display never reveals hash content =====
 
     #[test]
     fn password_algorithm_debug_is_safe() {
@@ -1697,14 +1194,9 @@ mod tests {
 
     #[test]
     fn cleartext_password_has_no_display() {
-        // CleartextPassword deliberately does not implement Display.
-        // This is a compile-time guarantee — if someone adds Display,
-        // this test documents the intent.
         fn assert_no_display<T: fmt::Debug>() {}
         assert_no_display::<CleartextPassword>();
     }
-
-    // ===== Pepper key =====
 
     fn test_pepper_key() -> PepperKey {
         PepperKey::new(vec![0xABu8; 32]).expect("32 bytes is valid")
@@ -1754,11 +1246,8 @@ mod tests {
 
     #[test]
     fn pepper_key_from_hex_too_short() {
-        // 31 bytes = 62 hex chars
         assert!(PepperKey::from_hex(&"ab".repeat(31)).is_err());
     }
-
-    // ===== Pepper hash and verify =====
 
     #[test]
     fn hash_with_pepper_embeds_pepper_version() {
@@ -1807,14 +1296,12 @@ mod tests {
 
     #[test]
     fn verify_with_previous_pepper_triggers_rehash() {
-        // Hash with old pepper (version 1).
         let old_key = PepperKey::new(vec![0x11u8; 32]).expect("ok");
         let old_config = CredentialConfig::fast_for_testing_with_pepper(1, old_key.clone());
         let pw = CleartextPassword::from_string("supersecret".to_string());
         let cred = hash_password(&pw, &old_config, 0).expect("hash with old pepper");
         assert_eq!(cred.pepper_version, Some(1));
 
-        // Rotate: new active = 2, previous = 1 (grace window open).
         let new_key = PepperKey::new(vec![0x22u8; 32]).expect("ok");
         let rotated_config = CredentialConfig {
             pepper: Some(PepperConfig {
@@ -1837,16 +1324,14 @@ mod tests {
 
     #[test]
     fn verify_with_unknown_pepper_version_rejected() {
-        // Credential has version 99, but config only knows 1.
         let key = PepperKey::new(vec![0x33u8; 32]).expect("ok");
         let mut cred = {
             let cfg = CredentialConfig::fast_for_testing_with_pepper(99, key.clone());
             let pw = CleartextPassword::from_string("pw".to_string());
             hash_password(&pw, &cfg, 0).expect("hash")
         };
-        cred.pepper_version = Some(99); // keep as-is
+        cred.pepper_version = Some(99);
 
-        // Config knows only version 1 with no previous.
         let config = CredentialConfig::fast_for_testing_with_pepper(1, key);
         let pw = CleartextPassword::from_string("pw".to_string());
         let (matches, needs_rehash) =
@@ -1857,13 +1342,11 @@ mod tests {
 
     #[test]
     fn verify_legacy_credential_triggers_rehash_when_pepper_configured() {
-        // Legacy credential: hashed without pepper.
         let legacy_config = CredentialConfig::fast_for_testing();
         let pw = CleartextPassword::from_string("legacy_pass".to_string());
         let cred = hash_password(&pw, &legacy_config, 0).expect("hash");
         assert_eq!(cred.pepper_version, None);
 
-        // Now pepper is configured — legacy credential should verify but flag rehash.
         let key = PepperKey::new(vec![0x77u8; 32]).expect("ok");
         let peppered_config = CredentialConfig::fast_for_testing_with_pepper(1, key);
 
@@ -1878,7 +1361,6 @@ mod tests {
 
     #[test]
     fn verify_no_pepper_config_no_pepper_version_unchanged() {
-        // Neither config nor credential has pepper — pure backward compat path.
         let config = CredentialConfig::fast_for_testing();
         let pw = CleartextPassword::from_string("simple".to_string());
         let cred = hash_password(&pw, &config, 0).expect("hash");
@@ -1906,14 +1388,12 @@ mod tests {
 
     #[test]
     fn wrong_pepper_does_not_verify() {
-        // Hash with pepper A; verify with pepper B — must reject even with correct password.
         let key_a = PepperKey::new(vec![0xAAu8; 32]).expect("ok");
         let key_b = PepperKey::new(vec![0xBBu8; 32]).expect("ok");
         let config_a = CredentialConfig::fast_for_testing_with_pepper(1, key_a);
         let config_b = CredentialConfig::fast_for_testing_with_pepper(1, key_b);
         let pw = CleartextPassword::from_string("same-password".to_string());
         let cred = hash_password(&pw, &config_a, 0).expect("hash");
-        // Active version matches (both are 1) but different key — must not verify.
         let (matches, _) = verify_password_with_pepper(&pw, &cred, &config_b).expect("verify");
         assert!(
             !matches,
@@ -1921,23 +1401,18 @@ mod tests {
         );
     }
 
-    // ===== Property tests =====
-
     mod proptests {
         use super::*;
         use proptest::prelude::*;
 
         proptest! {
-            /// Property: Arbitrary bytes never cause panics when used as passwords.
             #[test]
             fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
                 let config = CredentialConfig::fast_for_testing();
                 let pw = CleartextPassword::new(bytes);
-                // Should not panic — may return Ok or Err
                 let _ = hash_password(&pw, &config, 1_000_000);
             }
 
-            /// Property: Hash round-trip — any password verifies after hashing.
             #[test]
             fn hash_roundtrip_always_verifies(s in ".{1,128}") {
                 let config = CredentialConfig::fast_for_testing();
@@ -1948,7 +1423,6 @@ mod tests {
                 prop_assert!(result, "password should verify after hashing");
             }
 
-            /// Property: Hash round-trip with pepper — any password verifies after peppered hashing.
             #[test]
             fn hash_roundtrip_with_pepper_always_verifies(s in ".{1,128}") {
                 let key = PepperKey::new(vec![0xDEu8; 32]).expect("ok");
@@ -1962,7 +1436,6 @@ mod tests {
                 prop_assert!(!needs_rehash, "active pepper needs no rehash");
             }
 
-            /// Property: `StoredCredential` survives a postcard encode→decode round-trip.
             #[test]
             fn stored_credential_roundtrip(
                 alg_idx in 0_usize..4,
@@ -1985,7 +1458,6 @@ mod tests {
                 prop_assert_eq!(cred.pepper_version, dec.pepper_version);
             }
 
-            /// Property: a credential history slice (Vec<StoredCredential>) round-trips.
             #[test]
             fn credential_history_roundtrip(
                 items in proptest::collection::vec(
@@ -2021,17 +1493,8 @@ mod tests {
         }
     }
 
-    // ===== Fast hashing for Hearth-generated client secrets (26.43 follow-up) =====
-    //
-    // Every authenticated introspection verifies a client secret. With every
-    // secret on Argon2id that made each call a full KDF run — a throughput
-    // collapse and a CPU/memory amplification vector. A secret Hearth minted
-    // itself carries 256 CSPRNG bits and is stored as a SHA-256 digest; a
-    // caller-chosen one stays on Argon2id.
-
     use crate::identity::oidc::GeneratedClientSecret;
 
-    /// Runs `f`, returning `(argon2_verifications, fast_verifications)`.
     fn secret_work(f: impl FnOnce()) -> (u64, u64) {
         let slow = hash_verification_count();
         let fast = fast_secret_verification_count();
@@ -2115,9 +1578,6 @@ mod tests {
         assert_eq!((slow, fast), (2, 0), "legacy hashes are detected by format");
     }
 
-    /// Mints a real Argon2id PHC string for `secret` with explicit costs,
-    /// bypassing the server's own parameter choice — what a hand-edited or
-    /// hostile backup archive would carry.
     fn argon2id_hash_with(secret: &[u8], m: u32, t: u32, p: u32) -> String {
         let params = argon2::Params::new(m, t, p, None).expect("params");
         let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
@@ -2127,13 +1587,6 @@ mod tests {
             .to_string()
     }
 
-    /// A stored client-secret hash chooses its own Argon2 cost, and a backup
-    /// restore takes it verbatim. The password verifier refuses costs above
-    /// the 26.36 ceilings; the client-secret verifier must refuse the same
-    /// hash, and must do so WITHOUT running the KDF.
-    ///
-    /// `t=65` with `m=8` is cheap to mint and to verify, so a verifier that
-    /// ignored the ceiling would answer `true` here: the secret is correct.
     #[test]
     fn client_secret_verification_refuses_argon2_costs_above_the_ceiling() {
         let over_t = argon2id_hash_with(b"right-secret", 8, work_factor::MAX_ARGON2_T + 1, 1);
@@ -2146,12 +1599,9 @@ mod tests {
             "the client-secret dispatcher must inherit the refusal"
         );
 
-        // Control: the same secret at a cost inside the ceiling verifies.
         let within = argon2id_hash_with(b"right-secret", 8, work_factor::MAX_ARGON2_T, 1);
         assert!(verify_raw_secret(b"right-secret", &within).expect("verify"));
 
-        // m is KiB: this is a four-terabyte allocation request, and t is
-        // four billion passes. It must return at once, not allocate.
         let started = std::time::Instant::now();
         let absurd = "$argon2id$v=19$m=4294967295,t=4294967295,p=1\
                       $c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYQ";
@@ -2162,8 +1612,6 @@ mod tests {
         );
     }
 
-    /// A restore validates a stored hash before writing it; one whose cost is
-    /// above a ceiling is refused there, with the parameter named.
     #[test]
     fn stored_client_secret_hash_validation_refuses_argon2_costs_above_the_ceiling() {
         for (hash, param) in [
@@ -2184,7 +1632,6 @@ mod tests {
             let err = validate_stored_client_secret_hash(hash).expect_err(hash);
             assert!(err.to_string().contains(param), "{hash}: got {err}");
         }
-        // Control: the server's own parameters pass.
         let ok = hash_raw_secret(b"s", &test_config()).expect("argon2");
         validate_stored_client_secret_hash(&ok).expect("the server's own hash must pass");
     }
@@ -2210,12 +1657,8 @@ mod tests {
             !verify_client_secret(secret.expose().as_bytes(), FAST_CLIENT_SECRET_PREFIX)
                 .expect("verify")
         );
-        // An unknown version is not silently treated as v1.
         let v2 = stored.replacen("v=1", "v=2", 1);
         assert!(!is_fast_client_secret_hash(&v2));
-        // It falls through to the Argon2id verifier, which parses it as a PHC
-        // string for an algorithm it does not implement and refuses it — a
-        // precise `Ok(false)`, not an error swallowed into `false`.
         let outcome = verify_client_secret(secret.expose().as_bytes(), &v2);
         assert!(
             matches!(outcome, Ok(false)),
@@ -2223,10 +1666,6 @@ mod tests {
         );
     }
 
-    // ===== Import hash check (#701) =====
-
-    /// Each format that sign-in verifies passes the import check, and the
-    /// password of each hash still verifies.
     #[test]
     fn importable_hash_accepts_each_format_that_sign_in_verifies() {
         use password_hash::PasswordHasher;
@@ -2263,8 +1702,6 @@ mod tests {
         }
     }
 
-    /// The import check refuses each hash that sign-in could never match or
-    /// would refuse to compute, and names the problem without the hash.
     #[test]
     fn importable_hash_refuses_what_sign_in_cannot_verify() {
         let digest = STANDARD_NO_PAD.encode([7u8; 32]);

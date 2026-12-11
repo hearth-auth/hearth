@@ -1,11 +1,3 @@
-//! The MFA policy (scope-trim-trusted-core, spec `mfa-policy`).
-//!
-//! MFA is a plain policy, never a score. A realm requires it unless its
-//! `mfa_required` says `false`; a server records the value explicitly on every
-//! realm it builds (YAML, the system realm, the bootstrap dev realm), so an
-//! absent value only appears on a realm created in-process and reads as "not
-//! required".
-
 use serde::{Deserialize, Serialize};
 
 use crate::core::{ClientId, PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
@@ -33,9 +25,6 @@ impl From<bool> for OrgMfaSetting {
     }
 }
 
-/// Whether the realm policy alone requires MFA. The one place a realm's
-/// `mfa_required` is read; every sign-in decision goes through
-/// [`IdentityEngine::effective_mfa_requirement`], which starts here.
 #[must_use]
 pub fn realm_requires_mfa(config: &RealmConfig) -> bool {
     config.mfa_required.0.unwrap_or(false)
@@ -92,11 +81,6 @@ fn org_requires_mfa(
     }
 }
 
-/// Names every realm whose MFA requirement is off, the system realm included
-/// (as `system`), for the startup warning.
-///
-/// # Errors
-/// A realm lookup or listing failure.
 pub fn realms_with_mfa_off(engine: &dyn IdentityEngine) -> Result<Vec<String>, IdentityError> {
     let mut off = Vec::new();
     if let Some(system) = engine.get_realm(&keys::system_realm_id())? {

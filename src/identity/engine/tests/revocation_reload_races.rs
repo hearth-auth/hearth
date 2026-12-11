@@ -1,29 +1,3 @@
-//! Concurrent revocations must never be lost from the revoked-JTI projection.
-//!
-//! Found by `make loadtest-smoke` once its revoke journey revoked tokens it
-//! owned (task 26.43 follow-up): with 20 concurrent callers, about one
-//! `client_credentials` token in eleven still introspected `active:true` after
-//! `POST /revoke` had answered `200` — and stayed active on every later
-//! introspection.
-//!
-//! The mechanism: every local control write bumps the persisted control epoch
-//! (`bump_control_epoch`) *before* it records the new epoch in memory. A
-//! validation that reads the persisted epoch in that window sees it ahead of
-//! the local one, concludes another node asserted a control, and reloads the
-//! control caches from storage with a `replace_all`. A second revocation whose
-//! durable row lands after that reload's scan but whose cache insert lands
-//! before its replace is overwritten — the durable row exists, the in-memory
-//! blocklist the validation path trusts does not have it.
-//!
-//! The race is driven, not waited for: many threads mint, revoke and introspect
-//! at once, and every token each of them revoked must read inactive. Before the
-//! fix this fails within a few hundred cycles; it cannot fail after it.
-//!
-//! The fix is `control::ControlPlane`: the reload now runs on a background
-//! thread and journals every cache change applied while it scans, replaying
-//! them before its swap (see `control_reload.rs` for the deterministic
-//! versions of this race, and for the proof that validation takes no lock).
-
 use super::*;
 
 use std::sync::Arc;

@@ -1,14 +1,3 @@
-//! Identity domain types.
-//!
-//! Each sub-module owns a coherent slice of the domain:
-//! - `user`       — users, sessions, and request DTOs
-//! - `session`    — session and context types (split from user for clarity)
-//! - `realm`      — realms and their configuration
-//! - `org`        — organizations, memberships, and invitations
-//! - `credential` — migration / import credential types
-//! - `token`      — OAuth consent, webhooks, and agents
-//! - `restore`    — the records of a backup member, restored together
-
 pub mod credential;
 pub mod org;
 pub mod realm;
@@ -120,8 +109,6 @@ mod tests {
         assert!(req.status.is_none());
     }
 
-    // ===== Realm type tests =====
-
     #[test]
     fn realm_accessors() {
         let id = RealmId::generate();
@@ -146,7 +133,6 @@ mod tests {
         assert_eq!(realm.created_at(), now);
         assert_eq!(realm.updated_at(), now);
 
-        // Verify new auth policy fields default to None
         assert_eq!(config.mfa_required, crate::identity::MfaSetting::default());
         assert!(config.mfa_methods.is_none());
         assert!(config.allowed_auth_methods.is_none());
@@ -225,8 +211,6 @@ mod tests {
         assert!(req.status.is_none());
         assert!(req.config.is_none());
     }
-
-    // ===== Organization type tests =====
 
     #[test]
     fn organization_accessors() {
@@ -417,8 +401,6 @@ mod tests {
         assert!(req.config.is_none());
     }
 
-    // ===== Consent record tests =====
-
     #[test]
     fn a_disclosure_is_covered_only_by_a_superset() {
         let stored = ConsentDisclosure {
@@ -499,8 +481,6 @@ mod tests {
         let back: ConsentRecord = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(rec, back);
     }
-
-    // ===== RequiredAction tests =====
 
     #[test]
     fn required_action_serializes_to_screaming_snake_case() {

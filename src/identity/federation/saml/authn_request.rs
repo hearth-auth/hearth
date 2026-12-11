@@ -1,28 +1,16 @@
-//! `<AuthnRequest>` XML construction (the SP sends these upstream).
-
 use super::xml::{escape_attr, ns};
 use crate::core::Timestamp;
 
-/// Parameters for building an AuthnRequest.
 pub struct BuildAuthnRequestParams<'a> {
-    /// Unique request ID (format: `_` + hex/base62). SAML requires the
-    /// ID to start with a letter or `_`.
     pub id: &'a str,
-    /// Destination (the IdP's SSO URL).
     pub destination: &'a str,
-    /// Issuer (SP's entity ID).
     pub issuer: &'a str,
-    /// The ACS URL where the response will be POSTed.
     pub acs_url: &'a str,
-    /// Issue instant (serialized via `Timestamp`).
     pub issue_instant: Timestamp,
-    /// Optional NameIDPolicy format hint.
     pub nameid_format: Option<&'a str>,
-    /// If true, request forced re-authentication.
     pub force_authn: bool,
 }
 
-/// Builds a SAML `<AuthnRequest>` XML document.
 #[must_use]
 pub fn build_authn_request_xml(p: &BuildAuthnRequestParams<'_>) -> String {
     let nameid = p
@@ -50,7 +38,6 @@ pub fn build_authn_request_xml(p: &BuildAuthnRequestParams<'_>) -> String {
     )
 }
 
-/// Formats a timestamp in XSD `dateTime` format (`YYYY-MM-DDTHH:MM:SSZ`).
 pub fn format_xsd_datetime(ts: Timestamp) -> String {
     use time::format_description::well_known::Iso8601;
     let odt = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ts.as_micros()) * 1000)
@@ -59,7 +46,6 @@ pub fn format_xsd_datetime(ts: Timestamp) -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
-/// Parses an XSD `dateTime` string back to `Timestamp`.
 pub fn parse_xsd_datetime(s: &str) -> Option<Timestamp> {
     use time::format_description::well_known::Iso8601;
     let odt = time::OffsetDateTime::parse(s, &Iso8601::DEFAULT).ok()?;
@@ -72,8 +58,6 @@ pub fn parse_xsd_datetime(s: &str) -> Option<Timestamp> {
 mod tests {
     use super::*;
 
-    /// The SP builds the request it sends upstream; the fields the IdP routes
-    /// on must be present and exactly what the SP was configured with.
     #[test]
     fn built_request_carries_the_configured_fields() {
         let xml = build_authn_request_xml(&BuildAuthnRequestParams {
@@ -96,8 +80,6 @@ mod tests {
         }
     }
 
-    /// Values are attribute-escaped: a quote in a configured URL cannot
-    /// close the attribute and inject a sibling.
     #[test]
     fn built_request_escapes_attribute_values() {
         let xml = build_authn_request_xml(&BuildAuthnRequestParams {

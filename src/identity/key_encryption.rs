@@ -1,31 +1,3 @@
-//! AES-256-GCM envelope encryption for cryptographic key material stored in the WAL.
-//!
-//! # Format
-//!
-//! Encrypted blobs written by this module begin with the `HKEY` magic tag and
-//! have the following layout:
-//!
-//! ```text
-//! HKEY          (4 bytes, magic)
-//! version       (1 byte,  always 0x01 for this layout)
-//! nonce         (12 bytes, random, unique per write)
-//! ciphertext || GCM-tag  (variable — plaintext + 16-byte auth tag)
-//! ```
-//!
-//! Total overhead over the plaintext: 33 bytes (4+1+12+16).
-//!
-//! # Backward compatibility
-//!
-//! Legacy blobs (stored before key-encryption was enabled) do **not** start
-//! with `HKEY` — Ed25519 PKCS#8 starts with `0x30`, RSA JSON starts with
-//! `{`, and DPoP nonce secrets are raw 32-byte arrays.  [`unwrap_key`] checks
-//! the magic and passes non-`HKEY` blobs through unchanged so existing WALs
-//! remain readable when a KEK is later added.  A `WARN` trace event is emitted
-//! so operators know which keys are still in plaintext and will be re-encrypted
-//! on the next rotation.
-
-// Items are used by TOTP engine code staged separately; suppress dead_code until
-// the calling code is committed.
 #![allow(dead_code)]
 
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
@@ -34,28 +6,18 @@ use zeroize::Zeroizing;
 
 use crate::identity::IdentityError;
 
-/// Magic tag at the start of every HKEY-encrypted blob.
 const MAGIC: &[u8; 4] = b"HKEY";
-/// Version byte for the v1 envelope (magic + version + nonce + ciphertext+tag).
 const VERSION_V1: u8 = 1;
-/// AES-GCM nonce length in bytes.
 const NONCE_LEN: usize = 12;
-/// Total envelope header length: MAGIC(4) + VERSION(1) + NONCE(12) = 17.
 const HEADER_LEN: usize = 4 + 1 + NONCE_LEN;
 
-/// Opaque 32-byte key-encryption key (KEK).
-///
-/// Wraps a `Zeroizing<[u8; 32]>` so that the key bytes are actively overwritten
-/// on drop.  `Debug` is manually implemented to never reveal key material.
 pub struct StorageKek(pub(crate) Zeroizing<[u8; 32]>);
 
 impl StorageKek {
-    /// Constructs a new `StorageKek` from raw bytes.
     pub fn new(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
     }
 
-    /// Returns a reference to the inner 32-byte key.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -73,16 +35,6 @@ impl Clone for StorageKek {
     }
 }
 
-/// Wraps `plaintext` for WAL storage using AES-256-GCM.
-///
-/// When `kek` is `Some`, encrypts the plaintext and prepends the HKEY envelope
-/// header.  When `kek` is `None`, returns the plaintext bytes unchanged so
-/// operators who have not configured a KEK are unaffected.
-///
-/// # Errors
-///
-/// Returns [`IdentityError::SigningError`] if nonce generation or AES-GCM
-/// initialisation fails.
 pub(crate) fn wrap_key(plaintext: &[u8], kek: Option<&[u8; 32]>) -> Result<Vec<u8>, IdentityError> {
     let Some(kek) = kek else {
         return Ok(plaintext.to_vec());
@@ -117,33 +69,10 @@ pub(crate) fn wrap_key(plaintext: &[u8], kek: Option<&[u8; 32]>) -> Result<Vec<u
     Ok(out)
 }
 
-/// Returns `true` when `bytes` carries the HKEY envelope header.
-///
-/// Used by the KEK enrolment sweep to tell an already-wrapped row from a
-/// legacy plaintext one without attempting a decrypt.
 pub(crate) fn is_enveloped(bytes: &[u8]) -> bool {
     bytes.len() >= MAGIC.len() && &bytes[..MAGIC.len()] == MAGIC
 }
 
-/// [`unwrap_key`], but **refuses** unenveloped bytes when a KEK is configured.
-///
-/// [`unwrap_key`] passes any non-`HKEY` blob straight through, which is the
-/// right behaviour the first time a KEK is switched on over an existing data
-/// directory — the legacy rows must still be readable so they can be
-/// re-encrypted. It is the wrong behaviour afterwards: once every key in the
-/// store has been through the envelope, an unenveloped signing key is either
-/// corruption or a downgrade, where an attacker with write access to storage
-/// strips the envelope and substitutes key material of their own choosing.
-///
-/// Every key-material read path uses this after the store has been marked
-/// KEK-enrolled (audit 2026-08-28 §4.15#7): the Ed25519 signing keys, the
-/// per-realm SAML signing keys, the DPoP nonce secrets and the MFA at-rest
-/// DEK (§25.9).
-///
-/// # Errors
-///
-/// Returns [`IdentityError::SigningError`] when `kek` is `Some` and `bytes`
-/// carries no envelope, plus every error [`unwrap_key`] returns.
 pub(crate) fn unwrap_key_strict(
     bytes: &[u8],
     kek: Option<&[u8; 32]>,
@@ -158,25 +87,10 @@ pub(crate) fn unwrap_key_strict(
     unwrap_key(bytes, kek)
 }
 
-/// Reads stored key material, decrypting if the HKEY envelope is present.
-///
-/// - If `bytes` starts with `HKEY`, decrypts with `kek` (returns an error if
-///   no KEK is configured — this prevents silently reading encrypted keys as
-///   garbage).
-/// - Otherwise treats `bytes` as legacy plaintext and returns a copy.  When a
-///   KEK *is* configured a `WARN` trace event is emitted so operators know the
-///   key was stored before encryption was enabled and will be re-encrypted on
-///   the next rotation.
-///
-/// # Errors
-///
-/// Returns [`IdentityError::SigningError`] on decryption failure (wrong KEK,
-/// corrupted ciphertext, or unsupported version).
 pub(crate) fn unwrap_key(
     bytes: &[u8],
     kek: Option<&[u8; 32]>,
 ) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
-    // Not an HKEY envelope — legacy plaintext path.
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
         if kek.is_some() {
             tracing::warn!(
@@ -259,7 +173,6 @@ mod tests {
 
     #[test]
     fn passthrough_without_kek() {
-        // Raw PKCS#8 starts with 0x30; must round-trip unchanged.
         let plaintext = b"\x30\x26raw-pkcs8-bytes-here";
         let wrapped = wrap_key(plaintext, None).expect("wrap no-kek");
         assert_eq!(wrapped.as_slice(), plaintext);
@@ -269,7 +182,6 @@ mod tests {
 
     #[test]
     fn plaintext_readable_when_kek_added_later() {
-        // Simulates adding KEK to an existing deployment with plaintext keys.
         let plaintext = b"\x30\x26legacy-pkcs8";
         let unwrapped = unwrap_key(plaintext, Some(&fixed_kek())).expect("unwrap legacy");
         assert_eq!(unwrapped.as_slice(), plaintext);
@@ -305,7 +217,6 @@ mod tests {
         let plaintext = b"same-key-different-nonce";
         let w1 = wrap_key(plaintext, Some(&fixed_kek())).expect("wrap 1");
         let w2 = wrap_key(plaintext, Some(&fixed_kek())).expect("wrap 2");
-        // Nonces are random; successive wraps must produce different output.
         assert_ne!(w1, w2, "each wrap call must use a fresh nonce");
     }
 
@@ -315,8 +226,6 @@ mod tests {
         let err = unwrap_key_strict(plaintext, Some(&fixed_kek()))
             .expect_err("strict mode must refuse unenveloped material");
         assert!(matches!(err, IdentityError::SigningError { .. }));
-        // The lenient reader still accepts it — that is what the enrolment
-        // sweep uses to read the legacy row before re-wrapping it.
         assert!(unwrap_key(plaintext, Some(&fixed_kek())).is_ok());
     }
 
@@ -339,7 +248,7 @@ mod tests {
     #[test]
     fn truncated_envelope_returns_error() {
         let wrapped = wrap_key(b"data", Some(&fixed_kek())).expect("wrap");
-        let truncated = &wrapped[..HEADER_LEN]; // no ciphertext+tag
+        let truncated = &wrapped[..HEADER_LEN];
         let err = unwrap_key(truncated, Some(&fixed_kek())).expect_err("too short");
         assert!(matches!(err, IdentityError::SigningError { .. }));
     }

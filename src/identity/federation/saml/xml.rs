@@ -1,13 +1,3 @@
-//! Minimal XML reader/writer helpers for SAML.
-//!
-//! Built on `quick-xml`. Deliberately narrow — only the shapes we emit
-//! and consume for SAML 2.0 messages are supported. No DTDs, no entity
-//! expansion, no processing instructions.
-//!
-//! Security posture: rejects XML external entities, DOCTYPE declarations,
-//! and comments outside of the document root. These vectors have produced
-//! many XXE CVEs in SAML parsers historically.
-
 use quick_xml::escape::{resolve_predefined_entity, unescape};
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesRef, BytesStart, BytesText, Event};
@@ -19,7 +9,6 @@ use std::io::BufRead;
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 
-/// Standard SAML namespace URIs.
 pub mod ns {
     pub const SAMLP: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
     pub const SAML: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
@@ -29,7 +18,6 @@ pub mod ns {
     pub const EXC_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 }
 
-/// XML-DSIG algorithm URIs we accept.
 pub mod alg {
     pub const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
     pub const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
@@ -40,40 +28,22 @@ pub mod alg {
     pub const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 }
 
-/// Configures a `quick_xml::Reader` with our security-conservative defaults.
 pub fn make_reader<R: BufRead>(reader: R) -> Reader<R> {
     let mut r = Reader::from_reader(reader);
     let cfg = r.config_mut();
-    // Rejecting DOCTYPE/XXE vectors: quick-xml skips DTDs by default but
-    // emit them as Event::DocType anyway so we can reject them.
     cfg.expand_empty_elements = true;
     cfg.trim_text(false);
     r
 }
 
-/// Prefix → namespace-URI bindings in scope at some point of a document.
-/// The empty prefix is the default namespace.
 pub type Namespaces = BTreeMap<Vec<u8>, Vec<u8>>;
 
-/// The namespace bindings in scope while scanning: one frame per open
-/// element, each the complete scope for that element.
-///
-/// Element matching keys on the namespace URI a prefix is bound to here —
-/// never on how the prefix is spelled. Hearth used to resolve a prefix only
-/// from an `xmlns` on the element itself and otherwise accept `ds`, `saml`,
-/// `samlp`, … as their conventional namespaces whatever they were bound to.
-/// That both rejected legitimate IdP output (Entra ID's unprefixed
-/// `<Signature xmlns="…xmldsig#">` whose children inherit the default
-/// namespace) and let a scanner disagree with the canonicalizer, which does
-/// resolve through ancestors (GA audit 3, round 2).
 struct NsScope {
     base: Namespaces,
     frames: Vec<Namespaces>,
 }
 
 impl NsScope {
-    /// Starts a scan whose first element inherits `inherited` (the bindings
-    /// in scope for it in the enclosing document, if the scan is of a slice).
     fn new(inherited: &Namespaces) -> Self {
         Self {
             base: inherited.clone(),
@@ -81,13 +51,10 @@ impl NsScope {
         }
     }
 
-    /// The bindings in scope at the current position.
     fn current(&self) -> &Namespaces {
         self.frames.last().unwrap_or(&self.base)
     }
 
-    /// Enters `e`: its own `xmlns` declarations apply to it and to its
-    /// descendants until the matching [`NsScope::leave`].
     fn enter(&mut self, e: &BytesStart<'_>) -> Result<(), IdentityError> {
         let mut scope = self.current().clone();
         for a in e.attributes().with_checks(false) {
@@ -106,21 +73,16 @@ impl NsScope {
         Ok(())
     }
 
-    /// Leaves the innermost entered element.
     fn leave(&mut self) {
         self.frames.pop();
     }
 
-    /// Whether `e` — already [entered](NsScope::enter) — is `{namespace_uri}local`.
     fn is(&self, e: &BytesStart<'_>, namespace_uri: &str, local: &str) -> bool {
         e.local_name().as_ref() == local.as_bytes()
             && element_namespace(self.current(), e) == Some(namespace_uri.as_bytes())
     }
 }
 
-/// The namespace URI `e`'s prefix is bound to in `scope`, or `None` when the
-/// element is in no namespace (unbound prefix, no default namespace, or the
-/// default namespace undeclared with `xmlns=""`).
 fn element_namespace<'s>(scope: &'s Namespaces, e: &BytesStart<'_>) -> Option<&'s [u8]> {
     let name = e.name();
     let qname = name.as_ref();
@@ -134,8 +96,6 @@ fn element_namespace<'s>(scope: &'s Namespaces, e: &BytesStart<'_>) -> Option<&'
         .filter(|uri| !uri.is_empty())
 }
 
-/// An element's start tag together with the namespace URI it resolves to in
-/// its document — what [`walk_outside_signatures`] reports.
 #[derive(Clone, Copy)]
 pub struct ElementRef<'a> {
     start: &'a BytesStart<'a>,
@@ -143,27 +103,23 @@ pub struct ElementRef<'a> {
 }
 
 impl ElementRef<'_> {
-    /// Whether this is the element `{namespace_uri}local`, by namespace URI.
     #[must_use]
     pub fn is(&self, namespace_uri: &str, local: &str) -> bool {
         self.start.local_name().as_ref() == local.as_bytes()
             && self.namespace == Some(namespace_uri.as_bytes())
     }
 
-    /// The value of the unprefixed attribute `name`, if present.
     #[must_use]
     pub fn attr(&self, name: &str) -> Option<String> {
         attr(self.start, name)
     }
 
-    /// The element's local name (without prefix).
     #[must_use]
     pub fn local_name(&self) -> &[u8] {
         self.start.local_name().into_inner()
     }
 }
 
-/// Extracts the value of a specific attribute from a start tag.
 pub fn attr(start: &BytesStart<'_>, name: &str) -> Option<String> {
     for a in start.attributes().with_checks(false).flatten() {
         if a.key.as_ref() == name.as_bytes() {
@@ -175,13 +131,6 @@ pub fn attr(start: &BytesStart<'_>, name: &str) -> Option<String> {
     None
 }
 
-/// Decodes and entity-unescapes an XML text node.
-///
-/// quick-xml 0.41 removed `BytesText::unescape()`, which decoded the raw
-/// bytes and resolved XML entity references (`&amp;` → `&`) in a single
-/// call. This restores that behavior: XML 1.0 decode with EOL normalization,
-/// then entity unescaping. Preserves the pre-upgrade parsing semantics so no
-/// SAML message is decoded differently than before.
 pub fn unescape_text<'a>(t: &BytesText<'a>) -> Result<Cow<'a, str>, quick_xml::Error> {
     match t.xml10_content()? {
         Cow::Borrowed(s) => Ok(unescape(s)?),
@@ -189,19 +138,6 @@ pub fn unescape_text<'a>(t: &BytesText<'a>) -> Result<Cow<'a, str>, quick_xml::E
     }
 }
 
-/// Resolves an XML entity-reference event ([`Event::GeneralRef`]) to its text.
-///
-/// quick-xml 0.41 tokenizes every `&...;` reference — including the five
-/// predefined entities — into a standalone [`Event::GeneralRef`] rather than
-/// folding it into the surrounding text. Text-collecting loops must resolve
-/// these so escaped characters (e.g. an `&amp;` inside an Issuer URI) are not
-/// silently dropped.
-///
-/// Numeric character references (`&#48;`, `&#x30;`) and the five predefined
-/// entities (`amp`, `lt`, `gt`, `quot`, `apos`) are resolved. Any other
-/// (DTD-defined) general entity is rejected: Hearth's SAML reader forbids
-/// DOCTYPE/entity expansion, so a custom entity reference is treated as an
-/// XXE attempt.
 pub fn resolve_entity_ref(r: &BytesRef<'_>) -> Result<String, IdentityError> {
     if let Some(c) = r
         .resolve_char_ref()
@@ -217,16 +153,6 @@ pub fn resolve_entity_ref(r: &BytesRef<'_>) -> Result<String, IdentityError> {
         .ok_or_else(|| parse_err(format!("disallowed XML entity reference: &{name};")))
 }
 
-/// Decodes and entity-unescapes an attribute value.
-///
-/// Replaces the `Attribute::unescape_value()` method deprecated in quick-xml
-/// 0.41. Deliberately preserves the pre-0.41 semantics — decode UTF-8 and
-/// resolve XML entity references only — and does **not** apply the XML
-/// attribute-value whitespace normalization that `normalized_value()` performs.
-/// Canonicalization (`c14n`) relies on literal tab/newline/carriage-return
-/// characters surviving so they can be escaped to their numeric character
-/// references; normalizing them to spaces here would corrupt the canonical
-/// form and break signature validation.
 pub fn unescape_attr_value(a: &Attribute<'_>) -> Result<String, IdentityError> {
     let raw = std::str::from_utf8(a.value.as_ref())
         .map_err(|e| parse_err(format!("attribute value not UTF-8: {e}")))?;
@@ -235,16 +161,12 @@ pub fn unescape_attr_value(a: &Attribute<'_>) -> Result<String, IdentityError> {
         .into_owned())
 }
 
-/// Parse error helper.
 pub fn parse_err(reason: impl Into<String>) -> IdentityError {
     IdentityError::Saml(SamlError::Parse {
         reason: reason.into(),
     })
 }
 
-/// XML escape for element content (`<`, `>`, `&`, and CR).
-///
-/// Per exclusive C14N: CR `&#x0D;` must be escaped; NL and tab are left.
 pub fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -259,7 +181,6 @@ pub fn escape_text(s: &str) -> String {
     out
 }
 
-/// XML escape for attribute values (`<`, `&`, `"`, and whitespace chars).
 pub fn escape_attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -276,22 +197,6 @@ pub fn escape_attr(s: &str) -> String {
     out
 }
 
-/// Locates an element by (namespace_uri, local_name) and returns the raw
-/// byte range in `xml` containing that element, inclusive of its start
-/// and end tags.
-///
-/// Used by signature verification: we need to canonicalize exactly the
-/// bytes the IdP signed, not a re-serialized form. Works by tracking
-/// buffer position offsets from the quick-xml reader.
-///
-/// Returns the first matching element at **any** depth. Callers that need a
-/// structural guarantee about where the element sits — signature discovery,
-/// for one — must use [`find_child_element_range`] instead.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, on a `DOCTYPE` declaration, or
-/// when the document exceeds `MAX_SAML_XML_EVENTS`.
 pub fn find_element_range(
     xml: &[u8],
     namespace_uri: &str,
@@ -301,23 +206,6 @@ pub fn find_element_range(
     find_element_range_at_depth(xml, &Namespaces::new(), namespace_uri, local, id_attr, None)
 }
 
-/// Locates a **direct child of the document's root element** by
-/// (namespace_uri, local_name), returning its raw byte range in `xml`.
-///
-/// XML-DSIG structure is positional: an enveloped `<ds:Signature>` is a
-/// child of the element it signs, and `<ds:SignedInfo>` is a child of
-/// `<ds:Signature>`. Searching at any depth lets a signature belonging to a
-/// descendant be read as though it were the root's own — the digest and
-/// `Reference URI` bindings then have to carry the whole defence alone.
-/// Constraining discovery to the declared depth removes that class outright.
-///
-/// `xml` is scanned as a whole document; for a slice of a larger document
-/// use [`find_child_element_range_in`] with the slice's inherited bindings.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, on a `DOCTYPE` declaration, or
-/// when the document exceeds `MAX_SAML_XML_EVENTS`.
 pub fn find_child_element_range(
     xml: &[u8],
     namespace_uri: &str,
@@ -326,27 +214,15 @@ pub fn find_child_element_range(
     find_child_element_range_in(xml, &Namespaces::new(), namespace_uri, local)
 }
 
-/// [`find_child_element_range`] over a slice of a larger document whose root
-/// element inherits the namespace bindings `inherited` (see
-/// [`in_scope_namespaces`]).
-///
-/// # Errors
-///
-/// As [`find_child_element_range`].
 pub fn find_child_element_range_in(
     xml: &[u8],
     inherited: &Namespaces,
     namespace_uri: &str,
     local: &str,
 ) -> Result<Option<(usize, usize)>, IdentityError> {
-    // Root element is depth 1, so its direct children sit at depth 2.
     find_element_range_at_depth(xml, inherited, namespace_uri, local, None, Some(2))
 }
 
-/// Shared scanner for [`find_element_range`] and [`find_child_element_range`].
-///
-/// `required_depth`, when set, restricts matching to elements opening at
-/// exactly that depth (the document's root element is depth 1).
 fn find_element_range_at_depth(
     xml: &[u8],
     inherited: &Namespaces,
@@ -361,11 +237,8 @@ fn find_element_range_at_depth(
     let mut scope = NsScope::new(inherited);
     let mut buf = Vec::new();
     let mut depth: usize = 0;
-    // Depth at which we found the first matching Start. We emit when the
-    // corresponding End closes at this depth.
     let mut target_depth: Option<usize> = None;
     let mut target_start: usize = 0;
-    // A-35: cap total element events to prevent resource exhaustion.
     let mut event_count: usize = 0;
 
     loop {
@@ -397,8 +270,6 @@ fn find_element_range_at_depth(
             }
             Ok(Event::Empty(ref e)) => {
                 let pos_after = reader.buffer_position() as usize;
-                // An `Empty` event does not move `depth`, so the element it
-                // represents sits one level below the currently-open element.
                 scope.enter(e)?;
                 let hit = target_depth.is_none()
                     && required_depth.is_none_or(|want| want == depth + 1)
@@ -420,18 +291,6 @@ fn find_element_range_at_depth(
     }
 }
 
-/// The namespace bindings in scope for the element whose start tag begins at
-/// byte `offset` of `xml` — its parent's scope, before its own declarations.
-///
-/// Pass the result as `inherited` when scanning or canonicalizing that
-/// element as a slice: exclusive C14N renders a visibly used namespace
-/// declaration on the apex of a canonicalized subtree even when it was
-/// declared on an ancestor, and element matching must see the same bindings.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, a `DOCTYPE`, more than
-/// `MAX_SAML_XML_EVENTS` events, or when no element starts at `offset`.
 pub fn in_scope_namespaces(
     xml: &[u8],
     inherited: &Namespaces,
@@ -471,19 +330,6 @@ pub fn in_scope_namespaces(
     }
 }
 
-/// Counts every element with the given (namespace_uri, local_name) in the
-/// document, at any depth — including elements nested inside a
-/// `<ds:Signature>`, which the enveloped-signature transform removes
-/// before a digest is computed.
-///
-/// Signature-wrapping defences need this: a wrapped document is one where
-/// the number of candidate elements the parser can reach differs from the
-/// one element whose signature was verified.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, on a `DOCTYPE` declaration, or
-/// when the document exceeds `MAX_SAML_XML_EVENTS`.
 pub fn count_elements(
     xml: &[u8],
     namespace_uri: &str,
@@ -528,24 +374,7 @@ pub fn count_elements(
     }
 }
 
-/// Refuses a `<ds:Signature>` anywhere the SAML SP profile does not put one.
-///
-/// A signature is allowed only as a direct child of the root
-/// `<samlp:Response>` or of a `<saml:Assertion>`, and at most one per parent
-/// (scope-trim-trusted-core, strict SP profile). Any other `<ds:Signature>` —
-/// inside `<samlp:Status>`, `<saml:Subject>`, another signature's `<KeyInfo>`
-/// or `<Object>`, or a second one under the same parent — is a region no
-/// verifier looks at. The parsers already never read inside one; refusing
-/// the document outright removes the region instead of trusting every reader
-/// to skip it.
-///
-/// # Errors
-///
-/// Returns [`SamlError::Signature`] on a misplaced or duplicate signature, and
-/// a parse error on malformed XML, a `DOCTYPE`, or more than
-/// `MAX_SAML_XML_EVENTS` events.
 pub fn check_signature_placement(xml: &[u8]) -> Result<(), IdentityError> {
-    /// One open element: may it hold a signature, and has it got one yet?
     struct Frame {
         may_hold_signature: bool,
         has_signature: bool,
@@ -607,20 +436,6 @@ pub fn check_signature_placement(xml: &[u8]) -> Result<(), IdentityError> {
     }
 }
 
-/// Counts the **direct children of the root element** of `xml` (a slice
-/// whose root inherits `inherited`) with the given (namespace_uri,
-/// local_name).
-///
-/// An XML-DSIG enveloped signature is a direct child of the element it
-/// signs, and the enveloped-signature transform removes exactly that one
-/// `<ds:Signature>` from the digest input. A second direct-child
-/// `<ds:Signature>` is therefore a region of the signed element that no
-/// verifier looks at — `verify_signed_element` uses this count to refuse it.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, on a `DOCTYPE` declaration, or
-/// when the document exceeds `MAX_SAML_XML_EVENTS`.
 pub fn count_child_elements(
     xml: &[u8],
     inherited: &Namespaces,
@@ -649,8 +464,6 @@ pub fn count_child_elements(
                     count += 1;
                 }
             }
-            // An `Empty` event does not move `depth`: the element sits one
-            // level below the currently open one.
             Ok(Event::Empty(ref e)) => {
                 scope.enter(e)?;
                 if depth + 1 == 2 && scope.is(e, namespace_uri, local) {
@@ -673,28 +486,13 @@ pub fn count_child_elements(
     }
 }
 
-/// A direct child of a slice's root element, as [`child_elements`] reports it.
 pub struct ChildElement {
-    /// The namespace URI the child's prefix is bound to, if any.
     pub namespace: Option<Vec<u8>>,
-    /// The child's local name.
     pub local_name: Vec<u8>,
-    /// The child's byte range in the scanned slice (start and end tags
-    /// included).
     pub range: (usize, usize),
-    /// The child's own text content (entity references resolved; the text of
-    /// its descendants is not included).
     pub text: String,
 }
 
-/// Lists the direct children of the root element of `xml` — a slice whose
-/// root inherits the bindings `inherited` — each with the namespace it
-/// resolves to, in document order.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, a `DOCTYPE`, a disallowed entity
-/// reference, or more than `MAX_SAML_XML_EVENTS` events.
 pub fn child_elements(
     xml: &[u8],
     inherited: &Namespaces,
@@ -773,58 +571,20 @@ pub fn child_elements(
     }
 }
 
-/// One step of [`walk_outside_signatures`].
 pub enum XmlStep<'a> {
-    /// An element opened. `depth` is 1 for the document's root element.
     Open {
-        /// The element, with the namespace it resolves to.
         element: ElementRef<'a>,
-        /// Nesting depth of the element (root = 1).
         depth: usize,
     },
-    /// Character data (entity and character references resolved, CDATA
-    /// included) directly inside the element open at `depth`.
     Text {
-        /// The decoded text.
         text: &'a str,
-        /// Depth of the innermost open element (0 outside the root).
         depth: usize,
     },
-    /// The element opened at `depth` closed. A self-closing element produces
-    /// an `Open` immediately followed by its `Close`.
     Close {
-        /// Nesting depth of the element that closed.
         depth: usize,
     },
 }
 
-/// Walks `xml` and reports every element and text node **outside** every
-/// `<ds:Signature>` subtree, at any depth.
-///
-/// A `<ds:Signature>` is the one region of a signed SAML element that its
-/// digest does not cover: the enveloped-signature transform removes it
-/// before hashing, and only its `<ds:SignedInfo>` is covered by the signature
-/// value. Anything an attacker adds inside one — a `<saml:NameID>`, a
-/// `<saml:Attribute>`, a `<saml:Conditions>` — leaves the signature valid. A
-/// field reader that can see into it can therefore be fed unsigned values
-/// (GA audit 3, G-1). Every SAML field extractor (`parse_response`,
-/// `parse_idp_metadata`) reads the document through this walker, so none of
-/// them can.
-///
-/// Elements are identified by the namespace URI their prefix is bound to in
-/// scope ([`ElementRef::is`]), so a `<Signature>` in an inherited default
-/// DSIG namespace is recognised and skipped exactly like a `<ds:Signature>`.
-///
-/// Also enforces, for every caller: no `DOCTYPE`, at most
-/// `MAX_SAML_XML_EVENTS` events, and exactly one root element — a second
-/// top-level element would be a second document whose fields a parser could
-/// merge into the first.
-///
-/// # Errors
-///
-/// Returns a parse error on malformed XML, a `DOCTYPE` declaration, a
-/// disallowed entity reference, a second root element, or when the document
-/// exceeds `MAX_SAML_XML_EVENTS`; and any error `visit` returns.
 pub fn walk_outside_signatures<F>(xml: &[u8], mut visit: F) -> Result<(), IdentityError>
 where
     F: FnMut(XmlStep<'_>) -> Result<(), IdentityError>,
@@ -837,7 +597,6 @@ where
     let mut scope = NsScope::new(&Namespaces::new());
     let mut buf = Vec::new();
     let mut depth: usize = 0;
-    // Depth of the `<ds:Signature>` whose subtree is being skipped.
     let mut skipping: Option<usize> = None;
     let mut root_seen = false;
     let mut event_count: usize = 0;
@@ -923,8 +682,6 @@ where
             }
             Ok(Event::Eof) => return Ok(()),
             Err(e) => return Err(parse_err(format!("XML read error: {e}"))),
-            // Comments, processing instructions and the XML declaration
-            // carry no SAML data (and exclusive C14N drops them too).
             Ok(_) => {}
         }
         buf.clear();
@@ -995,8 +752,6 @@ mod tests {
 
     #[test]
     fn signature_placement_refuses_a_signature_on_a_nested_response() {
-        // Only the ROOT Response may hold one; a Response wrapped inside the
-        // document is an XSW1/XSW2 shape.
         let xml = format!(
             r#"<samlp:Response xmlns:samlp="{}" {DS_NS}><samlp:Response><ds:Signature/></samlp:Response></samlp:Response>"#,
             ns::SAMLP
@@ -1043,7 +798,6 @@ mod tests {
         );
     }
 
-    /// Collects `(kind, depth, detail)` for every step the walker reports.
     fn walk(xml: &[u8]) -> Result<Vec<(char, usize, String)>, IdentityError> {
         let mut out = Vec::new();
         walk_outside_signatures(xml, |step| {
@@ -1061,8 +815,6 @@ mod tests {
         Ok(out)
     }
 
-    /// GA audit 3, G-1: nothing inside a `<ds:Signature>` — at any depth — is
-    /// reported, and the walk resumes correctly after it.
     #[test]
     fn walk_outside_signatures_skips_every_signature_subtree() {
         let xml = br#"<R xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:Signature><N>hidden</N></ds:Signature><A><ds:Signature><N>deep</N></ds:Signature><N>seen &amp; kept</N></A><ds:Signature/></R>"#;
@@ -1097,7 +849,6 @@ mod tests {
         assert!(matches!(err, IdentityError::Saml(SamlError::Parse { .. })));
     }
 
-    /// Only the root's direct children are counted.
     #[test]
     fn count_child_elements_counts_direct_children_only() {
         let xml = br#"<Root><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"/><Mid><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"/></Mid><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">x</ds:Signature></Root>"#;
@@ -1115,10 +866,6 @@ mod tests {
         );
     }
 
-    // GA audit 3 round 2 — element matching keys on the namespace URI in
-    // scope, never on the prefix spelling.
-
-    /// `ds:` bound (on an ancestor) to some other namespace is not XML-DSIG.
     #[test]
     fn ds_prefix_bound_elsewhere_is_not_a_signature() {
         let xml = br#"<R xmlns:ds="urn:not-dsig"><ds:Signature/></R>"#;
@@ -1126,7 +873,6 @@ mod tests {
         assert!(found.is_none(), "prefix `ds` matched without the DSIG URI");
     }
 
-    /// Any prefix bound to the DSIG URI on an ancestor is XML-DSIG.
     #[test]
     fn any_prefix_bound_to_dsig_on_an_ancestor_is_a_signature() {
         let xml = br#"<R xmlns:x="http://www.w3.org/2000/09/xmldsig#"><x:Signature/></R>"#;
@@ -1137,8 +883,6 @@ mod tests {
         );
     }
 
-    /// The Entra ID shape: an unprefixed element in an inherited default
-    /// namespace.
     #[test]
     fn inherited_default_namespace_is_resolved() {
         let xml = br#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>x</SignedInfo></Signature>"#;
@@ -1149,8 +893,6 @@ mod tests {
         );
     }
 
-    /// An unbound prefix is in no namespace — it is not guessed from its
-    /// spelling.
     #[test]
     fn unbound_prefix_matches_nothing() {
         let xml = br"<R><ds:Signature>x</ds:Signature></R>";
@@ -1161,9 +903,6 @@ mod tests {
         );
     }
 
-    /// The unconstrained scanner still reaches any depth — the two functions
-    /// differ only in the depth constraint, which is what `Signature`
-    /// discovery relies on.
     #[test]
     fn find_element_range_still_matches_at_any_depth() {
         let found = find_element_range(NESTED, ns::DS, "Signature", None)

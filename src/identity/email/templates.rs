@@ -1,21 +1,9 @@
-//! Email template rendering.
-//!
-//! Two rendering paths:
-//! 1. **Compiled (default):** Askama templates baked into the binary.
-//! 2. **Disk override:** Tera templates loaded from a configured directory.
-//!
-//! Both paths receive the same variable context (branding + email-specific
-//! fields). If a specific template is missing from the custom directory,
-//! the compiled default is used as a fallback.
-
 use std::path::Path;
 
 use askama::Template;
 
 use super::branding::ResolvedBranding;
 use super::{EmailError, EmailMessage};
-
-// ===== Askama template structs (compiled into binary) =====
 
 #[derive(Template)]
 #[template(path = "email/verification.html")]
@@ -143,13 +131,6 @@ struct TestText<'a> {
     custom_footer_text: &'a Option<String>,
 }
 
-// ===== Tera template loading (disk override) =====
-
-/// Loads custom Tera templates from a directory.
-///
-/// Scans `dir` for `*.html` and `*.txt` files. Returns an error if the
-/// directory is unreadable; missing individual template files are not an
-/// error (the compiled default is used as a fallback).
 pub(crate) fn load_custom_templates(dir: &Path) -> Result<tera::Tera, EmailError> {
     let glob = format!("{}/**/*", dir.display());
     tera::Tera::new(&glob).map_err(|e| EmailError::Template {
@@ -160,9 +141,6 @@ pub(crate) fn load_custom_templates(dir: &Path) -> Result<tera::Tera, EmailError
     })
 }
 
-// ===== Render functions =====
-
-/// Renders a verification email.
 pub(crate) fn render_verification(
     url: &str,
     branding: &ResolvedBranding,
@@ -198,14 +176,13 @@ pub(crate) fn render_verification(
     };
 
     Ok(EmailMessage {
-        to: String::new(), // Caller sets this
+        to: String::new(),
         subject,
         text_body,
         html_body,
     })
 }
 
-/// Renders a setup notification email.
 pub(crate) fn render_setup(
     url: &str,
     branding: &ResolvedBranding,
@@ -248,11 +225,6 @@ pub(crate) fn render_setup(
     })
 }
 
-/// Renders a password reset email.
-/// Renders a passwordless sign-in ("magic link") email.
-///
-/// Without this the magic-link endpoint minted a token and dropped it — the
-/// flow could never complete (audit 2026-08-28 §4.24#6).
 pub(crate) fn render_magic_link(
     url: &str,
     branding: &ResolvedBranding,
@@ -288,7 +260,7 @@ pub(crate) fn render_magic_link(
     };
 
     Ok(EmailMessage {
-        to: String::new(), // Caller sets this
+        to: String::new(),
         subject,
         text_body,
         html_body,
@@ -330,14 +302,13 @@ pub(crate) fn render_password_reset(
     };
 
     Ok(EmailMessage {
-        to: String::new(), // Caller sets this
+        to: String::new(),
         subject,
         text_body,
         html_body,
     })
 }
 
-/// Renders the `welcome` email: the account is ready, set a password.
 pub(crate) fn render_welcome(
     url: &str,
     user_email: &str,
@@ -376,14 +347,13 @@ pub(crate) fn render_welcome(
     };
 
     Ok(EmailMessage {
-        to: String::new(), // Caller sets this
+        to: String::new(),
         subject,
         text_body,
         html_body,
     })
 }
 
-/// Renders a test email (admin transport verification).
 pub(crate) fn render_test(
     branding: &ResolvedBranding,
     custom: Option<&tera::Tera>,
@@ -391,7 +361,6 @@ pub(crate) fn render_test(
     let subject = format!("{} — Test Email", branding.product_name);
 
     let (html_body, text_body) = if let Some(tera) = custom {
-        // For test email, we don't have a URL so use a placeholder key
         render_tera_pair(tera, "test", "", "test_placeholder", branding)?
     } else {
         let html = TestHtml {
@@ -424,9 +393,6 @@ pub(crate) fn render_test(
     })
 }
 
-/// Attempts to render a Tera template pair (HTML + text).
-///
-/// Falls back to compiled Askama templates for any missing template file.
 fn render_tera_pair(
     tera: &tera::Tera,
     name: &str,
@@ -452,7 +418,6 @@ fn render_tera_pair(
                 reason: format!("tera render {html_name} failed: {e}"),
             })?
     } else {
-        // Fallback: this should be called by the caller using askama
         return Err(EmailError::Template {
             reason: format!("custom template {html_name} not found, falling back to compiled"),
         });
@@ -471,8 +436,6 @@ fn render_tera_pair(
 
     Ok((html, text))
 }
-
-// ===== Invitation templates =====
 
 #[derive(Template)]
 #[template(path = "email/invitation.html")]
@@ -499,7 +462,6 @@ struct InvitationText<'a> {
     custom_footer_text: &'a Option<String>,
 }
 
-/// Renders an organization invitation email.
 pub(crate) fn render_invitation(
     accept_url: &str,
     org_name: &str,
@@ -762,12 +724,10 @@ mod tests {
         let msg = render_verification("https://auth.example.com/verify?t=abc", &branding, None)
             .expect("render");
 
-        // The inline SVG should appear as raw markup (not HTML-escaped)
         assert!(
             msg.html_body.contains("<svg"),
             "inline SVG not found in HTML body"
         );
-        // No <img> tag should be present when using inline SVG
         assert!(
             !msg.html_body.contains("<img"),
             "unexpected <img> tag when inline SVG is set"
@@ -780,7 +740,6 @@ mod tests {
         let msg = render_verification("https://auth.example.com/verify?t=abc", &branding, None)
             .expect("render");
 
-        // Remote URL should use <img src>
         assert!(
             msg.html_body.contains("<img"),
             "<img> tag not found for remote logo URL"
@@ -789,7 +748,6 @@ mod tests {
             msg.html_body.contains("https://example.com/logo.png"),
             "logo URL not found"
         );
-        // No inline SVG should be present
         assert!(
             !msg.html_body.contains("<svg"),
             "unexpected inline SVG when remote URL is set"
@@ -799,8 +757,6 @@ mod tests {
     #[test]
     fn custom_templates_fallback_when_directory_missing() {
         let result = load_custom_templates(Path::new("/nonexistent/dir/that/does/not/exist"));
-        // Tera may return an error or an empty set depending on version.
-        // Both are acceptable — the service layer handles the fallback.
         if let Err(e) = &result {
             assert!(format!("{e}").contains("template"), "unexpected error: {e}");
         }

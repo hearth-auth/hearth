@@ -1,72 +1,39 @@
-//! Per-realm stored email template overrides with localization support.
-//!
-//! Operators upload custom templates via the admin API. Each template is
-//! stored as a [`LocalizedEmailTemplate`] keyed by template kind (e.g.
-//! `"verification"`, `"password_reset"`). Locale variants fall back to the
-//! `default` body when no matching locale exists.
-//!
-//! Body strings use simple `{{placeholder}}` tokens (not Tera/Askama
-//! syntax). Allowed placeholders are validated by the
-//! [`placeholder`](super::placeholder) module before storage.
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-/// The body content for a single email (one locale, one template kind).
-///
-/// All fields are optional — a custom template need only override the
-/// fields it cares about. `None` fields inherit from the compiled default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailTemplateBody {
-    /// Custom subject line. May contain `{{product_name}}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// HTML body with `{{placeholder}}` tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_body: Option<String>,
-    /// Plain-text body with `{{placeholder}}` tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_body: Option<String>,
 }
 
 impl EmailTemplateBody {
-    /// Returns `true` if all fields are `None`.
     pub fn is_empty(&self) -> bool {
         self.subject.is_none() && self.html_body.is_none() && self.text_body.is_none()
     }
 }
 
-/// A template override for one email kind, with optional locale variants.
-///
-/// `default` is used when no matching locale is found. `locales` maps
-/// BCP-47 locale tags (e.g. `"fr"`, `"de"`, `"pt-BR"`) to locale-specific
-/// body overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalizedEmailTemplate {
-    /// Locale-neutral default body. Used when no locale match is found.
     #[serde(default)]
     pub default: EmailTemplateBody,
-    /// Locale-specific overrides keyed by BCP-47 tag.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub locales: HashMap<String, EmailTemplateBody>,
 }
 
 impl LocalizedEmailTemplate {
-    /// Resolves the best matching body for `locale`.
-    ///
-    /// Resolution order:
-    /// 1. Exact match on `locale` (e.g. `"pt-BR"`).
-    /// 2. Language prefix match (e.g. `"pt"` for `"pt-BR"`).
-    /// 3. `default`.
     pub fn resolve(&self, locale: Option<&str>) -> &EmailTemplateBody {
         if let Some(tag) = locale {
             if let Some(body) = self.locales.get(tag) {
                 return body;
             }
-            // Language-prefix fallback: "pt" for "pt-BR"
             if let Some(lang) = tag.split('-').next() {
                 if let Some(body) = self.locales.get(lang) {
                     return body;
