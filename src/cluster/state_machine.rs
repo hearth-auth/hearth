@@ -1,19 +1,3 @@
-//! Raft state machine: applies committed log entries to `EmbeddedStorageEngine`.
-//!
-//! [`HearthStateMachine`] implements [`RaftStateMachine`] from openraft 0.9.
-//!
-//! ## spawn_blocking contract
-//! `StorageEngine` is synchronous (`fn`, not `async fn`).  Every call to the
-//! engine from an async context MUST use `tokio::task::spawn_blocking` to
-//! avoid blocking the Tokio executor thread pool under load.
-//!
-//! ## Snapshots
-//! A snapshot is a file in `{data_dir}/raft-snapshots/` (`cluster-file-snapshots`):
-//! the record stream of [`super::snapshot_stream`] in a sealed file. It is
-//! built from one point-in-time storage view, sent and received in chunks,
-//! checked whole before an install changes the store, and restored a batch of
-//! rows at a time, so neither side holds the store in memory.
-
 use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
@@ -39,8 +23,6 @@ use crate::cluster::ReplicatedWriteObserver;
 use crate::core::{RealmId, SwapCell};
 use crate::storage::{EmbeddedStorageEngine, StorageEngine, SEALED_CHUNK_LEN};
 
-// ── Error helpers ─────────────────────────────────────────────────────────────
-
 fn io_write_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u64> {
     StorageError::IO {
         source: StorageIOError::write(&e),
@@ -61,11 +43,6 @@ fn to_read_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> StorageErr
     io_read_err(e)
 }
 
-// ── Current snapshot ──────────────────────────────────────────────────────────
-
-/// The node's current snapshot, shared by the state machine (install, serve)
-/// and its snapshot builders (build). The lock is held only to swap or clone
-/// the `Arc`, never across an `.await` or during file I/O.
 type SnapshotSlot = Arc<std::sync::Mutex<Option<Arc<StoredSnapshot>>>>;
 
 fn snapshot_slot_get(slot: &SnapshotSlot) -> Option<Arc<StoredSnapshot>> {
@@ -74,13 +51,7 @@ fn snapshot_slot_get(slot: &SnapshotSlot) -> Option<Arc<StoredSnapshot>> {
         .clone()
 }
 
-/// Stores `snap` unless the slot already holds a snapshot that covers more
-/// of the log (a build racing an install must not roll the slot back). The
-/// snapshot that loses is retired: its file goes when its last sender drops
-/// it.
 fn snapshot_slot_offer(slot: &SnapshotSlot, snap: Arc<StoredSnapshot>) {
-    // Declared before the guard, so a file is unlinked after the lock is
-    // released.
     let loser;
     {
         let mut guard = slot
@@ -100,7 +71,6 @@ fn snapshot_slot_offer(slot: &SnapshotSlot, snap: Arc<StoredSnapshot>) {
     }
 }
 
-/// Opens a stored snapshot to send it (blocking file I/O).
 fn open_for_send(
     store: &SnapshotStore,
     snap: &StoredSnapshot,
@@ -116,27 +86,10 @@ fn join_err(e: tokio::task::JoinError) -> StorageError<u64> {
     io_write_err(std::io::Error::other(e.to_string()))
 }
 
-// ── HearthSnapshotBuilder ─────────────────────────────────────────────────────
-
-/// Builds a snapshot file from one point-in-time view of the store.
-///
-/// Returned by [`HearthStateMachine::get_snapshot_builder`], which takes the
-/// view: it holds exactly the entries applied up to `last_applied`, however
-/// long the build takes and whatever the state machine applies meanwhile
-/// (#818). The build streams the view's rows into the file one at a time.
-///
-/// Realms are enumerated with [`StorageEngine::list_realms`] — the same source
-/// [`restore_snapshot_in_place`] uses for its Phase 1 clear (audit 2026-08-28
-/// §4.9#3).  An earlier version enumerated an in-memory `known_realms` set that
-/// only `apply` ever filled.  That set is never persisted, so a restarted
-/// leader built a snapshot omitting every realm on its own disk, and installing
-/// it deleted those realms from every follower.
 pub struct HearthSnapshotBuilder {
-    /// The storage view at `last_applied`, or why it could not be taken.
     view: Result<Arc<dyn StorageEngine>, String>,
     last_applied: Option<LogId<u64>>,
     last_membership: StoredMembership<u64, HearthNode>,
-    /// Where the built snapshot is kept, so the node can serve it.
     current: SnapshotSlot,
     store: SnapshotStore,
 }
@@ -163,10 +116,6 @@ impl RaftSnapshotBuilder<HearthRaftConfig> for HearthSnapshotBuilder {
         let (snapshot, realms, rows) = spawn_blocking(move || {
             let (stored, realms, rows) = write_snapshot(view.as_ref(), &store, build_meta)?;
             let snapshot = open_for_send(&store, &stored)?;
-            // Keep it: this node serves it to any follower whose next entry
-            // the log no longer holds. Returning it to openraft alone kept
-            // nothing, so a leader that had purged its log failed "snapshot
-            // not found" and its Raft core stopped.
             snapshot_slot_offer(&current, stored);
             Ok::<_, StorageError<u64>>((snapshot, realms, rows))
         })
@@ -183,9 +132,6 @@ impl RaftSnapshotBuilder<HearthRaftConfig> for HearthSnapshotBuilder {
     }
 }
 
-/// Blocking: streams every row of `view` (except the applied-state rows)
-/// into a new snapshot file and keeps it. Returns it with its realm and row
-/// counts.
 fn write_snapshot(
     view: &dyn StorageEngine,
     store: &SnapshotStore,
@@ -200,9 +146,6 @@ fn write_snapshot(
             let mut started = false;
             let mut failed = None;
             view.visit_entries(&realm, &[], &[0xFF; 256], &mut |key, value| {
-                // The applied-state rows are this node's own record, not
-                // replicated data: the installing node writes the
-                // snapshot's applied state itself.
                 if is_state_machine_meta_key(key) {
                     return ControlFlow::Continue(());
                 }
@@ -249,18 +192,6 @@ fn write_snapshot(
     }
 }
 
-// ── RetiredNodes ──────────────────────────────────────────────────────────────
-
-/// The node IDs retired from the cluster (cluster-membership-changes design
-/// decision 11). Replicated state: [`RaftCommand::RetireNode`] adds an ID, a
-/// snapshot carries the set, and no command removes one, so a retired ID stays
-/// retired for the life of the cluster.
-///
-/// Shared like the observer slot: `Raft::new` consumes the state machine, so
-/// the engine keeps a clone (see [`HearthStateMachine::retired_nodes`]) to
-/// answer a peer RPC from a retired ID, and for the membership planner
-/// (cluster-membership-changes 2.4). Not on the hot path: a reader takes the
-/// cell's read lock to clone an `Arc`.
 #[derive(Debug)]
 pub struct RetiredNodes(SwapCell<BTreeSet<u64>>);
 
@@ -269,83 +200,32 @@ impl RetiredNodes {
         Self(SwapCell::from_pointee(ids))
     }
 
-    /// The retired node IDs, as applied so far.
     #[must_use]
     pub fn load(&self) -> Arc<BTreeSet<u64>> {
         self.0.load()
     }
 
-    /// Replaces the set, once the storage holds `ids`.
     fn store(&self, ids: BTreeSet<u64>) {
         self.0.store(Arc::new(ids));
     }
 }
 
-// ── HearthStateMachine ────────────────────────────────────────────────────────
-
-/// Applies committed Raft entries to [`EmbeddedStorageEngine`].
-///
-/// The state machine keeps no realm registry of its own.  Both snapshot build
-/// and snapshot install enumerate realms with [`StorageEngine::list_realms`],
-/// so the two paths can never disagree about which realms exist
-/// (audit 2026-08-28 §4.9#3).
 pub struct HearthStateMachine {
-    /// The underlying storage engine.  Shared with the server — never swapped.
-    ///
-    /// `build_clustered` passes `Arc::clone(&inner)` here; snapshot install
-    /// applies data in-place so the server's `inner` handle always reads
-    /// current state without any `Arc` swap (HEA-2126).
     engine: Arc<dyn StorageEngine>,
-    /// Last applied log id (updated after every `apply` call).
     last_applied: Option<LogId<u64>>,
-    /// Last applied membership config.
     last_membership: StoredMembership<u64, HearthNode>,
-    /// Most recently built or installed snapshot (kept for `get_current_snapshot`).
     current_snapshot: SnapshotSlot,
-    /// The snapshot files of this node.
     store: SnapshotStore,
-    /// Slot for the node-local projection observer (audit 2026-08-28 §4.16#5).
-    ///
-    /// A shared `OnceLock` rather than a direct field because the state
-    /// machine is consumed by `Raft::new` before the identity engine — the
-    /// observer's implementor — exists. `build_clustered` keeps a clone of
-    /// this slot and the server composition root fills it after construction
-    /// via [`super::engine::ClusterEngine::set_replicated_write_observer`].
     observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
-    /// The node's read gate, told the applied index after every apply and
-    /// install (see [`ReadGate::note_applied`]). `None` in tests that need
-    /// no gate.
     read_gate: Option<Arc<ReadGate>>,
-    /// The replicated retired-ID set, as persisted in [`SM_RETIRED_KEY`].
     retired: Arc<RetiredNodes>,
 }
 
 impl HearthStateMachine {
-    /// Create a state machine wrapping an existing storage engine.
-    ///
-    /// Loads the applied state persisted by earlier applies (see
-    /// [`load_applied_state`]), the retired-ID set and the newest snapshot
-    /// file that checks and
-    /// is not ahead of it (reading that file whole). Synchronous storage and
-    /// file reads — call it from the blocking pool in async code.
-    ///
-    /// # Errors
-    ///
-    /// A storage error, a persisted applied-state row that does not decode,
-    /// or an error creating or listing the snapshot directory.
     pub fn new(engine: Arc<EmbeddedStorageEngine>) -> Result<Self, StorageError<u64>> {
         Self::with_observer_slot(engine, Arc::new(OnceLock::new()))
     }
 
-    /// Create a state machine with a shared observer slot.
-    ///
-    /// The slot may be filled at any later point; applies before that are
-    /// simply not observed (matching startup, where the projection is built
-    /// by a full scan anyway).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::new`].
     pub fn with_observer_slot(
         engine: Arc<EmbeddedStorageEngine>,
         observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
@@ -368,20 +248,6 @@ impl HearthStateMachine {
         })
     }
 
-    /// Opens the state machine of a starting node whose Raft log is purged
-    /// through `last_purged` (as [`Self::with_observer_slot`]).
-    ///
-    /// openraft purges the log for a snapshot install while the state
-    /// machine installs it (openraft 0.9 `install_full_snapshot`), so a node
-    /// stopped in between starts with its applied state behind its purged
-    /// log. This first finishes that install, from the received snapshot
-    /// whose last log ID is `last_purged` (#982). Without such a file the
-    /// state is left as it is, for the start-up checks that follow. Blocking
-    /// file and storage I/O.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::new`], and any error finishing the install.
     pub fn open(
         engine: Arc<EmbeddedStorageEngine>,
         observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
@@ -396,15 +262,11 @@ impl HearthStateMachine {
         Self::with_observer_slot(engine, observer)
     }
 
-    /// The retired-ID set this state machine applies to. Take it before
-    /// `Raft::new` consumes the state machine.
     #[must_use]
     pub fn retired_nodes(&self) -> Arc<RetiredNodes> {
         Arc::clone(&self.retired)
     }
 
-    /// Tells `gate` the applied index after every apply and install,
-    /// starting with the one loaded from storage.
     #[must_use]
     pub(crate) fn with_read_gate(mut self, gate: Arc<ReadGate>) -> Self {
         if let Some(applied) = self.last_applied {
@@ -414,16 +276,12 @@ impl HearthStateMachine {
         self
     }
 
-    /// Tells the read gate the applied index, if both exist.
     fn note_applied(&self) {
         if let (Some(gate), Some(applied)) = (&self.read_gate, self.last_applied) {
             gate.note_applied(applied.index);
         }
     }
 
-    /// Whether this state machine found no persisted applied state when it
-    /// was opened (a node that never applied an entry — or one whose data
-    /// directory was written by a binary that did not persist it).
     #[must_use]
     pub fn has_no_applied_state(&self) -> bool {
         self.last_applied.is_none()
@@ -452,10 +310,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         let count = entries.len();
 
         for entry in entries {
-            // Every entry's effect and the applied-state row that records it
-            // land in ONE atomic storage batch (H1): after a crash the
-            // persisted applied index is exactly the last entry whose effect is
-            // durable, and a restart replays only what was never applied.
             let applied_row = encode_row(&entry.log_id)?;
             let response = match &entry.payload {
                 EntryPayload::Blank => {
@@ -502,9 +356,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
-        // The view is taken here, between two applies, so it holds exactly
-        // the entries up to `last_applied` (#818). Taking it flushes the
-        // memtable: blocking I/O.
         let engine = Arc::clone(&self.engine);
         let view = match spawn_blocking(move || engine.read_snapshot()).await {
             Ok(Ok(Some(view))) => Ok(view),
@@ -538,13 +389,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         meta: &SnapshotMeta<u64, HearthNode>,
         snapshot: Box<SnapshotFile>,
     ) -> Result<(), StorageError<u64>> {
-        // openraft's `shutdown` of the transfer read the file whole and
-        // checked it (cluster-file-snapshots, design decision 5): a bad
-        // transfer failed there and was sent again.
         let (part, summary) = snapshot.take_received().map_err(io_read_err)?;
-        // A file the install cannot use (its META does not match, or does
-        // not check) is removed: it must not hold the disk until the next
-        // start-up.
         let mut unkept = UnkeptFile::new(&self.store, &part);
         if summary.meta != *meta {
             return Err(io_read_err(std::io::Error::new(
@@ -553,15 +398,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
             )));
         }
 
-        // Apply the snapshot in-place through the live engine — no directory swap,
-        // no new EmbeddedStorageEngine open (HEA-2126).
-        //
-        // `restore_and_keep` runs inside a durable marker: written before
-        // Phase 1, removed once the file is kept. A crash in between leaves
-        // the marker on disk, and the next start finishes the install from
-        // the received file instead of serving mixed data (HEA-2132, #982).
-        // No read until a contact after the install (`cluster-consistency`
-        // R3): an error below leaves the gate closed.
         if let Some(gate) = &self.read_gate {
             gate.begin_install();
         }
@@ -570,9 +406,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         let stream = spawn_blocking(move || open_stream(&files, &restore_from))
             .await
             .map_err(join_err)??;
-        // From here the file must stay whatever happens: openraft has purged
-        // the log for this snapshot, or soon will, so the received file is
-        // what a start after a crash finishes the install from (#982).
         unkept.kept();
         let engine = Arc::clone(&self.engine);
         let store = self.store.clone();
@@ -586,15 +419,8 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         })
         .await
         .map_err(join_err)??;
-        // The storage holds the snapshot's retired IDs now.
         self.retired.store(retired);
 
-        // The whole key-space was replaced — node-local projections derived
-        // from it (revoked-JTI blocklist, …) must be rebuilt from storage
-        // (audit 2026-08-28 §4.16#5). The rebuild scans storage, so it runs
-        // on the blocking pool like the restore itself, and reads the local
-        // engine: the gate refuses every read until the install ends. A
-        // failed rebuild fails the install, so the gate stays closed (R4).
         if let Some(obs) = self.observer.get() {
             let obs = Arc::clone(obs);
             let engine = Arc::clone(&self.engine);
@@ -629,7 +455,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         let Some(snap) = snapshot_slot_get(&self.current_snapshot) else {
             return Ok(None);
         };
-        // The `Arc` keeps a retired file on disk until it is open.
         let store = self.store.clone();
         spawn_blocking(move || open_for_send(&store, &snap).map(Some))
             .await
@@ -637,10 +462,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
     }
 }
 
-// ── Private helpers ───────────────────────────────────────────────────────────
-
-/// A received file the install has not kept yet: removed (off the runtime
-/// thread) when dropped before [`UnkeptFile::kept`].
 struct UnkeptFile {
     store: SnapshotStore,
     path: Option<PathBuf>,
@@ -654,7 +475,6 @@ impl UnkeptFile {
         }
     }
 
-    /// The file is the node's snapshot now: keep it.
     fn kept(&mut self) {
         self.path = None;
     }
@@ -669,9 +489,6 @@ impl Drop for UnkeptFile {
 }
 
 impl HearthStateMachine {
-    /// Writes rows that belong to no data realm (the applied state of a
-    /// blank, membership or retire entry, and the retired-ID set) in one
-    /// atomic batch in [`meta_realm`].
     async fn write_meta_rows(
         &self,
         rows: Vec<(Vec<u8>, Vec<u8>)>,
@@ -686,23 +503,6 @@ impl HearthStateMachine {
         .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
     }
 
-    /// Apply a single [`RaftCommand`] to the storage engine via `spawn_blocking`.
-    ///
-    /// Returns the [`HearthLogResponse`] to propagate back to `client_write` callers.
-    /// Unconditional commands always return `success: true`; `PutIfAbsent` returns
-    /// `success: false` when the key was already present.
-    ///
-    /// Every command writes its effect, the entry's applied-state row
-    /// (`applied_row`, [`SM_APPLIED_KEY`] in the command's realm) and any
-    /// counter sidecar it moves in ONE `write_batch` — atomic, so a crash
-    /// never leaves an effect without its applied index or the reverse.
-    ///
-    /// `log_index` is the index of the entry being applied. An entry can still
-    /// be applied a second time: a snapshot's data is scanned while the state
-    /// machine keeps applying, so it may already hold the effect of entries
-    /// after its declared index, which the installing node then applies again.
-    /// Commands on a counter use `log_index` to stay exact across that (see
-    /// [`increment_once`]).
     async fn apply_command(
         &mut self,
         log_index: u64,
@@ -786,11 +586,6 @@ impl HearthStateMachine {
         Ok(HearthLogResponse::default())
     }
 
-    /// Applies [`RaftCommand::PutIfAbsent`].
-    ///
-    /// State machine entries are applied sequentially and the state machine
-    /// is the only writer of replicated keys, so the check and the write
-    /// cannot interleave with another entry's.
     async fn apply_put_if_absent(
         &mut self,
         log_index: u64,
@@ -831,9 +626,6 @@ impl HearthStateMachine {
         })
     }
 
-    /// Applies [`RaftCommand::RetireNode`]: the set with `node_id` added and
-    /// the entry's applied-state row, in one batch in [`meta_realm`], then the
-    /// in-memory copy. Applying the entry again writes the same set.
     async fn apply_retire(
         &self,
         applied_row: Vec<u8>,
@@ -851,23 +643,6 @@ impl HearthStateMachine {
         Ok(HearthLogResponse::default())
     }
 
-    /// Applies [`RaftCommand::IncrementU64`], returning the counter's value
-    /// after this entry as the response payload.
-    ///
-    /// Entries apply one at a time, so the read-modify-write cannot interleave
-    /// with another entry's: every node computes the same successor, and no
-    /// two proposals ever receive the same value.
-    ///
-    /// Re-application-safe: see [`increment_once`]. A re-applied entry changes
-    /// nothing and is not reported to the observer.
-    ///
-    /// A counter (or sidecar) row that does not decode is repaired to the
-    /// entry's log index (see [`increment_once`]) and the entry succeeds with
-    /// that value. The repair is a function of the replicated state and the
-    /// entry alone, so every node makes the same one. Refusing the entry
-    /// instead left the corrupted row in place and every later increment was
-    /// refused too (control propagation stopped); a fatal storage error would
-    /// halt this node's state machine and fail again on every restart.
     async fn apply_increment(
         &mut self,
         log_index: u64,
@@ -913,34 +688,20 @@ impl HearthStateMachine {
     }
 }
 
-/// A storage row: `(key, value)`.
 type Row = (Vec<u8>, Vec<u8>);
 
-/// The state machine's applied index and membership.
 type AppliedState = (Option<LogId<u64>>, StoredMembership<u64, HearthNode>);
 
-/// The applied-state row: the [`LogId`] of the last entry applied. Written in
-/// the realm of every data entry, in the same batch as its effect, and in
-/// [`meta_realm`] for blank and membership entries and after a snapshot
-/// install. On startup the greatest one is the node's applied index.
 const SM_APPLIED_KEY: &[u8] = b"\0raft:sm:applied";
 
-/// The last applied membership ([`StoredMembership`]), in [`meta_realm`].
 const SM_MEMBERSHIP_KEY: &[u8] = b"\0raft:sm:membership";
 
-/// The replicated retired-ID set ([`RetiredNodes`]), a JSON array of node
-/// IDs, in [`meta_realm`]. Not an applied-state row: it is replicated data,
-/// and a snapshot carries it as a row of that realm.
 const SM_RETIRED_KEY: &[u8] = b"\0raft:retired";
 
-/// The realm holding the rows that belong to no data realm: the applied
-/// state, the membership and the retired-ID set.
 fn meta_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
-/// Whether `key` is one of the state machine's own applied-state rows — node
-/// state, never snapshot data.
 fn is_state_machine_meta_key(key: &[u8]) -> bool {
     key == SM_APPLIED_KEY || key == SM_MEMBERSHIP_KEY
 }
@@ -949,14 +710,6 @@ fn encode_row<T: Serialize>(value: &T) -> Result<Vec<u8>, StorageError<u64>> {
     serde_json::to_vec(value).map_err(|e| io_write_err(std::io::Error::other(e.to_string())))
 }
 
-/// Reads the applied state persisted by [`HearthStateMachine::apply`] and
-/// snapshot installs: the greatest applied-state row across every realm, and
-/// the stored membership. `(None, default)` for a node that never applied an
-/// entry.
-///
-/// The greatest row is exact: each entry's row is written atomically with its
-/// effect and entries apply in order, each durable before the next, so every
-/// entry at or below it is durable and none above it is.
 fn load_applied_state(engine: &dyn StorageEngine) -> Result<AppliedState, StorageError<u64>> {
     let decode = |bytes: &[u8]| -> Result<LogId<u64>, StorageError<u64>> {
         serde_json::from_slice(bytes).map_err(|e| io_read_err(std::io::Error::other(e.to_string())))
@@ -978,8 +731,6 @@ fn load_applied_state(engine: &dyn StorageEngine) -> Result<AppliedState, Storag
     Ok((last_applied, membership))
 }
 
-/// Reads the retired-ID set persisted by [`RaftCommand::RetireNode`] applies
-/// and snapshot installs. Empty when no ID was ever retired.
 fn load_retired(engine: &dyn StorageEngine) -> Result<BTreeSet<u64>, StorageError<u64>> {
     match engine
         .get(&meta_realm(), SM_RETIRED_KEY)
@@ -991,11 +742,8 @@ fn load_retired(engine: &dyn StorageEngine) -> Result<BTreeSet<u64>, StorageErro
     }
 }
 
-/// Suffix of the row, next to a counter, that records the index of the last
-/// log entry that incremented it.
 const APPLIED_INDEX_SUFFIX: &[u8] = b"\0raft:applied-index";
 
-/// The row recording the last log index applied to the counter at `key`.
 fn applied_index_key(key: &[u8]) -> Vec<u8> {
     let mut marker = Vec::with_capacity(key.len() + APPLIED_INDEX_SUFFIX.len());
     marker.extend_from_slice(key);
@@ -1003,17 +751,6 @@ fn applied_index_key(key: &[u8]) -> Vec<u8> {
     marker
 }
 
-/// Sidecar rows to rewrite for an entry that writes `keys` (M4): any key that
-/// is a counter — it has a sidecar — gets its sidecar set to this entry's
-/// index, in the same batch as the write.
-///
-/// A plain write to a counter (an older binary bumped the control epoch with
-/// `Put`) otherwise left the sidecar at a LATER increment's index. Applied a
-/// second time (after a snapshot install that already held the later
-/// increments), the `Put` reset the counter while the sidecar still said the
-/// increments after it had run, so they were skipped and the counter went
-/// backwards. Moving the sidecar with the write makes the increments after it
-/// apply again, and the counter converges on the same value.
 fn moved_sidecars<'k>(
     engine: &dyn StorageEngine,
     realm: &RealmId,
@@ -1033,37 +770,13 @@ fn moved_sidecars<'k>(
     Ok(moved)
 }
 
-/// What [`increment_once`] did.
 #[derive(Debug, PartialEq, Eq)]
 enum Increment {
-    /// The counter moved to this value.
     Applied(u64),
-    /// The entry had already been applied; the counter still holds this value.
     Replayed(u64),
-    /// The counter or its sidecar row did not decode; both were repaired to
-    /// the entry's index, which is the counter's new value.
-    Repaired {
-        /// The counter's value after the repair (the entry's log index).
-        value: u64,
-        /// Why the stored rows did not decode.
-        reason: String,
-    },
+    Repaired { value: u64, reason: String },
 }
 
-/// Increments the counter at `key` for the log entry at `log_index`, exactly
-/// once however often that entry is applied, and records the entry's
-/// applied-state row (`applied_row`) in the same batch.
-///
-/// The applied index is persisted with every entry (H1), so a restart no
-/// longer replays applied entries — but a node installing a snapshot applies
-/// again every entry after the snapshot's declared index, and the snapshot's
-/// data (scanned while the leader kept applying) may already include them.
-/// Every other command converges when applied twice; an increment would count
-/// twice. So the counter carries a sidecar row with the index of the last
-/// entry that moved it, written in the same atomic batch: an entry at or below
-/// that index has already been counted and changes nothing. The sidecar
-/// replicates with the counter (snapshots copy every row of the realm), so a
-/// snapshot install brings the leader's pair.
 fn increment_once(
     engine: &dyn StorageEngine,
     realm: &RealmId,
@@ -1079,10 +792,6 @@ fn increment_once(
     ) {
         (Ok(current), Ok(last_index)) => (current, last_index),
         (Err(e), _) | (_, Err(e)) => {
-            // Repair, the same way on every node: the counter and its sidecar
-            // become this entry's index. Every value ever handed out is at most
-            // the index of the entry that produced it, so the repaired value is
-            // above all of them and the counter stays monotone.
             engine.write_batch(
                 realm,
                 &[
@@ -1115,12 +824,9 @@ fn increment_once(
     Ok(Increment::Applied(next))
 }
 
-/// Most rows in one restore write batch (Phase 1 deletes, Phase 2 puts).
 const RESTORE_BATCH_ROWS: usize = 4096;
-/// Most key and value bytes in one restore write batch.
 const RESTORE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
-/// Opens the snapshot file at `path` and reads its META (blocking).
 fn open_stream(
     files: &crate::storage::SealedFiles,
     path: &Path,
@@ -1129,7 +835,6 @@ fn open_stream(
     StreamReader::new(BufReader::with_capacity(SEALED_CHUNK_LEN, reader)).map_err(to_read_err)
 }
 
-/// Deletes every live key of `realm`, a batch of keys at a time.
 fn clear_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<(), StorageError<u64>> {
     let mut start = Vec::new();
     loop {
@@ -1150,7 +855,6 @@ fn clear_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<(), Storag
             return Ok(());
         };
         let full = keys.len() >= RESTORE_BATCH_ROWS || bytes >= RESTORE_BATCH_BYTES;
-        // The next batch starts just after the last key of this one.
         start.clone_from(last);
         start.push(0);
         engine
@@ -1162,7 +866,6 @@ fn clear_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<(), Storag
     }
 }
 
-/// Writes a restore batch of `realm`'s rows and empties it.
 fn put_rows(
     engine: &dyn StorageEngine,
     realm: Option<&RealmId>,
@@ -1179,65 +882,16 @@ fn put_rows(
     Ok(())
 }
 
-/// Blocking: apply a Raft snapshot in-place through the live engine.
-///
-/// Clears every live key for every realm currently present on disk (memtable
-/// and SST files), then replays the snapshot's rows via `put_batch`, reading
-/// them from `stream` one at a time, then writes `meta_rows` (this node's
-/// applied state). Both phases write batches of at most
-/// [`RESTORE_BATCH_ROWS`] rows or [`RESTORE_BATCH_BYTES`] bytes, so the
-/// restore's memory does not grow with the store.
-/// Because this operates on the same engine that the server reads through
-/// (the `inner` handle from `build_clustered`), all reads via the server's
-/// original `Arc` immediately observe the post-snapshot state — no pointer
-/// swap required.
-///
-/// Phase 1 uses [`StorageEngine::list_realms`] to discover on-disk realms
-/// rather than an in-memory set the state machine fills as it applies.  This
-/// fixes the HEA-2131 regression: such a set is never persisted, so a restarted
-/// follower's was always empty and the previous approach left stale keys from
-/// realms the leader deleted during the follower's downtime.
-///
-/// [`HearthSnapshotBuilder`] enumerates from the same call, so build and
-/// install always agree on which realms exist (audit 2026-08-28 §4.9#3).
-///
-/// The process-local `OPEN_DIRS` guard and the OS-level advisory `LOCK` file
-/// remain continuous across the install, so the exclusive lock is never
-/// released (HEA-2126 bugs 1–3).
-///
-/// # Crash safety
-///
-/// An in-place restore is not atomic across a crash. The caller writes the
-/// `SNAPSHOT_RESTORE_IN_PROGRESS` marker
-/// ([`StorageEngine::begin_snapshot_restore`]) first, and [`restore_and_keep`]
-/// removes it once the restore is done and its file kept. A process stopped
-/// in between leaves the marker on disk: a plain
-/// [`EmbeddedStorageEngine::open`] refuses the store
-/// ([`crate::storage::StorageError::TornSnapshotRestore`]) rather than serve
-/// mixed data, and [`open_storage`] runs this restore again from the same
-/// file (#982). The
-/// restore only ever writes the snapshot's state, so running it again
-/// from the start, on a store it left torn, ends in the same state.
-///
-/// Note: the directory-swap this replaces was also not crash-atomic — the OS
-/// advisory lock file was moved with `data_dir` and immediately unlinked,
-/// leaving the directory unprotected after any install (HEA-2126 bug 3).
 fn restore_snapshot_in_place<R: Read>(
     engine: &dyn StorageEngine,
     mut stream: StreamReader<R>,
     meta_rows: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<(), StorageError<u64>> {
-    // Phase 1: delete all live keys for every realm currently on disk.
-    //
-    // `list_realms` enumerates from the live engine (memtable + SST files), so
-    // it correctly clears stale data on a restarted follower (HEA-2131).  The
-    // snapshot builder enumerates from the same call (audit §4.9#3).
     let on_disk_realms = engine.list_realms().map_err(to_write_err)?;
     for realm_id in &on_disk_realms {
         clear_realm(engine, realm_id)?;
     }
 
-    // Phase 2: replay the snapshot data, then this node's applied state.
     let mut realm: Option<RealmId> = None;
     let mut rows = Vec::new();
     let mut bytes = 0;
@@ -1263,16 +917,6 @@ fn restore_snapshot_in_place<R: Read>(
     Ok(())
 }
 
-/// Blocking: with the restore marker in place, restores the store from the
-/// snapshot file at `path` (read through `stream`, META `meta`), keeps the
-/// file as this node's snapshot, and only then removes the marker.
-///
-/// The snapshot's applied state is persisted inside the restore, so a node
-/// that restarts after an install resumes from it instead of replaying from
-/// index 0. The file is kept before the marker goes (design decision 7): a
-/// node whose marker is gone always holds the file of the snapshot it
-/// installed, and a node whose marker is still there always holds the file
-/// to finish the install from.
 fn restore_and_keep<R: Read>(
     engine: &dyn StorageEngine,
     store: &SnapshotStore,
@@ -1289,14 +933,10 @@ fn restore_and_keep<R: Read>(
     }
     restore_snapshot_in_place(engine, stream, &meta_rows)?;
     let stored = store.keep(path, meta).map_err(io_write_err)?;
-    // Remove the marker: the restore completed cleanly.
     engine.complete_snapshot_restore().map_err(to_write_err)?;
     Ok(stored)
 }
 
-/// Blocking: finishes, from its file, the install of the snapshot whose
-/// META `wanted` accepts. The marker is written first unless `torn`
-/// (a restore that already began, whose marker is in place).
 fn finish_install_from_file(
     engine: &dyn StorageEngine,
     store: &SnapshotStore,
@@ -1321,9 +961,6 @@ fn finish_install_from_file(
     Ok(())
 }
 
-/// Blocking: the [`crate::storage::RestoreFinisher`] of [`open_storage`].
-/// Runs the torn restore of `snapshot_id` again from the snapshot's file,
-/// still received or already kept (#982).
 fn finish_torn_install(engine: &EmbeddedStorageEngine, snapshot_id: &str) -> Result<(), String> {
     let store = SnapshotStore::open(engine.sealed_files(), engine.data_dir())
         .map_err(|e| format!("the snapshot directory does not open: {e}"))?;
@@ -1343,9 +980,6 @@ fn finish_torn_install(engine: &EmbeddedStorageEngine, snapshot_id: &str) -> Res
         .map_err(|e| format!("the restore from {} failed: {e}", path.display()))
 }
 
-/// Blocking: finishes the install of the snapshot whose last log ID is
-/// `purged`, for a node whose log is purged past its applied state
-/// ([`HearthStateMachine::open`]). Does nothing without such a file.
 fn finish_install_behind_log(
     engine: &EmbeddedStorageEngine,
     purged: LogId<u64>,
@@ -1366,29 +1000,12 @@ fn finish_install_behind_log(
     finish_install_from_file(engine, &store, &path, meta, false)
 }
 
-/// Opens the storage of a cluster node at start-up (`hearth serve` in
-/// cluster mode).
-///
-/// A store a stopped process left in the middle of a snapshot restore
-/// (the `SNAPSHOT_RESTORE_IN_PROGRESS` marker is in place) is restored
-/// again from the snapshot file the node received, which a start never
-/// removes before this runs, then opened (#982). Blocking file and storage
-/// I/O.
-///
-/// # Errors
-///
-/// As [`EmbeddedStorageEngine::open_with_fs`], and
-/// [`crate::storage::StorageError::TornSnapshotRestore`] when no whole file
-/// of the snapshot is on disk or the restore fails: the store stays torn
-/// and refused.
 pub fn open_storage(
     config: crate::storage::StorageConfig,
     fs: Arc<dyn crate::storage::Fs>,
 ) -> Result<EmbeddedStorageEngine, crate::storage::StorageError> {
     EmbeddedStorageEngine::open_finishing_restore(config, fs, &finish_torn_install)
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 #[path = "state_machine_install_fence.rs"]
@@ -1479,8 +1096,6 @@ mod tests {
         HearthStateMachine::new(Arc::new(engine)).expect("state machine")
     }
 
-    /// Sends `snap` to `to` the way openraft does: into the file `to` opens
-    /// for receiving, in 4 MiB chunks, then `shutdown` (which checks it).
     #[allow(clippy::unwrap_used)]
     pub(super) async fn transfer(
         to: &mut HearthStateMachine,
@@ -1510,7 +1125,6 @@ mod tests {
         }
     }
 
-    /// Sends `snap` to `to` and installs it there.
     async fn install_received(
         to: &mut HearthStateMachine,
         snap: Snapshot<HearthRaftConfig>,
@@ -1526,7 +1140,6 @@ mod tests {
         to.install_snapshot(&snap.meta, snap.snapshot).await
     }
 
-    /// The bytes of a snapshot file opened to send.
     #[allow(clippy::unwrap_used)]
     pub(super) async fn snapshot_bytes(file: &mut SnapshotFile) -> Vec<u8> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -1536,7 +1149,6 @@ mod tests {
         out
     }
 
-    /// The rows of a snapshot file opened to send, as (realm, key, value).
     #[allow(clippy::unwrap_used)]
     pub(super) async fn snapshot_rows(file: &mut SnapshotFile) -> Vec<(RealmId, Vec<u8>, Vec<u8>)> {
         let bytes = snapshot_bytes(file).await;
@@ -1552,10 +1164,6 @@ mod tests {
         rows
     }
 
-    // ── Put / Delete / Batch ──────────────────────────────────────────────────
-
-    /// Task 1.7: each apply tells the read gate its applied index, which
-    /// completes a contact waiting for the leader's commit index.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn an_apply_completes_a_contact_waiting_for_its_commit_index() {
@@ -1574,8 +1182,6 @@ mod tests {
         assert!(gate.allows_at(now), "applied: the contact counts");
     }
 
-    /// §4.9#4: a record and the removal of its old index must reach every node
-    /// in ONE log entry, or a follower can apply half of them.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn write_batch_command_applies_puts_and_deletes_together() {
@@ -1604,8 +1210,6 @@ mod tests {
         assert_eq!(sm.engine.get(&realm, b"old").unwrap(), None);
     }
 
-    /// `IncrementU64` computes the successor at apply time and returns it, so
-    /// two proposals of the same increment receive two distinct values.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn increment_command_returns_successive_values() {
@@ -1633,15 +1237,6 @@ mod tests {
         );
     }
 
-    /// A counter (or sidecar) row that does not decode is REPAIRED, the same
-    /// way on every node (M5): the counter and its sidecar are set to the
-    /// entry's log index — every value ever handed out is at most the index of
-    /// the entry that produced it, so the repaired value is still greater than
-    /// all of them — and the entry succeeds with that value. It used to be
-    /// refused, leaving the corrupted row in place so every later increment
-    /// (every control-epoch bump) was refused too and control propagation
-    /// silently stopped. A fatal storage error would instead halt the state
-    /// machine and fail again on every restart.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn an_undecodable_counter_is_repaired_to_the_entry_index() {
@@ -1657,7 +1252,6 @@ mod tests {
             }),
         };
         let value = |r: &HearthLogResponse| crate::storage::decode_u64_counter(Some(&r.payload));
-        // A corrupted counter, and a good counter with a corrupted sidecar.
         sm.engine.put(&realm, b"ctr", b"bad").unwrap();
         sm.engine.put(&realm, b"ok", &3_u64.to_le_bytes()).unwrap();
         sm.engine
@@ -1703,12 +1297,6 @@ mod tests {
         );
     }
 
-    /// An entry can be applied twice — a node installing a snapshot re-applies
-    /// the entries after its declared index, whose effects the snapshot's data
-    /// may already hold (and, before the applied index was persisted, every
-    /// restart re-applied the log). Re-applying an `IncrementU64` must not
-    /// count it twice, or that node's control epoch would run ahead of every
-    /// other node's.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_replayed_increment_is_not_counted_twice() {
@@ -1728,8 +1316,6 @@ mod tests {
         sm.apply([incr(1), incr(2)]).await.unwrap();
         drop(sm);
 
-        // Restart: a fresh state machine over the same data, fed the same
-        // committed entries again, then one new entry.
         let mut sm = open_sm(&data);
         sm.apply([incr(1), incr(2)]).await.unwrap();
         let fresh = sm.apply([incr(3)]).await.unwrap();
@@ -1827,11 +1413,6 @@ mod tests {
         assert_eq!(last.unwrap().index, 5);
     }
 
-    // ── Snapshot round-trip ───────────────────────────────────────────────────
-
-    /// A snapshot install copies every key of a realm, the counter key
-    /// included. The installed node's kept user count must match the users
-    /// it then holds, whatever it held before (#644).
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn snapshot_install_leaves_an_exact_user_count() {
@@ -1890,7 +1471,6 @@ mod tests {
         let data_dir_a = dir_a.path().join("data");
         let data_dir_b = dir_b.path().join("data");
 
-        // Node A: build data and take a snapshot.
         let snapshot = {
             let mut sm_a = open_sm(&data_dir_a);
             let realm = make_realm();
@@ -1914,12 +1494,9 @@ mod tests {
             builder.build_snapshot().await.unwrap()
         };
 
-        // Node B: install the snapshot then verify key-space matches.
         let mut sm_b = open_sm(&data_dir_b);
         install(&mut sm_b, snapshot).await.unwrap();
 
-        // Snapshot correctness: same realms on disk and same entries for each realm.
-        // (The meta realm holds node B's own applied-state rows, not data.)
         let installed_realms: Vec<_> = sm_b
             .engine
             .list_realms()
@@ -1979,13 +1556,6 @@ mod tests {
         assert!(sm.get_current_snapshot().await.unwrap().is_some());
     }
 
-    /// A leader serves lagging followers the snapshot it BUILT, not only one
-    /// it installed. The builder returned the snapshot to openraft and kept
-    /// nothing, so `get_current_snapshot` answered `None` on every node that
-    /// had never installed one — and a leader that had purged its log (as it
-    /// does after every snapshot) failed with "snapshot not found" as soon as
-    /// a follower needed it, which openraft treats as a fatal storage error:
-    /// the leader's Raft core stopped.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn get_current_snapshot_returns_the_snapshot_this_node_built() {
@@ -2020,9 +1590,6 @@ mod tests {
         );
     }
 
-    // ── File-backed snapshots (cluster-file-snapshots) ───────────────────────
-
-    /// Every key of `realm` on `sm`'s engine.
     #[allow(clippy::unwrap_used)]
     fn keys_of(sm: &HearthStateMachine, realm: &RealmId) -> Vec<Vec<u8>> {
         sm.engine
@@ -2034,8 +1601,6 @@ mod tests {
             .collect()
     }
 
-    /// #818: the build read the live engine, so entries applied while it ran
-    /// reached the snapshot although its META declared an earlier index.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_snapshot_holds_the_state_at_its_index_only() {
@@ -2051,7 +1616,6 @@ mod tests {
         .await
         .unwrap();
         let mut builder = sm.get_snapshot_builder().await;
-        // Applied after openraft asked for the builder, before it ran.
         sm.apply([make_put_entry(
             2,
             realm.clone(),
@@ -2146,9 +1710,6 @@ mod tests {
         }
     }
 
-    /// S1, "A conditional write after the snapshot point": a follower that
-    /// installs the snapshot of index N and then applies entry N+1 answers
-    /// as the leader did.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_conditional_write_after_the_snapshot_point_answers_alike() {
@@ -2181,7 +1742,6 @@ mod tests {
         assert_eq!(on_follower[0].success, on_leader[0].success);
     }
 
-    /// S3: no snapshot file holds a store value in plaintext.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn snapshot_files_hold_no_plaintext() {
@@ -2229,8 +1789,6 @@ mod tests {
         }
     }
 
-    /// S4: a changed byte fails the transfer, the store is unchanged, and
-    /// the same snapshot sent again installs.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_corrupted_transfer_is_refused_and_can_be_sent_again() {
@@ -2288,8 +1846,6 @@ mod tests {
         assert_eq!(keys_of(&follower, &realm), vec![b"new".to_vec()]);
     }
 
-    /// A received file the install cannot use is removed, not left to hold
-    /// the disk until the next restart.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_failed_install_leaves_no_received_file() {
@@ -2315,7 +1871,6 @@ mod tests {
         let snaps = follower.join(super::super::snapshot_store::DIR_NAME);
         let mut sm_b = open_sm(&follower);
         let snap = transfer(&mut sm_b, snap).await;
-        // The checked file changes on disk before the install reads it.
         let recv: Vec<_> = std::fs::read_dir(&snaps)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -2334,8 +1889,6 @@ mod tests {
         );
     }
 
-    /// A leader state machine in `dir` with 100 rows in `realm`, and its
-    /// snapshot.
     #[allow(clippy::unwrap_used)]
     async fn leader_snapshot(
         dir: &std::path::Path,
@@ -2357,9 +1910,6 @@ mod tests {
         (sm, snap)
     }
 
-    /// A restore that stops after its marker is in place (here the disk is
-    /// full; in production the process is killed) keeps the received file,
-    /// and the next start finishes the install from it (#982).
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_restore_cut_short_is_finished_by_the_next_start() {
@@ -2379,7 +1929,6 @@ mod tests {
         );
         let mut sm_b = HearthStateMachine::new(Arc::clone(&engine)).unwrap();
         let snap = transfer(&mut sm_b, snap).await;
-        // Room for the marker, not for the rows.
         fs.set_space(256);
         assert!(install_received(&mut sm_b, snap).await.is_err());
         assert_ne!(fs.refused_writes(), 0, "the restore ran out of space");
@@ -2405,11 +1954,6 @@ mod tests {
         );
     }
 
-    /// openraft purges the log for a snapshot install while the state
-    /// machine installs it (openraft 0.9 `install_full_snapshot`). A node
-    /// killed in between, before the restore began, starts with its applied
-    /// state behind its purged log. Opening it finishes the install from the
-    /// received file (#982).
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn a_start_behind_the_purged_log_finishes_the_install() {
@@ -2421,7 +1965,6 @@ mod tests {
         let follower = dir.path().join("b");
         let mut sm_b = open_sm(&follower);
         let received = transfer(&mut sm_b, snap).await;
-        // Killed here: the received file stays where it is.
         let (part, _) = received.snapshot.take_received().unwrap();
         drop(sm_b);
         assert!(part.exists());
@@ -2472,8 +2015,6 @@ mod tests {
         assert_eq!(keys_of(&sm_b, &realm), vec![b"old".to_vec()]);
     }
 
-    /// The restore clears and writes in batches: more rows than one batch
-    /// holds, on both sides, still end in exactly the snapshot's rows.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn an_install_across_many_batches_leaves_exactly_the_snapshot() {
@@ -2514,16 +2055,6 @@ mod tests {
         assert_eq!(keys_of(&sm_b, &realm), expected);
     }
 
-    // ── HEA-2131 regression pins ──────────────────────────────────────────────
-
-    /// Audit 2026-08-28 §4.9#3: snapshot build and snapshot install must
-    /// enumerate realms from the same source.
-    ///
-    /// Install clears every realm `list_realms()` reports on disk, then replays
-    /// only the realms the payload carries.  While build enumerated the
-    /// in-memory `known_realms` set, a leader that restarted — the set is never
-    /// persisted — built a snapshot that omitted every realm on its own disk.
-    /// Installing that snapshot deleted those realms from every follower.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn snapshot_build_includes_realm_this_node_never_applied() {
@@ -2531,8 +2062,6 @@ mod tests {
         let dir_b = tempdir().unwrap();
         let realm = make_realm();
 
-        // Restarted leader: the realm's data is already on disk, but the freshly
-        // constructed state machine has applied nothing, so `known_realms` is empty.
         let config = StorageConfig::dev(dir_a.path().join("data"));
         let leader_engine: Arc<EmbeddedStorageEngine> =
             Arc::new(EmbeddedStorageEngine::open(config).expect("open engine"));
@@ -2543,7 +2072,6 @@ mod tests {
         let mut builder = sm_a.get_snapshot_builder().await;
         let snapshot = builder.build_snapshot().await.unwrap();
 
-        // Follower: install that snapshot and check the realm reached it.
         let mut sm_b = open_sm(dir_b.path().join("data").as_path());
         install(&mut sm_b, snapshot).await.unwrap();
 
@@ -2555,13 +2083,6 @@ mod tests {
         );
     }
 
-    /// Regression pin for HEA-2131 (restart path): a follower that restarts and
-    /// then receives a snapshot must clear on-disk data for realms absent from the
-    /// snapshot, even though the fresh state machine has applied nothing.
-    ///
-    /// Before the fix, Phase 1 of `restore_snapshot_in_place` iterated an
-    /// in-memory realm set (empty after restart), skipped the delete loop
-    /// entirely, and left stale keys permanently on disk.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn snapshot_install_clears_ondisk_realms_absent_from_snapshot() {
@@ -2569,7 +2090,6 @@ mod tests {
         let data_dir = dir.path().join("data");
         let realm = make_realm();
 
-        // Leader's snapshot: realm contains ONLY `keep`.
         let snap = {
             let dir_a = tempdir().unwrap();
             let mut sm_a = open_sm(dir_a.path().join("data").as_path());
@@ -2585,8 +2105,6 @@ mod tests {
             builder.build_snapshot().await.unwrap()
         };
 
-        // Restarted follower: data already on disk, freshly constructed state
-        // machine, so it has applied nothing.
         let config = StorageConfig::dev(data_dir.clone());
         let inner: Arc<EmbeddedStorageEngine> =
             Arc::new(EmbeddedStorageEngine::open(config).expect("open engine"));
@@ -2618,13 +2136,6 @@ mod tests {
         );
     }
 
-    /// Regression pin for HEA-2131 (no-restart path): a realm written directly to
-    /// the engine, bypassing `apply`, must be cleared when a snapshot that omits
-    /// that realm is installed.
-    ///
-    /// This covers the same root cause as the restart pin above but without a
-    /// process restart: `apply` was never called for the stale realm, rather than
-    /// the state machine having been freshly constructed.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn snapshot_install_clears_realm_never_applied_by_this_node() {
@@ -2633,7 +2144,6 @@ mod tests {
         let realm_stale = make_realm();
         let realm_snap = make_realm();
 
-        // Snapshot includes only realm_snap.
         let snap = {
             let dir_a = tempdir().unwrap();
             let mut sm_a = open_sm(dir_a.path().join("data").as_path());
@@ -2649,8 +2159,6 @@ mod tests {
             builder.build_snapshot().await.unwrap()
         };
 
-        // Fresh state machine whose engine already has data for realm_stale written
-        // directly (not via apply), so this node never saw the stale realm.
         let config = StorageConfig::dev(data_dir.clone());
         let inner: Arc<EmbeddedStorageEngine> =
             Arc::new(EmbeddedStorageEngine::open(config).expect("open engine"));
@@ -2677,33 +2185,18 @@ mod tests {
         );
     }
 
-    // ── HEA-2126 regression pins ──────────────────────────────────────────────
-
-    /// Bug 2 pin: reads through the **original** `Arc<EmbeddedStorageEngine>`
-    /// (the `inner` handle held by the server, mirroring `build_clustered`)
-    /// must observe the snapshot data after install.
-    ///
-    /// Before the fix, `install_snapshot` replaced `self.engine` with a new
-    /// Arc pointing at a freshly-opened (now separate) engine, while the
-    /// server's original Arc still pointed at the pre-snapshot directory.
-    /// Any read routed through `ClusterEngine::inner` would silently return
-    /// stale data (or worse, data from a deleted directory).
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn snapshot_install_visible_through_original_arc() {
-        // Simulate the production topology: the server holds Arc<EmbeddedStorageEngine>
-        // (inner) and the state machine holds Arc::clone(&inner) cast to dyn StorageEngine.
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let config = StorageConfig::dev(data_dir.clone());
         let inner: Arc<EmbeddedStorageEngine> =
             Arc::new(EmbeddedStorageEngine::open(config).expect("open engine"));
 
-        // State machine wraps the same object — mirrors build_clustered.
         let mut sm = HearthStateMachine::new(Arc::clone(&inner)).expect("state machine");
         let realm = make_realm();
 
-        // Build a snapshot from a separate node (different data).
         let snap = {
             let dir_a = tempdir().unwrap();
             let mut sm_a = open_sm(dir_a.path().join("data").as_path());
@@ -2721,7 +2214,6 @@ mod tests {
 
         install(&mut sm, snap).await.unwrap();
 
-        // Reads through the ORIGINAL Arc must see the snapshot data.
         let via_inner = inner.get(&realm, b"snap_key").unwrap();
         assert_eq!(
             via_inner,
@@ -2730,13 +2222,6 @@ mod tests {
         );
     }
 
-    /// Bug 3 pin: the `data_dir` exclusive lock must remain held after a
-    /// snapshot install.
-    ///
-    /// Before the fix, the rename sequence moved the locked `LOCK` inode to a
-    /// backup directory and unlinked it, silently releasing the exclusive lock.
-    /// A second process (or a second in-process open) could then acquire the
-    /// lock and open the same directory concurrently.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
     async fn data_dir_lock_held_after_snapshot_install() {
@@ -2759,16 +2244,12 @@ mod tests {
 
         install(&mut sm, snap).await.unwrap();
 
-        // The exclusive lock on data_dir must still be held — a second open
-        // on the same directory must return AlreadyLocked.
         let result = EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone()));
         assert!(
             matches!(result, Err(StorageError::AlreadyLocked { .. })),
             "data_dir must remain exclusively locked after snapshot install; got: {result:?}"
         );
     }
-
-    // ── Concurrent reads during snapshot ─────────────────────────────────────
 
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
@@ -2783,15 +2264,9 @@ mod tests {
             .await
             .unwrap();
 
-        // Clone the engine so a "concurrent reader" can access it.
         let engine_for_reader = Arc::clone(&sm.engine);
         let realm_for_reader = realm.clone();
 
-        // The reader runs concurrently with the snapshot build and must observe
-        // every already-committed pair with its exact value — a snapshot build
-        // must not block, corrupt, or transiently hide committed reads. Collect
-        // and return the observed values so the guarantee is actually asserted
-        // (the previous `let _ = ...` discarded them, so the read was a no-op).
         let read_handle = tokio::spawn(async move {
             pairs
                 .iter()
@@ -2813,24 +2288,13 @@ mod tests {
             );
         }
 
-        // Snapshot must include all pairs.
         let mut file = snap.snapshot;
         assert_eq!(snapshot_rows(&mut file).await.len(), 20);
     }
 
-    // ── Follower revoked-JTI projection (audit 2026-08-28 §4.16#5) ────────────
-
-    /// An `oauth:revjti:` write applied by the state machine must reach the
-    /// node-local revoked-JTI projection without a restart.
-    ///
-    /// On a follower, a sessionless-token revocation arrives only as this raw
-    /// storage write. The projection (`revoked_jti_cache`) was populated once
-    /// at startup and updated only by the node's own API handlers, so a token
-    /// revoked on the leader stayed valid on every follower until that
-    /// follower restarted.
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
-    #[allow(clippy::too_many_lines)] // engines + scope + client + token + follower checks
+    #[allow(clippy::too_many_lines)]
     async fn applied_revjti_put_reaches_follower_projection() {
         use crate::audit::{AuditEngine, EmbeddedAuditEngine};
         use crate::core::{Clock, FakeClock, Timestamp};
@@ -2865,8 +2329,6 @@ mod tests {
             .expect("identity engine")
         };
 
-        // The "leader" seeds the shared replicated state and mints a
-        // sessionless client-credentials token.
         let leader = mk_identity();
         let realm = leader
             .create_realm(&CreateRealmRequest {
@@ -2875,9 +2337,6 @@ mod tests {
             })
             .expect("create realm");
         let realm_id = realm.id().clone();
-        // The scope registry refuses a scope the realm does not define. The
-        // registry lives in the shared replicated storage, so any RBAC engine
-        // over it can declare `read`.
         crate::rbac::EmbeddedRbacEngine::new(
             Arc::clone(&storage),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2923,18 +2382,12 @@ mod tests {
         let claims = decode_claims_unverified(&token).expect("decode");
         let jti = claims.jti.clone().expect("sessionless token carries jti");
 
-        // The "follower": a second engine over the same replicated storage,
-        // built before the revocation — its startup scan sees no revocation.
         let follower = Arc::new(mk_identity());
         assert!(
             follower.validate_token(&realm_id, &token).is_ok(),
             "sanity: the follower must accept the token before revocation"
         );
 
-        // The leader's revocation reaches the follower as a raw replicated
-        // write applied by the state machine — same key and value the revoke
-        // handler writes. Observer wiring mirrors `build_clustered` + the
-        // server composition root: slot first, observer registered later.
         let observer_slot: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>> =
             Arc::new(OnceLock::new());
         let mut sm = HearthStateMachine::with_observer_slot(
@@ -2964,9 +2417,6 @@ mod tests {
     }
 }
 
-/// H1: a node restarts after its Raft log was purged, because the state
-/// machine's applied state is persisted with every applied entry and returned
-/// on startup — openraft then replays only what was never applied.
 #[cfg(test)]
 mod restart_tests {
     #![allow(clippy::unwrap_used)]
@@ -3039,8 +2489,6 @@ mod restart_tests {
         Arc::new(EmbeddedStorageEngine::open(StorageConfig::dev(dir.join("data"))).unwrap())
     }
 
-    /// One node "life": the entries are appended to the log, committed, and
-    /// applied; then the log is purged through `purge_to`.
     async fn first_life(
         dir: &std::path::Path,
         entries: Vec<Entry<HearthRaftConfig>>,
@@ -3057,7 +2505,6 @@ mod restart_tests {
         }
     }
 
-    /// The real startup path: `Raft::new` runs exactly this.
     async fn restart(dir: &std::path::Path) -> (HearthStateMachine, Option<LogId<u64>>) {
         let mut log = HearthLogStore::open(&dir.join("raft.db")).unwrap();
         let mut sm = HearthStateMachine::new(engine(dir)).unwrap();
@@ -3068,9 +2515,6 @@ mod restart_tests {
         (sm, state.committed)
     }
 
-    /// The reviewer's probe: append 0..9, commit 9, purge to 5, restart. It
-    /// used to fail with "Failed to get log entries, expected index: [0, 10),
-    /// got [Some(6), Some(9))" — openraft replayed from index 0.
     #[tokio::test]
     async fn a_node_restarts_after_its_log_was_purged() {
         let dir = tempdir().unwrap();
@@ -3097,10 +2541,6 @@ mod restart_tests {
         assert_eq!(sm.engine.get(&realm, b"k9").unwrap(), Some(b"v".to_vec()));
     }
 
-    /// M4's probe through the real restart: `Put(7)` on a counter key, then two
-    /// increments. A restart used to replay all three (nothing was persisted):
-    /// the Put reset the counter to 7 and the sidecar made both increments
-    /// "replays" — the counter went backwards from 9 to 7.
     #[tokio::test]
     async fn a_restart_does_not_replay_applied_entries() {
         let dir = tempdir().unwrap();
@@ -3125,12 +2565,6 @@ mod restart_tests {
         );
     }
 
-    /// M4 without a restart: a node installing a snapshot re-applies the
-    /// entries after the snapshot's declared index, and the snapshot's data may
-    /// already include them (it is scanned while the state machine keeps
-    /// applying). A `Put` on a counter key re-applied there must move the
-    /// sidecar with it, or the increments after it read as replays and the
-    /// counter goes backwards.
     #[tokio::test]
     async fn a_reapplied_put_on_a_counter_moves_its_sidecar() {
         let dir = tempdir().unwrap();
@@ -3153,8 +2587,6 @@ mod restart_tests {
         );
     }
 
-    /// A snapshot install persists the snapshot's applied state, so a node
-    /// that restarts right after installing one does not replay from zero.
     #[tokio::test]
     async fn a_snapshot_install_persists_the_applied_state() {
         let leader_dir = tempdir().unwrap();
@@ -3192,10 +2624,6 @@ mod restart_tests {
         assert_eq!(stored_membership.log_id().map(|l| l.index), Some(0));
     }
 
-    /// cluster-membership-changes 2.3: a removed node ID lands in the
-    /// replicated retired-ID set, which a snapshot carries to a follower and
-    /// a restart reloads from storage (the log is purged, so nothing could
-    /// be replayed).
     #[tokio::test]
     async fn a_retired_node_id_survives_a_snapshot_install_and_a_restart() {
         let leader_dir = tempdir().unwrap();

@@ -1,19 +1,3 @@
-//! Where a node keeps its Raft snapshots (`cluster-file-snapshots`, design
-//! decision 3).
-//!
-//! All files are in `{data_dir}/raft-snapshots/`, named with local UUIDs only
-//! (never the leader's snapshot id):
-//!
-//! - `build-<uuid>.part`: a snapshot this node is building;
-//! - `recv-<uuid>.part`: a snapshot this node is receiving;
-//! - `snap-<uuid>.snap`: a finished snapshot, synced before its rename, with
-//!   the directory synced after it.
-//!
-//! The node keeps one `snap-*` file. A file replaced in the slot is unlinked
-//! when the last sender drops it; a file still current at shutdown stays for
-//! the next start, which keeps the newest one that checks and deletes the rest
-//! ([`SnapshotStore::recover`]).
-
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +10,6 @@ use crate::cluster::snapshot_file::remove_file_off_runtime;
 use crate::cluster::snapshot_stream::{self, Meta, StreamReader};
 use crate::storage::{SealedFiles, SEALED_CHUNK_LEN};
 
-/// The directory, under the data directory, that holds snapshot files.
 pub const DIR_NAME: &str = "raft-snapshots";
 
 const PART_SUFFIX: &str = ".part";
@@ -34,45 +17,34 @@ const RECV_PREFIX: &str = "recv-";
 const SNAP_PREFIX: &str = "snap-";
 const SNAP_SUFFIX: &str = ".snap";
 
-/// Whether `name` is a finished snapshot's (`snap-*.snap`).
 fn is_kept_name(name: &str) -> bool {
     name.starts_with(SNAP_PREFIX) && name.ends_with(SNAP_SUFFIX)
 }
 
-/// What a `.part` file is for (its name prefix).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Part {
-    /// A snapshot this node builds.
     Build,
-    /// A snapshot this node receives.
     Receive,
 }
 
-/// The snapshot directory of one node.
 #[derive(Clone)]
 pub(crate) struct SnapshotStore {
     files: SealedFiles,
     dir: PathBuf,
 }
 
-/// A finished snapshot file and its META.
 pub(crate) struct StoredSnapshot {
-    /// The snapshot's metadata (the META record of its stream).
     pub(crate) meta: Meta,
     path: PathBuf,
     store: SnapshotStore,
-    /// Set when a newer snapshot replaces this one: the file is unlinked when
-    /// the last holder drops it.
     retired: AtomicBool,
 }
 
 impl StoredSnapshot {
-    /// The file's path.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Marks the file for removal once nothing holds it.
     pub(crate) fn retire(&self) {
         self.retired.store(true, Ordering::Release);
     }
@@ -81,21 +53,12 @@ impl StoredSnapshot {
 impl Drop for StoredSnapshot {
     fn drop(&mut self) {
         if self.retired.load(Ordering::Acquire) {
-            // One unlink: a sender that opened the file keeps reading it.
             remove_file_off_runtime(self.store.files.fs(), self.path.clone());
         }
     }
 }
 
 impl SnapshotStore {
-    /// The snapshot directory under `data_dir`, created if missing. The
-    /// data directory is synced, so the new directory's entry survives a
-    /// power loss (a snapshot kept in it may be all a node with a purged log
-    /// has).
-    ///
-    /// # Errors
-    ///
-    /// Any error creating the directory or syncing the data directory.
     pub(crate) fn open(files: SealedFiles, data_dir: &Path) -> io::Result<Self> {
         let dir = data_dir.join(DIR_NAME);
         files.fs().create_dir_all(&dir)?;
@@ -103,12 +66,10 @@ impl SnapshotStore {
         Ok(Self { files, dir })
     }
 
-    /// The sealed files the snapshots are written with.
     pub(crate) fn files(&self) -> &SealedFiles {
         &self.files
     }
 
-    /// A new, unused path for a `.part` file.
     pub(crate) fn new_part(&self, part: Part) -> PathBuf {
         let prefix = match part {
             Part::Build => "build-",
@@ -118,14 +79,6 @@ impl SnapshotStore {
             .join(format!("{prefix}{}{PART_SUFFIX}", uuid::Uuid::new_v4()))
     }
 
-    /// Renames the synced `.part` file at `part` to a new `snap-*` name and
-    /// syncs the directory, so the file survives a crash under its new name.
-    /// A `snap-*` file is kept already (a start finishing an install that a
-    /// crash stopped after the rename, #982): it stays as it is.
-    ///
-    /// # Errors
-    ///
-    /// Any error renaming the file or syncing the directory.
     pub(crate) fn keep(&self, part: &Path, meta: Meta) -> io::Result<Arc<StoredSnapshot>> {
         if part
             .file_name()
@@ -152,7 +105,6 @@ impl SnapshotStore {
         }
     }
 
-    /// Removes the file at `path`, logging a failure other than "not found".
     pub(crate) fn discard(&self, path: &Path) {
         match self.files.fs().remove_file(path) {
             Ok(()) => {}
@@ -161,17 +113,6 @@ impl SnapshotStore {
         }
     }
 
-    /// At start-up: removes every `.part` file, keeps the newest `snap-*` file
-    /// that checks whole and whose META is at or below `applied`, and removes
-    /// the rest (design decision 3).
-    ///
-    /// A snapshot ahead of the applied state is never kept: openraft would
-    /// take the state machine to hold it.
-    ///
-    /// # Errors
-    ///
-    /// Any error listing the directory. A file that does not check is
-    /// removed with a warning, not reported.
     pub(crate) fn recover(
         &self,
         applied: Option<LogId<u64>>,
@@ -201,7 +142,6 @@ impl SnapshotStore {
                 }
             }
         }
-        // Newest first; the first that checks whole is kept.
         candidates.sort_by_key(|c| std::cmp::Reverse(c.0.last_log_id));
         let mut kept = None;
         for (meta, path) in candidates {
@@ -224,16 +164,6 @@ impl SnapshotStore {
         Ok(kept)
     }
 
-    /// A received (`recv-*.part`) or kept (`snap-*`) snapshot file whose
-    /// META `wanted` accepts and that checks whole, with its META.
-    ///
-    /// A start finishes an install a stopped process left unfinished from
-    /// it (#982), before [`Self::recover`] removes `.part` files. A file that
-    /// does not check is skipped with a warning; nothing is removed.
-    ///
-    /// # Errors
-    ///
-    /// Any error listing the directory.
     pub(crate) fn find(
         &self,
         wanted: impl Fn(&Meta) -> bool,
@@ -265,7 +195,6 @@ impl SnapshotStore {
         Ok(None)
     }
 
-    /// Reads the META of the snapshot file at `path`.
     fn read_meta(&self, path: &Path) -> io::Result<Meta> {
         let reader = self.files.open(path).map_err(io::Error::other)?;
         Ok(
@@ -275,14 +204,11 @@ impl SnapshotStore {
         )
     }
 
-    /// Reads the whole snapshot file at `path` and checks it.
     pub(crate) fn verify(&self, path: &Path) -> io::Result<snapshot_stream::Summary> {
         let reader = self.files.open(path).map_err(io::Error::other)?;
         snapshot_stream::verify(BufReader::with_capacity(SEALED_CHUNK_LEN, reader))
     }
 }
-
-// ── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -310,7 +236,6 @@ mod tests {
         SnapshotStore::open(SealedFiles::for_tests(dir), dir).unwrap()
     }
 
-    /// Writes a finished snapshot for `index` and keeps it.
     fn write_snap(store: &SnapshotStore, index: u64) -> Arc<StoredSnapshot> {
         let part = store.new_part(Part::Build);
         let writer = store.files().create(&part).unwrap();
@@ -333,7 +258,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = store(dir.path());
         let kept = write_snap(&s, 10);
-        drop(kept); // not retired: shutdown keeps it
+        drop(kept);
         let again = store(dir.path())
             .recover(Some(log_id(10)))
             .unwrap()
@@ -348,7 +273,6 @@ mod tests {
         for i in [5, 10, 20] {
             drop(write_snap(&s, i));
         }
-        // A leftover part file and a corrupt newer snapshot.
         std::fs::write(s.new_part(Part::Receive), b"partial").unwrap();
         let bad = write_snap(&s, 15);
         let bad_path = bad.path().to_path_buf();
@@ -358,7 +282,6 @@ mod tests {
         raw[last] ^= 1;
         std::fs::write(&bad_path, raw).unwrap();
 
-        // Applied at 17: 20 is ahead, 15 is corrupt, 10 is kept.
         let kept = s.recover(Some(log_id(17))).unwrap().unwrap();
         assert_eq!(kept.meta, meta(10));
         let left = names(dir.path());
@@ -390,8 +313,6 @@ mod tests {
         assert!(!path.exists(), "the last holder's drop removes it");
     }
 
-    /// Power loss after the first start must not lose the directory: its
-    /// entry in the data directory is synced.
     #[test]
     fn opening_the_store_syncs_its_directory_into_the_data_dir() {
         let dir = tempfile::tempdir().unwrap();
@@ -406,8 +327,6 @@ mod tests {
         );
     }
 
-    /// Unlinking a large file is blocking I/O: the last holder's drop on a
-    /// runtime thread hands the removal to the blocking pool.
     #[tokio::test(flavor = "current_thread")]
     async fn a_retired_snapshot_is_removed_off_the_runtime_thread() {
         let dir = tempfile::tempdir().unwrap();
@@ -428,8 +347,6 @@ mod tests {
         );
     }
 
-    /// Writes a finished snapshot for `index` as a received `.part` file,
-    /// not kept: an install was restoring from it.
     fn write_received(store: &SnapshotStore, index: u64) -> PathBuf {
         let part = store.new_part(Part::Receive);
         let writer = store.files().create(&part).unwrap();
@@ -438,9 +355,6 @@ mod tests {
         part
     }
 
-    /// A start finishes an interrupted install from the snapshot's file
-    /// (#982): it is found by its META, kept or still received, and only
-    /// when it checks whole. Finding removes nothing.
     #[test]
     fn find_returns_a_whole_file_by_its_meta() {
         let dir = tempfile::tempdir().unwrap();

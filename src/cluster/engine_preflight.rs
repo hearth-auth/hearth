@@ -1,16 +1,3 @@
-//! The promotion preflight (`cluster-membership-changes` design decision 3,
-//! task 2.10).
-//!
-//! Before a learner becomes a voter (a promote, or a replace that brings it
-//! in), the leader asks it over the `GetNodeInfo` peer RPC for its configured
-//! node ID, its cluster ID, its build version, and whether it could unwrap
-//! the system realm's global signing key with its own key-encryption key
-//! (KEK). The learner is ready only when all four match. The learner's side
-//! of the RPC is here too: [`ClusterEngine::local_node_info`].
-//!
-//! A child module of the engine, so it reads the engine's own storage and
-//! Raft handle. Not on the hot path: an operator call.
-
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -24,24 +11,14 @@ use crate::cluster::peer_identity::PeerRefusal;
 use crate::cluster::types::ClusterId;
 use crate::cluster::SigningKeyProbe;
 
-/// How long the leader waits for a learner's `GetNodeInfo` answer,
-/// connection included: one election timeout, as for the second metrics
-/// report a promote waits for.
 const NODE_INFO_WAIT: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX_MS);
 
-/// The preflight state of a cluster node. Absent in single-node mode.
 pub(super) struct Preflight {
-    /// Asks a learner about itself (the leader's side).
     client: NodeInfoClient,
-    /// Checks this node's KEK against the global signing key (the learner's
-    /// side). The identity layer installs it at start-up
-    /// ([`ClusterEngine::set_signing_key_probe`]); until then the node
-    /// answers [`SigningKeyCheck::NotChecked`].
     probe: OnceLock<Arc<dyn SigningKeyProbe>>,
 }
 
 impl Preflight {
-    /// The preflight state of a node whose peer clients `client` belongs to.
     pub(super) fn new(client: NodeInfoClient) -> Self {
         Self {
             client,
@@ -50,22 +27,14 @@ impl Preflight {
     }
 }
 
-/// What the leader expects a learner to report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Expected {
-    /// The node ID the learner was added under.
     node_id: u64,
-    /// The leader's cluster ID.
     cluster_id: Option<ClusterId>,
-    /// The leader's build version.
     build_version: &'static str,
 }
 
 impl ClusterEngine {
-    /// Installs the check this node answers `GetNodeInfo`'s KEK question
-    /// with (see [`SigningKeyProbe`]). Called by the server composition root
-    /// once the KEK is known. A no-op in single-node mode; a second call is
-    /// ignored with a warning.
     pub fn set_signing_key_probe(&self, probe: Arc<dyn SigningKeyProbe>) {
         if let Some(preflight) = &self.preflight {
             if preflight.probe.set(probe).is_err() {
@@ -74,12 +43,6 @@ impl ClusterEngine {
         }
     }
 
-    /// This node's answer to `GetNodeInfo`. The KEK check reads this node's
-    /// own storage, not gated by the read gate, on the blocking pool.
-    ///
-    /// # Errors
-    ///
-    /// A message in single-node mode, which has no peers to answer.
     pub(super) async fn local_node_info(&self) -> Result<NodeInfo, String> {
         let (Some(node_id), Some(preflight)) = (self.self_node_id, self.preflight.as_ref()) else {
             return Err("Raft not initialised".to_string());
@@ -102,10 +65,6 @@ impl ClusterEngine {
         })
     }
 
-    /// Runs the preflight on the learner a promote or a replace would make a
-    /// voter, once the leader counts it caught up, and records the outcome
-    /// in `leadership`. Any other request, a learner that is not caught up,
-    /// or a node that does not lead is returned as it came.
     pub(super) async fn preflight(
         &self,
         request: &MembershipRequest,
@@ -146,7 +105,6 @@ impl ClusterEngine {
         };
         let readiness = judge(&expected, &answer);
         if let Readiness::NotReady(reason) = readiness {
-            // The answer holds no secret: IDs, a version and a yes or no.
             match &answer {
                 Ok(info) => warn!(
                     node_id = target,
@@ -168,14 +126,6 @@ impl ClusterEngine {
     }
 }
 
-/// Whether a learner's `GetNodeInfo` answer lets it become a voter: its node
-/// ID, cluster ID and build version must be the expected ones, in that
-/// order, and it must have unwrapped the global signing key.
-///
-/// A learner that does not hold the key yet, has not checked it, or gives
-/// no answer is not ready yet ([`NotReady::NotCaughtUp`]): a later call may
-/// pass. A learner that refuses the call for another node ID or cluster ID
-/// fails that check; one that does not serve the RPC runs an older build.
 fn judge(expected: &Expected, answer: &Result<NodeInfo, NodeInfoFailure>) -> Readiness {
     let not = Readiness::NotReady;
     let info = match answer {
@@ -220,8 +170,6 @@ mod tests {
         }
     }
 
-    /// What learner 4 of cluster `A` on build 4.16.0 answers after it
-    /// unwrapped the key.
     fn good() -> NodeInfo {
         NodeInfo {
             node_id: 4,
@@ -235,9 +183,6 @@ mod tests {
         judge(&expected(), &Ok(info))
     }
 
-    /// Task 2.10: a learner that reports the node ID it was added under, the
-    /// leader's cluster ID and build version, and an unwrapped key is
-    /// ready; each wrong field fails its own check.
     #[test]
     fn each_preflight_check_fails_with_its_own_reason() {
         assert_eq!(judged(good()), Readiness::Ready);
@@ -294,9 +239,6 @@ mod tests {
         }
     }
 
-    /// The node ID is checked before the cluster, the cluster before the
-    /// build, and the build before the key, so the reason names the first
-    /// check that failed.
     #[test]
     fn the_first_failed_check_is_the_reason() {
         let all_wrong = NodeInfo {
@@ -327,8 +269,6 @@ mod tests {
         );
     }
 
-    /// A learner that has not got the key, or has not checked it, is not
-    /// ready yet: a later call may pass.
     #[test]
     fn a_learner_without_the_key_is_not_ready_yet() {
         for signing_key in [SigningKeyCheck::NotHeld, SigningKeyCheck::NotChecked] {
@@ -343,9 +283,6 @@ mod tests {
         }
     }
 
-    /// A refusal for another node ID or cluster fails that check, a node
-    /// that does not serve the RPC runs another build, and no answer is
-    /// not ready yet.
     #[test]
     fn a_failed_call_maps_to_the_check_it_shows() {
         let cases = [

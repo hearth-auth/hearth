@@ -1,10 +1,3 @@
-//! Raft peer gRPC server: listens for incoming RPCs from cluster peers,
-//! authenticates them via mutual TLS, and forwards to the local Raft node.
-//!
-//! The server is independent of the generic openraft `Raft<C, ...>` type by
-//! accepting an `Arc<dyn IncomingRpcDispatch>` — callers wire this up once the
-//! full Raft engine is initialised (see HEA-600).
-
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -34,50 +27,18 @@ use crate::cluster::rpc::{
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 use crate::config::ClusterConfig;
 
-// ── IncomingRpcDispatch ───────────────────────────────────────────────────────
-
-/// Dispatch interface for incoming peer RPCs.
-///
-/// Implemented by the Raft engine integration once a `openraft::Raft` handle
-/// is available. Until then, the server returns `UNAVAILABLE`.
 pub trait IncomingRpcDispatch: Send + Sync + 'static {
-    /// This node's cluster ID, or `None` while it has none (a pristine node).
     fn cluster_id(&self) -> Option<ClusterId>;
 
-    /// Where `node` stands in the membership this node holds: a voter or a
-    /// learner, not a member, retired, or unknown on a pristine node.
     fn peer_standing(&self, node: u64) -> PeerStanding;
 
-    /// Records that a leader RPC which passed the identity checks offers a
-    /// cluster ID to this node, which holds none. Called before Raft sees
-    /// the RPC: Raft may name that leader before the node holds the ID, and
-    /// from now on the node forwards no write until it does, since the
-    /// leader refuses a forwarded write that carries no cluster ID (#961).
     fn expect_cluster_id(&self);
 
-    /// Makes `id` this node's cluster ID unless it has one, durably, and
-    /// returns the one it holds afterwards. Called once Raft has accepted
-    /// the leader RPC that carried `id`, and before it is answered, so the
-    /// node never answers a leader before its cluster ID is on disk.
     fn adopt_cluster_id(
         &self,
         id: ClusterId,
     ) -> impl std::future::Future<Output = Result<ClusterId, String>> + Send;
 
-    /// Handle an `AppendEntries` RPC from the cluster leader.
-    ///
-    /// `leader_quorum_ack_age_ms` is the request's field of that name: how
-    /// long before sending it a quorum last acknowledged the leader (see
-    /// the read gate). `None` from a leader with none on record, or from an
-    /// older build. `follower_stamp_echo` is the request's echo of this
-    /// node's latest [`FollowerStamp`] the leader received, if any: the read
-    /// gate dates the contact from it (#957). `arrived` is when the request
-    /// arrived, before its identity check: no stamp of this node that the
-    /// request echoes can be later.
-    ///
-    /// The answer carries this node's stamp
-    /// ([`LeaderRpcAnswer::follower_stamp`]), which the leader echoes in its
-    /// next request.
     fn append_entries(
         &self,
         payload: &[u8],
@@ -86,94 +47,47 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
         arrived: Instant,
     ) -> impl std::future::Future<Output = Result<LeaderRpcAnswer, String>> + Send;
 
-    /// Handle a `Vote` RPC from a cluster candidate.
     fn vote(
         &self,
         payload: &[u8],
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 
-    /// Handle one snapshot chunk from the leader.
-    /// Payload is JSON-encoded `InstallSnapshotRequest<HearthRaftConfig>`.
     fn install_snapshot(
         &self,
         payload: &[u8],
     ) -> impl std::future::Future<Output = Result<LeaderRpcAnswer, String>> + Send;
 
-    /// Handle a write a follower forwarded to this node (see
-    /// [`ClusterEngine`](crate::cluster::ClusterEngine)'s write path).
-    ///
-    /// Payload is a JSON-encoded [`RaftCommand`](crate::cluster::RaftCommand);
-    /// the answer is a JSON-encoded
-    /// [`ForwardedWriteOutcome`](crate::cluster::ForwardedWriteOutcome). Every
-    /// refusal the receiver decides on travels in-band in that outcome, so an
-    /// `Err` here means only that the answer could not be encoded.
     fn forward_write(
         &self,
         payload: &[u8],
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 
-    /// What this node says about itself when the leader asks before a
-    /// promotion (`GetNodeInfo`, `cluster-membership-changes` design
-    /// decision 3): its configured node ID, its cluster ID, its build
-    /// version and whether it can unwrap the system realm's global signing
-    /// key. An `Err` is a node that cannot answer yet.
     fn node_info(&self) -> impl std::future::Future<Output = Result<NodeInfo, String>> + Send;
 
-    /// Handle an `/admin/cluster/members` call a follower forwarded to this
-    /// node (`cluster-membership-changes` task 3.2).
-    ///
-    /// Payload is a CBOR-encoded
-    /// [`MembersCall`](crate::cluster::members::MembersCall); the answer is
-    /// a CBOR-encoded
-    /// [`ForwardedMembersOutcome`](crate::cluster::members::ForwardedMembersOutcome).
-    /// Every refusal the receiver decides on travels in-band in that
-    /// outcome, so an `Err` here means only that the call did not decode or
-    /// the answer could not be encoded.
     fn forward_membership_change(
         &self,
         payload: &[u8],
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 }
 
-/// Raft's answer to an RPC only a leader sends (`AppendEntries`,
-/// `InstallSnapshot`).
 #[derive(Debug)]
 pub struct LeaderRpcAnswer {
-    /// The encoded answer.
     pub payload: Vec<u8>,
-    /// Whether Raft accepted the RPC: an `AppendEntries` it answered with
-    /// success, or a snapshot chunk from a leader whose vote is not below
-    /// this node's. Only an accepted RPC makes a node without a cluster ID
-    /// adopt the one it carried.
     pub accepted: bool,
-    /// This node's read-gate clock once it made the answer to an
-    /// `AppendEntries`, sent with it for the leader to echo in its next
-    /// request (#957); `None` for a snapshot chunk.
     pub follower_stamp: Option<FollowerStamp>,
 }
 
-// ── RaftRpcHandler ────────────────────────────────────────────────────────────
-
-/// How often a node logs a refused peer RPC at `WARN`; the others in between
-/// go to `DEBUG`. A refused peer retries every heartbeat.
 const REFUSAL_WARN_INTERVAL_MS: u64 = 30_000;
 
-/// tonic service handler that checks each request's peer identity, then
-/// forwards it to an [`IncomingRpcDispatch`].
 #[derive(Clone)]
 pub struct RaftRpcHandler<D> {
     dispatch: Arc<D>,
-    /// This node's ID: every RPC must name it as its target.
     node_id: u64,
-    /// When this handler was made; the base of `last_refusal_warn_ms`.
     started: Instant,
-    /// Milliseconds after `started` of the last refusal logged at `WARN`
-    /// (`u64::MAX` before the first).
     last_refusal_warn_ms: Arc<AtomicU64>,
 }
 
 impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
-    /// Creates a handler for node `node_id`, wrapping the given dispatcher.
     pub fn new(node_id: u64, dispatch: Arc<D>) -> Self {
         Self {
             dispatch,
@@ -183,20 +97,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         }
     }
 
-    /// Checks a peer RPC's identity before it is served
-    /// (`cluster-membership-changes` design decision 5): the sender's
-    /// certificate, its claimed node ID, the target node ID, the cluster ID
-    /// and the sender's standing in this node's membership. Returns the
-    /// cluster ID a node without one adopts if Raft accepts the RPC
-    /// ([`Self::adopt_if_accepted`]), pristine or a member (#966).
-    ///
-    /// Runs before the dispatcher sees the RPC, so a refused RPC never
-    /// reaches Raft and never counts as contact for the read gate (design
-    /// decision 12).
-    ///
-    /// # Errors
-    ///
-    /// The refusal as the gRPC status the sender gets.
     pub(crate) fn admit(
         &self,
         metadata: &MetadataMap,
@@ -225,23 +125,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         Ok(Admitted { claim, offered })
     }
 
-    /// Adopts, and persists, the cluster ID a node without one was offered
-    /// ([`Self::admit`]) once Raft has accepted the leader RPC that carried
-    /// it, before the RPC is answered (design decision 5: the ID comes from
-    /// a leader). An RPC that does not decode, or that Raft rejects, adopts
-    /// nothing: one bad RPC from any peer the cluster CA signed cannot tie
-    /// the node to another cluster.
-    ///
-    /// The adoption runs on a task of its own, which this awaits (#966).
-    /// The leader drops this handler when its RPC times out (one heartbeat),
-    /// and a dropped handler must not stop the adoption between the write to
-    /// `raft.db` and the ID held in memory. The answer still waits for it,
-    /// so a leader never hears back before the ID is on disk.
-    ///
-    /// # Errors
-    ///
-    /// `UNAVAILABLE` when the cluster ID could not be persisted, and
-    /// `WRONG_CLUSTER` when another leader's ID was adopted first.
     async fn adopt_if_accepted(
         &self,
         admitted: &Admitted,
@@ -281,8 +164,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         Ok(())
     }
 
-    /// Logs a refusal (at `WARN` at most once per
-    /// [`REFUSAL_WARN_INTERVAL_MS`]) and returns its status.
     fn refuse(&self, refusal: PeerRefusal, claim: Option<&PeerClaim>, rpc: PeerRpc) -> Status {
         let now = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let last = self.last_refusal_warn_ms.load(Ordering::Relaxed);
@@ -317,28 +198,19 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
     }
 }
 
-/// A peer RPC that passed [`RaftRpcHandler::admit`].
 #[derive(Debug)]
 pub(crate) struct Admitted {
-    /// Who sent it, to whom, in which cluster.
     claim: PeerClaim,
-    /// The cluster ID a node without one adopts if Raft accepts the RPC.
     offered: Option<ClusterId>,
 }
 
 impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
-    /// Serves an `AppendEntries` whose metadata and client certificates are
-    /// given apart from its body (tests have no TLS connection to take them
-    /// from).
     pub(crate) async fn serve_append_entries(
         &self,
         metadata: &MetadataMap,
         peer_certs: Option<&[CertificateDer<'static>]>,
         request: AppendEntriesRequest,
     ) -> Result<AppendEntriesResponse, Status> {
-        // Taken before the identity check: the read gate dates the contact
-        // from the request's echo, which no stamp of this node can make
-        // later than this (#957).
         let arrived = Instant::now();
         let rpc = PeerRpc::AppendEntries;
         let admitted = self.admit(metadata, peer_certs, rpc)?;
@@ -371,7 +243,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         })
     }
 
-    /// Serves a `Vote` (see [`Self::serve_append_entries`]).
     pub(crate) async fn serve_vote(
         &self,
         metadata: &MetadataMap,
@@ -390,7 +261,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             })
     }
 
-    /// Serves an `InstallSnapshot` chunk (see [`Self::serve_append_entries`]).
     pub(crate) async fn serve_install_snapshot(
         &self,
         metadata: &MetadataMap,
@@ -415,7 +285,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         })
     }
 
-    /// Serves a `ForwardWrite` (see [`Self::serve_append_entries`]).
     pub(crate) async fn serve_forward_write(
         &self,
         metadata: &MetadataMap,
@@ -434,7 +303,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             })
     }
 
-    /// Serves a `ForwardMembershipChange` (see [`Self::serve_append_entries`]).
     pub(crate) async fn serve_forward_membership_change(
         &self,
         metadata: &MetadataMap,
@@ -453,7 +321,6 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             })
     }
 
-    /// Serves a `GetNodeInfo` (see [`Self::serve_append_entries`]).
     pub(crate) async fn serve_get_node_info(
         &self,
         metadata: &MetadataMap,
@@ -539,15 +406,6 @@ impl<D: IncomingRpcDispatch> RaftService for RaftRpcHandler<D> {
     }
 }
 
-// ── serve ─────────────────────────────────────────────────────────────────────
-
-/// Starts the Raft peer gRPC server bound to `config.peer_address`.
-///
-/// Requires `tls_cert_path`, `tls_key_path`, and `tls_ca_cert_path` to be
-/// readable PEM files. Enforces mutual TLS — unauthenticated peers are
-/// rejected at the TLS handshake.
-///
-/// Returns when the server shuts down (caller should run this in a task).
 pub async fn serve<D: IncomingRpcDispatch>(
     config: &ClusterConfig,
     dispatch: Arc<D>,
@@ -555,13 +413,6 @@ pub async fn serve<D: IncomingRpcDispatch>(
     serve_with_shutdown(config, dispatch, std::future::pending()).await
 }
 
-/// Variant of [`serve`] that stops accepting peer RPCs and returns once
-/// `shutdown` resolves (GA audit 2026-09-28 L24: the peer server used to run
-/// until the process exited, outside the graceful drain).
-///
-/// # Errors
-///
-/// Returns an error when [`PeerServer::bind`] fails or the server fails.
 pub async fn serve_with_shutdown<D, F>(
     config: &ClusterConfig,
     dispatch: Arc<D>,
@@ -577,13 +428,6 @@ where
         .await
 }
 
-/// The Raft peer gRPC server, bound and ready to serve.
-///
-/// [`PeerServer::bind`] does every step that can fail on a bad config: it
-/// reads the TLS material, parses `peer_address` and binds it. `serve` awaits
-/// it before it spawns the server, so a node that cannot take part in the
-/// cluster exits at start-up. The spawned task used to do all of this and
-/// only log an error, and the node went on serving without a peer server.
 pub struct PeerServer {
     server: Server,
     incoming: TcpIncoming,
@@ -592,13 +436,6 @@ pub struct PeerServer {
 }
 
 impl PeerServer {
-    /// Reads the peer TLS material and binds `config.peer_address`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error, naming the file or the address, when a TLS file
-    /// cannot be read, the TLS material is unusable, `peer_address` is not
-    /// an IP address and port, or the bind fails (for example, port in use).
     pub async fn bind(
         config: &ClusterConfig,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -623,8 +460,6 @@ impl PeerServer {
             .peer_address
             .parse()
             .map_err(|e| format!("invalid peer_address '{}': {e}", config.peer_address))?;
-        // The settings tonic's own `serve` binds with: TCP_NODELAY on, no
-        // keepalive.
         let incoming = TcpIncoming::bind(addr)
             .map_err(|e| format!("cannot bind peer_address '{addr}': {e}"))?
             .with_nodelay(Some(true));
@@ -638,17 +473,11 @@ impl PeerServer {
         })
     }
 
-    /// The bound address (useful when `peer_address` names port 0).
     #[must_use]
     pub const fn local_addr(&self) -> SocketAddr {
         self.addr
     }
 
-    /// Serves peer RPCs until `shutdown` resolves.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the server fails.
     pub async fn serve_with_shutdown<D, F>(
         mut self,
         dispatch: Arc<D>,
@@ -677,11 +506,6 @@ impl PeerServer {
     }
 }
 
-// ── NoopDispatch (test helper) ────────────────────────────────────────────────
-
-/// A no-op dispatcher that returns UNAVAILABLE for all RPCs.
-///
-/// Useful in tests and before the Raft engine is initialised.
 #[derive(Clone)]
 pub struct NoopDispatch;
 
@@ -731,8 +555,6 @@ impl IncomingRpcDispatch for NoopDispatch {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -746,38 +568,25 @@ mod tests {
     const B: ClusterId = ClusterId::new(uuid::Uuid::from_u128(0xB));
     const GARBAGE: &[u8] = b"garbage";
     const REJECTED: &[u8] = b"rejected";
-    /// The stamp [`FakeDispatch`] answers each `AppendEntries` with.
     const STAMP: FollowerStamp = FollowerStamp {
         process_epoch: 0xE,
         monotonic_ms: 4_200,
     };
 
-    /// A dispatcher that records what reaches it. Node 1 and 2 are members,
-    /// node 3 is retired, every other ID is not a member.
     struct FakeDispatch {
         identity: Arc<ClusterIdentity>,
         pristine: bool,
         served: AtomicUsize,
-        /// The cluster ID `raft.db` held when an RPC reached the dispatcher.
         persisted_when_served: Mutex<Vec<Option<ClusterId>>>,
-        /// When the identity check looked up a sender's standing.
         standing_looked_up: Mutex<Vec<Instant>>,
-        /// The arrival time of each `AppendEntries`.
         arrivals: Mutex<Vec<Instant>>,
-        /// The echo each `AppendEntries` carried.
         echoes: Mutex<Vec<Option<FollowerStamp>>>,
-        /// How many RPCs had reached the dispatcher at each
-        /// `expect_cluster_id`.
         expected_after: Mutex<Vec<usize>>,
-        /// Holds each cluster-ID adoption, as a slow `raft.db` fsync does.
         hold: Option<AdoptionHold>,
     }
 
-    /// A cluster-ID adoption that waits until the test releases it.
     struct AdoptionHold {
-        /// Set to `true` once an adoption waits.
         reached: tokio::sync::watch::Sender<bool>,
-        /// The adoption goes on once this is `true`.
         release: tokio::sync::watch::Receiver<bool>,
     }
 
@@ -811,8 +620,6 @@ mod tests {
             Ok(b"ok".to_vec())
         }
 
-        /// A leader RPC: `garbage` does not decode, `rejected` is one Raft
-        /// refuses, anything else Raft accepts.
         fn serve_leader_rpc(&self, payload: &[u8]) -> Result<LeaderRpcAnswer, String> {
             if payload == GARBAGE {
                 return Err("undecodable".to_string());
@@ -924,7 +731,6 @@ mod tests {
         }
     }
 
-    /// Sends node 2 an `AppendEntries` from `source`, signed for `cert_node`.
     async fn send(
         handler: &RaftRpcHandler<FakeDispatch>,
         ca: &TestCa,
@@ -942,9 +748,6 @@ mod tests {
         PeerRefusal::from_status(&status).expect("a peer refusal")
     }
 
-    /// Task 1.1: each identity check refuses with its own code, a correct
-    /// RPC is served, and no refused RPC reaches the dispatcher (so it never
-    /// counts as contact for the read gate: design decision 12).
     #[tokio::test]
     async fn each_wrong_identity_is_refused_with_its_own_code() {
         let ca = TestCa::new();
@@ -955,7 +758,6 @@ mod tests {
         assert_eq!(refusal(wrong_target), PeerRefusal::WrongNode);
         let wrong_cluster = send(&handler, &ca, (Some(B), 1, 2), 1).await;
         assert_eq!(refusal(wrong_cluster), PeerRefusal::WrongCluster);
-        // A non-member is refused its forwarded calls only (#988).
         let non_member = handler
             .serve_forward_write(
                 &metadata(Some(A), 7, 2),
@@ -993,7 +795,6 @@ mod tests {
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 1);
     }
 
-    /// Task 1.1: every RPC kind is checked, not only `AppendEntries`.
     #[tokio::test]
     async fn every_rpc_kind_is_checked() {
         let ca = TestCa::new();
@@ -1040,8 +841,6 @@ mod tests {
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
     }
 
-    /// Sends node 2 one RPC of each kind, with `md` and `certs`. Returns
-    /// each kind with its refusal, `None` when it was served.
     async fn refusal_of_each_kind(
         handler: &RaftRpcHandler<FakeDispatch>,
         md: &MetadataMap,
@@ -1112,11 +911,6 @@ mod tests {
         ]
     }
 
-    /// #988: a node that is behind holds a membership that may lack its
-    /// current leader, or a voter that asks for its vote. It serves the Raft
-    /// RPCs of a sender its membership lacks, and refuses that sender's
-    /// forwarded write, forwarded membership call and preflight with
-    /// `NOT_A_MEMBER`. A retired node is refused every RPC with `REMOVED`.
     #[tokio::test]
     async fn a_non_member_is_served_its_raft_rpcs_and_refused_its_other_calls() {
         let ca = TestCa::new();
@@ -1154,9 +948,6 @@ mod tests {
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 3);
     }
 
-    /// Task 2.10: a `GetNodeInfo` that passes the identity checks gets the
-    /// node's answer, and one that fails them never reaches the dispatcher.
-    /// It is no leader RPC: a node without a cluster ID adopts none from it.
     #[tokio::test]
     async fn get_node_info_answers_only_a_peer_that_passes_the_identity_checks() {
         let ca = TestCa::new();
@@ -1218,10 +1009,6 @@ mod tests {
         assert!(pristine.expected_after.lock().unwrap().is_empty());
     }
 
-    /// `cluster-membership-changes` 3.2: a `ForwardMembershipChange` that
-    /// passes the identity checks gets the dispatcher's answer, and one that
-    /// fails them never reaches it. A follower sends it, so a node without a
-    /// cluster ID adopts none from it.
     #[tokio::test]
     async fn a_forwarded_membership_call_is_served_only_after_the_identity_checks() {
         let ca = TestCa::new();
@@ -1276,9 +1063,6 @@ mod tests {
         );
     }
 
-    /// Task 1.2: a pristine node adopts the first cluster ID a leader sends
-    /// it once Raft has accepted the RPC, has it in `raft.db` before the RPC
-    /// is answered, and refuses another one after a restart.
     #[tokio::test]
     async fn a_pristine_node_persists_the_first_cluster_id_before_it_answers() {
         let ca = TestCa::new();
@@ -1291,7 +1075,6 @@ mod tests {
             let dispatch = FakeDispatch::new(identity, true);
             let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
 
-            // A candidate's vote does not make a pristine node join.
             let certs = cert_of(&ca, 1);
             handler
                 .serve_vote(
@@ -1333,12 +1116,6 @@ mod tests {
         assert_eq!(dispatch.served.load(Ordering::SeqCst), 0);
     }
 
-    /// #961: a node without a cluster ID is told to expect one by each
-    /// leader RPC that offers one, before the RPC reaches the dispatcher
-    /// (Raft can name the leader before the ID is adopted), and also when
-    /// Raft then rejects it. A vote and a leader that sends no ID (a cluster
-    /// an older release formed) offer none. Since #966 a node that holds a
-    /// membership is offered the ID too.
     #[tokio::test]
     async fn a_node_without_a_cluster_id_expects_one_before_raft_sees_the_offer() {
         let ca = TestCa::new();
@@ -1387,11 +1164,6 @@ mod tests {
         );
     }
 
-    /// Finding 4 on #955: an `AppendEntries`'s arrival is taken before the
-    /// identity check, so the check's work (a pristine node's first contact
-    /// also waits for a cluster-ID fsync) never moves it later. Since #957
-    /// the contact is dated from the request's echo, and the arrival only
-    /// bounds it: an echo after the arrival is no stamp of this node.
     #[tokio::test]
     async fn an_append_entries_is_dated_before_its_identity_check() {
         let ca = TestCa::new();
@@ -1409,8 +1181,6 @@ mod tests {
         );
     }
 
-    /// #957: the server hands the dispatcher the stamp the request echoes,
-    /// and answers with the dispatcher's stamp for the leader to echo next.
     #[tokio::test]
     async fn an_append_entries_carries_the_echo_in_and_the_stamp_out() {
         let ca = TestCa::new();
@@ -1454,9 +1224,6 @@ mod tests {
         );
     }
 
-    /// Finding 2 on #955: an `AppendEntries` or `InstallSnapshot` that does
-    /// not decode, or that Raft rejects, leaves a pristine node pristine,
-    /// although its sender's certificate passed.
     #[tokio::test]
     async fn a_pristine_node_adopts_nothing_from_a_leader_rpc_raft_does_not_accept() {
         let ca = TestCa::new();
@@ -1494,13 +1261,6 @@ mod tests {
         assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
     }
 
-    /// #966: a node holds a membership but no cluster ID when its first
-    /// adoption was cut off or its write failed: Raft appended the leader's
-    /// entries first. It adopts the ID from a later leader RPC that Raft
-    /// accepts, has it in `raft.db` before it answers, and wakes a write
-    /// that waits to be forwarded. An RPC Raft rejects adopts nothing, and a
-    /// leader that sends no ID (a cluster an older release formed) keeps
-    /// being served. Once held, the ID never changes.
     #[tokio::test]
     async fn a_member_without_a_cluster_id_adopts_one_from_a_leader_rpc_raft_accepts() {
         let ca = TestCa::new();
@@ -1569,11 +1329,6 @@ mod tests {
         assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
     }
 
-    /// #966: the leader drops the handler of an `AppendEntries` that
-    /// outlives its timeout (one heartbeat, 250 ms), and a first append with
-    /// a large batch and an fsync can. A handler dropped while the adoption
-    /// runs must not cut it off between the write to `raft.db` and the ID
-    /// held in memory, and the answer still waits for the adoption.
     #[tokio::test]
     async fn a_dropped_handler_does_not_cut_off_the_cluster_id_adoption() {
         let ca = TestCa::new();
@@ -1598,8 +1353,6 @@ mod tests {
                     waits.unwrap();
                 }
             }
-            // The handler is dropped here, as the leader's client drops an
-            // RPC that timed out.
         }
         release.send(true).unwrap();
 
@@ -1612,14 +1365,12 @@ mod tests {
         assert_eq!(dispatch.identity.persisted().unwrap(), Some(A));
     }
 
-    /// Verifies the handler can be created and cloned (tonic requires Clone).
     #[test]
     fn handler_is_clone() {
         let handler = RaftRpcHandler::new(1, Arc::new(NoopDispatch));
         let _clone = handler.clone();
     }
 
-    /// Verifies NoopDispatch returns an error rather than panicking.
     #[tokio::test]
     async fn noop_dispatch_returns_error() {
         let d = NoopDispatch;

@@ -7,3 +7,4 @@ src/metrics.rs
 src/telemetry.rs
 src/main.rs
 src/cluster_cli.rs
+src/cluster

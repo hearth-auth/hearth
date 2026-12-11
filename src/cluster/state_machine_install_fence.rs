@@ -1,15 +1,3 @@
-//! The snapshot install fence (`cluster-consistency` R3, R4; tasks 3.1, 3.2).
-//!
-//! An install deletes every key (Phase 1), writes the snapshot (Phase 2) and
-//! rebuilds node-local caches (`on_replicated_reset`). A read anywhere in
-//! that window would see partial state, so the gate is closed before Phase 1
-//! and reopens only through a contact after the install.
-//!
-//! The storage stub records whether the gate allowed a read when Phase 2
-//! starts, which is the point between the two phases; the observer stub
-//! records it when the cache rebuild runs, and what the store it is handed
-//! holds then.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -28,12 +16,9 @@ use crate::storage::{
     StorageError,
 };
 
-/// Local storage that records the gate when Phase 2 starts, and can fail
-/// there. Every call passes straight through otherwise.
 struct PhaseStorage {
     inner: Arc<dyn StorageEngine>,
     gate: Arc<ReadGate>,
-    /// Whether the gate allowed a read at each Phase 2 write.
     seen_between_phases: Mutex<Vec<bool>>,
     fail_phase_two: AtomicBool,
 }
@@ -122,9 +107,6 @@ impl StorageEngine for PhaseStorage {
     }
 }
 
-/// Records whether the gate allowed a read while caches were rebuilt, and
-/// the snapshot's key as the store handed to the rebuild reads it. Fails
-/// the rebuild while `fail` is set.
 struct ResetObserver {
     gate: Arc<ReadGate>,
     seen_at_reset: Mutex<Vec<bool>>,
@@ -164,8 +146,6 @@ struct Fixture {
     sm: HearthStateMachine,
 }
 
-/// A follower state machine with one applied key (so Phase 1 deletes
-/// something), behind the stubs, and an open gate.
 async fn fixture() -> Fixture {
     let dir = tempdir().expect("tempdir");
     let gate = Arc::new(ReadGate::new(60_000));
@@ -183,8 +163,6 @@ async fn fixture() -> Fixture {
     let mut sm = HearthStateMachine::with_observer_slot(engine, slot)
         .expect("state machine")
         .with_read_gate(Arc::clone(&gate));
-    // The state machine opens its snapshot store from the concrete engine;
-    // its reads and writes then go through the stub.
     let storage = Arc::new(PhaseStorage {
         inner: Arc::clone(&sm.engine),
         gate: Arc::clone(&gate),
@@ -217,7 +195,6 @@ fn put_entry(index: u64, key: &[u8]) -> Entry<HearthRaftConfig> {
     }
 }
 
-/// A snapshot through log index 9 from another node.
 async fn snapshot_from(dir: &std::path::Path) -> Snapshot<HearthRaftConfig> {
     let engine = EmbeddedStorageEngine::open(StorageConfig::dev(dir.to_path_buf())).expect("open");
     let mut source = HearthStateMachine::new(Arc::new(engine)).expect("state machine");
@@ -234,14 +211,10 @@ fn seen(log: &Mutex<Vec<bool>>) -> Vec<bool> {
     log.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// Tasks 3.1 and 3.2: the gate is closed between the phases and while
-/// caches are rebuilt, stays closed after the install, drops the contact
-/// waiting for its apply, and reopens on the next contact.
 #[tokio::test]
 async fn an_install_fences_reads_until_a_contact_after_it() {
     let mut f = fixture().await;
     let snap = snapshot_from(f.dirs[1].path()).await;
-    // A contact waiting for commit index 9, which the snapshot reaches.
     f.gate.record_contact_once_applied(f.gate.now_ms(), Some(9));
 
     let snap = super::tests::transfer(&mut f.sm, snap).await;
@@ -268,7 +241,6 @@ async fn an_install_fences_reads_until_a_contact_after_it() {
     assert!(f.gate.allows(), "a contact after the install reopens it");
 }
 
-/// Task 3.2: a failed install leaves the gate closed.
 #[tokio::test]
 async fn a_failed_install_leaves_the_gate_closed() {
     let mut f = fixture().await;
@@ -290,9 +262,6 @@ async fn a_failed_install_leaves_the_gate_closed() {
     );
 }
 
-/// `cluster-consistency` R4: a failed cache rebuild fails the install and
-/// leaves the gate closed. A node that reopened then would serve credentials
-/// from caches that predate the snapshot.
 #[tokio::test]
 async fn a_failed_cache_rebuild_fails_the_install_and_leaves_the_gate_closed() {
     let mut f = fixture().await;
