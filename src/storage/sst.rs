@@ -1,81 +1,3 @@
-//! Sorted String Table (SST) persistence for memtable flushes.
-//!
-//! All SST files are encrypted at rest using AES-256-GCM envelope encryption.
-//!
-//! ## File formats
-//!
-//! ### V1 — original format (magic `b"HSST"`)
-//!
-//! ```text
-//! BASE HEADER (12 bytes):
-//!   [4B] magic    = b"HSST"
-//!   [4B] entry_count (u32 LE)
-//!   [4B] CRC32 of the plaintext data section
-//!
-//! ENCRYPTION HEADER (76 bytes): ...
-//! ENCRYPTED DATA SECTION: serialized (CompositeKey, MemtableValue) entries
-//! ```
-//!
-//! ### V2 — with per-file Bloom filter (magic `b"HSS2"`)
-//!
-//! ```text
-//! BASE HEADER (12 bytes):
-//!   [4B] magic    = b"HSS2"
-//!   [4B] entry_count (u32 LE)
-//!   [4B] CRC32 of the V2 plaintext data section (covers filter + entries)
-//!
-//! ENCRYPTION HEADER (76 bytes):
-//!   [16B] KEK identifier (realm UUID bytes)
-//!   [12B] Nonce used for DEK wrapping
-//!   [32B] DEK ciphertext (AES-256-GCM output)
-//!   [16B] GCM authentication tag for DEK wrapping
-//!
-//! ENCRYPTED DATA SECTION (variable):
-//!   Plaintext inside the AES-256-GCM envelope:
-//!     [4B] bloom_byte_count (u32 LE) — 0 for empty SSTs (no filter data)
-//!     [1B] bloom_k — hash function count (only if bloom_byte_count > 0)
-//!     [N B] bloom bits (only if bloom_byte_count > 0)
-//!     [M B] serialized (CompositeKey, MemtableValue) entries (same as V1)
-//! ```
-//!
-//! V1 SSTs are still readable (they load without a bloom filter;
-//! `might_contain` returns `true` for every query).
-//!
-//! ### V3 — block-structured (magic `b"HSS3"`, HEA-1914)
-//!
-//! Data blocks of ~4 KiB, each sealed on its own, then one encrypted footer
-//! that holds the whole block index and the whole Bloom filter. A reader keeps
-//! that footer on the heap while the file is open. Still readable; no longer
-//! written.
-//!
-//! ### V4 — partitioned index and filter (magic `b"HSS4"`, #445)
-//!
-//! ```text
-//! BASE HEADER (12 bytes): magic, entry_count (u32 LE), CRC32 of the footer ciphertext
-//! ENCRYPTION HEADER (76 bytes): as V2
-//! BLOCKS, for each partition in key order:
-//!   its data blocks          serialized entries, ~4 KiB of plaintext each
-//!   its filter block         [1B k][Bloom bits] for the keys of its data blocks
-//!   its index block          per data block: first key + block handle
-//! FOOTER (encrypted):
-//!   [8B]  entry_count (u64 LE), authenticated
-//!   [4B]  partition count, then per partition:
-//!         first key, index block handle, [1B has_filter], filter block handle
-//!   [1B]  has_range, then the min and max keys
-//! TRAILER (12 bytes): footer_offset (u64 LE) + footer_ciphertext_len (u32 LE)
-//! ```
-//!
-//! A block handle is `[8B file_offset][4B ciphertext_len][4B plaintext_len]
-//! [4B ordinal]`. Every block is sealed with `block_nonce(sst_number, ordinal)`
-//! as nonce and AAD, where the ordinal is the block's position in write order,
-//! so a block cannot be moved to another position or file. A reader keeps only
-//! the footer's partition list on the heap. Filter and index blocks load
-//! through the block cache like data blocks, so the heap of an open file does
-//! not grow with the rows it holds.
-//!
-//! Per-file DEKs are randomly generated. The V1/V2 data nonce is derived from
-//! the SST file number via `counter_nonce()`.
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -92,111 +14,45 @@ use crate::storage::fs::{FileBacking, Fs, FsFile, RealFs};
 use crate::storage::key_merge::KeyCursor;
 use crate::storage::memtable::{CompositeKey, MemtableValue};
 
-/// SST format V1 magic bytes — original format, no bloom filter.
 const SST_MAGIC: &[u8; 4] = b"HSST";
 
-/// SST format V2 magic bytes — includes per-file Bloom filter in the plaintext section.
 const SST_MAGIC_V2: &[u8; 4] = b"HSS2";
 
-/// SST format V3 magic bytes — block-structured, per-block AEAD, encrypted
-/// footer index (HEA-1914). Still readable; no longer written.
 const SST_MAGIC_V3: &[u8; 4] = b"HSS3";
 
-/// SST format V4 magic bytes — V3's blocks, with the block index and the Bloom
-/// filter split into partitions that load through the block cache (#445). New
-/// SSTs are written v4.
 const SST_MAGIC_V4: &[u8; 4] = b"HSS4";
 
-/// Size of the base header: magic(4) + entry_count(4) + crc32(4).
 const BASE_HEADER_SIZE: usize = 12;
 
-/// Total header size: base(12) + encryption(76).
 pub(crate) const TOTAL_HEADER_SIZE: usize = BASE_HEADER_SIZE + encryption::ENCRYPTION_HEADER_SIZE;
 
-/// Target plaintext size of a data block, in bytes. Blocks never split an
-/// entry, so an oversized single entry produces a larger block. ~4 KiB keeps a
-/// decrypted block's heap footprint small while amortising per-block AEAD cost.
 const BLOCK_TARGET_BYTES: usize = 4096;
 
-/// Target plaintext size of a v4 index block. One index entry is about 60
-/// bytes for Hearth's keys, so a partition covers about 270 data blocks, about
-/// 1 MiB of data. The footer keeps one entry per partition on the heap: about
-/// 0.01 % of the data, against about 2.4 % for v3's whole index and filter.
 const INDEX_PARTITION_TARGET_BYTES: usize = 16 * 1024;
 
-/// Fixed trailer written at the very end of a v3 or v4 file:
-/// `[8B footer_offset (u64 LE)] [4B footer_ciphertext_len (u32 LE)]`.
 const TRAILER_SIZE: usize = 12;
 
-/// Sealed-block bytes a [`V4BodyWriter`] collects before one write to the
-/// file. Bounds what the writer holds while it keeps write calls few: one call
-/// per ~64 blocks instead of one per block.
 const WRITE_CHUNK_BYTES: usize = 256 * 1024;
 
-/// Bytes a [`V4BodyWriter`] writes to the file between two syncs of its data
-/// (#445). A compaction rewrites the whole store: up to ~1 GB in the
-/// steady-state memory test. With one sync at the end, the kernel sent all of
-/// it to the disk at once, and the WAL's syncs waited behind it, so writes
-/// stalled for up to seconds. Each stalled write kept a blocking-pool thread,
-/// and the pool never shrank. With a sync every 4 MiB, a WAL sync waits behind
-/// about 4 MiB at most.
 const SYNC_EVERY_BYTES: usize = 4 * 1024 * 1024;
 
-/// Minimum byte length of a serialized entry: type(1) + realm(16) + key_len(4)
-/// + val_len(4), with an empty key and an empty/tombstone value.
-///
-/// The base header's `entry_count` is *unauthenticated* — it sits outside both
-/// the AEAD and the CRC on every format version — so it MUST NOT size an
-/// allocation directly. Every pre-allocation derived from it is clamped by this
-/// constant against a length that *is* authenticated (a decrypted section's
-/// plaintext length, or the sealed footer's per-block plaintext lengths), which
-/// bounds the reservation to something the real file could actually contain
-/// (HEA-1917).
 const SST_MIN_ENTRY_BYTES: usize = 1 + 16 + 4 + 4;
 
-/// One entry of the v3 footer's block index. Loaded eagerly at open (size is
-/// `O(#blocks)`, not `O(#entries)`); the block payloads stay on disk / mmap.
 #[derive(Debug, Clone)]
 struct BlockIndexEntry {
-    /// First `CompositeKey` in the block — the search key for locating the block
-    /// that may contain a lookup key.
     first_key: CompositeKey,
-    /// Byte offset of the block's ciphertext from the start of the file.
     file_offset: u64,
-    /// Length of the block's ciphertext (including the 16-byte GCM tag).
     ciphertext_len: u32,
-    /// Length of the block's decrypted plaintext (cache-weight accounting).
     plaintext_len: u32,
 }
 
-// ── Bloom filter ─────────────────────────────────────────────────────────────
-
-/// Probabilistic Bloom filter for fast membership tests on SST entries.
-///
-/// Keys are realm-scoped: the `(realm_id, key)` pair is hashed together, so a
-/// filter built for realm A never yields false positives for realm B's keys.
-///
-/// Uses `k = 7` independent bit positions derived from two CRC32-based hashes
-/// via double hashing: `H(i) = H1 + i · H2 (mod m)`. This scheme produces
-/// statistically independent bit positions from just two fast hash evaluations.
-///
-/// **Invariant**: a present key is NEVER reported absent (no false negatives).
-/// A false positive causes one unnecessary SST binary search — a performance
-/// cost, never a correctness error.
 #[derive(Debug)]
 pub(crate) struct BloomFilter {
-    /// Bit array — each position maps to one double-hash probe position.
     bits: Vec<u8>,
-    /// Number of hash functions (probe positions) per key insertion / test.
     k: u8,
 }
 
 impl BloomFilter {
-    /// Builds a filter sized for `entries` at approximately 1% FPR with k = 7.
-    ///
-    /// Allocates ≈ 10 bits per entry, which is slightly above the theoretical
-    /// optimum of 9.6 bits for FPR = 1%, k = 7, for a round number.
-    /// An empty entry slice returns an empty (always-passing) filter.
     fn build(entries: &[(CompositeKey, MemtableValue)]) -> Self {
         let mut filter = Self::empty_for(entries.len());
         for (key, _) in entries {
@@ -205,13 +61,6 @@ impl BloomFilter {
         filter
     }
 
-    /// Allocates an empty filter sized for `n` entries at ≈ 1% FPR with k = 7,
-    /// ready to have each key `insert`ed. Sizing is decoupled from insertion so
-    /// the SST writer can size the filter from a known entry count and then fill
-    /// it in the same single pass it uses to serialize entries — no fully
-    /// materialised entry slice required (HEA-1908).
-    ///
-    /// `n == 0` returns an empty (always-passing) filter.
     fn empty_for(n: usize) -> Self {
         if n == 0 {
             return Self {
@@ -227,10 +76,6 @@ impl BloomFilter {
         }
     }
 
-    /// A filter sized for exactly the keys whose [`bloom_hashes`] are
-    /// `hashes`, with every one of them inserted. A v4 writer keeps the hashes
-    /// of one partition and builds its filter when the partition is sealed, so
-    /// the filter is sized from the real row count (#445).
     fn from_hashes(hashes: &[(u64, u64)]) -> Self {
         let mut filter = Self::empty_for(hashes.len());
         for &(h1, h2) in hashes {
@@ -239,13 +84,11 @@ impl BloomFilter {
         filter
     }
 
-    /// A small filter, for tests of the block cache.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         Self::empty_for(8)
     }
 
-    /// The plaintext of a v4 filter block: `[1B k][bits]`.
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(1 + self.bits.len());
         out.push(self.k);
@@ -253,7 +96,6 @@ impl BloomFilter {
         out
     }
 
-    /// Reads a v4 filter block's plaintext.
     fn decode(plaintext: &[u8]) -> Result<Self, StorageError> {
         let (&k, bits) = plaintext
             .split_first()
@@ -266,18 +108,15 @@ impl BloomFilter {
         })
     }
 
-    /// The heap the filter's bits hold.
     fn heap_bytes(&self) -> usize {
         self.bits.capacity()
     }
 
-    /// Sets k bit positions for the given `(realm_id, key)` pair.
     fn insert(&mut self, realm_id: &RealmId, key: &[u8]) {
         let (h1, h2) = bloom_hashes(realm_id, key);
         self.insert_hashes(h1, h2);
     }
 
-    /// Sets the k bit positions of a key whose [`bloom_hashes`] are `(h1, h2)`.
     fn insert_hashes(&mut self, h1: u64, h2: u64) {
         if self.bits.is_empty() {
             return;
@@ -289,17 +128,11 @@ impl BloomFilter {
         }
     }
 
-    /// Returns `true` if the key *might* be present; `false` means definitely absent.
-    ///
-    /// An empty filter (zero bits) always returns `true` so absent-filter SSTs
-    /// are never skipped.
     #[cfg(test)]
     fn might_contain(&self, realm_id: &RealmId, key: &[u8]) -> bool {
         self.might_contain_hashes(KeyHashes::new(realm_id, key))
     }
 
-    /// [`might_contain`](Self::might_contain) for a key whose hashes are
-    /// already computed.
     fn might_contain_hashes(&self, hashes: KeyHashes) -> bool {
         if self.bits.is_empty() {
             return true;
@@ -316,15 +149,9 @@ impl BloomFilter {
     }
 }
 
-/// Returns two independent CRC32-based hashes for `(realm_id, key)`.
-///
-/// Different salts and input ordering make H1 and H2 statistically
-/// uncorrelated. H2 is always odd so the double-hashing probe sequence
-/// is a full permutation of all `m` bit positions.
 fn bloom_hashes(realm_id: &RealmId, key: &[u8]) -> (u64, u64) {
     let realm_bytes = realm_id.as_uuid().as_bytes();
     let h1 = {
-        // Salt: first four bytes of the golden-ratio constant (0x9e3779b1)
         let mut h = crc32fast::Hasher::new();
         h.update(b"\x9e\x37\x79\xb1");
         h.update(realm_bytes);
@@ -332,44 +159,27 @@ fn bloom_hashes(realm_id: &RealmId, key: &[u8]) -> (u64, u64) {
         u64::from(h.finalize())
     };
     let h2 = {
-        // Salt: Murmur3 mix constant (0x514e28b7); note: key before realm
         let mut h = crc32fast::Hasher::new();
         h.update(b"\x51\x4e\x28\xb7");
         h.update(key);
         h.update(realm_bytes);
-        u64::from(h.finalize()) | 1 // must be odd: coprime with any 2^k bit-array size
+        u64::from(h.finalize()) | 1
     };
     (h1, h2)
 }
 
-/// The Bloom filter hashes of one `(realm, key)`.
-///
-/// Every SST's filter hashes a key the same way, so a lookup across many SSTs
-/// computes them once (#905). They cost about as much as the rest of a
-/// cached filter check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeyHashes(u64, u64);
 
 impl KeyHashes {
-    /// The hashes of `(realm_id, key)`.
     pub(crate) fn new(realm_id: &RealmId, key: &[u8]) -> Self {
         let (h1, h2) = bloom_hashes(realm_id, key);
         Self(h1, h2)
     }
 }
 
-/// Parsed entries and optional bloom filter returned from [`SstReader::parse_v2_plaintext`].
 type ParsedV2 = (Vec<(CompositeKey, MemtableValue)>, Option<BloomFilter>);
 
-/// Serialises a `CompositeKey` into a v3 footer: `realm(16) + len(4) + bytes`.
-/// Staging name for an SST being written: the target name with `.staging`
-/// appended (`000123.sst` → `000123.sst.staging`).
-///
-/// `.staging` rather than `.tmp` so a staged memtable flush is
-/// distinguishable from a compaction merge output, whose temporary target
-/// already uses the `.tmp` suffix. Files with either extension are invisible
-/// to the startup SST scan, and engine open sweeps any left behind by a crash
-/// or write fault (audit 2026-08-28 §4.11#4).
 fn staging_path_for(path: &Path) -> std::path::PathBuf {
     let mut name = path
         .file_name()
@@ -387,8 +197,6 @@ fn write_footer_key(buf: &mut Vec<u8>, key: &CompositeKey) {
     buf.extend_from_slice(key.key());
 }
 
-/// Reads a footer-serialised `CompositeKey` from `data` starting at `pos`,
-/// returning the key and the position just past it.
 fn read_footer_key(data: &[u8], pos: usize) -> Result<(CompositeKey, usize), StorageError> {
     let err = || StorageError::InvalidSstFormat {
         reason: "v3 footer: truncated key".to_string(),
@@ -410,49 +218,38 @@ fn read_footer_key(data: &[u8], pos: usize) -> Result<(CompositeKey, usize), Sto
     ))
 }
 
-// ── Entries and data blocks ───────────────────────────────────────────────────
-
-/// One serialized entry, borrowed from the plaintext it was read from.
 #[derive(Clone, Copy)]
 pub(crate) struct EntryRef<'a> {
     realm: &'a [u8; 16],
     key: &'a [u8],
-    /// The value, or `None` for a tombstone.
     value: Option<&'a [u8]>,
 }
 
 impl<'a> EntryRef<'a> {
-    /// The entry's key, without its realm.
     pub(crate) fn key(&self) -> &'a [u8] {
         self.key
     }
 
-    /// The entry's value, or `None` for a tombstone.
     pub(crate) fn value(&self) -> Option<&'a [u8]> {
         self.value
     }
 
-    /// Orders this entry against `(realm, key)` as [`CompositeKey`] orders:
-    /// realm UUID bytes first, then key bytes.
     fn cmp_to(&self, realm: &RealmId, key: &[u8]) -> std::cmp::Ordering {
         self.realm
             .cmp(realm.as_uuid().as_bytes())
             .then_with(|| self.key.cmp(key))
     }
 
-    /// Orders this entry against `key`, as [`CompositeKey`] orders.
     fn cmp_composite(&self, key: &CompositeKey) -> std::cmp::Ordering {
         self.cmp_to(key.realm_id(), key.key())
     }
 
-    /// The entry's value as an owned [`MemtableValue`].
     fn memtable_value(&self) -> MemtableValue {
         self.value.map_or(MemtableValue::Tombstone, |v| {
             MemtableValue::Data(v.to_vec())
         })
     }
 
-    /// The entry as an owned key and value.
     fn into_owned(self) -> (CompositeKey, MemtableValue) {
         (
             CompositeKey::new(
@@ -464,15 +261,12 @@ impl<'a> EntryRef<'a> {
     }
 }
 
-/// The realm whose UUID bytes follow `realm`'s, or `None` for the last one.
-/// `(next_realm(r), [])` is the first composite key past every key of `r`.
 fn next_realm(realm: &RealmId) -> Option<RealmId> {
     u128::from_be_bytes(*realm.as_uuid().as_bytes())
         .checked_add(1)
         .map(|next| RealmId::new(Uuid::from_u128(next)))
 }
 
-/// A borrowed view of an owned value: `None` for a tombstone.
 fn value_view(value: &MemtableValue) -> Option<&[u8]> {
     match value {
         MemtableValue::Data(data) => Some(data),
@@ -480,9 +274,6 @@ fn value_view(value: &MemtableValue) -> Option<&[u8]> {
     }
 }
 
-/// Reads the serialized entry at `pos` in `data` and returns it with the
-/// position of the next entry. This is the one parser of the entry format
-/// that [`SstWriter::serialize_entry`] writes.
 fn read_entry(data: &[u8], pos: usize) -> Result<(EntryRef<'_>, usize), StorageError> {
     let invalid = |reason: &str| StorageError::InvalidSstFormat {
         reason: reason.to_string(),
@@ -532,22 +323,12 @@ fn read_entry(data: &[u8], pos: usize) -> Result<(EntryRef<'_>, usize), StorageE
     Ok((EntryRef { realm, key, value }, p))
 }
 
-/// A decrypted v3 data block: its plaintext and the offset of each entry in it.
-///
-/// The block keeps the plaintext as it came out of the AEAD, so it costs two
-/// heap buffers whatever its entry count, and the block cache charges exactly
-/// those buffers. Decoding every entry into its own key and value buffers took
-/// about 1.7 times the plaintext for small rows, while the cache charged only
-/// the plaintext (#445).
 pub(crate) struct DataBlock {
     plaintext: Vec<u8>,
-    /// The start of each entry in `plaintext`, ascending.
     offsets: Vec<u32>,
 }
 
 impl DataBlock {
-    /// Validates every entry of a decrypted block and records where each one
-    /// starts.
     fn decode(plaintext: Vec<u8>) -> Result<Self, StorageError> {
         let mut offsets = Vec::new();
         let mut pos = 0;
@@ -562,7 +343,6 @@ impl DataBlock {
         Ok(Self { plaintext, offsets })
     }
 
-    /// A block holding `entries`, which MUST be sorted.
     #[cfg(test)]
     pub(crate) fn from_entries(entries: &[(CompositeKey, MemtableValue)]) -> Self {
         let mut plaintext = Vec::new();
@@ -572,12 +352,10 @@ impl DataBlock {
         Self::decode(plaintext).expect("serialized entries decode")
     }
 
-    /// The number of entries.
     pub(crate) fn len(&self) -> usize {
         self.offsets.len()
     }
 
-    /// The entry at `index`, or `None` past the last entry.
     pub(crate) fn entry(&self, index: usize) -> Option<EntryRef<'_>> {
         let pos = *self.offsets.get(index)? as usize;
         read_entry(&self.plaintext, pos)
@@ -585,12 +363,10 @@ impl DataBlock {
             .map(|(entry, _)| entry)
     }
 
-    /// The entries in key order.
     fn iter(&self) -> impl Iterator<Item = EntryRef<'_>> {
         (0..self.len()).filter_map(|index| self.entry(index))
     }
 
-    /// The index of the first entry at or after `(realm, key)`.
     fn lower_bound(&self, realm: &RealmId, key: &[u8]) -> usize {
         let (mut lo, mut hi) = (0, self.len());
         while lo < hi {
@@ -603,36 +379,24 @@ impl DataBlock {
         lo
     }
 
-    /// The entry stored under exactly `(realm, key)`.
     fn find(&self, realm: &RealmId, key: &[u8]) -> Option<EntryRef<'_>> {
         self.entry(self.lower_bound(realm, key))
             .filter(|entry| entry.cmp_to(realm, key).is_eq())
     }
 
-    /// The heap the block's two buffers hold.
     pub(crate) fn heap_bytes(&self) -> usize {
         self.plaintext.capacity() + self.offsets.capacity() * std::mem::size_of::<u32>()
     }
 }
 
-// ── Block handles, index blocks and cached blocks (v4) ────────────────────────
-
-/// Where a sealed block sits in its file, and the ordinal it was sealed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BlockHandle {
-    /// Byte offset of the block's ciphertext from the start of the file.
     file_offset: u64,
-    /// Length of the block's ciphertext, the 16-byte GCM tag included.
     ciphertext_len: u32,
-    /// Length of the block's plaintext.
     plaintext_len: u32,
-    /// The block's position in write order. Its AEAD nonce and AAD are
-    /// `block_nonce(sst_number, ordinal)`, and it keys the block in the cache.
-    /// A v3 file's data blocks have their block index as ordinal.
     ordinal: u32,
 }
 
-/// Serialized length of a [`BlockHandle`].
 const HANDLE_BYTES: usize = 8 + 4 + 4 + 4;
 
 impl BlockHandle {
@@ -643,7 +407,6 @@ impl BlockHandle {
         buf.extend_from_slice(&self.ordinal.to_le_bytes());
     }
 
-    /// Reads a handle at `pos`, or `None` if `data` is too short.
     fn read(data: &[u8], pos: usize) -> Option<Self> {
         let bytes = data.get(pos..pos.checked_add(HANDLE_BYTES)?)?;
         let u32_at = |at: usize| bytes[at..at + 4].try_into().ok().map(u32::from_le_bytes);
@@ -656,8 +419,6 @@ impl BlockHandle {
     }
 }
 
-/// One entry of an [`IndexBlock`]: the first key of a data block, borrowed
-/// from the index block's plaintext, and the data block's handle.
 #[derive(Clone, Copy)]
 struct IndexEntryRef<'a> {
     realm: &'a [u8; 16],
@@ -666,21 +427,17 @@ struct IndexEntryRef<'a> {
 }
 
 impl IndexEntryRef<'_> {
-    /// Orders this entry's first key against `(realm, key)` as
-    /// [`CompositeKey`] orders.
     fn cmp_to(&self, realm: &RealmId, key: &[u8]) -> std::cmp::Ordering {
         self.realm
             .cmp(realm.as_uuid().as_bytes())
             .then_with(|| self.key.cmp(key))
     }
 
-    /// Orders this entry's first key against `key`.
     fn cmp_composite(&self, key: &CompositeKey) -> std::cmp::Ordering {
         self.cmp_to(key.realm_id(), key.key())
     }
 }
 
-/// Reads the index entry at `pos`: a footer-encoded key, then a handle.
 fn read_index_entry(data: &[u8], pos: usize) -> Result<(IndexEntryRef<'_>, usize), StorageError> {
     let truncated = || StorageError::InvalidSstFormat {
         reason: "v4 index block: truncated entry".to_string(),
@@ -701,16 +458,12 @@ fn read_index_entry(data: &[u8], pos: usize) -> Result<(IndexEntryRef<'_>, usize
     Ok((IndexEntryRef { realm, key, handle }, key_end + HANDLE_BYTES))
 }
 
-/// A decrypted index block: for each data block of one partition, its first
-/// key and its handle. Like a [`DataBlock`], it keeps its plaintext and one
-/// offset per entry.
 pub(crate) struct IndexBlock {
     plaintext: Vec<u8>,
     offsets: Vec<u32>,
 }
 
 impl IndexBlock {
-    /// Validates every entry and records where each one starts.
     fn decode(plaintext: Vec<u8>) -> Result<Self, StorageError> {
         let mut offsets = Vec::new();
         let mut pos = 0;
@@ -736,9 +489,6 @@ impl IndexBlock {
             .map(|(entry, _)| entry)
     }
 
-    /// The position of the data block that may hold `(realm, key)`: the last
-    /// one whose first key is at or before it. `None` if the key sorts before
-    /// every data block of this index.
     fn position_for(&self, realm: &RealmId, key: &[u8]) -> Option<usize> {
         let (mut lo, mut hi) = (0, self.len());
         while lo < hi {
@@ -756,7 +506,6 @@ impl IndexBlock {
     }
 }
 
-/// The kind of a block in a v4 file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
     Data,
@@ -764,18 +513,13 @@ enum BlockKind {
     Filter,
 }
 
-/// A decrypted block of an SST file, as the block cache holds it.
 pub(crate) enum Block {
-    /// Rows.
     Data(DataBlock),
-    /// One partition's block index.
     Index(IndexBlock),
-    /// One partition's Bloom filter.
     Filter(BloomFilter),
 }
 
 impl Block {
-    /// Decodes a decrypted block of the given kind.
     fn decode(kind: BlockKind, plaintext: Vec<u8>) -> Result<Self, StorageError> {
         Ok(match kind {
             BlockKind::Data => Self::Data(DataBlock::decode(plaintext)?),
@@ -792,7 +536,6 @@ impl Block {
         }
     }
 
-    /// The heap the block holds.
     pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             Self::Data(block) => block.heap_bytes(),
@@ -801,8 +544,6 @@ impl Block {
         }
     }
 
-    /// Whether the block is part of an index or a filter: every lookup in its
-    /// range reads it, so the cache gives it more chances than a data block.
     pub(crate) fn is_metadata(&self) -> bool {
         !matches!(self, Self::Data(_))
     }
@@ -835,25 +576,15 @@ impl Block {
     }
 }
 
-// ── SST metadata ──────────────────────────────────────────────────────────────
-
-/// Metadata about a written SST file.
 #[derive(Debug, Clone)]
 pub(crate) struct SstMetadata {
-    /// Number of entries written.
     pub entry_count: u32,
-    /// Total file size in bytes.
     pub file_size: u64,
 }
 
-/// Writes sorted entries to an SST file on disk.
 pub(crate) struct SstWriter;
 
 impl SstWriter {
-    /// Writes a sorted slice of entries to an SST file at the given path.
-    ///
-    /// Entries MUST be pre-sorted by `CompositeKey`. The writer does not
-    /// re-sort — it trusts the caller (memtable iteration is already sorted).
     pub(crate) fn write_sst(
         path: &Path,
         entries: &[(CompositeKey, MemtableValue)],
@@ -876,24 +607,6 @@ impl SstWriter {
         )
     }
 
-    /// Writes an SST file by **pulling entries through a caller-driven `feed`**,
-    /// using a custom filesystem implementation.
-    ///
-    /// `feed` is invoked once with a `sink` and MUST call `sink(key, value)` for
-    /// every entry in ascending `CompositeKey` order. The Bloom filters and the
-    /// serialized payload are produced in a **single pass** as entries arrive.
-    ///
-    /// Inverting control (a `sink` the caller pushes into, rather than an iterator
-    /// the writer pulls) is what lets a memtable flush stream directly off its
-    /// lock-free `SkipMap` with **no copy at all** (HEA-1908): each
-    /// `crossbeam_skiplist::Entry` guard's `key()`/`value()` references are only
-    /// valid while the guard is alive, which an `Iterator<Item = (&K, &V)>` cannot
-    /// express, but a per-entry `sink` call can — the guard stays live across its
-    /// own `sink` call and nothing accumulates. Previously both flush callsites
-    /// materialised the entire parked map into an owned `Vec` first, duplicating
-    /// every key and value for the whole encrypt+`fsync`. The writer side holds
-    /// no copy either: [`V4BodyWriter`] writes each sealed block to the staging
-    /// file as it goes (#445).
     pub(crate) fn write_sst_with_fs<Feed>(
         path: &Path,
         feed: Feed,
@@ -907,12 +620,6 @@ impl SstWriter {
             &mut dyn FnMut(&CompositeKey, &MemtableValue) -> Result<(), StorageError>,
         ) -> Result<(), StorageError>,
     {
-        // Stage the body at a `.staging` sibling and rename into place at the
-        // end, so an interrupted body write can never leave a torn file at
-        // the live `NNNNNN.sst` name — a short live SST made the next
-        // startup refuse to open the whole data directory (audit 2026-08-28
-        // §4.11#4). A crash or write fault strands only the `.staging` file,
-        // which the startup scan ignores and engine open sweeps.
         let staging_path = staging_path_for(path);
         let mut file = fs.create(&staging_path)?;
 
@@ -921,12 +628,6 @@ impl SstWriter {
         let metadata = body.finish()?;
         file.sync_all()?;
         drop(file);
-        // Publish: the fully-written, fsync'd body atomically takes the live
-        // name. Then fsync the parent directory so both the rename and the
-        // file's directory entry are durable — a newly created file can
-        // otherwise vanish entirely if power is lost before the dir update
-        // commits (HEA-1855). Callers that finalize via a second rename
-        // (compaction) additionally fsync the dir after that rename.
         fs.rename(&staging_path, path)?;
         if let Some(parent) = path.parent() {
             fs.sync_dir(parent)?;
@@ -935,23 +636,19 @@ impl SstWriter {
         Ok(metadata)
     }
 
-    /// Serializes a single entry into the buffer.
     fn serialize_entry(buf: &mut Vec<u8>, key: &CompositeKey, value: &MemtableValue) {
         match value {
             MemtableValue::Data(_) => buf.push(0x00),
             MemtableValue::Tombstone => buf.push(0x01),
         }
 
-        // Realm UUID (16 bytes)
         buf.extend_from_slice(key.realm_id().as_uuid().as_bytes());
 
-        // Key: length-prefixed
         #[allow(clippy::cast_possible_truncation)]
         let key_len = key.key().len() as u32;
         buf.extend_from_slice(&key_len.to_le_bytes());
         buf.extend_from_slice(key.key());
 
-        // Value: length-prefixed (0 for tombstone)
         match value {
             MemtableValue::Data(v) => {
                 #[allow(clippy::cast_possible_truncation)]
@@ -965,15 +662,6 @@ impl SstWriter {
         }
     }
 
-    /// Writes a v4 SST from an **ordered, streaming** iterator, writing sealed
-    /// blocks to the file as it goes instead of buffering the whole output in
-    /// memory (HEA-1922). Peak heap during the write is bounded by
-    /// [`V4BodyWriter`]: one partition, not `O(corpus)`. This is what lets
-    /// compaction merge an arbitrarily large corpus past a bounded working set.
-    ///
-    /// `entries` MUST yield items in ascending `CompositeKey` order. Tombstones
-    /// are dropped when `drop_tombstones` is set. The header's `entry_count` is
-    /// the *actual* number written, matching the eager writer.
     fn write_sst_streaming_with_fs<I>(
         path: &Path,
         entries: I,
@@ -997,9 +685,6 @@ impl SstWriter {
         }
         let metadata = body.finish()?;
         file.sync_all()?;
-        // Fsync the parent directory so the freshly created SST's directory entry
-        // is durable (HEA-1855). Compaction additionally fsyncs the dir after the
-        // finalizing rename.
         if let Some(parent) = path.parent() {
             fs.sync_dir(parent)?;
         }
@@ -1008,41 +693,19 @@ impl SstWriter {
     }
 }
 
-/// Writes the body of a v4 SST in one pass. The memtable flush
-/// ([`SstWriter::write_sst_with_fs`]) and compaction
-/// ([`SstWriter::write_sst_streaming_with_fs`]) both use it, so both produce
-/// byte-identical files. The module docs give the layout.
-///
-/// Sealed blocks go to the file in chunks of at most [`WRITE_CHUNK_BYTES`], and
-/// the writer syncs the file's data every [`SYNC_EVERY_BYTES`].
-/// The writer holds one data block's plaintext, one chunk, one partition's
-/// index entries and key hashes, and the footer's partition list: never the
-/// file, and never the whole block index or Bloom filter (HEA-1922, #445). A
-/// partition's filter is built from the hashes of its own keys when the
-/// partition is sealed, so each filter is sized from the real row count. The
-/// base header is only known at the end, so [`Self::finish`] backfills it with
-/// a seek to offset 0.
 struct V4BodyWriter<'a> {
     file: &'a mut dyn FsFile,
     sst_number: u64,
     dek: &'a DataEncryptionKey,
-    /// File offset of the next sealed block, `pending` included.
     file_offset: u64,
-    /// Sealed ciphertext not yet written to `file`.
     pending: Vec<u8>,
-    /// Bytes written to `file` since its data was last synced.
     unsynced: usize,
-    /// The ordinal the next sealed block gets.
     next_ordinal: u32,
-    /// Plaintext of the data block being filled.
     block: Vec<u8>,
     block_first_key: Option<CompositeKey>,
-    /// Index entries of the partition being filled.
     partition_index: Vec<u8>,
     partition_first_key: Option<CompositeKey>,
-    /// Bloom hashes of the keys of the partition being filled.
     partition_hashes: Vec<(u64, u64)>,
-    /// The footer's partition entries, serialized.
     partitions: Vec<u8>,
     partition_count: u32,
     min_key: Option<CompositeKey>,
@@ -1051,7 +714,6 @@ struct V4BodyWriter<'a> {
 }
 
 impl<'a> V4BodyWriter<'a> {
-    /// Reserves the base header and writes the encryption header.
     fn start(
         file: &'a mut dyn FsFile,
         enc_header: &EncryptionHeader,
@@ -1081,8 +743,6 @@ impl<'a> V4BodyWriter<'a> {
         })
     }
 
-    /// Adds one entry. Entries MUST arrive in ascending `CompositeKey` order;
-    /// the writer does not re-sort.
     fn push(&mut self, key: &CompositeKey, value: &MemtableValue) -> Result<(), StorageError> {
         self.partition_hashes
             .push(bloom_hashes(key.realm_id(), key.key()));
@@ -1104,8 +764,6 @@ impl<'a> V4BodyWriter<'a> {
         Ok(())
     }
 
-    /// Encrypts `plaintext` as the next block, queues its ciphertext for the
-    /// file and returns its handle.
     fn seal(&mut self, plaintext: &[u8]) -> Result<BlockHandle, StorageError> {
         let ordinal = self.next_ordinal;
         if ordinal == SST_FOOTER_BLOCK_INDEX {
@@ -1139,9 +797,6 @@ impl<'a> V4BodyWriter<'a> {
         Ok(handle)
     }
 
-    /// Seals the data block being filled and adds it to the partition's
-    /// index; seals the partition once its index reaches its target size. A
-    /// no-op on an empty block.
     fn seal_data_block(&mut self) -> Result<(), StorageError> {
         if self.block.is_empty() {
             return Ok(());
@@ -1164,8 +819,6 @@ impl<'a> V4BodyWriter<'a> {
         Ok(())
     }
 
-    /// Seals the partition being filled: its filter block, then its index
-    /// block, then its entry in the footer. A no-op on an empty partition.
     fn seal_partition(&mut self) -> Result<(), StorageError> {
         if self.partition_index.is_empty() {
             return Ok(());
@@ -1196,9 +849,6 @@ impl<'a> V4BodyWriter<'a> {
         Ok(())
     }
 
-    /// Seals the last block and partition, writes the queued blocks, the
-    /// encrypted footer and the trailer, and backfills the base header. Does
-    /// not sync the file: the caller syncs it before it publishes the file.
     fn finish(mut self) -> Result<SstMetadata, StorageError> {
         self.seal_data_block()?;
         self.seal_partition()?;
@@ -1225,7 +875,6 @@ impl<'a> V4BodyWriter<'a> {
         let footer_crc = crc32fast::hash(&footer_ct);
         self.file.write_all(&footer_ct)?;
 
-        // Trailer: footer_offset (u64 LE) + footer_ct_len (u32 LE).
         self.file.write_all(&footer_offset.to_le_bytes())?;
         let footer_len =
             u32::try_from(footer_ct.len()).map_err(|_| StorageError::InvalidSstFormat {
@@ -1236,8 +885,6 @@ impl<'a> V4BodyWriter<'a> {
             .saturating_add(footer_ct.len() as u64)
             .saturating_add(TRAILER_SIZE as u64);
 
-        // Backfill the base header now that entry_count and footer_crc are known.
-        // The encryption header written at offset BASE_HEADER_SIZE is untouched.
         let entry_count = u32::try_from(self.written).unwrap_or(u32::MAX);
         self.file.seek(std::io::SeekFrom::Start(0))?;
         let mut base_header = [0u8; BASE_HEADER_SIZE];
@@ -1253,40 +900,15 @@ impl<'a> V4BodyWriter<'a> {
     }
 }
 
-/// Writes the body of a v3 SST in one pass. Hearth writes v4 files now; tests
-/// use this writer to make the v3 files that a reader must still open.
-///
-/// Layout written to the file (HEA-1914):
-///   [BASE HEADER 12B]  magic HSS3, entry_count, crc32(footer ciphertext)
-///   [ENC HEADER  76B]  wrapped per-file DEK
-///   [block_0 ct][block_1 ct]...[block_{n-1} ct]   each independently AEAD'd
-///   [footer ciphertext]                            encrypted block index
-///   [TRAILER 12B]  footer_offset (u64 LE) + footer_ct_len (u32 LE)
-///
-/// Each block is sealed with `block_nonce(sst_number, block_index)` used as
-/// both nonce and AAD, so a block cannot be replayed at a different position
-/// or in a different file. Blocks target ~4 KiB of plaintext and never split
-/// an entry. The Bloom filter is sized up front and filled in the same pass.
-///
-/// Sealed blocks go to the file in chunks of at most
-/// [`WRITE_CHUNK_BYTES`], so the writer holds one block's plaintext, one
-/// chunk, the block index and the Bloom filter — `O(#blocks + entries/8)`,
-/// never the file (HEA-1922). The memtable flush once kept every sealed block
-/// and then a copy of the whole file: about 3.4 times the flushed bytes (#445).
-/// The base header is only known at the end, so [`Self::finish`] backfills it
-/// with a seek to offset 0.
 #[cfg(test)]
 struct V3BodyWriter<'a> {
     file: &'a mut dyn FsFile,
     sst_number: u64,
     dek: &'a DataEncryptionKey,
-    /// File offset of the next sealed block, `pending` included.
     file_offset: u64,
-    /// Sealed ciphertext not yet written to `file`.
     pending: Vec<u8>,
     filter: BloomFilter,
     index: Vec<BlockIndexEntry>,
-    /// Plaintext of the block being filled.
     block: Vec<u8>,
     block_first_key: Option<CompositeKey>,
     min_key: Option<CompositeKey>,
@@ -1296,9 +918,6 @@ struct V3BodyWriter<'a> {
 
 #[cfg(test)]
 impl<'a> V3BodyWriter<'a> {
-    /// Reserves the base header and writes the encryption header.
-    /// `entry_count_hint` sizes the Bloom filter; it MAY exceed the number of
-    /// entries pushed — an over-estimate only lowers the false-positive rate.
     fn start(
         file: &'a mut dyn FsFile,
         enc_header: &EncryptionHeader,
@@ -1324,8 +943,6 @@ impl<'a> V3BodyWriter<'a> {
         })
     }
 
-    /// Adds one entry. Entries MUST arrive in ascending `CompositeKey` order;
-    /// the writer does not re-sort.
     fn push(&mut self, key: &CompositeKey, value: &MemtableValue) -> Result<(), StorageError> {
         self.filter.insert(key.realm_id(), key.key());
         if self.block_first_key.is_none() {
@@ -1343,8 +960,6 @@ impl<'a> V3BodyWriter<'a> {
         Ok(())
     }
 
-    /// Encrypts the block being filled, queues its ciphertext for the file and
-    /// records its index entry. A no-op on an empty block.
     fn seal_block(&mut self) -> Result<(), StorageError> {
         if self.block.is_empty() {
             return Ok(());
@@ -1376,9 +991,6 @@ impl<'a> V3BodyWriter<'a> {
         Ok(())
     }
 
-    /// Seals the last block, writes the queued blocks, the encrypted footer
-    /// index and the trailer, and backfills the base header. Does not sync the
-    /// file: the caller syncs it before it publishes the file.
     fn finish(mut self) -> Result<SstMetadata, StorageError> {
         self.seal_block()?;
         self.file.write_all(&self.pending)?;
@@ -1416,7 +1028,6 @@ impl<'a> V3BodyWriter<'a> {
         let footer_crc = crc32fast::hash(&footer_ct);
         self.file.write_all(&footer_ct)?;
 
-        // Trailer: footer_offset (u64 LE) + footer_ct_len (u32 LE).
         self.file.write_all(&footer_offset.to_le_bytes())?;
         #[allow(clippy::cast_possible_truncation)]
         self.file
@@ -1425,8 +1036,6 @@ impl<'a> V3BodyWriter<'a> {
             .saturating_add(footer_ct.len() as u64)
             .saturating_add(TRAILER_SIZE as u64);
 
-        // Backfill the base header now that entry_count and footer_crc are known.
-        // The encryption header written at offset BASE_HEADER_SIZE is untouched.
         self.file.seek(std::io::SeekFrom::Start(0))?;
         let mut base_header = [0u8; BASE_HEADER_SIZE];
         base_header[0..4].copy_from_slice(SST_MAGIC_V3);
@@ -1441,43 +1050,28 @@ impl<'a> V3BodyWriter<'a> {
     }
 }
 
-/// A position in one SST's keys within a realm's window; see
-/// [`SstReader::key_cursor`].
 pub(crate) enum SstKeyCursor<'a> {
-    /// The window is exhausted, or the SST never overlapped it.
     Done,
-    /// A V1/V2 SST: the window's resident entries not yet visited.
     Eager {
-        /// Remaining entries, all inside the window.
         entries: &'a [(CompositeKey, MemtableValue)],
     },
-    /// A V3/V4 SST, read one block at a time.
     Blocked(BlockedKeyCursor<'a>),
 }
 
-/// The V3/V4 state of an [`SstKeyCursor`].
 pub(crate) struct BlockedKeyCursor<'a> {
-    /// The data blocks still to visit.
     walk: BlockWalk<'a>,
-    /// The window's exclusive upper bound.
     end: CompositeKey,
-    /// The current data block, or `None` once the window is exhausted.
     block: Option<Arc<CachedBlock>>,
-    /// The current entry's position in `block`.
     pos: usize,
 }
 
 impl BlockedKeyCursor<'_> {
-    /// Fetches the next data block, or ends the walk when no block is left
-    /// that starts before the window's end.
     fn load_block(&mut self) -> Result<(), StorageError> {
         self.block = self.walk.next_block(Some(&self.end))?;
         self.pos = 0;
         Ok(())
     }
 
-    /// Moves past the end of an exhausted block into the next one, and ends
-    /// the walk at the window's end.
     fn settle(&mut self) -> Result<(), StorageError> {
         loop {
             let Some(block) = &self.block else {
@@ -1497,8 +1091,6 @@ impl BlockedKeyCursor<'_> {
 }
 
 impl SstKeyCursor<'_> {
-    /// The key and value (`None` for a tombstone) at this position, or `None`
-    /// once the window is exhausted.
     fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {
         match self {
             Self::Done => None,
@@ -1540,22 +1132,11 @@ impl KeyCursor for SstKeyCursor<'_> {
     }
 }
 
-/// Backing representation of an SST reader's entries.
 enum SstBody {
-    /// V1/V2 legacy formats: all entries eagerly decrypted and resident.
     Eager(Vec<(CompositeKey, MemtableValue)>),
-    /// V3/V4: block-structured. Data blocks are memory-mapped and decrypted on
-    /// demand through the shared block cache (HEA-1914). A v4 file's index and
-    /// filter blocks load the same way, so only its partition list is resident
-    /// (#445).
     Blocked(BlockedBody),
 }
 
-/// Heap an open reader holds besides its file mapping: the entries of a v1/v2
-/// SST, or the partition list of a v3/v4 SST with a v3 file's whole block
-/// index and Bloom filter; plus its Bloom filter and key range. Key bytes count
-/// at their length. `hearth_storage_sst_reader_bytes` reports the sum over the
-/// live readers (#445).
 fn count_resident_bytes(
     body: &SstBody,
     bloom_filter: Option<&BloomFilter>,
@@ -1593,20 +1174,13 @@ fn count_resident_bytes(
     body_bytes + bloom_bytes + range_bytes
 }
 
-/// Process-wide source of unique `reader_id`s. Each physical `SstReader::open`
-/// gets a fresh value so block-cache keys never collide across a compaction
-/// that reuses an SST file number (see [`BlockId`]).
 static NEXT_READER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[cfg(test)]
 thread_local! {
-    /// The data blocks this thread read from blocked SST files, cache hits
-    /// included. Tests use it to bound the reads of a walk (#888).
     static DATA_BLOCK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The data blocks this thread read from blocked SST files so far, cache
-/// hits included.
 #[cfg(test)]
 pub(crate) fn data_block_reads() -> u64 {
     DATA_BLOCK_READS.with(std::cell::Cell::get)
@@ -1614,13 +1188,9 @@ pub(crate) fn data_block_reads() -> u64 {
 
 #[cfg(test)]
 thread_local! {
-    /// The blocks this thread decrypted, by kind: `[filter, index, data]`.
-    /// A cache hit decrypts nothing (#905).
     static BLOCK_DECRYPTS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
 }
 
-/// The blocks this thread decrypted from blocked SST files so far, by kind:
-/// `[filter, index, data]`. Cache hits are not counted (#905).
 #[cfg(test)]
 pub(crate) fn block_decrypts() -> [u64; 3] {
     BLOCK_DECRYPTS.with(std::cell::Cell::get)
@@ -1635,20 +1205,14 @@ fn kind_slot(kind: BlockKind) -> usize {
     }
 }
 
-/// How a point lookup uses the shared block cache.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CacheUse {
-    /// Reads blocks from the cache and puts the blocks it decrypts there.
     Fill,
-    /// Reads every block from the cache, but puts only index and filter
-    /// blocks there: a data block it decrypts stays private (#905).
     Metadata,
-    /// Neither reads nor fills the cache (HEA-1922, #445).
     Bypass,
 }
 
 impl CacheUse {
-    /// [`Fill`](Self::Fill) when `cached`, else [`Bypass`](Self::Bypass).
     fn from_cached(cached: bool) -> Self {
         if cached {
             Self::Fill
@@ -1657,12 +1221,10 @@ impl CacheUse {
         }
     }
 
-    /// Whether a lookup looks for a block in the cache first.
     fn reads(self) -> bool {
         self != Self::Bypass
     }
 
-    /// Whether a lookup puts a block of `kind` that it decrypts into the cache.
     fn fills(self, kind: BlockKind) -> bool {
         match self {
             Self::Fill => true,
@@ -1672,17 +1234,12 @@ impl CacheUse {
     }
 }
 
-/// An index or filter block of a partition.
 enum Piece {
-    /// Held on the heap for the life of the reader: a v3 file's footer holds
-    /// the whole block index and Bloom filter.
     Pinned(Arc<CachedBlock>),
-    /// Stored in the file and read through the block cache (v4).
     Stored(BlockHandle),
 }
 
 impl Piece {
-    /// The heap this piece holds for the life of the reader.
     fn pinned_bytes(&self) -> usize {
         match self {
             Self::Pinned(block) => block.block.heap_bytes(),
@@ -1691,40 +1248,23 @@ impl Piece {
     }
 }
 
-/// One entry of a blocked file's top-level index: a run of data blocks in key
-/// order, with their index block and their Bloom filter.
 struct Partition {
-    /// The first key of the partition's first data block.
     first_key: CompositeKey,
     index: Piece,
-    /// `None` for a v3 file without a filter.
     filter: Option<Piece>,
 }
 
-/// Lazily-decrypted body of a v3 or v4 SST.
 struct BlockedBody {
-    /// Whole-file backing (mmap in production, heap in simulation).
     backing: FileBacking,
-    /// The end of the blocks: every block lies in `[TOTAL_HEADER_SIZE,
-    /// blocks_end)`, before the footer.
     blocks_end: usize,
-    /// The top-level index, sorted by first key. A v3 file has one partition
-    /// whose pieces are pinned.
     partitions: Vec<Partition>,
-    /// Per-file DEK retained for on-demand block decryption.
     dek: DataEncryptionKey,
-    /// Shared, bounded cache of decrypted blocks.
     cache: Arc<BlockCache>,
-    /// Unique per-open id used to key this reader's blocks in the shared cache.
     reader_id: u64,
-    /// An authenticated upper bound on the entries in the file (see
-    /// [`SstReader::authenticated_max_entries`]).
     max_entries: usize,
 }
 
 impl BlockedBody {
-    /// The partition that may contain `(realm, key)`: the last one whose first
-    /// key is at or before it. `None` if the key sorts before every partition.
     fn partition_for_key(&self, realm: &RealmId, key: &[u8]) -> Option<usize> {
         let pp = self.partitions.partition_point(|p| {
             p.first_key
@@ -1736,11 +1276,6 @@ impl BlockedBody {
         pp.checked_sub(1)
     }
 
-    /// Reads one block of `kind`: from the shared cache, or decrypted, and
-    /// then cached or kept private, as `cache` says. A one-shot walk
-    /// (compaction, the cleanup sweep) reads uncached, so it does not evict
-    /// the query path's working set (HEA-1922). Surfaces AEAD/format errors
-    /// rather than a wrong or absent value.
     fn load(
         &self,
         handle: BlockHandle,
@@ -1787,7 +1322,6 @@ impl BlockedBody {
         Ok(block)
     }
 
-    /// Reads an index or filter piece of a partition.
     fn piece(
         &self,
         piece: &Piece,
@@ -1801,8 +1335,6 @@ impl BlockedBody {
         }
     }
 
-    /// Point lookup: the partition, then its filter, then its index, then the
-    /// one data block that may hold the key.
     fn get(
         &self,
         realm_id: &RealmId,
@@ -1840,23 +1372,16 @@ impl BlockedBody {
     }
 }
 
-/// A walk over a blocked file's data blocks in key order, across partitions.
-/// It holds one index block at a time.
 struct BlockWalk<'a> {
     body: &'a BlockedBody,
     sst_number: u64,
-    /// Whether blocks go through the shared block cache.
     cached: bool,
-    /// The partition being walked.
     partition: usize,
-    /// That partition's index block, once loaded.
     index: Option<Arc<CachedBlock>>,
-    /// The next entry of `index` to visit.
     next: usize,
 }
 
 impl<'a> BlockWalk<'a> {
-    /// A walk from the file's first data block.
     fn from_start(body: &'a BlockedBody, sst_number: u64, cached: bool) -> Self {
         Self {
             body,
@@ -1868,8 +1393,6 @@ impl<'a> BlockWalk<'a> {
         }
     }
 
-    /// A walk from the data block that may hold `(realm, key)`, or from the
-    /// first data block when the key sorts before all of them.
     fn seek(
         body: &'a BlockedBody,
         sst_number: u64,
@@ -1887,7 +1410,6 @@ impl<'a> BlockWalk<'a> {
         Ok(walk)
     }
 
-    /// The index block of the partition being walked.
     fn load_index(&self) -> Result<Arc<CachedBlock>, StorageError> {
         let partition = self.body.partitions.get(self.partition).ok_or_else(|| {
             StorageError::InvalidSstFormat {
@@ -1902,8 +1424,6 @@ impl<'a> BlockWalk<'a> {
         )
     }
 
-    /// The next data block, or `None` when none is left, or when the next one
-    /// starts at or after `end`.
     fn next_block(
         &mut self,
         end: Option<&CompositeKey>,
@@ -1949,32 +1469,12 @@ impl<'a> BlockWalk<'a> {
     }
 }
 
-/// Reads entries from an SST file on disk.
 pub(crate) struct SstReader {
-    /// Backing store: eager entries (V1/V2) or lazy blocks (V3/V4).
     body: SstBody,
-    /// Number of entries as declared in the header.
     entry_count: u32,
-    /// Monotonically increasing SST file number for path derivation.
     sst_number: u64,
-    /// Per-SST Bloom filter for fast key rejection (V2 SSTs). A V3/V4 SST
-    /// keeps its filters in its partitions.
-    ///
-    /// A `None` filter is treated as "might contain everything" — V1 SSTs
-    /// written before HEA-1626 are still read correctly; they just don't get
-    /// the fast-reject optimisation.
     bloom_filter: Option<BloomFilter>,
-    /// Inclusive `(min, max)` `CompositeKey` bounds of the entries in this SST,
-    /// or `None` for an empty SST.
-    ///
-    /// They enable O(1) range pruning (HEA-1773): a point or range lookup
-    /// whose realm-first `CompositeKey` falls entirely outside `[min, max]` can
-    /// skip this SST without touching the Bloom filter or block index. This
-    /// bounds cold-read fan-out `S` when SSTs cover disjoint key ranges (e.g.
-    /// realm-partitioned data), independent of compaction cadence.
     key_range: Option<(CompositeKey, CompositeKey)>,
-    /// Heap this reader holds while it is open, counted once at open (see
-    /// [`count_resident_bytes`]); a reader never changes after open.
     resident_bytes: usize,
 }
 
@@ -1993,11 +1493,6 @@ impl std::fmt::Debug for SstReader {
 }
 
 impl SstReader {
-    /// Opens and validates an SST file with a fresh private block cache.
-    ///
-    /// Test/tooling convenience. Production callers pass a shared cache via
-    /// [`Self::open_with_fs`] so decrypted-block residency is bounded across all
-    /// readers, not per-reader.
     pub(crate) fn open(
         path: &Path,
         sst_number: u64,
@@ -2012,8 +1507,6 @@ impl SstReader {
         )
     }
 
-    /// Opens an SST file using a custom filesystem implementation and a shared
-    /// block cache.
     pub(crate) fn open_with_fs(
         path: &Path,
         fs: &dyn Fs,
@@ -2021,12 +1514,8 @@ impl SstReader {
         dek: &DataEncryptionKey,
         cache: Arc<BlockCache>,
     ) -> Result<Self, StorageError> {
-        // Map (or read) the whole file. For V3 the mapping is retained so blocks
-        // stay OS-page-cache-backed; for V1/V2 the eager path reads through it
-        // once and drops it.
         let backing = fs.map_readonly(path)?;
 
-        // Minimum file size: base header + encryption header
         if backing.len() < TOTAL_HEADER_SIZE {
             return Err(StorageError::InvalidSstFormat {
                 reason: format!("file too small: {} bytes", backing.len()),
@@ -2044,7 +1533,6 @@ impl SstReader {
             }
         })?);
 
-        // --- Parse encryption header (validate it parseable) ---
         let enc_bytes: &[u8; encryption::ENCRYPTION_HEADER_SIZE] = backing
             [BASE_HEADER_SIZE..TOTAL_HEADER_SIZE]
             .try_into()
@@ -2053,7 +1541,6 @@ impl SstReader {
             })?;
         let _enc_header = EncryptionHeader::from_bytes(enc_bytes);
 
-        // --- V3/V4: block-structured, lazy ---
         if &backing[0..4] == SST_MAGIC_V4 {
             return Self::open_v4(backing, entry_count, stored_crc, sst_number, dek, cache);
         }
@@ -2061,7 +1548,6 @@ impl SstReader {
             return Self::open_v3(backing, entry_count, stored_crc, sst_number, dek, cache);
         }
 
-        // --- V1/V2: eager whole-file decrypt ---
         let is_v2 = match &backing[0..4] {
             m if m == SST_MAGIC => false,
             m if m == SST_MAGIC_V2 => true,
@@ -2106,9 +1592,6 @@ impl SstReader {
         })
     }
 
-    /// Reads the trailer of a v3 or v4 file, checks the footer's CRC and
-    /// decrypts it. Returns the footer's offset, where the blocks end, and its
-    /// plaintext.
     fn read_footer(
         backing: &FileBacking,
         stored_crc: u32,
@@ -2134,8 +1617,6 @@ impl SstReader {
             }
         })?) as usize;
 
-        // Footer must lie between the header and the trailer. A truncated file
-        // fails this bound instead of reading arbitrary bytes.
         let footer_end = footer_offset
             .checked_add(footer_len)
             .filter(|end| footer_offset >= TOTAL_HEADER_SIZE && *end <= len - TRAILER_SIZE)
@@ -2155,8 +1636,6 @@ impl SstReader {
         Ok((footer_offset, footer_plain))
     }
 
-    /// Checks that a block lies between the header and the footer, so a
-    /// truncated data section is rejected at open, not mid-read.
     fn check_block_range(handle: &BlockHandle, blocks_end: usize) -> Result<(), StorageError> {
         let start = usize::try_from(handle.file_offset).unwrap_or(usize::MAX);
         let end = start
@@ -2173,7 +1652,6 @@ impl SstReader {
         Ok(())
     }
 
-    /// Opens a v3 or v4 body over `partitions`.
     #[allow(clippy::too_many_arguments)]
     fn open_blocked(
         backing: FileBacking,
@@ -2207,12 +1685,6 @@ impl SstReader {
         }
     }
 
-    /// Parses a V3 SST: read the trailer, verify+decrypt the footer, load the
-    /// block index, and validate every block offset lies within the data
-    /// section (eager truncation detection). Block payloads stay on disk.
-    ///
-    /// The whole index and Bloom filter become the pinned pieces of one
-    /// partition, so v3 and v4 files share every read path.
     fn open_v3(
         backing: FileBacking,
         entry_count: u32,
@@ -2225,7 +1697,6 @@ impl SstReader {
             Self::read_footer(&backing, stored_crc, sst_number, dek)?;
         let (index, key_range, bloom_filter) = Self::parse_v3_footer(&footer_plain)?;
 
-        // A v3 data block's nonce is its position in the index: its ordinal.
         let mut index_plaintext = Vec::new();
         for (ordinal, e) in index.iter().enumerate() {
             let handle = BlockHandle {
@@ -2268,8 +1739,6 @@ impl SstReader {
         ))
     }
 
-    /// Parses a V4 SST: read the trailer, verify+decrypt the footer and load
-    /// its partition list. Index, filter and data blocks stay on disk.
     fn open_v4(
         backing: FileBacking,
         entry_count: u32,
@@ -2301,7 +1770,6 @@ impl SstReader {
         ))
     }
 
-    /// Parses a decrypted V4 footer into `(entry count, partitions, key range)`.
     #[allow(clippy::type_complexity)]
     fn parse_v4_footer(
         data: &[u8],
@@ -2319,8 +1787,6 @@ impl SstReader {
             .and_then(|b| b.try_into().ok())
             .map(u32::from_le_bytes)
             .ok_or_else(trunc)? as usize;
-        // Each partition entry takes at least a key header, two handles and a
-        // flag, so the footer's length bounds the reservation.
         let min_entry = 20 + 2 * HANDLE_BYTES + 1;
         let mut partitions = Vec::with_capacity(partition_count.min(data.len() / min_entry));
         let mut pos = 12;
@@ -2354,7 +1820,6 @@ impl SstReader {
         ))
     }
 
-    /// Parses a decrypted V3 footer into `(block index, key range, bloom)`.
     #[allow(clippy::type_complexity)]
     fn parse_v3_footer(
         data: &[u8],
@@ -2427,29 +1892,14 @@ impl SstReader {
         Ok((index, key_range, bloom_filter))
     }
 
-    /// Returns `true` if the point key `(realm_id, key)` could fall within this
-    /// SST's stored key range.
-    ///
-    /// This is an O(1) range check against the precomputed `[min, max]` bounds.
-    /// An empty SST covers nothing and always returns `false`. A `true` result
-    /// does not guarantee the key is present — it only means the key is not
-    /// provably outside the range, so callers still consult the Bloom filter
-    /// and binary search.
     pub(crate) fn may_contain(&self, realm_id: &RealmId, key: &[u8]) -> bool {
         let Some((min, max)) = &self.key_range else {
             return false;
         };
-        // Compare the (realm, key) tuple against min/max without allocating a
-        // CompositeKey: order by realm UUID first, then key bytes.
         let cmp = |ck: &CompositeKey| ck.realm_id().cmp(realm_id).then_with(|| ck.key().cmp(key));
         cmp(min).is_le() && cmp(max).is_ge()
     }
 
-    /// Returns `true` if this SST's key range overlaps the half-open range
-    /// `[start_key, end_key)` within `realm_id`.
-    ///
-    /// O(1) prune used before a range scan to skip non-overlapping SSTs. An
-    /// empty SST never overlaps.
     pub(crate) fn overlaps_range(
         &self,
         realm_id: &RealmId,
@@ -2462,26 +1912,13 @@ impl SstReader {
         let cmp = |ck: &CompositeKey, key: &[u8]| {
             ck.realm_id().cmp(realm_id).then_with(|| ck.key().cmp(key))
         };
-        // Overlap iff min < end (half-open upper bound) and max >= start.
         cmp(min, end_key).is_lt() && cmp(max, start_key).is_ge()
     }
 
-    /// Returns all entries in sorted order.
-    ///
-    /// For a V3 SST this decrypts every block in turn (off the hot path — used
-    /// by compaction and tests), so it returns `Result` to surface a corrupt
-    /// block rather than silently dropping it.
     pub(crate) fn iter_all(&self) -> Result<Vec<(CompositeKey, MemtableValue)>, StorageError> {
         match &self.body {
             SstBody::Eager(entries) => Ok(entries.clone()),
             SstBody::Blocked(body) => {
-                // The header `entry_count` is unauthenticated (outside the footer
-                // AEAD and its CRC) and, for v3, never checked against reality, so
-                // it must not size an allocation directly — a tampered or corrupted
-                // value would drive a multi-gigabyte `Vec::with_capacity` and abort
-                // the process on the compaction path (HEA-1917). Clamp it to an
-                // upper bound derived from the authenticated footer: no block can
-                // hold more than `plaintext_len / SST_MIN_ENTRY_BYTES` entries.
                 let cap_bound = self.authenticated_max_entries();
                 let mut out = Vec::with_capacity((self.entry_count as usize).min(cap_bound));
                 let mut walk = BlockWalk::from_start(body, self.sst_number, true);
@@ -2493,18 +1930,6 @@ impl SstReader {
         }
     }
 
-    /// The realms that own at least one entry in this file, a tombstone
-    /// included, in key order.
-    ///
-    /// Entries sort by realm first, so the walk reads the first entry of a
-    /// realm and then seeks past the realm's last possible key. It reads
-    /// about one data block per realm, never a realm's other records, and
-    /// holds one block at a time (#888). Blocks are read past the shared
-    /// cache, as a one-shot walk should (HEA-1922).
-    ///
-    /// # Errors
-    ///
-    /// The error reading or decrypting an index or data block.
     pub(crate) fn realm_ids(&self) -> Result<Vec<RealmId>, StorageError> {
         let mut realms: Vec<RealmId> = Vec::new();
         match &self.body {
@@ -2516,7 +1941,6 @@ impl SstReader {
                 }
             }
             SstBody::Blocked(body) => {
-                // `None`: from the first entry of the file.
                 let mut from: Option<RealmId> = None;
                 loop {
                     let mut walk = match &from {
@@ -2546,7 +1970,6 @@ impl SstReader {
         Ok(realms)
     }
 
-    /// Returns all entries for a specific realm, with raw keys (no realm prefix).
     pub(crate) fn iter_realm(
         &self,
         realm_id: &RealmId,
@@ -2559,13 +1982,6 @@ impl SstReader {
             .collect())
     }
 
-    /// Point lookup for a specific realm and key.
-    ///
-    /// Prunes via the O(1) key range and the Bloom filter first, then binary
-    /// searches. For V3 the search first locates the single candidate block via
-    /// the footer index, fetches it (cache hit or mmap-slice + decrypt), then
-    /// binary searches within the block. Returns `Err` if a matching block
-    /// fails AEAD/format validation — never a wrong or silently-absent value.
     pub(crate) fn get(
         &self,
         realm_id: &RealmId,
@@ -2574,8 +1990,6 @@ impl SstReader {
         self.get_with(realm_id, key, None, CacheUse::Fill)
     }
 
-    /// A point lookup like [`get`](Self::get) that neither consults nor fills
-    /// the shared block cache: the probed block is decoded privately (#445).
     pub(crate) fn get_uncached(
         &self,
         realm_id: &RealmId,
@@ -2584,22 +1998,6 @@ impl SstReader {
         self.get_with(realm_id, key, None, CacheUse::Bypass)
     }
 
-    /// A point lookup like [`get`](Self::get) that keeps index and filter
-    /// blocks in the shared cache but no data block it decrypts: the
-    /// existence check of the key-count upkeep, under the lock that orders
-    /// writes (#905).
-    ///
-    /// Most checked keys are new, so a lookup mostly ends at a filter. With
-    /// the filter cached, that is one in-memory check per SST instead of a
-    /// decryption. Index and filter blocks are the query path's working set
-    /// too, so caching them evicts nothing a query needs. A data block is
-    /// read only on a Bloom false positive or for a key the write replaces:
-    /// it is used from the cache when a read put it there, and otherwise not
-    /// cached, so writes do not push the query path's data blocks out
-    /// (#445).
-    ///
-    /// `hashes` are the key's [`KeyHashes`], which the caller computes once
-    /// for all the SSTs it looks in.
     pub(crate) fn get_caching_metadata(
         &self,
         realm_id: &RealmId,
@@ -2609,8 +2007,6 @@ impl SstReader {
         self.get_with(realm_id, key, Some(hashes), CacheUse::Metadata)
     }
 
-    /// A point lookup. `hashes` are the key's [`KeyHashes`] when the caller
-    /// has them; otherwise they are computed once the range check passes.
     fn get_with(
         &self,
         realm_id: &RealmId,
@@ -2618,14 +2014,10 @@ impl SstReader {
         hashes: Option<KeyHashes>,
         cache: CacheUse,
     ) -> Result<Option<MemtableValue>, StorageError> {
-        // O(1) range prune: skip SSTs whose key range cannot contain the key
-        // (HEA-1773). Cheaper than the Bloom filter's k hashes and also rejects
-        // V1 SSTs that carry no filter.
         if !self.may_contain(realm_id, key) {
             return Ok(None);
         }
         let hashes = hashes.unwrap_or_else(|| KeyHashes::new(realm_id, key));
-        // Fast reject: if the bloom filter says "no", the key is definitely absent.
         if let Some(ref filter) = self.bloom_filter {
             if !filter.might_contain_hashes(hashes) {
                 return Ok(None);
@@ -2642,9 +2034,6 @@ impl SstReader {
         }
     }
 
-    /// Range scan within a single realm's key space.
-    ///
-    /// Returns entries where `start_key <= key < end_key` (half-open interval).
     pub(crate) fn range_scan(
         &self,
         realm_id: &RealmId,
@@ -2658,8 +2047,6 @@ impl SstReader {
         })
     }
 
-    /// Key-only range scan — like [`range_scan`] but returns `(key, is_alive)`
-    /// pairs without cloning value bytes.
     pub(crate) fn range_scan_keys(
         &self,
         realm_id: &RealmId,
@@ -2669,9 +2056,6 @@ impl SstReader {
         self.range_scan_inner(realm_id, start_key, end_key, |v| v.is_some())
     }
 
-    /// Shared body of [`range_scan`]/[`range_scan_keys`]: prune, locate the
-    /// `[start, end)` window, and project each in-range value (`None` for a
-    /// tombstone) with `project`.
     fn range_scan_inner<T>(
         &self,
         realm_id: &RealmId,
@@ -2679,14 +2063,9 @@ impl SstReader {
         end_key: &[u8],
         project: impl Fn(Option<&[u8]>) -> T,
     ) -> Result<Vec<(Vec<u8>, T)>, StorageError> {
-        // A reversed window would index the eager body as `entries[lo..hi]`
-        // with `lo > hi`, which panics and — under `panic=abort` — takes the
-        // whole multi-tenant process down (audit §4.9#7). Refuse it here as
-        // well as at the engine boundary: this is the layer that would crash.
         if start_key > end_key {
             return Err(StorageError::InvalidRange);
         }
-        // O(1) range prune: skip SSTs disjoint from the scan window (HEA-1773).
         if !self.overlaps_range(realm_id, start_key, end_key) {
             return Ok(Vec::new());
         }
@@ -2704,8 +2083,6 @@ impl SstReader {
             }
             SstBody::Blocked(body) => {
                 let mut out = Vec::new();
-                // Start at the block that may hold `start`; the walk ends at the
-                // first block that starts at or after `end`.
                 let mut walk = BlockWalk::seek(body, self.sst_number, true, realm_id, start_key)?;
                 while let Some(block) = walk.next_block(Some(&end))? {
                     for entry in block.block.data()?.iter() {
@@ -2720,14 +2097,6 @@ impl SstReader {
         }
     }
 
-    /// A cursor over this SST's keys in a realm's `[start_key, end_key)`
-    /// window, for a streaming key walk: it holds one decrypted block at a
-    /// time and copies no key (#447).
-    ///
-    /// # Errors
-    ///
-    /// [`StorageError::InvalidRange`] for a reversed window, or the error
-    /// fetching the window's first block.
     pub(crate) fn key_cursor(
         &self,
         realm_id: &RealmId,
@@ -2737,14 +2106,6 @@ impl SstReader {
         self.cursor(realm_id, start_key, end_key, true)
     }
 
-    /// A cursor like [`key_cursor`](Self::key_cursor) that neither consults
-    /// nor fills the shared block cache.
-    ///
-    /// For a walk that reads each block once and is done with it, such as the
-    /// cleanup sweep over a realm's expiring rows (#445): cached, those blocks
-    /// would fill the cache with rows nobody reads again and evict the query
-    /// path's working set. Compaction streams its inputs the same way
-    /// (HEA-1922).
     pub(crate) fn uncached_cursor(
         &self,
         realm_id: &RealmId,
@@ -2761,7 +2122,6 @@ impl SstReader {
         end_key: &[u8],
         cached: bool,
     ) -> Result<SstKeyCursor<'_>, StorageError> {
-        // The same reversed-window guard as `range_scan_inner` (audit §4.9#7).
         if start_key > end_key {
             return Err(StorageError::InvalidRange);
         }
@@ -2779,8 +2139,6 @@ impl SstReader {
                 })
             }
             SstBody::Blocked(body) => {
-                // The block that may hold `start`, or the first block when
-                // `start` precedes every block.
                 let walk = BlockWalk::seek(body, self.sst_number, cached, realm_id, start_key)?;
                 let mut blocked = BlockedKeyCursor {
                     walk,
@@ -2801,34 +2159,14 @@ impl SstReader {
         }
     }
 
-    /// Heap bytes this reader holds while it is open: its partition list (v4),
-    /// its block index and Bloom filter (v3), or its entries and Bloom filter
-    /// (v1/v2), and its key range. The file mapping and the blocks in the
-    /// block cache are not counted.
     pub(crate) fn resident_bytes(&self) -> usize {
         self.resident_bytes
     }
 
-    /// Returns the entry count as declared in the SST header.
     pub(crate) fn entry_count(&self) -> u32 {
         self.entry_count
     }
 
-    /// Returns an authenticated upper bound on the number of entries this SST
-    /// can hold, derived only from integrity-protected data.
-    ///
-    /// The header `entry_count` (bytes 4..8) is *unauthenticated* — covered by
-    /// neither the footer AEAD nor the footer CRC — so it MUST NOT size an
-    /// allocation directly: a tampered or bit-rotted value (e.g. `u32::MAX`)
-    /// would drive a multi-gigabyte reservation and abort the process via an
-    /// uncatchable `handle_alloc_error` (HEA-1917). This bound is safe to size
-    /// Bloom filters or `Vec` capacities against:
-    /// - **v4:** the entry count in the AEAD-authenticated footer.
-    /// - **v3:** the footer block index is AEAD-authenticated, and no block can
-    ///   hold more than `plaintext_len / SST_MIN_ENTRY_BYTES` entries; summed
-    ///   (saturating) over every block.
-    /// - **Eager (v1/v2):** the entries are already resident and decrypted, so
-    ///   their true count is known.
     pub(crate) fn authenticated_max_entries(&self) -> usize {
         match &self.body {
             SstBody::Eager(entries) => entries.len(),
@@ -2836,13 +2174,10 @@ impl SstReader {
         }
     }
 
-    /// Returns the SST file number used for path derivation.
     pub(crate) fn sst_number(&self) -> u64 {
         self.sst_number
     }
 
-    /// The id that keys this reader's blocks in the block cache; every open of
-    /// a file gets a new one. `None` for a v1/v2 reader, which has no blocks.
     #[cfg(test)]
     pub(crate) fn reader_id(&self) -> Option<u64> {
         match &self.body {
@@ -2851,15 +2186,6 @@ impl SstReader {
         }
     }
 
-    /// Parses a V2 plaintext section: bloom filter preamble followed by entries.
-    ///
-    /// V2 layout:
-    /// ```text
-    /// [4B] bloom_byte_count (u32 LE) — 0 = empty SST, no filter data follows
-    /// [1B] bloom_k                   — only if bloom_byte_count > 0
-    /// [N B] bloom bits               — only if bloom_byte_count > 0
-    /// [entry bytes]                  — same serialisation as V1
-    /// ```
     fn parse_v2_plaintext(data: &[u8], expected_count: u32) -> Result<ParsedV2, StorageError> {
         if data.len() < 4 {
             return Err(StorageError::InvalidSstFormat {
@@ -2897,7 +2223,6 @@ impl SstReader {
         Ok((entries, bloom_filter))
     }
 
-    /// Deserializes a whole data section into entries, asserting the count.
     fn deserialize_entries(
         data: &[u8],
         expected_count: u32,
@@ -2905,22 +2230,10 @@ impl SstReader {
         Self::parse_entries(data, Some(expected_count))
     }
 
-    /// Parses a run of serialized entries until `data` is exhausted.
-    ///
-    /// When `expected_count` is `Some(n)` the decoded entry count must equal `n`
-    /// (whole-section decode for V1/V2). When `None` the run is decoded without
-    /// a count assertion (a single V3 block, whose entry count is not stored).
     fn parse_entries(
         data: &[u8],
         expected_count: Option<u32>,
     ) -> Result<Vec<(CompositeKey, MemtableValue)>, StorageError> {
-        // `expected_count` originates from the unauthenticated base header, and
-        // the count-mismatch check below only runs *after* the decode loop — so
-        // an oversized reservation here aborts the process (uncatchable) long
-        // before that error can be returned. Clamp against `data.len()`, which
-        // IS authenticated at this point (V1/V2: the AEAD-decrypted section;
-        // V3: an AEAD-decrypted block), so a tampered or bit-rotted count can
-        // only ever under-reserve, never over-reserve (HEA-1917).
         let cap = (expected_count.unwrap_or(0) as usize).min(data.len() / SST_MIN_ENTRY_BYTES);
         let mut entries = Vec::with_capacity(cap);
         let mut pos = 0;
@@ -2946,17 +2259,9 @@ impl SstReader {
     }
 }
 
-/// Streaming cursor over one input SST during compaction.
-///
-/// Holds at most one decoded block (V3) resident at a time, refilling from the
-/// next block on demand, so a k-way merge across `N` inputs needs only
-/// `O(N × block)` heap rather than materialising every entry (HEA-1922). A V1/V2
-/// eager reader already keeps its whole entry vector resident, so the cursor
-/// simply clones through it once.
 struct SstCursor<'a> {
     reader: &'a SstReader,
     buf: std::collections::VecDeque<(CompositeKey, MemtableValue)>,
-    /// The blocks of a V3/V4 input not yet decoded, read past the cache.
     walk: Option<BlockWalk<'a>>,
     exhausted: bool,
 }
@@ -2975,8 +2280,6 @@ impl<'a> SstCursor<'a> {
         }
     }
 
-    /// Ensures `buf` holds at least one entry while the input is not exhausted,
-    /// decoding the next block (V3) or loading the eager vector (V1/V2) as needed.
     fn fill(&mut self) -> Result<(), StorageError> {
         while self.buf.is_empty() && !self.exhausted {
             match (&self.reader.body, &mut self.walk) {
@@ -2996,22 +2299,17 @@ impl<'a> SstCursor<'a> {
         Ok(())
     }
 
-    /// Returns the next entry's key without consuming it.
     fn peek_key(&mut self) -> Result<Option<&CompositeKey>, StorageError> {
         self.fill()?;
         Ok(self.buf.front().map(|(k, _)| k))
     }
 
-    /// Removes and returns the next entry.
     fn pop(&mut self) -> Result<Option<(CompositeKey, MemtableValue)>, StorageError> {
         self.fill()?;
         Ok(self.buf.pop_front())
     }
 }
 
-/// Heap element: the current head key of input `idx`. `Ord` is inverted so a
-/// `BinaryHeap` (a max-heap) yields the *smallest* key — and, among equal keys,
-/// the *lowest* input index — first.
 struct MergeHead {
     key: CompositeKey,
     idx: usize,
@@ -3037,14 +2335,6 @@ impl PartialOrd for MergeHead {
     }
 }
 
-/// K-way merge over compaction inputs, yielding entries in ascending
-/// `CompositeKey` order with newest-input-wins on duplicate keys (HEA-1922).
-///
-/// Inputs are ordered oldest-to-newest (index 0 oldest). Only one entry per
-/// input lives in the heap at a time, and each input's payload is streamed one
-/// block at a time through its [`SstCursor`], so peak resident state is
-/// `O(#inputs × block)` regardless of corpus size. A decode/AEAD failure on any
-/// input is surfaced as an `Err` item so the caller aborts the compaction.
 struct KMergeIter<'a> {
     cursors: Vec<SstCursor<'a>>,
     heap: std::collections::BinaryHeap<MergeHead>,
@@ -3060,7 +2350,6 @@ impl<'a> KMergeIter<'a> {
         }
     }
 
-    /// Loads each input's first key into the heap.
     fn seed(&mut self) -> Result<(), StorageError> {
         for idx in 0..self.cursors.len() {
             if let Some(key) = self.cursors[idx].peek_key()? {
@@ -3072,7 +2361,6 @@ impl<'a> KMergeIter<'a> {
         Ok(())
     }
 
-    /// Re-seeds the heap with input `idx`'s new head, if any.
     fn repush(&mut self, idx: usize) -> Result<(), StorageError> {
         if let Some(key) = self.cursors[idx].peek_key()? {
             let key = key.clone();
@@ -3081,7 +2369,6 @@ impl<'a> KMergeIter<'a> {
         Ok(())
     }
 
-    /// Produces the next merged entry, or `None` when every input is drained.
     fn advance(&mut self) -> Result<Option<(CompositeKey, MemtableValue)>, StorageError> {
         if !self.seeded {
             self.seed()?;
@@ -3089,17 +2376,12 @@ impl<'a> KMergeIter<'a> {
         let Some(MergeHead { key: min_key, idx }) = self.heap.pop() else {
             return Ok(None);
         };
-        // Gather every input whose head equals `min_key`. Each input has at most
-        // one head in the heap, and keys within an input are strictly increasing,
-        // so no input appears twice.
         let mut equal = vec![idx];
         while self.heap.peek().is_some_and(|top| top.key == min_key) {
             if let Some(head) = self.heap.pop() {
                 equal.push(head.idx);
             }
         }
-        // Highest index = newest input = surviving value; the rest are shadowed
-        // but still advanced.
         let newest = equal.iter().copied().max().unwrap_or(idx);
         let mut winner: Option<MemtableValue> = None;
         for ci in equal {
@@ -3125,11 +2407,6 @@ impl Iterator for KMergeIter<'_> {
     }
 }
 
-/// Compacts multiple SST files into a single output SST.
-///
-/// Input SSTs are ordered oldest-to-newest. For duplicate keys, the newest
-/// value wins. Tombstones are removed entirely during compaction (they have
-/// served their purpose of shadowing older values).
 pub(crate) fn compact(
     input_ssts: &[&SstReader],
     output_path: &Path,
@@ -3147,11 +2424,6 @@ pub(crate) fn compact(
     )
 }
 
-/// Compacts SST files using a custom filesystem implementation.
-///
-/// Drops tombstones — use only for a **full** merge where no older SST survives
-/// (see [`compact_with_fs_opts`] for the partial-merge variant that preserves
-/// them).
 pub(crate) fn compact_with_fs(
     input_ssts: &[&SstReader],
     output_path: &Path,
@@ -3171,14 +2443,6 @@ pub(crate) fn compact_with_fs(
     )
 }
 
-/// Compacts SST files, optionally preserving tombstones.
-///
-/// Input SSTs are ordered oldest-to-newest; for duplicate keys the newest value
-/// wins. When `drop_tombstones` is `true` the merged output omits tombstones
-/// entirely — correct only when the inputs include the oldest SST, so no older
-/// file can hold a shadowed value. A **partial** compaction that leaves older
-/// SSTs live MUST pass `false`, otherwise a delete could be resurrected from an
-/// un-merged older file (HEA-1885).
 pub(crate) fn compact_with_fs_opts(
     input_ssts: &[&SstReader],
     output_path: &Path,
@@ -3188,14 +2452,6 @@ pub(crate) fn compact_with_fs_opts(
     enc_header: &EncryptionHeader,
     drop_tombstones: bool,
 ) -> Result<SstMetadata, StorageError> {
-    // Stream a k-way merge of the inputs straight into the block-filling writer:
-    // no `BTreeMap`/`Vec` of the whole corpus is ever materialised, so peak heap
-    // is `O(#inputs × block)` rather than `O(corpus)` — the flat-RAM criterion
-    // the query path already met, now extended to the compaction path (HEA-1922).
-    // The writer sizes each partition's Bloom filter from the keys it really
-    // wrote. A v3 output sized one filter for the whole merge from the inputs'
-    // worst case of 25-byte rows, about six times too large for Hearth's rows
-    // (#445).
     let merged = KMergeIter::new(input_ssts);
 
     SstWriter::write_sst_streaming_with_fs(
@@ -3209,17 +2465,10 @@ pub(crate) fn compact_with_fs_opts(
     )
 }
 
-/// Reads the encryption header from an SST file without decrypting the data.
-///
-/// Returns the `(KekId, EncryptionHeader)` so callers can look up the
-/// appropriate KEK before fully opening the file.
 pub(crate) fn read_encryption_header(
     path: &Path,
     fs: &dyn Fs,
 ) -> Result<(KekId, EncryptionHeader), StorageError> {
-    // Bounded read: `reload_sst_readers` calls this once per live SST on every
-    // memtable flush, so reading the whole file here made one flush re-read
-    // every byte of every live SST (audit 2026-08-28 §4.21#5).
     let data = fs.read_prefix(path, TOTAL_HEADER_SIZE)?;
     if data.len() < TOTAL_HEADER_SIZE {
         return Err(StorageError::InvalidSstFormat {
@@ -3256,7 +2505,6 @@ mod tests {
     use crate::storage::encryption;
     use crate::storage::memtable::{Memtable, MemtableConfig};
 
-    /// Helper to create encryption context for tests.
     fn test_encryption_context() -> (DataEncryptionKey, EncryptionHeader) {
         let dek = encryption::generate_dek().expect("dek");
         let kek = encryption::generate_kek().expect("kek");
@@ -3265,7 +2513,6 @@ mod tests {
         (dek, enc_header)
     }
 
-    /// The data blocks of a v3/v4 reader in key order, decoded past the cache.
     fn data_blocks(reader: &SstReader) -> Vec<Arc<CachedBlock>> {
         let SstBody::Blocked(body) = &reader.body else {
             panic!("expected a block-structured SST");
@@ -3278,7 +2525,6 @@ mod tests {
         blocks
     }
 
-    /// The partitions of a v3/v4 reader.
     fn partitions(reader: &SstReader) -> &[Partition] {
         let SstBody::Blocked(body) = &reader.body else {
             panic!("expected a block-structured SST");
@@ -3286,8 +2532,6 @@ mod tests {
         &body.partitions
     }
 
-    /// Writes `entries` as a v3 file, which Hearth no longer writes but must
-    /// still read.
     fn write_v3_for_test(
         path: &Path,
         entries: &[(CompositeKey, MemtableValue)],
@@ -3305,10 +2549,6 @@ mod tests {
         file.sync_all().expect("sync");
     }
 
-    /// A data block searches its plaintext in place, so its entries MUST sort
-    /// exactly as `CompositeKey` sorts: realm first, then key bytes. Realms
-    /// that differ in their first or last byte, and keys that are prefixes of
-    /// each other, are the cases a wrong comparison gets wrong.
     #[test]
     fn data_block_entries_sort_and_search_as_composite_keys() {
         let realms = [
@@ -3384,7 +2624,6 @@ mod tests {
         assert_eq!(metadata.entry_count, 3);
         assert!(metadata.file_size > 0);
 
-        // Verify raw file structure — new SSTs use the V4 magic
         let raw = std::fs::read(&sst_path).expect("read file");
         assert!(raw.len() >= TOTAL_HEADER_SIZE);
         assert_eq!(&raw[0..4], b"HSS4", "new SSTs must use V4 magic");
@@ -3418,10 +2657,6 @@ mod tests {
         }
     }
 
-    /// A v4 reader holds only its partition list on the heap: its block index
-    /// and Bloom filter stay in the file and load through the block cache. A
-    /// v3 reader holds both whole, so its heap grows with every row in the
-    /// file, and it reports that heap (#445).
     #[test]
     fn a_v4_reader_holds_only_its_partition_list_on_the_heap() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3469,9 +2704,6 @@ mod tests {
         }
     }
 
-    /// Each v4 filter is sized from the rows of its own partition. Compaction
-    /// sized a v3 file's one filter from its inputs' worst case of 25-byte
-    /// rows: about six times too large for Hearth's rows (#445).
     #[test]
     fn compaction_sizes_each_filter_from_its_real_row_count() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3531,7 +2763,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
 
-        // SST 1 (older): key1=v1, key2=v2, key3=v3
         let sst1_path = dir.path().join("sst1.sst");
         let entries1 = vec![
             (
@@ -3550,7 +2781,6 @@ mod tests {
         let (dek1, enc1) = test_encryption_context();
         SstWriter::write_sst(&sst1_path, &entries1, 1, &dek1, &enc1).expect("write sst1");
 
-        // SST 2 (newer): key1=v1-new (overwrite), key3=tombstone (delete)
         let sst2_path = dir.path().join("sst2.sst");
         let entries2 = vec![
             (
@@ -3565,7 +2795,6 @@ mod tests {
         let (dek2, enc2) = test_encryption_context();
         SstWriter::write_sst(&sst2_path, &entries2, 2, &dek2, &enc2).expect("write sst2");
 
-        // Compact (oldest first, newest last)
         let reader1 = SstReader::open(&sst1_path, 1, &dek1).expect("open sst1");
         let reader2 = SstReader::open(&sst2_path, 2, &dek2).expect("open sst2");
         let output_path = dir.path().join("compacted.sst");
@@ -3585,21 +2814,13 @@ mod tests {
         assert_eq!(all[1].1, MemtableValue::Data(b"v2".to_vec()));
     }
 
-    /// Streaming compaction (HEA-1922) must produce identical results to the old
-    /// materialise-everything path across **many blocks** — the merge, dedup, and
-    /// tombstone drop all have to work across V3 block boundaries, not just within
-    /// a single block as the small fixtures above test. Uses a corpus far larger
-    /// than `BLOCK_TARGET_BYTES` so both inputs and the output span dozens of
-    /// blocks, then verifies newest-wins, deletion, ordering, and point lookups.
     #[test]
     fn streaming_compaction_merges_correctly_across_many_blocks() {
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
-        // Zero-padded keys so lexicographic order matches numeric order.
         let key = |i: usize| CompositeKey::new(realm.clone(), format!("key{i:06}").into_bytes());
         const N: usize = 2000;
 
-        // Older SST: every key present with an "old" value.
         let mut old_entries: Vec<(CompositeKey, MemtableValue)> = (0..N)
             .map(|i| (key(i), MemtableValue::Data(format!("old-{i}").into_bytes())))
             .collect();
@@ -3608,7 +2829,6 @@ mod tests {
         let old_path = dir.path().join("old.sst");
         SstWriter::write_sst(&old_path, &old_entries, 1, &dek_old, &enc_old).expect("write old");
 
-        // Newer SST: multiples of 10 deleted; other evens overwritten; odds absent.
         let mut new_entries: Vec<(CompositeKey, MemtableValue)> = (0..N)
             .filter_map(|i| {
                 if i % 10 == 0 {
@@ -3625,8 +2845,6 @@ mod tests {
         let new_path = dir.path().join("new.sst");
         SstWriter::write_sst(&new_path, &new_entries, 2, &dek_new, &enc_new).expect("write new");
 
-        // Sanity: the inputs really do span multiple blocks (else this test would
-        // silently degrade to the single-block case the small fixtures cover).
         let old_reader = SstReader::open(&old_path, 1, &dek_old).expect("open old");
         let new_reader = SstReader::open(&new_path, 2, &dek_new).expect("open new");
         assert!(
@@ -3634,7 +2852,6 @@ mod tests {
             "corpus must span multiple blocks"
         );
 
-        // Full compaction (oldest first) — tombstones dropped.
         let (dek_out, enc_out) = test_encryption_context();
         let out_path = dir.path().join("compacted.sst");
         let meta = compact(
@@ -3646,7 +2863,6 @@ mod tests {
         )
         .expect("compact");
 
-        // Expected surviving set: drop multiples of 10, evens→new, odds→old.
         let expected: Vec<(String, String)> = (0..N)
             .filter_map(|i| {
                 if i % 10 == 0 {
@@ -3671,12 +2887,10 @@ mod tests {
                 "value mismatch at {i}"
             );
         }
-        // Ordering must be strictly ascending across the whole (multi-block) file.
         for w in all.windows(2) {
             assert!(w[0].0 < w[1].0, "entries not strictly sorted");
         }
 
-        // Point lookups exercise the footer block index + per-block decrypt.
         assert!(
             compacted.get(&realm, b"key000010").expect("get").is_none(),
             "deleted key must be absent"
@@ -3693,10 +2907,6 @@ mod tests {
         );
     }
 
-    /// A **partial** streaming compaction (`drop_tombstones = false`) must retain
-    /// tombstones across block boundaries so a deleted key is not resurrected from
-    /// an older, un-merged SST (HEA-1885, exercised through the HEA-1922 streaming
-    /// writer).
     #[test]
     fn streaming_partial_compaction_preserves_tombstones_across_blocks() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3712,7 +2922,6 @@ mod tests {
         let a_path = dir.path().join("a.sst");
         SstWriter::write_sst(&a_path, &a, 5, &dek_a, &enc_a).expect("write a");
 
-        // Newer member deletes every 7th key.
         let mut b: Vec<(CompositeKey, MemtableValue)> = (0..N)
             .filter(|i| i % 7 == 0)
             .map(|i| (key(i), MemtableValue::Tombstone))
@@ -3733,12 +2942,11 @@ mod tests {
             6,
             &dek_out,
             &enc_out,
-            false, // partial merge: tombstones MUST survive
+            false,
         )
         .expect("partial compact");
 
         let compacted = SstReader::open(&out_path, 6, &dek_out).expect("open partial");
-        // Deleted keys survive as tombstones (shadow the older, un-merged SST).
         assert_eq!(
             compacted.get(&realm, b"key000007").expect("get"),
             Some(MemtableValue::Tombstone),
@@ -3749,26 +2957,12 @@ mod tests {
             Some(MemtableValue::Tombstone),
             "tombstone in a late block must be preserved too"
         );
-        // A non-deleted key keeps its data value.
         assert_eq!(
             compacted.get(&realm, b"key000008").expect("get"),
             Some(MemtableValue::Data(b"a-8".to_vec())),
         );
     }
 
-    /// Pins the *streaming* nature of compaction (HEA-1922), not just its output.
-    ///
-    /// The two behavioural compaction tests above pass byte-for-byte identically
-    /// whether the k-way merge streams block-by-block or eagerly materialises the
-    /// whole corpus in a `BTreeMap`/`Vec` first — so neither guards the memory
-    /// property HEA-1922 actually changed (606 → 35.5 MiB transient peak; pinned
-    /// otherwise only by `examples/sst_v3_c0_memory`, which is not a `nextest`
-    /// gate). This test drives the merge one entry at a time and asserts that the
-    /// entries held resident across all input cursors never exceed a bound that is
-    /// `O(#inputs × block)` — a constant *independent of corpus size*. An eager
-    /// whole-corpus merge would hold `Θ(N)` entries and blow the bound; a revert
-    /// that removes [`KMergeIter`] fails to compile. Proven RED under HEA-1939 by
-    /// making `SstCursor::fill` decode every block at once.
     #[test]
     fn streaming_compaction_holds_bounded_entries_regardless_of_corpus() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3776,8 +2970,6 @@ mod tests {
         let key = |i: usize| CompositeKey::new(realm.clone(), format!("key{i:06}").into_bytes());
         const N: usize = 4000;
 
-        // Two disjoint, interleaved inputs (evens vs odds) so the merge must keep
-        // alternating between cursors — both stay live across the whole merge.
         let mut a_entries: Vec<(CompositeKey, MemtableValue)> = (0..N)
             .step_by(2)
             .map(|i| (key(i), MemtableValue::Data(format!("a-{i}").into_bytes())))
@@ -3799,9 +2991,6 @@ mod tests {
         let reader_a = SstReader::open(&a_path, 1, &dek_a).expect("open a");
         let reader_b = SstReader::open(&b_path, 2, &dek_b).expect("open b");
 
-        // Largest single block, and a sanity check that the corpus really spans
-        // many blocks — else "one block per cursor" would vacuously be the whole
-        // corpus and the bound below would prove nothing.
         let max_block_entries = |reader: &SstReader| -> usize {
             let blocks = data_blocks(reader);
             assert!(
@@ -3817,8 +3006,6 @@ mod tests {
         };
         let block_cap = max_block_entries(&reader_a).max(max_block_entries(&reader_b));
 
-        // Each cursor holds at most one decoded block at a time; the bound gives
-        // one extra block of headroom over the `#inputs × block` worst case.
         let inputs = [&reader_a, &reader_b];
         let bound = block_cap * (inputs.len() + 1);
 
@@ -3841,8 +3028,6 @@ mod tests {
         }
 
         assert_eq!(produced, N, "merge must yield every key exactly once");
-        // The bound is a real constraint only if it sits far below the corpus:
-        // an eager merge (peak ≈ N) must clearly violate it.
         assert!(
             peak < N / 4,
             "peak residency {peak} is not meaningfully below corpus {N}; the \
@@ -3856,7 +3041,6 @@ mod tests {
         let sst_path = dir.path().join("range.sst");
         let realm = RealmId::generate();
 
-        // Entries span [key1, key3].
         let entries = vec![
             (
                 CompositeKey::new(realm.clone(), b"key1".to_vec()),
@@ -3871,18 +3055,15 @@ mod tests {
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc).expect("write");
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
 
-        // Below min and above max are pruned; in-range keys are not.
         assert!(!reader.may_contain(&realm, b"key0"), "below min pruned");
         assert!(!reader.may_contain(&realm, b"key9"), "above max pruned");
         assert!(reader.may_contain(&realm, b"key1"), "min boundary kept");
         assert!(reader.may_contain(&realm, b"key3"), "max boundary kept");
         assert!(reader.may_contain(&realm, b"key2"), "interior kept");
 
-        // A different realm is entirely out of this SST's range.
         let other = RealmId::generate();
         assert!(!reader.may_contain(&other, b"key2"));
 
-        // get() honours the prune: an out-of-range key returns None.
         assert!(reader.get(&realm, b"key9").expect("get").is_none());
     }
 
@@ -3906,7 +3087,6 @@ mod tests {
         let sst_path = dir.path().join("scan_range.sst");
         let realm = RealmId::generate();
 
-        // Entries span [key3, key6].
         let entries = vec![
             (
                 CompositeKey::new(realm.clone(), b"key3".to_vec()),
@@ -3921,15 +3101,11 @@ mod tests {
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc).expect("write");
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
 
-        // Window entirely below the range (end_key is exclusive at key3).
         assert!(!reader.overlaps_range(&realm, b"key0", b"key3"));
-        // Window entirely above the range.
         assert!(!reader.overlaps_range(&realm, b"key7", b"key9"));
-        // Overlapping windows.
         assert!(reader.overlaps_range(&realm, b"key0", b"key4"));
         assert!(reader.overlaps_range(&realm, b"key5", b"key9"));
 
-        // Disjoint scan returns no rows; overlapping scan returns them.
         assert_eq!(
             reader
                 .range_scan(&realm, b"key7", b"key9")
@@ -3981,7 +3157,6 @@ mod tests {
         let (dek, enc_header) = test_encryption_context();
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc_header).expect("write_sst");
 
-        // Try to open with a different DEK
         let wrong_dek = encryption::generate_dek().expect("wrong dek");
         let result = SstReader::open(&sst_path, 1, &wrong_dek);
 
@@ -4001,7 +3176,6 @@ mod tests {
         let (dek, enc_header) = test_encryption_context();
         SstWriter::write_sst(&sst_path, &entries, 42, &dek, &enc_header).expect("write_sst");
 
-        // Try to open with wrong SST number (changes nonce + AAD)
         let result = SstReader::open(&sst_path, 99, &dek);
 
         assert!(result.is_err());
@@ -4020,14 +3194,10 @@ mod tests {
         let (dek, enc_header) = test_encryption_context();
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc_header).expect("write_sst");
 
-        // Corrupt a byte in the first data block (at TOTAL_HEADER_SIZE + 1).
-        // V3 SSTs decrypt blocks lazily, so open() succeeds — the error surfaces
-        // when the key is actually read via get().
         let mut raw = std::fs::read(&sst_path).expect("read");
         raw[TOTAL_HEADER_SIZE + 1] ^= 0xFF;
         std::fs::write(&sst_path, &raw).expect("write corrupt");
 
-        // open() may or may not fail depending on version; get() must fail.
         let result = SstReader::open(&sst_path, 1, &dek);
         let is_err = result.is_err() || result.expect("open").get(&realm, b"key1").is_err();
         assert!(is_err, "corrupt block must surface an error on read");
@@ -4125,9 +3295,6 @@ mod tests {
         );
     }
 
-    // === Bloom filter tests (TDD for HEA-1626 Phase 2) ===
-
-    /// Unit: Bloom filter unit — building and querying without SST I/O.
     #[test]
     fn bloom_filter_unit_insert_and_query() {
         let realm = RealmId::generate();
@@ -4147,7 +3314,6 @@ mod tests {
             "non-empty entry set must produce a filter"
         );
 
-        // Critical: every inserted key must be found (no false negatives).
         for (key, _) in &entries {
             assert!(
                 filter.might_contain(key.realm_id(), key.key()),
@@ -4157,17 +3323,6 @@ mod tests {
         }
     }
 
-    /// Unit: realm identity is folded into the Bloom hash, so identical key
-    /// bytes in two different realms probe different bit positions.
-    ///
-    /// The filter is probabilistic (a false positive on realm B's key is
-    /// permitted), so the realm-isolation contract cannot be asserted through
-    /// `might_contain` without flakiness. Instead this pins the *deterministic*
-    /// seam it rests on: `bloom_hashes(realm, key)` must differ between realms
-    /// for the same key. If realm were dropped from the hash both pairs would be
-    /// byte-identical and this assertion would fail — the property is therefore
-    /// load-bearing, not decorative. (Deterministic reject coverage through the
-    /// real reader path lives in `sst_get_bloom_rejects_wrong_realm_without_false_negative`.)
     #[test]
     fn bloom_filter_rejects_different_realm_same_key_bytes() {
         let realm_a = RealmId::generate();
@@ -4181,7 +3336,6 @@ mod tests {
              different realms must not hash to the same probe positions"
         );
 
-        // Sanity: the realm the filter was built for is still present.
         let filter = BloomFilter::build(&[(
             CompositeKey::new(realm_a.clone(), b"shared-key".to_vec()),
             MemtableValue::Data(b"v".to_vec()),
@@ -4192,21 +3346,14 @@ mod tests {
         );
     }
 
-    /// Unit: Bloom filter built from an empty entry set is empty and always passes.
     #[test]
     fn bloom_filter_empty_entries_is_empty_and_permissive() {
         let filter = BloomFilter::build(&[]);
         assert_eq!(filter.bits, [] as [u8; 0]);
         let realm = RealmId::generate();
-        // Empty filter must never cause false negatives if entries were somehow
-        // absent — it returns true for everything (permissive guard).
         assert!(filter.might_contain(&realm, b"any-key"));
     }
 
-    /// Unit: V2 SST file carries the bloom filter through write → read roundtrip.
-    /// This is the crash-safety test: the SST file is fsynced before registration,
-    /// so a kill-9 either leaves the complete file (with bloom filter) or an
-    /// incomplete file that is not registered and thus ignored on restart.
     #[test]
     fn bloom_filter_survives_sst_write_and_reopen() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4226,7 +3373,6 @@ mod tests {
         let (dek, enc_header) = test_encryption_context();
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc_header).expect("write");
 
-        // Simulate process restart: drop reader, reopen from disk.
         let reader = SstReader::open(&sst_path, 1, &dek).expect("reopen");
 
         assert!(
@@ -4235,7 +3381,6 @@ mod tests {
             "every partition of a new SST must have its Bloom filter after reopen"
         );
 
-        // Critical property: no false negatives after reopen.
         for (key, _) in &entries {
             assert!(
                 reader
@@ -4246,15 +3391,12 @@ mod tests {
                 key.key()
             );
         }
-        // Absent key must return None.
         assert!(reader
             .get(&realm, b"totally-absent")
             .expect("get")
             .is_none());
     }
 
-    /// Unit: SST get() returns None via bloom fast-reject before binary search
-    /// when a clearly absent key in a different realm is queried.
     #[test]
     fn sst_get_bloom_rejects_wrong_realm_without_false_negative() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4271,22 +3413,13 @@ mod tests {
 
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
 
-        // realm_a's key is present
         assert!(reader.get(&realm_a, b"key1").expect("get").is_some());
-        // realm_b does not own realm_a's keys — must return None
         assert!(reader.get(&realm_b, b"key1").expect("get").is_none());
     }
 
     use proptest::prelude::*;
 
     proptest! {
-        /// Property: for every `(realm_id, key)` pair inserted into a Bloom filter,
-        /// `might_contain` must return `true`. A false negative is structurally
-        /// impossible (we only set bits), but this property test guards against
-        /// implementation bugs (off-by-one in bit indexing, wrong hash, etc.).
-        ///
-        /// This is the primary regression guard for HEA-1626 Phase 2 — a false
-        /// negative from the SST bloom filter would cause silent data loss.
         #[test]
         fn proptest_bloom_no_false_negatives(
             keys in prop::collection::vec(
@@ -4394,7 +3527,6 @@ mod tests {
         assert_eq!(realm_entries.len(), 6);
     }
 
-    /// Counts every byte handed back by the filesystem, per call site.
     struct ByteCountingFs {
         inner: crate::storage::fs::RealFs,
         whole_file_bytes: std::sync::atomic::AtomicUsize,
@@ -4455,9 +3587,6 @@ mod tests {
 
     #[test]
     fn read_encryption_header_reads_only_the_header() {
-        // §4.21#5: `reload_sst_readers` calls this once per live SST on EVERY
-        // memtable flush.  It read the whole file to take 60 bytes off the
-        // front, so one flush re-read every byte of every live SST.
         let dir = tempfile::tempdir().expect("tempdir");
         let sst_path = dir.path().join("big.sst");
 
@@ -4514,11 +3643,6 @@ mod tests {
         assert_eq!(kek_id, enc_header.kek_id);
     }
 
-    // === V3 block-format tests (HEA-1914) ===
-
-    /// Builds `n` fixed-size entries (keys `k000000..`, values 80 bytes) so the
-    /// v3 writer packs several equal-length blocks — the shape needed to test
-    /// block-swap position binding cleanly.
     fn fixed_entries(realm: &RealmId, n: u32) -> Vec<(CompositeKey, MemtableValue)> {
         (0..n)
             .map(|i| {
@@ -4530,7 +3654,6 @@ mod tests {
             .collect()
     }
 
-    /// Decrypts and parses a v3 file's footer index from its raw bytes.
     fn read_v3_index(raw: &[u8], sst_number: u64, dek: &DataEncryptionKey) -> Vec<BlockIndexEntry> {
         let len = raw.len();
         let trailer = &raw[len - TRAILER_SIZE..];
@@ -4551,7 +3674,6 @@ mod tests {
         let realm = RealmId::generate();
 
         let mut entries = fixed_entries(&realm, 400);
-        // Sprinkle in a tombstone and keep the vec sorted by key.
         entries.push((
             CompositeKey::new(realm.clone(), b"k999999".to_vec()),
             MemtableValue::Tombstone,
@@ -4561,7 +3683,6 @@ mod tests {
         let (dek, enc) = test_encryption_context();
         write_v3_for_test(&sst_path, &entries, 1, &dek, &enc);
 
-        // Multiple blocks were produced.
         let raw = std::fs::read(&sst_path).expect("read");
         assert_eq!(&raw[0..4], b"HSS3");
         let index = read_v3_index(&raw, 1, &dek);
@@ -4580,12 +3701,10 @@ mod tests {
                 k.key()
             );
         }
-        // Tombstone survives as a tombstone (shadowing), not dropped.
         assert_eq!(
             reader.get(&realm, b"k999999").expect("get"),
             Some(MemtableValue::Tombstone)
         );
-        // iter_all across all blocks returns every entry.
         assert_eq!(reader.iter_all().expect("iter_all").len(), entries.len());
     }
 
@@ -4600,13 +3719,10 @@ mod tests {
 
         let mut raw = std::fs::read(&sst_path).expect("read");
         let index = read_v3_index(&raw, 1, &dek);
-        // Flip a byte inside block 0's ciphertext.
         let off0 = index[0].file_offset as usize;
         raw[off0 + 3] ^= 0xFF;
         std::fs::write(&sst_path, &raw).expect("rewrite");
 
-        // Open still succeeds (footer intact); the corrupt block surfaces as an
-        // error on read, never a panic or a wrong/absent value.
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
         let first_key = entries[0].0.key().to_vec();
         let result = reader.get(&realm, &first_key);
@@ -4628,7 +3744,6 @@ mod tests {
         let mut raw = std::fs::read(&sst_path).expect("read");
         let index = read_v3_index(&raw, 1, &dek);
         assert!(index.len() >= 3);
-        // Blocks 0 and 1 are full and equal length (fixed-size entries).
         assert_eq!(
             index[0].ciphertext_len, index[1].ciphertext_len,
             "test needs equal-length blocks for a clean splice"
@@ -4638,14 +3753,11 @@ mod tests {
             index[0].ciphertext_len as usize,
         );
         let off1 = index[1].file_offset as usize;
-        // Splice a valid ciphertext (block 0) over block 1's slot.
         let block0 = raw[off0..off0 + len0].to_vec();
         raw[off1..off1 + len0].copy_from_slice(&block0);
         std::fs::write(&sst_path, &raw).expect("rewrite");
 
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
-        // A key that lives in block 1 must fail: the spliced ciphertext was
-        // sealed under block 0's nonce/AAD, so decrypting at position 1 fails.
         let block1_key = index[1].first_key.key().to_vec();
         let result = reader.get(&realm, &block1_key);
         assert!(
@@ -4654,7 +3766,6 @@ mod tests {
         );
     }
 
-    /// Writes `entries` with the v3 writer or the v4 writer.
     fn write_either(
         v3: bool,
         path: &Path,
@@ -4670,7 +3781,6 @@ mod tests {
         }
     }
 
-    /// The stored handle of a v4 piece.
     fn stored(piece: &Piece) -> BlockHandle {
         match piece {
             Piece::Stored(handle) => *handle,
@@ -4678,19 +3788,14 @@ mod tests {
         }
     }
 
-    /// Enough fixed-size rows for three partitions or more.
     const PARTITIONED_ROWS: u32 = 40_000;
 
-    /// The realms of `entries` in order, as a full read finds them.
     fn realms_of(entries: &[(CompositeKey, MemtableValue)]) -> Vec<RealmId> {
         let mut realms: Vec<RealmId> = entries.iter().map(|(k, _)| k.realm_id().clone()).collect();
         realms.dedup();
         realms
     }
 
-    /// Edge realm IDs for the realm walk (#888): the first and last UUID,
-    /// and pairs that differ by one, where the seek past one realm lands
-    /// exactly on the first key of the next.
     fn edge_realms() -> Vec<RealmId> {
         [0_u128, 1, 2, 0x4000, 0x4001, u128::MAX - 1, u128::MAX]
             .into_iter()
@@ -4701,9 +3806,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
-        /// `realm_ids` names every realm of a file, tombstone-only realms
-        /// included, in key order, for v3 and v4 files: the same realms as
-        /// a full read (#888).
         #[test]
         fn proptest_realm_ids_match_a_full_read(
             rows in prop::collection::vec((0..7_usize, 0..400_u32, any::<bool>()), 0..1_500),
@@ -4732,8 +3834,6 @@ mod tests {
         }
     }
 
-    /// A v4 file with several partitions: the realm walk seeks across
-    /// partition boundaries, and reads about one data block per realm.
     #[test]
     fn realm_ids_across_partitions_reads_one_block_per_realm() {
         let realms = edge_realms();
@@ -4763,14 +3863,8 @@ mod tests {
         );
     }
 
-    /// The key-count lookup (#905) keeps a v4 file's filter and index blocks
-    /// in the block cache, but no data block it decrypts (#445): a second
-    /// lookup of a present key decrypts its data block again and nothing
-    /// else, and a lookup of an absent key in the same partition decrypts
-    /// nothing.
     #[test]
     fn a_metadata_caching_lookup_caches_filter_and_index_blocks_but_no_data_block() {
-        // A fixed realm keeps the Bloom filter's answers the same on every run.
         let realm = RealmId::new(Uuid::from_u128(0x905));
         let entries = fixed_entries(&realm, PARTITIONED_ROWS);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4814,7 +3908,6 @@ mod tests {
         assert_eq!(decrypted_since(before), [0, 0, 0], "absent key");
     }
 
-    /// A legacy v1 file holds its entries in memory; its realms come from them.
     #[test]
     fn realm_ids_of_a_v1_file() {
         let realms = edge_realms();
@@ -4854,7 +3947,6 @@ mod tests {
         let parts = partitions(&reader);
         assert!(parts.len() >= 3, "precondition: {} partitions", parts.len());
 
-        // Every partition boundary, and the rows on both sides of it.
         let boundaries: Vec<usize> = parts
             .iter()
             .map(|p| {
@@ -4873,13 +3965,11 @@ mod tests {
         for (k, v) in entries.iter().step_by(7) {
             assert_eq!(reader.get(&realm, k.key()).expect("get").as_ref(), Some(v));
         }
-        // Absent keys: before the first row, between two rows, after the last.
         for absent in [&b"a"[..], b"k000100x", b"z"] {
             assert_eq!(reader.get(&realm, absent).expect("get"), None, "{absent:?}");
         }
         assert_eq!(reader.iter_all().expect("iter_all"), entries);
 
-        // A scan and a key walk across the second partition boundary.
         let b = boundaries[1];
         let (start, end) = (entries[b - 50].0.key(), entries[b + 50].0.key());
         let scanned = reader.range_scan(&realm, start, end).expect("scan");
@@ -4926,8 +4016,6 @@ mod tests {
         raw[filter1.file_offset as usize + 3] ^= 0xFF;
         std::fs::write(&sst_path, &raw).expect("rewrite");
 
-        // The footer is intact, so the file opens; each tampered piece
-        // surfaces as an error when a lookup reads it.
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
         for key in [key0, key1] {
             let result = reader.get(&realm, &key);
@@ -4960,7 +4048,6 @@ mod tests {
             "test needs equal-length filter blocks for a clean splice"
         );
 
-        // Splice partition 0's valid filter ciphertext over partition 1's.
         let mut raw = std::fs::read(&sst_path).expect("read");
         let (off0, off1) = (filter0.file_offset as usize, filter1.file_offset as usize);
         let len = filter0.ciphertext_len as usize;
@@ -4983,8 +4070,6 @@ mod tests {
         for v3 in [true, false] {
             let dir = tempfile::tempdir().expect("tempdir");
             let (dek, enc) = test_encryption_context();
-            // The trailer and part of the footer gone; and a cut inside the
-            // blocks, where the trailer reads garbage.
             for cut in [TRAILER_SIZE + 8, 0] {
                 let sst_path = dir.path().join(format!("trunc_{v3}_{cut}.sst"));
                 write_either(v3, &sst_path, &entries, 1, &dek, &enc);
@@ -5009,9 +4094,6 @@ mod tests {
         }
     }
 
-    /// Hearth must read the SST format of the previous minor version
-    /// (ARCHITECTURE §6.4). A v3 file stays readable, and a compaction
-    /// rewrites it as v4.
     #[test]
     fn v3_files_still_read_and_compact_into_v4() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5043,8 +4125,6 @@ mod tests {
         );
     }
 
-    /// Manually writes a legacy V1 (`HSST`, no bloom) file to prove the eager
-    /// back-compat path still reads pre-block SSTs.
     fn write_v1_manual(
         path: &Path,
         entries: &[(CompositeKey, MemtableValue)],
@@ -5070,7 +4150,6 @@ mod tests {
         std::fs::write(path, &out).expect("write v1");
     }
 
-    /// Manually writes a legacy V2 (`HSS2`, empty bloom) file.
     fn write_v2_manual(
         path: &Path,
         entries: &[(CompositeKey, MemtableValue)],
@@ -5083,7 +4162,7 @@ mod tests {
             SstWriter::serialize_entry(&mut payload, k, v);
         }
         let mut plaintext = Vec::new();
-        plaintext.extend_from_slice(&0u32.to_le_bytes()); // bloom_byte_count = 0
+        plaintext.extend_from_slice(&0u32.to_le_bytes());
         plaintext.extend_from_slice(&payload);
         let crc = crc32fast::hash(&plaintext);
         let nonce = counter_nonce(sst_number);
@@ -5099,15 +4178,6 @@ mod tests {
         std::fs::write(path, &out).expect("write v2");
     }
 
-    /// Security regression (HEA-1917, CTO review): the same unauthenticated
-    /// `entry_count` that drove the oversized `Vec::with_capacity` on the V3
-    /// path also reaches the **legacy V1/V2** read path via `parse_entries`,
-    /// where the count-mismatch check only fires *after* the decode loop — i.e.
-    /// after the reservation. Tampering the header count on an otherwise-valid
-    /// V2 file must surface as a clean `InvalidSstFormat`, not a process abort.
-    ///
-    /// Under nextest (one process per test) the pre-fix code fails this test by
-    /// aborting on `handle_alloc_error`; post-fix it returns `Err`.
     #[test]
     fn v2_tampered_entry_count_does_not_oversize_allocation() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5117,9 +4187,6 @@ mod tests {
         let (dek, enc) = test_encryption_context();
         write_v2_manual(&sst_path, &entries, 7, &dek, &enc);
 
-        // Bytes 4..8 are covered by neither the section AEAD (whose AAD is only
-        // `sst_number`) nor the CRC (which is over the decrypted plaintext), so
-        // the body still authenticates and the corruption is invisible.
         let mut raw = std::fs::read(&sst_path).expect("read");
         raw[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         std::fs::write(&sst_path, &raw).expect("rewrite");
@@ -5132,14 +4199,6 @@ mod tests {
         );
     }
 
-    /// Audit §4.9#7: a reversed scan window (`start > end`) indexed a legacy
-    /// eager body as `entries[lo..hi]` with `lo > hi`, panicking inside
-    /// `range_scan_inner`. Under the release profile's `panic=abort` that
-    /// killed the whole multi-tenant process; one `GET /admin/audit` did it in
-    /// 6 of 6 runs. Both projections must refuse it cleanly instead.
-    ///
-    /// Under nextest (one process per test) the pre-fix code fails this test
-    /// by panicking; post-fix it returns `Err`.
     #[test]
     fn reversed_scan_window_on_a_legacy_eager_sst_is_refused() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5150,8 +4209,6 @@ mod tests {
         write_v2_manual(&sst_path, &entries, 7, &dek, &enc);
         let reader = SstReader::open(&sst_path, 7, &dek).expect("open");
 
-        // Both bounds sit inside the SST's key range, so the O(1) range prune
-        // does not filter this window out.
         let err = reader
             .range_scan(&realm, b"k000150", b"k000050")
             .expect_err("reversed window must be refused");
@@ -5167,7 +4224,6 @@ mod tests {
             "expected InvalidRange, got: {err:?}"
         );
 
-        // An empty-but-ordered window is not reversed, and stays legal.
         assert_eq!(
             reader
                 .range_scan(&realm, b"k000050", b"k000050")
@@ -5242,12 +4298,6 @@ mod tests {
         }
     }
 
-    /// Security regression (HEA-1917): the header `entry_count` is unauthenticated
-    /// (outside the footer AEAD and CRC) and is never validated for v3. A tampered
-    /// value must NOT drive an oversized allocation in `iter_all` — before the fix,
-    /// `Vec::with_capacity(entry_count)` would attempt a multi-gigabyte reservation
-    /// and abort the process on the compaction path. After the fix the capacity is
-    /// clamped to an authenticated bound and `iter_all` returns the true entries.
     #[test]
     fn v3_tampered_entry_count_does_not_oversize_allocation() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5257,9 +4307,6 @@ mod tests {
         let (dek, enc) = test_encryption_context();
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc).expect("write");
 
-        // Tamper the unauthenticated header entry_count to u32::MAX. This byte
-        // range is covered by neither the footer AEAD nor the footer CRC, so the
-        // file still opens: the corruption is invisible to integrity checks.
         let mut raw = std::fs::read(&sst_path).expect("read");
         raw[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         std::fs::write(&sst_path, &raw).expect("rewrite");
@@ -5267,8 +4314,6 @@ mod tests {
         let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
         assert_eq!(reader.entry_count(), u32::MAX, "tampered count is loaded");
 
-        // Must complete without a giant allocation (would abort pre-fix), and must
-        // return exactly the real entries — the block AEAD still authenticates them.
         let all = reader.iter_all().expect("iter_all");
         assert_eq!(all.len(), entries.len(), "real entries recovered");
         for (orig, got) in entries.iter().zip(all.iter()) {
@@ -5276,15 +4321,6 @@ mod tests {
         }
     }
 
-    /// Security regression (HEA-1933): the streaming compaction rewrite
-    /// (919b66a4) sized the merged Bloom filter from a pre-read
-    /// `entry_count_hint` summed over each input reader's *unauthenticated*
-    /// header `entry_count` (bytes 4..8). A tampered/bit-rotted `u32::MAX` count
-    /// on an input SST would drive `BloomFilter::empty_for` at ~10 GiB and abort
-    /// the process via an uncatchable `handle_alloc_error` — the same class
-    /// HEA-1917 fixed at `iter_all`/`parse_entries` but left live on this new
-    /// sizing site. After the fix the hint is clamped to the authenticated
-    /// footer bound, so compaction completes and returns the real entries.
     #[test]
     fn compaction_tampered_input_entry_count_does_not_oversize_allocation() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5294,9 +4330,6 @@ mod tests {
         let (dek, enc) = test_encryption_context();
         SstWriter::write_sst(&src_path, &entries, 1, &dek, &enc).expect("write");
 
-        // Tamper the unauthenticated header entry_count to u32::MAX. Bytes 4..8
-        // are covered by neither the footer AEAD nor CRC, so the file opens
-        // cleanly — the corruption is invisible to integrity checks.
         let mut raw = std::fs::read(&src_path).expect("read");
         raw[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         std::fs::write(&src_path, &raw).expect("rewrite");
@@ -5304,9 +4337,6 @@ mod tests {
         let tampered = SstReader::open(&src_path, 1, &dek).expect("open");
         assert_eq!(tampered.entry_count(), u32::MAX, "tampered count is loaded");
 
-        // Compact through the streaming entry point. Pre-fix this sums the
-        // header count into `entry_count_hint` and attempts a ~10 GiB Bloom
-        // allocation; post-fix the hint is bounded by the authenticated footer.
         let (dek_out, enc_out) = test_encryption_context();
         let out_path = dir.path().join("compacted.sst");
         let meta = compact_with_fs_opts(
@@ -5320,8 +4350,6 @@ mod tests {
         )
         .expect("compaction must not abort on a tampered input count");
 
-        // The output header carries the *real* merged count, and every entry
-        // round-trips — the block AEAD still authenticates the data.
         assert_eq!(
             meta.entry_count as usize,
             entries.len(),
@@ -5344,13 +4372,10 @@ mod tests {
         let (dek, enc) = test_encryption_context();
         SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc).expect("write");
 
-        // A cache far smaller than the corpus: most reads miss and evict.
         let cache = Arc::new(BlockCache::new(16 * 1024));
         let reader =
             SstReader::open_with_fs(&sst_path, &RealFs, 1, &dek, Arc::clone(&cache)).expect("open");
 
-        // Read every key twice in a shuffled-ish order; all must be correct
-        // despite continual eviction, and cache residency stays bounded.
         for step in [1usize, 7, 13] {
             let mut i = 0usize;
             while i < entries.len() {
@@ -5371,7 +4396,6 @@ mod tests {
         );
     }
 
-    /// Every key and live flag a cursor walks over `[start, end)`.
     fn walk_cursor(
         reader: &SstReader,
         realm: &RealmId,
@@ -5387,9 +4411,6 @@ mod tests {
         out
     }
 
-    /// The streaming key cursor (#447) walks exactly what `range_scan_keys`
-    /// collects — tombstones flagged, windows starting and ending inside and
-    /// between blocks — on a V3 blocked SST and on a legacy eager one.
     #[test]
     fn key_cursor_walks_what_range_scan_keys_collects() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5445,7 +4466,6 @@ mod tests {
         }
     }
 
-    /// Records the most bytes written to any file it creates between two syncs.
     struct SyncGapFs {
         inner: RealFs,
         max_gap: Arc<std::sync::atomic::AtomicUsize>,
@@ -5464,7 +4484,6 @@ mod tests {
         }
     }
 
-    /// A file that [`SyncGapFs`] created.
     struct SyncGapFile {
         inner: Box<dyn FsFile>,
         unsynced: std::sync::atomic::AtomicUsize,
@@ -5541,7 +4560,6 @@ mod tests {
         }
     }
 
-    /// Entries in key order that make an SST four times [`SYNC_EVERY_BYTES`].
     fn four_sync_intervals_of_entries() -> Vec<(CompositeKey, MemtableValue)> {
         let realm = RealmId::generate();
         let value = vec![b'v'; 4096];
@@ -5555,10 +4573,6 @@ mod tests {
             .collect()
     }
 
-    /// Asserts that the SST at `path` is large enough for the test, and that at
-    /// most one sync interval plus two write chunks went to it between two
-    /// syncs: the last chunk of the body, and the footer and headers that
-    /// `finish` writes before the caller's final sync.
     fn assert_synced_as_written(path: &Path, fs: &SyncGapFs) {
         let len = std::fs::metadata(path).expect("metadata").len();
         assert!(
@@ -5572,10 +4586,6 @@ mod tests {
         );
     }
 
-    /// #445 — a compaction syncs its output as it writes it. With one sync at
-    /// the end, the kernel sent the whole output, up to ~1 GB in the
-    /// steady-state memory test, to the disk at once, and the WAL's syncs waited
-    /// behind it: writes stalled for up to seconds at the end of each compaction.
     #[test]
     fn the_compaction_writer_syncs_as_it_writes() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5598,7 +4608,6 @@ mod tests {
         assert_synced_as_written(&path, &fs);
     }
 
-    /// #445 — a memtable flush syncs its SST as it writes it, like a compaction.
     #[test]
     fn the_flush_writer_syncs_as_it_writes() {
         let dir = tempfile::tempdir().expect("tempdir");

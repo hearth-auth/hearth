@@ -1,25 +1,3 @@
-//! Key registry for per-realm Key Encryption Keys (KEKs).
-//!
-//! Manages the two-level envelope encryption hierarchy:
-//!
-//! ```text
-//! Host Key (HEARTH_MASTER_KEY env var; dev mode only: auto-generated hearth.host_key)
-//!   └── Realm KEKs (stored encrypted in hearth.keys)
-//!         └── File DEKs (stored wrapped in SST/WAL headers)
-//!               └── File data (encrypted with DEK)
-//! ```
-//!
-//! KEKs are persisted in `{data_dir}/hearth.keys` with integrity framing:
-//!
-//! ```text
-//! [2B]  Version (0x0001, u16 LE)
-//! Per-entry:
-//!   [16B] RealmId UUID bytes
-//!   [4B]  Encrypted KEK length (u32 LE)
-//!   [NB]  Encrypted KEK (nonce + ciphertext + tag from encrypt_kek)
-//!   [4B]  CRC32 of preceding entry bytes (UUID + length + encrypted KEK)
-//! ```
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,54 +13,28 @@ use crate::storage::encryption::{
 use crate::storage::error::StorageError;
 use crate::storage::fs::{Fs, RealFs};
 
-/// File version: 2 bytes, u16 LE.
 const KEY_FILE_VERSION: u16 = 0x0001;
 const KEY_FILE_VERSION_SIZE: usize = 2;
 
-// ── Host key file format ─────────────────────────────────────────────────────
-//
-// Layout: [8B magic][32B key][32B HMAC-SHA256] = 72 bytes total
-//
-// The HMAC covers the magic and key bytes (magic || key).
-// HOST_KEY_HMAC_CONTEXT is the HMAC key — a domain-separation constant, not a
-// secret. Its role is detecting accidental file corruption, not third-party
-// authentication.
 const HOST_KEY_MAGIC: &[u8; 8] = b"HRTHHKY1";
-const HOST_KEY_FILE_SIZE: usize = 8 + 32 + 32; // magic + key + HMAC
+const HOST_KEY_FILE_SIZE: usize = 8 + 32 + 32;
 const HOST_KEY_HMAC_CONTEXT: &[u8] = b"hearth:host-key-file:integrity:v1";
 
-/// Maps realm IDs to their decrypted KEKs.
 type KekMap = HashMap<RealmId, KeyEncryptionKey>;
 
-/// Manages per-realm Key Encryption Keys.
-///
-/// Thread-safe via a `std::sync::Mutex`. KEK operations are off the hot path
-/// (only during startup, realm creation, and key rotation).
 pub(crate) struct KeyRegistry {
-    /// Host key from `HEARTH_MASTER_KEY` (dev mode: or the auto-generated file).
     host_key: HostKey,
-    /// In-memory map of realm ID → decrypted KEK.
     keks: Mutex<KekMap>,
-    /// Path to the `hearth.keys` persistence file.
     key_file_path: PathBuf,
-    /// File handle for appending KEK entries (fsync'd on write).
     key_file: Mutex<Option<Box<dyn crate::storage::fs::FsFile>>>,
-    /// Filesystem abstraction.
     fs: Arc<dyn Fs>,
 }
 
 impl KeyRegistry {
-    /// Loads or creates the key registry.
-    ///
-    /// `dev_mode: false` (production) takes the host key from
-    /// `HEARTH_MASTER_KEY` only and fails closed when it is unset — an existing
-    /// `hearth.host_key` file is never read. `dev_mode: true` falls back to that
-    /// file, auto-generating it on first use.
     pub(crate) fn load(data_dir: &Path, dev_mode: bool) -> Result<Self, StorageError> {
         Self::load_with_fs(data_dir, Arc::new(RealFs), dev_mode)
     }
 
-    /// Loads the key registry with a custom filesystem.
     pub(crate) fn load_with_fs(
         data_dir: &Path,
         fs: Arc<dyn Fs>,
@@ -94,7 +46,6 @@ impl KeyRegistry {
         Self::load_with_keys(data_dir, fs, host_key, prev_host_key)
     }
 
-    /// Loads the key registry with explicit host keys (used directly in tests).
     pub(crate) fn load_with_keys(
         data_dir: &Path,
         fs: Arc<dyn Fs>,
@@ -109,8 +60,6 @@ impl KeyRegistry {
             LoadKeksResult::empty()
         };
 
-        // Block startup when any KEK entry has CRC corruption — silent realm
-        // unavailability is worse than a loud startup refusal (fail-closed).
         if !load_result.corrupted.is_empty() {
             let affected_realms = load_result
                 .corrupted
@@ -120,7 +69,6 @@ impl KeyRegistry {
             return Err(StorageError::CorruptedKeks { affected_realms });
         }
 
-        // Block startup when any KEK cannot be decrypted with either key.
         if !load_result.failed.is_empty() {
             let affected_realms = load_result
                 .failed
@@ -132,8 +80,6 @@ impl KeyRegistry {
 
         let keks = load_result.keks;
 
-        // Re-encrypt KEKs that were decrypted with the previous host key, then
-        // rewrite hearth.keys atomically so the old key is no longer needed.
         let key_file: Option<Box<dyn crate::storage::fs::FsFile>> =
             if !load_result.needs_reencrypt.is_empty() {
                 tracing::info!(
@@ -156,7 +102,6 @@ impl KeyRegistry {
         })
     }
 
-    /// Returns the KEK identifier for a realm (its UUID bytes).
     pub(crate) fn kek_id_for_realm(&self, realm_id: &RealmId) -> KekId {
         let mut id = [0u8; KEK_ID_SIZE];
         let uuid_bytes = realm_id.as_uuid().as_bytes();
@@ -164,13 +109,11 @@ impl KeyRegistry {
         id
     }
 
-    /// Returns the decrypted KEK for a realm, if it exists.
     pub(crate) fn get_kek_for_realm(&self, realm_id: &RealmId) -> Option<KeyEncryptionKey> {
         let keks = self.keks.lock().ok()?;
         keks.get(realm_id).map(|k| k.clone_key())
     }
 
-    /// Returns true if a KEK exists for the given realm.
     #[allow(dead_code)]
     pub(crate) fn has_kek_for_realm(&self, realm_id: &RealmId) -> bool {
         self.keks
@@ -179,10 +122,6 @@ impl KeyRegistry {
             .unwrap_or(false)
     }
 
-    /// Ensures a realm has a KEK, generating one if it doesn't exist.
-    ///
-    /// Returns the KEK. On first creation for a realm, the KEK is persisted
-    /// to `hearth.keys` immediately with fsync.
     pub(crate) fn ensure_kek_for_realm(
         &self,
         realm_id: &RealmId,
@@ -196,15 +135,12 @@ impl KeyRegistry {
             }
         }
 
-        // Generate new KEK
         let new_kek = generate_kek()?;
         let kek_id = self.kek_id_for_realm(realm_id);
         let encrypted = encrypt_kek(&new_kek, &self.host_key, kek_id)?;
 
-        // Persist to hearth.keys with fsync
         self.append_kek_entry(realm_id, &encrypted)?;
 
-        // Store in memory
         {
             let mut keks = self.keks.lock().map_err(|_| StorageError::Crypto {
                 reason: "KEK map mutex poisoned".to_string(),
@@ -215,10 +151,6 @@ impl KeyRegistry {
         Ok(new_kek)
     }
 
-    /// Rotates the KEK for a realm: generates a new KEK and persists it.
-    ///
-    /// Returns `(old_kek, new_kek)`. The caller is responsible for re-wrapping
-    /// all DEKs in SST/WAL files with the new KEK.
     #[allow(dead_code)]
     pub(crate) fn rotate_kek(
         &self,
@@ -239,10 +171,8 @@ impl KeyRegistry {
         let kek_id = self.kek_id_for_realm(realm_id);
         let encrypted = encrypt_kek(&new_kek, &self.host_key, kek_id)?;
 
-        // Persist new KEK with fsync
         self.append_kek_entry(realm_id, &encrypted)?;
 
-        // Update in memory
         {
             let mut keks = self.keks.lock().map_err(|_| StorageError::Crypto {
                 reason: "KEK map mutex poisoned".to_string(),
@@ -253,7 +183,6 @@ impl KeyRegistry {
         Ok((old_kek, new_kek))
     }
 
-    /// Appends a KEK entry to `hearth.keys` with CRC32 framing and fsync.
     fn append_kek_entry(
         &self,
         realm_id: &RealmId,
@@ -262,13 +191,11 @@ impl KeyRegistry {
         #[allow(clippy::cast_possible_truncation)]
         let entry_len = encrypted_kek.len() as u32;
 
-        // Build entry: [uuid(16)][length(4)][encrypted(N)][crc32(4)]
         let mut entry = Vec::with_capacity(16 + 4 + encrypted_kek.len() + 4);
         entry.extend_from_slice(realm_id.as_uuid().as_bytes());
         entry.extend_from_slice(&entry_len.to_le_bytes());
         entry.extend_from_slice(encrypted_kek);
 
-        // Compute CRC32 over preceding bytes
         let crc = crc32fast::hash(&entry);
         entry.extend_from_slice(&crc.to_le_bytes());
 
@@ -276,14 +203,8 @@ impl KeyRegistry {
             reason: "key file mutex poisoned".to_string(),
         })?;
 
-        // Whether this call creates hearth.keys for the first time. A brand-new
-        // file's directory entry is not durable until the parent directory is
-        // fsync'd, so we must sync_dir after the data fsync below — otherwise a
-        // power loss can lose the whole file, orphaning this realm's KEK
-        // (HEA-2162, same defect class as the host-key write above).
         let created = file_guard.is_none();
         if created {
-            // Create key file with version header
             *file_guard = Some(self.fs.create(&self.key_file_path)?);
             let version_bytes = KEY_FILE_VERSION.to_le_bytes();
             file_guard
@@ -322,14 +243,10 @@ impl std::fmt::Debug for KeyRegistry {
     }
 }
 
-/// Result of loading KEKs from `hearth.keys`.
 struct LoadKeksResult {
     keks: KekMap,
-    /// Realms whose KEK was decrypted with the *previous* host key; need re-encryption.
     needs_reencrypt: Vec<RealmId>,
-    /// Realms whose KEK passed CRC but could not be decrypted with either key.
     failed: Vec<RealmId>,
-    /// Realms whose KEK entry failed CRC verification — data integrity compromise.
     corrupted: Vec<RealmId>,
 }
 
@@ -344,21 +261,6 @@ impl LoadKeksResult {
     }
 }
 
-/// Loads or creates the host key.
-///
-/// Production (`dev_mode == false`) takes the key from the
-/// `HEARTH_MASTER_KEY` environment variable (64 hex chars) and nowhere else.
-/// `{data_dir}/hearth.host_key` is never read: a plaintext key file stored
-/// beside the ciphertext it protects defeats encryption at rest, so a
-/// production start without the variable is refused even when such a file
-/// exists (the error says it was ignored).
-///
-/// Dev mode (`dev_mode == true`), in order:
-/// 1. `HEARTH_MASTER_KEY`, when set.
-/// 2. An existing `{data_dir}/hearth.host_key` — the file a previous `--dev`
-///    run generated, so a dev store with a persistent `storage.data_dir`
-///    reopens across restarts.
-/// 3. Auto-generate and persist to `{data_dir}/hearth.host_key` (mode `0o600`).
 fn load_or_create_host_key(
     data_dir: &Path,
     fs: &dyn Fs,
@@ -403,12 +305,6 @@ fn load_or_create_host_key(
     Ok(host_key)
 }
 
-/// Reads `HEARTH_MASTER_KEY`.
-///
-/// `Ok(None)` when it is unset. A set value that is not 64 hex characters —
-/// or is not valid UTF-8 — is an error, never "unset": treating a malformed
-/// variable as absent would fall through to the dev-mode key file, or tell a
-/// production operator to set a variable that is already set.
 fn host_key_from_env() -> Result<Option<HostKey>, StorageError> {
     let env_val = match std::env::var("HEARTH_MASTER_KEY") {
         Ok(value) => value,
@@ -433,13 +329,7 @@ fn host_key_from_env() -> Result<Option<HostKey>, StorageError> {
     Ok(Some(HostKey::from_bytes(bytes)))
 }
 
-/// Reads and verifies a dev-mode `hearth.host_key` file
-/// (`[8B magic][32B key][32B HMAC-SHA256]`).
-///
-/// Only [`load_or_create_host_key`]'s dev-mode branch calls this.
 fn read_host_key_file(host_key_path: &Path, fs: &dyn Fs) -> Result<HostKey, StorageError> {
-    // Warn on non-Unix platforms where OS file ACLs cannot be enforced.
-    // On Unix the file is written with mode 0o600 (owner read/write only).
     #[cfg(not(unix))]
     tracing::warn!(
         path = %host_key_path.display(),
@@ -448,7 +338,6 @@ fn read_host_key_file(host_key_path: &Path, fs: &dyn Fs) -> Result<HostKey, Stor
 
     let data = fs.read(host_key_path)?;
 
-    // Verify file length: [8B magic][32B key][32B HMAC] = 72 bytes.
     if data.len() != HOST_KEY_FILE_SIZE {
         return Err(StorageError::Crypto {
             reason: format!(
@@ -459,7 +348,6 @@ fn read_host_key_file(host_key_path: &Path, fs: &dyn Fs) -> Result<HostKey, Stor
         });
     }
 
-    // Verify magic header.
     if &data[..8] != HOST_KEY_MAGIC {
         return Err(StorageError::Crypto {
             reason: "hearth.host_key has invalid magic header; \
@@ -468,11 +356,9 @@ fn read_host_key_file(host_key_path: &Path, fs: &dyn Fs) -> Result<HostKey, Stor
         });
     }
 
-    // Extract key bytes.
     let mut key_bytes = [0u8; 32];
     key_bytes.copy_from_slice(&data[8..40]);
 
-    // Verify HMAC-SHA256 integrity tag (constant-time comparison).
     if !verify_host_key_file_hmac(&key_bytes, &data[40..72]) {
         return Err(StorageError::Crypto {
             reason: "hearth.host_key: HMAC integrity check failed; \
@@ -484,29 +370,6 @@ fn read_host_key_file(host_key_path: &Path, fs: &dyn Fs) -> Result<HostKey, Stor
     Ok(HostKey::from_bytes(key_bytes))
 }
 
-/// Writes the host key file with HMAC-SHA256 integrity framing and mode `0o600`.
-///
-/// File layout: `[8B magic][32B key][32B HMAC-SHA256]` = 72 bytes total.
-/// Uses `create_new` semantics to prevent silently overwriting an existing key.
-///
-/// Dev mode only — production never reads or writes this file. On non-Unix
-/// platforms the mode flag is a no-op.
-///
-/// # Durability
-///
-/// The file's contents are `fsync`'d (`sync_all`) **and** the parent directory
-/// is `fsync`'d (via [`Fs::sync_dir`]) — in that order — before this returns
-/// success. Both are mandatory: without the data fsync the 72 bytes may never
-/// leave the page cache, and without the directory fsync the newly created
-/// directory entry may be lost, leaving `hearth.host_key` absent after a
-/// crash. Either failure permanently orphans every realm KEK encrypted under
-/// this host key — an unrecoverable dataset. This is the first-boot power-loss
-/// hazard tracked by HEA-2162 (same defect class as the WAL/SST parent-dir
-/// fsync work in HEA-1855).
-///
-/// The file itself is created with raw `std::fs` (not `fs`) so the security
-/// framing — `create_new` overwrite protection and mode `0o600` — is
-/// preserved; only the directory fsync is routed through `fs`.
 fn write_host_key_private(path: &Path, key: &HostKey, fs: &dyn Fs) -> Result<(), StorageError> {
     let hmac_tag = host_key_file_hmac(key.as_bytes());
     let mut content = Vec::with_capacity(HOST_KEY_FILE_SIZE);
@@ -523,20 +386,12 @@ fn write_host_key_private(path: &Path, key: &HostKey, fs: &dyn Fs) -> Result<(),
     }
     let mut file = opts.open(path)?;
     std::io::Write::write_all(&mut file, &content)?;
-    // 1. Flush the key bytes to stable storage.
     file.sync_all()?;
-    // 2. Commit the directory entry so the file survives a power loss that
-    //    strikes immediately after this write (first-boot provisioning).
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs.sync_dir(parent)?;
     Ok(())
 }
 
-/// Computes the HMAC-SHA256 integrity tag for a host key file.
-///
-/// Covers `HOST_KEY_MAGIC || key_bytes` so that both magic and key must be
-/// intact for the tag to verify. The HMAC key is a compile-time
-/// domain-separation constant, not a runtime secret.
 fn host_key_file_hmac(key_bytes: &[u8; 32]) -> [u8; 32] {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(HOST_KEY_HMAC_CONTEXT)
         .expect("HMAC-SHA256 accepts any key length");
@@ -545,7 +400,6 @@ fn host_key_file_hmac(key_bytes: &[u8; 32]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
-/// Verifies the HMAC-SHA256 integrity tag of a host key file (constant-time).
 fn verify_host_key_file_hmac(key_bytes: &[u8; 32], stored_tag: &[u8]) -> bool {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(HOST_KEY_HMAC_CONTEXT)
         .expect("HMAC-SHA256 accepts any key length");
@@ -554,7 +408,6 @@ fn verify_host_key_file_hmac(key_bytes: &[u8; 32], stored_tag: &[u8]) -> bool {
     mac.verify_slice(stored_tag).is_ok()
 }
 
-/// Loads the previous host key from `HEARTH_PREVIOUS_MASTER_KEY`, if set.
 fn load_previous_host_key() -> Result<Option<HostKey>, StorageError> {
     let Ok(env_val) = std::env::var("HEARTH_PREVIOUS_MASTER_KEY") else {
         return Ok(None);
@@ -571,10 +424,6 @@ fn load_previous_host_key() -> Result<Option<HostKey>, StorageError> {
     })
 }
 
-/// Rewrites `hearth.keys` atomically with all KEKs encrypted under `host_key`.
-///
-/// Uses write-to-tmp → fsync → rename to guarantee crash safety.
-/// Returns an open append handle to the rewritten file.
 fn rewrite_keys_file(
     path: &Path,
     keks: &KekMap,
@@ -613,19 +462,11 @@ fn rewrite_keys_file(
     }
 
     fs.rename(&tmp_path, path)?;
-    // The rename is not crash-durable until the containing directory's metadata
-    // is itself synced — without this, a power loss after the rename can resolve
-    // the *old* inode (or none), losing every re-encrypted KEK (HEA-2162).
     fs.sync_dir(parent)?;
     Ok(fs.open_append(path)?)
 }
 
-/// Loads realm KEKs from `hearth.keys` with CRC32 integrity verification.
-///
-/// If decryption fails with `host_key` and `prev_host_key` is provided,
-/// falls back to the previous key. Realms decrypted via the fallback are
-/// recorded in `needs_reencrypt`; realms that fail both keys go to `failed`.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 fn load_keks_from_file(
     path: &Path,
     host_key: &HostKey,
@@ -634,7 +475,6 @@ fn load_keks_from_file(
 ) -> Result<LoadKeksResult, StorageError> {
     let data = fs.read(path)?;
 
-    // File must have at least version header + one entry
     if data.len() < KEY_FILE_VERSION_SIZE {
         return Ok(LoadKeksResult::empty());
     }
@@ -656,7 +496,6 @@ fn load_keks_from_file(
     while pos + 20 + 4 <= data.len() {
         let entry_start = pos;
 
-        // Read realm UUID (16 bytes)
         let uuid_bytes: [u8; 16] =
             data[pos..pos + 16]
                 .try_into()
@@ -666,7 +505,6 @@ fn load_keks_from_file(
         let realm_id = RealmId::new(uuid::Uuid::from_bytes(uuid_bytes));
         pos += 16;
 
-        // Read entry length (4 bytes, u32 LE)
         if pos + 4 > data.len() {
             break;
         }
@@ -680,13 +518,11 @@ fn load_keks_from_file(
             ) as usize;
         pos += 4;
 
-        // Read encrypted KEK
         if pos + entry_len > data.len() {
             break;
         }
-        pos += entry_len; // bytes consumed (we reference the slice below)
+        pos += entry_len;
 
-        // Read CRC32 (4 bytes)
         if pos + 4 > data.len() {
             break;
         }
@@ -697,13 +533,9 @@ fn load_keks_from_file(
         })?);
         pos += 4;
 
-        // Verify CRC32 over [UUID(16)][length(4)][encrypted(N)]
         let entry_bytes = &data[entry_start..pos - 4];
         let computed_crc = crc32fast::hash(entry_bytes);
         if stored_crc != computed_crc {
-            // Promote to corrupted — do NOT silently skip. Startup will be blocked
-            // so the operator knows this realm's SSTs are unreadable, not just
-            // mysteriously absent. (STOR-004 / HEA-SEC-26)
             tracing::error!(
                 realm_id = %realm_id,
                 "hearth.keys: CRC mismatch for entry; data integrity compromised — \
@@ -713,7 +545,6 @@ fn load_keks_from_file(
             continue;
         }
 
-        // Try current host key first; fall back to previous host key on failure.
         let encrypted_kek = &data[entry_start + 16 + 4..entry_start + 16 + 4 + entry_len];
         let kek_id: KekId = {
             let mut id = [0u8; KEK_ID_SIZE];
@@ -722,11 +553,9 @@ fn load_keks_from_file(
         };
         match decrypt_kek(encrypted_kek, host_key, kek_id) {
             Ok(kek) => {
-                // Last entry for a realm wins (supports rotation).
                 result.keks.insert(realm_id, kek);
             }
             Err(_) => {
-                // Current key failed — try previous key if provided.
                 if let Some(prev_key) = prev_host_key {
                     match decrypt_kek(encrypted_kek, prev_key, kek_id) {
                         Ok(kek) => {
@@ -760,7 +589,6 @@ fn load_keks_from_file(
     Ok(result)
 }
 
-/// Decodes a hex string into a 32-byte array.
 fn decode_hex(s: &str) -> Result<[u8; 32], ()> {
     if s.len() != 64 {
         return Err(());
@@ -805,7 +633,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
 
-        // Create realm KEK
         {
             let registry = KeyRegistry::load(dir.path(), true).expect("load");
             let kek = registry.ensure_kek_for_realm(&realm).expect("ensure kek");
@@ -813,7 +640,6 @@ mod tests {
             assert_eq!(kek.as_bytes(), retrieved.as_bytes());
         }
 
-        // Re-load and verify KEK survives
         {
             let registry = KeyRegistry::load(dir.path(), true).expect("reload");
             let kek = registry
@@ -877,24 +703,20 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
 
-        // Create a valid KEK
         {
             let registry = KeyRegistry::load(dir.path(), true).expect("load");
             registry.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // Corrupt the CRC of the last entry
         {
             let key_file = dir.path().join("hearth.keys");
             let mut data = std::fs::read(&key_file).expect("read keys");
-            // Corrupt last 4 bytes (CRC)
             let len = data.len();
             data[len - 1] ^= 0xFF;
             data[len - 2] ^= 0xFF;
             std::fs::write(&key_file, &data).expect("write corrupt");
         }
 
-        // Re-load: CRC corruption MUST block startup (not silently skip).
         let err = KeyRegistry::load(dir.path(), true)
             .expect_err("CRC-corrupt KEK entry must block startup");
         match err {
@@ -913,22 +735,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
 
-        // Create a valid KEK
         {
             let registry = KeyRegistry::load(dir.path(), true).expect("load");
             registry.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // Truncate the file to simulate partial write (cut CRC in half)
         {
             let key_file = dir.path().join("hearth.keys");
             let data = std::fs::read(&key_file).expect("read keys");
-            // Truncate last 2 bytes
             let truncated = &data[..data.len() - 2];
             std::fs::write(&key_file, truncated).expect("write truncated");
         }
 
-        // Re-load: truncated entry should be skipped (incomplete CRC)
         {
             let registry = KeyRegistry::load(dir.path(), true).expect("reload");
             assert!(
@@ -937,8 +755,6 @@ mod tests {
             );
         }
     }
-
-    // ── Host key rotation tests ───────────────────────────────────────────────
 
     fn make_test_key_bytes() -> [u8; 32] {
         use crate::storage::encryption::generate_host_key;
@@ -962,15 +778,6 @@ mod tests {
         )
     }
 
-    // ── HEA-2162: parent-directory fsync on key-material writes ───────────────
-    //
-    // A recording filesystem that delegates every operation to `RealFs` but
-    // captures the argument to each `sync_dir` call. This is the same
-    // observation `FaultFs::dir_syncs()` provides in the simulation crate; it is
-    // reproduced here because `KeyRegistry` is `pub(crate)` and therefore
-    // unreachable from that external crate. Recording the path before
-    // delegating means the assertions hold on non-unix too, where the real
-    // `sync_dir` is a no-op.
     struct RecordingFs {
         inner: crate::storage::fs::RealFs,
         dir_syncs: Arc<Mutex<Vec<std::path::PathBuf>>>,
@@ -1025,15 +832,10 @@ mod tests {
 
     #[test]
     fn host_key_write_fsyncs_parent_directory() {
-        // First-boot provisioning auto-generates hearth.host_key. The write MUST
-        // fsync the file's parent directory so a power loss right after it cannot
-        // leave the file absent — which would orphan every KEK forever.
-        // RED at af4edb59: write_host_key_private called no sync_dir at all.
         let dir = tempfile::tempdir().expect("tempdir");
         let (fs, dir_syncs) = RecordingFs::new();
 
-        let registry =
-            KeyRegistry::load_with_fs(dir.path(), fs, /* dev_mode */ true).expect("load");
+        let registry = KeyRegistry::load_with_fs(dir.path(), fs, true).expect("load");
 
         let synced = dir_syncs.lock().expect("lock").clone();
         assert!(
@@ -1041,8 +843,6 @@ mod tests {
             "host-key write must fsync its parent directory (data_dir); recorded: {synced:?}"
         );
 
-        // Crash-then-reopen surrogate: a KEK created under the generated host key
-        // must decrypt after a fresh reopen that reads the persisted key file.
         let realm = RealmId::generate();
         registry.ensure_kek_for_realm(&realm).expect("ensure kek");
         drop(registry);
@@ -1056,18 +856,12 @@ mod tests {
 
     #[test]
     fn first_kek_append_fsyncs_parent_directory() {
-        // The first KEK for any realm creates hearth.keys. Creating that file is
-        // not crash-durable until its directory entry is fsync'd.
-        // RED at af4edb59: append_kek_entry created the file with no sync_dir.
-        // Uses an explicit host key (load_with_keys) so no host-key file is
-        // written — this isolates the append path's directory fsync.
         let dir = tempfile::tempdir().expect("tempdir");
         let (fs, dir_syncs) = RecordingFs::new();
 
         let registry = KeyRegistry::load_with_keys(dir.path(), fs, mk(make_test_key_bytes()), None)
             .expect("load");
 
-        // No hearth.keys yet, so nothing should have fsync'd the dir on load.
         assert!(
             dir_syncs.lock().expect("lock").is_empty(),
             "load with no key file must not fsync the data dir yet"
@@ -1086,22 +880,16 @@ mod tests {
 
     #[test]
     fn rewrite_keys_file_fsyncs_parent_directory() {
-        // The re-encrypt path writes hearth.keys.tmp then renames it over
-        // hearth.keys. The rename is not durable until the directory is fsync'd.
-        // RED at af4edb59: rewrite_keys_file synced the tmp file but omitted the
-        // post-rename directory fsync.
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
         let key1 = make_test_key_bytes();
         let key2 = make_test_key_bytes();
 
-        // Seed a KEK under key1.
         {
             let r = load_with_two_keys(dir.path(), key1, None).expect("load k1");
             r.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // Reopen with key2 as current + key1 as previous → re-encrypt + rewrite.
         let (fs, dir_syncs) = RecordingFs::new();
         let registry = KeyRegistry::load_with_keys(dir.path(), fs, mk(key2), Some(mk(key1)))
             .expect("rewrite under new key");
@@ -1112,7 +900,6 @@ mod tests {
             "rewrite path must fsync its parent directory after rename; recorded: {synced:?}"
         );
 
-        // The re-encrypted KEK must survive a reopen under key2 alone.
         assert!(registry.get_kek_for_realm(&realm).is_some());
         drop(registry);
         let reopened = load_with_two_keys(dir.path(), key2, None).expect("reopen k2 only");
@@ -1129,14 +916,12 @@ mod tests {
         let key1 = make_test_key_bytes();
         let key2 = make_test_key_bytes();
 
-        // Record the KEK value under key1 so we can compare after rotation.
         let original_kek_bytes = {
             let registry = load_with_two_keys(dir.path(), key1, None).expect("load1");
             let kek = registry.ensure_kek_for_realm(&realm).expect("ensure");
             kek.as_bytes().to_vec()
         };
 
-        // Load with key2 (current) + key1 (previous) → auto re-encrypts.
         {
             let registry =
                 load_with_two_keys(dir.path(), key2, Some(key1)).expect("load with rotation");
@@ -1150,7 +935,6 @@ mod tests {
             );
         }
 
-        // Load with key2 alone (no previous) → succeeds because file was rewritten.
         {
             let registry = load_with_two_keys(dir.path(), key2, None).expect("load after rewrite");
             let kek = registry
@@ -1171,13 +955,11 @@ mod tests {
         let key1 = make_test_key_bytes();
         let key2 = make_test_key_bytes();
 
-        // Create realm KEK under key1.
         {
             let registry = load_with_two_keys(dir.path(), key1, None).expect("load1");
             registry.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // Load with key2 but no previous key → must fail with HostKeyMismatch.
         let err = load_with_two_keys(dir.path(), key2, None)
             .expect_err("should block startup when previous key is missing");
         match err {
@@ -1198,13 +980,11 @@ mod tests {
         let key1 = make_test_key_bytes();
         let key2 = make_test_key_bytes();
 
-        // Create KEK under key1.
         {
             let registry = load_with_two_keys(dir.path(), key1, None).expect("load1");
             registry.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // First rotation: key2 + key1 as previous.
         let kek_after_first = {
             let registry = load_with_two_keys(dir.path(), key2, Some(key1)).expect("rotation 1");
             registry
@@ -1214,7 +994,6 @@ mod tests {
                 .to_vec()
         };
 
-        // Second load with same key2, no previous → idempotent (file already rewritten).
         {
             let registry = load_with_two_keys(dir.path(), key2, None).expect("idempotent reload");
             let kek = registry
@@ -1235,13 +1014,11 @@ mod tests {
         let key1 = make_test_key_bytes();
         let key2 = make_test_key_bytes();
 
-        // Create KEK under key1.
         {
             let registry = load_with_two_keys(dir.path(), key1, None).expect("load");
             registry.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // Corrupt the CRC of the entry.
         {
             let key_file = dir.path().join("hearth.keys");
             let mut data = std::fs::read(&key_file).expect("read");
@@ -1250,8 +1027,6 @@ mod tests {
             std::fs::write(&key_file, &data).expect("write corrupt");
         }
 
-        // CRC-corrupt entry must produce CorruptedKeks, NOT HostKeyMismatch
-        // (the entry is corrupt before decryption is even attempted).
         let err = load_with_two_keys(dir.path(), key2, None)
             .expect_err("CRC-corrupt entry must block startup");
         match err {
@@ -1277,18 +1052,15 @@ mod tests {
         let key2 = make_test_key_bytes();
         let key3 = make_test_key_bytes();
 
-        // realm_a under key1.
         {
             let registry = load_with_two_keys(dir.path(), key1, None).expect("a");
             registry.ensure_kek_for_realm(&realm_a).expect("ensure a");
         }
-        // Rotate key1→key2; add realm_b under key2.
         {
             let registry = load_with_two_keys(dir.path(), key2, Some(key1)).expect("b");
             registry.ensure_kek_for_realm(&realm_b).expect("ensure b");
         }
 
-        // Now load with key3 + no previous: both realms fail → HostKeyMismatch.
         let err = load_with_two_keys(dir.path(), key3, None).expect_err("both realms should fail");
         match err {
             StorageError::HostKeyMismatch { affected_realms } => {
@@ -1298,24 +1070,17 @@ mod tests {
         }
     }
 
-    // ── HEA-SEC-26 security regression tests ─────────────────────────────────
-
     #[test]
     fn host_key_file_truncated_to_32_bytes_is_rejected() {
-        // STOR-003: a legacy 32-byte raw key file must be rejected at startup;
-        // only the [magic][key][HMAC] = 72-byte format is accepted.
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Generate a valid registry (creates the 72-byte framed host key file).
         {
             let _r = KeyRegistry::load(dir.path(), true).expect("initial load");
         }
 
-        // Overwrite with a 32-byte raw key (the old format / accidental truncation).
         {
             let hk_path = dir.path().join("hearth.host_key");
             let raw = [0xABu8; 32];
-            // write_host_key_private uses create_new, so remove first.
             std::fs::remove_file(&hk_path).expect("remove");
             std::fs::write(&hk_path, raw).expect("write truncated");
         }
@@ -1335,7 +1100,6 @@ mod tests {
 
     #[test]
     fn host_key_file_corrupt_bytes_rejected_via_hmac() {
-        // STOR-003: flipping any byte within the key region must invalidate the HMAC.
         let dir = tempfile::tempdir().expect("tempdir");
 
         {
@@ -1345,7 +1109,7 @@ mod tests {
         {
             let hk_path = dir.path().join("hearth.host_key");
             let mut data = std::fs::read(&hk_path).expect("read");
-            data[10] ^= 0xFF; // corrupt a key byte (positions 8..40)
+            data[10] ^= 0xFF;
             std::fs::write(&hk_path, &data).expect("write corrupt");
         }
 
@@ -1364,7 +1128,6 @@ mod tests {
 
     #[test]
     fn host_key_file_wrong_magic_rejected() {
-        // STOR-003: wrong magic header must be caught before HMAC check.
         let dir = tempfile::tempdir().expect("tempdir");
 
         {
@@ -1374,7 +1137,7 @@ mod tests {
         {
             let hk_path = dir.path().join("hearth.host_key");
             let mut data = std::fs::read(&hk_path).expect("read");
-            data[0] ^= 0xFF; // corrupt the magic header
+            data[0] ^= 0xFF;
             std::fs::write(&hk_path, &data).expect("write corrupt");
         }
 
@@ -1392,8 +1155,6 @@ mod tests {
 
     #[test]
     fn crc_corrupt_kek_entry_blocks_startup_with_named_realm() {
-        // STOR-004: a CRC-corrupt KEK entry must block startup and name the realm,
-        // not cause silent availability degradation.
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
 
@@ -1402,7 +1163,6 @@ mod tests {
             registry.ensure_kek_for_realm(&realm).expect("ensure");
         }
 
-        // Corrupt the CRC of the KEK entry (last 4 bytes of the file).
         {
             let key_file = dir.path().join("hearth.keys");
             let mut data = std::fs::read(&key_file).expect("read keys");
@@ -1416,7 +1176,6 @@ mod tests {
         match err {
             StorageError::CorruptedKeks { affected_realms } => {
                 assert_eq!(affected_realms.len(), 1, "exactly one realm is corrupt");
-                // The realm ID string must appear so operators can identify affected data.
                 assert!(
                     !affected_realms[0].is_empty(),
                     "affected realm must be identified"
@@ -1425,8 +1184,6 @@ mod tests {
             other => panic!("expected StorageError::CorruptedKeks, got: {other:?}"),
         }
     }
-
-    // ── F7 security regression tests ─────────────────────────────────────────
 
     #[test]
     #[cfg(unix)]
@@ -1449,8 +1206,6 @@ mod tests {
 
     #[test]
     fn production_mode_refuses_autogenerated_host_key() {
-        // nextest runs each test in its own process, so this cannot race a
-        // sibling test.
         std::env::remove_var("HEARTH_MASTER_KEY");
         let dir = tempfile::tempdir().expect("tempdir");
         let err = KeyRegistry::load(dir.path(), false)
@@ -1470,13 +1225,6 @@ mod tests {
         );
     }
 
-    // ── G1: production never reads `hearth.host_key` ─────────────────────────
-
-    /// A `hearth.host_key` left in a production data directory (by a `--dev`
-    /// run, a copied dev store, or an operator) must NOT be accepted as the
-    /// master key. Production takes the key from `HEARTH_MASTER_KEY` only; a
-    /// plaintext key file beside the ciphertext it protects defeats the point
-    /// of encryption at rest.
     #[test]
     fn production_mode_ignores_an_existing_host_key_file() {
         std::env::remove_var("HEARTH_MASTER_KEY");
@@ -1508,16 +1256,12 @@ mod tests {
         );
     }
 
-    /// Control — with `HEARTH_MASTER_KEY` set, production opens, and the key
-    /// it uses is the variable's, not the file's: a KEK sealed under the
-    /// file's key (by an earlier dev-mode run) does not decrypt.
     #[test]
     fn production_mode_uses_hearth_master_key_not_the_host_key_file() {
         std::env::remove_var("HEARTH_MASTER_KEY");
         let dir = tempfile::tempdir().expect("tempdir");
         let realm_under_file_key = RealmId::generate();
         {
-            // Dev mode auto-generates hearth.host_key and seals a KEK under it.
             let registry = KeyRegistry::load(dir.path(), true).expect("dev load");
             registry
                 .ensure_kek_for_realm(&realm_under_file_key)
@@ -1539,8 +1283,6 @@ mod tests {
         }
     }
 
-    /// Control — production with `HEARTH_MASTER_KEY` and no file works and
-    /// survives a restart.
     #[test]
     fn production_mode_with_hearth_master_key_persists_across_reload() {
         std::env::set_var("HEARTH_MASTER_KEY", "5d".repeat(32));
@@ -1561,8 +1303,6 @@ mod tests {
         );
     }
 
-    /// Control — dev mode still reuses its own auto-generated file across
-    /// restarts (a `--dev` run with a persistent `storage.data_dir`).
     #[test]
     fn dev_mode_still_reuses_its_host_key_file() {
         std::env::remove_var("HEARTH_MASTER_KEY");
@@ -1579,9 +1319,6 @@ mod tests {
         assert_eq!(kek.as_bytes(), again.as_bytes());
     }
 
-    /// A set-but-non-UTF-8 `HEARTH_MASTER_KEY` is an error naming the
-    /// variable, not "unset" — `var()` would otherwise report it as missing
-    /// (or, in dev mode, silently fall back to the file).
     #[test]
     #[cfg(unix)]
     fn non_utf8_hearth_master_key_is_an_error_not_unset() {

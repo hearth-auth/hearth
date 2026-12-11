@@ -1,13 +1,3 @@
-//! Count-triggered compaction for a store that no server runs (#912).
-//!
-//! `hearth serve` runs a background task that merges SSTs whenever a flush
-//! leaves [`CompactionConfig::max_sst_count`](super::CompactionConfig) or
-//! more of them. `hearth backup restore` opened the store without that task,
-//! so a restore of 10M users left about 260 SSTs, and every write of a new key
-//! probed all of them: the restore slowed down as the store grew. A
-//! [`CompactionWorker`] runs the same partial compaction on its own thread
-//! while an offline command writes.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -16,29 +6,13 @@ use tokio::sync::Notify;
 
 use super::{EmbeddedStorageEngine, StorageError};
 
-/// Merges the SSTs of a store on a background thread whenever a flush asks
-/// for it, until stopped.
-///
-/// The merge is the one the server's task runs ([`compact_partial`]): it
-/// holds no lock that writers wait on except for its short commit, so the
-/// writing thread goes on while the worker merges on another core. Dropping
-/// a worker stops it too.
-///
-/// [`compact_partial`]: EmbeddedStorageEngine::compact_partial
 pub struct CompactionWorker {
-    /// Wakes the worker to stop.
     stop: Arc<Notify>,
-    /// Set once the worker is to stop: it starts no further merge.
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<usize, StorageError>>>,
 }
 
 impl CompactionWorker {
-    /// Starts a worker for `engine` on a new thread.
-    ///
-    /// # Errors
-    ///
-    /// [`StorageError::Io`] when the thread cannot be started.
     pub fn start(engine: Arc<EmbeddedStorageEngine>) -> Result<Self, StorageError> {
         let stop = Arc::new(Notify::new());
         let stopping = Arc::new(AtomicBool::new(false));
@@ -56,13 +30,6 @@ impl CompactionWorker {
         })
     }
 
-    /// Stops the worker once its current merge is done, and returns the
-    /// SSTs it merged in all.
-    ///
-    /// # Errors
-    ///
-    /// The error of the merge that stopped the worker early. The store is
-    /// still whole: a merge that fails changes nothing.
     pub fn stop(mut self) -> Result<usize, StorageError> {
         self.join()
     }
@@ -89,8 +56,6 @@ impl Drop for CompactionWorker {
     }
 }
 
-/// The worker's loop: on each wake from a flush, merges until no size tier
-/// has enough SSTs to merge, or the worker is to stop.
 fn run(
     engine: &EmbeddedStorageEngine,
     stop: &Notify,
@@ -133,7 +98,6 @@ mod tests {
             .count()
     }
 
-    /// A store with a small memtable and the default count trigger.
     fn open(dir: &std::path::Path) -> Arc<EmbeddedStorageEngine> {
         let mut config = StorageConfig::dev(dir.to_path_buf());
         config.set_memtable_flush_bytes(16 * 1024);
@@ -144,7 +108,6 @@ mod tests {
         Arc::new(EmbeddedStorageEngine::open(config).expect("open storage"))
     }
 
-    /// Writes `rounds` memtables' worth of new keys into `realm`.
     fn bulk_write(engine: &EmbeddedStorageEngine, realm: &RealmId, rounds: u32) {
         for i in 0..rounds * 64 {
             let rows: Vec<(Vec<u8>, Vec<u8>)> = (0..4)
@@ -154,7 +117,6 @@ mod tests {
         }
     }
 
-    /// Waits up to 30 s for `dir` to hold at most `bound` SSTs.
     fn wait_for_ssts_at_most(dir: &std::path::Path, bound: usize) -> usize {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
@@ -166,9 +128,6 @@ mod tests {
         }
     }
 
-    /// Without a worker, an offline bulk write leaves one SST per flushed
-    /// memtable; with one, the count stays near the trigger, and every key
-    /// is still there.
     #[test]
     fn a_worker_keeps_the_sst_count_of_a_bulk_write_bounded() {
         let realm = RealmId::new(uuid::Uuid::from_u128(912));
@@ -197,7 +156,6 @@ mod tests {
         }
     }
 
-    /// A worker of a store that is never written stops at once.
     #[test]
     fn a_worker_with_nothing_to_merge_stops() {
         let dir = tempfile::tempdir().expect("tempdir");

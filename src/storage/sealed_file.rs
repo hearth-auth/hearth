@@ -1,32 +1,3 @@
-//! Encrypted node-local files with random access (`cluster-file-snapshots`).
-//!
-//! A sealed file holds bytes that only this node needs to read back, such as
-//! a Raft snapshot. It is encrypted the way SST and WAL files are: a random
-//! data key per file, wrapped by the system realm's KEK.
-//!
-//! # Layout
-//!
-//! ```text
-//! magic          ( 8 bytes, "HSEALF01")
-//! key header     (76 bytes, the SST/WAL encryption header: KEK id, nonce, wrapped key, tag)
-//! chunk*         (one or more)
-//! ```
-//!
-//! Each chunk is a 12-byte random nonce, the AES-256-GCM ciphertext of
-//! [`CHUNK_LEN`] plaintext bytes (the last chunk: 0 to [`CHUNK_LEN`]), and a
-//! 16-byte tag. The additional authenticated data of chunk `i` is the file
-//! header, `i` as a big-endian `u64` and a last-chunk flag:
-//!
-//! - a changed chunk fails its tag;
-//! - a moved, dropped or repeated chunk has another index in its AAD;
-//! - a file cut after a chunk that is not the last has no chunk sealed as
-//!   last, so its final chunk fails its tag;
-//! - a chunk from another file has another header in its AAD.
-//!
-//! Every chunk but the last has the same size, so plaintext offset `p` is in
-//! chunk `p / CHUNK_LEN` and a seek needs no index. The nonce is random per
-//! chunk, so a chunk written again after a backward seek never reuses one.
-
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,24 +14,14 @@ use crate::storage::fs::{Fs, FsFile};
 use crate::storage::key_registry::KeyRegistry;
 use crate::storage::StorageError;
 
-/// Plaintext bytes in each chunk except the last one.
 pub const CHUNK_LEN: usize = 64 * 1024;
 
-/// The first bytes of every sealed file.
 const MAGIC: &[u8; 8] = b"HSEALF01";
-/// Bytes of the file header: magic and the wrapped-key header.
 const HEADER_LEN: usize = MAGIC.len() + ENCRYPTION_HEADER_SIZE;
-/// Bytes a chunk adds to its plaintext: nonce and tag.
 const CHUNK_OVERHEAD: usize = NONCE_SIZE + TAG_SIZE;
-/// Bytes of a full chunk on disk.
 const FULL_CHUNK: u64 = (CHUNK_LEN + CHUNK_OVERHEAD) as u64;
-/// Bytes of a chunk's additional authenticated data.
 const AAD_LEN: usize = HEADER_LEN + 8 + 1;
 
-/// Opens and creates sealed files under the node's system KEK.
-///
-/// Obtained from [`EmbeddedStorageEngine::sealed_files`](crate::storage::EmbeddedStorageEngine::sealed_files).
-/// File I/O goes through the engine's [`Fs`], so fault-injection tests cover it.
 #[derive(Clone)]
 pub struct SealedFiles {
     fs: Arc<dyn Fs>,
@@ -69,7 +30,6 @@ pub struct SealedFiles {
 }
 
 impl SealedFiles {
-    /// Sealed files keyed by `system_realm`'s KEK in `key_registry`.
     pub(crate) fn new(
         fs: Arc<dyn Fs>,
         key_registry: Arc<KeyRegistry>,
@@ -82,15 +42,12 @@ impl SealedFiles {
         }
     }
 
-    /// Sealed files over a fresh dev key registry in `dir`, for tests.
     #[cfg(test)]
     #[allow(clippy::unwrap_used)]
     pub(crate) fn for_tests(dir: &Path) -> Self {
         Self::for_tests_with(dir, Arc::new(crate::storage::fs::RealFs))
     }
 
-    /// Sealed files for tests over `fs`, keyed by a fresh system KEK kept in
-    /// `dir`.
     #[cfg(test)]
     #[allow(clippy::unwrap_used)]
     pub(crate) fn for_tests_with(dir: &Path, fs: Arc<dyn Fs>) -> Self {
@@ -100,20 +57,11 @@ impl SealedFiles {
         Self::new(fs, registry, realm)
     }
 
-    /// The filesystem the files live on (for renames, listings and directory
-    /// syncs).
     #[must_use]
     pub fn fs(&self) -> &Arc<dyn Fs> {
         &self.fs
     }
 
-    /// Creates (or truncates) the sealed file at `path` with a new data key.
-    ///
-    /// # Errors
-    ///
-    /// [`StorageError::Crypto`] when no system KEK is registered or a key
-    /// cannot be made, and [`StorageError::Io`] when the file cannot be
-    /// created or its header written.
     pub fn create(&self, path: &Path) -> Result<SealedWriter, StorageError> {
         let kek = self
             .key_registry
@@ -138,16 +86,6 @@ impl SealedFiles {
         })
     }
 
-    /// Opens the finished sealed file at `path` for reading.
-    ///
-    /// Checks the magic, unwraps the data key and the file's length. Chunk
-    /// tags are checked as chunks are read.
-    ///
-    /// # Errors
-    ///
-    /// [`StorageError::DeserializationFailed`] for a file that is not a sealed file or is
-    /// cut inside its header, [`StorageError::Crypto`] when its KEK is not
-    /// registered or its key does not unwrap, and [`StorageError::Io`].
     pub fn open(&self, path: &Path) -> Result<SealedReader, StorageError> {
         let mut file = self.fs.open_read(path)?;
         let mut header = [0u8; HEADER_LEN];
@@ -196,45 +134,27 @@ impl SealedFiles {
     }
 }
 
-/// Writes a sealed file in order, one chunk of plaintext in memory.
-///
-/// Call [`finish`](Self::finish): a file dropped without it has no last
-/// chunk, and [`SealedFiles::open`] or the first read past its end refuses it.
 pub struct SealedWriter {
     fs: Arc<dyn Fs>,
     path: PathBuf,
     file: Box<dyn FsFile>,
     key: LessSafeKey,
     header: [u8; HEADER_LEN],
-    /// Index of the chunk whose plaintext is in `buf`.
     index: u64,
-    /// Plaintext of chunk `index` (at most [`CHUNK_LEN`] bytes).
     buf: Zeroizing<Vec<u8>>,
 }
 
 impl SealedWriter {
-    /// The plaintext bytes written so far (the next write's offset).
     #[must_use]
     pub fn position(&self) -> u64 {
         self.index * CHUNK_LEN as u64 + self.buf.len() as u64
     }
 
-    /// The file's path.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Moves the write position back to `pos`; the bytes after it are
-    /// dropped and the next write replaces them.
-    ///
-    /// openraft seeks back when the leader sends a chunk again after a lost
-    /// answer. A seek forward, past the bytes written, is refused.
-    ///
-    /// # Errors
-    ///
-    /// [`io::ErrorKind::InvalidInput`] for a seek past the written end, and
-    /// any error reading back or truncating the file.
     pub fn seek_to(&mut self, pos: u64) -> io::Result<()> {
         let end = self.position();
         if pos == end {
@@ -253,7 +173,6 @@ impl SealedWriter {
             self.buf.truncate(within);
             return Ok(());
         }
-        // `chunk` is sealed: read its plaintext back, then cut the file at it.
         let start = chunk_start(chunk);
         let mut sealed = Zeroizing::new(vec![
             0u8;
@@ -274,18 +193,12 @@ impl SealedWriter {
         Ok(())
     }
 
-    /// Seals the last chunk and syncs the file to disk.
-    ///
-    /// # Errors
-    ///
-    /// Any error writing or syncing the file.
     pub fn finish(mut self) -> io::Result<PathBuf> {
         self.seal(true)?;
         self.file.sync_all()?;
         Ok(self.path)
     }
 
-    /// Seals `buf` as chunk `index` and appends it to the file.
     fn seal(&mut self, last: bool) -> io::Result<()> {
         let mut nonce = [0u8; NONCE_SIZE];
         SystemRandom::new()
@@ -314,8 +227,6 @@ impl Write for SealedWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let mut rest = data;
         while !rest.is_empty() {
-            // A full chunk is sealed only once more data arrives: until then
-            // it may be the last one.
             if self.buf.len() == CHUNK_LEN {
                 self.seal(false)?;
             }
@@ -331,40 +242,28 @@ impl Write for SealedWriter {
     }
 }
 
-/// Reads a finished sealed file, with random access by plaintext offset.
-///
-/// Holds one decrypted chunk in memory. Each chunk's tag is checked when it
-/// is read; a chunk that fails is reported as [`io::ErrorKind::InvalidData`].
 pub struct SealedReader {
     file: Box<dyn FsFile>,
     key: LessSafeKey,
     header: [u8; HEADER_LEN],
-    /// Number of chunks in the file.
     chunks: u64,
-    /// Bytes of the last chunk on disk (nonce, ciphertext, tag).
     last_chunk: u64,
-    /// Plaintext length of the file.
     len: u64,
-    /// Plaintext offset of the next read.
     pos: u64,
-    /// The last chunk decrypted: its index and plaintext.
     cached: Option<(u64, Zeroizing<Vec<u8>>)>,
 }
 
 impl SealedReader {
-    /// The plaintext length of the file.
     #[must_use]
     pub fn len(&self) -> u64 {
         self.len
     }
 
-    /// Whether the file holds no plaintext.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    /// Decrypts chunk `index` into the cache unless it is there already.
     fn load(&mut self, index: u64) -> io::Result<&[u8]> {
         if self.cached.as_ref().is_none_or(|(i, _)| *i != index) {
             let last = index + 1 == self.chunks;
@@ -379,7 +278,6 @@ impl SealedReader {
             let plain = open_chunk(&self.key, &self.header, index, last, &mut sealed)?.to_vec();
             self.cached = Some((index, Zeroizing::new(plain)));
         }
-        // The branch above filled the cache with chunk `index`.
         Ok(self.cached.as_ref().map_or(&[][..], |(_, p)| p.as_slice()))
     }
 }
@@ -387,8 +285,6 @@ impl SealedReader {
 impl Read for SealedReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() || self.pos >= self.len {
-            // A file whose last chunk was never read has not been checked to
-            // the end: check it on the read that reports the end.
             if self.pos >= self.len && !out.is_empty() {
                 self.load(self.chunks - 1)?;
             }
@@ -421,8 +317,6 @@ impl Seek for SealedReader {
     }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
 fn corrupted(reason: &str) -> StorageError {
     StorageError::DeserializationFailed {
         reason: reason.to_string(),
@@ -442,7 +336,6 @@ fn aead_key(dek: &[u8; 32]) -> io::Result<LessSafeKey> {
     Ok(LessSafeKey::new(unbound))
 }
 
-/// Byte offset of chunk `index` in the file.
 fn chunk_start(index: u64) -> u64 {
     HEADER_LEN as u64 + index * FULL_CHUNK
 }
@@ -455,8 +348,6 @@ fn chunk_aad(header: &[u8; HEADER_LEN], index: u64, last: bool) -> [u8; AAD_LEN]
     aad
 }
 
-/// Checks and decrypts one sealed chunk (nonce, ciphertext, tag) in place and
-/// returns its plaintext.
 fn open_chunk<'a>(
     key: &LessSafeKey,
     header: &[u8; HEADER_LEN],
@@ -489,7 +380,6 @@ fn open_chunk<'a>(
     Ok(plain)
 }
 
-/// Fills `buf` from `file`, or fails with [`io::ErrorKind::UnexpectedEof`].
 fn read_exact(file: &mut dyn FsFile, buf: &mut [u8]) -> io::Result<()> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -508,8 +398,6 @@ fn read_exact(file: &mut dyn FsFile, buf: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -519,7 +407,6 @@ mod tests {
         SealedFiles::for_tests(dir)
     }
 
-    /// Deterministic, non-repeating test bytes.
     fn pattern(len: usize) -> Vec<u8> {
         (0..len)
             .map(|i| u8::try_from((i * 7 + i / 251) % 256).unwrap())
@@ -601,8 +488,6 @@ mod tests {
         let data = pattern(4 * CHUNK_LEN + 50);
         let mut w = files.create(&path).unwrap();
         w.write_all(&data).unwrap();
-        // Back into a sealed chunk, mid-chunk, then into the open chunk, then
-        // to a chunk boundary, writing the original bytes again each time.
         for back in [CHUNK_LEN + 77, 4 * CHUNK_LEN + 10, 2 * CHUNK_LEN] {
             w.seek_to(back as u64).unwrap();
             assert_eq!(w.position(), back as u64);
@@ -630,7 +515,6 @@ mod tests {
         );
     }
 
-    /// Writes a three-chunk file and returns its raw bytes.
     fn three_chunks(files: &SealedFiles, path: &Path) -> (Vec<u8>, Vec<u8>) {
         let data = pattern(2 * CHUNK_LEN + 100);
         write_file(files, path, &data, 50_000);
