@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [4.18.4] — 2026-12-12
+
 ### Security
 - **lettre 0.11.26** (RUSTSEC-2026-0665 to RUSTSEC-2026-0669): the SMTP email library moves from
   0.11.24, and its dependency email-encoding from 0.4.3 to 0.4.4. The one on Hearth's path is
