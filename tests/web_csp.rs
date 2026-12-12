@@ -77,6 +77,7 @@ fn make_web_state() -> WebState {
         onboarding,
         CookieSecret::random(),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
 }

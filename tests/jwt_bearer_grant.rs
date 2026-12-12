@@ -2,6 +2,7 @@ mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::tokens::Audience;
 use hearth::identity::tokens::JwtAssertionClaims;
 use hearth::identity::{
@@ -41,10 +42,7 @@ fn make_assertion(
     exp_offset_secs: i64,
     jti: Option<String>,
 ) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time before UNIX epoch")
-        .as_secs() as i64;
+    let now = SystemClock.now().as_secs();
     let claims = JwtAssertionClaims {
         iss: client_id.to_string(),
         sub: client_id.to_string(),
@@ -310,11 +308,7 @@ async fn jwt_bearer_wrong_issuer_rejected() {
         iss: "not-the-client-id".to_string(),
         sub: client.client_id().as_uuid().to_string(),
         aud: Audience::single(issuer),
-        exp: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time before UNIX epoch")
-            .as_secs() as i64
-            + 60,
+        exp: SystemClock.now().as_secs() + 60,
         jti: Some(uuid::Uuid::new_v4().to_string()),
         iat: None,
     };
@@ -636,10 +630,7 @@ async fn jwt_bearer_sub_mismatch_rejected() {
         .expect("set assertion key");
 
     let audience = realm_issuer(&harness, &realm);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time before UNIX epoch")
-        .as_secs() as i64;
+    let now = SystemClock.now().as_secs();
     let claims = JwtAssertionClaims {
         iss: client.client_id().as_uuid().to_string(),
         sub: "not-the-client-id".to_string(),

@@ -54,11 +54,13 @@ fn make_app_state(token_per_minute: Option<u32>) -> (Arc<AppState>, RealmId, Str
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    let state = Arc::new(AppState::new(identity, rbac, audit).with_rate_limits(
-        None,
-        token_per_minute,
-        None,
-    ));
+    let state = Arc::new(
+        AppState::new(identity, rbac, audit, Arc::clone(&clock)).with_rate_limits(
+            None,
+            token_per_minute,
+            None,
+        ),
+    );
     (state, realm_id, realm_name)
 }
 

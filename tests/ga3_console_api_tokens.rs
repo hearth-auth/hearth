@@ -117,7 +117,7 @@ fn build_rig() -> Rig {
     let identity: Arc<dyn IdentityEngine> = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             Arc::clone(&storage),
-            clock_dyn,
+            Arc::clone(&clock_dyn),
             IdentityConfig {
                 credential: CredentialConfig::fast_for_testing(),
                 ..IdentityConfig::default()
@@ -142,12 +142,14 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock_dyn),
     )
     .with_dev_mode(true);
     let api_state = Arc::new(hearth::protocol::http::AppState::new_dev(
         Arc::clone(&identity),
         Arc::clone(&rbac),
         Arc::clone(&audit),
+        Arc::clone(&clock_dyn),
     ));
     Rig {
         web: web::router(web_state),

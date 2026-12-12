@@ -1,4 +1,6 @@
-use hearth::core::RealmId;
+use std::sync::Arc;
+
+use hearth::core::{Clock, FakeClock, RealmId, SystemClock, Timestamp};
 use hearth::metrics::metrics;
 use hearth::storage::wal::SyncMode;
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -15,8 +17,13 @@ fn value(line_prefix: &str) -> f64 {
     sample(&metrics().render(), line_prefix).unwrap_or(0.0)
 }
 
-fn engine(dir: &std::path::Path, sync_mode: SyncMode) -> EmbeddedStorageEngine {
+fn engine(
+    dir: &std::path::Path,
+    sync_mode: SyncMode,
+    clock: Arc<dyn Clock>,
+) -> EmbeddedStorageEngine {
     let mut config = StorageConfig::dev(dir.to_path_buf());
+    config.clock = clock;
     config.wal_config.sync_mode = sync_mode;
     config.set_memtable_flush_bytes(64);
     config.compaction = CompactionConfig {
@@ -33,7 +40,7 @@ fn engine(dir: &std::path::Path, sync_mode: SyncMode) -> EmbeddedStorageEngine {
 fn each_wal_fsync_is_timed() {
     const COUNT: &str = "hearth_storage_wal_fsync_duration_seconds_count";
     let dir = tempfile::tempdir().expect("tempdir");
-    let engine = engine(dir.path(), SyncMode::EveryWrite);
+    let engine = engine(dir.path(), SyncMode::EveryWrite, Arc::new(SystemClock));
     let realm = RealmId::generate();
 
     let before = value(COUNT);
@@ -65,7 +72,13 @@ fn a_compaction_is_counted_timed_and_stamped() {
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let engine = engine(dir.path(), SyncMode::None);
+    let engine = engine(
+        dir.path(),
+        SyncMode::None,
+        Arc::new(FakeClock::new(Timestamp::from_micros(
+            1_700_000_000_500_000,
+        ))),
+    );
     let realm = RealmId::generate();
     for i in 0u32..50 {
         engine
@@ -75,10 +88,6 @@ fn a_compaction_is_counted_timed_and_stamped() {
 
     let ok_before = value(OK);
     let duration_before = value(DURATION);
-    let started = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after 1970")
-        .as_secs_f64();
     let merged = engine.compact_ssts(2).expect("compact");
     assert!(merged >= 2, "the test needs a real merge, merged {merged}");
 
@@ -94,8 +103,8 @@ fn a_compaction_is_counted_timed_and_stamped() {
     );
     let last = value(LAST);
     assert!(
-        last >= started.floor(),
-        "the last-success time {last} must not be before the merge started at {started}"
+        (last - 1_700_000_000.5).abs() < 1e-3,
+        "the last-success time {last} must be the storage clock's time of the merge"
     );
 
     let ok_idle = value(OK);
@@ -170,7 +179,7 @@ fn the_backup_time_gauge_reads_the_markers_at_each_scrape() {
         "no offline backup yet"
     );
 
-    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let at = hearth::core::Timestamp::from_micros(1_800_000_000_000_000);
     record_success(dir.path(), BackupSource::Offline, at).expect("record");
     let rendered = metrics().render();
     assert_eq!(sample(&rendered, OFFLINE), Some(1_800_000_000.0));

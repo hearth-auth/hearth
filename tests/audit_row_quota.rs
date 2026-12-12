@@ -1,7 +1,8 @@
 mod common;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
-use hearth::core::{RealmId, Timestamp};
+use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::audit_prune::prune_realm_audit;
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 use hearth::storage::{ScanEntry, StorageEngine, StorageError};
@@ -47,7 +48,7 @@ async fn a24_the_daily_prune_enforces_max_audit_rows() {
     );
     fill_to(h.audit(), realm.id(), 1500);
 
-    let report = prune_realm_audit(h.audit(), h.storage(), &realm, Timestamp::now());
+    let report = prune_realm_audit(h.audit(), h.storage(), &realm, SystemClock.now());
 
     assert_eq!(report.row_limit, Some(1000));
     assert_eq!(report.deleted_by_rows, 500, "the oldest 500 events go");
@@ -76,7 +77,7 @@ async fn a24_the_lower_row_limit_wins() {
             .expect("set retention");
         fill_to(h.audit(), realm.id(), 15);
 
-        let report = prune_realm_audit(h.audit(), h.storage(), &realm, Timestamp::now());
+        let report = prune_realm_audit(h.audit(), h.storage(), &realm, SystemClock.now());
 
         assert_eq!(
             report.row_limit,
@@ -93,7 +94,7 @@ async fn a24_no_row_limit_prunes_no_rows() {
     let realm = realm_with_quota(&h, RealmQuotaConfig::default());
     fill_to(h.audit(), realm.id(), 20);
 
-    let report = prune_realm_audit(h.audit(), h.storage(), &realm, Timestamp::now());
+    let report = prune_realm_audit(h.audit(), h.storage(), &realm, SystemClock.now());
 
     assert_eq!(report.row_limit, None);
     assert_eq!(report.deleted_by_rows, 0);
@@ -167,7 +168,7 @@ async fn a24_the_disk_sample_streams_the_realm() {
     fill_to(h.audit(), realm.id(), 5);
     let storage = WholeRealmValueScanRefused { inner: h.storage() };
 
-    let report = prune_realm_audit(h.audit(), &storage, &realm, Timestamp::now());
+    let report = prune_realm_audit(h.audit(), &storage, &realm, SystemClock.now());
 
     let usage = report
         .usage_bytes

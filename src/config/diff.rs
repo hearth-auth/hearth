@@ -144,7 +144,16 @@ fn email_transport_label(t: EmailTransport) -> &'static str {
 
 impl ConfigSnapshot {
     #[must_use]
-    pub fn from_config(config: &Config) -> Self {
+    pub fn from_config(config: &Config, captured_at: crate::core::Timestamp) -> Self {
+        Self {
+            captured_at: format_unix_secs_as_rfc3339(
+                u64::try_from(captured_at.as_secs()).unwrap_or_default(),
+            ),
+            ..Self::of(config)
+        }
+    }
+
+    fn of(config: &Config) -> Self {
         let smtp_password_fingerprint = config
             .email
             .smtp
@@ -158,18 +167,9 @@ impl ConfigSnapshot {
                 .collect::<BTreeMap<_, _>>()
         });
 
-        let captured_at = {
-            use std::time::{SystemTime, UNIX_EPOCH};
-            let secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            format_unix_secs_as_rfc3339(secs)
-        };
-
         Self {
             version: 1,
-            captured_at,
+            captured_at: String::new(),
             oidc_issuer: config.oidc.issuer.clone(),
             token: TokenSnapshot {
                 issuer: config.token.issuer.clone(),
@@ -282,7 +282,7 @@ pub enum ConfigDiff {
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn compute_diff(old: &ConfigSnapshot, new: &Config) -> Vec<ConfigDiff> {
-    let new_snap = ConfigSnapshot::from_config(new);
+    let new_snap = ConfigSnapshot::of(new);
     let mut diffs = Vec::new();
 
     match (&old.realms, &new_snap.realms) {
@@ -435,6 +435,7 @@ pub fn compute_diff(old: &ConfigSnapshot, new: &Config) -> Vec<ConfigDiff> {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::core::{Clock, SystemClock};
 
     fn base_config() -> Config {
         let mut c = Config::default();
@@ -448,7 +449,7 @@ mod tests {
     #[test]
     fn snapshot_round_trip() {
         let config = base_config();
-        let snap = ConfigSnapshot::from_config(&config);
+        let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
         let json = snap.to_canonical_json().expect("serialise");
         let restored = ConfigSnapshot::from_json(&json).expect("deserialise");
         assert_eq!(snap, restored);
@@ -457,7 +458,7 @@ mod tests {
     #[test]
     fn empty_diff_when_config_unchanged() {
         let config = base_config();
-        let snap = ConfigSnapshot::from_config(&config);
+        let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
         let diffs = compute_diff(&snap, &config);
         assert!(diffs.is_empty(), "expected no diffs, got: {diffs:?}");
     }
@@ -465,7 +466,7 @@ mod tests {
     #[test]
     fn diff_detects_realm_added() {
         let config = base_config();
-        let old_snap = ConfigSnapshot::from_config(&config);
+        let old_snap = ConfigSnapshot::from_config(&config, SystemClock.now());
 
         let mut new_config = base_config();
         let mut realms = std::collections::HashMap::new();
@@ -489,7 +490,7 @@ mod tests {
             crate::config::RealmYamlConfig::default(),
         );
         old_config.realms = Some(realms);
-        let old_snap = ConfigSnapshot::from_config(&old_config);
+        let old_snap = ConfigSnapshot::from_config(&old_config, SystemClock.now());
 
         let new_config = base_config();
         let diffs = compute_diff(&old_snap, &new_config);
@@ -500,7 +501,7 @@ mod tests {
     #[test]
     fn diff_detects_oidc_issuer_change() {
         let config = base_config();
-        let old_snap = ConfigSnapshot::from_config(&config);
+        let old_snap = ConfigSnapshot::from_config(&config, SystemClock.now());
 
         let mut new_config = base_config();
         new_config.oidc.issuer = Some("https://new-auth.example.com".to_string());
@@ -517,7 +518,7 @@ mod tests {
     #[test]
     fn diff_detects_token_issuer_change() {
         let config = base_config();
-        let old_snap = ConfigSnapshot::from_config(&config);
+        let old_snap = ConfigSnapshot::from_config(&config, SystemClock.now());
 
         let mut new_config = base_config();
         new_config.token.issuer = Some("https://tokens.example.com".to_string());
@@ -534,7 +535,7 @@ mod tests {
     #[test]
     fn diff_detects_email_transport_change() {
         let config = base_config();
-        let old_snap = ConfigSnapshot::from_config(&config);
+        let old_snap = ConfigSnapshot::from_config(&config, SystemClock.now());
 
         let mut new_config = base_config();
         new_config.email.transport = EmailTransport::Smtp;
@@ -577,14 +578,14 @@ mod tests {
 
     #[test]
     fn snapshot_version_is_one() {
-        let snap = ConfigSnapshot::from_config(&base_config());
+        let snap = ConfigSnapshot::from_config(&base_config(), SystemClock.now());
         assert_eq!(snap.version, 1);
     }
 
     #[test]
     fn snapshot_data_dir_matches_config() {
         let config = base_config();
-        let snap = ConfigSnapshot::from_config(&config);
+        let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
         assert_eq!(snap.storage_data_dir, "/data/hearth");
     }
 }

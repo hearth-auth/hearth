@@ -127,6 +127,7 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(null_email_service()),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
     .with_federation_http(stub as Arc<dyn hearth::identity::federation::FederationHttpTransport>);
@@ -197,7 +198,8 @@ fn stub_successful_oidc_callback(
     email_verified: bool,
 ) {
     let kid = "test-key-1";
-    let signing_key = RsaSigningKey::generate("web-ui-fed", 1).expect("generate rsa key");
+    let signing_key =
+        RsaSigningKey::generate("web-ui-fed", 1, SystemClock.now()).expect("generate rsa key");
     let pub_jwk = signing_key.to_jwk().expect("jwk");
     let n_b64 = pub_jwk.n.expect("modulus");
     let e_b64 = pub_jwk.e.expect("exponent");

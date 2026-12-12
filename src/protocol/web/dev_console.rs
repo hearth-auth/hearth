@@ -48,12 +48,6 @@ pub(super) fn routes() -> Router<Arc<WebState>> {
         ))
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 fn seconds_left(now: u64) -> u64 {
     30 - now % 30
 }
@@ -149,9 +143,12 @@ fn account_view(
 }
 
 async fn console(State(state): State<Arc<WebState>>) -> Response {
-    let now = unix_now();
-    let (accounts, error) = match dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref())
-    {
+    let now = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
+    let (accounts, error) = match dev_accounts::ensure(
+        state.identity.as_ref(),
+        state.rbac.as_ref(),
+        state.clock.now(),
+    ) {
         Ok(accounts) => (
             ["console", "realm"]
                 .into_iter()
@@ -182,8 +179,12 @@ async fn console(State(state): State<Arc<WebState>>) -> Response {
 }
 
 async fn codes(State(state): State<Arc<WebState>>) -> Response {
-    let now = unix_now();
-    let Ok(accounts) = dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref()) else {
+    let now = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
+    let Ok(accounts) = dev_accounts::ensure(
+        state.identity.as_ref(),
+        state.rbac.as_ref(),
+        state.clock.now(),
+    ) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let code = |key: &str| {
@@ -205,7 +206,11 @@ async fn codes(State(state): State<Arc<WebState>>) -> Response {
 }
 
 async fn credentials(State(state): State<Arc<WebState>>) -> Response {
-    let accounts = match dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref()) {
+    let accounts = match dev_accounts::ensure(
+        state.identity.as_ref(),
+        state.rbac.as_ref(),
+        state.clock.now(),
+    ) {
         Ok(accounts) => accounts,
         Err(e) => {
             tracing::warn!(error = %e, "dev console: account setup failed");
@@ -253,7 +258,11 @@ async fn sign_in(
     if !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let accounts = match dev_accounts::ensure(state.identity.as_ref(), state.rbac.as_ref()) {
+    let accounts = match dev_accounts::ensure(
+        state.identity.as_ref(),
+        state.rbac.as_ref(),
+        state.clock.now(),
+    ) {
         Ok(accounts) => accounts,
         Err(e) => {
             tracing::warn!(error = %e, "dev console: account setup failed");

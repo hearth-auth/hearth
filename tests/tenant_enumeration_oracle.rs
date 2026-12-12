@@ -84,6 +84,7 @@ fn build_app() -> axum::Router {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     );
     web::router(state)
 }

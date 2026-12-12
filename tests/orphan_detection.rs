@@ -55,7 +55,12 @@ async fn detects_orphan_when_archived_realm_has_users() {
     let slug = create_and_archive_realm_with_user(&harness, "legacy").await;
 
     let config = config_with_realms(Some(HashMap::new()));
-    let orphans = detect_orphaned_realms(harness.identity(), &config, harness.storage());
+    let orphans = detect_orphaned_realms(
+        harness.identity(),
+        &config,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
 
     assert_eq!(orphans.len(), 1, "expected one orphan");
     assert_eq!(orphans[0].realm_slug, slug);
@@ -77,7 +82,12 @@ async fn no_orphan_when_archived_realm_is_empty() {
     let config = config_with_realms(Some(HashMap::new()));
     reconcile_realms(harness.identity(), harness.rbac(), &config).expect("reconcile");
 
-    let orphans = detect_orphaned_realms(harness.identity(), &config, harness.storage());
+    let orphans = detect_orphaned_realms(
+        harness.identity(),
+        &config,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     assert!(
         orphans.is_empty(),
         "empty archived realm must not be an orphan"
@@ -90,8 +100,12 @@ async fn orphan_resolved_by_migrate_from() {
     create_and_archive_realm_with_user(&harness, "old-realm").await;
 
     let config_no_resolution = config_with_realms(Some(HashMap::new()));
-    let orphans =
-        detect_orphaned_realms(harness.identity(), &config_no_resolution, harness.storage());
+    let orphans = detect_orphaned_realms(
+        harness.identity(),
+        &config_no_resolution,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     assert_eq!(orphans.len(), 1, "expected orphan on first detection");
 
     let destination = RealmYamlConfig {
@@ -102,8 +116,12 @@ async fn orphan_resolved_by_migrate_from() {
     realms.insert("new-realm".to_string(), destination);
     let config_resolved = config_with_realms(Some(realms));
 
-    let orphans_after =
-        detect_orphaned_realms(harness.identity(), &config_resolved, harness.storage());
+    let orphans_after = detect_orphaned_realms(
+        harness.identity(),
+        &config_resolved,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     assert!(
         orphans_after.is_empty(),
         "orphan must be cleared when migrate_from is declared"
@@ -122,8 +140,12 @@ async fn orphan_resolved_by_archive_drop() {
     create_and_archive_realm_with_user(&harness, "drop-me").await;
 
     let config_no_resolution = config_with_realms(Some(HashMap::new()));
-    let orphans =
-        detect_orphaned_realms(harness.identity(), &config_no_resolution, harness.storage());
+    let orphans = detect_orphaned_realms(
+        harness.identity(),
+        &config_no_resolution,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     assert_eq!(orphans.len(), 1, "expected orphan on first detection");
 
     let tombstone = RealmYamlConfig {
@@ -134,8 +156,12 @@ async fn orphan_resolved_by_archive_drop() {
     realms.insert("drop-me".to_string(), tombstone);
     let config_resolved = config_with_realms(Some(realms));
 
-    let orphans_after =
-        detect_orphaned_realms(harness.identity(), &config_resolved, harness.storage());
+    let orphans_after = detect_orphaned_realms(
+        harness.identity(),
+        &config_resolved,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     assert!(
         orphans_after.is_empty(),
         "orphan must be cleared when archive_drop is declared"
@@ -154,7 +180,12 @@ async fn orphan_record_persisted_and_loadable() {
     create_and_archive_realm_with_user(&harness, "persisted-orphan").await;
 
     let config = config_with_realms(Some(HashMap::new()));
-    detect_orphaned_realms(harness.identity(), &config, harness.storage());
+    detect_orphaned_realms(
+        harness.identity(),
+        &config,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
 
     let loaded = load_orphaned_realms(harness.storage());
     assert_eq!(loaded.len(), 1);
@@ -169,10 +200,20 @@ async fn detected_at_preserved_across_detection_runs() {
     create_and_archive_realm_with_user(&harness, "stable-orphan").await;
 
     let config = config_with_realms(Some(HashMap::new()));
-    let first_run = detect_orphaned_realms(harness.identity(), &config, harness.storage());
+    let first_run = detect_orphaned_realms(
+        harness.identity(),
+        &config,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     let first_at = first_run[0].detected_at.clone();
 
-    let second_run = detect_orphaned_realms(harness.identity(), &config, harness.storage());
+    let second_run = detect_orphaned_realms(
+        harness.identity(),
+        &config,
+        harness.storage(),
+        harness.clock_arc().now(),
+    );
     assert_eq!(
         second_run[0].detected_at, first_at,
         "detected_at must be stable across repeated detection runs"

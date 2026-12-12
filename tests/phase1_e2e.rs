@@ -1,6 +1,7 @@
 mod common;
 
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     AuthenticationOptions, CleartextPassword, CompleteAuthenticationParams, CreateRealmRequest,
     CreateUserRequest, RegistrationOptions,
@@ -222,10 +223,7 @@ async fn mfa_enrollment_plus_login() {
         .expect("enroll_totp");
     assert_eq!(enrollment.recovery_codes.len(), 8);
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now);
 
     harness
@@ -243,10 +241,7 @@ async fn mfa_enrollment_plus_login() {
         .expect("verify_password");
     assert!(pw_ok, "password must verify");
 
-    let now2 = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now2 = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code2 = compute_totp_code(&enrollment.secret_base32, now2);
     let verify = harness.identity().verify_totp(&realm, user.id(), &code2);
     if verify.is_err() {

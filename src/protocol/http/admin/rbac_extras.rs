@@ -279,7 +279,7 @@ pub(super) async fn admin_grant_user_permission(
         user_id: user_id.clone(),
         permission,
         scope,
-        granted_at: crate::core::Timestamp::from_micros(super::super::now_micros()),
+        granted_at: state.clock.now(),
         granted_by: Some(auth.user_id.clone()),
     };
     match state.rbac.grant_user_permission(&auth.realm_id, &grant) {

@@ -87,6 +87,7 @@ async fn code_exchange_fails_closed_when_the_client_lookup_errors() {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
     let exchange = serde_json::json!({
         "grant_type": "authorization_code",
@@ -229,6 +230,7 @@ async fn scim_delete_fails_closed_when_the_admin_check_cannot_read_rbac() {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
     let status = app
         .oneshot(

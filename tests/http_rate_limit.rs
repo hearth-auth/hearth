@@ -21,7 +21,7 @@ async fn http_rate_limit_ip_exceeded_returns_429() {
         realm_rps: None,
     }));
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_request_shaper(Arc::clone(&shaper)),
     );
 
@@ -74,7 +74,12 @@ async fn http_rate_limit_ip_exceeded_returns_429() {
 async fn http_rate_limit_within_limit_passes() {
     let h = common::TestHarness::in_process().await.unwrap();
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     for i in 0..5_u8 {
         let app = router(Arc::clone(&state));
@@ -145,11 +150,8 @@ async fn admin_endpoint_rate_limit_exceeded_returns_429() {
         .to_string();
 
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_rate_limits(
-            Some(2),
-            None,
-            None,
-        ),
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_rate_limits(Some(2), None, None),
     );
 
     let realm_header = realm.as_uuid().to_string();

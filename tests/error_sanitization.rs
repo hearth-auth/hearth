@@ -54,7 +54,12 @@ fn assert_error_is_sanitized(body: &serde_json::Value, body_str: &str) {
 }
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     router(state)
 }
 

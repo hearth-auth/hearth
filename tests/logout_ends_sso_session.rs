@@ -112,11 +112,17 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
+        Arc::clone(&clock),
     )
     .with_dev_mode(false);
     Rig {
         ui: web::router(state),
-        api: http::router(Arc::new(AppState::new(Arc::clone(&identity), rbac, audit))),
+        api: http::router(Arc::new(AppState::new(
+            Arc::clone(&identity),
+            rbac,
+            audit,
+            Arc::clone(&clock),
+        ))),
         identity,
         realm_id: realm.id().clone(),
         realm_name,

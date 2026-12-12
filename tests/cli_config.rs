@@ -1,3 +1,4 @@
+use hearth::core::{Clock, SystemClock};
 use std::process::Command;
 
 fn hearth_bin() -> std::path::PathBuf {
@@ -253,7 +254,8 @@ fn config_with_saml_idp_certificate(pem: &str) -> String {
 
 fn certificate_pem(name: &str) -> String {
     use base64::Engine as _;
-    let key = hearth::identity::tokens::RsaSigningKey::generate(name, 365).expect("key");
+    let key = hearth::identity::tokens::RsaSigningKey::generate(name, 365, SystemClock.now())
+        .expect("key");
     let b64 = base64::engine::general_purpose::STANDARD.encode(key.cert_der());
     let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
     for chunk in b64.as_bytes().chunks(64) {

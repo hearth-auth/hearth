@@ -803,8 +803,12 @@ impl std::fmt::Debug for RsaSigningKey {
 }
 
 impl RsaSigningKey {
-    pub fn generate(subject_cn: &str, valid_days: u32) -> Result<Self, IdentityError> {
-        let (pkcs8_bytes, cert_der) = generate_rsa2048_self_signed(subject_cn, valid_days)?;
+    pub fn generate(
+        subject_cn: &str,
+        valid_days: u32,
+        now: crate::core::Timestamp,
+    ) -> Result<Self, IdentityError> {
+        let (pkcs8_bytes, cert_der) = generate_rsa2048_self_signed(subject_cn, valid_days, now)?;
         Self::from_pkcs8_and_cert(&pkcs8_bytes, &cert_der)
     }
 
@@ -1113,6 +1117,7 @@ pub fn verify_rs256_id_token_signature(
 fn generate_rsa2048_self_signed(
     subject_cn: &str,
     valid_days: u32,
+    now: crate::core::Timestamp,
 ) -> Result<(Vec<u8>, Vec<u8>), IdentityError> {
     use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
 
@@ -1129,8 +1134,13 @@ fn generate_rsa2048_self_signed(
     let mut params = CertificateParams::default();
     params.distinguished_name = dn;
     let days = i64::from(valid_days);
-    params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
-    params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(days);
+    let now = time::OffsetDateTime::from_unix_timestamp(now.as_secs()).map_err(|e| {
+        IdentityError::SigningError {
+            reason: format!("certificate validity start out of range: {e}"),
+        }
+    })?;
+    params.not_before = now - time::Duration::days(1);
+    params.not_after = now + time::Duration::days(days);
 
     let cert = params
         .self_signed(&keypair)
@@ -1191,7 +1201,7 @@ fn strip_asn1_sign_byte(b: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::Timestamp;
+    use crate::core::{Clock, SystemClock, Timestamp};
 
     fn test_signing_key() -> SigningKey {
         SigningKey::generate().expect("key generation should succeed")
@@ -1887,7 +1897,7 @@ mod tests {
 
     #[test]
     fn rsa_signing_key_generates_and_round_trips() {
-        let key = RsaSigningKey::generate("hearth-test", 30).expect("generate");
+        let key = RsaSigningKey::generate("hearth-test", 30, SystemClock.now()).expect("generate");
 
         assert!(!key.pkcs8_bytes().is_empty(), "pkcs8 bytes empty");
         assert!(!key.cert_der().is_empty(), "cert DER empty");

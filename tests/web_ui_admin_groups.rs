@@ -146,6 +146,7 @@ fn build_rig() -> TestRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);

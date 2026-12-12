@@ -129,6 +129,7 @@ fn build_rig() -> TestRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);
@@ -456,10 +457,7 @@ async fn totp_activate_enables_mfa_with_valid_code() {
     let body = std::str::from_utf8(&body_bytes).expect("utf-8");
     let secret = scrape_secret(body);
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&secret, now_secs);
 
     let form = format!("code={code}&_csrf={csrf}&password={OLD_PASSWORD}");
@@ -576,10 +574,7 @@ async fn totp_enroll_page_shows_disable_form_when_already_enabled() {
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
         .expect("enroll");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     rig.identity
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &code)
@@ -619,10 +614,7 @@ async fn totp_disable_turns_mfa_off() {
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
         .expect("enroll");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let enroll_code = compute_totp_code(&enrollment.secret_base32, now_secs);
     rig.identity
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &enroll_code)
@@ -661,10 +653,7 @@ fn enroll_and_activate_mfa(rig: &TestRig) -> String {
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
         .expect("enroll_totp");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     rig.identity
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &code)
@@ -777,10 +766,7 @@ async fn totp_activate_rejects_missing_password() {
     let body = std::str::from_utf8(&body).expect("utf-8");
     let secret = scrape_secret(body);
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&secret, now_secs);
 
     let form = format!("code={code}&_csrf={csrf}&password=");
@@ -841,10 +827,7 @@ async fn totp_activate_rejects_wrong_password() {
     let body = std::str::from_utf8(&body).expect("utf-8");
     let secret = scrape_secret(body);
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&secret, now_secs);
 
     let form = format!("code={code}&_csrf={csrf}&password=wrong-password-xyz");
@@ -905,10 +888,7 @@ async fn totp_activate_with_correct_password_and_code_succeeds() {
     let body = std::str::from_utf8(&body).expect("utf-8");
     let secret = scrape_secret(body);
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&secret, now_secs);
 
     let form = format!("code={code}&_csrf={csrf}&password={OLD_PASSWORD}");
@@ -977,10 +957,7 @@ async fn totp_regenerate_succeeds_with_correct_totp_code() {
     let cookie = auth_cookie(&rig, csrf);
     let secret = enroll_and_activate_mfa(&rig);
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&secret, now_secs + 30);
 
     let form = format!("_csrf={csrf}&current_totp_code={code}");

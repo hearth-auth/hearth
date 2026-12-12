@@ -48,7 +48,7 @@ fn make_app_state() -> Arc<AppState> {
     rbac.init_sv_bumper(Arc::clone(&identity_concrete) as Arc<dyn SvBumper>);
 
     let identity = Arc::clone(&identity_concrete) as Arc<dyn IdentityEngine>;
-    Arc::new(AppState::new_dev(identity, rbac, audit))
+    Arc::new(AppState::new_dev(identity, rbac, audit, Arc::clone(&clock)))
 }
 
 #[test]

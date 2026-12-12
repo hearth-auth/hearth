@@ -80,9 +80,10 @@ pub fn composed_app() -> axum::Router {
         onboarding,
         CookieSecret::random(),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
-    let app_state = AppState::new(identity, rbac, audit);
+    let app_state = AppState::new(identity, rbac, audit, Arc::clone(&clock));
 
     router_with(Arc::new(app_state), web::router(web_state))
 }

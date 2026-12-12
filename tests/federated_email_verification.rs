@@ -138,6 +138,7 @@ fn build_fed_rig(stub: Arc<StubFederationTransport>) -> FedRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
     .with_federation_http(stub as Arc<dyn hearth::identity::federation::FederationHttpTransport>);
@@ -225,7 +226,8 @@ fn stub_id_token(
     email_verified: bool,
 ) {
     let kid = "test-key-1";
-    let signing_key = RsaSigningKey::generate("fed-email", 1).expect("generate rsa key");
+    let signing_key =
+        RsaSigningKey::generate("fed-email", 1, SystemClock.now()).expect("generate rsa key");
     let jwk = signing_key.to_jwk().expect("jwk");
     let header = serde_json::json!({ "alg": "RS256", "typ": "JWT", "kid": kid });
     let payload = serde_json::json!({

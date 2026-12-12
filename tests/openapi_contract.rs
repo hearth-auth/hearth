@@ -249,7 +249,7 @@ impl Fixture {
             None,
         )
         .expect("email service");
-        let mut state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        let mut state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_email(Some(Arc::new(email)));
         if let Some(cluster) = cluster {
             state = state.with_cluster(cluster);

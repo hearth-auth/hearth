@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use hearth::core::{Clock, SystemClock};
 use hearth::core::{IdpId, RealmId, Timestamp};
 use hearth::identity::federation::{
     verify_id_token_claims, verify_rs256, FederationSecret, IdTokenClaims, IdpConfig, IdpKind, Jwk,
@@ -253,7 +254,8 @@ fn rejects_nbf_in_the_future_past_skew() {
 
 #[test]
 fn rs256_signature_verify_round_trip() {
-    let signing_key = RsaSigningKey::generate("rs256-roundtrip", 1).expect("generate rsa key");
+    let signing_key =
+        RsaSigningKey::generate("rs256-roundtrip", 1, SystemClock.now()).expect("generate rsa key");
     let pub_jwk = signing_key.to_jwk().expect("jwk");
     let rsa_jwk = Jwk {
         kty: "RSA".into(),
@@ -291,7 +293,8 @@ fn rs256_signature_verify_round_trip() {
         Err(IdentityError::FederationTokenVerificationFailed)
     ));
 
-    let other_key = RsaSigningKey::generate("rs256-other", 1).expect("another key");
+    let other_key =
+        RsaSigningKey::generate("rs256-other", 1, SystemClock.now()).expect("another key");
     let other_jwk = other_key.to_jwk().expect("other jwk");
     let other_rsa_jwk = Jwk {
         kty: "RSA".into(),

@@ -954,6 +954,7 @@ impl Metrics {
         kind: CompactionKindLabel,
         merged: Result<usize, ()>,
         elapsed: std::time::Duration,
+        now: crate::core::Timestamp,
     ) {
         match merged {
             Ok(0) => {}
@@ -964,11 +965,9 @@ impl Metrics {
                 self.storage_compaction_duration_seconds
                     .with_label_values(&[kind.as_str()])
                     .observe(elapsed.as_secs_f64());
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
+                #[allow(clippy::cast_precision_loss)]
                 self.storage_compaction_last_success_timestamp_seconds
-                    .set(now.as_secs_f64());
+                    .set(now.as_micros() as f64 / 1_000_000.0);
             }
             Err(()) => self
                 .storage_compactions_total

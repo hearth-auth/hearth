@@ -250,6 +250,7 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
 
     let build_req = || {

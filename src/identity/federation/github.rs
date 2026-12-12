@@ -60,7 +60,12 @@ impl IdpConnector for GithubConnector {
         )))
     }
 
-    fn exchange(&self, code: &str, state: &StateBag) -> Result<ExternalIdentity, IdentityError> {
+    fn exchange(
+        &self,
+        code: &str,
+        state: &StateBag,
+        _now: crate::core::Timestamp,
+    ) -> Result<ExternalIdentity, IdentityError> {
         let body = form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "authorization_code")
             .append_pair("code", code)
@@ -223,7 +228,7 @@ fn resolve_verified_email(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{IdpId, RealmId, Timestamp};
+    use crate::core::{Clock, IdpId, RealmId, SystemClock, Timestamp};
     use crate::identity::federation::http::StubFederationTransport;
     use crate::identity::federation::types::FederationSecret;
     use std::collections::BTreeMap;
@@ -309,7 +314,9 @@ mod tests {
             r#"[{"email":"alice@example.com","primary":true,"verified":true}]"#,
         );
         let conn = GithubConnector::new(cfg, stub.clone(), "https://h/cb".to_string());
-        let id = conn.exchange("code-xyz", &state()).expect("exchange");
+        let id = conn
+            .exchange("code-xyz", &state(), SystemClock.now())
+            .expect("exchange");
         assert_eq!(id.external_sub, "42");
         assert_eq!(id.email, "alice@example.com");
         assert!(id.email_verified);
@@ -340,7 +347,9 @@ mod tests {
             r#"[{"email":"victim@example.com","primary":true,"verified":false}]"#,
         );
         let conn = GithubConnector::new(cfg, stub.clone(), "https://h/cb".to_string());
-        let id = conn.exchange("code", &state()).expect("exchange");
+        let id = conn
+            .exchange("code", &state(), SystemClock.now())
+            .expect("exchange");
         assert_eq!(id.email, "", "unverified public email must not be surfaced");
         assert!(
             !id.email_verified,
@@ -374,7 +383,9 @@ mod tests {
             ]"#,
         );
         let conn = GithubConnector::new(cfg, stub.clone(), "https://h/cb".to_string());
-        let id = conn.exchange("code", &state()).expect("exchange");
+        let id = conn
+            .exchange("code", &state(), SystemClock.now())
+            .expect("exchange");
         assert_eq!(id.email, "alice@example.com");
         assert!(id.email_verified);
     }
@@ -402,7 +413,9 @@ mod tests {
             r#"[{"email":"a@b.c","primary":true,"verified":false}]"#,
         );
         let conn = GithubConnector::new(cfg, stub.clone(), "https://h/cb".to_string());
-        let id = conn.exchange("code", &state()).expect("exchange");
+        let id = conn
+            .exchange("code", &state(), SystemClock.now())
+            .expect("exchange");
         assert_eq!(id.email, "");
         assert!(!id.email_verified);
     }
@@ -414,7 +427,7 @@ mod tests {
         stub.stub("POST", cfg.token_endpoint.clone(), 500, "oops");
         let conn = GithubConnector::new(cfg, stub, "https://h/cb".to_string());
         assert!(matches!(
-            conn.exchange("code", &state()),
+            conn.exchange("code", &state(), SystemClock.now()),
             Err(IdentityError::FederationUpstreamError { .. })
         ));
     }

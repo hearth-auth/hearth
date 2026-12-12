@@ -2,6 +2,7 @@ mod common;
 
 use std::sync::{Arc, Barrier, Mutex};
 
+use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, EmailBranding, EmailError, EmailMessage, EmailSender,
@@ -41,10 +42,7 @@ impl EmailSender for CapturingEmailSender {
 }
 
 fn now_unix_ts() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn create_realm(harness: &common::TestHarness, prefix: &str) -> RealmId {

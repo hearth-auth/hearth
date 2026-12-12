@@ -68,7 +68,10 @@ pub async fn admin_abuse_dashboard(
     let realm_id = target.id().clone();
     let audit = Arc::clone(&state.audit);
 
-    let window_start = Timestamp::now().sub_micros(WINDOW_HOURS as i64 * 3_600 * 1_000_000);
+    let window_start = state
+        .clock
+        .now()
+        .sub_micros(WINDOW_HOURS as i64 * 3_600 * 1_000_000);
 
     let all_events: Vec<crate::audit::AuditEvent> = tokio::task::spawn_blocking(move || {
         let mut merged = Vec::new();

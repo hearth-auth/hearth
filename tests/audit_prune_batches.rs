@@ -2,7 +2,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
-use hearth::core::{RealmId, SystemClock, Timestamp};
+use hearth::core::Clock;
+use hearth::core::{RealmId, SystemClock};
 use hearth::storage::{
     EmbeddedStorageEngine, EntryVisitor, ScanEntry, StorageConfig, StorageEngine, StorageError,
 };
@@ -165,7 +166,7 @@ fn prune_oldest_deletes_in_bounded_batches_without_a_value_scan() {
 fn prune_before_deletes_in_bounded_batches_without_a_value_scan() {
     let temp = tempfile::tempdir().expect("tempdir");
     let (audit, probe, realm) = filled(&temp);
-    let cutoff = Timestamp::now().add_micros(1_000_000);
+    let cutoff = SystemClock.now().add_micros(1_000_000);
 
     probe.armed.store(true, Ordering::SeqCst);
     let deleted = audit

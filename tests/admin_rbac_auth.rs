@@ -17,6 +17,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     router(state)
 }
@@ -389,6 +390,7 @@ async fn build_app_with_agent_routes(harness: &common::TestHarness) -> axum::Rou
             harness.identity_arc(),
             harness.rbac_arc(),
             harness.audit_arc(),
+            harness.clock_arc(),
         )
         .with_agent_identity(true),
     );

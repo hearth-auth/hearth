@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::audit::{AuditEngine, EmbeddedAuditEngine};
-use crate::core::SystemClock;
+use crate::core::{Clock, SystemClock};
 use crate::identity::{CredentialConfig, EmbeddedIdentityEngine, IdentityConfig};
 use crate::rbac::{EmbeddedRbacEngine, RbacEngine};
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -38,6 +38,7 @@ fn test_state(temp_dir: &std::path::Path) -> Arc<AppState> {
         Arc::new(identity_engine),
         rbac_engine,
         audit_engine.clone() as Arc<dyn AuditEngine>,
+        Arc::clone(&clock),
     ))
 }
 
@@ -70,6 +71,7 @@ fn test_state_dev(temp_dir: &std::path::Path) -> Arc<AppState> {
         Arc::new(identity_engine),
         rbac_engine,
         audit_engine.clone() as Arc<dyn AuditEngine>,
+        Arc::clone(&clock),
     ))
 }
 
@@ -797,6 +799,7 @@ fn test_state_with_allowed_hosts(temp_dir: &std::path::Path, hosts: Vec<String>)
             Arc::new(identity_engine),
             rbac_engine,
             audit_engine as Arc<dyn crate::audit::AuditEngine>,
+            Arc::clone(&clock),
         )
         .with_allowed_hosts(hosts),
     )
@@ -971,10 +974,7 @@ async fn par_accepts_a_signed_request_object() {
         )
         .expect("register client");
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs() as i64;
+    let now = SystemClock.now().as_secs();
     let issuer = format!("https://hearth.local/realms/{}", realm_rec.name());
     let cid_http = client.client_id().as_uuid().to_string();
     let cid_jar = client.client_id().as_uuid().to_string();
@@ -1118,10 +1118,7 @@ fn jwks_client_assertion(
 ) -> String {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let input = format!(
         "{}.{}",
         b64.encode(serde_json::json!({"alg": "EdDSA", "kid": kid}).to_string()),
@@ -1901,6 +1898,7 @@ fn test_state_dev_full(temp_dir: &std::path::Path) -> Arc<AppState> {
             Arc::new(identity_engine),
             rbac_engine,
             audit_engine as Arc<dyn AuditEngine>,
+            Arc::clone(&clock),
         )
         .with_agent_identity(true)
         .with_agent_advanced(true)
@@ -3368,6 +3366,7 @@ async fn a_cluster_outage_answers_503_with_retry_after_and_a_stable_code() {
         Arc::new(identity),
         rbac,
         audit as Arc<dyn AuditEngine>,
+        Arc::clone(&clock),
     ));
     let (realm_id, token) = bootstrap_dev(&state).await;
 
@@ -3455,6 +3454,7 @@ async fn a_node_out_of_contact_answers_a_bearer_request_503_not_401() {
         Arc::new(identity),
         rbac,
         audit as Arc<dyn AuditEngine>,
+        Arc::clone(&clock),
     ));
     let (realm_id, token) = bootstrap_dev(&state).await;
     let get = |uri: &str| {
@@ -3529,7 +3529,7 @@ fn an_unreadable_client_is_unavailable_not_third_party() {
     ));
     let identity = EmbeddedIdentityEngine::with_rbac(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
-        clock,
+        Arc::clone(&clock),
         IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
             ..IdentityConfig::default()

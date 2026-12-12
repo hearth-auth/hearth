@@ -86,7 +86,7 @@ fn build_rig() -> Rig {
         .expect("configure scim token");
 
     let realm_id = realm.id().clone();
-    let state = Arc::new(AppState::new(identity, authz, audit));
+    let state = Arc::new(AppState::new(identity, authz, audit, Arc::clone(&clock)));
     Rig {
         app: router(state),
         realm_id,

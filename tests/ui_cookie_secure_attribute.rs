@@ -141,6 +141,7 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     )
     .with_tls_enabled(true);
 

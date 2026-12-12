@@ -1,10 +1,10 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use serde::Deserialize;
 
+use crate::core::Timestamp;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::http::{FedHttpRequest, FederationHttpTransport};
 use crate::identity::federation::oidc::{verify_rs256, Jwk, JwksDoc};
@@ -73,12 +73,18 @@ impl IdpConnector for AppleConnector {
         )))
     }
 
-    fn exchange(&self, code: &str, state: &StateBag) -> Result<ExternalIdentity, IdentityError> {
+    fn exchange(
+        &self,
+        code: &str,
+        state: &StateBag,
+        now: Timestamp,
+    ) -> Result<ExternalIdentity, IdentityError> {
         let client_secret = build_client_secret_jwt(
             &self.apple.team_id,
             &self.apple.key_id,
             &self.config.client_id,
             self.apple.private_key_pem.expose_secret(),
+            now,
         )?;
 
         let body = form_urlencoded::Serializer::new(String::new())
@@ -137,7 +143,7 @@ impl IdpConnector for AppleConnector {
         let claims: AppleIdTokenClaims = serde_json::from_slice(&payload_bytes)
             .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
 
-        verify_apple_claims(&claims, &self.config, state, now_unix())?;
+        verify_apple_claims(&claims, &self.config, state, now.as_secs())?;
 
         let (first_name, last_name) = extract_name(state.apple_user_json.as_deref());
 
@@ -163,11 +169,12 @@ pub(crate) fn build_client_secret_jwt(
     key_id: &str,
     client_id: &str,
     private_key_pem: &str,
+    now: Timestamp,
 ) -> Result<String, IdentityError> {
     let rng = ring::rand::SystemRandom::new();
     let key_pair = load_private_key(private_key_pem, &rng)?;
 
-    let now = now_unix();
+    let now = now.as_secs();
     let header = serde_json::json!({"alg": "ES256", "kid": key_id});
     let payload = serde_json::json!({
         "iss": team_id,
@@ -418,17 +425,10 @@ struct JwtHeader {
     kid: Option<String>,
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{IdpId, RealmId, Timestamp};
+    use crate::core::{Clock, IdpId, RealmId, SystemClock, Timestamp};
     use crate::identity::federation::http::StubFederationTransport;
     use crate::identity::federation::types::{AppleConfig, FederationSecret};
     use std::collections::BTreeMap;
@@ -527,8 +527,14 @@ mod tests {
     #[test]
     fn client_secret_jwt_has_correct_header_and_claims() {
         let pem = test_p256_pkcs8_pem();
-        let jwt = build_client_secret_jwt("TEAM123", "KID456", "com.example.app", &pem)
-            .expect("build jwt");
+        let jwt = build_client_secret_jwt(
+            "TEAM123",
+            "KID456",
+            "com.example.app",
+            &pem,
+            SystemClock.now(),
+        )
+        .expect("build jwt");
 
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3, "JWT must have three parts");
@@ -554,7 +560,7 @@ mod tests {
     #[test]
     fn client_secret_jwt_rejects_invalid_pem() {
         assert!(matches!(
-            build_client_secret_jwt("T", "K", "c", "not-a-pem"),
+            build_client_secret_jwt("T", "K", "c", "not-a-pem", SystemClock.now()),
             Err(IdentityError::FederationUpstreamError { .. })
         ));
     }
@@ -626,7 +632,7 @@ mod tests {
         );
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
         assert!(matches!(
-            conn.exchange("code", &sample_state("n")),
+            conn.exchange("code", &sample_state("n"), SystemClock.now()),
             Err(IdentityError::FederationUpstreamError { .. })
         ));
     }
@@ -643,7 +649,7 @@ mod tests {
         );
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
         assert!(matches!(
-            conn.exchange("code", &sample_state("n")),
+            conn.exchange("code", &sample_state("n"), SystemClock.now()),
             Err(IdentityError::FederationUpstreamError { .. })
         ));
     }
@@ -663,7 +669,7 @@ mod tests {
         );
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
         assert!(matches!(
-            conn.exchange("code", &sample_state("n")),
+            conn.exchange("code", &sample_state("n"), SystemClock.now()),
             Err(IdentityError::FederationTokenVerificationFailed)
         ));
     }
@@ -681,7 +687,7 @@ mod tests {
         );
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
         assert!(matches!(
-            conn.exchange("code", &sample_state("n")),
+            conn.exchange("code", &sample_state("n"), SystemClock.now()),
             Err(IdentityError::FederationTokenVerificationFailed)
         ));
     }

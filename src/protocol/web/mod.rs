@@ -54,6 +54,7 @@ pub struct WebState {
     pub identity: Arc<dyn IdentityEngine>,
     pub rbac: Arc<dyn RbacEngine>,
     pub audit: Arc<dyn AuditEngine>,
+    pub clock: Arc<dyn crate::core::Clock>,
     pub onboarding: Arc<OnboardingService>,
     pub email: Option<Arc<EmailService>>,
     pub cookie_secret: CookieSecret,
@@ -124,11 +125,13 @@ impl WebState {
         onboarding: Arc<OnboardingService>,
         cookie_secret: CookieSecret,
         email: Option<Arc<EmailService>>,
+        clock: Arc<dyn crate::core::Clock>,
     ) -> Self {
         Self {
             identity,
             rbac,
             audit,
+            clock,
             onboarding,
             email,
             cookie_secret,
@@ -453,7 +456,7 @@ pub(super) fn format_ts_iso(ts: crate::core::Timestamp) -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
-pub(super) fn format_ts_relative_at(
+pub(super) fn format_ts_relative(
     ts: crate::core::Timestamp,
     now: crate::core::Timestamp,
 ) -> String {
@@ -478,10 +481,6 @@ pub(super) fn format_ts_relative_at(
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let mo_idx = (mo as usize).saturating_sub(1).min(11);
     format!("{} {d}", MONTHS[mo_idx])
-}
-
-pub(super) fn format_ts_relative(ts: crate::core::Timestamp) -> String {
-    format_ts_relative_at(ts, crate::core::Timestamp::now())
 }
 
 #[allow(clippy::similar_names)]
@@ -1754,21 +1753,21 @@ mod tests {
     fn format_ts_relative_just_now_under_60s() {
         let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
         let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 30_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "just now");
+        assert_eq!(format_ts_relative(ts, now), "just now");
     }
 
     #[test]
     fn format_ts_relative_just_now_boundary_exactly_59s() {
         let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
         let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 59_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "just now");
+        assert_eq!(format_ts_relative(ts, now), "just now");
     }
 
     #[test]
     fn format_ts_relative_minutes_ago() {
         let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
         let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 5 * 60_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "5m ago");
+        assert_eq!(format_ts_relative(ts, now), "5m ago");
     }
 
     #[test]
@@ -1788,21 +1787,21 @@ mod tests {
     fn format_ts_relative_minutes_boundary_60s_is_1m() {
         let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
         let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 60_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "1m ago");
+        assert_eq!(format_ts_relative(ts, now), "1m ago");
     }
 
     #[test]
     fn format_ts_relative_hours_ago() {
         let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
         let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 3 * 3_600_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "3h ago");
+        assert_eq!(format_ts_relative(ts, now), "3h ago");
     }
 
     #[test]
     fn format_ts_relative_hours_boundary_3600s_is_1h() {
         let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
         let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 3_600_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "1h ago");
+        assert_eq!(format_ts_relative(ts, now), "1h ago");
     }
 
     #[test]
@@ -1810,7 +1809,7 @@ mod tests {
         let ts_secs: i64 = 1_779_062_400;
         let ts = crate::core::Timestamp::from_micros(ts_secs * 1_000_000);
         let now = crate::core::Timestamp::from_micros((ts_secs + 86_400) * 1_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "May 18");
+        assert_eq!(format_ts_relative(ts, now), "May 18");
     }
 
     #[test]
@@ -1818,7 +1817,7 @@ mod tests {
         let ts_secs: i64 = 1_767_571_200;
         let ts = crate::core::Timestamp::from_micros(ts_secs * 1_000_000);
         let now = crate::core::Timestamp::from_micros((ts_secs + 30 * 86_400) * 1_000_000);
-        assert_eq!(format_ts_relative_at(ts, now), "Jan 5");
+        assert_eq!(format_ts_relative(ts, now), "Jan 5");
     }
 
     #[test]

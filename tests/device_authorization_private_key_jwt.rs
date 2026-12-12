@@ -5,6 +5,7 @@ mod common;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{ClientTrustLevel, CreateRealmRequest, RegisterClientRequest};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -29,13 +30,8 @@ impl ClientKey {
     }
 
     fn assertion(&self, client: &ClientId, aud: &str) -> String {
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        )
-        .unwrap();
+        let now =
+            i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()).unwrap();
         let input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD

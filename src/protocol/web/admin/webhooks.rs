@@ -529,7 +529,12 @@ pub async fn admin_webhook_test(
         return super::handlers_common::not_found("Webhook not found");
     };
 
-    fire_test_ping(sub.url.as_str(), Some(sub.secret.as_str())).await;
+    fire_test_ping(
+        sub.url.as_str(),
+        Some(sub.secret.as_str()),
+        state.clock.now(),
+    )
+    .await;
 
     axum::response::Redirect::to(&format!(
         "/ui/admin/realms/{}/webhooks?flash=test_sent",
@@ -547,6 +552,7 @@ pub struct TestPingBody {
 }
 
 pub async fn admin_webhook_test_ping(
+    State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
     _csrf: RequireCsrf,
     AxumPath(_realm_name): AxumPath<String>,
@@ -573,7 +579,8 @@ pub async fn admin_webhook_test_ping(
             .into_response();
     }
 
-    let (success, message) = fire_test_ping_result(body.url.as_str(), body.secret.as_deref()).await;
+    let (success, message) =
+        fire_test_ping_result(body.url.as_str(), body.secret.as_deref(), state.clock.now()).await;
     axum::response::Json(serde_json::json!({
         "success": success,
         "message": message,
@@ -786,11 +793,15 @@ fn save_error_message(e: &WebhookError) -> String {
     }
 }
 
-async fn fire_test_ping(url: &str, secret: Option<&str>) {
-    let _ = fire_test_ping_result(url, secret).await;
+async fn fire_test_ping(url: &str, secret: Option<&str>, now: crate::core::Timestamp) {
+    let _ = fire_test_ping_result(url, secret, now).await;
 }
 
-async fn fire_test_ping_result(url: &str, secret: Option<&str>) -> (bool, String) {
+async fn fire_test_ping_result(
+    url: &str,
+    secret: Option<&str>,
+    now: crate::core::Timestamp,
+) -> (bool, String) {
     let url = url.to_string();
     let secret = secret.map(ToString::to_string);
     tokio::task::spawn_blocking(move || {
@@ -801,7 +812,7 @@ async fn fire_test_ping_result(url: &str, secret: Option<&str>) -> (bool, String
         let payload = serde_json::json!({
             "event": "ping",
             "realm_id": null,
-            "timestamp": crate::core::Timestamp::now().as_micros(),
+            "timestamp": now.as_micros(),
         });
         let payload_bytes = match serde_json::to_vec(&payload) {
             Ok(b) => b,

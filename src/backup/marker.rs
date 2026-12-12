@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::core::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupSource {
@@ -31,12 +32,8 @@ pub fn marker_path(data_dir: &Path, source: BackupSource) -> PathBuf {
     data_dir.join(source.file_name())
 }
 
-pub fn record_success(
-    data_dir: &Path,
-    source: BackupSource,
-    at: SystemTime,
-) -> std::io::Result<()> {
-    let secs = at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+pub fn record_success(data_dir: &Path, source: BackupSource, at: Timestamp) -> std::io::Result<()> {
+    let secs = at.as_secs().max(0);
     let target = marker_path(data_dir, source);
     let tmp = data_dir.join(format!(
         ".{}.{}.{}.tmp",
@@ -64,12 +61,11 @@ pub fn last_success(data_dir: &Path, source: BackupSource) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn a_recorded_success_reads_back_per_source() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let at = Timestamp::from_micros(1_800_000_000_000_000);
 
         assert_eq!(last_success(dir.path(), BackupSource::Online), None);
         record_success(dir.path(), BackupSource::Online, at).expect("record");
@@ -92,7 +88,7 @@ mod tests {
             record_success(
                 dir.path(),
                 BackupSource::Offline,
-                UNIX_EPOCH + Duration::from_secs(secs),
+                Timestamp::from_micros(secs * 1_000_000),
             )
             .expect("record");
         }

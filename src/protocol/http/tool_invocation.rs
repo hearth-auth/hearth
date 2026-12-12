@@ -144,10 +144,7 @@ fn validate_dpop_if_bound(
     expected_jkt: &str,
     raw_token: &str,
 ) -> Result<(), axum::response::Response> {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now_secs = state.clock.now().as_secs();
     let nonce_secret = state.identity.get_realm_dpop_nonce_secret(realm_id).ok();
 
     let proof = match headers.get("DPoP").and_then(|v| v.to_str().ok()) {

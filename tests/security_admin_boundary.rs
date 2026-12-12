@@ -18,6 +18,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     router(state)
 }
@@ -152,6 +153,7 @@ async fn admin_route_enforces_rate_limit_429() {
             harness.identity_arc(),
             harness.rbac_arc(),
             harness.audit_arc(),
+            harness.clock_arc(),
         )
         .with_request_shaper(Arc::clone(&shaper)),
     );

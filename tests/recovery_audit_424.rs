@@ -207,6 +207,7 @@ fn build_rig(gate: Option<mpsc::Receiver<()>>) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         Some(email),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
     .with_default_realm(Some("acme".to_string()));

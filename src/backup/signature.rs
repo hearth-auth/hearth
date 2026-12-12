@@ -156,14 +156,18 @@ pub fn sign_archive(
 mod tests {
     use super::*;
     use crate::backup::{BackupArchive, RealmManifest, RecordCounts};
+    use crate::core::{Clock, SystemClock};
 
     fn manifest() -> BackupManifest {
-        BackupManifest::new(vec![RealmManifest {
-            realm_id: "realm_00000000-0000-0000-0000-000000000001".to_string(),
-            slug: "acme".to_string(),
-            record_counts: RecordCounts::default(),
-            audit_chain_included: false,
-        }])
+        BackupManifest::new(
+            vec![RealmManifest {
+                realm_id: "realm_00000000-0000-0000-0000-000000000001".to_string(),
+                slug: "acme".to_string(),
+                record_counts: RecordCounts::default(),
+                audit_chain_included: false,
+            }],
+            SystemClock.now(),
+        )
     }
 
     fn key() -> BackupSigningKey {

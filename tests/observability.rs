@@ -69,6 +69,7 @@ fn build_app(harness: &common::TestHarness) -> axum::Router {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     router(state)
 }
@@ -150,7 +151,7 @@ async fn readyz_returns_503_when_storage_unhealthy() {
 
     let identity = EmbeddedIdentityEngine::with_rbac(
         Arc::clone(&fault_storage),
-        clock,
+        Arc::clone(&clock),
         config,
         h.rbac_arc(),
         h.audit_arc(),
@@ -160,7 +161,12 @@ async fn readyz_returns_503_when_storage_unhealthy() {
 
     block_reads.store(true, Ordering::Relaxed);
 
-    let state = Arc::new(AppState::new(identity, h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        identity,
+        h.rbac_arc(),
+        h.audit_arc(),
+        Arc::clone(&clock),
+    ));
     let app = router(state);
 
     let resp = app
@@ -365,7 +371,7 @@ async fn readyz_returns_503_when_wal_write_fenced() {
     let identity: Arc<dyn IdentityEngine> = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             Arc::clone(&fault_storage),
-            clock,
+            Arc::clone(&clock),
             config,
             h.rbac_arc(),
             h.audit_arc(),
@@ -373,7 +379,12 @@ async fn readyz_returns_503_when_wal_write_fenced() {
         .expect("identity engine creation"),
     );
 
-    let state = Arc::new(AppState::new(identity, h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        identity,
+        h.rbac_arc(),
+        h.audit_arc(),
+        Arc::clone(&clock),
+    ));
 
     let resp = router(Arc::clone(&state))
         .oneshot(

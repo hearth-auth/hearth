@@ -5,6 +5,7 @@ mod common;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, IdentityError,
     RegisterClientRequest,
@@ -195,13 +196,7 @@ async fn device_poll_without_dpop_in_a_standard_realm_stays_bearer() {
 }
 
 fn now_secs() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap()
+    i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()).unwrap()
 }
 
 fn decode_claims(jwt: &str) -> serde_json::Value {

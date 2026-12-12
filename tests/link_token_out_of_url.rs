@@ -104,6 +104,7 @@ fn build_rig_with(with_realm: bool, tls: bool) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         Some(email),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
     .with_tls_enabled(tls)

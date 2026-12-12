@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, KdfGateConfig, RealmConfig,
     UpdateUserRequest, UserStatus,
@@ -65,6 +66,7 @@ fn build_web_app(h: &common::TestHarness) -> axum::Router {
         onboarding,
         CookieSecret::from_bytes([3u8; 32]),
         None,
+        h.clock_arc(),
     )
     .with_dev_mode(true);
     web::router(state)
@@ -138,10 +140,7 @@ async fn recovery_codes_are_checked_inside_the_kdf_gate() {
         .identity()
         .enroll_totp(realm.id(), user.id())
         .expect("enroll totp");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs();
+    let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     h.identity()
         .verify_totp_enrollment(
             realm.id(),

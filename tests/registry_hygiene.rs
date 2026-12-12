@@ -3,6 +3,7 @@ mod common;
 use std::collections::{BTreeSet, HashSet};
 
 use hearth::audit::{AuditAction, AuditQuery};
+use hearth::core::{Clock, SystemClock};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
     CreateOrganizationRequest, CreateUserRequest, OrganizationConfig, OrganizationRole,
@@ -110,7 +111,7 @@ async fn an_extra_permission_ends_with_its_registry_entry() {
                 user_id: user.clone(),
                 permission: perm("docs.archive"),
                 scope: Scope::Realm,
-                granted_at: hearth::core::Timestamp::now(),
+                granted_at: SystemClock.now(),
                 granted_by: None,
             },
         )
@@ -384,7 +385,7 @@ async fn the_orphan_summary_lists_every_skipped_reference() {
                 user_id: user.clone(),
                 permission: perm("docs.archive"),
                 scope: Scope::Realm,
-                granted_at: hearth::core::Timestamp::now(),
+                granted_at: SystemClock.now(),
                 granted_by: None,
             },
         )

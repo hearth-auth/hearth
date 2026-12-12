@@ -99,6 +99,7 @@ fn build_app_audited() -> (
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(null_email_service()),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
 
@@ -274,7 +275,9 @@ fn post_acs(
 #[test]
 fn sp_acs_valid_assertion_creates_a_session() {
     let (app, identity, realm_id) = build_app_full();
-    let idp_key = hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365).expect("key");
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
     let idp_id = register_saml_idp(
         identity.as_ref(),
         &realm_id,
@@ -330,7 +333,9 @@ fn sp_acs_valid_assertion_creates_a_session() {
 #[test]
 fn sp_acs_untrusted_email_provisions_an_account_pending_verification() {
     let (app, identity, realm_id) = build_app_full();
-    let idp_key = hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365).expect("key");
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
     let idp_id = register_saml_idp_trusting(
         identity.as_ref(),
         &realm_id,
@@ -375,7 +380,9 @@ fn sp_acs_untrusted_email_provisions_an_account_pending_verification() {
 #[test]
 fn sp_acs_ignores_x_forwarded_host_when_choosing_the_audience() {
     let (app, identity, realm_id) = build_app_full();
-    let idp_key = hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365).expect("key");
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
     let idp_id = register_saml_idp(
         identity.as_ref(),
         &realm_id,
@@ -440,7 +447,9 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
     use hearth::audit::AuditAction;
 
     let (app, identity, realm_id, audit) = build_app_audited();
-    let idp_key = hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365).expect("key");
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
     let idp_id = register_saml_idp(
         identity.as_ref(),
         &realm_id,
@@ -539,8 +548,12 @@ fn shared_ui_csp_still_applies_to_ordinary_pages() {
 #[test]
 fn sp_acs_accepts_an_assertion_signed_by_the_second_certificate_of_a_bundle() {
     let (app, identity, realm_id) = build_app_full();
-    let old_key = hearth::identity::tokens::RsaSigningKey::generate("corp-old", 365).expect("key");
-    let new_key = hearth::identity::tokens::RsaSigningKey::generate("corp-new", 365).expect("key");
+    let old_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-old", 365, SystemClock.now())
+            .expect("key");
+    let new_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-new", 365, SystemClock.now())
+            .expect("key");
     let bundle = format!(
         "{}{}",
         cert_der_to_pem(old_key.cert_der()),
@@ -612,7 +625,9 @@ fn assert_saml_refusal(resp: axum::http::Response<Body>, status: u16, code: &str
 #[test]
 fn sp_acs_refusals_carry_the_saml_wire_code() {
     let (app, identity, realm_id) = build_app_full();
-    let idp_key = hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365).expect("key");
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
     let idp_id = register_saml_idp(
         identity.as_ref(),
         &realm_id,

@@ -508,10 +508,7 @@ fn issue_login_otp(
     user: &crate::identity::User,
     factor: OtpFactor,
 ) -> Result<(String, String), IdentityError> {
-    let now_ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
     match factor {
         OtpFactor::Email => {
             let email_service = state.email.as_ref().ok_or(IdentityError::MfaNotEnabled)?;
@@ -553,7 +550,8 @@ pub async fn mfa_otp_challenge_form(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw) else {
+    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
+    else {
         return Redirect::to("/ui/login").into_response();
     };
 
@@ -688,7 +686,8 @@ pub async fn mfa_otp_challenge_submit(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw) else {
+    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
+    else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
 
@@ -743,10 +742,7 @@ pub async fn mfa_otp_challenge_submit(
         );
     }
 
-    let now_ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
     let verified = verify_login_otp(
         &state,
         &pending.realm_id,
@@ -778,13 +774,7 @@ pub async fn mfa_otp_challenge_submit(
         }
     }
 
-    let now_ra = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now_ra = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         &pending.realm_id,
@@ -1867,6 +1857,7 @@ fn login_finish(
                 user.id(),
                 return_to.as_deref(),
                 secure,
+                state.clock.now(),
             );
             state.set_current_realm(realm.id().clone());
             let mut tmpl = LoginTemplate::new(
@@ -1915,13 +1906,7 @@ fn login_finish(
         None => {}
     }
 
-    let now = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         realm.id(),
@@ -2388,13 +2373,7 @@ fn passkey_complete_for_user(
         crate::identity::MfaProof::PasskeyPossession
     };
 
-    let now = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now = state.clock.now();
     let mut session_ctx = session_ctx.clone();
     session_ctx.mfa_proof = mfa_proof;
     session_ctx.sign_in = crate::identity::SignInMethod::Passkey;
@@ -2466,7 +2445,8 @@ pub async fn mfa_challenge_form(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw) else {
+    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
+    else {
         return Redirect::to("/ui/login").into_response();
     };
 
@@ -2505,7 +2485,8 @@ pub async fn mfa_challenge_submit(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw) else {
+    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
+    else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
 
@@ -2601,10 +2582,8 @@ pub async fn mfa_challenge_submit(
 
     {
         let nonce = &pending.nonce;
-        let exp_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let exp_secs = u64::try_from(state.clock.now().as_secs())
             .unwrap_or_default()
-            .as_secs()
             .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
         match state
             .identity
@@ -2621,13 +2600,7 @@ pub async fn mfa_challenge_submit(
         }
     }
 
-    let now_ra = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now_ra = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         &pending.realm_id,
@@ -2729,7 +2702,8 @@ pub async fn mfa_enroll_required_form(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw) else {
+    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
+    else {
         return Redirect::to("/ui/login").into_response();
     };
     if let Some(refusal) = forced_enrolment_refusal(&state, &pending) {
@@ -2816,7 +2790,8 @@ pub async fn mfa_enroll_required_submit(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw) else {
+    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
+    else {
         return Redirect::to("/ui/login").into_response();
     };
 
@@ -2900,10 +2875,8 @@ pub async fn mfa_enroll_required_submit(
     let secure = state.is_secure_request(&headers);
 
     {
-        let exp_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let exp_secs = u64::try_from(state.clock.now().as_secs())
             .unwrap_or_default()
-            .as_secs()
             .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
         match state
             .identity
@@ -2920,13 +2893,7 @@ pub async fn mfa_enroll_required_submit(
         }
     }
 
-    let now_ra = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now_ra = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         &pending.realm_id,
@@ -4117,13 +4084,7 @@ fn magic_link_redeem_impl(
         }
     }
 
-    let now = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         realm.id(),
@@ -5191,13 +5152,7 @@ pub async fn device_approve_submit(
         return refusal;
     }
 
-    let now = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         &session.realm_id,

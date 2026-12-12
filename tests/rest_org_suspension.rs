@@ -153,6 +153,7 @@ async fn ctx() -> Ctx {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
 
     Ctx {

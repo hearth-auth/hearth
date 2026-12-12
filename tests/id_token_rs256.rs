@@ -44,7 +44,12 @@ fn dcr_realm(h: &common::TestHarness) -> DcrRealm {
             }),
         })
         .unwrap();
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     DcrRealm {
         state,
         name,
@@ -545,7 +550,12 @@ async fn admin_rest_api_sets_and_validates_id_token_signed_response_alg() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = h.create_realm();
     let token = admin_token(&h, &realm);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let (status, created) = admin_call(
         &state,

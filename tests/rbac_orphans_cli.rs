@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::core::{Clock, RealmId, SystemClock, Timestamp, UserId};
+use hearth::core::{Clock, RealmId, SystemClock, UserId};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
     IdentityConfig, IdentityEngine,
@@ -119,7 +119,7 @@ fn seed(dir: &Path) -> Seeded {
                     user_id: user.id().clone(),
                     permission: perm(name),
                     scope: Scope::Realm,
-                    granted_at: Timestamp::now(),
+                    granted_at: SystemClock.now(),
                     granted_by: None,
                 },
             )

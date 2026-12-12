@@ -722,7 +722,7 @@ pub async fn admin_user_detail(
         .identity
         .list_sessions_by_user(target.id(), &uid, &crate::core::PageRequest::new(0, 10))
         .unwrap_or_default();
-    let now_micros = crate::core::Timestamp::now().as_micros();
+    let now_micros = state.clock.now().as_micros();
     let sessions: Vec<UserSessionRow> = raw_sessions
         .items
         .iter()
@@ -1709,7 +1709,7 @@ pub async fn admin_sessions_list(
     AxumPath(_realm_name): AxumPath<String>,
     DedupQuery(params): DedupQuery<SessionsListParams>,
 ) -> Response {
-    let now_micros = crate::core::Timestamp::now().as_micros();
+    let now_micros = state.clock.now().as_micros();
     let status = params.status();
     let status_filter = match status {
         crate::identity::search::SessionStatusFilter::Expired => "expired",

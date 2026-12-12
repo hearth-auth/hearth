@@ -16,6 +16,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::{ObservabilityConfig, OtlpConfig, OtlpProtocol};
+use crate::core::{Clock, SystemClock};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -97,7 +98,10 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
             tracing_subscriber::registry()
                 .with(filter)
                 .with(otel_layer)
-                .with(tracing_subscriber::fmt::layer().event_format(DevFormatter { ansi }))
+                .with(tracing_subscriber::fmt::layer().event_format(DevFormatter {
+                    ansi,
+                    clock: SystemClock,
+                }))
                 .init();
         } else {
             tracing_subscriber::registry()
@@ -114,7 +118,10 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
     } else if use_pretty {
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer().event_format(DevFormatter { ansi }))
+            .with(tracing_subscriber::fmt::layer().event_format(DevFormatter {
+                ansi,
+                clock: SystemClock,
+            }))
             .init();
     } else {
         tracing_subscriber::registry()
@@ -132,6 +139,7 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
 
 struct DevFormatter {
     ansi: bool,
+    clock: SystemClock,
 }
 
 impl<S, N> FormatEvent<S, N> for DevFormatter
@@ -147,13 +155,13 @@ where
     ) -> std::fmt::Result {
         let meta = event.metadata();
 
-        let now = time::OffsetDateTime::now_utc();
+        let secs_of_day = self.clock.now().as_secs().rem_euclid(86_400);
         write!(
             writer,
             "{:02}:{:02}:{:02} ",
-            now.hour(),
-            now.minute(),
-            now.second()
+            secs_of_day / 3_600,
+            secs_of_day % 3_600 / 60,
+            secs_of_day % 60
         )?;
 
         if self.ansi {

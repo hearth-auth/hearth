@@ -119,7 +119,7 @@ fn stored_mfa_methods(h: &common::TestHarness, realm: &RealmId) -> Option<Vec<St
 }
 
 fn json_state(h: &common::TestHarness) -> AppState {
-    AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+    AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
 }
 
 #[tokio::test]
@@ -184,6 +184,7 @@ struct Engines {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
     audit: Arc<dyn AuditEngine>,
+    clock: Arc<dyn Clock>,
     data_dir: std::path::PathBuf,
 }
 
@@ -219,6 +220,7 @@ fn engines() -> Engines {
         identity,
         rbac,
         audit,
+        clock,
         data_dir,
     }
 }
@@ -237,6 +239,7 @@ fn web_state(e: &Engines, email: Arc<EmailService>) -> WebState {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
+        Arc::clone(&e.clock),
     )
 }
 
@@ -582,10 +585,7 @@ fn pkce_challenge() -> String {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 async fn body_string(resp: Response<Body>) -> String {

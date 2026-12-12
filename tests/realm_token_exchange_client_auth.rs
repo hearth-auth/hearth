@@ -201,7 +201,12 @@ async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = exchange_body(&client_id, None, &subject_token);
     let resp = post_realm_token(state, &realm_name, &body).await;
@@ -225,7 +230,12 @@ async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = exchange_body(&client_id, Some("wrong-secret"), &subject_token);
     let resp = post_realm_token(state, &realm_name, &body).await;
@@ -242,7 +252,12 @@ async fn f1_03_realm_token_exchange_with_correct_credentials_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_name, realm_id, client_id, secret, _cid, user_id) = setup(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = exchange_body(&client_id, Some(&secret), &subject_token);
     let resp = post_realm_token(state, &realm_name, &body).await;

@@ -2,6 +2,7 @@ mod common;
 
 #[cfg(feature = "dev-endpoints")]
 use hearth::audit::AuditAction;
+use hearth::core::{Clock, SystemClock};
 use hearth::protocol::admin_auth::{
     ExportRateLimitOutcome, ExportRateLimiter, EXPORT_RATE_LIMIT, EXPORT_RATE_WINDOW_MICROS,
 };
@@ -105,7 +106,7 @@ fn a30_export_rate_limiter_users_are_independent() {
 
 #[test]
 fn a30_canonical_bytes_excludes_signature_field() {
-    let mut manifest = hearth::backup::BackupManifest::new(vec![]);
+    let mut manifest = hearth::backup::BackupManifest::new(vec![], SystemClock.now());
     manifest.detached_signature_b64 = Some("aGVsbG8=".to_string());
     let bytes = manifest.canonical_bytes().expect("canonical_bytes");
     let v: serde_json::Value = serde_json::from_slice(&bytes).expect("parse");
@@ -117,7 +118,7 @@ fn a30_canonical_bytes_excludes_signature_field() {
 
 #[test]
 fn a30_canonical_bytes_is_stable_across_signature_values() {
-    let mut m1 = hearth::backup::BackupManifest::new(vec![]);
+    let mut m1 = hearth::backup::BackupManifest::new(vec![], SystemClock.now());
     m1.detached_signature_b64 = Some("sig_v1".to_string());
     let mut m2 = m1.clone();
     m2.detached_signature_b64 = Some("sig_v2".to_string());

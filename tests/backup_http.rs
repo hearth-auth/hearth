@@ -7,6 +7,7 @@ use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::backup::{BackupArchive, BackupSigningKey};
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState, BACKUP_RESTORE_BODY_LIMIT};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -41,9 +42,9 @@ fn build_app_with(
     dev_mode: bool,
 ) -> axum::Router {
     let state = if dev_mode {
-        AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
     } else {
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
     };
     router(Arc::new(
         state
@@ -573,12 +574,15 @@ fn make_test_archive(harness: &common::TestHarness, realm_id: &RealmId) -> Vec<u
         .add_file(&format!("realms/{realm_slug}/clients.ndjson"), b"")
         .expect("add clients");
 
-    let manifest = BackupManifest::new(vec![RealmManifest {
-        realm_id: format!("realm_{}", realm_id.as_uuid()),
-        slug: realm_slug.clone(),
-        record_counts: RecordCounts::default(),
-        audit_chain_included: false,
-    }]);
+    let manifest = BackupManifest::new(
+        vec![RealmManifest {
+            realm_id: format!("realm_{}", realm_id.as_uuid()),
+            slug: realm_slug.clone(),
+            record_counts: RecordCounts::default(),
+            audit_chain_included: false,
+        }],
+        SystemClock.now(),
+    );
     writer.finish(manifest).expect("finish archive");
 
     std::fs::read(tmp.path()).expect("read archive")
@@ -1926,7 +1930,7 @@ async fn the_permission_checks_answer_before_the_export_rate_limit() {
     let admin_token = make_admin_token(&h, &tenant).await;
     let tenant_archive = export_archive(&h, &tenant, &admin_token).await;
     let app = router(Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_webhook(h.webhooks_arc())
             .with_backup_verify_key(Some(test_verify_key()))
             .with_rate_limits(None, None, Some(1)),
@@ -1991,15 +1995,12 @@ async fn an_online_backup_records_its_completion_time() {
     let token = make_admin_token(&h, &realm).await;
     let data_dir = tempfile::tempdir().expect("tempdir");
     let app = router(Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_webhook(h.webhooks_arc())
             .with_backup_marker_dir(Some(data_dir.path().to_path_buf())),
     ));
 
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let before = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let resp = app
         .oneshot(
             Request::builder()
@@ -2013,10 +2014,7 @@ async fn an_online_backup_records_its_completion_time() {
         .await
         .expect("response");
     assert_eq!(resp.status(), StatusCode::OK, "the backup must succeed");
-    let after = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let after = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
 
     let recorded = last_success(data_dir.path(), BackupSource::Online)
         .expect("a successful online backup must record its completion time");
@@ -2039,7 +2037,7 @@ async fn a_refused_online_backup_records_nothing() {
     let realm = h.create_realm();
     let data_dir = tempfile::tempdir().expect("tempdir");
     let app = router(Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_webhook(h.webhooks_arc())
             .with_backup_marker_dir(Some(data_dir.path().to_path_buf())),
     ));

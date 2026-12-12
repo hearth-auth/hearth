@@ -28,16 +28,14 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )))
 }
 
 fn build_app_tight_ratelimit(h: &common::TestHarness) -> axum::Router {
     router(Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_rate_limits(
-            Some(1),
-            None,
-            None,
-        ),
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_rate_limits(Some(1), None, None),
     ))
 }
 

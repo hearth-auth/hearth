@@ -95,14 +95,20 @@ impl Rig {
                 onboarding,
                 CookieSecret::from_bytes([6u8; 32]),
                 Some(Arc::clone(&email)),
+                h.clock_arc(),
             )
             .with_abuse_guards(Arc::clone(&guards))
             .with_dev_mode(true),
         );
         let api = hearth::protocol::http::router(Arc::new(
-            hearth::protocol::http::AppState::new(h.identity_arc(), h.rbac_arc(), audit)
-                .with_abuse_guards(guards)
-                .with_email(Some(email)),
+            hearth::protocol::http::AppState::new(
+                h.identity_arc(),
+                h.rbac_arc(),
+                audit,
+                h.clock_arc(),
+            )
+            .with_abuse_guards(guards)
+            .with_email(Some(email)),
         ));
         Self {
             realm: realm.id().clone(),

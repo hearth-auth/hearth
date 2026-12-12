@@ -110,6 +110,7 @@ async fn rest(
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
     let req = Request::builder()
         .method(method)

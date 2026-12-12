@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
+use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::reconcile::{apply_diff, save_snapshot};
 use hearth::identity::{
@@ -193,7 +194,7 @@ async fn snapshot_rotate_flag_cleared_after_apply_diff() {
     config.realms = Some(realms);
 
     let old_snap = {
-        let mut snap = ConfigSnapshot::from_config(&config);
+        let mut snap = ConfigSnapshot::from_config(&config, SystemClock.now());
         if let Some(realm_snaps) = snap.realms.as_mut() {
             if let Some(rs) = realm_snaps.get_mut("tenant") {
                 rs.rotate_signing_key = false;
@@ -235,7 +236,7 @@ async fn snapshot_rotate_flag_cleared_after_apply_diff() {
         "JWKS must have 2 keys after rotation (active + retiring)"
     );
 
-    let snap = ConfigSnapshot::from_config(&config);
+    let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
     save_snapshot(harness.storage(), &snap).unwrap();
 
     let saved_snap = hearth::identity::reconcile::load_snapshot(harness.storage())
@@ -503,6 +504,7 @@ fn build_admin_app(h: &common::TestHarness) -> axum::Router {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )))
 }
 

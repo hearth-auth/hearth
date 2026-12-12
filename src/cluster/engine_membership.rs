@@ -18,6 +18,7 @@ use crate::cluster::membership_plan::{
 use crate::cluster::network::{HearthNetworkFactory, MembersForwarder, PeerAcks};
 use crate::cluster::types::{HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::MembershipAuditor;
+use crate::core::Clock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MembershipChange {
@@ -152,7 +153,13 @@ impl ClusterEngine {
             let auditor = Arc::clone(ops.auditor.get()?);
             Some((auditor, caller, request.clone()))
         });
-        let task = tokio::spawn(run_plan_and_audit(raft.clone(), plan, permit, audit));
+        let task = tokio::spawn(run_plan_and_audit(
+            raft.clone(),
+            plan,
+            permit,
+            audit,
+            Arc::clone(&self.clock),
+        ));
         let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
         let left = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, task).await {
@@ -309,8 +316,9 @@ async fn run_plan_and_audit(
     plan: Plan,
     permit: OwnedSemaphorePermit,
     audit: Option<(Arc<dyn MembershipAuditor>, String, MembershipRequest)>,
+    clock: Arc<dyn Clock>,
 ) -> Result<MembershipChange, ClusterError> {
-    let outcome = run_plan(raft, plan, permit).await;
+    let outcome = run_plan(raft, plan, permit, clock.as_ref()).await;
     if let (Ok(MembershipChange::Committed { log_index }), Some((auditor, caller, request))) =
         (&outcome, audit)
     {
@@ -330,10 +338,11 @@ async fn run_plan(
     raft: openraft::Raft<HearthRaftConfig>,
     plan: Plan,
     _permit: OwnedSemaphorePermit,
+    clock: &dyn Clock,
 ) -> Result<MembershipChange, ClusterError> {
     if let Some(node_id) = plan.retires() {
         let retire = RaftCommand::RetireNode {
-            leader_timestamp: ClusterEngine::leader_timestamp_now(),
+            leader_timestamp: clock.now().as_micros(),
             node_id,
         };
         raft.client_write(retire).await.map_err(retire_failed)?;

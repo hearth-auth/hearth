@@ -174,7 +174,12 @@ fn build_rig() -> Rig {
         Arc::clone(&engine) as Arc<dyn StorageEngine>,
         Arc::clone(&clock),
     ));
-    let state = Arc::new(AppState::new(identity.clone(), authz.clone(), audit));
+    let state = Arc::new(AppState::new(
+        identity.clone(),
+        authz.clone(),
+        audit,
+        Arc::clone(&clock),
+    ));
     Rig {
         app: router(state),
         identity,

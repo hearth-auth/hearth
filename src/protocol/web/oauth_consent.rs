@@ -11,7 +11,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{ClientId, RealmId, Timestamp, UserId};
+use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{
     canonicalize_scopes, CodeChallengeMethod, IdentityError, MfaProof, PendingAuthorizationRequest,
     ResponseMode, SignInMethod,
@@ -169,7 +169,7 @@ async fn authorize_get_impl(
     raw_query: Option<&str>,
     headers: &axum::http::HeaderMap,
 ) -> Response {
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let mut params = match authorize_params(state, realm, q) {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -627,7 +627,7 @@ pub async fn consent_submit(
                             &session.user_id,
                             &params,
                             state.is_secure_request(&headers),
-                            Timestamp::from_micros(now_micros()),
+                            state.clock.now(),
                         )
                     })
             {
@@ -693,14 +693,6 @@ fn optional(s: &str) -> Option<String> {
     } else {
         Some(s.to_string())
     }
-}
-
-fn now_micros() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_micros()).ok())
-        .unwrap_or(0)
 }
 
 pub(super) fn issue_ticket_cookie(

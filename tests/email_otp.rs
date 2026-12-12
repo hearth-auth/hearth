@@ -2,6 +2,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, EmailBranding, EmailError, EmailMessage, EmailSender,
     RealmConfig, RequiredAction, UpdateUserRequest,
@@ -38,10 +39,7 @@ impl EmailSender for CapturingEmailSender {
 const HMAC_KEY: &[u8] = b"test-email-otp-hmac-key-not-for-prod";
 
 fn now_unix_ts() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn make_email_service(sender: Arc<CapturingEmailSender>) -> hearth::identity::EmailService {

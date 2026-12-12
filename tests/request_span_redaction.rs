@@ -59,6 +59,7 @@ fn logged_for(uri: &str) -> String {
                 h.identity_arc(),
                 h.rbac_arc(),
                 h.audit_arc(),
+                h.clock_arc(),
             )));
             let request = Request::builder()
                 .uri(uri)

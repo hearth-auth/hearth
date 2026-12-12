@@ -188,6 +188,7 @@ fn build_rig_with_email(email: Option<Arc<EmailService>>) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         email,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);

@@ -10,6 +10,7 @@ use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CidrPolicy, CleartextPassword, CreateRealmRequest, CreateUserRequest, RealmConfig,
     RegistrationOptions, RequiredAction, SessionContext, UpdateUserRequest, User, UserStatus,
@@ -113,10 +114,7 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn enrol_totp(h: &common::TestHarness, realm: &RealmId, user: &User) -> String {
@@ -198,6 +196,7 @@ fn build_web_app(h: &common::TestHarness) -> axum::Router {
         onboarding,
         CookieSecret::from_bytes([4u8; 32]),
         None,
+        h.clock_arc(),
     )
     .with_dev_mode(true);
     web::router(state)
@@ -209,6 +208,7 @@ fn rest_app(h: &common::TestHarness) -> axum::Router {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )))
 }
 

@@ -42,6 +42,7 @@ fn build_state(bearer_token: Option<&str>) -> Arc<AppState> {
             Arc::new(identity),
             rbac,
             audit as Arc<dyn hearth::audit::AuditEngine>,
+            Arc::clone(&clock),
         )
         .with_metrics_bearer_token(bearer_token.map(str::to_owned)),
     )

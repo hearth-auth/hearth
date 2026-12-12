@@ -75,6 +75,7 @@ fn build_rig(dev_mode: bool) -> Rig {
         onboarding,
         CookieSecret::from_bytes([7u8; 32]),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(dev_mode);
     Rig {

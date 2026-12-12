@@ -127,6 +127,7 @@ fn build_rig(mfa_required: bool) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         Some(email_service()),
+        Arc::clone(&clock),
     );
     let app = web::router(state);
 

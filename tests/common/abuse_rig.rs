@@ -93,6 +93,7 @@ impl Rig {
                 h.identity_arc(),
                 h.rbac_arc(),
                 h.audit_arc(),
+                h.clock_arc(),
             )
             .with_abuse_guards(guards),
         ));
@@ -321,6 +322,7 @@ fn build_web(h: &crate::common::TestHarness, guards: Arc<AbuseGuards>) -> axum::
         onboarding,
         CookieSecret::from_bytes([5u8; 32]),
         None,
+        h.clock_arc(),
     )
     .with_abuse_guards(guards)
     .with_dev_mode(true);

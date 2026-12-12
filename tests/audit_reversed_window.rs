@@ -97,7 +97,7 @@ fn build_rig() -> Rig {
         .expect("tokens");
     let token = tokens.access_token().to_string();
 
-    let state = Arc::new(AppState::new(identity, authz, audit));
+    let state = Arc::new(AppState::new(identity, authz, audit, Arc::clone(&clock)));
     Rig {
         app: router(state),
         realm_id,

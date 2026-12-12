@@ -305,6 +305,7 @@ fn build_web_rig(with_password: bool) -> WebRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
 
@@ -404,10 +405,7 @@ async fn web_enrolment_with_a_current_totp_code_is_allowed() {
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
         .expect("enroll_totp");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     rig.identity
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &code)
@@ -674,7 +672,12 @@ async fn build_rest_rig() -> RestRig {
         )
         .expect("issue tokens");
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     RestRig {
         app: http_router(state),
         identity: h.identity_arc(),

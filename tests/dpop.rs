@@ -7,6 +7,8 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
+use hearth::core::SystemClock;
+use hearth::core::{Clock, FakeClock, Timestamp};
 use hearth::identity::{ClientTrustLevel, CreateRealmRequest, RegisterClientRequest};
 use hearth::protocol::http::{router, AppState};
 use ring::{
@@ -56,10 +58,7 @@ fn make_dpop_proof(key: &DPopKey, htm: &str, htu: &str, nonce: Option<&str>) -> 
         "jwk": jwk,
         "typ": "dpop+jwt"
     });
-    let iat = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let iat = SystemClock.now().as_secs();
     let jti = uuid::Uuid::new_v4().to_string();
     let mut claims = serde_json::json!({
         "htm": htm,
@@ -85,6 +84,7 @@ async fn build_app_with_key(harness: &common::TestHarness, nonce_secret: [u8; 32
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     )
     .with_dpop_nonce_secret(nonce_secret);
     router(Arc::new(state))
@@ -123,7 +123,12 @@ async fn setup_realm_and_client(harness: &common::TestHarness) -> (String, Strin
 async fn dpop_client_credentials_bound_token() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let dpop_key = DPopKey::generate();
     let body = serde_json::json!({
@@ -196,7 +201,12 @@ async fn dpop_client_credentials_bound_token() {
 async fn dpop_access_token_carries_cnf_jkt() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let dpop_key = DPopKey::generate();
     let body = serde_json::json!({
@@ -270,7 +280,12 @@ async fn dpop_access_token_carries_cnf_jkt() {
 async fn dpop_replay_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let dpop_key = DPopKey::generate();
     let body_json = serde_json::json!({
@@ -413,7 +428,7 @@ async fn dpop_nonce_required_missing_nonce_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_dpop_nonce_secret(nonce_secret),
     );
     let dpop_key = DPopKey::generate();
@@ -486,8 +501,8 @@ async fn dpop_nonce_required_missing_nonce_rejected() {
 async fn app_state_with_dpop_nonce_secret_stores_value() {
     let h = common::TestHarness::in_process().await.unwrap();
     let secret = [0xDE_u8; 32];
-    let state =
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_dpop_nonce_secret(secret);
+    let state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+        .with_dpop_nonce_secret(secret);
     let now_secs = 0_i64;
     let expected = hearth::identity::dpop::current_dpop_nonce(&secret, now_secs);
     assert_eq!(state.dpop.current_nonce(now_secs), expected);
@@ -542,10 +557,7 @@ fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &
     use ring::digest;
     let jwk = key.public_jwk_json();
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});
-    let iat = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let iat = SystemClock.now().as_secs();
     let jti = uuid::Uuid::new_v4().to_string();
     let ath_bytes = digest::digest(&digest::SHA256, access_token.as_bytes());
     let ath = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ath_bytes.as_ref());
@@ -563,7 +575,12 @@ fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &
 async fn dpop_cnf_bound_token_without_proof_at_resource_endpoint_is_401() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let token_app = router(Arc::clone(&state));
     let resource_app = router(Arc::clone(&state));
 
@@ -662,7 +679,12 @@ async fn dpop_cnf_bound_token_without_proof_at_resource_endpoint_is_401() {
 async fn dpop_cnf_bound_token_with_valid_proof_at_resource_endpoint_passes_auth() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let token_app = router(Arc::clone(&state));
     let resource_app = router(Arc::clone(&state));
 
@@ -787,4 +809,45 @@ async fn dpop_htm_mismatch_rejected() {
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["error"].as_str().unwrap(), "invalid_dpop_proof");
+}
+
+#[tokio::test]
+async fn token_endpoint_dpop_nonce_follows_the_injected_clock() {
+    let fake_secs = 1_000_000_000_i64;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+        fake_secs * 1_000_000,
+    )));
+    let h = common::TestHarness::in_process_with_clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .await
+        .unwrap();
+    let secret = [0x5A_u8; 32];
+    let app = router(Arc::new(
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_dpop_nonce_secret(secret),
+    ));
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/token")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"grant_type":"client_credentials"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let nonce = resp
+        .headers()
+        .get("DPoP-Nonce")
+        .expect("the token endpoint answers with a DPoP-Nonce")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        nonce,
+        hearth::identity::dpop::current_dpop_nonce(&secret, fake_secs),
+        "the nonce must come from the server clock, not the OS clock"
+    );
 }

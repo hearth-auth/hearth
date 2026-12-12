@@ -11,14 +11,6 @@ use crate::rbac::RbacError;
 
 use super::state::AppState;
 
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) fn now_micros() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as i64
-}
-
 #[derive(Debug, Clone)]
 pub struct AdminAuth {
     pub(crate) realm_id: RealmId,
@@ -209,11 +201,7 @@ fn check_admin_rate_limit(
     state: &AppState,
     user_id: &UserId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    #[allow(clippy::cast_possible_truncation)]
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as i64;
+    let now = state.clock.now().as_micros();
 
     match state.admin_rate_limiter.check(user_id, now) {
         RateLimitOutcome::Allowed => Ok(()),
@@ -321,11 +309,7 @@ pub(crate) fn check_export_rate_limit(
     state: &AppState,
     user_id: &UserId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    #[allow(clippy::cast_possible_truncation)]
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as i64;
+    let now = state.clock.now().as_micros();
 
     match state.export_rate_limiter.check(user_id, now) {
         ExportRateLimitOutcome::Allowed => Ok(()),
@@ -366,11 +350,11 @@ pub(crate) fn check_token_rate_limit(
     realm_id: &RealmId,
     client_id: &ClientId,
 ) -> Result<(), Response> {
-    token_rate_limit_outcome(
-        state
-            .token_rate_limiter
-            .check(realm_id, client_id, now_micros()),
-    )
+    token_rate_limit_outcome(state.token_rate_limiter.check(
+        realm_id,
+        client_id,
+        state.clock.now().as_micros(),
+    ))
 }
 
 pub(crate) fn check_anonymous_token_rate_limit(
@@ -379,11 +363,11 @@ pub(crate) fn check_anonymous_token_rate_limit(
     client_ip: &str,
 ) -> Result<(), Response> {
     let bucket = TokenRateLimiter::anonymous_ip_bucket(client_ip);
-    token_rate_limit_outcome(
-        state
-            .token_rate_limiter
-            .check_bucket(realm_id, &bucket, now_micros()),
-    )
+    token_rate_limit_outcome(state.token_rate_limiter.check_bucket(
+        realm_id,
+        &bucket,
+        state.clock.now().as_micros(),
+    ))
 }
 
 pub(crate) fn check_client_or_ip_rate_limit(
@@ -391,13 +375,14 @@ pub(crate) fn check_client_or_ip_rate_limit(
     realm_id: &RealmId,
     claimed_client: Option<&ClientId>,
     peer_ip: &str,
+    now: crate::core::Timestamp,
 ) -> Result<(), Response> {
     token_rate_limit_outcome(match claimed_client {
-        Some(client) => limiter.check(realm_id, client, now_micros()),
+        Some(client) => limiter.check(realm_id, client, now.as_micros()),
         None => limiter.check_bucket(
             realm_id,
             &TokenRateLimiter::anonymous_ip_bucket(peer_ip),
-            now_micros(),
+            now.as_micros(),
         ),
     })
 }
@@ -907,11 +892,7 @@ fn enforce_dpop_binding(
             )
         })?;
 
-    #[allow(clippy::cast_possible_truncation)]
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now_secs = state.clock.now().as_secs();
 
     let validated =
         crate::identity::dpop::validate_dpop_proof(proof, htm, htu, now_secs, None, Some(token))

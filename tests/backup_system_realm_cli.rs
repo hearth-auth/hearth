@@ -24,6 +24,7 @@ struct Engines {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
     audit: Arc<dyn AuditEngine>,
+    clock: Arc<dyn Clock>,
 }
 
 fn open(dir: &Path) -> Engines {
@@ -46,7 +47,7 @@ fn open(dir: &Path) -> Engines {
     let identity = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             Arc::clone(&storage),
-            clock,
+            Arc::clone(&clock),
             IdentityConfig {
                 credential: CredentialConfig::fast_for_testing(),
                 ..IdentityConfig::default()
@@ -60,6 +61,7 @@ fn open(dir: &Path) -> Engines {
         identity,
         rbac,
         audit,
+        clock,
     }
 }
 
@@ -170,6 +172,7 @@ async fn admin_login(e: &Engines, data_dir: &Path, password: &str) -> bool {
         onboarding,
         hearth::protocol::web::CookieSecret::from_bytes([7u8; 32]),
         None,
+        Arc::clone(&e.clock),
     )
     .with_dev_mode(true);
     let body = format!(
@@ -501,10 +504,7 @@ fn an_offline_backup_records_its_completion_time() {
     copy_dir(&origin, &source);
     assert_eq!(last_success(&source, BackupSource::Offline), None);
 
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let before = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let (code, out) = hearth(&[
         os("backup"),
         os("create"),
@@ -514,10 +514,7 @@ fn an_offline_backup_records_its_completion_time() {
         dir.path().join("a.hearth-backup").as_os_str(),
     ]);
     assert_eq!(code, Some(0), "backup create: {out}");
-    let after = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let after = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
 
     let recorded = last_success(&source, BackupSource::Offline)
         .expect("a successful offline backup must record its completion time");

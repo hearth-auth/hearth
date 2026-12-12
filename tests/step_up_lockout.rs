@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, Response, StatusCode};
+use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
@@ -48,10 +49,7 @@ fn null_email() -> Arc<EmailService> {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn totp_code(secret_base32: &str, unix_secs: u64) -> String {
@@ -89,12 +87,14 @@ fn routers(
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        harness.clock_arc(),
     )
     .with_dev_mode(true);
     let rest_state = Arc::new(AppState::new(
         identity,
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     (web::router(web_state), http_router(rest_state))
 }

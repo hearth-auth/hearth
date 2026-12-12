@@ -8,6 +8,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
@@ -117,8 +118,16 @@ fn rig_with_proof(mfa_proof: MfaProof) -> Rig {
     let cookies = issue_auth_cookies(&secret, &realm, session.id(), false);
     let session_pair = cookies.session_cookie.split(';').next().unwrap_or("");
     let cookies = format!("{session_pair}; {CSRF_COOKIE}={CSRF}");
-    let state =
-        WebState::new(identity, authz, audit, onboarding, secret, None).with_dev_mode(false);
+    let state = WebState::new(
+        identity,
+        authz,
+        audit,
+        onboarding,
+        secret,
+        None,
+        Arc::clone(&clock),
+    )
+    .with_dev_mode(false);
     Rig {
         state,
         realm,
@@ -321,10 +330,7 @@ fn enrol_totp_after_sign_in(rig: &Rig) {
         .identity
         .enroll_totp(&rig.realm, &rig.user)
         .expect("enroll_totp");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs();
+    let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     rig.state
         .identity
         .verify_totp_enrollment(

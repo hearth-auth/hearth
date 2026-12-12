@@ -39,10 +39,7 @@ fn pkce_challenge() -> String {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn null_email() -> Arc<EmailService> {
@@ -63,6 +60,7 @@ fn web_state(
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
     audit: Arc<dyn AuditEngine>,
+    clock: Arc<dyn Clock>,
     data_dir: std::path::PathBuf,
 ) -> WebState {
     let onboarding = Arc::new(OnboardingService::new(
@@ -78,6 +76,7 @@ fn web_state(
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(null_email()),
+        clock,
     )
 }
 
@@ -146,6 +145,7 @@ async fn rig() -> Rig {
         Arc::clone(&identity),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
         data_dir.path().to_path_buf(),
     )
     .with_default_realm(Some(realm.name().to_string()));
@@ -1566,7 +1566,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
     let identity: Arc<dyn IdentityEngine> = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             Arc::clone(&storage),
-            clock,
+            Arc::clone(&clock),
             IdentityConfig {
                 credential: CredentialConfig::fast_for_testing(),
                 ..IdentityConfig::default()
@@ -1609,6 +1609,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
         Arc::clone(&identity),
         Arc::clone(&rbac),
         audit,
+        Arc::clone(&clock),
         temp.path().join("onboarding"),
     )
     .with_default_realm(Some(realm.name().to_string()));

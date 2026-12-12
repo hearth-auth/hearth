@@ -23,7 +23,7 @@ async fn a2_per_ip_rate_limit_exceeded_returns_429() {
         realm_rps: None,
     }));
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_request_shaper(Arc::clone(&shaper)),
     );
 
@@ -65,7 +65,12 @@ async fn a2_per_ip_rate_limit_exceeded_returns_429() {
 #[tokio::test]
 async fn a21_json_depth_bomb_rejected_400() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let mut body = String::new();
     for _ in 0..=MAX_JSON_DEPTH {
@@ -106,7 +111,12 @@ async fn a21_json_depth_bomb_rejected_400() {
 #[tokio::test]
 async fn a21_json_array_bomb_rejected_400() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let elements: Vec<String> = (0..MAX_JSON_ARRAY_LEN).map(|i| i.to_string()).collect();
     let body = format!("[{}]", elements.join(","));
@@ -142,7 +152,7 @@ async fn a21_json_array_bomb_rejected_400() {
 async fn a40_invalid_host_header_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_allowed_hosts(vec!["hearth.test".to_string()]),
     );
 
@@ -207,7 +217,7 @@ async fn a40_unset_allowlist_defaults_to_issuer_host() {
 
     let h = common::TestHarness::in_process().await.unwrap();
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_allowed_hosts(config.effective_allowed_hosts()),
     );
 
@@ -242,7 +252,7 @@ async fn a40_configured_allowlist_replaces_issuer_default() {
 
     let h = common::TestHarness::in_process().await.unwrap();
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_allowed_hosts(config.effective_allowed_hosts()),
     );
     assert_eq!(
@@ -268,7 +278,7 @@ async fn a40_dev_without_issuer_admits_loopback_only() {
     );
 
     let h = common::TestHarness::in_process().await.unwrap();
-    let mut dev_state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc());
+    let mut dev_state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc());
     dev_state.dev_mode = true;
     let state = Arc::new(dev_state.with_allowed_hosts(hosts));
     assert_eq!(
@@ -285,7 +295,7 @@ async fn a40_dev_without_issuer_admits_loopback_only() {
 async fn a40_only_probe_routes_skip_host_check() {
     let h = common::TestHarness::in_process().await.unwrap();
     let state = Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_allowed_hosts(vec!["hearth.example.com".to_string()]),
     );
 
@@ -391,7 +401,12 @@ async fn a47_unknown_fields_in_request_body_rejected() {
         )
         .unwrap();
     let token = common::user_token_pair(h.identity(), &realm, admin.id());
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = r#"{"users":[],"unexpected_field":true}"#;
 

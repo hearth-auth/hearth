@@ -1726,7 +1726,7 @@ mod tests {
     use crate::backup::{
         wrap_dek, BackupArchive, BackupExporter, BackupManifest, RealmManifest, RecordCounts,
     };
-    use crate::core::{Clock, FakeClock, Timestamp};
+    use crate::core::{Clock, FakeClock, SystemClock, Timestamp};
     use crate::identity::{EmbeddedIdentityEngine, IdentityConfig};
     use crate::rbac::EmbeddedRbacEngine;
     use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -3612,7 +3612,7 @@ mod tests {
         )
         .expect("export");
         let slug = realm_manifest.slug.clone();
-        let mut manifest = BackupManifest::new(vec![realm_manifest]);
+        let mut manifest = BackupManifest::new(vec![realm_manifest], SystemClock.now());
         manifest.sections_encrypted = true;
         let (wrapped, params) = wrap_dek(&dek, &test_passphrase()).expect("wrap DEK");
         manifest.wrapped_dek_b64 = Some(wrapped);

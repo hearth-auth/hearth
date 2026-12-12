@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 const UNKNOWN: &str = "x_unknown_field";
 
 fn app(h: &common::TestHarness) -> axum::Router {
-    let state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+    let state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
         .with_agent_identity(true)
         .with_agent_approval(true)
         .with_agent_advanced(true);

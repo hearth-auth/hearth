@@ -1,12 +1,12 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::core::{ClientId, RealmId, SessionId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
@@ -87,6 +87,7 @@ fn make_web_state() -> WebState {
         onboarding,
         CookieSecret::random(),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
 }
@@ -129,7 +130,7 @@ fn make_app_state() -> (Arc<AppState>, RealmId) {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    let state = Arc::new(AppState::new(identity, rbac, audit));
+    let state = Arc::new(AppState::new(identity, rbac, audit, Arc::clone(&clock)));
     (state, realm_id)
 }
 
@@ -414,11 +415,7 @@ async fn token_rate_limit_returns_429_with_retry_after() {
         .expect("register client");
     let client_id = client.client_id().clone();
 
-    #[allow(clippy::cast_possible_truncation)]
-    let now_micros = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as i64;
+    let now_micros = SystemClock.now().as_micros();
     for _ in 0..TOKEN_RATE_LIMIT {
         state
             .token_rate_limiter

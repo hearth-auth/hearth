@@ -1,5 +1,6 @@
 mod common;
 
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext, UpdateUserRequest};
 
 fn proved() -> SessionContext {
@@ -325,10 +326,7 @@ async fn a42_disable_mfa_revokes_all_sessions() {
         .identity()
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     if harness
         .identity()

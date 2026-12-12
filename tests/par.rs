@@ -274,6 +274,7 @@ async fn start_par_http_server() -> (
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
 
     let listener = TcpListener::bind("127.0.0.1:0")

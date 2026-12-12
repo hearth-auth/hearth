@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use openraft::error::{ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
@@ -26,7 +26,7 @@ use crate::cluster::types::{
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES, SNAPSHOT_CHUNK_BYTES};
 use crate::cluster::ReplicatedWriteObserver;
 use crate::config::ClusterConfig;
-use crate::core::RealmId;
+use crate::core::{Clock, RealmId};
 use crate::metrics::ForwardedWriteOutcomeLabel;
 use crate::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine,
@@ -206,6 +206,7 @@ pub struct ClusterEngine {
     observer_slot: Option<Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>>,
     forwarding: Option<Forwarding>,
     clock_offset: ClockOffsetMonitor,
+    clock: Arc<dyn Clock>,
     cluster_identity: Option<Arc<ClusterIdentity>>,
     retired: Option<Arc<RetiredNodes>>,
     membership: Option<membership::MembershipOps>,
@@ -220,6 +221,7 @@ impl ClusterEngine {
 
     pub fn single_node(inner: Arc<EmbeddedStorageEngine>) -> Self {
         Self {
+            clock: inner.clock(),
             inner,
             raft: None,
             read_gate: None,
@@ -377,6 +379,7 @@ impl ClusterEngine {
         );
 
         Ok(Self {
+            clock: inner.clock(),
             inner,
             raft: Some(raft),
             read_gate: Some(read_gate),
@@ -643,15 +646,12 @@ impl ClusterEngine {
         "unknown".to_string()
     }
 
-    fn leader_timestamp_now() -> i64 {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as i64
+    fn leader_timestamp_now(&self) -> i64 {
+        self.clock.now().as_micros()
     }
 
     fn note_clock_offset(&self, req: &AppendEntriesRequest<HearthRaftConfig>) {
-        let now = Self::leader_timestamp_now();
+        let now = self.leader_timestamp_now();
         let Some(age) = min_in_flight_age(req, now) else {
             return;
         };
@@ -1008,7 +1008,7 @@ impl ClusterEngine {
         if raft.metrics().borrow().running_state.is_err() {
             return ForwardedWriteOutcome::NotLeader { leader_id: None };
         }
-        let cmd = cmd.restamped(Self::leader_timestamp_now());
+        let cmd = cmd.restamped(self.leader_timestamp_now());
         match self.propose_local(raft, cmd).await {
             Ok(resp) => ForwardedWriteOutcome::Committed {
                 log_index: resp.log_id.index,
@@ -1049,7 +1049,7 @@ impl ClusterEngine {
         if self.raft.is_some() {
             return self
                 .propose(RaftCommand::Put {
-                    leader_timestamp: Self::leader_timestamp_now(),
+                    leader_timestamp: self.leader_timestamp_now(),
                     realm: realm_id.clone(),
                     key: key.to_vec(),
                     value: value.to_vec(),
@@ -1070,7 +1070,7 @@ impl ClusterEngine {
         if self.raft.is_some() {
             return self
                 .propose(RaftCommand::Delete {
-                    leader_timestamp: Self::leader_timestamp_now(),
+                    leader_timestamp: self.leader_timestamp_now(),
                     realm: realm_id.clone(),
                     key: key.to_vec(),
                 })
@@ -1112,7 +1112,7 @@ impl ClusterEngine {
         if self.raft.is_some() {
             return self
                 .propose(RaftCommand::Batch {
-                    leader_timestamp: Self::leader_timestamp_now(),
+                    leader_timestamp: self.leader_timestamp_now(),
                     realm: realm_id.clone(),
                     entries: entries.to_vec(),
                 })
@@ -1136,7 +1136,7 @@ impl ClusterEngine {
         if self.raft.is_some() {
             return self
                 .propose(RaftCommand::WriteBatch {
-                    leader_timestamp: Self::leader_timestamp_now(),
+                    leader_timestamp: self.leader_timestamp_now(),
                     realm: realm_id.clone(),
                     puts: puts.to_vec(),
                     deletes: deletes.to_vec(),
@@ -1168,7 +1168,7 @@ impl ClusterEngine {
         if self.raft.is_some() {
             let resp = self
                 .propose_with_response(RaftCommand::PutIfAbsent {
-                    leader_timestamp: Self::leader_timestamp_now(),
+                    leader_timestamp: self.leader_timestamp_now(),
                     realm: realm_id.clone(),
                     key: key.to_vec(),
                     value: value.to_vec(),
@@ -1190,7 +1190,7 @@ impl ClusterEngine {
         if self.raft.is_some() {
             let resp = self
                 .propose_with_response(RaftCommand::IncrementU64 {
-                    leader_timestamp: Self::leader_timestamp_now(),
+                    leader_timestamp: self.leader_timestamp_now(),
                     realm: realm_id.clone(),
                     key: key.to_vec(),
                 })
@@ -1649,9 +1649,9 @@ fn leader_gap(
 }
 
 #[cfg(test)]
-fn check_clock_skew(payload: &[u8]) -> Option<i64> {
+fn check_clock_skew(payload: &[u8], now: i64) -> Option<i64> {
     let req = wire::decode::<AppendEntriesRequest<HearthRaftConfig>>(payload).ok()?;
-    min_in_flight_age(&req, ClusterEngine::leader_timestamp_now())
+    min_in_flight_age(&req, now)
 }
 
 #[derive(Debug, Default)]
@@ -3338,21 +3338,28 @@ mod tests {
     }
 
     #[test]
-    fn leader_timestamp_is_positive_and_recent() {
-        let ts = ClusterEngine::leader_timestamp_now();
-        assert!(ts > 0);
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as i64;
-        assert!((now - ts).abs() < 1_000_000, "timestamp within 1 second");
+    fn leader_timestamp_reads_the_storage_clock() {
+        let dir = tempdir().expect("tempdir");
+        let clock = Arc::new(crate::core::FakeClock::new(
+            crate::core::Timestamp::from_micros(1_234_567_000_000),
+        ));
+        let config = StorageConfig {
+            clock: Arc::clone(&clock) as Arc<dyn Clock>,
+            ..StorageConfig::dev(dir.path().to_path_buf())
+        };
+        let engine = ClusterEngine::single_node(Arc::new(
+            EmbeddedStorageEngine::open(config).expect("open engine"),
+        ));
+        assert_eq!(engine.leader_timestamp_now(), 1_234_567_000_000);
+        clock.advance(5_000_000);
+        assert_eq!(engine.leader_timestamp_now(), 1_234_572_000_000);
     }
 
     #[test]
     fn check_clock_skew_returns_none_on_unparseable_payload() {
-        assert_eq!(check_clock_skew(b"not cbor"), None);
-        assert_eq!(check_clock_skew(b"{}"), None);
-        assert_eq!(check_clock_skew(b""), None);
+        assert_eq!(check_clock_skew(b"not cbor", 0), None);
+        assert_eq!(check_clock_skew(b"{}", 0), None);
+        assert_eq!(check_clock_skew(b"", 0), None);
     }
 
     fn append_with(

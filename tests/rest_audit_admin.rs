@@ -29,6 +29,7 @@ impl Ctx {
             h.identity_arc(),
             h.rbac_arc(),
             h.audit_arc(),
+            h.clock_arc(),
         )));
         Self { h, realm, app }
     }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::abuse::shaper::RequestShaper;
 use crate::audit::AuditEngine;
 use crate::cluster::ClusterEngine;
+use crate::core::Clock;
 use crate::identity::IdentityEngine;
 use crate::protocol::admin_auth::{
     AdminRateLimiter, ExportRateLimiter, JwksRateLimiter, TokenRateLimiter,
@@ -14,6 +15,7 @@ pub struct AppState {
     pub identity: Arc<dyn IdentityEngine>,
     pub rbac: Arc<dyn RbacEngine>,
     pub audit: Arc<dyn AuditEngine>,
+    pub clock: Arc<dyn Clock>,
     pub webhook: Option<Arc<dyn WebhookEngine>>,
     pub dev_mode: bool,
     pub metrics_enabled: bool,
@@ -46,11 +48,13 @@ impl AppState {
         identity: Arc<dyn IdentityEngine>,
         rbac: Arc<dyn RbacEngine>,
         audit: Arc<dyn AuditEngine>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             identity,
             rbac,
             audit,
+            clock,
             webhook: None,
             dev_mode: false,
             metrics_enabled: true,
@@ -80,11 +84,13 @@ impl AppState {
         identity: Arc<dyn IdentityEngine>,
         rbac: Arc<dyn RbacEngine>,
         audit: Arc<dyn AuditEngine>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             identity,
             rbac,
             audit,
+            clock,
             webhook: None,
             dev_mode: true,
             metrics_enabled: true,

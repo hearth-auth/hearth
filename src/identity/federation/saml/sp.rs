@@ -162,6 +162,7 @@ const _SAML_NS: &str = ns::SAML;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Clock, SystemClock};
 
     #[test]
     fn attribute_map_name_id_fallback() {
@@ -246,7 +247,7 @@ mod tests {
         use crate::identity::tokens::RsaSigningKey;
         use std::collections::BTreeMap;
 
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
 
         let attrs: BTreeMap<String, Vec<String>> = BTreeMap::new();

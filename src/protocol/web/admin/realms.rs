@@ -914,6 +914,7 @@ pub async fn admin_audit_list(
             > = std::collections::HashMap::new();
             let mut prev_hash = String::new();
             let realm_name = target.0.name().to_string();
+            let now = state.clock.now();
             let mut rows: Vec<AuditRow> = events
                 .into_iter()
                 .rev()
@@ -949,7 +950,7 @@ pub async fn admin_audit_list(
                     AuditRow {
                         timestamp_display: format_ts(e.timestamp),
                         timestamp_iso: super::super::format_ts_iso(e.timestamp),
-                        timestamp_relative: format_ts_relative(e.timestamp),
+                        timestamp_relative: format_ts_relative(e.timestamp, now),
                         action_label,
                         action_category,
                         action_high_severity,
@@ -1188,7 +1189,7 @@ pub async fn admin_audit_export(
     match state.audit.query(&query) {
         Ok(events) => {
             let realm_slug = target.0.name().to_string();
-            let today = format_today_date();
+            let today = format_today_date(state.clock.now());
             if use_csv {
                 let mut csv = String::with_capacity(events.len() * 128);
                 csv.push_str("id,timestamp,action,actor,resource_type,resource_id,metadata\n");
@@ -1312,7 +1313,7 @@ pub async fn admin_api_audit_prune(
     if config.retention_days == 0 {
         return axum::response::Json(serde_json::json!({"deleted": 0})).into_response();
     }
-    let cutoff = prune_cutoff_timestamp(config.retention_days);
+    let cutoff = prune_cutoff_timestamp(config.retention_days, state.clock.now());
 
     let prune_event = crate::audit::CreateAuditEvent {
         realm_id: target.id().clone(),
@@ -1345,8 +1346,11 @@ pub async fn admin_api_audit_prune(
     }
 }
 
-pub fn prune_cutoff_timestamp(retention_days: u32) -> crate::core::Timestamp {
-    let now_micros = crate::core::Timestamp::now().as_micros();
+pub fn prune_cutoff_timestamp(
+    retention_days: u32,
+    now: crate::core::Timestamp,
+) -> crate::core::Timestamp {
+    let now_micros = now.as_micros();
     let window_micros = (retention_days as i64) * 86_400 * 1_000_000;
     let cutoff_micros = now_micros.saturating_sub(window_micros);
     crate::core::Timestamp::from_micros(cutoff_micros)
@@ -1367,9 +1371,8 @@ fn csv_append_field(out: &mut String, value: &str) {
     }
 }
 
-fn format_today_date() -> String {
-    let now = crate::core::Timestamp::now().as_micros();
-    let secs = now / 1_000_000;
+fn format_today_date(now: crate::core::Timestamp) -> String {
+    let secs = now.as_secs();
     let days = secs / 86_400;
     let z = days + 719_468;
     let era = z / 146_097;

@@ -90,6 +90,7 @@ fn make_prod_state() -> WebState {
         onboarding,
         CookieSecret::random(),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(false)
 }
@@ -497,11 +498,12 @@ fn web_state_new_dev_mode_defaults_to_false() {
         onboarding,
         CookieSecret::random(),
         None,
+        Arc::clone(&clock),
     );
 
     assert!(
         !state.dev_mode,
-        "WebState::new() must default to dev_mode = false (fail-closed); \
+        "WebState::new(, Arc::clone(&clock)) must default to dev_mode = false (fail-closed); \
          tests needing CSRF bypass must call .with_dev_mode(true) explicitly"
     );
 }

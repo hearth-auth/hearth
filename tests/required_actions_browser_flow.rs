@@ -129,6 +129,7 @@ fn build_rig(default_actions: Vec<RequiredAction>) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email_svc),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
 

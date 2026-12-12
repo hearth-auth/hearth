@@ -6,19 +6,16 @@ use std::time::SystemTime;
 pub struct Timestamp(i64);
 
 impl Timestamp {
-    pub fn now() -> Self {
-        let duration = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default();
-        Self(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
-    }
-
     pub fn from_micros(micros: i64) -> Self {
         Self(micros)
     }
 
     pub fn as_micros(&self) -> i64 {
         self.0
+    }
+
+    pub fn as_secs(&self) -> i64 {
+        self.0.div_euclid(1_000_000)
     }
 
     #[must_use]
@@ -32,13 +29,15 @@ impl Timestamp {
     }
 }
 
-pub trait Clock: Send + Sync {
+pub trait Clock: Send + Sync + std::fmt::Debug {
     fn now(&self) -> Timestamp;
 }
 
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(clippy::disallowed_methods)]
     fn now(&self) -> Timestamp {
         let duration = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -47,6 +46,7 @@ impl Clock for SystemClock {
     }
 }
 
+#[derive(Debug)]
 pub struct FakeClock {
     micros: AtomicI64,
 }
@@ -81,6 +81,15 @@ mod tests {
     fn timestamp_from_micros() {
         let ts = Timestamp::from_micros(1_700_000_000_000_000);
         assert_eq!(ts.as_micros(), 1_700_000_000_000_000);
+    }
+
+    #[test]
+    fn timestamp_as_secs_floors_to_whole_seconds() {
+        assert_eq!(
+            Timestamp::from_micros(1_700_000_000_999_999).as_secs(),
+            1_700_000_000
+        );
+        assert_eq!(Timestamp::from_micros(-1).as_secs(), -1);
     }
 
     #[test]

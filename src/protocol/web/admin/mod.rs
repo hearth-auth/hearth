@@ -176,8 +176,8 @@ fn format_ts(ts: crate::core::Timestamp) -> String {
     super::format_ts(ts)
 }
 
-fn format_ts_relative(ts: crate::core::Timestamp) -> String {
-    super::format_ts_relative(ts)
+fn format_ts_relative(ts: crate::core::Timestamp, now: crate::core::Timestamp) -> String {
+    super::format_ts_relative(ts, now)
 }
 
 fn format_micros_human(micros: i64) -> String {

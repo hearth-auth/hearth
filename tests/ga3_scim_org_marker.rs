@@ -26,6 +26,7 @@ fn app(h: &common::TestHarness) -> axum::Router {
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )))
 }
 

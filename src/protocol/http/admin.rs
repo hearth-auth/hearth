@@ -348,7 +348,7 @@ fn scoped_realm(
         state.identity.as_ref(),
         &auth.realm_id,
         &path_realm_id,
-        super::now_micros(),
+        state.clock.now().as_micros(),
     ) {
         Ok(AdminRealmScope::Permitted) => Ok(path_realm_id),
         Ok(AdminRealmScope::OtherRealm) => Err((
@@ -3170,7 +3170,11 @@ pub(super) struct DevSeedPasswordRequest {
 
 #[cfg(feature = "dev-endpoints")]
 fn dev_seed_system_admin(state: &AppState) -> Option<(String, String)> {
-    crate::protocol::dev_accounts::seed_system_admin(state.identity.as_ref(), state.rbac.as_ref())
+    crate::protocol::dev_accounts::seed_system_admin(
+        state.identity.as_ref(),
+        state.rbac.as_ref(),
+        state.clock.now(),
+    )
 }
 
 #[cfg(feature = "dev-endpoints")]
@@ -3308,6 +3312,7 @@ pub(super) async fn admin_bootstrap(
                             state.identity.as_ref(),
                             state.rbac.as_ref(),
                             &rid,
+                            state.clock.now(),
                         ) {
                             Ok(created) => created,
                             Err(e) => return identity_error_to_response(&e).into_response(),
@@ -3374,6 +3379,7 @@ pub(super) async fn admin_bootstrap(
         state.identity.as_ref(),
         state.rbac.as_ref(),
         &realm_id,
+        state.clock.now(),
     ) {
         Ok(created) => created,
         Err(e) => return identity_error_to_response(&e).into_response(),
@@ -4891,6 +4897,7 @@ async fn admin_backup_create(
     let auth_realm_id = auth.realm_id.clone();
     let actor = auth.user_id.as_uuid().to_string();
     let marker_dir = state.backup_marker_dir.clone();
+    let clock = Arc::clone(&state.clock);
 
     let result = tokio::task::spawn_blocking(move || {
         use crate::backup::{BackupArchive, BackupExporter, BackupManifest, ExportOptions};
@@ -4926,7 +4933,7 @@ async fn admin_backup_create(
         let (wrapped_dek_b64, wrapping_params) =
             crate::backup::BackupExporter::wrap_dek(&dek, &passphrase)
                 .map_err(|e| format!("DEK wrap: {e}"))?;
-        let mut manifest = BackupManifest::new(realm_manifests);
+        let mut manifest = BackupManifest::new(realm_manifests, clock.now());
         manifest.sections_encrypted = true;
         manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
         manifest.dek_wrapping_params = Some(wrapping_params);
@@ -4945,7 +4952,7 @@ async fn admin_backup_create(
             if let Err(e) = crate::backup::marker::record_success(
                 dir,
                 crate::backup::marker::BackupSource::Online,
-                std::time::SystemTime::now(),
+                clock.now(),
             ) {
                 tracing::warn!(error = %e, "the backup succeeded, but its time was not recorded for /metrics");
             }
@@ -4966,10 +4973,7 @@ async fn admin_backup_create(
         )
             .into_response(),
         Ok(Ok((archive, len))) => {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = state.clock.now().as_secs();
             let filename = format!("hearth-backup-{ts}.hearth-backup");
 
             crate::protocol::audit_log::record(

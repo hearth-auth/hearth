@@ -8,6 +8,7 @@ use hearth::backup::{
     BackupArchive, BackupError, BackupExporter, BackupImporter, BackupManifest, ExportOptions,
     ImportOptions, ImportReport, RestoreMode,
 };
+use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -97,7 +98,7 @@ fn export(h: &common::TestHarness, realms: &[RealmId]) -> NamedTempFile {
         );
     }
     let (wrapped, params) = BackupExporter::wrap_dek(&dek, &test_passphrase()).expect("wrap DEK");
-    let mut manifest = BackupManifest::new(manifests);
+    let mut manifest = BackupManifest::new(manifests, SystemClock.now());
     manifest.sections_encrypted = true;
     manifest.wrapped_dek_b64 = Some(wrapped);
     manifest.dek_wrapping_params = Some(params);
@@ -207,10 +208,7 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
     let op = seed_operator(&src, email, password);
 
     let enrollment = src.identity().enroll_totp(&sys, &op).expect("enroll totp");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     src.identity()
         .verify_totp_enrollment(
             &sys,
@@ -780,12 +778,15 @@ fn system_archive_with(h: &common::TestHarness, members: &[(&str, Vec<u8>)]) -> 
             .expect("member");
     }
     writer
-        .finish(BackupManifest::new(vec![RealmManifest {
-            realm_id: format!("realm_{}", uuid::Uuid::nil()),
-            slug: SYSTEM_SLUG.to_string(),
-            record_counts: RecordCounts::default(),
-            audit_chain_included: false,
-        }]))
+        .finish(BackupManifest::new(
+            vec![RealmManifest {
+                realm_id: format!("realm_{}", uuid::Uuid::nil()),
+                slug: SYSTEM_SLUG.to_string(),
+                record_counts: RecordCounts::default(),
+                audit_chain_included: false,
+            }],
+            SystemClock.now(),
+        ))
         .expect("finish");
     tmp
 }
@@ -810,7 +811,7 @@ fn decrypted_members(
         .expect("export");
     let slug = manifest.slug.clone();
     writer
-        .finish(BackupManifest::new(vec![manifest]))
+        .finish(BackupManifest::new(vec![manifest], SystemClock.now()))
         .expect("finish");
     let reader = BackupArchive::open(tmp.path()).expect("open");
     reader

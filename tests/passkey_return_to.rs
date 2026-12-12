@@ -92,6 +92,7 @@ fn build_rig(config: RealmConfig) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
+        Arc::clone(&clock),
     )
     .with_dev_mode(false);
     Rig {
@@ -145,12 +146,7 @@ fn totp_code(secret_base32: &str, offset: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.trim_end_matches('=').as_bytes())
         .expect("base32 secret");
-    let step = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs()
-        / 30
-        + offset;
+    let step = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default() / 30 + offset;
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
     let tag = ring::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();

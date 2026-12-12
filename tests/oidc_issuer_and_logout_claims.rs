@@ -232,6 +232,7 @@ async fn frontchannel_logout_iss_and_sid_match_the_id_token() {
         env.h.identity_arc(),
         env.h.rbac_arc(),
         env.h.audit_arc(),
+        env.h.clock_arc(),
     )));
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("id_token_hint", tokens.id_token())

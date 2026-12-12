@@ -4,6 +4,7 @@ mod common;
 
 use std::sync::Arc;
 
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{IdentityEngine, SigningKey};
 use hearth::protocol::http::{router, AppState};
@@ -13,10 +14,7 @@ use tokio::net::TcpListener;
 const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time")
-        .as_secs() as i64
+    SystemClock.now().as_secs()
 }
 
 fn make_assertion(key: &SigningKey, client_id: &str, audience: &str) -> String {
@@ -47,6 +45,7 @@ async fn start_server() -> (
         Arc::clone(&identity),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
 
     let listener = TcpListener::bind("127.0.0.1:0")

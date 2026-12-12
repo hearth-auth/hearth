@@ -10,7 +10,12 @@ use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     router(state)
 }
 

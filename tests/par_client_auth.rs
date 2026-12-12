@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
     CreateRealmRequest, KdfGateConfig, RegisterClientRequest, SigningKey, UpdateClientRequest,
@@ -103,13 +104,7 @@ fn register_pkjwt(env: &Env) -> (ClientId, SigningKey) {
 }
 
 fn now_secs() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_secs(),
-    )
-    .expect("secs")
+    i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()).expect("secs")
 }
 
 fn assertion(key: &SigningKey, client: &ClientId, audience: &str) -> String {

@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::oidc::{CodeChallengeMethod, PushedAuthorizationRequest};
 use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, IdentityError, JwtBearerRequest, RegisterClientRequest,
@@ -97,13 +98,7 @@ async fn env() -> Env {
 }
 
 fn now() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap()
+    i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()).unwrap()
 }
 
 impl Env {
@@ -199,6 +194,7 @@ async fn private_key_jwt_accepts_the_client_id_as_issued() {
         env.h.identity_arc(),
         env.h.rbac_arc(),
         env.h.audit_arc(),
+        env.h.clock_arc(),
     )));
     let form = form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "client_credentials")

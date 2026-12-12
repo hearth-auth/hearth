@@ -73,6 +73,7 @@ fn build_router(ctx: &AdminCtx) -> axum::Router {
         ctx.harness.identity_arc(),
         ctx.harness.rbac_arc(),
         ctx.harness.audit_arc(),
+        ctx.harness.clock_arc(),
     ));
     router(state)
 }
