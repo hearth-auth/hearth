@@ -1,22 +1,5 @@
-//! Named UI themes for the Hearth admin UI.
-//!
-//! Each theme is a small CSS block that overrides `--ht-*` CSS custom
-//! properties declared in `ui/input.css`. The semantic Tailwind tokens
-//! (`ht-surface-*`, `ht-content-*`, etc.) read these variables at runtime,
-//! so swapping the CSS block is sufficient to change the entire UI palette.
-//!
-//! Every call returns a non-empty `:root { … }` block — even ember. That way
-//! `GET /ui/static/theme.css` always serves a complete palette independent of
-//! whatever order the base `app.css` loads in, and operators are never staring
-//! at an empty response body when debugging theming.
-
-/// All valid theme names accepted by `branding.theme` in `hearth.yaml`.
 pub const VALID_THEMES: &[&str] = &["ember", "ocean", "midnight", "forest", "cloud", "slate"];
 
-/// Returns the CSS override block for the given theme name.
-///
-/// Always returns a non-empty `:root { … }` block. Unknown names fall back
-/// to the ember palette.
 #[must_use]
 pub fn theme_css(name: &str) -> &'static str {
     match name {
@@ -29,47 +12,16 @@ pub fn theme_css(name: &str) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Operator-supplied custom CSS (`branding.custom_css`, `realms.*.web.custom_css`)
-// ---------------------------------------------------------------------------
-
-/// Largest operator-supplied custom CSS file Hearth will load and serve.
-///
-/// The bytes are held resident in [`super::WebState::theme_css`] for the life
-/// of the process and returned verbatim to every unauthenticated client that
-/// asks for `GET /ui/static/theme.css`, so an unbounded file is both a memory
-/// and a bandwidth amplifier. 256 KiB is roughly four times the size of
-/// Hearth's own minified `app.css`.
 pub const MAX_CUSTOM_CSS_BYTES: u64 = 256 * 1024;
 
-/// Why an operator-supplied custom CSS file was refused.
-///
-/// `branding.custom_css` names a path that Hearth reads at startup and then
-/// serves, raw, to unauthenticated clients. A typo, a shell glob that resolved
-/// to the wrong file, or a copied deployment template can point it at a
-/// private key, an `.env` file or `/etc/passwd`, and nothing downstream
-/// inspects the bytes (audit 2026-08-28 §4.23#12). These variants are the
-/// reasons a candidate file is not treated as a stylesheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CustomCssError {
-    /// The path does not resolve to a readable regular file.
     NotAFile,
-    /// The filename does not end in `.css`.
     WrongExtension,
-    /// The file is larger than [`MAX_CUSTOM_CSS_BYTES`].
-    TooLarge {
-        /// Actual size on disk, in bytes.
-        bytes: u64,
-    },
-    /// The bytes are not valid UTF-8, so they are not a stylesheet.
+    TooLarge { bytes: u64 },
     NotUtf8,
-    /// The bytes decoded but do not look like CSS.
-    NotCss {
-        /// Short, non-sensitive explanation of which check failed.
-        reason: &'static str,
-    },
-    /// The file could not be read.
+    NotCss { reason: &'static str },
     Io(String),
 }
 
@@ -91,20 +43,6 @@ impl std::fmt::Display for CustomCssError {
 
 impl std::error::Error for CustomCssError {}
 
-/// Reads and validates an operator-supplied custom CSS file.
-///
-/// Applied to `branding.custom_css` and every `realms.<name>.web.custom_css`
-/// before the bytes are composed into the response served at
-/// `GET /ui/static/theme.css` and `GET /ui/static/realm-theme/{id}`.
-///
-/// Four gates, in order: the path must be a regular file, the filename must
-/// end in `.css`, the file must be at most [`MAX_CUSTOM_CSS_BYTES`], and the
-/// decoded text must pass [`validate_custom_css_text`]. The text returned has
-/// then been through [`crate::abuse::sanitize::sanitize_css`] (A-45).
-///
-/// # Errors
-///
-/// Returns the [`CustomCssError`] naming the first gate that refused.
 pub fn load_custom_css(path: &str) -> Result<String, CustomCssError> {
     let meta = std::fs::metadata(path).map_err(|_| CustomCssError::NotAFile)?;
     if !meta.is_file() {
@@ -117,19 +55,15 @@ pub fn load_custom_css(path: &str) -> Result<String, CustomCssError> {
         return Err(CustomCssError::TooLarge { bytes: meta.len() });
     }
     let bytes = std::fs::read(path).map_err(|e| CustomCssError::Io(e.to_string()))?;
-    // Re-check after the read: the file can grow between `metadata` and `read`.
     let len = bytes.len() as u64;
     if len > MAX_CUSTOM_CSS_BYTES {
         return Err(CustomCssError::TooLarge { bytes: len });
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| CustomCssError::NotUtf8)?;
     validate_custom_css_text(text)?;
-    // A-45: drop `@import` rules and dangerous declarations before the text is
-    // composed into the served theme CSS.
     Ok(crate::abuse::sanitize::sanitize_css(text))
 }
 
-/// Returns `true` when `path`'s filename ends in `.css`, case-insensitively.
 fn has_css_extension(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -137,17 +71,6 @@ fn has_css_extension(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("css"))
 }
 
-/// Content-shape check for decoded custom CSS.
-///
-/// A stylesheet that is not empty once comments and whitespace are stripped
-/// must contain a declaration block, and must not contain control characters
-/// or markup. `/etc/passwd`, a PEM private key and an `.env` file all fail the
-/// brace test; a binary fails the control-character test; an HTML page fails
-/// the markup test.
-///
-/// # Errors
-///
-/// Returns [`CustomCssError::NotCss`] naming the check that refused.
 pub fn validate_custom_css_text(text: &str) -> Result<(), CustomCssError> {
     if text
         .chars()
@@ -157,8 +80,6 @@ pub fn validate_custom_css_text(text: &str) -> Result<(), CustomCssError> {
             reason: "contains control characters",
         });
     }
-    // `<!`, `</` and `<?` never appear in CSS and are the opening bytes of
-    // HTML, XML and SVG documents.
     for marker in ["<!", "</", "<?"] {
         if text.contains(marker) {
             return Err(CustomCssError::NotCss {
@@ -168,7 +89,6 @@ pub fn validate_custom_css_text(text: &str) -> Result<(), CustomCssError> {
     }
     let stripped = strip_css_comments(text);
     if stripped.trim().is_empty() {
-        // Comments and whitespace only — nothing to serve, nothing to leak.
         return Ok(());
     }
     if !(stripped.contains('{') && stripped.contains('}')) {
@@ -179,10 +99,6 @@ pub fn validate_custom_css_text(text: &str) -> Result<(), CustomCssError> {
     Ok(())
 }
 
-/// Removes `/* … */` comments so the declaration-block test measures real CSS.
-///
-/// An unterminated comment swallows the rest of the file, which is the same
-/// thing a CSS parser does.
 fn strip_css_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -197,13 +113,6 @@ fn strip_css_comments(text: &str) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Theme constants
-// ---------------------------------------------------------------------------
-
-/// Ember (default dark theme). Must mirror the `:root` block in
-/// `ui/input.css` so that `theme.css` alone is sufficient to establish the
-/// full palette even if `app.css` hasn't loaded yet.
 const EMBER: &str = r":root {
   --ht-surface-base:     #141418;
   --ht-surface-raised:   #0e0e12;
@@ -228,7 +137,6 @@ const EMBER: &str = r":root {
   --ht-steel-fg:   #8fa8c9;
 }";
 
-/// Ocean — dark teal/cyan accent.
 const OCEAN: &str = r":root {
   --ht-content-brand:  #0d9488;
   --ht-brand-from:     #0d9488;
@@ -236,7 +144,6 @@ const OCEAN: &str = r":root {
   --ht-brand-deep:     #0e7490;
 }";
 
-/// Midnight — dark violet/purple accent.
 const MIDNIGHT: &str = r":root {
   --ht-content-brand:  #7c3aed;
   --ht-brand-from:     #7c3aed;
@@ -244,7 +151,6 @@ const MIDNIGHT: &str = r":root {
   --ht-brand-deep:     #4c1d95;
 }";
 
-/// Forest — dark emerald/green accent.
 const FOREST: &str = r":root {
   --ht-content-brand:  #059669;
   --ht-brand-from:     #059669;
@@ -252,7 +158,6 @@ const FOREST: &str = r":root {
   --ht-brand-deep:     #065f46;
 }";
 
-/// Cloud — light theme with blue accent.
 const CLOUD: &str = r":root {
   --ht-surface-base:     #e8ebf4;
   --ht-surface-raised:   #f8faff;
@@ -278,7 +183,6 @@ const CLOUD: &str = r":root {
   --ht-steel-fg:  #1d4ed8;
 }";
 
-/// Slate — light theme with cool blue-gray surfaces and steel-blue brand accent.
 const SLATE: &str = r":root {
   --ht-surface-base:     #e4e8ee;
   --ht-surface-raised:   #f4f6f9;
@@ -336,13 +240,6 @@ mod tests {
         }
     }
 
-    // -------------------------------------------------------------------
-    // 21.13 (audit 2026-08-28 §4.23#12): `branding.custom_css` names a file
-    // whose raw bytes are served to unauthenticated clients at
-    // `GET /ui/static/theme.css`. Before this, `std::fs::read_to_string`
-    // was the only gate: any size, any content type.
-    // -------------------------------------------------------------------
-
     fn write_temp(name: &str, contents: &[u8]) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(name);
@@ -379,9 +276,6 @@ mod tests {
 
     #[test]
     fn custom_css_rejects_a_secret_file_renamed_to_css() {
-        // The extension gate alone is bypassed by a symlink or a rename, so
-        // the content must be checked too. A passwd file, a PEM key and a
-        // dotenv all lack a declaration block.
         for body in [
             &b"root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
                 [..],
@@ -421,8 +315,6 @@ mod tests {
 
     #[test]
     fn custom_css_allows_media_query_range_syntax() {
-        // Media Queries Level 4 range syntax puts `<` in legitimate CSS. The
-        // markup check must not turn that into a rejection.
         let (_dir, path) = write_temp(
             "range.css",
             b"@media (400px <= width <= 700px) { :root { --ht-divider: #fff; } }",

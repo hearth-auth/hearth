@@ -1,33 +1,3 @@
-//! Login-time passkey enrolment for a realm that requires a passkey
-//! (`webauthn_required`).
-//!
-//! A user without a passkey reaches `GET /required-action/enroll-mfa` after
-//! the password (and any second factor they already hold). The page runs a
-//! WebAuthn registration against the two JSON endpoints here:
-//!
-//! | Route | Method | Purpose |
-//! |-------|--------|---------|
-//! | `/required-action/enroll-mfa/passkey/begin` | POST | Mint the registration challenge |
-//! | `/required-action/enroll-mfa/passkey/complete` | POST | Verify and store the credential, then continue the login |
-//!
-//! Both require the RA session cookie and an `X-CSRF-Token` header equal to
-//! the page's [`super::ra_form_token`] — the same RA-session-bound token
-//! every `/required-action/*` form carries. User verification is required
-//! whatever the realm's `webauthn_user_verification` policy: the credential
-//! registered here is the factor a `webauthn_required` realm accepts, so a
-//! touch-only one would never satisfy it. The RP ID and origin are pinned to
-//! the configured public origin exactly as on the account page.
-//!
-//! The challenge is single-use (the engine's challenge store removes it on
-//! redemption), bound to the user it was minted for (the engine refuses it
-//! for anyone else), and bound to this RA session: `begin` sets
-//! `hearth_ra_webauthn` = an HMAC of the RA session cookie and the
-//! challenge, and `complete` refuses a challenge without the matching
-//! cookie. On success the action is cleared and recorded completed, and the
-//! RA flow continues with its proof raised to `MfaProof::ProvedWebAuthn`
-//! (`RaClaims::record_verified_passkey`), which the browser-login session
-//! created at the end records.
-
 use std::sync::Arc;
 
 use crate::protocol::client_info::PeerAddr;
@@ -52,21 +22,13 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{Timestamp, UserId};
 use crate::identity::{RegistrationOptions, RequiredAction};
 
-/// Endpoint the page's script calls to start the registration.
 const BEGIN_URL: &str = "/required-action/enroll-mfa/passkey/begin";
-/// Endpoint the page's script posts the new credential to.
 const COMPLETE_URL: &str = "/required-action/enroll-mfa/passkey/complete";
-/// Cookie binding an issued challenge to the RA session that asked for it.
 const BINDING_COOKIE: &str = "hearth_ra_webauthn";
-/// Path [`BINDING_COOKIE`] is scoped to (both endpoints live under it).
 const BINDING_PATH: &str = "/required-action/enroll-mfa/passkey";
-/// HMAC purpose tag of [`BINDING_COOKIE`].
 const BINDING_PURPOSE: &str = "hearth-ra-webauthn";
-/// Lifetime of [`BINDING_COOKIE`]: the engine's challenge lifetime.
 const BINDING_TTL_SECS: u32 = 300;
 
-/// Rendered by `GET /required-action/enroll-mfa` when the realm requires a
-/// passkey the user does not hold.
 #[derive(Template)]
 #[template(path = "ui/required_action/enroll_passkey.html")]
 struct EnrollPasskeyTemplate {
@@ -78,8 +40,6 @@ struct EnrollPasskeyTemplate {
     is_admin: bool,
     narrow: bool,
     flash: Option<super::super::templates::Flash>,
-    /// The page's [`ra_form_token`], exposed to the script as the layout's
-    /// `<meta name="csrf">`.
     csrf: Option<String>,
     product_name: String,
     logo_url: String,
@@ -87,7 +47,6 @@ struct EnrollPasskeyTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Renders the passkey registration page.
 pub(super) fn render_enroll_passkey_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
     render(&EnrollPasskeyTemplate {
         begin_url: BEGIN_URL,
@@ -106,7 +65,6 @@ pub(super) fn render_enroll_passkey_page(state: &Arc<WebState>, headers: &Header
     })
 }
 
-/// Whether the request's `X-CSRF-Token` is the page's [`ra_form_token`].
 fn header_token_ok(state: &WebState, headers: &HeaderMap) -> bool {
     let submitted = headers
         .get("x-csrf-token")
@@ -116,8 +74,6 @@ fn header_token_ok(state: &WebState, headers: &HeaderMap) -> bool {
         .is_some_and(|expected| crate::core::ct_eq_secret_str(&expected, submitted))
 }
 
-/// The origin and RP ID pinned to the configured public origin — the same
-/// derivation the account page's registration uses.
 fn origin_and_rp_id(state: &WebState, headers: &HeaderMap) -> (String, String) {
     let origin = state.public_origin_str(headers);
     let rp_id = origin
@@ -130,8 +86,6 @@ fn origin_and_rp_id(state: &WebState, headers: &HeaderMap) -> (String, String) {
     (origin, rp_id)
 }
 
-/// [`BINDING_COOKIE`]'s value for `challenge_b64` issued in the RA session
-/// `ra_token`.
 fn binding_for(state: &WebState, ra_token: &str, challenge_b64: &str) -> String {
     keyed_binding(
         &state.cookie_secret,
@@ -164,7 +118,6 @@ fn nothing_to_register() -> Response {
         .into_response()
 }
 
-/// The pending user, when a passkey is what this RA session still owes.
 fn pending_passkey_user(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -199,8 +152,6 @@ fn pending_passkey_user(
     }
 }
 
-/// `POST /required-action/enroll-mfa/passkey/begin` — mints the registration
-/// challenge and answers the `PublicKeyCredentialCreationOptions`.
 pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
     let (realm, _claims, user_id) = match pending_passkey_user(&state, &headers) {
         Ok(v) => v,
@@ -246,8 +197,8 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
             "displayName": user.email(),
         },
         "pubKeyCredParams": [
-            { "type": "public-key", "alg": -7 },   // ES256
-            { "type": "public-key", "alg": -257 }, // RS256
+            { "type": "public-key", "alg": -7 },
+            { "type": "public-key", "alg": -257 },
         ],
         "authenticatorSelection": {
             "residentKey": resident_key,
@@ -271,23 +222,14 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
     resp
 }
 
-/// JSON body of `POST /required-action/enroll-mfa/passkey/complete`.
 #[derive(Debug, Deserialize)]
 pub struct PasskeyRegistrationBody {
-    /// Base64url `clientDataJSON` from the authenticator.
     pub client_data_json: String,
-    /// Base64url `attestationObject` from the authenticator.
     pub attestation_object: String,
-    /// The credential's `getClientExtensionResults()`; the realm's
-    /// attestation policy reads `largeBlob.supported` from it.
     #[serde(default)]
     pub client_extension_results: crate::identity::ClientExtensionResults,
 }
 
-/// `POST /required-action/enroll-mfa/passkey/complete` — verifies and stores
-/// the credential (user verification required), clears the action, and
-/// continues the login. Answers `{"next": "<url>"}` with the continuation's
-/// cookies, for the page's script to navigate to.
 pub async fn passkey_complete(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -316,7 +258,6 @@ pub async fn passkey_complete(
         return (StatusCode::BAD_REQUEST, "Malformed registration").into_response();
     };
 
-    // The challenge must have been issued to this RA session.
     let ra_token = read_ra_cookie(&headers).unwrap_or_default();
     let bound = super::super::auth::cookie_value_from_headers(&headers, BINDING_COOKIE)
         .is_some_and(|v| {
@@ -367,9 +308,6 @@ pub async fn passkey_complete(
     as_json_continuation(&next, secure)
 }
 
-/// Re-expresses the continuation redirect `next` as `200 {"next": url}`
-/// carrying the same cookies, since the page's `fetch` cannot surface a
-/// redirect's `Location`.
 fn as_json_continuation(next: &Response, secure: bool) -> Response {
     let Some(location) = next
         .headers()

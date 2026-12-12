@@ -1,19 +1,12 @@
-//! The page a browser lands on after RP-initiated logout when there is no
-//! post-logout redirect to follow (`rp-initiated-logout`). A browser used to
-//! end on the API's `{"message":"logged out"}`.
-
 use askama::Template;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tracing::error;
 
-/// The signed-out page. It has no inputs.
 #[derive(Template)]
 #[template(path = "ui/signed_out.html")]
 struct SignedOutTemplate;
 
-/// Returns `true` when the request's `Accept` header lists `text/html`, as a
-/// browser navigation does.
 pub(crate) fn accepts_html(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
@@ -28,8 +21,6 @@ pub(crate) fn accepts_html(headers: &HeaderMap) -> bool {
         })
 }
 
-/// Renders the signed-out page as a `200`. A render failure answers the
-/// JSON body the endpoint used to send: the logout itself has succeeded.
 pub(crate) fn signed_out_page() -> Response {
     match SignedOutTemplate.render() {
         Ok(html) => (

@@ -1,36 +1,3 @@
-//! Required-Action OIDC interceptor.
-//!
-//! After a user authenticates, the authorize route checks for pending required
-//! actions before issuing an authorization code.  When actions are present the
-//! flow is:
-//!
-//! 1. `required_action_check` intercepts the authorize request, sorts actions
-//!    by priority, generates an RA session JWT (via the identity engine), sets
-//!    an HttpOnly cookie, and redirects to `/required-action/{first_action}`.
-//! 2. Each action has its own page, `GET /required-action/{ACTION}`, whose
-//!    form POSTs to that action's handler (`UPDATE_PASSWORD`,
-//!    `VERIFY_EMAIL/confirm`, `ENROLL_PHONE_OTP/{send,verify}`,
-//!    `ENROLL_EMAIL_OTP/{send,verify}`, `enroll-mfa`). There is no generic
-//!    "mark complete" POST: an action is only done when its handler has done
-//!    it.
-//! 3. On success the handler calls `next_required_action` (more actions
-//!    remain) or `resume_oidc_flow` (all actions done).
-//! 4. `resume_oidc_flow` clears the RA cookie, issues the authorization code,
-//!    and redirects to `redirect_uri?code=…&state=…`.
-//!
-//! # CSRF
-//!
-//! Every form here carries `_csrf` = [`ra_form_token`], an HMAC of the RA
-//! session cookie. The `/ui` pages' `hearth_ui_csrf` double-submit cookie is
-//! `Path=/ui` and never reaches these routes in a browser.
-//!
-//! # Cookie security
-//!
-//! The RA session cookie is `HttpOnly; Path=/required-action; SameSite=Strict`.
-//! It is scoped to `/required-action` only, preventing the RA JWT from being
-//! sent to the main UI paths.  `Secure` is added when the server is TLS-enabled
-//! or a trusted proxy signals `X-Forwarded-Proto: https`.
-
 mod passkey;
 
 use passkey::render_enroll_passkey_page;
@@ -61,17 +28,10 @@ use super::handlers_common;
 use super::templates::render;
 use super::WebState;
 
-// ---------------------------------------------------------------------------
-// Templates
-// ---------------------------------------------------------------------------
-
-/// Rendered by `GET /required-action/UPDATE_PASSWORD` (and re-rendered on validation failure).
 #[derive(Template)]
 #[template(path = "ui/required_action/update_password.html")]
 struct UpdatePasswordPageTemplate {
-    /// Inline error message shown above the form on validation failure.
     error: Option<String>,
-    // Layout chrome.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -85,46 +45,18 @@ struct UpdatePasswordPageTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `application/x-www-form-urlencoded` body for `POST /required-action/UPDATE_PASSWORD`.
 #[derive(Debug, Deserialize)]
 pub struct UpdatePasswordForm {
-    /// The password currently on the account. Verified before the replacement
-    /// is applied (audit §4.23#2, task 21.3) so that possession of the RA
-    /// cookie alone is not enough to take over the account.
     #[serde(default)]
     pub current_password: FormSecret,
     #[serde(default)]
     pub new_password: FormSecret,
     #[serde(default)]
     pub confirm_password: FormSecret,
-    /// The page's [`ra_form_token`].
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-// ---------------------------------------------------------------------------
-// Public entry point: called from oauth_consent::authorize_get_impl  (AC-1)
-// ---------------------------------------------------------------------------
-
-/// The required-action gate of the authorization flow (see
-/// `authorize_gate`): checks whether the authenticated user has pending
-/// required actions before a code is issued.
-///
-/// Returns `Some(response)` when the flow must stop here — a redirect into
-/// the first action, or an error — and the caller MUST return it. Returns
-/// `None` when nothing is pending (AC-5: no-op path).
-///
-/// A lookup *error* is `Some(error)`, never `None`: reading a storage fault
-/// as "no required actions" issued the code past a pending forced password
-/// change or enrolment. A user that does not exist has no stored actions
-/// (`None`); the code exchange refuses a missing user (`UserNotFound`).
-///
-/// A `prompt=none` request with pending actions is answered
-/// `interaction_required` (OIDC Core §3.1.2.1) instead of being redirected
-/// into an action page.
-///
-/// The parameters are embedded in the signed RA session JWT so the flow can
-/// be resumed by [`resume_oidc_flow`] once all actions are complete.
 pub(super) fn required_action_intercept(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -142,7 +74,6 @@ pub(super) fn required_action_intercept(
     if actions.is_empty() {
         return None;
     }
-    // `prompt=none`: the actions need the user, and no UI may be shown.
     if let Some(refusal) = refuse_if_silent(
         state,
         realm,
@@ -154,8 +85,6 @@ pub(super) fn required_action_intercept(
         return Some(refusal);
     }
 
-    // Sort by canonical priority so execution order is deterministic regardless
-    // of how actions were stored.
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
@@ -181,17 +110,6 @@ pub(super) fn required_action_intercept(
     Some(response)
 }
 
-/// The user's pending required actions: the stored list plus the
-/// dynamically injected enrolment requirements.
-///
-/// * `Ok(None)` — the user does not exist, or cannot sign in (disabled, or
-///   still waiting for email verification). No required-action session is
-///   minted for such an account (GA audit round 3, D-11): it let a disabled
-///   or unverified account holder who knew the password change it. Every caller's next step (session creation, code
-///   exchange) refuses the account with its usual answer.
-/// * `Err(response)` — a lookup failed. The actions (or the realm's
-///   enrolment requirements) are unknown, so the caller must refuse: reading
-///   the fault as "nothing pending" skipped the actions.
 fn pending_required_actions(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -210,8 +128,6 @@ fn pending_required_actions(
             return Err(handlers_common::server_error());
         }
     };
-    // The realm's enrolment requirements (email OTP / passkey) are read
-    // from the realm record; an error there is equally unknown.
     let realm_config = match state.identity.get_realm(realm) {
         Ok(r) => r.map(|r| r.config().clone()),
         Err(e) => {
@@ -225,7 +141,6 @@ fn pending_required_actions(
     };
 
     let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
-    // Dynamic injection: Email OTP enrollment if realm requires it.
     inject_enroll_email_otp_if_needed(
         state,
         realm,
@@ -234,9 +149,6 @@ fn pending_required_actions(
         realm_config.as_ref(),
         &mut actions,
     );
-    // Dynamic injection: TOTP/MFA enrollment if the client (OIDC only) or a
-    // role requires it.
-    // An unknown requirement refuses, like the lookups above.
     inject_enroll_mfa_if_needed(
         state,
         realm,
@@ -249,40 +161,6 @@ fn pending_required_actions(
     Ok(Some(actions))
 }
 
-/// Checks whether the authenticating user has pending required actions for
-/// the **direct browser login path** (not OIDC).
-///
-/// Returns `Some(redirect_response)` when actions are pending — the caller
-/// MUST return this response immediately instead of creating a session.
-/// Returns `None` when no actions are pending and the login can proceed.
-/// A user or realm lookup error returns `Some(error)`: it is never read as
-/// "nothing pending". A user that does not exist returns `None`;
-/// `create_session` refuses it (`UserNotFound`).
-///
-/// `ctx` is the context of the login that reached this gate, built from its
-/// request. Its `mfa_proof` — what that authentication proved — is carried
-/// in the RA session token, and the session created when the flow ends
-/// records it ([`resume_browser_flow`]). A flow that cannot end in a session
-/// is not started (GA audit round 3, D-1): starting it let whoever relayed a
-/// password and a TOTP code enrol a factor of their own on the account before
-/// the login was refused.
-///
-/// * The realm's `cidr_policy` refuses the client address (`403`). The
-///   session the flow ends in is created without one, which the policy
-///   reads as "nothing to refuse", so the flow must not start from a network
-///   the policy turns away.
-/// * The proof does not meet the realm's `mfa_required` / `webauthn_required`
-///   policy and no pending action can raise it: the login is sent to the
-///   passkey it owes, or refused.
-///
-/// Unlike the OIDC intercept, this generates an RA token without
-/// OIDC params; flow resumption creates a session cookie and redirects to
-/// `return_to` once all actions are complete.
-///
-/// `first_factor` is what proved the login's first factor. After a magic
-/// link ([`FirstFactor::Inbox`]) an email OTP enrolled in the flow proves
-/// the same inbox and does not raise the proof
-/// ([`ra_token::RaClaims::inbox_first_factor`], GA sweep 4 round 2).
 #[allow(clippy::too_many_arguments)]
 pub fn required_action_check_browser(
     state: &Arc<WebState>,
@@ -295,9 +173,6 @@ pub fn required_action_check_browser(
     now: Timestamp,
 ) -> Option<Response> {
     let inbox_first_factor = !first_factor.allows_email_otp();
-    // No client on the direct browser login path; client-level MFA
-    // enforcement is OIDC-only. A lookup error refuses (see
-    // `pending_required_actions`).
     let mut actions = match pending_required_actions(state, realm, user_id, None) {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
@@ -366,11 +241,6 @@ pub fn required_action_check_browser(
         }
     };
 
-    // A-41: the login continues into a required-action flow that ends in a
-    // new session (`resume_browser_flow`). Rotate here: the `/required-action`
-    // pages sit outside the session cookie's `Path=/ui`, so this request — the
-    // login hop under `/ui` — is the last one that carries the browser's
-    // prior session cookie.
     super::auth::revoke_prior_session_cookie(
         state.identity.as_ref(),
         headers,
@@ -384,14 +254,6 @@ pub fn required_action_check_browser(
     Some(response)
 }
 
-/// The strongest proof a browser required-action flow that starts from
-/// `proof` with `actions` pending can end with: a passkey registration (the
-/// `ENROLL_MFA` page registers one in a realm that offers passkeys) records
-/// [`MfaProof::ProvedWebAuthn`]; a TOTP enrolment raises a login that proved
-/// nothing to [`MfaProof::Proved`] (see [`ra_token::RaClaims`]). An email-OTP
-/// enrolment proves an inbox, never MFA ([`MfaProof::EmailOtp`], spec
-/// `mfa-policy`). An upper bound — an action can be skipped as already
-/// satisfied — so the session the flow ends in is still checked by the engine.
 fn best_reachable_proof(
     proof: MfaProof,
     actions: &[RequiredAction],
@@ -415,9 +277,6 @@ fn best_reachable_proof(
     proof
 }
 
-/// Whether the second-factor policy admits a session with `proof` — the same
-/// two predicates `create_session` applies. `mfa_required` is the resolver's
-/// answer for this user.
 fn realm_policy_admits(
     config: &crate::identity::RealmConfig,
     mfa_required: bool,
@@ -429,14 +288,6 @@ fn realm_policy_admits(
     mfa_ok && webauthn_ok
 }
 
-/// The answer to a browser login whose proof the realm's policy refuses:
-/// the passkey challenge when the user holds a passkey that can meet it
-/// (with a fresh MFA pending cookie — the RA token or the spent pending
-/// cookie behind this call proved the first factor), otherwise `403`.
-///
-/// Only the passkey is offered: it is the one factor that can raise a proof
-/// to what `webauthn_required` asks for, and any other factor the user holds
-/// was already routed to before the flow started.
 fn owed_factor_or_refusal(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -450,10 +301,6 @@ fn owed_factor_or_refusal(
     ) else {
         return handlers_common::server_error();
     };
-    // Only the passkey is routed to, and the passkey proves nothing an
-    // earlier factor proved, so what proved this login's first factor does
-    // not change the answer; recording it as an inbox keeps the email OTP
-    // out of reach of the pending cookie issued here all the same.
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(state, &realm_record, &user, first) {
         Ok(Some(step @ super::second_factor::SecondFactorStep::Passkey)) => {
@@ -469,8 +316,6 @@ fn owed_factor_or_refusal(
     }
 }
 
-/// The client context of a required-action request (address, user agent),
-/// recorded on the session the flow may end in.
 pub(super) fn client_context(
     state: &WebState,
     headers: &HeaderMap,
@@ -479,23 +324,12 @@ pub(super) fn client_context(
     crate::protocol::client_info::build_session_context(headers, peer_addr, &state.trusted_proxies)
 }
 
-/// The bare `403` page for a login this flow refuses.
 fn forbidden_page() -> Response {
     let mut page = handlers_common::ForbiddenTemplate::new(None);
     page.chrome = false;
     super::templates::render_status(&page, StatusCode::FORBIDDEN)
 }
 
-/// Clears the RA cookie, creates a session, and redirects to the original
-/// destination for the **direct browser login path**.
-///
-/// Called when all required actions have been completed on the browser path.
-/// The session records `mfa_proof` — what the login proved, as carried in
-/// the RA token — so the engine's `mfa_required` / `webauthn_required` gates
-/// judge the login by the factor it actually proved. A proof they refuse
-/// sends the login to the passkey it owes, or refuses it. The session also
-/// records `sign_in`, how the user signed in, for the ID token's `amr`
-/// (#619).
 pub fn resume_browser_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -513,16 +347,6 @@ pub fn resume_browser_flow(
     };
     let user_id = UserId::new(user_uuid);
 
-    // Never `Inherited`: the RA token records what the authentication that
-    // started this flow proved, raised only by a factor the flow proved
-    // itself (a user-verified passkey registration, or a first factor
-    // enrolled by a user who held none). The flow used to resume with
-    // `Inherited`, which satisfies `webauthn_required`, so a TOTP code plus
-    // any pending action opened a session on a passkey-only realm (GA audit
-    // round 3, D-1).
-    // The client completing the flow — its address, which the realm's
-    // network policy is checked against, and its user agent, shown in the
-    // user's session list. The session used to record neither.
     let ctx = SessionContext {
         mfa_proof,
         sign_in,
@@ -565,24 +389,6 @@ pub fn resume_browser_flow(
     response
 }
 
-// ---------------------------------------------------------------------------
-// Flow helpers (also used in tests)
-// ---------------------------------------------------------------------------
-
-/// Clears the RA cookie and resumes the authorization after the last
-/// required action.
-///
-/// Reconstructs the original request from the signed `RaClaims` and
-/// re-enters the shared gate sequence (`authorize_gate`) at the gate after
-/// this one: the SMS MFA challenge, then consent / `prompt`, then issuance.
-/// This used to issue the code directly — skipping the SMS factor (fixed
-/// earlier) and the consent prompt, so any request that detoured through a
-/// required action got a code for a client the user never approved.
-///
-/// When the flow changed the password ([`OidcParams::browser_session_revoked`]),
-/// the browser session that authorized the request is revoked. The flow then
-/// opens a new one for `client`, with the proof and sign-in method of the
-/// revoked one, and sets its cookies: the consent step posts from it (#627).
 pub fn resume_oidc_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -597,15 +403,11 @@ pub fn resume_oidc_flow(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
-    // Server-signed state built from validated parameters: a value that does
-    // not parse is an internal fault, refused rather than defaulted.
     let Some(params) = AuthorizeParams::from_oidc_params(&oidc_params) else {
         tracing::warn!("resume_oidc_flow: RA session carries unparseable OIDC params");
         return handlers_common::server_error();
     };
 
-    // Opened before the gates run: no code or consent ticket exists for a
-    // flow whose new session was refused.
     let new_session_cookies = if oidc_params.browser_session_revoked {
         let ctx = SessionContext {
             mfa_proof: oidc_params.mfa_proof,
@@ -652,12 +454,6 @@ pub fn resume_oidc_flow(
     response
 }
 
-/// Generates a fresh RA session JWT for the remaining actions and redirects
-/// to the next action page.  (AC-3: sequential multi-action flow)
-///
-/// Exactly one of `oidc_params` or `browser_return_to` should be `Some` —
-/// whichever was set when the RA flow was originally initiated. `flow` is
-/// the flow's id ([`ra_token::RaClaims::flow`]), which the new token keeps.
 #[allow(clippy::too_many_arguments)]
 pub fn next_required_action(
     state: &Arc<WebState>,
@@ -719,15 +515,6 @@ pub fn next_required_action(
     response
 }
 
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
-
-/// Dynamically injects `ENROLL_EMAIL_OTP` when a realm requires email OTP MFA
-/// and the user has not yet enrolled email OTP.
-///
-/// Persists the action to the user record. Idempotent: no-op if already present
-/// or not applicable.
 fn inject_enroll_email_otp_if_needed(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -771,31 +558,10 @@ fn inject_enroll_email_otp_if_needed(
     }
 }
 
-/// Whether a realm-level passkey requirement is unmet for this user.
-///
-/// Split out from [`inject_enroll_mfa_if_needed`] so the rule is testable
-/// without a live `WebState`. A TOTP secret deliberately does **not** satisfy
-/// `webauthn_required`: the key names a passkey, and an operator who sets it
-/// after a phishing incident is asking for a phishing-resistant factor
-/// specifically (audit §4.18#9).
 const fn enroll_mfa_needed(realm_requires_passkey: bool, has_passkeys: bool) -> bool {
     realm_requires_passkey && !has_passkeys
 }
 
-/// Dynamically injects `ENROLL_MFA` when a client-level or role-level MFA
-/// requirement is in effect and the user has no enrolled MFA factor.
-///
-/// Idempotent: no-op if the user already has TOTP enabled, a registered
-/// passkey, or if `EnrollMfa` is already in the pending actions list.
-/// Does NOT persist the injected action — it is re-evaluated on every
-/// authorize request because the condition is external (client config / roles).
-///
-/// `Err(())` when a lookup the decision depends on fails (the factor list,
-/// the client record, the user's role assignments or a role): the
-/// requirement is then unknown and the caller refuses. Each of these used to
-/// read an error as "no requirement", so a transient client-store or RBAC
-/// fault issued the code without the enrolment the client or the user's
-/// role mandates. A client or role that does not exist imposes nothing.
 fn inject_enroll_mfa_if_needed(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -816,7 +582,6 @@ fn inject_enroll_mfa_if_needed(
         );
     };
 
-    // User with TOTP or passkeys already satisfies any MFA requirement.
     let has_totp = state
         .identity
         .mfa_enabled(realm, user_id)
@@ -827,11 +592,6 @@ fn inject_enroll_mfa_if_needed(
         .map_err(|e| refuse("passkeys", &e))?
         .is_empty();
 
-    // §4.18#9: `realms.<name>.auth.webauthn_required` was dead code — the
-    // field existed on `RealmConfig`, was hard-coded to `None` by
-    // `to_realm_config`, and nothing read it. It is a *passkey* requirement,
-    // so TOTP does not satisfy it and it must be evaluated before the
-    // "any factor will do" short-circuit below.
     let realm_requires_passkey = realm_config
         .and_then(|c| c.webauthn_required)
         .unwrap_or(false);
@@ -850,11 +610,6 @@ fn inject_enroll_mfa_if_needed(
     Ok(())
 }
 
-/// Whether `user_id` needs a qualifying second factor for this request:
-/// the identity layer's one MFA resolver
-/// ([`crate::identity::IdentityEngine::effective_mfa_requirement`]) with the
-/// client named by `client_id_str`, if any. A lookup failure is logged and
-/// returned as `Err(())`, so the caller refuses.
 pub(super) fn mfa_requirement_for(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -876,21 +631,10 @@ pub(super) fn mfa_requirement_for(
         })
 }
 
-// ---------------------------------------------------------------------------
-// Private helpers
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// GET /required-action/VERIFY_EMAIL
-// ---------------------------------------------------------------------------
-
-/// Rendered by `GET /required-action/VERIFY_EMAIL`.
 #[derive(Template)]
 #[template(path = "ui/required_action/verify_email.html")]
 struct VerifyEmailPageTemplate {
-    /// Masked/full email address shown on the "check your email" page.
     user_email: Option<String>,
-    // Layout chrome.
     chrome: bool,
     active: &'static str,
     is_admin: bool,
@@ -903,12 +647,9 @@ struct VerifyEmailPageTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Rendered by `GET /required-action/VERIFY_EMAIL/confirm` when the token is
-/// expired or invalid.
 #[derive(Template)]
 #[template(path = "ui/required_action/verify_email_expired.html")]
 struct VerifyEmailExpiredTemplate {
-    // Layout chrome.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -922,13 +663,7 @@ struct VerifyEmailExpiredTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Renders the "check your email" page for the VERIFY_EMAIL required action.
-///
-/// Before sending the verification email, checks if the user's email is already
-/// verified in storage (auto-clear scenario for migration artifacts). If so,
-/// clears the VERIFY_EMAIL action and advances the OIDC flow without sending
-/// another email (AC-8 / OQ-3 resolution).
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn verify_email_page(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -963,13 +698,10 @@ pub async fn verify_email_page(
     let user_id = UserId::new(user_uuid);
     let secure = state.is_secure_request(&headers);
 
-    // Look up the user to get email and email_verified status.
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
         return handlers_common::server_error();
     };
 
-    // Auto-clear: if the email is already verified in storage, skip sending
-    // another email and advance the OIDC flow directly (OQ-3 / AC-8).
     if user.email_verified() {
         if let Err(e) = state.identity.update_user(
             &realm,
@@ -1016,7 +748,6 @@ pub async fn verify_email_page(
         );
     }
 
-    // Issue a new verification token and send the email (best-effort).
     match state
         .identity
         .issue_email_verification_token(&realm, &user_id)
@@ -1066,17 +797,6 @@ pub async fn verify_email_page(
     render(&tmpl)
 }
 
-/// `GET /required-action/VERIFY_EMAIL/confirm` — the confirmation page for
-/// the emailed verification link.
-///
-/// The link's `?token=` was moved into the link-token cookie by the route's
-/// middleware, and nothing is verified here: a mail scanner or link preview
-/// that fetches the URL must not complete the action (GA audit L18). The
-/// page's `POST` ([`verify_email_confirm_submit`]) verifies.
-///
-/// The RA session cookie is not required here: it is `SameSite=Strict`, so a
-/// browser arriving from a mail client does not send it on this cross-site
-/// navigation, but it does send it on the page's same-site `POST`.
 pub async fn verify_email_confirm(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1084,9 +804,6 @@ pub async fn verify_email_confirm(
     let Some(token) = super::link_token::read(&headers) else {
         return render_verify_email_expired(&state);
     };
-    // The `hearth_ui_csrf` cookie is scoped to `/ui` and never reaches this
-    // path; the link binding plus the `SameSite=Strict` RA session cookie
-    // carry the `POST`'s cross-site protection.
     super::handlers::render_link_confirm(
         &state,
         &headers,
@@ -1102,16 +819,7 @@ pub async fn verify_email_confirm(
     )
 }
 
-/// `POST /required-action/VERIFY_EMAIL/confirm` — validates the stashed
-/// verification token and advances the OIDC flow.
-///
-/// No redirect below ever carries the token (GA audit L18).
-///
-/// Requires the RA session cookie (400 if absent). On success, removes
-/// VERIFY_EMAIL from the RA pending list and calls
-/// [`resume_oidc_flow`] or [`next_required_action`]. On failure, renders an
-/// error page with a link to resend the verification email.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn verify_email_confirm_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -1147,8 +855,6 @@ pub async fn verify_email_confirm_submit(
     let user_id = UserId::new(user_uuid);
     let secure = state.is_secure_request(&headers);
 
-    // Validate and consume the email verification token. A POST without the
-    // link cookie or with the wrong binding is refused and keeps the link.
     let Some(verify_token) =
         super::link_token::confirmed_token(&state, &headers, &form.link_binding, "", false)
     else {
@@ -1163,7 +869,6 @@ pub async fn verify_email_confirm_submit(
                         "Verification token does not match session",
                     );
                 }
-                // Remove VERIFY_EMAIL from the user's persistent required_actions.
                 if let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) {
                     let updated: Vec<RequiredAction> = user
                         .required_actions()
@@ -1186,7 +891,6 @@ pub async fn verify_email_confirm_submit(
                     }
                 }
 
-                // Audit: RequiredActionCompleted.
                 if let Err(e) = state.audit.append(&CreateAuditEvent {
                     realm_id: realm.clone(),
                     actor: user_id.as_uuid().to_string(),
@@ -1198,7 +902,6 @@ pub async fn verify_email_confirm_submit(
                     tracing::warn!(error = %e, "verify_email_confirm: audit append failed");
                 }
 
-                // Advance flow (OIDC or browser).
                 advance_flow(
                     &state,
                     &realm,
@@ -1218,9 +921,6 @@ pub async fn verify_email_confirm_submit(
     )
 }
 
-/// Continues the flow once `done` is off the pending list: the next pending
-/// action's page, or — when none remain — back to the client with a code or
-/// to the browser login's destination.
 #[allow(clippy::needless_pass_by_value)]
 fn advance_flow(
     state: &Arc<WebState>,
@@ -1253,10 +953,6 @@ fn advance_flow(
             now,
         );
     }
-    // The flow ends here — in a session or an authorization code — and it
-    // ends once. A copy of any of its RA cookies used to end it again: the
-    // "already satisfied" pages lead straight here, and every replay minted
-    // another session (GA audit round 3, D-2).
     if let Err(e) = state.identity.consume_required_action_flow(realm, &claims) {
         tracing::info!(error = %e, "required actions: this flow has already ended");
         let mut response = forbidden_page();
@@ -1290,9 +986,6 @@ fn advance_flow(
     }
 }
 
-/// Removes `action` from the account's persisted pending actions, so the
-/// next login does not ask for it again. Best effort: a failure is logged,
-/// and the flow still advances (the next login re-evaluates).
 fn clear_persisted_action(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -1324,11 +1017,6 @@ fn clear_persisted_action(
     }
 }
 
-/// An action the user had already satisfied when its page was reached — an
-/// operator put it on an account that holds the factor, or the user finished
-/// it elsewhere. Records it as completed (`RequiredActionAutoCleared`),
-/// clears it from the account and continues the flow, so the page never
-/// redirects to itself.
 #[allow(clippy::too_many_arguments)]
 fn skip_satisfied_action(
     state: &Arc<WebState>,
@@ -1375,21 +1063,12 @@ fn render_verify_email_expired(state: &Arc<WebState>) -> Response {
     render(&tmpl)
 }
 
-/// Percent-encodes a string for safe inclusion in a URL query parameter.
 fn percent_encode_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 8);
     percent_encode_into(value, &mut out);
     out
 }
 
-// ---------------------------------------------------------------------------
-// GET /required-action/UPDATE_PASSWORD
-// ---------------------------------------------------------------------------
-
-/// Renders the update-password form.
-///
-/// Embeds the page's [`ra_form_token`] as the form's `_csrf` field, so the
-/// POST handler can verify it (task 21.3).
 pub async fn update_password_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1400,30 +1079,13 @@ pub async fn update_password_page(
     render_update_password_form(&state, None, ra_form_token(&state, &headers))
 }
 
-// ---------------------------------------------------------------------------
-// POST /required-action/UPDATE_PASSWORD
-// ---------------------------------------------------------------------------
-
-/// Processes the new-password submission for the UPDATE_PASSWORD required action.
-///
-/// On validation failure the form is re-rendered with an inline error and the
-/// RA cookie is left intact (the token remains valid for the remaining TTL).
-/// On success the password credential is replaced, the action is removed from
-/// the user record, and the OIDC flow resumes.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn update_password_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     Form(form): Form<UpdatePasswordForm>,
 ) -> Response {
-    // CSRF (audit §4.23#2, task 21.3). The RA cookie is `SameSite=Strict`,
-    // but `SameSite` is a browser-version-dependent mitigation, not a control
-    // — a cross-site POST that rides an existing RA session must be refused on
-    // its own merits. The form carries a token bound to the RA session cookie
-    // (`ra_form_token`); the `/ui`-scoped `hearth_ui_csrf` cookie this used to
-    // check never reaches `/required-action/*` in a real browser, so the form
-    // could not be submitted outside `--dev`.
     if read_ra_cookie(&headers).is_some() && !ra_form_ok(&state, &headers, &form.csrf) {
         return update_password_csrf_failure(&state, &headers);
     }
@@ -1445,7 +1107,6 @@ pub async fn update_password_submit(
     let claims = match state.identity.validate_ra_token(&realm, &token, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
-            // RA session expired — redirect to root so user can restart the login flow.
             return Redirect::to("/").into_response();
         }
         Err(_) => {
@@ -1467,20 +1128,6 @@ pub async fn update_password_submit(
         );
     }
 
-    // Prove possession of the *current* password before replacing it
-    // (audit §4.23#2). Without this, anyone who can drive one POST with the RA
-    // cookie attached owns the account. `change_password` verifies the old
-    // credential and applies the new one; both are Argon2id operations, so the
-    // pair runs through the shared KDF admission gate rather than inline on the
-    // async worker.
-    //
-    // The RA session cookie is single-use for this action: the engine claims
-    // it cluster-wide before writing, so a replay within its 900 s life can
-    // neither set the password again nor resume the flow again. A refused
-    // submission (wrong current password, policy, reuse) releases the claim.
-    // A user with no password credential yet (federated or passkey-only,
-    // forced to set one) has no current password to prove; the engine sets
-    // the password directly in that case.
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
     let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
     let identity = state.identity.clone();
@@ -1556,8 +1203,6 @@ pub async fn update_password_submit(
         }
     }
 
-    // Remove UPDATE_PASSWORD from the user's persistent required_actions so
-    // future logins are not intercepted again for this action.
     if let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) {
         let updated_actions: Vec<RequiredAction> = user
             .required_actions()
@@ -1580,7 +1225,6 @@ pub async fn update_password_submit(
         }
     }
 
-    // Emit audit event (best-effort — never blocks the response).
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),
@@ -1592,15 +1236,11 @@ pub async fn update_password_submit(
         tracing::warn!(error = %e, "update_password_submit: audit append failed");
     }
 
-    // The password change revoked the user's sessions, the browser session
-    // that authorized an OIDC request among them: the flow's end opens a new
-    // one (#627).
     let mut claims = claims;
     if let Some(oidc) = claims.oidc_params.as_mut() {
         oidc.browser_session_revoked = true;
     }
 
-    // Advance the OIDC flow: remove UPDATE_PASSWORD from the RA JWT pending list.
     advance_flow(
         &state,
         &realm,
@@ -1611,10 +1251,6 @@ pub async fn update_password_submit(
         now,
     )
 }
-
-// ---------------------------------------------------------------------------
-// UPDATE_PASSWORD helpers
-// ---------------------------------------------------------------------------
 
 fn update_password_template(
     state: &Arc<WebState>,
@@ -1645,10 +1281,6 @@ fn render_update_password_form(
     render(&update_password_template(state, error, csrf))
 }
 
-/// 403 response for an update-password POST without the page's form token.
-///
-/// Re-renders the form (with the token the browser can actually use) rather
-/// than a bare error page, so a user whose page went stale can retry.
 fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
     let tmpl = update_password_template(
         state,
@@ -1658,12 +1290,6 @@ fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> R
     super::templates::render_status(&tmpl, StatusCode::FORBIDDEN)
 }
 
-/// Verifies the RA session cookie and returns its realm and claims.
-///
-/// The realm is read from the payload only to select the verification key; the
-/// signature is checked under that realm's key immediately afterwards, so a
-/// caller cannot name a realm it does not hold a token for
-/// (audit 2026-08-28 §4.19#7).
 fn validated_ra_session(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -1692,7 +1318,6 @@ fn validated_ra_session(
     }
 }
 
-/// Returns the current Unix timestamp in whole seconds.
 fn now_unix_ts() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1700,39 +1325,22 @@ fn now_unix_ts() -> u64 {
         .unwrap_or(0)
 }
 
-/// Purpose tag of the per-page form token every `/required-action/*` form
-/// carries.
 const RA_FORM_PURPOSE: &str = "hearth-ra-form";
 
-/// The `_csrf` value every `/required-action/*` form carries: an HMAC of the
-/// required-action session cookie under the cookie secret.
-///
-/// The `/ui` pages use the `hearth_ui_csrf` double-submit cookie, but that
-/// cookie is scoped to `Path=/ui` and a browser never sends it to
-/// `/required-action/*`, so these forms bind to the RA session cookie
-/// instead — the same shape as the emailed-link `link_binding`. The page can
-/// embed the token; a cross-site attacker, who can neither read the HttpOnly
-/// cookie nor compute the MAC, cannot. `None` without an RA cookie.
 fn ra_form_token(state: &WebState, headers: &HeaderMap) -> Option<String> {
     read_ra_cookie(headers).map(|token| ra_form_token_for(&state.cookie_secret, &token))
 }
 
-/// The [`ra_form_token`] for the RA session cookie value `ra_session_token`
-/// under `secret`.
 #[must_use]
 pub fn ra_form_token_for(secret: &super::auth::CookieSecret, ra_session_token: &str) -> String {
     super::link_token::keyed_binding(secret, RA_FORM_PURPOSE, ra_session_token)
 }
 
-/// Whether `submitted` is the form token for the request's RA session
-/// cookie, compared in constant time. There is no `--dev` bypass: the page
-/// always embeds the token, so a genuine submission always carries it.
 fn ra_form_ok(state: &WebState, headers: &HeaderMap, submitted: &str) -> bool {
     ra_form_token(state, headers)
         .is_some_and(|expected| crate::core::ct_eq_secret_str(&expected, submitted))
 }
 
-/// `403` for a `/required-action/*` POST that lacks the page's form token.
 fn ra_form_refused() -> Response {
     (
         StatusCode::FORBIDDEN,
@@ -1741,10 +1349,8 @@ fn ra_form_refused() -> Response {
         .into_response()
 }
 
-/// The only field the send-code forms post besides the form token.
 #[derive(Debug, Deserialize)]
 pub struct RaFormToken {
-    /// The page's [`ra_form_token`].
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -1775,15 +1381,9 @@ fn percent_encode_into(value: &str, out: &mut String) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// GET/POST /required-action/ENROLL_EMAIL_OTP
-// ---------------------------------------------------------------------------
-
-/// Rendered by `GET /required-action/ENROLL_EMAIL_OTP`.
 #[derive(Template)]
 #[template(path = "ui/required_action/enroll_email_otp.html")]
 struct EnrollEmailOtpPageTemplate {
-    /// Masked display of the user's email (e.g. `a***@example.com`).
     masked_email: String,
     error: Option<String>,
     chrome: bool,
@@ -1799,13 +1399,10 @@ struct EnrollEmailOtpPageTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Rendered by `POST /required-action/ENROLL_EMAIL_OTP/send` on success.
 #[derive(Template)]
 #[template(path = "ui/required_action/enroll_email_otp_verify.html")]
 struct EnrollEmailOtpVerifyTemplate {
-    /// Masked display of the email.
     masked_email: String,
-    /// Opaque nonce returned by `issue_email_otp`; `None` in rate-limited renders.
     nonce: Option<String>,
     error: Option<String>,
     chrome: bool,
@@ -1821,10 +1418,8 @@ struct EnrollEmailOtpVerifyTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `application/x-www-form-urlencoded` body for `POST /required-action/ENROLL_EMAIL_OTP/verify`.
 #[derive(Debug, Deserialize)]
 pub struct EnrollEmailOtpVerifyForm {
-    /// The page's [`ra_form_token`].
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
     #[serde(default)]
@@ -1833,8 +1428,6 @@ pub struct EnrollEmailOtpVerifyForm {
     pub code: String,
 }
 
-/// Renders the landing page for email OTP enrollment. Loads the user's email
-/// from the RA token subject and shows a "Send code to my email" button.
 pub async fn enroll_email_otp_page(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -1862,8 +1455,6 @@ pub async fn enroll_email_otp_page(
         Ok(Some(user)) => user,
         _ => return handlers_common::server_error(),
     };
-    // A user who already has email OTP has nothing to enrol here, and must
-    // not be sent another code.
     if user.email_otp_enabled() {
         let secure = state.is_secure_request(&headers);
         return skip_satisfied_action(
@@ -1881,8 +1472,6 @@ pub async fn enroll_email_otp_page(
     render_enroll_email_otp_page(&state, &headers, user.email(), None)
 }
 
-/// Sends an email OTP to the user's registered email address and renders
-/// the code-entry form.
 pub async fn enroll_email_otp_send(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1950,8 +1539,6 @@ pub async fn enroll_email_otp_send(
     }
 }
 
-/// Verifies the submitted OTP code, sets `email_otp_enabled = true`, clears
-/// `ENROLL_EMAIL_OTP` from the user's required actions, and advances the flow.
 #[allow(clippy::too_many_lines)]
 pub async fn enroll_email_otp_verify_submit(
     State(state): State<Arc<WebState>>,
@@ -2026,7 +1613,6 @@ pub async fn enroll_email_otp_verify_submit(
         }
     }
 
-    // OTP verified — set email_otp_enabled and clear ENROLL_EMAIL_OTP.
     let updated_actions: Vec<RequiredAction> = claims
         .pending_actions
         .iter()
@@ -2058,8 +1644,6 @@ pub async fn enroll_email_otp_verify_submit(
         tracing::warn!(error = %e, "enroll_email_otp_verify_submit: audit append failed");
     }
 
-    // The user proved the inbox just enrolled; after a magic link that is
-    // the inbox the login already proved (see `record_enrolled_email_otp`).
     let mut claims = claims;
     claims.record_enrolled_email_otp();
     advance_flow(
@@ -2123,25 +1707,12 @@ fn render_enroll_email_otp_verify(
     render(&tmpl)
 }
 
-/// Returns the HMAC key bytes to use for email OTP operations.
-///
-/// Always a secret key — see [`derive_email_otp_hmac_key`]. This once fell
-/// back to the public constant `hearth-dev-email-otp-key-not-for-production`:
-/// each stored email OTP digest was then keyed with a value anyone could read
-/// in the source, and so brute-forceable offline in about 10^6 HMACs.
 pub(super) fn email_otp_hmac_key_bytes(state: &Arc<WebState>) -> Vec<u8> {
     derive_email_otp_hmac_key(super::auth::cookie_secret_bytes(&state.cookie_secret))
 }
 
-/// Domain-separation label for [`derive_email_otp_hmac_key`].
 const EMAIL_OTP_KEY_LABEL: &[u8] = b"hearth/email-otp-hmac-key/v1";
 
-/// Derives the email OTP HMAC key: `HMAC-SHA256(base, label)`.
-///
-/// `base` is the process's random cookie secret. The cookie secret already
-/// bounds the email OTP login flow — the MFA pending cookie is MAC'd with it — so a code issued under it
-/// lives exactly as long, and on exactly the node, as the login it belongs to.
-/// The label keeps the derived key distinct from the key it came from.
 fn derive_email_otp_hmac_key(cookie_secret: &[u8]) -> Vec<u8> {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, cookie_secret);
     ring::hmac::sign(&key, EMAIL_OTP_KEY_LABEL)
@@ -2149,11 +1720,6 @@ fn derive_email_otp_hmac_key(cookie_secret: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
-// ---------------------------------------------------------------------------
-// GET + POST /required-action/enroll-mfa
-// ---------------------------------------------------------------------------
-
-/// Rendered by `GET /required-action/enroll-mfa`.
 #[derive(Template)]
 #[template(path = "ui/required_action/enroll_mfa.html")]
 struct EnrollMfaPageTemplate {
@@ -2175,31 +1741,20 @@ struct EnrollMfaPageTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `application/x-www-form-urlencoded` body for `POST /required-action/enroll-mfa`.
 #[derive(Debug, Deserialize)]
 pub struct EnrollMfaForm {
-    /// The page's [`ra_form_token`].
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
     #[serde(default)]
     pub code: String,
 }
 
-/// Where a user stands against a pending `EnrollMfa`.
 enum EnrollMfaStatus {
-    /// Already satisfied: a passkey, or TOTP where the realm does not
-    /// require a passkey specifically.
     Satisfied,
-    /// The realm requires a passkey (TOTP does not count — audit §4.18#9),
-    /// which this page cannot register.
     NeedsPasskey,
-    /// TOTP enrolment on this page satisfies it.
     NeedsTotp,
 }
 
-/// Evaluates `EnrollMfa` for `user_id` exactly as
-/// `inject_enroll_mfa_if_needed` decides to add it. `Err(())` when a lookup
-/// fails (logged): the answer is then unknown.
 fn enroll_mfa_status(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -2232,9 +1787,6 @@ fn enroll_mfa_status(
     })
 }
 
-/// `409` for a passkey requirement this page cannot meet: it can only enrol
-/// TOTP, which would not count. Says so instead of enrolling a factor that
-/// does not satisfy the realm, or looping.
 fn passkey_required_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
     enroll_mfa_error_page(
         state,
@@ -2245,8 +1797,6 @@ fn passkey_required_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response
     )
 }
 
-/// Whether the realm lets users register passkeys (`mfa_methods` absent, or
-/// listing `webauthn` — the gate `start_webauthn_registration` applies).
 fn realm_offers_passkeys(state: &Arc<WebState>, realm: &RealmId) -> bool {
     match state.identity.get_realm(realm) {
         Ok(Some(r)) => r
@@ -2258,7 +1808,6 @@ fn realm_offers_passkeys(state: &Arc<WebState>, realm: &RealmId) -> bool {
     }
 }
 
-/// The enrol-MFA page showing only `message`, answered with `status`.
 fn enroll_mfa_error_page(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -2286,11 +1835,6 @@ fn enroll_mfa_error_page(
     super::templates::render_status(&tmpl, status)
 }
 
-/// What `GET /required-action/enroll-mfa` answers before any TOTP
-/// enrolment: `Some` when the action is already satisfied (skipped), when
-/// only a passkey will do (the registration page, or a 409 in a realm that
-/// does not offer passkeys), or when the factor lookup failed; `None` when
-/// TOTP enrolment on this page satisfies the action.
 fn enroll_mfa_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -2322,12 +1866,6 @@ fn enroll_mfa_gate(
     }
 }
 
-/// Initiates TOTP enrollment for the `EnrollMfa` required action.
-///
-/// Reads the RA session cookie to identify the user, calls `enroll_totp` to
-/// generate a fresh TOTP secret, and renders the QR code + recovery codes.
-/// Each GET generates a new pending enrollment (idempotent from the user's
-/// perspective; the previous pending secret is overwritten).
 pub async fn enroll_mfa_page(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -2409,8 +1947,6 @@ pub async fn enroll_mfa_page(
             super::templates::render(&tmpl)
         }
         Err(IdentityError::MfaAlreadyEnabled) => {
-            // TOTP was enabled between the check above and now (another tab):
-            // the action is satisfied — never redirect back to this page.
             let secure = state.is_secure_request(&headers);
             skip_satisfied_action(
                 &state,
@@ -2436,10 +1972,6 @@ pub async fn enroll_mfa_page(
     }
 }
 
-/// Verifies the TOTP code from the enrollment form and advances the RA flow.
-///
-/// On success the `EnrollMfa` action is removed from the RA token and the flow
-/// either advances to the next action or resumes OIDC / browser flow.
 #[allow(clippy::too_many_lines)]
 pub async fn enroll_mfa_submit(
     State(state): State<Arc<WebState>>,
@@ -2527,9 +2059,6 @@ pub async fn enroll_mfa_submit(
         Ok(()) => {}
     }
 
-    // Enrollment confirmed. Clear the action from the account too: an
-    // operator-set `EnrollMfa` left on it would send the user back here on
-    // every later login.
     clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa);
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
@@ -2541,7 +2070,6 @@ pub async fn enroll_mfa_submit(
     }) {
         tracing::warn!(error = %e, "enroll_mfa_submit: audit append failed");
     }
-    // The user proved the TOTP just enrolled; see `record_enrolled_factor`.
     let mut claims = claims;
     claims.record_enrolled_factor();
     let secure = state.is_secure_request(&headers);
@@ -2595,9 +2123,6 @@ mod tests {
         out
     }
 
-    // ===== realms.<name>.auth.webauthn_required (audit §4.18#9) =====
-
-    /// A realm that requires a passkey must intercept a user who has none.
     #[test]
     fn webauthn_required_realm_injects_enroll_mfa_when_no_passkey() {
         assert!(
@@ -2606,15 +2131,11 @@ mod tests {
         );
     }
 
-    /// Once the passkey exists the requirement is satisfied and the user is
-    /// not intercepted again.
     #[test]
     fn webauthn_required_realm_is_satisfied_by_a_passkey() {
         assert!(!enroll_mfa_needed(true, true));
     }
 
-    /// A realm that does not set the key keeps the previous behaviour: the
-    /// client-level and role-level rules below decide, not this one.
     #[test]
     fn webauthn_not_required_never_forces_enrolment_on_its_own() {
         assert!(!enroll_mfa_needed(false, false));
@@ -2641,8 +2162,6 @@ mod tests {
 mod email_otp_key_tests {
     use super::derive_email_otp_hmac_key;
 
-    /// The constant this used to fall back to. It is in the public source, so every digest keyed with it could be
-    /// brute-forced offline (10^6 HMACs) by anyone who could read storage.
     const OLD_PUBLIC_KEY: &[u8] = b"hearth-dev-email-otp-key-not-for-production";
 
     #[test]
@@ -2660,8 +2179,6 @@ mod email_otp_key_tests {
     }
 }
 
-/// Password fields are wiped on drop and never printed by `Debug`
-/// (GA audit L20).
 #[cfg(test)]
 mod secret_field_tests {
     use super::*;

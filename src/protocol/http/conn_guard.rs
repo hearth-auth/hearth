@@ -1,16 +1,3 @@
-//! Per-connection guards shared by every Hearth listener.
-//!
-//! GA audit 2026-09-28 B6: one unauthenticated client held every connection
-//! slot by opening sockets and never finishing a request. Two pieces here close
-//! the part of that the admission gate in [`super::limits`] cannot:
-//!
-//! 1. [`PerIpLimiter`] caps how many connections one client address may hold
-//!    at once, so a single host cannot take every slot.
-//! 2. [`FirstBytesDeadline`] closes a connection that does not send its first
-//!    bytes in time. hyper's `header_read_timeout` covers HTTP/1 header blocks,
-//!    but the automatic HTTP/1-vs-HTTP/2 detection in front of it waits for
-//!    those first bytes with no deadline of its own.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
@@ -25,28 +12,15 @@ use tokio::time::Sleep;
 
 use crate::core::TrustedProxies;
 
-/// The HTTP/2 client connection preface (RFC 9113 §3.4).
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-/// Caps concurrent connections per client address.
-///
-/// IPv4 peers are counted per address. IPv6 peers are counted per `/64`: a
-/// single host is routinely handed a whole `/64`, so a per-address count would
-/// be no cap at all. IPv4-mapped IPv6 peers count as their IPv4 address.
 pub(crate) struct PerIpLimiter {
-    /// Maximum connections per bucket; `0` disables the cap.
     max: usize,
-    /// Peers never counted — the operator's `server.trusted_proxies`,
-    /// addresses and CIDR ranges alike.
     exempt: TrustedProxies,
-    /// Live connection count per bucket. Entries are removed at zero so the
-    /// map is bounded by the number of distinct peers currently connected.
     counts: Mutex<HashMap<IpAddr, usize>>,
 }
 
 impl PerIpLimiter {
-    /// Builds a limiter allowing `max` connections per client (`0` = no cap),
-    /// with `exempt` peers never counted.
     pub(crate) fn new(max: u32, exempt: TrustedProxies) -> Arc<Self> {
         Arc::new(Self {
             max: usize::try_from(max).unwrap_or(usize::MAX),
@@ -55,9 +29,6 @@ impl PerIpLimiter {
         })
     }
 
-    /// Admits one connection from `peer`, or returns `None` when that client
-    /// already holds its allowance. The returned guard releases the slot when
-    /// dropped, so it must live as long as the connection.
     pub(crate) fn try_acquire(self: &Arc<Self>, peer: IpAddr) -> Option<PerIpGuard> {
         let peer = peer.to_canonical();
         if self.max == 0 || self.exempt.contains(peer) {
@@ -79,7 +50,6 @@ impl PerIpLimiter {
         })
     }
 
-    /// Live connections counted against `peer`'s bucket (test support).
     #[cfg(test)]
     fn count(&self, peer: IpAddr) -> usize {
         let counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -90,16 +60,11 @@ impl PerIpLimiter {
     }
 }
 
-/// The bucket a peer's connections are counted in: the same
-/// [`rate_limit_key`](crate::protocol::client_info::rate_limit_key) every
-/// per-IP request limiter uses (IPv4 per address, IPv6 per `/64`).
 fn bucket_of(peer: IpAddr) -> IpAddr {
     crate::protocol::client_info::rate_limit_key(peer)
 }
 
-/// One admitted connection's slot in a [`PerIpLimiter`]; released on drop.
 pub(crate) struct PerIpGuard {
-    /// `None` for an uncounted (exempt or uncapped) connection.
     owner: Option<Arc<PerIpLimiter>>,
     bucket: IpAddr,
 }
@@ -119,23 +84,13 @@ impl Drop for PerIpGuard {
     }
 }
 
-/// Wraps a connection so it fails with [`io::ErrorKind::TimedOut`] if the
-/// client has not sent enough to identify its protocol within `budget`.
-///
-/// The deadline disarms as soon as the bytes read so far stop matching the
-/// HTTP/2 preface (the connection is HTTP/1, whose header block hyper's own
-/// `header_read_timeout` bounds) or once the full preface has arrived (the
-/// connection is HTTP/2, whose liveness the keep-alive pings bound). After
-/// that the wrapper is a plain pass-through.
 pub(crate) struct FirstBytesDeadline<IO> {
     io: IO,
     deadline: Option<Pin<Box<Sleep>>>,
-    /// Bytes of [`H2_PREFACE`] matched so far.
     matched: usize,
 }
 
 impl<IO> FirstBytesDeadline<IO> {
-    /// Arms a `budget` deadline on `io`.
     pub(crate) fn new(io: IO, budget: Duration) -> Self {
         Self {
             io,
@@ -144,20 +99,16 @@ impl<IO> FirstBytesDeadline<IO> {
         }
     }
 
-    /// Feeds newly read bytes to the protocol sniff and disarms the deadline
-    /// once the protocol is known (or the peer closed).
     fn observe(&mut self, bytes: &[u8]) {
         if self.deadline.is_none() {
             return;
         }
         if bytes.is_empty() {
-            // EOF: nothing left to wait for.
             self.deadline = None;
             return;
         }
         for &byte in bytes {
             if H2_PREFACE.get(self.matched) != Some(&byte) {
-                // Not HTTP/2: hyper's HTTP/1 header timeout takes over.
                 self.deadline = None;
                 return;
             }
@@ -297,9 +248,6 @@ mod tests {
         TrustedProxies::parse(entries).expect("valid trusted_proxies")
     }
 
-    /// Every peer inside a trusted CIDR is exempt; one outside it is capped.
-    /// Ingress-controller pods are rescheduled onto new addresses inside the
-    /// range, and each carries every client behind it.
     #[test]
     fn peers_inside_a_trusted_cidr_are_exempt_and_peers_outside_are_capped() {
         let limiter = PerIpLimiter::new(1, exempt(&["192.0.2.0/28"]));
@@ -388,7 +336,6 @@ mod tests {
         let mut buf = [0_u8; 64];
         let n = guarded.read(&mut buf).await.expect("first bytes");
         assert!(n > 0, "the request line must be read");
-        // Past the deadline, a pending read is hyper's business, not ours.
         let pending = tokio::time::timeout(Duration::from_secs(60), guarded.read(&mut buf)).await;
         assert!(
             pending.is_err(),

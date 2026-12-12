@@ -1,38 +1,12 @@
-//! Admin first-run onboarding wizard handlers.
-//!
-//! Implements the multi-step POST/Redirect/GET wizard introduced in HEA-487.
-//! State is threaded between steps via query parameters (`?realm=`, `?invited=`,
-//! etc.); no server-side wizard session is required because all handlers are
-//! gated on `RequireAdmin`.
-//!
-//! # Routes
-//!
-//! | Method | Path | Step |
-//! |--------|------|------|
-//! | GET | `/admin/onboarding` | 1 — realm creation form |
-//! | POST | `/admin/onboarding/realm` | 1 submit — creates realm |
-//! | GET | `/admin/onboarding/app` | 2 — app registration form |
-//! | POST | `/admin/onboarding/app` | 2 submit — registers OAuth client |
-//! | GET | `/admin/onboarding/invite` | 3 — invite form |
-//! | POST | `/admin/onboarding/invite` | 3 submit — creates user + sends link |
-//! | GET | `/admin/onboarding/email` | 4 — email test form |
-//! | POST | `/admin/onboarding/email/test` | HTMX partial — test email send |
-//! | GET | `/admin/onboarding/complete` | Completion summary |
-
 use super::*;
 use crate::identity::oidc::ClientTrustLevel;
 use crate::identity::RealmConfig;
 use crate::protocol::web::themes::theme_css;
 use crate::rbac::{AssignRoleRequest, Scope as RbacScope, Subject};
 
-/// Percent-encodes a query-parameter value using `form_urlencoded`.
 fn qenc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
-
-// ---------------------------------------------------------------------------
-// Shared wizard query params
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
 pub struct WizardStepParams {
@@ -45,10 +19,6 @@ pub struct WizardStepParams {
     #[serde(default)]
     pub app: String,
 }
-
-// ---------------------------------------------------------------------------
-// Step 1 — Realm creation
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/wizard.html")]
@@ -70,10 +40,6 @@ struct WizardTemplate {
     form_theme: String,
 }
 
-/// `GET /ui/admin/onboarding` — first-run wizard landing.
-///
-/// Redirects to the dashboard when at least one realm already exists,
-/// so the wizard doesn't re-appear after completion.
 pub async fn admin_onboarding_get(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -118,7 +84,6 @@ pub struct RealmCreateForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/onboarding/realm` — creates the first realm.
 pub async fn admin_onboarding_realm_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -199,10 +164,6 @@ pub async fn admin_onboarding_realm_post(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Step 2 — OAuth application registration
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/step_app.html")]
 struct StepAppTemplate {
@@ -226,7 +187,6 @@ struct StepAppTemplate {
     form_grant_client_credentials: bool,
 }
 
-/// `GET /ui/admin/onboarding/app` — step 2: OAuth app registration form.
 pub async fn admin_onboarding_app_get(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -262,7 +222,6 @@ pub struct AppCreateWizardForm {
     pub app_name: String,
     #[serde(default)]
     pub redirect_uri: String,
-    /// "1" when the checkbox is checked, "" when absent.
     #[serde(default)]
     pub grant_authorization_code: String,
     #[serde(default)]
@@ -273,8 +232,7 @@ pub struct AppCreateWizardForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/onboarding/app` — creates the OAuth application.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_onboarding_app_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -350,7 +308,6 @@ pub async fn admin_onboarding_app_post(
         access_token_authorization: crate::identity::AccessTokenAuthorization::Embedded,
         jwks: None,
         jwks_uri: None,
-        // Administrative default (EdDSA); editable afterwards (task 26.55).
         id_token_signed_response_alg: None,
         dpop_bound_access_tokens: false,
         mfa_required: None,
@@ -399,10 +356,6 @@ pub async fn admin_onboarding_app_post(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Step 3 — Invite first admin
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/step_invite.html")]
 struct StepInviteTemplate {
@@ -424,7 +377,6 @@ struct StepInviteTemplate {
     available_roles: Vec<String>,
 }
 
-/// `GET /ui/admin/onboarding/invite` — step 3: invite form.
 pub async fn admin_onboarding_invite_get(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -466,8 +418,7 @@ pub struct InviteWizardForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/onboarding/invite` — creates a user and sends a setup link.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_onboarding_invite_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -515,7 +466,6 @@ pub async fn admin_onboarding_invite_post(
         None => return handlers_common::not_found("Realm not found"),
     };
 
-    // Create user with no password; they will set it via the reset link.
     let user = match state.identity.create_user(
         &realm_id,
         &crate::identity::CreateUserRequest {
@@ -548,9 +498,6 @@ pub async fn admin_onboarding_invite_post(
         }
     };
 
-    // Assign RBAC role when "admin" is selected. All RBAC failures are
-    // surfaced to the operator via the UI — silently swallowing them would
-    // leave the invited user with no admin role and no way to detect it.
     if role == "admin" {
         macro_rules! rbac_err {
             ($msg:expr) => {
@@ -606,7 +553,6 @@ pub async fn admin_onboarding_invite_post(
         }
     }
 
-    // Issue a password reset token so the invited user can set their password.
     let base_url = state
         .config
         .as_ref()
@@ -620,15 +566,6 @@ pub async fn admin_onboarding_invite_post(
             qenc(&realm_name),
             token
         );
-        // `reset_url` carries a live, single-use password-reset token — a
-        // bearer-equivalent credential for the realm administrator this step
-        // is creating. `src/protocol/redact.rs` names `reset_url` as a field
-        // that MUST always be wrapped, and the sibling site in
-        // `web/handlers.rs` (the no-transport arm of `forgot_password`) does
-        // wrap it. This one did not, so every run of the onboarding wizard
-        // wrote an account-takeover credential into the operator log, where
-        // it outlives the token's own expiry in whatever aggregator collects
-        // it (task 23.12; audit §4.14 did not reach this site).
         tracing::warn!(
             reset_url = %crate::protocol::redact::Redact(&reset_url),
             invited = %crate::identity::email::mask_email_address(&email),
@@ -668,10 +605,6 @@ pub async fn admin_onboarding_invite_post(
     .into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Step 4 — Email transport test
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/step_email.html")]
 struct StepEmailTemplate {
@@ -691,7 +624,6 @@ struct StepEmailTemplate {
     admin_email: String,
 }
 
-/// `GET /ui/admin/onboarding/email` — step 4: email test form.
 pub async fn admin_onboarding_email_get(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -736,9 +668,6 @@ struct EmailTestResultTemplate {
     message: String,
 }
 
-/// `POST /ui/admin/onboarding/email/test` — HTMX partial: sends a test email.
-///
-/// Uses `spawn_blocking` because SMTP/HTTP transports are synchronous.
 pub async fn admin_onboarding_email_test_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -795,10 +724,6 @@ pub async fn admin_onboarding_email_test_post(
     render(&EmailTestResultTemplate { success, message })
 }
 
-// ---------------------------------------------------------------------------
-// Completion
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/complete.html")]
 struct CompleteTemplate {
@@ -820,7 +745,6 @@ struct CompleteTemplate {
     invited_email: Option<String>,
 }
 
-/// `GET /ui/admin/onboarding/complete` — wizard completion summary.
 pub async fn admin_onboarding_complete_get(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -869,13 +793,6 @@ pub async fn admin_onboarding_complete_get(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Private helpers
-// ---------------------------------------------------------------------------
-
-/// Resolves a realm slug to a `RealmId` by scanning the first page of realms.
-///
-/// On a fresh install there are ≤ 5 realms, so a linear scan is fine.
 fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> {
     let page = state
         .identity
@@ -887,7 +804,6 @@ fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> 
         .map(|r| r.id().clone())
 }
 
-/// Returns a short label for the currently configured email transport.
 fn email_transport_name(state: &WebState) -> String {
     if state.email.is_none() {
         return "none".to_string();
@@ -911,7 +827,6 @@ fn email_transport_name(state: &WebState) -> String {
         .to_string()
 }
 
-/// Maps identity-layer errors to user-visible messages (no internal detail).
 fn friendly_identity_error(e: &crate::identity::IdentityError) -> String {
     match e {
         crate::identity::IdentityError::DuplicateRealmName => {

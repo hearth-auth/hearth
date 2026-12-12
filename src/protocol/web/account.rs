@@ -1,23 +1,3 @@
-//! Axum handlers for the `/ui/account/*` self-service surface.
-//!
-//! Scope: signed-in users managing their own account. Each handler
-//! requires a valid [`super::auth::UiSession`] — no admin role is
-//! needed. Mutations go through [`IdentityEngine`] with audit trails
-//! appended for every password change.
-//!
-//! # Routes covered here
-//!
-//! * `GET  /ui/account` — account index (password form, MFA state,
-//!   passkey listing, links to sessions).
-//! * `POST /ui/account/password` — change password.
-//! * `GET  /ui/account/totp` — MFA enrol/disable page.
-//! * `POST /ui/account/totp/activate` — verify the pending TOTP code
-//!   and enable MFA.
-//! * `POST /ui/account/totp/disable` — disable MFA.
-//!
-//! Passkey enrolment and session management live alongside in later
-//! additions to this module.
-
 use std::sync::Arc;
 
 use askama::Template;
@@ -43,23 +23,13 @@ use super::handlers_common;
 use super::templates::{render, Flash};
 use super::WebState;
 
-// ---------------------------------------------------------------------------
-// Account index
-// ---------------------------------------------------------------------------
-
-/// Template rendered by `GET /ui/account` and by POST handlers that
-/// re-render the index with a flash message.
 #[derive(Template)]
 #[template(path = "ui/account/index.html")]
-#[allow(clippy::struct_excessive_bools)] // layout/chrome flags are unavoidable here
+#[allow(clippy::struct_excessive_bools)]
 struct AccountIndexTemplate {
-    /// Change-password form error (for inline display above the form).
     password_error: Option<String>,
-    /// Whether MFA is currently enabled on the signed-in user.
     mfa_enabled: bool,
-    /// Registered `WebAuthn` / passkey credentials for the current user.
     passkey_credentials: Vec<PasskeyRow>,
-    // Chrome/layout fields.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -73,17 +43,10 @@ struct AccountIndexTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// A row in the passkey credentials table on the account page.
 struct PasskeyRow {
-    /// Base64url-encoded credential ID (used in delete/rename form actions).
     id_b64url: String,
-    /// User-supplied name, or empty string when none is set.
-    /// Passed to the template as a `data-initial-name` attribute; Askama HTML-escapes it
-    /// and `dataset` decodes it, so no manual quoting or JSON-encoding is needed.
     name_display: String,
-    /// COSE algorithm identifier (e.g. -7 = ES256).
     algorithm: i64,
-    /// Whether this is a discoverable (resident key) credential.
     discoverable: bool,
 }
 
@@ -118,7 +81,6 @@ impl AccountIndexTemplate {
     }
 }
 
-/// Renders the `My Account` page for the signed-in user.
 pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
     let mfa_enabled = state
         .identity
@@ -141,29 +103,18 @@ pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSessio
     render(&tmpl)
 }
 
-// ---------------------------------------------------------------------------
-// Change password
-// ---------------------------------------------------------------------------
-
-/// `application/x-www-form-urlencoded` body for `POST /ui/account/password`.
 #[derive(Deserialize)]
 pub struct ChangePasswordForm {
-    /// Current password (verified before applying the change).
     #[serde(default)]
     pub current_password: FormSecret,
-    /// New password (minimum length is enforced by the identity engine).
     #[serde(default)]
     pub new_password: FormSecret,
-    /// Client-side confirmation of the new password. Must match.
     #[serde(default)]
     pub confirm_password: FormSecret,
-    /// CSRF double-submit token (matches the `hearth_ui_csrf` cookie).
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// Redacts every field: all three are passwords and the fourth is the CSRF
-/// token (GA audit L20).
 impl std::fmt::Debug for ChangePasswordForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChangePasswordForm")
@@ -175,10 +126,6 @@ impl std::fmt::Debug for ChangePasswordForm {
     }
 }
 
-/// Handles `POST /ui/account/password`.
-///
-/// On success: re-renders the index with a success flash.
-/// On failure: re-renders the index with an inline error above the form.
 pub async fn account_change_password(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -189,8 +136,6 @@ pub async fn account_change_password(
         return resp;
     }
 
-    // Client-side mismatch check comes before any engine call so we
-    // don't exercise the password verifier needlessly.
     if *form.new_password != *form.confirm_password {
         return render_with_password_error(
             &state,
@@ -202,16 +147,9 @@ pub async fn account_change_password(
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
     let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
 
-    // Change-password performs *two* Argon2id ops (verify current + hash new),
-    // so route it through the shared KDF admission gate (HEA-1891 / F3) instead
-    // of running inline on the async worker. This bounds the peak-memory
-    // contribution of a change-password flood the same way login is bounded and
-    // moves the blocking hash off the runtime thread.
     let identity = state.identity.clone();
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
-    // A system-realm operator draws from the admin-reserved pool, as at the
-    // console login and every other operator step-up (GA sweep 4).
     let change_result = match crate::identity::gate_for_realm(&session.realm_id)
         .run(move || identity.change_password(&realm_id, &user_id, &current, &new_pw))
         .await
@@ -239,7 +177,6 @@ pub async fn account_change_password(
 
     match change_result {
         Ok(()) => {
-            // Audit the change (best-effort — never block the response).
             if let Err(e) = audit_password_changed(&state, &session) {
                 tracing::warn!(error = %e, "account password change audit append failed");
             }
@@ -248,8 +185,6 @@ pub async fn account_change_password(
         Err(IdentityError::InvalidCredential { .. }) => {
             render_with_password_error(&state, &session, "Current password is incorrect.")
         }
-        // The account's login lockout refused the current password before it
-        // was checked (GA sweep 4): say so, and when to come back.
         Err(IdentityError::RateLimited) => locked_page(
             render_with_password_error(&state, &session, LOCKED_MESSAGE),
             crate::identity::password_retry_after(
@@ -268,19 +203,11 @@ pub async fn account_change_password(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Redirect used by the top-level layout after any mutation. Kept
-/// private because handlers always want the PRG pattern only after
-/// success — failure re-renders inline.
 #[allow(dead_code)]
 fn redirect_to_account() -> Response {
     Redirect::to("/ui/account").into_response()
 }
 
-/// Renders the account index with an inline password-form error.
 fn render_with_password_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> Response {
     let mfa_enabled = state
         .identity
@@ -303,7 +230,6 @@ fn render_with_password_error(state: &Arc<WebState>, session: &UiSession, msg: &
     render(&tmpl)
 }
 
-/// Renders the account index with a flash banner (used on success).
 fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Flash) -> Response {
     let mfa_enabled = state
         .identity
@@ -326,8 +252,6 @@ fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Flash) -
     render(&tmpl)
 }
 
-/// Appends a `credential.changed` event to the audit log. The event
-/// is best-effort — failure is logged and does not fail the response.
 fn audit_password_changed(
     state: &Arc<WebState>,
     session: &UiSession,
@@ -344,15 +268,6 @@ fn audit_password_changed(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// QR code helper
-// ---------------------------------------------------------------------------
-
-/// Renders the given `otpauth://` URI as an inline SVG QR code.
-///
-/// Returns an empty string on error (the template falls back to showing
-/// only the manual secret). This is a presentation concern and belongs
-/// in the protocol layer — the identity engine only produces the URI.
 pub fn generate_qr_svg(provisioning_uri: &str) -> String {
     if provisioning_uri.is_empty() {
         return String::new();
@@ -372,34 +287,17 @@ pub fn generate_qr_svg(provisioning_uri: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// TOTP / MFA enrolment
-// ---------------------------------------------------------------------------
-
-/// Template rendered by `GET /ui/account/totp`.
-///
-/// When MFA is already enabled the template shows a disable form; when
-/// it is not, the enrolment copy (secret, recovery codes, activation
-/// form) is displayed.
 #[derive(Template)]
 #[template(path = "ui/account/totp.html")]
-#[allow(clippy::struct_excessive_bools)] // layout/chrome flags are unavoidable here
+#[allow(clippy::struct_excessive_bools)]
 struct TotpEnrollTemplate {
-    /// Whether MFA is currently enabled.
     mfa_enabled: bool,
-    /// Base32-encoded pending secret (only meaningful when `!mfa_enabled`).
     secret_base32: String,
-    /// `otpauth://` URI for authenticator apps (only when `!mfa_enabled`).
     provisioning_uri: String,
-    /// Inline SVG of the QR code encoding `provisioning_uri` (empty on error/disabled).
     qr_svg: String,
-    /// Plaintext recovery codes shown once (only when `!mfa_enabled`).
     recovery_codes: Vec<String>,
-    /// Inline error shown above the activation form (e.g. "Invalid code").
     activation_error: Option<String>,
-    /// Inline error shown on the disable / regenerate form (e.g. "Invalid authentication code").
     disable_error: Option<String>,
-    // Chrome/layout fields.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -450,13 +348,6 @@ impl TotpEnrollTemplate {
     }
 }
 
-/// `GET /ui/account/totp`.
-///
-/// If MFA is already enabled, renders the disable form. Otherwise
-/// generates a fresh pending enrolment (secret + recovery codes) and
-/// shows the scan-and-activate flow. Note that refreshing the page
-/// rotates the pending secret — the user should complete enrolment
-/// within a single session.
 pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
     let admin = super::handlers::is_admin(&state, &session);
     let enabled = state
@@ -557,21 +448,16 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
     }
 }
 
-/// `application/x-www-form-urlencoded` body for `POST /ui/account/totp/activate`.
 #[derive(Deserialize)]
 pub struct ActivateTotpForm {
-    /// Current TOTP code from the authenticator app.
     #[serde(default)]
     pub code: String,
-    /// CSRF double-submit token.
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    /// Current account password — step-up credential required before activating MFA.
     #[serde(default)]
     pub password: FormSecret,
 }
 
-/// `POST /ui/account/totp/activate`.
 pub async fn totp_activate(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -582,19 +468,15 @@ pub async fn totp_activate(
         return resp;
     }
 
-    // Step-up: require current password before allowing MFA enrollment.
     let password = CleartextPassword::from_string(form.password.trim().to_string());
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
-    // Step-up password verify is an Argon2id op — route it through the shared
-    // KDF admission gate (HEA-1891 / F3) rather than an ungated spawn_blocking.
-    // A system-realm operator draws from the admin-reserved pool (GA sweep 4).
     let pw_result = crate::identity::gate_for_realm(&session.realm_id)
         .run(move || identity.verify_password(&realm_id, &user_id, &password))
         .await;
     match pw_result {
-        Ok(Ok(true)) => {} // password correct, proceed
+        Ok(Ok(true)) => {}
         Ok(Err(IdentityError::RateLimited)) => {
             return locked_page(
                 render_totp_error(&state, &session, LOCKED_MESSAGE),
@@ -655,11 +537,7 @@ pub async fn totp_activate(
         Err(IdentityError::InvalidMfaCode) => {
             render_totp_error(&state, &session, "Invalid authentication code.")
         }
-        Err(IdentityError::MfaNotEnabled) => {
-            // The pending secret was cleared somehow — send the user
-            // back to the enrol page to start a fresh ceremony.
-            Redirect::to("/ui/account/totp").into_response()
-        }
+        Err(IdentityError::MfaNotEnabled) => Redirect::to("/ui/account/totp").into_response(),
         Err(IdentityError::MfaAlreadyEnabled) => Redirect::to("/ui/account").into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "verify_totp_enrollment failed");
@@ -668,19 +546,14 @@ pub async fn totp_activate(
     }
 }
 
-/// `application/x-www-form-urlencoded` body for `POST /ui/account/totp/disable`
-/// and `POST /ui/account/totp/regenerate-codes`.
 #[derive(Deserialize)]
 pub struct DisableTotpForm {
-    /// CSRF double-submit token.
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    /// Current TOTP code — step-up credential required before disabling MFA or regenerating codes.
     #[serde(default)]
     pub current_totp_code: String,
 }
 
-/// `POST /ui/account/totp/disable`.
 pub async fn totp_disable(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -690,7 +563,6 @@ pub async fn totp_disable(
         return resp;
     }
 
-    // Step-up: require current TOTP code before allowing MFA to be disabled.
     let code = form.current_totp_code.trim().to_string();
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
@@ -698,7 +570,7 @@ pub async fn totp_disable(
     let totp_result =
         tokio::task::spawn_blocking(move || identity.verify_totp(&realm_id, &user_id, &code)).await;
     match totp_result {
-        Ok(Ok(())) => {} // code correct, proceed
+        Ok(Ok(())) => {}
         Ok(Err(IdentityError::RateLimited)) => {
             return locked_page(
                 render_disable_error(&state, &session, LOCKED_MESSAGE),
@@ -743,11 +615,6 @@ pub async fn totp_disable(
     }
 }
 
-/// `GET /ui/account/totp/recovery-codes.txt`
-///
-/// Serves the pending plaintext recovery codes as a downloadable text file.
-/// Only available during the enrollment window (before the codes are hashed).
-/// Returns 404 if MFA is already enabled or no enrollment is pending.
 pub async fn totp_download_recovery_codes(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -778,10 +645,6 @@ pub async fn totp_download_recovery_codes(
         .unwrap_or_else(|_| super::handlers_common::not_found("error"))
 }
 
-/// `POST /ui/account/totp/regenerate-codes`
-///
-/// Generates a new set of recovery codes for an already-enrolled user,
-/// invalidating any existing codes. Shows the new codes once.
 pub async fn totp_regenerate_codes(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -791,7 +654,6 @@ pub async fn totp_regenerate_codes(
         return resp;
     }
 
-    // Step-up: require current TOTP code before regenerating recovery codes.
     let code = form.current_totp_code.trim().to_string();
     let realm_id_v = session.realm_id.clone();
     let user_id_v = session.user_id.clone();
@@ -800,7 +662,7 @@ pub async fn totp_regenerate_codes(
         tokio::task::spawn_blocking(move || identity_v.verify_totp(&realm_id_v, &user_id_v, &code))
             .await;
     match totp_result {
-        Ok(Ok(())) => {} // code correct, proceed
+        Ok(Ok(())) => {}
         Ok(Err(IdentityError::RateLimited)) => {
             return locked_page(
                 render_disable_error(&state, &session, LOCKED_MESSAGE),
@@ -864,25 +726,14 @@ pub async fn totp_regenerate_codes(
         state.product_name.clone(),
         state.logo_url.clone(),
     );
-    // Render in "codes only" mode: mfa_enabled = false shows the enrollment
-    // form but we pass empty secret/uri so only the recovery codes section
-    // is meaningful. The template's activate form is a no-op here since the
-    // user is already enrolled.
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
 }
 
-/// Re-renders the TOTP disable / regenerate page with an inline error.
-/// Used when the step-up TOTP verification fails on the MFA-enabled form.
-/// What a console step-up page says when the account is locked out.
 const LOCKED_MESSAGE: &str =
     "Too many failed attempts. Your account is locked for a few minutes; try again later.";
 
-/// Marks a re-rendered step-up page as a lockout: `429 Too Many Requests`
-/// with `Retry-After`, as every step-up surface answers a locked account
-/// (GA sweep 4). The page used to say the code or password was wrong, with
-/// `200`, although it was never checked.
 fn locked_page(mut page: Response, retry_after: std::time::Duration) -> Response {
     *page.status_mut() = StatusCode::TOO_MANY_REQUESTS;
     crate::protocol::step_up::set_retry_after(&mut page, retry_after);
@@ -909,9 +760,6 @@ fn render_disable_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -
     render(&tmpl)
 }
 
-/// Re-renders the TOTP enrolment page with an inline error above the
-/// activation form. Used when activation fails without restarting the
-/// ceremony.
 fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> Response {
     let admin = super::handlers::is_admin(state, session);
     let enabled = state
@@ -919,16 +767,10 @@ fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> R
         .mfa_enabled(&session.realm_id, &session.user_id)
         .unwrap_or(false);
 
-    // When enabled = true the activation form is not shown; fall through
-    // to render_disable_error so the error surface is correct.
     if enabled {
         return render_disable_error(state, session, msg);
     }
 
-    // Reload the pending enrollment state so the QR code, secret, and
-    // recovery codes stay visible after a failed activation attempt.
-    // Regenerating would invalidate the user's already-scanned QR, so
-    // we read back what was stored by enroll_totp.
     let secret_base32 = state
         .identity
         .load_pending_totp_secret(&session.realm_id, &session.user_id)
@@ -971,8 +813,6 @@ fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> R
     render(&tmpl)
 }
 
-/// Appends a `credential.changed` event with an `op` metadata field
-/// distinguishing MFA enable/disable. Best-effort — failure is logged.
 fn audit_mfa_event(
     state: &Arc<WebState>,
     session: &UiSession,
@@ -990,11 +830,6 @@ fn audit_mfa_event(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Passkey / WebAuthn management
-// ---------------------------------------------------------------------------
-
-/// Loads the current user's `WebAuthn` credentials as template rows.
 fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<PasskeyRow> {
     state
         .identity
@@ -1013,13 +848,6 @@ fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<PasskeyR
         .collect()
 }
 
-/// Maps a failed step-up to its JSON wire response.
-///
-/// `403 step_up_required` when the proof is absent or wrong. `503` with
-/// `Retry-After` when the KDF admission gate shed the password verification —
-/// the caller may retry, so it MUST NOT read as a credential failure. `429`
-/// with `Retry-After` when the account is locked out
-/// ([`crate::protocol::step_up::locked_json_response`], GA sweep 4).
 fn step_up_error_response(error: &StepUpError) -> Response {
     use axum::Json;
     match error {
@@ -1051,13 +879,6 @@ fn step_up_error_response(error: &StepUpError) -> Response {
     }
 }
 
-/// `POST /ui/account/passkeys/step-up-begin` — mints an authentication
-/// challenge for the signed-in user so an already-enrolled passkey can serve
-/// as the step-up proof on `register-begin`.
-///
-/// Returns the challenge and the account's credential IDs. It issues no
-/// session and enrols nothing; the assertion it leads to is only ever read as
-/// a step-up proof.
 pub async fn passkey_step_up_begin(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -1095,10 +916,6 @@ pub async fn passkey_step_up_begin(
         .map(|row| serde_json::json!({ "type": "public-key", "id": row.id_b64url }))
         .collect();
 
-    // Read the realm's policy rather than hard-coding "preferred" (task 26.4).
-    // Completion already enforces the realm setting, so a realm that requires
-    // user verification used to fail the ceremony at the end instead of
-    // prompting for it at the start.
     let user_verification = state
         .identity
         .get_realm(&session.realm_id)
@@ -1117,14 +934,6 @@ pub async fn passkey_step_up_begin(
     .into_response()
 }
 
-/// `POST /ui/account/passkeys/register-begin` — verifies the step-up proof,
-/// then starts a `WebAuthn` registration ceremony and returns the challenge
-/// as JSON.
-///
-/// The session cookie alone is one factor. Enrolling a passkey with it would
-/// turn a stolen session into a permanent credential, so the body MUST carry a
-/// step-up proof (audit 2026-08-28 §4.18#2). See
-/// [`crate::identity::step_up`] for the accepted proofs.
 pub async fn passkey_register_begin(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -1136,7 +945,6 @@ pub async fn passkey_register_begin(
     use axum::Json;
     use base64::Engine as _;
 
-    // Pin RP ID to the configured public origin (strip scheme and port).
     let origin = state.public_origin_str(&headers);
     let rp_id = origin
         .trim_start_matches("https://")
@@ -1157,7 +965,6 @@ pub async fn passkey_register_begin(
         return step_up_error_response(&e);
     }
 
-    // Read per-realm WebAuthn policy (fall back to safe defaults).
     let (resident_key, user_verification) = state
         .identity
         .get_realm(&session.realm_id)
@@ -1198,8 +1005,8 @@ pub async fn passkey_register_begin(
                     "displayName": session.user_email,
                 },
                 "pubKeyCredParams": [
-                    { "type": "public-key", "alg": -7 },   // ES256
-                    { "type": "public-key", "alg": -257 }, // RS256
+                    { "type": "public-key", "alg": -7 },
+                    { "type": "public-key", "alg": -257 },
                 ],
                 "authenticatorSelection": {
                     "residentKey": resident_key,
@@ -1225,24 +1032,16 @@ pub async fn passkey_register_begin(
     }
 }
 
-/// JSON body from the browser `WebAuthn` registration completion.
 #[derive(Debug, Deserialize)]
 pub struct PasskeyRegisterCompleteBody {
-    /// Base64url-encoded `clientDataJSON` from the authenticator.
     pub client_data_json: String,
-    /// Base64url-encoded `attestationObject` from the authenticator.
     pub attestation_object: String,
-    /// User-supplied name for this credential (e.g. "MacBook Touch ID").
     #[serde(default)]
     pub name: Option<String>,
-    /// The credential's `getClientExtensionResults()`; the realm's
-    /// attestation policy reads `largeBlob.supported` from it.
     #[serde(default)]
     pub client_extension_results: crate::identity::ClientExtensionResults,
 }
 
-/// `POST /ui/account/passkeys/register-complete` — completes the
-/// `WebAuthn` registration ceremony and stores the credential.
 pub async fn passkey_register_complete(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -1264,7 +1063,6 @@ pub async fn passkey_register_complete(
         return (StatusCode::BAD_REQUEST, "Invalid attestation_object").into_response();
     };
 
-    // Pin origin to the configured public origin (L5).
     let origin = state.public_origin_str(&headers);
 
     match state.identity.complete_webauthn_registration(
@@ -1273,11 +1071,10 @@ pub async fn passkey_register_complete(
         &client_data_json,
         &attestation_object,
         &origin,
-        true, // discoverable
+        true,
         &body.client_extension_results,
     ) {
         Ok(cred) => {
-            // Apply user-supplied name if provided.
             if let Some(ref name) = body.name {
                 let trimmed = name.trim();
                 if !trimmed.is_empty() {
@@ -1303,24 +1100,17 @@ pub async fn passkey_register_complete(
     }
 }
 
-/// `application/x-www-form-urlencoded` body for passkey deletion.
 #[derive(Debug, Deserialize)]
 pub struct DeletePasskeyForm {
-    /// CSRF double-submit token.
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    /// Step-up secret: the account password, or a 6-digit authenticator code
-    /// (the password floor is 12 characters, so the two never collide).
     #[serde(default)]
     pub step_up_secret: Option<crate::core::FormSecret>,
-    /// Step-up assertion from an enrolled passkey, as the JSON object the
-    /// enrolment endpoint takes under `assertion` (filled by `passkey.js`).
     #[serde(default)]
     pub step_up_assertion: Option<String>,
 }
 
 impl DeletePasskeyForm {
-    /// The step-up proof the form carries (GA audit 3 D-6).
     fn step_up(&mut self) -> StepUpProofBody {
         let secret = self.step_up_secret.take();
         let (password, totp_code) = match secret {
@@ -1340,20 +1130,11 @@ impl DeletePasskeyForm {
     }
 }
 
-/// Whether a step-up secret is a 6-digit authenticator code.
 fn is_totp_code(secret: &str) -> bool {
     let secret = secret.trim();
     secret.len() == 6 && secret.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `POST /ui/account/passkeys/:cred_id/delete` — revokes the user's
-/// own passkey credential.
-///
-/// Like enrolment, removal needs a step-up proof beyond the session cookie —
-/// the password, a current TOTP code, or an assertion from an enrolled passkey
-/// (GA audit 3 D-6); otherwise a hijacked session strips the account's
-/// phishing-resistant factor. A missing or wrong proof answers
-/// `403 step_up_required` and removes nothing.
 pub async fn passkey_delete(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -1402,16 +1183,12 @@ pub async fn passkey_delete(
     Redirect::to("/ui/account").into_response()
 }
 
-/// JSON body for passkey rename.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenamePasskeyBody {
-    /// New display name for the credential.
     pub name: String,
 }
 
-/// `POST /ui/account/passkeys/:cred_id/rename` — sets a display name on a
-/// passkey credential owned by the current user.
 pub async fn passkey_rename(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -1441,35 +1218,19 @@ pub async fn passkey_rename(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Self-service session management
-// ---------------------------------------------------------------------------
-
-/// A single row rendered on the "My Sessions" page.
 struct AccountSessionRow {
-    /// UUID (string form) — used in form action URLs.
     id: String,
-    /// Best-effort device descriptor (browser + OS, e.g., "Chrome, macOS").
     device_label: String,
-    /// Client IP (or em-dash if unknown).
     ip_address: String,
-    /// Human-readable creation timestamp.
     created_at: String,
-    /// ISO-8601 creation timestamp for `<time datetime>`.
     created_at_iso: String,
-    /// Human-readable last-refreshed timestamp (same as created on fresh sessions).
     last_active: String,
-    /// ISO-8601 last-refreshed timestamp for `<time datetime>`.
     last_active_iso: String,
-    /// Human-readable expiration timestamp.
     expires_at: String,
-    /// ISO-8601 expiration timestamp for `<time datetime>`.
     expires_at_iso: String,
-    /// `true` iff this row matches the session that made the current request.
     is_current: bool,
 }
 
-/// Template rendered by `GET /ui/account/sessions`.
 #[derive(Template)]
 #[template(path = "ui/account/sessions.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -1513,7 +1274,6 @@ impl AccountSessionsTemplate {
     }
 }
 
-/// `GET /ui/account/sessions` — lists the signed-in user's active sessions.
 pub async fn sessions_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
     let rows = load_session_rows(&state, &session);
     let admin = super::handlers::is_admin(&state, &session);
@@ -1529,21 +1289,12 @@ pub async fn sessions_index(State(state): State<Arc<WebState>>, session: UiSessi
     render(&tmpl)
 }
 
-/// CSRF-only form body for session revocation endpoints.
 #[derive(Debug, Deserialize)]
 pub struct RevokeSessionForm {
-    /// CSRF double-submit token.
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/account/sessions/{sid}/revoke` — revokes a single session
-/// belonging to the signed-in user.
-///
-/// The target session id is parsed from the path and must belong to the
-/// authenticated user — otherwise the handler returns 404 to avoid
-/// leaking session-id existence across users. Revoking the *current*
-/// session clears both UI cookies and redirects to `/ui/login`.
 pub async fn revoke_session(
     State(state): State<Arc<WebState>>,
     headers: axum::http::HeaderMap,
@@ -1560,9 +1311,6 @@ pub async fn revoke_session(
     };
     let target = SessionId::new(uuid);
 
-    // Ownership check: fetch the target and confirm it belongs to the
-    // authenticated user. Returning 404 (rather than 403) hides whether
-    // a given session id even exists in the realm.
     let target_session = match state.identity.get_session(&session.realm_id, &target) {
         Ok(Some(s)) if s.user_id() == &session.user_id => s,
         Ok(_) => return handlers_common::not_found("Session not found"),
@@ -1596,10 +1344,6 @@ pub async fn revoke_session(
     }
 }
 
-/// `POST /ui/account/sessions/revoke-others` — revokes every session
-/// belonging to the signed-in user *except* the one that made this
-/// request. Pages through `list_sessions_by_user` to cover users with
-/// more sessions than fit in a single page.
 pub async fn revoke_other_sessions(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -1647,11 +1391,6 @@ pub async fn revoke_other_sessions(
     Redirect::to("/ui/account/sessions").into_response()
 }
 
-/// Appends a `SessionRevoked` audit event for a self-service revocation.
-///
-/// The `metadata.via` field is set to `"self"` so operators can
-/// distinguish user-initiated revocations from admin-initiated ones
-/// (which emit `metadata.via == "ui"`).
 fn audit_self_session_revoke(
     state: &Arc<WebState>,
     session: &UiSession,
@@ -1676,8 +1415,6 @@ fn audit_self_session_revoke(
     }
 }
 
-/// Loads the signed-in user's active sessions into template rows,
-/// flagging the row whose id matches the current request's session.
 fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<AccountSessionRow> {
     let mut out = Vec::new();
     let batch = crate::core::MAX_PAGE_LIMIT;
@@ -1728,8 +1465,6 @@ fn format_ts(ts: Timestamp) -> String {
     super::format_ts(ts)
 }
 
-/// Password fields are wiped on drop and never printed by `Debug`
-/// (GA audit L20).
 #[cfg(test)]
 mod secret_field_tests {
     use super::*;
@@ -1751,8 +1486,6 @@ mod secret_field_tests {
 
     #[test]
     fn activate_totp_form_password_is_zeroized() {
-        // `ActivateTotpForm` implements no `Debug` at all, so only the wipe
-        // needs pinning.
         let form: ActivateTotpForm =
             serde_urlencoded::from_str("code=123456&password=CANARY-pw").expect("form parses");
         assert_zeroize_on_drop(&form.password);

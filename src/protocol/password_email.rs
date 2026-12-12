@@ -1,12 +1,3 @@
-//! The password email an administrator sends a user (OpenSpec
-//! `password-email`): the `welcome` email with a set-password link for a user
-//! with no password, the reset email for a user with one.
-//!
-//! The admin API (`POST /admin/users/{id}/password-email`) and the console's
-//! "Send reset email" and bulk "Send invite" actions share this path. It
-//! sends on the request path, because the caller needs to know whether the
-//! email left.
-
 use std::fmt;
 
 use crate::abuse::runtime::AbuseGuards;
@@ -16,18 +7,12 @@ use crate::identity::email::{EmailError, EmailService};
 use crate::identity::{IdentityEngine, IdentityError, PasswordEmailKind};
 use crate::protocol::outbound_email::{admit, EmailFlow};
 
-/// Why no password email was sent. It never carries the link token.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PasswordEmailError {
-    /// No email transport is configured.
     NoTransport,
-    /// An outbound email cap (A-4 or A-50) refused the send.
     OutboundCap,
-    /// The identity layer refused the request: an unknown user, a realm
-    /// without password sign-in, or the per-address reset limit.
     Identity(IdentityError),
-    /// The transport refused the message. The link exists but did not leave.
     Delivery(EmailError),
 }
 
@@ -44,16 +29,6 @@ impl fmt::Display for PasswordEmailError {
 
 impl std::error::Error for PasswordEmailError {}
 
-/// Issues the user's password link and emails it. Returns the kind of email
-/// sent.
-///
-/// `base_url` is the public origin of the realm's reset page, with no
-/// trailing slash.
-///
-/// # Errors
-///
-/// See [`PasswordEmailError`]. The checks run in this order: transport,
-/// user, outbound caps, then the identity layer's own checks.
 pub fn send_password_email(
     identity: &dyn IdentityEngine,
     email: Option<&EmailService>,
@@ -73,8 +48,6 @@ pub fn send_password_email(
         .map_err(PasswordEmailError::Identity)?
         .ok_or(PasswordEmailError::Identity(IdentityError::UserNotFound))?;
 
-    // A-4 + A-50: checked before the link exists, so a refused send does not
-    // supersede the user's earlier link.
     if !admit(
         guards,
         audit,

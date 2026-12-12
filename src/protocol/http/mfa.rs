@@ -1,5 +1,3 @@
-//! TOTP / WebAuthn / passkey and magic-link endpoints.
-
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -23,7 +21,6 @@ use super::{
     resolve_realm_by_name, AppState,
 };
 
-/// Registers WebAuthn and magic-link routes.
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
@@ -60,13 +57,6 @@ fn b64_encode(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(data)
 }
 
-/// Maps a failed step-up to its wire response.
-///
-/// `403 step_up_required` when the proof is absent or wrong. `503` with
-/// `Retry-After` when the KDF admission gate shed the password verification —
-/// the caller may retry, so it MUST NOT read as a credential failure. `429`
-/// with `Retry-After` when the account is locked out
-/// ([`crate::protocol::step_up::locked_json_response`], GA sweep 4).
 fn step_up_error_response(error: &StepUpError) -> impl IntoResponse {
     match error {
         StepUpError::Overloaded { retry_after } => (
@@ -97,21 +87,8 @@ fn step_up_error_response(error: &StepUpError) -> impl IntoResponse {
     }
 }
 
-/// Derives the server-pinned `WebAuthn` origin and RP ID from the configured
-/// OIDC issuer, mirroring the browser path's L5 hardening in
-/// [`crate::protocol::web`].
-///
-/// The `origin` (compared against `clientDataJSON.origin`) and the `rp_id`
-/// (whose SHA-256 is compared against `authenticatorData.rpIdHash`) are the two
-/// controls that make `WebAuthn` phishing-resistant. They MUST come from server
-/// configuration — never from the attacker-controlled request body — otherwise
-/// both comparisons become self-referential no-ops (HEA-2025, CWE-346).
-///
-/// Returns `(origin, rp_id)`, e.g. `("https://auth.example.com", "auth.example.com")`.
 fn pinned_origin_and_rp_id(state: &AppState) -> (String, String) {
     let issuer = state.identity.oidc_discovery().issuer;
-    // Strip any path component to obtain the bare origin (scheme://authority),
-    // matching `resolve_public_origin` on the web path.
     let origin = match issuer.find("://") {
         Some(sep) => {
             let after_scheme = sep + 3;
@@ -122,7 +99,6 @@ fn pinned_origin_and_rp_id(state: &AppState) -> (String, String) {
         }
         None => issuer.clone(),
     };
-    // RP ID is the origin host with scheme and port removed.
     let rp_id = origin
         .trim_start_matches("https://")
         .trim_start_matches("http://")
@@ -133,35 +109,21 @@ fn pinned_origin_and_rp_id(state: &AppState) -> (String, String) {
     (origin, rp_id)
 }
 
-/// Body of `POST /webauthn/register/begin`.
-///
-/// The step-up proof fields are declared inline rather than through
-/// `#[serde(flatten)]`, which cannot be combined with `deny_unknown_fields`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WbrBeginReq {
-    /// Accepted for backward compatibility but **ignored**: the RP ID is pinned
-    /// server-side from the configured issuer (HEA-2025). A client cannot choose
-    /// the relying-party identifier the ceremony binds to.
     #[allow(dead_code)]
     rp_id: Option<String>,
     discoverable: Option<bool>,
-    // Step-up proof — the account password, a current TOTP code, or an
-    // assertion from an already-enrolled passkey (audit 2026-08-28 §4.18#2).
-    // An access token alone is one factor and does not enrol a credential.
-    /// The account's current password.
     #[serde(default)]
     password: Option<FormSecret>,
-    /// A current code from the account's enrolled TOTP factor.
     #[serde(default)]
     totp_code: Option<String>,
-    /// An assertion from an already-enrolled passkey.
     #[serde(default)]
     assertion: Option<StepUpAssertionBody>,
 }
 
 impl WbrBeginReq {
-    /// Splits off the step-up proof fields.
     fn step_up(self) -> StepUpProofBody {
         StepUpProofBody {
             password: self.password,
@@ -181,8 +143,6 @@ struct WbrBeginRes {
     user_display_name: String,
     attestation: String,
     timeout: u64,
-    /// The extensions the realm's attestation policy requires the
-    /// authenticator to report; omitted when it requires none.
     #[serde(skip_serializing_if = "RegistrationExtensionInputs::is_empty")]
     extensions: RegistrationExtensionInputs,
 }
@@ -192,14 +152,9 @@ struct WbrBeginRes {
 struct WbrCompleteReq {
     client_data_json: String,
     attestation_object: String,
-    /// Accepted for backward compatibility but **ignored**: the expected origin
-    /// is pinned server-side from the configured issuer (HEA-2025) and compared
-    /// against `clientDataJSON.origin`. A client cannot assert its own origin.
     #[allow(dead_code)]
     origin: String,
     discoverable: Option<bool>,
-    /// The credential's `getClientExtensionResults()`; the realm's
-    /// attestation policy reads `largeBlob.supported` from it.
     #[serde(default)]
     client_extension_results: ClientExtensionResults,
 }
@@ -214,8 +169,6 @@ struct WbrCompleteRes {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WbaBeginReq {
-    /// Accepted for backward compatibility but **ignored**: the RP ID is pinned
-    /// server-side from the configured issuer (HEA-2025).
     #[allow(dead_code)]
     rp_id: Option<String>,
     user_id: Option<String>,
@@ -245,12 +198,8 @@ struct WbaCompleteReq {
     authenticator_data: String,
     signature: String,
     user_handle: Option<String>,
-    /// Accepted for backward compatibility but **ignored**: the expected origin
-    /// is pinned server-side from the configured issuer (HEA-2025) and compared
-    /// against `clientDataJSON.origin`.
     #[allow(dead_code)]
     origin: String,
-    /// A solved CAPTCHA, for a caller the abuse guards challenged (A-16).
     #[serde(default)]
     captcha_token: Option<String>,
 }
@@ -286,8 +235,6 @@ async fn webauthn_register_begin(
         Err(e) => return e.into_response(),
     };
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
-    // Adding a credential to the user's account is first-party only, like
-    // listing and removing one (GA audit 3 B-5, round 3).
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
@@ -298,11 +245,8 @@ async fn webauthn_register_begin(
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    // Pin the RP ID server-side; ignore any client-supplied `rp_id` (HEA-2025).
     let (origin, rp_id) = pinned_origin_and_rp_id(&state);
     let discoverable = body.discoverable.unwrap_or(true);
-    // Enrolling a credential needs more than the access token that carried the
-    // request (audit 2026-08-28 §4.18#2).
     if let Err(e) = verify_step_up(
         &state.identity,
         &realm_id,
@@ -360,8 +304,6 @@ async fn webauthn_register_complete(
         Err(e) => return e.into_response(),
     };
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
-    // Adding a credential to the user's account is first-party only, like
-    // listing and removing one (GA audit 3 B-5, round 3).
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
@@ -380,9 +322,6 @@ async fn webauthn_register_complete(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    // Pin the expected origin server-side; ignore any client-supplied
-    // `origin` so a forged value cannot satisfy the phishing-resistance
-    // check against `clientDataJSON.origin` (HEA-2025).
     let (origin, _rp_id) = pinned_origin_and_rp_id(&state);
     match state.identity.complete_webauthn_registration(
         &realm_id,
@@ -426,7 +365,6 @@ async fn webauthn_auth_begin(
         }
         None => None,
     };
-    // Pin the RP ID server-side; ignore any client-supplied `rp_id` (HEA-2025).
     let (_origin, rp_id) = pinned_origin_and_rp_id(&state);
     let options = crate::identity::webauthn::AuthenticationOptions { rp_id };
     match state
@@ -447,11 +385,6 @@ async fn webauthn_auth_begin(
                 },
                 None => Vec::new(),
             };
-            // Read the realm's policy rather than hard-coding "preferred"
-            // (task 26.4). Completion already enforces the realm setting, so a
-            // realm that requires user verification used to fail the ceremony
-            // at the end instead of prompting for it at the start. The browser
-            // passkey-login path already reads the same setting.
             let user_verification = state
                 .identity
                 .get_realm(&realm_id)
@@ -485,8 +418,6 @@ async fn webauthn_auth_complete(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    // A-16, before the assertion is checked. A passkey sign-in has no
-    // username, so the per-username A-3 detector does not apply.
     let guard_ip = crate::protocol::client_info::extract_client_ip(
         &headers,
         peer_addr,
@@ -535,9 +466,6 @@ async fn webauthn_auth_complete(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    // Pin the expected origin server-side; ignore any client-supplied
-    // `origin` so a forged value cannot satisfy the phishing-resistance
-    // check against `clientDataJSON.origin` (HEA-2025).
     let (origin, _rp_id) = pinned_origin_and_rp_id(&state);
     let params = crate::identity::webauthn::CompleteAuthenticationParams {
         credential_id: &credential_id,
@@ -581,7 +509,6 @@ async fn webauthn_list_credentials(
         Err(e) => return e.into_response(),
     };
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
-    // The user's factors are no third-party app's business (GA audit 3 B-5).
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
@@ -614,14 +541,6 @@ async fn webauthn_list_credentials(
     }
 }
 
-/// `DELETE /webauthn/credentials/{credential_id}` — removes one of the
-/// caller's passkeys.
-///
-/// First-party tokens only (GA audit 3 B-5), and — like enrolment — the body
-/// MUST carry a step-up proof (`password`, `totp_code` or `assertion`, GA
-/// audit 3 D-6): an access token alone is one factor, and removing the
-/// phishing-resistant one with it turned a stolen token into a factor strip.
-/// The body is read only after the caller is authenticated.
 async fn webauthn_delete_credential(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -649,7 +568,6 @@ async fn webauthn_delete_credential(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    // No body is no proof; a malformed one is refused rather than read as none.
     let step_up: StepUpProofBody = if body.iter().all(u8::is_ascii_whitespace) {
         StepUpProofBody::default()
     } else {
@@ -687,21 +605,14 @@ async fn webauthn_delete_credential(
     }
 }
 
-/// Query parameters for the magic-link request.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MagicLinkRequestBody {
     email: String,
-    /// A solved CAPTCHA, for a caller the abuse guards challenged (A-3, A-16).
     #[serde(default)]
     captcha_token: Option<String>,
 }
 
-/// Builds the browser redemption URL and mails it, off the request path.
-///
-/// The URL points at `/ui/realms/<realm>/magic-link`, the browser redemption
-/// route. SMTP latency is kept off the request path so a registered address
-/// is not distinguishable from an unknown one.
 fn deliver_magic_link(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
@@ -729,10 +640,6 @@ fn deliver_magic_link(
         form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>(),
     );
     let recipient = email.to_string();
-    // A-4 + A-50: the per-realm outbound budget and the cross-realm
-    // per-recipient cap, exactly as the forgot-password and registration
-    // forms apply them (GA audit L17). Checked inside the off-request-path
-    // job, so a refused send costs the caller what an allowed one does.
     let guards = Arc::clone(&state.abuse_guards);
     let audit = Arc::clone(&state.audit);
     let realm_id = realm_id.clone();
@@ -767,10 +674,6 @@ fn deliver_magic_link(
     }
 }
 
-/// Whether a magic link for `email` could sign anyone in: the address has an
-/// account, or the realm's registration policy would let the link create one
-/// (`open`, or `domain_restricted` to a listed domain). A lookup error answers
-/// `false` — nothing is sent.
 fn magic_link_can_sign_in(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
@@ -801,11 +704,6 @@ fn magic_link_can_sign_in(
     }
 }
 
-/// POST /v1/{realm}/auth/magic-link
-///
-/// Requests a magic-link login email. Always returns 202 regardless of whether
-/// the email is registered (enumeration resistance). Returns 429 when the
-/// caller's IP has exceeded the per-IP rate limit.
 async fn magic_link_request(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -818,8 +716,6 @@ async fn magic_link_request(
         Err(e) => return e,
     };
 
-    // Per-IP rate limit. Real peer threaded via PeerAddr extractor; falls back
-    // to FALLBACK_PEER only in tests without `into_make_service_with_connect_info`.
     let client_ip = crate::protocol::client_info::extract_client_ip(
         &headers,
         peer_addr,
@@ -836,17 +732,10 @@ async fn magic_link_request(
         return make_ip_rate_limit_response(retry_after as u32);
     }
 
-    // Every request counts against the caller's IP (GA audit L17). The
-    // endpoint used to check the limiter and never record to it, so the
-    // limiter never tripped and the endpoint mailed without end.
     state
         .identity
         .record_ip_login_attempt(&realm_id, &client_ip);
 
-    // A-3 and A-16, before the account lookup and before any link is built.
-    // The verdict does not depend on whether the address has an account, so
-    // a challenge adds no enumeration signal to the uniform 202. A request is
-    // not a failed sign-in, so nothing is recorded against the IP here.
     let guard_ip = client_ip.parse::<std::net::IpAddr>().ok();
     if let Err(response) = gate_api_sign_in(
         &state.abuse_guards,
@@ -867,11 +756,6 @@ async fn magic_link_request(
         return response;
     }
 
-    // Only an address that can sign in with the link gets one: an existing
-    // account, or — where the realm lets a magic link create the account —
-    // an address its registration policy admits. Anything else would make
-    // this an unauthenticated relay to arbitrary addresses (GA audit L17).
-    // The answer is the same 202 either way.
     if !magic_link_can_sign_in(&state, &realm_id, &body.email) {
         return (
             StatusCode::ACCEPTED,
@@ -882,9 +766,6 @@ async fn magic_link_request(
             .into_response();
     }
 
-    // Request magic link; ignore per-email RateLimited to prevent enumeration.
-    // The token used to be minted and dropped, so the flow could never
-    // complete (audit 2026-08-28 §4.24#6). Deliver it.
     if let Ok(response) = state.identity.request_magic_link(&realm_id, &body.email) {
         deliver_magic_link(
             &state,

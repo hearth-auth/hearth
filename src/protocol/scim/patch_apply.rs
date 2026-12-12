@@ -1,22 +1,6 @@
-//! SCIM 2.0 PATCH apply logic (RFC 7644 §3.5.2).
-//!
-//! Phase 1 supports the flat subset real IdPs emit:
-//! - `op: replace` / `op: add` on simple paths: `active`, `displayName`,
-//!   `name.givenName`, `name.familyName`, `emails`, `externalId`.
-//! - `op: remove` on `externalId` (clears the index).
-//! - PATCH without a `path` (root replacement with a JSON object) is
-//!   unwound into per-attribute replaces.
-//!
-//! Bracketed filter paths like `emails[type eq "work"].value` are
-//! rejected with `invalidPath`. This matches the narrow scope Okta and
-//! Azure AD actually send.
-
 use crate::protocol::scim::error::ScimError;
 use crate::protocol::scim::types::{PatchOp, ScimEmail, ScimName, ScimUser};
 
-/// Applies a list of PATCH operations to a `ScimUser` in place. Returns
-/// the first error on failure (ops are not transactional at this layer —
-/// callers that need atomicity should validate the full op list first).
 pub fn apply_user_patch(u: &mut ScimUser, ops: &[PatchOp]) -> Result<(), ScimError> {
     for op in ops {
         apply_one_user(u, op)?;
@@ -35,8 +19,6 @@ fn apply_one_user(u: &mut ScimUser, op: &PatchOp) -> Result<(), ScimError> {
 
     match op.path.as_deref() {
         None => {
-            // No path: operand must be a JSON object; its entries are
-            // handled as individual sets.
             if verb == "remove" {
                 return Err(ScimError::invalid_syntax("PATCH remove requires a path"));
             }
@@ -130,9 +112,6 @@ fn set_user_attr(
     Ok(())
 }
 
-/// Operations applied to a `ScimGroup`. Simpler than users — the only
-/// attributes Okta PATCHes in practice are `displayName`, `externalId`,
-/// and `members`.
 pub fn apply_group_patch(
     g: &mut crate::protocol::scim::types::ScimGroup,
     ops: &[PatchOp],
@@ -306,8 +285,6 @@ mod tests {
         assert_eq!(u.display_name.as_deref(), Some("Ali"));
     }
 
-    // === HEA-1134: group patch member ops — covers the inner verb match ===
-
     fn sample_group(members: Vec<&str>) -> ScimGroup {
         ScimGroup {
             schemas: vec![],
@@ -367,11 +344,6 @@ mod tests {
     #[test]
     fn group_patch_unsupported_op_returns_error_not_panic() {
         let mut g = sample_group(vec![]);
-        // Bypass the outer verb validator by using an otherwise-valid verb string
-        // that won't match any explicit arm — confirmed by the guard at the top of
-        // apply_group_patch which validates "add"/"replace"/"remove" only.
-        // This exercises the outer rejection path (and implicitly the defensive
-        // inner arm added in HEA-1134).
         let op = PatchOp {
             op: "unknown".to_string(),
             path: Some("members".to_string()),

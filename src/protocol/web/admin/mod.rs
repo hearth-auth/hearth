@@ -1,15 +1,3 @@
-//! Axum handlers for the `/ui/admin/*` management surface.
-//!
-//! Handlers are split into per-entity sub-modules:
-//! * [`users`] — user CRUD, sessions, consents, role/permission assignments
-//! * [`realms`] — realm CRUD, audit log, config editor, realm admin management
-//! * [`clients`] — OAuth client (application) registration/management
-//! * [`orgs`] — organization management, member management
-//! * [`groups`] — group CRUD, membership, role assignments
-//! * [`rbac`] — role definitions, permissions browser, RBAC debug tooling
-//! * [`abuse`] — abuse monitor dashboard (A-8): security event counters, top IPs
-//! * [`approvals`] — agent approval-request queue (Phase C.6 — openspec/specs/agent-approvals/spec.md)
-
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -39,8 +27,6 @@ use crate::rbac::{
     RoleScopeKind, Scope as RbacScope, UpdateGroupRequest, UpdateRoleRequest,
 };
 
-// Re-export web-layer modules so sub-modules can use `super::auth::*`,
-// `super::handlers_common::*`, and `super::templates::*`.
 pub use super::auth;
 pub(crate) use super::handlers_common;
 pub(crate) use super::templates;
@@ -61,7 +47,6 @@ pub mod realms;
 pub mod users;
 pub mod webhooks;
 
-// Re-export all public handlers so `web/mod.rs` keeps `admin::fn_name` paths.
 pub use abuse::*;
 pub use api_tokens::*;
 pub use approvals::*;
@@ -80,22 +65,12 @@ pub use realms::*;
 pub use users::*;
 pub use webhooks::*;
 
-// ---------------------------------------------------------------------------
-// Shared query type
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// Shared query types
-// ---------------------------------------------------------------------------
-
-/// Pagination query params for list endpoints.
 #[derive(Debug, Deserialize)]
 pub struct PaginationParams {
-    /// Decimal offset for the next page (repurposed from opaque cursor).
     pub cursor: Option<String>,
 }
 
 impl PaginationParams {
-    /// Returns a `PageRequest` treating `cursor` as a decimal offset string.
     pub fn as_page_request(&self, per_page: u32) -> crate::core::PageRequest {
         let offset: u64 = self
             .cursor
@@ -105,7 +80,6 @@ impl PaginationParams {
         crate::core::PageRequest::new(offset, per_page)
     }
 
-    /// Computes the next-page cursor value from a `PagedResult`.
     pub fn next_cursor_from<T>(result: &crate::core::PagedResult<T>) -> Option<String> {
         let next = result.offset + result.items.len() as u64;
         if next < result.total {
@@ -116,71 +90,40 @@ impl PaginationParams {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Shared RBAC view types (used by mod.rs helpers and/or multiple sub-modules)
-// ---------------------------------------------------------------------------
 pub struct UserRoleAssignmentRow {
-    /// `AssignmentId` UUID string — used in the unassign POST URL.
     pub assignment_id: String,
-    /// `RoleId` UUID string — used as a stable key in the template.
     pub role_id: String,
-    /// Human-readable role name.
     pub role_name: String,
-    /// Display label for the scope ("Realm-wide" or "Org: {name}").
     pub scope_label: String,
-    /// Wire value sent back in the unassign form ("realm" | "org:{uuid}").
     pub scope_raw: String,
-    /// Permissions granted by this role (sorted). Empty if the role lookup
-    /// failed or the role grants no permissions.
     pub permissions: Vec<String>,
 }
 
-/// Permissions inherited by a user, grouped by the role assignment that
-/// granted them. Rendered in the Permissions tab to attribute each
-/// inherited permission to its source role + scope.
 pub struct RoleInheritedGroup {
-    /// Human-readable role name.
     pub role_name: String,
-    /// Display label for the scope ("Realm-wide" or "Org: {name}").
     pub scope_label: String,
-    /// Permissions granted by this assignment (sorted).
     pub permissions: Vec<String>,
 }
 
-/// A realm role available for assignment in the assign-role form.
 pub struct AvailableRole {
-    /// `RoleId` UUID string.
     pub id: String,
-    /// Human-readable role name.
     pub name: String,
-    /// Optional description shown as a hint in the dropdown.
     pub description: String,
-    /// Where this role may be assigned: "Realm", "Organization", or "Any".
     pub scope_kind: String,
-    /// Direct permissions granted by this role (sorted).
     pub permissions: Vec<String>,
 }
 
-/// An organization available for scope selection in the assign forms.
 pub struct AvailableOrg {
-    /// `OrganizationId` UUID string.
     pub id: String,
-    /// Organization display name.
     pub name: String,
 }
 
 pub struct UserPermissionGrantRow {
-    /// The permission string (e.g. `documents.read`).
     pub permission: String,
-    /// Display label for the scope ("Realm-wide" or "Org: {name}").
     pub scope_label: String,
-    /// Wire value sent back in the revoke form ("realm" | "org:{uuid}").
     pub scope_raw: String,
 }
 
-// ---------------------------------------------------------------------------
-// Shared cross-module helpers
-// ---------------------------------------------------------------------------
 fn check_user_admin(
     state: &Arc<WebState>,
     realm_id: &RealmId,
@@ -219,7 +162,6 @@ fn set_user_admin(
             },
         )?;
     } else {
-        // Revoke every (user, role=realm.admin) assignment.
         let assignments = state.rbac.list_user_assignments(realm_id, user_id)?;
         for a in assignments {
             if a.role_id == role.id {
@@ -230,26 +172,14 @@ fn set_user_admin(
     Ok(())
 }
 
-/// Formats a `Timestamp` (Unix micros) as `YYYY-MM-DD HH:MM UTC`.
-///
-/// Delegates to the single canonical implementation in [`super::format_ts`].
 fn format_ts(ts: crate::core::Timestamp) -> String {
     super::format_ts(ts)
 }
 
-/// Formats a `Timestamp` as a human-friendly relative time string
-/// (`just now`, `Nm ago`, `Nh ago`, `Mon DD`).
-///
-/// Delegates to [`super::format_ts_relative`]. Used by the audit log
-/// where scanning recent events is easier with relative times than
-/// with absolute UTC. The absolute UTC is still rendered as a tooltip.
 fn format_ts_relative(ts: crate::core::Timestamp) -> String {
     super::format_ts_relative(ts)
 }
 
-/// Formats a duration in microseconds as a human-readable string.
-///
-/// Examples: `900_000_000` → "15m", `86_400_000_000` → "24h", `3_600_000_000` → "1h".
 fn format_micros_human(micros: i64) -> String {
     let secs = micros / 1_000_000;
     if secs <= 0 {
@@ -276,16 +206,9 @@ fn format_micros_human(micros: i64) -> String {
     parts.join(" ")
 }
 
-/// Formats an Argon2id memory-cost value (already in KiB) as a human-readable
-/// string with the original KiB count alongside.
-///
-/// Examples: `131_072` → "128 MiB (131072 KiB)", `4_096` → "4 MiB (4096 KiB)",
-/// `512` → "512 KiB". The 2026-04-30 UX audit caught the raw number leaking
-/// to operators with no unit conversion.
 fn format_kib_human(kib: u32) -> String {
     if kib >= 1024 {
         let mib = f64::from(kib) / 1024.0;
-        // Whole-MiB values render without trailing zero noise.
         if (mib.fract()).abs() < f64::EPSILON {
             format!("{} MiB ({kib} KiB)", mib as u32)
         } else {
@@ -296,8 +219,6 @@ fn format_kib_human(kib: u32) -> String {
     }
 }
 
-/// Resolves a user's email from their `UserId`. Returns "(unknown)"
-/// when the user has been deleted.
 fn audit_user_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -324,13 +245,6 @@ fn audit_user_event(
     }
 }
 
-/// Emits a `RoleAssigned` or `RoleRevoked` audit event for a realm-level
-/// role change.
-///
-/// Logged-only on failure: role mutations are already durable in the RBAC
-/// engine by the time this is called, so an audit failure must not overturn
-/// the operator's action. Downstream readers should treat missing audit
-/// entries as observability gaps, not authority gaps.
 fn audit_role_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -363,13 +277,6 @@ fn audit_role_event(
         tracing::warn!(error = %e, "role audit append failed");
     }
 }
-
-// =========================================================================
-// Realms
-// =========================================================================
-
-// Chrome fields for admin templates are inlined per struct initializer
-// because Rust macros cannot expand to field initializers.
 
 fn is_htmx_request(headers: &axum::http::HeaderMap) -> bool {
     headers
@@ -433,9 +340,6 @@ fn build_role_assignment_rows(
     rows
 }
 
-/// Builds the per-role inheritance groups shown in the Permissions tab.
-/// Skips assignments whose role grants no permissions, so the UI is not
-/// cluttered with empty groups.
 fn build_role_inherited_groups(rows: &[UserRoleAssignmentRow]) -> Vec<RoleInheritedGroup> {
     rows.iter()
         .filter(|r| !r.permissions.is_empty())
@@ -447,7 +351,6 @@ fn build_role_inherited_groups(rows: &[UserRoleAssignmentRow]) -> Vec<RoleInheri
         .collect()
 }
 
-/// Builds permission grant display rows for the user detail Extra Permissions tab.
 fn build_permission_grant_rows(
     state: &Arc<WebState>,
     realm_id: &RealmId,
@@ -483,8 +386,6 @@ fn build_permission_grant_rows(
         .collect()
 }
 
-/// Collects all unique permission strings defined across all roles in the realm,
-/// for use as autocomplete suggestions.
 fn collect_realm_permissions(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<String> {
     use std::collections::BTreeSet;
     let roles = state
@@ -501,10 +402,6 @@ fn collect_realm_permissions(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<S
     set.into_iter().collect()
 }
 
-/// Permission name suggestions appropriate for org-scope grants: only those
-/// defined on `Organization` or `Any` scope-kind roles. Realm-only permissions
-/// (e.g. `realm.admin`, `hearth.admin`) are excluded because they have no
-/// meaning at org scope.
 fn collect_org_permissions(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<String> {
     use std::collections::BTreeSet;
     let roles = state
@@ -527,7 +424,6 @@ fn collect_org_permissions(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<Str
     set.into_iter().collect()
 }
 
-/// Loads all organizations in the realm for the org scope picker.
 fn build_available_orgs(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableOrg> {
     state
         .identity
@@ -542,7 +438,6 @@ fn build_available_orgs(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<Availa
         .collect()
 }
 
-/// Parses a scope string ("realm" | "org:{uuid}") into an RBAC `Scope`.
 fn parse_rbac_scope(scope: &str) -> Result<crate::rbac::Scope, String> {
     if scope == "realm" {
         return Ok(crate::rbac::Scope::Realm);

@@ -1,20 +1,3 @@
-//! Phase D advanced agent routes (openspec/specs/delegated-authorization/spec.md, §8, §11).
-//!
-//! Routes (all require admin bearer token):
-//!   POST   /v1/aats                        — issue root AAT
-//!   POST   /v1/aats/derive                 — derive child AAT (narrowing scope)
-//!   POST   /v1/aats/validate               — validate AAT chain
-//!   DELETE /v1/aats/{jti}                  — revoke AAT by JTI
-//!   POST   /v1/transaction-tokens          — issue single-use transaction token
-//!   POST   /v1/transaction-tokens/consume  — consume/validate token (single-use)
-//!   POST   /v1/spiffe-mappings             — register SPIFFE ID → AgentId mapping
-//!   GET    /v1/spiffe-mappings/{agent_id}  — get SPIFFE mapping for an agent
-//!   DELETE /v1/spiffe-mappings/{agent_id}  — delete SPIFFE mapping
-//!   POST   /v1/cross-realm-policies        — create cross-realm trust policy
-//!   GET    /v1/cross-realm-policies        — list policies in realm
-//!   GET    /v1/cross-realm-policies/{id}   — get single policy
-//!   DELETE /v1/cross-realm-policies/{id}   — delete policy
-
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -35,30 +18,23 @@ use super::{
 
 const PERM: &str = "hearth.agents.admin";
 
-/// Registers all Phase-D advanced agent routes.
-///
-/// Called from the main router only when `agent_auth.capabilities.advanced = true`.
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
-        // AATs
         .route("/v1/aats", post(issue_aat))
         .route("/v1/aats/derive", post(derive_aat))
         .route("/v1/aats/validate", post(validate_aat))
         .route("/v1/aats/{jti}", delete(revoke_aat))
-        // Transaction tokens
         .route("/v1/transaction-tokens", post(issue_transaction_token))
         .route(
             "/v1/transaction-tokens/consume",
             post(consume_transaction_token),
         )
-        // SPIFFE mappings
         .route("/v1/spiffe-mappings", post(register_spiffe_mapping))
         .route(
             "/v1/spiffe-mappings/{agent_id}",
             get(get_spiffe_mapping).delete(delete_spiffe_mapping),
         )
-        // Cross-realm trust policies
         .route(
             "/v1/cross-realm-policies",
             get(list_cross_realm_policies).post(create_cross_realm_policy),
@@ -68,8 +44,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
             get(get_cross_realm_policy).delete(delete_cross_realm_policy),
         )
 }
-
-// ── AAT handlers ─────────────────────────────────────────────────────────────
 
 async fn issue_aat(
     State(state): State<Arc<AppState>>,
@@ -128,9 +102,6 @@ async fn validate_aat(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // `extract_admin_auth` admits every `hearth.*.admin` sub-admin; the
-    // per-handler gate is what confines this route to the agent domain. It was
-    // missing here (audit 2026-08-28 §4.1#9).
     if let Err(e) = require_admin_permission(&auth, PERM) {
         return e.into_response();
     }
@@ -203,8 +174,6 @@ async fn revoke_aat(
     }
 }
 
-// ── Transaction token handlers ────────────────────────────────────────────────
-
 async fn issue_transaction_token(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -245,8 +214,6 @@ async fn consume_transaction_token(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Missing per-handler gate — see the note on `validate_aat`
-    // (audit 2026-08-28 §4.1#9).
     if let Err(e) = require_admin_permission(&auth, PERM) {
         return e.into_response();
     }
@@ -283,8 +250,6 @@ async fn consume_transaction_token(
     }
 }
 
-// ── SPIFFE handlers ───────────────────────────────────────────────────────────
-
 async fn register_spiffe_mapping(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -320,8 +285,6 @@ async fn get_spiffe_mapping(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Missing per-handler gate — see the note on `validate_aat`
-    // (audit 2026-08-28 §4.1#9). Its `register` and `delete` twins already gate.
     if let Err(e) = require_admin_permission(&auth, PERM) {
         return e.into_response();
     }
@@ -338,12 +301,7 @@ async fn get_spiffe_mapping(
     };
     let identity = Arc::clone(&state.identity);
     match tokio::task::spawn_blocking(move || {
-        identity.lookup_agent_by_spiffe_id(
-            &realm_id,
-            // Lookup by agent_id returns Option<spiffe_id> via the inverse index
-            // We re-use the engine's forward lookup for now
-            &agent_id.to_string(),
-        )
+        identity.lookup_agent_by_spiffe_id(&realm_id, &agent_id.to_string())
     })
     .await
     {
@@ -395,31 +353,6 @@ async fn delete_spiffe_mapping(
     }
 }
 
-// ── Cross-realm trust policy handlers ────────────────────────────────────────
-
-/// Refuses a tenant-realm actor authoring a cross-realm trust policy that names
-/// the reserved **system realm** as its source.
-///
-/// Every write on this route stores the policy in the actor's *own* realm
-/// (`auth.realm_id`); the route carries no target-realm parameter. The
-/// `scoped_realm` guard in `admin.rs` reads those policies out of the target
-/// realm when a nil-UUID system-realm operator reaches into a tenant realm
-/// (audit 2026-08-28 §4.1#8). Without this gate a tenant admin could author a
-/// policy naming the system realm as source, withhold `hearth.admin`, and
-/// revoke the platform operator's `/admin/realms/{id}/*` access to their own
-/// realm — a tenant denying service to the operator.
-///
-/// Policies between two tenant realms are unaffected: only a source of the
-/// reserved system realm is restricted, and only for a non-system actor.
-///
-/// Deletion is deliberately **not** gated. A cross-realm policy that names the
-/// system realm can only ever narrow the operator's access — the ungoverned
-/// default is permissive — so removing one always relaxes, never tightens.
-/// Gating the delete would make a policy stored before this rule existed
-/// unrecoverable from either side: the operator cannot reach these routes on a
-/// tenant realm (they are keyed on the actor's own realm and
-/// `extract_admin_auth` requires a token valid in it), so the tenant admin's
-/// `DELETE` is the only recovery valve there is.
 pub(super) fn reject_tenant_authored_system_source(
     actor_realm: &RealmId,
     source_realm: &RealmId,
@@ -477,8 +410,6 @@ async fn list_cross_realm_policies(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Missing per-handler gate — see the note on `validate_aat`
-    // (audit 2026-08-28 §4.1#9). Its `create` and `delete` twins already gate.
     if let Err(e) = require_admin_permission(&auth, PERM) {
         return e.into_response();
     }
@@ -503,8 +434,6 @@ async fn get_cross_realm_policy(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Missing per-handler gate — see the note on `validate_aat`
-    // (audit 2026-08-28 §4.1#9).
     if let Err(e) = require_admin_permission(&auth, PERM) {
         return e.into_response();
     }

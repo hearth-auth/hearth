@@ -1,11 +1,6 @@
-//! User CRUD, sessions, consents, and per-user role/permission assignment.
-
 use super::*;
 use crate::core::FormSecret;
 
-/// Minimal HTML-entity escape for text interpolated into a hand-built
-/// HTMX fragment (the surrounding templates are Askama and escape for
-/// themselves; these two fragments are not).
 fn html_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -21,17 +16,6 @@ fn html_escape(value: &str) -> String {
     out
 }
 
-/// Sends `user_id` the password email **and reports whether it left**: the
-/// `welcome` email for a user with no password, the reset email otherwise
-/// (OpenSpec `password-email`).
-///
-/// The admin "send reset" actions used to mint a token, drop it on the floor
-/// and still report "Reset email sent" (audit 2026-08-28 §4.24#10). Every
-/// caller now goes through this helper, which returns `Err(reason)` when the
-/// link could not be delivered so the caller can say so instead of claiming
-/// success.
-///
-/// `reason` is operator-facing text only — it never carries the token.
 fn deliver_password_email(
     state: &WebState,
     realm_id: &crate::core::RealmId,
@@ -79,31 +63,15 @@ fn deliver_password_email(
     })
 }
 
-// ---------------------------------------------------------------------------
-// User list
-// ---------------------------------------------------------------------------
-
-/// Query params for `GET /ui/admin/users`.
 #[derive(Debug, Default, Deserialize)]
 pub struct UserListParams {
-    /// 1-based page number.
     pub page: Option<u32>,
-    /// Items per page (allowlist: 5/10/25/50/100; defaults to 25).
     pub per_page: Option<u32>,
-    /// Search query (email or name). Supports exact (`"…"`) and glob (`*`/`?`) syntax.
     pub q: Option<String>,
-    /// Column to sort by: `email` | `name` | `status` | `created`.
-    /// Unknown values are silently ignored (no error).
     pub sort: Option<String>,
-    /// Sort direction: `asc` | `desc`. Defaults to `asc`.
     pub dir: Option<String>,
-    /// Key cursor (#644): the page starts after this user id. A value that
-    /// is not a user id gives the first page.
     pub after: Option<String>,
-    /// Key cursor (#644): the page ends before this user id.
     pub before: Option<String>,
-    /// 0-based position of the first user of the page, carried in the
-    /// previous and next links for the "X–Y of N" text only.
     pub pos: Option<u64>,
 }
 
@@ -150,11 +118,6 @@ impl UserListParams {
     }
 }
 
-/// Reads one page of the user list of `realm` for `params`, with its pager.
-///
-/// A search pages by offset, with page-number links. Every other list pages with a key cursor in the sort order
-/// (email ascending when no sort is given), so a user deleted between two
-/// pages moves no other user to a page the operator already saw (#644).
 fn user_list_page(
     state: &WebState,
     realm: &RealmId,
@@ -177,8 +140,6 @@ fn user_list_page(
             params.sort_dir(),
         ) {
             Ok(page) => page,
-            // A search that the index cannot serve (too broad) lists no
-            // users and says why (#644).
             Err(crate::identity::IdentityError::InvalidInput { reason }) => {
                 let empty: crate::core::PagedResult<User> =
                     crate::core::PagedResult::new(Vec::new(), 0, 0, request.limit);
@@ -224,7 +185,6 @@ fn user_list_page(
     Ok((page.users, pager, None))
 }
 
-/// Template for `GET /ui/admin/users`.
 #[derive(Template)]
 #[template(path = "ui/admin/users/list.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -233,23 +193,11 @@ struct UserListTemplate {
     pagination: PrevNextPager,
     search_query: String,
     realm_name: String,
-    /// Base URL the search form submits to, also used as the `hx-get`
-    /// target for live search. `/ui/admin/realms/{name}/users` for
-    /// tenant realms, `/ui/admin/admin-users` for the system-realm
-    /// operator surface.
     list_url: String,
-    /// Path prefix for user detail/edit links, e.g.
-    /// `/ui/admin/realms/foo/users`.
     user_base_url: String,
-    /// Optional query-string suffix appended after each detail/edit path
-    /// segment (`""` for tenant realms, `"?admin_target=system"` for the
-    /// system realm so `TargetRealm` resolves without a path-segment name).
     user_detail_qs: String,
-    /// Active sort column name (e.g. `"email"`), empty when unsorted.
     sort_field: String,
-    /// Active sort direction (`"asc"` or `"desc"`).
     sort_dir: String,
-    // Chrome fields.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -263,14 +211,6 @@ struct UserListTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/users`.
-///
-/// Always renders the full page. Live search and column sorts are HTMX
-/// requests that carry `hx-select="#users-table-region"`, so the client
-/// extracts the table+pagination region from this full-page response and
-/// swaps it as one unit — keeping search, sort, and pagination consistent
-/// (HEA-1615). There is no rows-only fast path: a stale pagination bar was
-/// worse than the marginal cost of re-rendering chrome.
 pub async fn admin_users_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -283,9 +223,6 @@ pub async fn admin_users_list(
     let user_base_url = format!("/ui/admin/realms/{realm_name}/users");
     match user_list_page(&state, target.id(), &params, &user_base_url) {
         Ok((users, pagination, flash)) => {
-            // Full page always. Search/sort HTMX requests extract
-            // #users-table-region via hx-select; a full page keeps the table
-            // structural elements nested so DOMParser preserves them (HEA-1643).
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
             render(&UserListTemplate {
@@ -318,20 +255,10 @@ pub async fn admin_users_list(
     }
 }
 
-/// `GET /ui/admin/admin-users/new`.
-///
-/// 302 alias to `/ui/admin/users/new?admin_target=system`. The generic
-/// Uses the realm-scoped user-create form for the system realm.
 pub async fn admin_admin_user_create_alias() -> axum::response::Redirect {
     axum::response::Redirect::to("/ui/admin/realms/system/users/new")
 }
 
-/// `GET /ui/admin/admin-users`.
-///
-/// Lists users in the reserved system realm — the operators who can
-/// sign into `/ui/admin/*`. Mirrors the tenant-realm user-list handler
-/// but pins the scope to the system realm and renders under the
-/// `admin-users` sidebar slot so the two surfaces cannot be confused.
 pub async fn admin_admin_users_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -341,8 +268,6 @@ pub async fn admin_admin_users_list(
     let search_query = params.q.clone().unwrap_or_default();
     match user_list_page(&state, &system_realm, &params, "/ui/admin/admin-users") {
         Ok((users, pagination, flash)) => {
-            // Full page always; HTMX search/sort extract #users-table-region
-            // via hx-select from this response (HEA-1615 / HEA-1643).
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
             render(&UserListTemplate {
@@ -375,11 +300,6 @@ pub async fn admin_admin_users_list(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Create user
-// ---------------------------------------------------------------------------
-
-/// Template for `GET /ui/admin/users/new`.
 #[derive(Template)]
 #[template(path = "ui/admin/users/new.html")]
 struct UserNewTemplate {
@@ -389,12 +309,8 @@ struct UserNewTemplate {
     form_display_name: String,
     form_first_name: String,
     form_last_name: String,
-    /// Human-readable summary of the realm's password policy, shown as helper
-    /// text below the password input. Empty string when no policy is configured.
     password_policy_hint: String,
-    /// Schema-defined attributes paired with submitted values (empty = no attrs).
     attr_fields: Vec<(crate::identity::AttributeDefinition, String)>,
-    // Chrome fields.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -408,7 +324,6 @@ struct UserNewTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/users/new`.
 pub async fn admin_user_create_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -454,8 +369,6 @@ pub async fn admin_user_create_form(
     })
 }
 
-/// Formats a [`crate::identity::PasswordPolicy`] into a concise helper-text
-/// string shown below the password input on the create-user form.
 fn build_password_policy_hint(p: crate::identity::PasswordPolicy) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(len) = p.min_length {
@@ -478,7 +391,6 @@ fn build_password_policy_hint(p: crate::identity::PasswordPolicy) -> String {
     format!("Requires {}", parts.join(", "))
 }
 
-/// `application/x-www-form-urlencoded` body for creating a user.
 #[derive(Debug, Deserialize)]
 pub struct CreateUserForm {
     #[serde(default)]
@@ -491,14 +403,12 @@ pub struct CreateUserForm {
     pub last_name: String,
     #[serde(default)]
     pub password: FormSecret,
-    /// Attribute keys submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_key",
         deserialize_with = "super::handlers_common::string_or_vec"
     )]
     pub attr_keys: Vec<String>,
-    /// Attribute values submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_val",
@@ -530,8 +440,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for CreateUserForm {
     }
 }
 
-/// `POST /ui/admin/users/new`.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_user_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -578,11 +487,8 @@ pub async fn admin_user_create_submit(
         attributes,
     };
 
-    // An admin-console create takes a user-create permit like every other
-    // create path (#446) and holds it through the create and password set.
     let admission = crate::identity::user_create_gate().admit().await;
 
-    // Re-populate attr_fields for error re-renders.
     let attr_fields: Vec<(crate::identity::AttributeDefinition, String)> = attr_defs
         .into_iter()
         .map(|def| {
@@ -639,8 +545,6 @@ pub async fn admin_user_create_submit(
         }
     };
 
-    // The system realm guards `create_user` to prevent non-admin accounts.
-    // Use the dedicated `create_admin_user` bypass and then grant the admin role.
     let is_system = crate::identity::keys::is_system_realm(target.id());
     let create_result = if is_system {
         state.identity.create_admin_user(&req)
@@ -650,9 +554,6 @@ pub async fn admin_user_create_submit(
 
     match create_result {
         Ok(user) => {
-            // Set the initial password. If this fails, delete the partially
-            // created user and surface the error rather than leaving an
-            // account that can never log in.
             let pw = CleartextPassword::new(form.password.as_bytes().to_vec());
             if let Err(e) = state.identity.set_password(target.id(), user.id(), &pw) {
                 tracing::warn!(error = %e, "set initial password after create_user failed");
@@ -660,7 +561,6 @@ pub async fn admin_user_create_submit(
                 return render_error(format!("Password error: {e}"));
             }
 
-            // Activate the user (skip email verification for admin-created users).
             let _ = state.identity.update_user(
                 target.id(),
                 user.id(),
@@ -672,15 +572,12 @@ pub async fn admin_user_create_submit(
                 },
             );
 
-            // For system-realm users, grant the realm.admin role so they can
-            // actually sign in as administrators.
             if is_system {
                 if let Err(e) = set_user_admin(&state, target.id(), user.id(), true) {
                     tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
                 }
             }
 
-            // Audit.
             audit_user_event(&state, &session, &target.0, user.id(), "create");
             Redirect::to(&format!(
                 "/ui/admin/realms/{}/users/{}",
@@ -701,104 +598,58 @@ pub async fn admin_user_create_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// User detail
-// ---------------------------------------------------------------------------
-
-/// A row in the user detail page's sessions table.
 pub struct UserSessionRow {
-    /// Session UUID as string.
     pub id: String,
-    /// Human-readable created-at.
     pub created_at: String,
-    /// ISO-8601 created-at for `<time datetime>`.
     pub created_at_iso: String,
-    /// Human-readable expires-at.
     pub expires_at: String,
-    /// ISO-8601 expires-at for `<time datetime>`.
     pub expires_at_iso: String,
-    /// Whether the session has been revoked.
     pub revoked: bool,
-    /// Whether the session has passed its expires_at relative to wall-clock
-    /// at request time. The 2026-04-30 UX audit caught listings showing
-    /// already-expired sessions as "Active" simply because the storage row
-    /// hadn't been touched. Computed server-side; the template branches on
-    /// this before showing the success-coloured "Active" badge.
     pub expired: bool,
-    /// Device label (e.g. "Chrome, Mac OSX") or "Unknown device".
     pub device_label: String,
-    /// Client IP address or "\u{2014}" (em dash) if unavailable.
     pub ip_address: String,
 }
 
-/// A row in the user detail page's `WebAuthn` credentials table.
 pub struct WebAuthnCredRow {
-    /// Base64url-encoded credential ID (for use in URLs).
     pub id_b64url: String,
-    /// Truncated credential ID for display.
     pub id_short: String,
-    /// COSE algorithm identifier.
     pub algorithm: i64,
-    /// Whether this is a discoverable (resident key) credential.
     pub discoverable: bool,
 }
 
-/// A row in the user detail page's organizations table.
 pub struct OrgMembershipRow {
-    /// Organization UUID as string.
     pub org_id: String,
-    /// Organization display name.
     pub org_name: String,
-    /// Organization slug.
     pub org_slug: String,
-    /// Role display string.
     pub role: String,
 }
 
-/// Template for `GET /ui/admin/users/:id`.
 #[derive(Template)]
 #[template(path = "ui/admin/users/detail.html")]
 #[allow(clippy::struct_excessive_bools)]
 struct UserDetailTemplate {
     user: User,
     realm_name: String,
-    /// User UUID string — shared with embedded partials via `{% include %}`.
     user_id: String,
     sessions: Vec<UserSessionRow>,
     mfa_enabled: bool,
     webauthn_credentials: Vec<WebAuthnCredRow>,
     org_memberships: Vec<OrgMembershipRow>,
     flash_message: Option<String>,
-    /// Whether the displayed user has the `hearth#admin` role.
     is_user_admin: bool,
-    /// Current RBAC role assignments for this user in the active realm.
     role_assignments: Vec<UserRoleAssignmentRow>,
-    /// All roles defined in the active realm (for the assign-role form).
     available_roles: Vec<AvailableRole>,
-    /// All organizations in the realm (for the org scope picker).
     available_orgs: Vec<AvailableOrg>,
-    /// Formatted creation timestamp.
     created_at_display: String,
-    /// ISO-8601 creation timestamp for `<time datetime>`.
     created_at_iso: String,
-    /// Formatted last-updated timestamp.
     updated_at_display: String,
-    /// ISO-8601 last-updated timestamp for `<time datetime>`.
     updated_at_iso: String,
-    /// Directly-granted permissions with scope display info.
     extra_permissions: Vec<UserPermissionGrantRow>,
-    /// Per-role groups of inherited permissions, used to attribute each
-    /// inherited permission to its source role + scope in the Permissions tab.
     role_inherited_groups: Vec<RoleInheritedGroup>,
-    /// Known permission strings not already inherited via roles (for the datalist).
     available_permissions: Vec<String>,
-    /// Fully resolved effective permission names for this user.
     effective_permissions: Vec<String>,
-    /// JSON object mapping role UUID → sorted permission strings, for in-browser lookup.
     role_perms_json: String,
-    /// User attributes as sorted `(key, value)` pairs.
     attributes: Vec<(String, String)>,
-    // Chrome fields.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -812,7 +663,6 @@ struct UserDetailTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Template for the Roles tab HTMX partial.
 #[derive(Template)]
 #[template(path = "ui/admin/users/_roles_tab.html")]
 struct UserRolesTabTemplate {
@@ -821,34 +671,27 @@ struct UserRolesTabTemplate {
     role_assignments: Vec<UserRoleAssignmentRow>,
     available_roles: Vec<AvailableRole>,
     available_orgs: Vec<AvailableOrg>,
-    /// JSON object mapping role UUID → sorted permission strings, for in-browser lookup.
     role_perms_json: String,
     csrf: Option<String>,
 }
 
-/// Template for the Extra Permissions tab HTMX partial.
 #[derive(Template)]
 #[template(path = "ui/admin/users/_permissions_tab.html")]
 struct UserPermissionsTabTemplate {
     realm_name: String,
     user_id: String,
     extra_permissions: Vec<UserPermissionGrantRow>,
-    /// Per-role groups of inherited permissions for attribution display.
     role_inherited_groups: Vec<RoleInheritedGroup>,
-    /// Known permission strings not already inherited via roles (for the datalist).
     available_permissions: Vec<String>,
     available_orgs: Vec<AvailableOrg>,
     csrf: Option<String>,
 }
 
-/// Query params for user detail page (flash messages).
 #[derive(Debug, Deserialize, Default)]
 pub struct UserDetailParams {
-    /// Flash message key from redirect.
     pub flash: Option<String>,
 }
 
-/// `GET /ui/admin/users/:id`.
 #[allow(clippy::too_many_lines)]
 pub async fn admin_user_detail(
     State(state): State<Arc<WebState>>,
@@ -875,13 +718,10 @@ pub async fn admin_user_detail(
         }
     };
 
-    // Load related data for the detail page
     let raw_sessions = state
         .identity
         .list_sessions_by_user(target.id(), &uid, &crate::core::PageRequest::new(0, 10))
         .unwrap_or_default();
-    // Single now-snapshot for the whole list so two rows can't disagree
-    // on whether they're past expiry within the same render.
     let now_micros = crate::core::Timestamp::now().as_micros();
     let sessions: Vec<UserSessionRow> = raw_sessions
         .items
@@ -926,7 +766,6 @@ pub async fn admin_user_detail(
         })
         .collect();
 
-    // Load org memberships and resolve org names
     let memberships = state
         .identity
         .list_user_organizations(target.id(), &uid, None, 50)
@@ -945,7 +784,6 @@ pub async fn admin_user_detail(
         });
     }
 
-    // Map flash query param to human-readable message
     let flash_message = params.flash.as_deref().map(|f| match f {
         "reset_sent" => "Password email sent.".to_string(),
         "reset_send_failed" => {
@@ -969,11 +807,9 @@ pub async fn admin_user_detail(
     let updated_at_display = format_ts(user.updated_at());
     let updated_at_iso = super::super::format_ts_iso(user.updated_at());
 
-    // Role assignments with display metadata.
     let role_assignments = build_role_assignment_rows(&state, target.id(), &uid);
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
 
-    // All roles in this realm (for the assign-role form dropdown).
     let available_roles: Vec<AvailableRole> = state
         .rbac
         .list_roles(target.id(), None, 200)
@@ -997,7 +833,6 @@ pub async fn admin_user_detail(
         })
         .collect();
 
-    // Build role_id → [permissions] JSON map for in-browser permission lookup.
     let role_perms_map: std::collections::HashMap<&str, &[String]> = available_roles
         .iter()
         .map(|r| (r.id.as_str(), r.permissions.as_slice()))
@@ -1006,20 +841,16 @@ pub async fn admin_user_detail(
         &serde_json::to_string(&role_perms_map).unwrap_or_else(|_| "{}".to_string()),
     );
 
-    // All orgs in this realm (for the scope picker).
     let available_orgs = build_available_orgs(&state, target.id());
 
-    // Directly-granted permissions with scope display info.
     let extra_permissions = build_permission_grant_rows(&state, target.id(), &uid);
 
-    // Fully resolved effective permissions (union of roles + direct grants).
     let effective_permissions: Vec<String> = state
         .rbac
         .resolve_permissions(&uid, target.id(), None, None)
         .map(|r| r.permissions.into_iter().map(|p| p.into_string()).collect())
         .unwrap_or_default();
 
-    // Permissions the user inherits via roles (effective minus direct grants).
     let direct_grant_set: std::collections::HashSet<&str> = extra_permissions
         .iter()
         .map(|p| p.permission.as_str())
@@ -1035,13 +866,11 @@ pub async fn admin_user_detail(
         .map(String::as_str)
         .collect();
 
-    // Known permission strings not already covered by roles (datalist autocomplete).
     let available_permissions: Vec<String> = collect_realm_permissions(&state, target.id())
         .into_iter()
         .filter(|p| !role_inherited_set.contains(p.as_str()))
         .collect();
 
-    // User attributes as sorted (key, value) pairs.
     let attributes: Vec<(String, String)> = user
         .attributes()
         .iter()
@@ -1085,11 +914,6 @@ pub async fn admin_user_detail(
     })
 }
 
-/// `POST /ui/admin/users/:id/reset-password` — sends a password reset email.
-///
-/// When called via HTMX (`HX-Request: true`) returns a small success HTML
-/// fragment that replaces the action bar in-place. For non-HTMX callers
-/// the original redirect-with-flash behaviour is preserved.
 pub async fn admin_user_send_reset(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1117,8 +941,6 @@ pub async fn admin_user_send_reset(
     };
 
     let user_email = user.email().to_string();
-    // The action reports "email sent" — so it must actually send one, and
-    // say so plainly when it cannot (audit 2026-08-28 §4.24#10).
     let delivery = deliver_password_email(&state, target.id(), &uid);
     match &delivery {
         Ok(_) => {
@@ -1174,7 +996,6 @@ pub async fn admin_user_send_reset(
     .into_response()
 }
 
-/// `POST /ui/admin/users/:id/disable-mfa` — disables MFA for the user.
 pub async fn admin_user_disable_mfa(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1207,7 +1028,6 @@ pub async fn admin_user_disable_mfa(
     .into_response()
 }
 
-/// Template showing new recovery codes after an admin reset.
 #[derive(askama::Template)]
 #[template(path = "ui/admin/mfa_codes_reset.html")]
 struct AdminMfaCodesResetTemplate {
@@ -1227,10 +1047,6 @@ struct AdminMfaCodesResetTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `POST /ui/admin/users/:id/reset-mfa-codes` — regenerates recovery codes for the user.
-///
-/// Generates a new set of Argon2id-hashed recovery codes (invalidating any
-/// existing ones) and renders them once on a confirmation page.
 pub async fn admin_user_reset_mfa_codes(
     State(state): State<Arc<WebState>>,
     RequireAdmin(admin_session): RequireAdmin,
@@ -1299,7 +1115,6 @@ pub async fn admin_user_reset_mfa_codes(
     }
 }
 
-/// `POST /ui/admin/users/:id/sessions/:sid/revoke` — revokes a single session.
 pub async fn admin_user_revoke_session(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1332,7 +1147,6 @@ pub async fn admin_user_revoke_session(
     .into_response()
 }
 
-/// `POST /ui/admin/users/:id/webauthn/:cred_id/revoke` — revokes a `WebAuthn` credential.
 pub async fn admin_user_revoke_webauthn(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1373,11 +1187,6 @@ pub async fn admin_user_revoke_webauthn(
     .into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Edit user
-// ---------------------------------------------------------------------------
-
-/// Template for `GET /ui/admin/users/:id/edit`.
 #[derive(Template)]
 #[template(path = "ui/admin/users/edit.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -1390,15 +1199,10 @@ struct UserEditTemplate {
     form_first_name: String,
     form_last_name: String,
     form_status: String,
-    /// Whether the user currently has the `hearth#admin` role.
     is_user_admin: bool,
-    /// Organizations this user belongs to (read-only display).
     org_memberships: Vec<UserOrgView>,
-    /// Current attribute values as sorted (key, value) pairs — used in free-form mode.
     form_attributes: Vec<(String, String)>,
-    /// Schema-defined attributes paired with their current values (empty = free-form mode).
     attr_fields: Vec<(crate::identity::AttributeDefinition, String)>,
-    // Chrome fields.
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -1412,17 +1216,12 @@ struct UserEditTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// View model for a user's organization membership (displayed on user edit page).
 pub struct UserOrgView {
-    /// The organization name.
     pub org_name: String,
-    /// The organization UUID (for linking to detail page).
     pub org_id: String,
-    /// The user's role in the organization.
     pub role: OrganizationRole,
 }
 
-/// `GET /ui/admin/users/:id/edit`.
 pub async fn admin_user_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1497,7 +1296,6 @@ pub async fn admin_user_edit_form(
     }
 }
 
-/// `application/x-www-form-urlencoded` body for editing a user.
 #[derive(Debug, Deserialize)]
 pub struct EditUserForm {
     #[serde(default)]
@@ -1510,17 +1308,14 @@ pub struct EditUserForm {
     pub last_name: String,
     #[serde(default)]
     pub status: String,
-    /// If present (checkbox checked), the user should have the admin role.
     #[serde(default)]
     pub admin: Option<String>,
-    /// Attribute keys submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_key",
         deserialize_with = "super::handlers_common::string_or_vec"
     )]
     pub attr_keys: Vec<String>,
-    /// Attribute values submitted as repeated form fields. Paired with `attr_val`.
     #[serde(
         default,
         rename = "attr_val",
@@ -1558,7 +1353,6 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditUserForm {
     }
 }
 
-/// `POST /ui/admin/users/:id/edit`.
 pub async fn admin_user_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1596,7 +1390,6 @@ pub async fn admin_user_edit_submit(
 
     match state.identity.update_user(target.id(), &uid, &req) {
         Ok(_updated) => {
-            // Sync admin role if changed
             let want_admin = form.admin.is_some();
             let has_admin = check_user_admin(&state, target.id(), &uid);
             if want_admin != has_admin {
@@ -1655,18 +1448,12 @@ pub async fn admin_user_edit_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Delete user
-// ---------------------------------------------------------------------------
-
-/// `application/x-www-form-urlencoded` body for deleting a user.
 #[derive(Debug, Deserialize)]
 pub struct DeleteUserForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/admin/users/:id/delete`.
 pub async fn admin_user_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1696,11 +1483,6 @@ pub async fn admin_user_delete(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Parses a `UserStatus` from the form value. Falls back to `Active`.
 fn parse_user_status(s: &str) -> Option<UserStatus> {
     match s {
         "Active" => Some(UserStatus::Active),
@@ -1710,8 +1492,6 @@ fn parse_user_status(s: &str) -> Option<UserStatus> {
     }
 }
 
-/// Re-renders the edit form with an inline error and the user's
-/// submitted values preserved.
 fn render_edit_error(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -1780,40 +1560,17 @@ fn render_edit_error(
     }
 }
 
-// =========================================================================
-// Sessions
-// =========================================================================
-
-/// A row in the sessions table — bundles the `Session` with display
-/// fields resolved server-side.
 pub struct SessionRow {
-    /// The raw session.
     pub session: Session,
-    /// The email address of the session owner (or "(unknown)").
     pub user_email: String,
-    /// Human-readable created-at.
     pub created_at_display: String,
-    /// ISO-8601 created-at for `<time datetime>`.
     pub created_at_iso: String,
-    /// Human-readable expires-at.
     pub expires_at_display: String,
-    /// ISO-8601 expires-at for `<time datetime>`.
     pub expires_at_iso: String,
-    /// Device label (e.g. "Chrome, Mac OSX") or "Unknown device".
     pub device_label: String,
-    /// Client IP address or "\u{2014}" (em dash) if unavailable.
     pub ip_address: String,
-    /// Display name of the realm this session lives in. `"system"` for
-    /// admin sessions, the realm name for tenant sessions. Surfaced as a
-    /// column in the global sessions view at `/ui/admin/sessions`.
     pub realm_name: String,
-    /// Query string the revoke form must append so the
-    /// `admin_session_revoke` handler resolves the right realm — either
-    /// `"?admin_target=system"` for the system realm or
-    /// `"?realm=<name>"` for a tenant.
     pub realm_target_query: String,
-    /// `true` when the session is neither revoked nor past its
-    /// `expires_at`. Drives the Active/Expired filter and the row badge.
     pub is_active: bool,
 }
 
@@ -1823,30 +1580,12 @@ struct SessionListTemplate {
     sessions: Vec<SessionRow>,
     pagination: PrevNextPager,
     realm_name: String,
-    /// Active sort column (`"created"`), empty = default (created desc).
     sort_field: String,
-    /// Active sort direction (`"asc"` | `"desc"`).
     sort_dir: String,
-    /// Base URL of this sessions list (used by sortable header links).
     list_url: String,
-    /// `true` when the page is rendering the cross-realm aggregation at
-    /// `/ui/admin/sessions` (no `?realm=` / `?admin_target=`). The list
-    /// template uses this to swap the heading and reveal the Realm
-    /// column.
     is_global: bool,
-    /// Currently selected expiry filter — `"active"`, `"expired"`, or
-    /// `"all"`. Defaults to `"active"`. Drives the filter pill highlight
-    /// and the per-row classification.
     status_filter: String,
-    /// The exact number of live (not revoked) sessions of the realm, of
-    /// every status, shown on the "All" pill (#847). The Active and
-    /// Expired pills show no count: an exact count of each needs a walk of
-    /// every session.
     live_total: u64,
-    /// Realm-context query prefix the filter pill links append to
-    /// `/ui/admin/sessions`. Empty for the global view; `"&realm=foo"` or
-    /// `"&admin_target=system"` for the scoped views. Allows pill links
-    /// to keep the page in its current realm scope when switching status.
     #[allow(dead_code)]
     realm_query_suffix: String,
     chrome: bool,
@@ -1862,31 +1601,20 @@ struct SessionListTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Query params for the sessions list page. Default semantics: no
-/// `status` → show only Active, newest first.
 #[derive(Debug, Deserialize, Default)]
 pub struct SessionsListParams {
-    /// Items per page (allowlist: 5/10/25/50/100; defaults to 25).
     #[serde(default)]
     pub per_page: Option<u32>,
-    /// Expiry filter — `"active"` (default), `"expired"`, or `"all"`.
     #[serde(default)]
     pub status: Option<String>,
-    /// Column to sort by: `created` only (#847). Other values give the
-    /// default (created desc).
     #[serde(default)]
     pub sort: Option<String>,
-    /// Sort direction: `asc` | `desc`. Defaults to `desc` (newest first).
     #[serde(default)]
     pub dir: Option<String>,
-    /// Key cursor (#847): the page starts after this session id.
     #[serde(default)]
     pub after: Option<String>,
-    /// Key cursor (#847): the page ends before this session id.
     #[serde(default)]
     pub before: Option<String>,
-    /// 0-based position of the first session of the page, carried in the
-    /// previous and next links for the "X–Y" text only.
     #[serde(default)]
     pub pos: Option<u64>,
 }
@@ -1900,7 +1628,7 @@ impl SessionsListParams {
         self.dir
             .as_deref()
             .map(crate::identity::search::SortDir::from_param)
-            .unwrap_or(crate::identity::search::SortDir::Desc) // newest first by default
+            .unwrap_or(crate::identity::search::SortDir::Desc)
     }
 
     fn status(&self) -> crate::identity::search::SessionStatusFilter {
@@ -1974,23 +1702,6 @@ fn resolve_user_email(
         .map_or_else(|| "(unknown)".to_string(), |u| u.email().to_string())
 }
 
-/// `GET /ui/admin/sessions`.
-///
-/// Renders one of three views depending on the request's realm context:
-///
-/// 1. `?realm=<name>` — sessions in that tenant realm only.
-/// 2. `?admin_target=system` — sessions in the system realm (operators).
-/// 3. No realm query param — **global** view aggregating across the
-///    system realm + every tenant realm. Surfaces the admin's own
-///    session, which would otherwise be invisible from the tenant-only
-///    fallback that the legacy handler used. Reveals a "Realm" column
-///    so each row's origin is unambiguous, and routes per-row revoke
-///    requests back to the row's realm via `realm_target_query`.
-///
-/// The page walks the created-time index of the realm from a key cursor
-/// and keeps the sessions of the status filter (#847). The status filter,
-/// the order and the previous / next links apply to every live session of
-/// the realm, not only to one page of them.
 pub async fn admin_sessions_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1998,8 +1709,6 @@ pub async fn admin_sessions_list(
     AxumPath(_realm_name): AxumPath<String>,
     DedupQuery(params): DedupQuery<SessionsListParams>,
 ) -> Response {
-    // Single now-snapshot per request — two rows can't disagree on
-    // whether they're past expiry within the same render.
     let now_micros = crate::core::Timestamp::now().as_micros();
     let status = params.status();
     let status_filter = match status {
@@ -2010,10 +1719,6 @@ pub async fn admin_sessions_list(
     .to_string();
 
     let realm_name = target.0.name().to_string();
-    // Per-row revoke forms POST to a path-based URL; the suffix is
-    // empty under R-1 because the realm now lives in the path, not in
-    // a query string. Kept as a template field so the partial doesn't
-    // need to know whether realm context survives in query params.
     let row_target_query = String::new();
     let per_page = params.per_page_validated();
 
@@ -2031,9 +1736,6 @@ pub async fn admin_sessions_list(
                 _ => String::new(),
             };
             let sort_dir_str = params.dir.clone().unwrap_or_else(|| "desc".to_string());
-            // Pagination links must carry every active dimension — status,
-            // sort column, and direction — so paging never silently drops a
-            // filter or a sort (HEA-1615).
             let dir_param = if sort_field_str.is_empty() {
                 String::new()
             } else {
@@ -2061,8 +1763,6 @@ pub async fn admin_sessions_list(
                 base_url.clone(),
                 &preserved,
             );
-            // The total counts every live session; it is the size of the
-            // filtered list only for "All".
             if status != crate::identity::search::SessionStatusFilter::All {
                 pagination = pagination.without_total();
             }
@@ -2111,9 +1811,6 @@ pub async fn admin_sessions_list(
     }
 }
 
-/// Builds a [`SessionRow`] with display fields and the realm-context
-/// query string used by the revoke form. Centralises the per-row glue
-/// so both single-realm and global views render identical row shapes.
 fn build_session_row(
     state: &Arc<WebState>,
     realm_id: &crate::core::RealmId,
@@ -2141,7 +1838,6 @@ fn build_session_row(
     }
 }
 
-/// `POST /ui/admin/sessions/:id/revoke`.
 pub async fn admin_session_revoke(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2179,7 +1875,6 @@ pub async fn admin_session_revoke(
     }
 }
 
-/// Best-effort audit for session operations.
 fn audit_session_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2203,13 +1898,6 @@ fn audit_session_event(
         tracing::warn!(error = %e, "session admin audit append failed");
     }
 }
-
-// ---------------------------------------------------------------------------
-// User consents
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// Admin: user consents
-// ---------------------------------------------------------------------------
 
 struct AdminConsentRow {
     client_id: String,
@@ -2243,8 +1931,6 @@ struct AdminUserConsentsTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/users/{id}/applications` — lists every OAuth consent the
-/// target user has granted in the admin's target realm.
 pub async fn admin_user_consents_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2303,9 +1989,6 @@ pub async fn admin_user_consents_list(
     render(&tmpl)
 }
 
-/// `POST /ui/admin/users/{id}/applications/{client_id}/revoke` — admin
-/// revoke-on-behalf. Emits a `ConsentRevoked` audit with
-/// `metadata.via = "admin"` so operators can distinguish from self-revokes.
 pub async fn admin_user_consent_revoke(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2347,10 +2030,8 @@ pub async fn admin_user_consent_revoke(
     }
 }
 
-/// Shared CSRF-only form body for admin consent actions.
 #[derive(Debug, Deserialize)]
 pub struct CsrfOnlyForm {
-    /// CSRF double-submit token.
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -2359,24 +2040,9 @@ fn format_ts_admin(ts: crate::core::Timestamp) -> String {
     format_ts(ts)
 }
 
-/// Escapes JSON for safe inline embedding inside a `<script>` tag.
-///
-/// `serde_json` does not escape `</`, so a string value containing
-/// `</script>` would prematurely close the enclosing script element.
-/// Replacing `</` → `<\/` is inert to JSON consumers and invisible to
-/// the HTML parser (M10).
 fn escape_json_for_script(json: &str) -> String {
     json.replace("</", r"<\/")
 }
-
-// ---------------------------------------------------------------------------
-// User role / permission HTMX handlers (render_roles_tab, render_permissions_tab)
-// and mutation handlers
-// ---------------------------------------------------------------------------
-
-// =========================================================================
-// User role/permission mutation handlers
-// =========================================================================
 
 #[derive(Deserialize)]
 pub struct AssignRoleForm {
@@ -2408,7 +2074,6 @@ pub struct RevokePermissionForm {
     scope: String,
 }
 
-/// Renders the Roles tab partial for HTMX responses.
 pub(super) fn render_roles_tab(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2459,7 +2124,6 @@ pub(super) fn render_roles_tab(
     })
 }
 
-/// Renders the Extra Permissions tab partial for HTMX responses.
 pub(super) fn render_permissions_tab(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -2505,7 +2169,6 @@ pub(super) fn render_permissions_tab(
     })
 }
 
-/// `POST /ui/admin/users/:id/roles/assign` — assigns a realm RBAC role to a user.
 pub async fn admin_user_assign_role(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2588,7 +2251,6 @@ pub async fn admin_user_assign_role(
     }
 }
 
-/// `POST /ui/admin/users/:id/roles/:assignment_id/unassign` — removes a role assignment.
 pub async fn admin_user_unassign_role(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2644,7 +2306,6 @@ pub async fn admin_user_unassign_role(
     }
 }
 
-/// `POST /ui/admin/users/:id/permissions/grant` — grants a direct permission to a user.
 pub async fn admin_user_grant_permission(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2741,7 +2402,6 @@ pub async fn admin_user_grant_permission(
     }
 }
 
-/// `POST /ui/admin/users/:id/permissions/revoke` — revokes a direct permission from a user.
 pub async fn admin_user_revoke_permission(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -2829,27 +2489,18 @@ pub async fn admin_user_revoke_permission(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Bulk action
-// ---------------------------------------------------------------------------
-
-/// Form body for bulk user actions.
 #[derive(Debug, Deserialize)]
 pub struct BulkActionForm {
-    /// Comma-separated list of user UUID strings selected by the client.
     #[serde(default)]
     pub ids: String,
-    /// One of: `assign_role`, `send_invite`, `deactivate`, `export`.
     #[serde(default)]
     pub bulk_action: String,
-    /// Role UUID — required when `bulk_action == "assign_role"`.
     #[serde(default)]
     pub role_id: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/admin/realms/{realm}/users/bulk-action`
 #[allow(clippy::too_many_lines)]
 pub async fn admin_users_bulk_action(
     State(state): State<Arc<WebState>>,
@@ -2900,8 +2551,6 @@ pub async fn admin_users_bulk_action(
             .into_response()
         }
         "send_invite" => {
-            // Mint AND deliver. Reporting "invited" for a token that was
-            // dropped on the floor is the §4.24#10 defect.
             let mut failed = 0usize;
             for uid in &user_ids {
                 match state.identity.get_user(target.id(), uid) {
@@ -2965,11 +2614,6 @@ pub async fn admin_users_bulk_action(
     }
 }
 
-// ---------------------------------------------------------------------------
-// User CSV import
-// ---------------------------------------------------------------------------
-
-/// Template struct for the import form.
 #[derive(Template)]
 #[template(path = "ui/admin/users/import.html")]
 struct UserImportTemplate {
@@ -2989,7 +2633,6 @@ struct UserImportTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/realms/{realm}/users/import`
 pub async fn admin_users_import_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -3014,7 +2657,6 @@ pub async fn admin_users_import_form(
     })
 }
 
-/// `GET /ui/admin/realms/{realm}/users/import/template.csv`
 pub async fn admin_users_import_template_csv(
     RequireAdmin(_session): RequireAdmin,
     AxumPath(_realm_name): AxumPath<String>,
@@ -3031,7 +2673,6 @@ pub async fn admin_users_import_template_csv(
         .unwrap_or_else(|_| super::handlers_common::server_error())
 }
 
-/// Summary returned after a CSV import.
 struct ImportSummary {
     created: usize,
     updated: usize,
@@ -3039,8 +2680,7 @@ struct ImportSummary {
     errors: Vec<String>,
 }
 
-/// `POST /ui/admin/realms/{realm}/users/import` — process uploaded CSV.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_users_import_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -3048,7 +2688,6 @@ pub async fn admin_users_import_submit(
     AxumPath(realm_name): AxumPath<String>,
     mut multipart: axum::extract::Multipart,
 ) -> Response {
-    // Extract CSV bytes and column mapping from the multipart form.
     let mut csv_bytes: Option<Vec<u8>> = None;
     let mut col_email = String::new();
     let mut col_name = String::new();
@@ -3188,16 +2827,12 @@ pub async fn admin_users_import_submit(
     .into_response()
 }
 
-/// Why a CSV import did not run.
 enum CsvImportRefusal {
-    /// The user-create admission limit was full (#446).
     Busy(std::time::Duration),
-    /// The blocking import task panicked or was cancelled.
     Failed,
 }
 
 impl CsvImportRefusal {
-    /// The error shown on the re-rendered import page.
     fn message(&self) -> String {
         match self {
             Self::Busy(retry_after) => format!(
@@ -3208,7 +2843,6 @@ impl CsvImportRefusal {
         }
     }
 
-    /// `page` with this refusal's status: `503` + `Retry-After` when busy.
     fn respond(self, mut page: Response) -> Response {
         match self {
             Self::Busy(retry_after) => {
@@ -3224,9 +2858,6 @@ impl CsvImportRefusal {
     }
 }
 
-/// Runs [`process_csv_import`] on the blocking pool under one user-create
-/// permit (#446): an import creates users, so it must neither run inline on an
-/// async worker nor bypass the limit every other create path takes.
 async fn process_csv_import_admitted(
     state: Arc<WebState>,
     realm_id: crate::core::RealmId,
@@ -3250,8 +2881,7 @@ async fn process_csv_import_admitted(
     }
 }
 
-/// Parses the CSV text and creates/updates users, returning a summary.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 fn process_csv_import(
     state: &Arc<WebState>,
     realm_id: &crate::core::RealmId,
@@ -3322,7 +2952,6 @@ fn process_csv_import(
             .unwrap_or("")
             .to_string();
 
-        // Check if user already exists via search.
         let existing = state
             .identity
             .search_users(
@@ -3339,7 +2968,6 @@ fn process_csv_import(
             });
 
         if let Some(user) = existing {
-            // Update name if provided.
             if !name.is_empty() {
                 let req = UpdateUserRequest {
                     display_name: Some(name.clone()),
@@ -3366,7 +2994,6 @@ fn process_csv_import(
             assign_role_by_slug(state, realm_id, user.id(), &role_slug);
             summary.updated += 1;
         } else {
-            // Create new user.
             let req = CreateUserRequest {
                 email: email.clone(),
                 display_name: if name.is_empty() {
@@ -3400,11 +3027,6 @@ fn process_csv_import(
     summary
 }
 
-// ---------------------------------------------------------------------------
-// Admin-users import (system-realm aliases — no realm path segment)
-// ---------------------------------------------------------------------------
-
-/// `GET /ui/admin/admin-users/import` — import form scoped to the system realm.
 pub async fn admin_admin_users_import_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -3427,7 +3049,6 @@ pub async fn admin_admin_users_import_form(
     })
 }
 
-/// `GET /ui/admin/admin-users/import/template.csv` — blank CSV template for admin users.
 pub async fn admin_admin_users_import_template_csv(
     RequireAdmin(_session): RequireAdmin,
 ) -> Response {
@@ -3443,7 +3064,6 @@ pub async fn admin_admin_users_import_template_csv(
         .unwrap_or_else(|_| super::handlers_common::server_error())
 }
 
-/// `POST /ui/admin/admin-users/import` — process uploaded CSV for the system realm.
 pub async fn admin_admin_users_import_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -3542,30 +3162,16 @@ pub async fn admin_admin_users_import_submit(
     Redirect::to(&format!("/ui/admin/admin-users?flash={flash}")).into_response()
 }
 
-// ---------------------------------------------------------------------------
-// Required actions (HEA-807)
-// ---------------------------------------------------------------------------
-
-/// Request body for `PATCH /admin/realms/{realm}/users/{user_id}/required-actions`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchRequiredActionsBody {
-    /// Action type strings to add (e.g. `"VERIFY_EMAIL"`).
     #[serde(default)]
     pub add: Vec<String>,
-    /// Action type strings to remove.
     #[serde(default)]
     pub remove: Vec<String>,
 }
 
-/// `PATCH /admin/realms/{realm}/users/{user_id}/required-actions`
-///
-/// Adds or removes required actions on a specific user. Only realm admins
-/// may call this endpoint; non-admins receive 403. Unknown action type
-/// strings receive 400.
-///
-/// Returns 200 with the updated [`User`] JSON.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 pub async fn admin_api_user_required_actions_patch(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -3577,7 +3183,6 @@ pub async fn admin_api_user_required_actions_patch(
     use crate::audit::{AuditAction, CreateAuditEvent};
     use crate::identity::{RequiredAction, UpdateUserRequest};
 
-    // Parse user ID.
     let uid = match user_id.parse::<uuid::Uuid>() {
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => {
@@ -3589,7 +3194,6 @@ pub async fn admin_api_user_required_actions_patch(
         }
     };
 
-    // Validate and parse action strings.
     let mut add_actions: Vec<RequiredAction> = Vec::new();
     for s in &body.add {
         match serde_json::from_value::<RequiredAction>(serde_json::Value::String(s.clone())) {
@@ -3617,7 +3221,6 @@ pub async fn admin_api_user_required_actions_patch(
         }
     }
 
-    // Fetch the current user.
     let user = match state.identity.get_user(target.id(), &uid) {
         Ok(Some(u)) => u,
         Ok(None) => {
@@ -3633,7 +3236,6 @@ pub async fn admin_api_user_required_actions_patch(
         }
     };
 
-    // Compute the new required_actions list.
     let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
     for a in &add_actions {
         if !actions.contains(a) {
@@ -3642,7 +3244,6 @@ pub async fn admin_api_user_required_actions_patch(
     }
     actions.retain(|a| !remove_actions.contains(a));
 
-    // Persist via update_user.
     let updated = match state.identity.update_user(
         target.id(),
         &uid,
@@ -3658,7 +3259,6 @@ pub async fn admin_api_user_required_actions_patch(
         }
     };
 
-    // Emit audit events — one per added action, one per removed action.
     let admin_id = session.user_id.as_uuid().to_string();
     for a in &add_actions {
         if let Err(e) = state.audit.append(&CreateAuditEvent {
@@ -3694,7 +3294,6 @@ pub async fn admin_api_user_required_actions_patch(
     axum::Json(updated).into_response()
 }
 
-/// Looks up a role by slug name and assigns it to the user (best-effort, silent on miss).
 fn assign_role_by_slug(
     state: &Arc<WebState>,
     realm_id: &crate::core::RealmId,
@@ -3725,8 +3324,6 @@ fn assign_role_by_slug(
     }
 }
 
-/// The initial password is wiped on drop and never printed by `Debug`
-/// (GA audit L20).
 #[cfg(test)]
 mod secret_field_tests {
     use super::*;

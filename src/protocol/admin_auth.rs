@@ -1,57 +1,27 @@
-//! Shared rate limiters for admin and token endpoints.
-//!
-//! [`AdminRateLimiter`] tracks per-admin-user request counts in a rolling
-//! 1-minute window.
-//!
-//! [`TokenRateLimiter`] tracks per-`(realm, client_id)` request counts on the
-//! OAuth token, introspection, and device-authorization endpoints.
-//!
-//! The module also holds the admission rules every admin surface (REST, SCIM)
-//! shares, so the surfaces cannot drift apart: [`ADMIN_PERMISSIONS`],
-//! [`grants_admin_permission`] and [`REALMS_ARE_YAML_MANAGED`].
-
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::core::{rate_limit_key_str, ClientId, ExpiringMap, RealmId, UserId};
 
-/// Most tracker entries any one limiter in this module holds at once.
-///
-/// Every limiter used to keep a `HashMap` entry per key forever — the JWKS
-/// limiter per client address, the token limiter per attacker-chosen client id
-/// and per anonymous address (GA sweep 3, E-2). Entries now expire with their
-/// window and the map is hard-capped.
 pub const LIMITER_CAPACITY: usize = 100_000;
 
-/// Default maximum admin API requests per minute per user.
-///
-/// Operators override this with `security.rate_limiting.admin_per_minute` in
-/// `hearth.yaml`; `0` disables the limiter entirely (HEA-2010).
 pub const ADMIN_RATE_LIMIT: u32 = 100;
 
-/// Rate limit window in microseconds (1 minute).
 pub const ADMIN_RATE_WINDOW_MICROS: i64 = 60 * 1_000_000;
 
-/// Per-request rate tracker entry (shared by every limiter here).
 #[derive(Debug, Clone)]
 struct RateTracker {
     count: u32,
     window_start_micros: i64,
 }
 
-/// One limiter's trackers: keyed by bucket name, timed in microseconds.
 type TrackerMap = ExpiringMap<String, RateTracker, i64>;
 
-/// A tracker map whose idle entries are swept once per `window_micros`.
 fn tracker_map(window_micros: i64) -> Mutex<TrackerMap> {
     let sweep = Duration::from_micros(u64::try_from(window_micros).unwrap_or(1).max(1));
     Mutex::new(ExpiringMap::new(LIMITER_CAPACITY, sweep))
 }
 
-/// Counts one request for `key` in a fixed window of `window_micros` that
-/// restarts once more than `window_micros` has passed since it opened.
-///
-/// Returns the count including this request and the window's start.
 fn count_request(
     trackers: &Mutex<TrackerMap>,
     key: String,
@@ -82,20 +52,9 @@ fn count_request(
         )
 }
 
-/// Thread-safe rate limiter shared across protocol surfaces.
-///
-/// Guarded by a single `Mutex` — contention is low because each request only
-/// performs a cheap increment under the lock.
 #[derive(Debug)]
 pub struct AdminRateLimiter {
     trackers: Mutex<TrackerMap>,
-    /// Maximum requests allowed per window per admin user.
-    ///
-    /// `0` means **unlimited** — [`check`](Self::check) always returns
-    /// `Allowed`. Set from `security.rate_limiting.admin_per_minute` or by the
-    /// load-test unthrottled boot path (`security.load_test_unthrottled`,
-    /// loopback-gated). Zero removes the admin-API abuse cap; never do it on a
-    /// production bind. Defaults to [`ADMIN_RATE_LIMIT`].
     limit: u32,
 }
 
@@ -105,35 +64,21 @@ impl Default for AdminRateLimiter {
     }
 }
 
-/// Outcome of an admin rate-limit check.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum RateLimitOutcome {
-    /// The request may proceed.
     Allowed,
-    /// The caller exceeded `ADMIN_RATE_LIMIT` in the current window.
     Exceeded,
 }
 
 impl AdminRateLimiter {
-    /// Creates an empty limiter.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a limiter that never rate-limits.
-    ///
-    /// **Load-test use only** — wired from `security.load_test_unthrottled` on a
-    /// loopback bind so a single-node throughput test can push the hot path
-    /// without the abuse cap acting as the bottleneck. See the field docs for
-    /// the production warning.
     pub fn disabled() -> Self {
         Self::with_limit(0)
     }
 
-    /// Creates a limiter with a custom per-user per-minute cap.
-    ///
-    /// A `limit` of `0` disables the limiter (equivalent to [`Self::disabled`]).
-    /// Wired from `security.rate_limiting.admin_per_minute` in `hearth.yaml`.
     #[must_use]
     pub fn with_limit(limit: u32) -> Self {
         Self {
@@ -142,10 +87,6 @@ impl AdminRateLimiter {
         }
     }
 
-    /// Records a request from `user_id` and reports whether it is permitted.
-    ///
-    /// The caller supplies `now_micros` so tests can drive time deterministically;
-    /// production callers pass the current Unix-microsecond clock.
     pub fn check(&self, user_id: &UserId, now_micros: i64) -> RateLimitOutcome {
         if self.limit == 0 {
             return RateLimitOutcome::Allowed;
@@ -160,54 +101,23 @@ impl AdminRateLimiter {
     }
 }
 
-// === Token endpoint rate limiter ===
-
-/// Maximum token-endpoint requests per minute per `(realm, client)` pair.
 pub const TOKEN_RATE_LIMIT: u32 = 200;
 
-/// Token rate-limit window in microseconds (1 minute).
 pub const TOKEN_RATE_WINDOW_MICROS: i64 = 60 * 1_000_000;
 
-/// Outcome of a token endpoint rate-limit check.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum TokenRateLimitOutcome {
-    /// The request may proceed.
     Allowed,
-    /// Exceeded the per-client limit.  `retry_after_secs` is the number of
-    /// whole seconds until the current window resets.
-    Exceeded {
-        /// Seconds the client should wait before retrying (for `Retry-After`).
-        retry_after_secs: u32,
-    },
+    Exceeded { retry_after_secs: u32 },
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ExportRateLimiter — per-export / per-user (A-30)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Maximum export operations per hour per admin user (A-30).
-///
-/// A single admin token limited to 10 backup/export calls per 60-minute window
-/// prevents a compromised credential from mass-exfiltrating realm data in a
-/// tight loop. Operators can relax this for automated DR jobs via a service
-/// account with a dedicated token.
 pub const EXPORT_RATE_LIMIT: u32 = 10;
 
-/// Export rate-limit window in microseconds (1 hour).
 pub const EXPORT_RATE_WINDOW_MICROS: i64 = 3_600 * 1_000_000;
 
-/// Per-user fixed-window rate limiter for export endpoints (A-30).
-///
-/// Keyed by `user_uuid`. Contention is negligible because exports are
-/// infrequent and the lock is held only for a counter increment.
 #[derive(Debug)]
 pub struct ExportRateLimiter {
     trackers: Mutex<TrackerMap>,
-    /// Maximum exports allowed per window per admin user.
-    ///
-    /// `0` means **unlimited**. Set from `security.backup.export_rate_limit`
-    /// or by the load-test unthrottled boot path. Defaults to
-    /// [`EXPORT_RATE_LIMIT`].
     limit: u32,
 }
 
@@ -217,33 +127,21 @@ impl Default for ExportRateLimiter {
     }
 }
 
-/// Outcome of an export rate-limit check.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ExportRateLimitOutcome {
-    /// The export operation may proceed.
     Allowed,
-    /// The user has exceeded [`EXPORT_RATE_LIMIT`] in the current window.
     Exceeded,
 }
 
 impl ExportRateLimiter {
-    /// Creates an empty limiter.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a limiter that never rate-limits.
-    ///
-    /// **Load-test use only** — wired from `security.load_test_unthrottled` on a
-    /// loopback bind. See the field docs for the production warning.
     pub fn disabled() -> Self {
         Self::with_limit(0)
     }
 
-    /// Creates a limiter with a custom per-user per-hour export cap.
-    ///
-    /// A `limit` of `0` disables the limiter. Wired from
-    /// `security.backup.export_rate_limit` in `hearth.yaml`.
     #[must_use]
     pub fn with_limit(limit: u32) -> Self {
         Self {
@@ -252,10 +150,6 @@ impl ExportRateLimiter {
         }
     }
 
-    /// Records an export attempt from `user_id` and reports whether it is permitted.
-    ///
-    /// `now_micros` is the current Unix timestamp in microseconds; tests should
-    /// pass a fixed value to drive time deterministically.
     pub fn check(&self, user_id: &UserId, now_micros: i64) -> ExportRateLimitOutcome {
         if self.limit == 0 {
             return ExportRateLimitOutcome::Allowed;
@@ -270,25 +164,9 @@ impl ExportRateLimiter {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TokenRateLimiter
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Per-`(realm, client)` sliding-window rate limiter for OAuth token endpoints.
-///
-/// Keyed by `"{realm_uuid}:{client_uuid}"`.  Lock contention is low because
-/// each request holds the lock only long enough to increment a counter.
 #[derive(Debug)]
 pub struct TokenRateLimiter {
     trackers: Mutex<TrackerMap>,
-    /// Maximum requests allowed per window per `(realm, client)` pair.
-    ///
-    /// `0` means **unlimited**. Set from
-    /// `security.rate_limiting.token_per_minute` or by the load-test
-    /// unthrottled boot path (`security.load_test_unthrottled`,
-    /// loopback-gated). Zero removes brute-force / token-minting abuse
-    /// protection on the OAuth token and introspection endpoints; never do it
-    /// on a production bind. Defaults to [`TOKEN_RATE_LIMIT`].
     limit: u32,
 }
 
@@ -299,25 +177,14 @@ impl Default for TokenRateLimiter {
 }
 
 impl TokenRateLimiter {
-    /// Creates an empty limiter.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a limiter that never rate-limits.
-    ///
-    /// **Load-test use only** — wired from `security.load_test_unthrottled` on a
-    /// loopback bind so token issuance under a throughput test is not gated by
-    /// the per-`(realm, client)` cap. See the field docs for the production
-    /// warning.
     pub fn disabled() -> Self {
         Self::with_limit(0)
     }
 
-    /// Creates a limiter with a custom per-`(realm, client)` per-minute cap.
-    ///
-    /// A `limit` of `0` disables the limiter. Wired from
-    /// `security.rate_limiting.token_per_minute` in `hearth.yaml`.
     #[must_use]
     pub fn with_limit(limit: u32) -> Self {
         Self {
@@ -326,10 +193,6 @@ impl TokenRateLimiter {
         }
     }
 
-    /// Records a request and reports whether it is permitted.
-    ///
-    /// `now_micros` is the current Unix timestamp in microseconds; pass a
-    /// fixed value in tests to drive time deterministically.
     pub fn check(
         &self,
         realm_id: &RealmId,
@@ -339,27 +202,11 @@ impl TokenRateLimiter {
         self.check_bucket(realm_id, &client_id.as_uuid().to_string(), now_micros)
     }
 
-    /// Bucket name for a token request that carries no client identity.
-    ///
-    /// A clientless `grant_type=refresh_token` exchange (Hearth's session
-    /// refresh) authenticates nothing at the edge, so the peer address is the
-    /// only identity available to bucket it under. The `ip:` prefix keeps
-    /// these buckets disjoint from the client-UUID buckets used by
-    /// [`Self::check`] (audit 2026-08-28 §4.16#8).
-    ///
-    /// The address is bucketed under [`rate_limit_key_str`]: an IPv6 caller is
-    /// one bucket per `/64`, not one per address (GA sweep 3, E-3).
     #[must_use]
     pub fn anonymous_ip_bucket(client_ip: &str) -> String {
         format!("ip:{}", rate_limit_key_str(client_ip))
     }
 
-    /// Records a request against an arbitrary bucket within a realm.
-    ///
-    /// `bucket` is any stable per-caller discriminator — a client UUID for an
-    /// authenticated request, [`Self::anonymous_ip_bucket`] for one that
-    /// carries no client identity. A `limit` of `0` still means **unlimited**,
-    /// exactly as it does for [`Self::check`].
     pub fn check_bucket(
         &self,
         realm_id: &RealmId,
@@ -384,34 +231,12 @@ impl TokenRateLimiter {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// JwksRateLimiter — per-IP cap on JWKS and discovery endpoints (A-10)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Default JWKS / discovery endpoint rate limit: 60 requests per second per IP.
-///
-/// JWKS is a public, unauthenticated endpoint. At 60 rps it serves legitimate
-/// relying parties while blocking enumeration bots.
 pub const JWKS_RATE_LIMIT_PER_SEC: u32 = 60;
 
-/// Window for JWKS rate limiting: 1 second in microseconds.
 pub const JWKS_RATE_WINDOW_MICROS: i64 = 1_000_000;
 
-/// Per-IP rate limiter for JWKS and OIDC discovery endpoints (A-10).
-///
-/// The limit is configurable at construction time so operators can override the
-/// default via `security.jwks_rps_limit` in `hearth.yaml`.
 #[derive(Debug)]
 pub struct JwksRateLimiter {
-    /// Maximum allowed requests per second per IP.
-    ///
-    /// `0` means **unlimited**, matching [`AdminRateLimiter`],
-    /// [`TokenRateLimiter`] and [`ExportRateLimiter`]. It previously meant
-    /// *deny everything* here — `count <= 0` is false for the very first
-    /// request — so the same sentinel removed the cap on three limiters and
-    /// blackholed JWKS and OIDC discovery on the fourth, in one file (audit
-    /// §4.13#7). Set from `security.jwks_rps_limit`, whose documented default
-    /// is 60.
     rps_limit: u32,
     trackers: Mutex<TrackerMap>,
 }
@@ -423,26 +248,14 @@ impl Default for JwksRateLimiter {
 }
 
 impl JwksRateLimiter {
-    /// Creates a limiter with the compiled-in default (60 rps per IP).
     pub fn new() -> Self {
         Self::with_rps_limit(JWKS_RATE_LIMIT_PER_SEC)
     }
 
-    /// Creates a limiter that never rate-limits.
-    ///
-    /// **Load-test use only** — wired from `security.load_test_unthrottled` on
-    /// a loopback bind. Mirrors [`AdminRateLimiter::disabled`] so the intent is
-    /// spelled out at the call site rather than encoded in a magic number.
     pub fn disabled() -> Self {
         Self::with_rps_limit(0)
     }
 
-    /// Creates a limiter with a custom per-IP requests-per-second cap.
-    ///
-    /// A `rps_limit` of `0` disables the limiter (equivalent to
-    /// [`Self::disabled`]), consistent with every other limiter in this module.
-    /// Use this to apply the operator-configured value from
-    /// `security.jwks_rps_limit` in `hearth.yaml`.
     pub fn with_rps_limit(rps_limit: u32) -> Self {
         Self {
             rps_limit,
@@ -450,13 +263,6 @@ impl JwksRateLimiter {
         }
     }
 
-    /// Records a request from `ip` and returns `true` when the request is allowed.
-    ///
-    /// `ip` is bucketed under [`rate_limit_key_str`]: an IPv6 caller is one
-    /// bucket per `/64` (GA sweep 3, E-3).
-    ///
-    /// `now_micros` is the current Unix timestamp in microseconds; pass a fixed
-    /// value in tests to drive time deterministically.
     pub fn check(&self, ip: &str, now_micros: i64) -> bool {
         if self.rps_limit == 0 {
             return true;
@@ -471,33 +277,11 @@ impl JwksRateLimiter {
     }
 }
 
-/// The refusal every admin surface returns for a realm create or update.
-///
-/// Realms are declared in `hearth.yaml` and reconciled from it, so no API
-/// writes them: REST `POST /admin/realms` and `PATCH /admin/realms/{id}`
-/// answer `405` with this message. The removed gRPC `UpdateRealm` used to
-/// replace the realm's whole config with the three fields its proto carries
-/// plus defaults, silently dropping the MFA, CIDR, lockout, SCIM-token and
-/// webhook settings until the next reload (GA audit round 3, G-7).
 pub const REALMS_ARE_YAML_MANAGED: &str =
     "Realms are managed via hearth.yaml. Remove this endpoint from your client.";
 
-/// The full-superuser admin permission. It opens every admin surface and
-/// satisfies every per-endpoint sub-permission check.
 pub const SUPERUSER_PERMISSION: &str = "hearth.admin";
 
-/// Every admin-grade permission. Holding any one of them admits a token to the
-/// administrative plane: REST `extract_admin_auth` and the SCIM admin-JWT
-/// fallback both test against this list, and each
-/// endpoint then narrows to the one sub-permission it needs.
-///
-/// The same list is the set of principals a SCIM provisioning token may not
-/// modify or delete. That guard used to carry its own copy, which covered two
-/// of the five, so a provisioning token could take over any realm, clients or
-/// agents sub-admin (GA audit round 3, G-6). Both now read this constant.
-///
-/// `hearth.export` is deliberately absent: it never admits a caller on its
-/// own, since every export and restore endpoint also demands one of these.
 pub const ADMIN_PERMISSIONS: &[&str] = &[
     SUPERUSER_PERMISSION,
     "hearth.users.admin",
@@ -506,19 +290,11 @@ pub const ADMIN_PERMISSIONS: &[&str] = &[
     "hearth.agents.admin",
 ];
 
-/// Returns whether `permission` is admin-grade, i.e. one of
-/// [`ADMIN_PERMISSIONS`].
 #[must_use]
 pub fn is_admin_permission(permission: &str) -> bool {
     ADMIN_PERMISSIONS.contains(&permission)
 }
 
-/// Returns whether `permissions` satisfies an admin endpoint that requires the
-/// sub-permission `required`. [`SUPERUSER_PERMISSION`] always does; otherwise
-/// `required` itself must be present.
-///
-/// This is the one per-endpoint rule shared by REST
-/// (`require_admin_permission`) and SCIM.
 #[must_use]
 pub fn grants_admin_permission(permissions: &[String], required: &str) -> bool {
     permissions
@@ -526,19 +302,6 @@ pub fn grants_admin_permission(permissions: &[String], required: &str) -> bool {
         .any(|p| p == SUPERUSER_PERMISSION || p == required)
 }
 
-/// Returns the first admin-grade permission in `target` that `actor` does not
-/// hold, or `None` when the actor may administer the target.
-///
-/// This is the privilege ceiling on user administration, as a pure function:
-///
-/// - An actor holding [`SUPERUSER_PERMISSION`] outranks everyone (`None`).
-/// - Otherwise the actor must hold **every** admin-grade permission
-///   ([`ADMIN_PERMISSIONS`]) the target holds. A same-level peer passes; a
-///   target with any admin permission the actor lacks — `hearth.admin`
-///   included — does not.
-///
-/// Non-admin permissions of the target are ignored: the ceiling protects the
-/// admin plane, not application authorization.
 #[must_use]
 pub fn admin_ceiling_gap<'a, I>(actor: &[String], target: I) -> Option<&'a str>
 where
@@ -553,51 +316,26 @@ where
         .find(|p| !actor.iter().any(|a| a == p))
 }
 
-/// Why [`check_user_admin_ceiling`] refused an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserCeilingError {
-    /// The target user holds an admin-grade permission the actor lacks.
     Exceeded,
-    /// The target's permissions could not be resolved. The operation is
-    /// refused (fail closed) rather than assumed safe.
     Unresolved,
 }
 
-/// Most organizations one user's ceiling check resolves. A user in more
-/// organizations than this is refused (fail closed) rather than half-checked.
 const MAX_CEILING_ORGS: usize = 1_000;
 
-/// Most users in a realm who may hold an admin-grade permission (the
-/// candidates a multi-user ceiling check resolves). A realm with more is
-/// refused (fail closed) for sub-admin multi-user operations.
 const MAX_CEILING_USERS: usize = 10_000;
 
-/// Most distinct users one multi-user ceiling check visits: the members of a
-/// group (and of every group nested in it), of an organization, or every
-/// holder of a role. A plain (non-admin) user costs one set lookup, so this
-/// only bounds the listing; a larger set is refused (fail closed). A
-/// `hearth.admin` actor skips the walk entirely.
 const MAX_CEILING_AFFECTED_USERS: usize = 100_000;
 
-/// Affected users a multi-user check resolves one by one before it builds the
-/// realm's admin-holder set instead: for a handful of users direct
-/// resolution is cheaper than enumerating the holders.
 const CEILING_DIRECT_CHECKS: usize = 8;
 
-/// Most permission resolutions one multi-user ceiling check performs (each
-/// resolved user costs one, plus one per organization it belongs to). Keeps a
-/// walk over many admin holders who each belong to many organizations
-/// bounded.
 const MAX_CEILING_RESOLUTIONS: usize = 50_000;
 
-/// Most roles a role-change ceiling check reads to find the roles that
-/// inherit from the changed one.
 const MAX_CEILING_ROLES: usize = 10_000;
 
-/// Page size for the membership listings the ceiling walks.
 const CEILING_PAGE: usize = 200;
 
-/// Logs why the ceiling could not resolve something and fails closed.
 fn ceiling_unresolved(
     realm_id: &RealmId,
     what: &str,
@@ -611,7 +349,6 @@ fn ceiling_unresolved(
     UserCeilingError::Unresolved
 }
 
-/// Logs that a bound was hit and fails closed.
 fn ceiling_too_large(realm_id: &RealmId, what: &str) -> UserCeilingError {
     tracing::warn!(
         realm_id = %realm_id,
@@ -620,43 +357,6 @@ fn ceiling_too_large(realm_id: &RealmId, what: &str) -> UserCeilingError {
     UserCeilingError::Unresolved
 }
 
-/// The privilege ceiling on user administration: an admin may not modify,
-/// re-email, reset, disable, delete, demote or sign out a user who holds an
-/// admin-grade permission the admin lacks (see [`admin_ceiling_gap`] for the
-/// rule).
-///
-/// `actor_permissions` is the actor's permission set (token claims); a SCIM
-/// provisioning token passes an empty set, so it may act on no admin
-/// principal at all. `realm_id` is the realm the target user lives in.
-///
-/// The target's admin permissions are its realm-level set **plus** every
-/// organization-scoped set: a user may hold `hearth.admin` only through an
-/// organization role or grant, and an admin token issued in that
-/// organization's context carries it. Each organization the user belongs to,
-/// and each one named by an org-scoped assignment or grant of the user (which
-/// resolution honours without membership), is resolved (at most
-/// [`MAX_CEILING_ORGS`]).
-///
-/// Every user-administration surface calls this function, or one of the
-/// multi-user forms built on it for operations that affect several users:
-/// [`check_group_admin_ceiling`] / [`check_assignment_admin_ceiling`] (a
-/// group's members), [`check_users_admin_ceiling`] (SCIM group membership
-/// replacement), [`check_org_admin_ceiling`] (organization deletion) and
-/// [`check_role_change_admin_ceiling`] (role edits and deletion). The
-/// surfaces are REST `/admin/users*`,
-/// `/admin/realms/{id}/users/{id}/required-actions`, session and consent
-/// revocation, role unassignment, group-member removal and group deletion,
-/// role update and deletion, organization deletion and suspension, and
-/// removal of a member's organization role; and SCIM `/Users` and `/Groups`.
-/// Without it a sub-admin could rewrite a superuser's email and reset the
-/// password, or strip their role (GA audit round 3). The web console admits
-/// only `hearth.admin`, which satisfies the ceiling by construction; YAML
-/// reconciliation is operator-authoritative and exempt.
-///
-/// # Errors
-///
-/// [`UserCeilingError::Exceeded`] when the target outranks the actor;
-/// [`UserCeilingError::Unresolved`] when a read fails or a bound is hit.
 pub fn check_user_admin_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -664,11 +364,9 @@ pub fn check_user_admin_ceiling(
     target: &UserId,
     actor_permissions: &[String],
 ) -> Result<(), UserCeilingError> {
-    // A superuser clears the ceiling whatever the target holds: skip the reads.
     if is_superuser(actor_permissions) {
         return Ok(());
     }
-    // A single-user check is bounded by MAX_CEILING_ORGS alone.
     let mut budget = usize::MAX;
     user_ceiling(
         identity,
@@ -684,8 +382,6 @@ fn is_superuser(actor_permissions: &[String]) -> bool {
     actor_permissions.iter().any(|p| p == SUPERUSER_PERMISSION)
 }
 
-/// [`check_user_admin_ceiling`] without the superuser shortcut, drawing its
-/// permission resolutions from `budget`.
 fn user_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -708,9 +404,6 @@ fn user_ceiling(
     }
 }
 
-/// The admin-grade permissions `target` holds anywhere in `realm_id`:
-/// realm-level, and in each organization it belongs to. Each resolution
-/// draws one unit from `budget`.
 fn target_admin_permissions(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -739,10 +432,6 @@ fn target_admin_permissions(
     };
     collect(None)?;
 
-    // The organizations to resolve: every membership, plus every org named by
-    // an org-scoped assignment or grant. Resolution honours those whether or
-    // not the user is a member (`GET /v1/me/permissions?org_id=`,
-    // `RbacEngine::list_user_org_contexts`), so they count too.
     let mut orgs = std::collections::BTreeSet::new();
     let mut add = |org: crate::core::OrganizationId| {
         orgs.insert(org);
@@ -776,20 +465,6 @@ fn target_admin_permissions(
     Ok(held)
 }
 
-/// One multi-user ceiling check: the rule of [`check_user_admin_ceiling`]
-/// applied to every user it is shown, each user once.
-///
-/// Only a user who holds an admin-grade permission can out-rank the actor,
-/// and those are few. After [`CEILING_DIRECT_CHECKS`] users resolved one by
-/// one, the walk enumerates once the realm's *admin holders* — every user
-/// who may hold an admin-grade permission, see [`admin_holders`] — and from
-/// then on resolves only affected users in that set; any other user holds
-/// no admin permission and passes at the cost of a set lookup. The rule
-/// applied to each resolved user is unchanged.
-///
-/// Bounds (each fails closed): [`MAX_CEILING_AFFECTED_USERS`] affected
-/// users, [`MAX_CEILING_USERS`] admin holders, [`MAX_CEILING_RESOLUTIONS`]
-/// resolutions. Callers skip the walk for a `hearth.admin` actor.
 struct CeilingWalk<'a> {
     identity: &'a dyn crate::identity::IdentityEngine,
     rbac: &'a dyn crate::rbac::RbacEngine,
@@ -845,8 +520,6 @@ impl<'a> CeilingWalk<'a> {
         )
     }
 
-    /// Every user who is a member of `group`, directly or through nested
-    /// groups.
     fn group(&mut self, group: &crate::rbac::GroupId) -> Result<(), UserCeilingError> {
         use crate::rbac::GroupMember;
 
@@ -877,16 +550,6 @@ impl<'a> CeilingWalk<'a> {
     }
 }
 
-/// The privilege ceiling for an operation that affects every member of a
-/// group — removing the group's role, deleting the group, or removing the
-/// group from a parent group: [`check_user_admin_ceiling`] on each user that
-/// is a member of `group`, directly or through nested groups.
-///
-/// # Errors
-///
-/// As [`check_user_admin_ceiling`]; also `Unresolved` when the group has more
-/// than [`MAX_CEILING_AFFECTED_USERS`] members, or the realm more than
-/// [`MAX_CEILING_USERS`] admin holders.
 pub fn check_group_admin_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -900,15 +563,6 @@ pub fn check_group_admin_ceiling(
     CeilingWalk::new(identity, rbac, realm_id, actor_permissions).group(group)
 }
 
-/// The privilege ceiling for an operation that affects several users at once
-/// — SCIM `PUT`/`PATCH /Groups` dropping members from an organization:
-/// [`check_user_admin_ceiling`] on each of `users`. Removing a member strips
-/// every admin permission the user holds only in that organization.
-///
-/// # Errors
-///
-/// As [`check_user_admin_ceiling`]; also `Unresolved` past
-/// [`MAX_CEILING_AFFECTED_USERS`] users or [`MAX_CEILING_USERS`] admin holders.
 pub fn check_users_admin_ceiling<'u>(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -926,15 +580,6 @@ pub fn check_users_admin_ceiling<'u>(
     Ok(())
 }
 
-/// The privilege ceiling for deleting an organization, which strips every
-/// admin permission its members hold only in it:
-/// [`check_user_admin_ceiling`] on each member.
-///
-/// # Errors
-///
-/// As [`check_user_admin_ceiling`]; also `Unresolved` when the organization
-/// has more than [`MAX_CEILING_AFFECTED_USERS`] members, or the realm more
-/// than [`MAX_CEILING_USERS`] admin holders.
 pub fn check_org_admin_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -962,34 +607,12 @@ pub fn check_org_admin_ceiling(
     Ok(())
 }
 
-/// A change to a role definition, for [`check_role_change_admin_ceiling`].
 #[derive(Debug, Clone, Copy)]
 pub enum RoleChange<'a> {
-    /// The role is deleted.
     Delete,
-    /// The role is updated with this request.
     Update(&'a crate::rbac::UpdateRoleRequest),
 }
 
-/// The privilege ceiling for editing or deleting a role, which changes the
-/// permissions of everyone who holds it.
-///
-/// When the change removes an admin-grade permission from the role's
-/// effective set — by replacing its permissions or parents, by deleting it,
-/// or by renaming it (extra org-scoped roles are stored by name, so a rename
-/// strips it from those holders) — [`check_user_admin_ceiling`] runs on every
-/// holder: users assigned the role or any role that inherits from it,
-/// members of groups assigned one of those roles, and users holding one as an
-/// extra organization role. An edit that removes no admin permission is not
-/// checked. YAML reconciliation (`hearth.yaml` `roles:`) is
-/// operator-authoritative and does not call this.
-///
-/// # Errors
-///
-/// As [`check_user_admin_ceiling`]; also `Unresolved` past
-/// [`MAX_CEILING_AFFECTED_USERS`] holders, [`MAX_CEILING_USERS`] admin
-/// holders or [`MAX_CEILING_ROLES`] roles in the realm.
-/// An unknown role passes, so the operation itself answers "not found".
 pub fn check_role_change_admin_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -1036,7 +659,6 @@ pub fn check_role_change_admin_ceiling(
                 None => break,
             }
         }
-        // One more than the bound: a full list means the walk overflows.
         let extra = rbac
             .list_additional_role_holders(
                 realm_id,
@@ -1051,8 +673,6 @@ pub fn check_role_change_admin_ceiling(
     Ok(())
 }
 
-/// Whether `change` takes an admin-grade permission out of `role`'s
-/// effective (transitive) permission set.
 fn role_change_removes_admin_permission(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
@@ -1085,8 +705,6 @@ fn role_change_removes_admin_permission(
         .map(|p| p.as_str().to_string())
         .collect();
     for parent in req.parent_roles.as_ref().unwrap_or(&role.parent_roles) {
-        // A parent that does not resolve grants nothing: count its
-        // permissions as removed (the update itself then fails on it).
         if let Ok(perms) = rbac.resolve_role_permissions(realm_id, parent) {
             after.extend(perms.iter().map(|p| p.as_str().to_string()));
         }
@@ -1094,9 +712,6 @@ fn role_change_removes_admin_permission(
     Ok(admin.iter().any(|p| !after.contains(*p)))
 }
 
-/// `role` and every role that inherits from it (transitively, through
-/// `parent_roles`), as `(id, name)`. Reads at most [`MAX_CEILING_ROLES`]
-/// roles.
 fn roles_inheriting_from(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
@@ -1106,7 +721,6 @@ fn roles_inheriting_from(
     Ok(inheriting(&all, vec![role]))
 }
 
-/// Every role of the realm; at most [`MAX_CEILING_ROLES`].
 fn all_roles(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
@@ -1128,8 +742,6 @@ fn all_roles(
     }
 }
 
-/// `seeds` and every role in `all` that inherits from one of them
-/// (transitively, through `parent_roles`), as `(id, name)`.
 fn inheriting(
     all: &[crate::rbac::Role],
     seeds: Vec<&crate::rbac::Role>,
@@ -1140,8 +752,6 @@ fn inheriting(
         .into_iter()
         .map(|r| (r.id.clone(), r.name.clone()))
         .collect();
-    // Fixpoint: each pass adds the children of roles already affected. At
-    // most one pass per inheritance level, bounded by the role count.
     loop {
         let before = out.len();
         for r in all {
@@ -1156,21 +766,6 @@ fn inheriting(
     }
 }
 
-/// Every user of the realm who may hold an admin-grade permission, at any
-/// scope — the only users who can out-rank a sub-admin. A user gets a
-/// permission only from a role assignment (to the user, or to a group it is
-/// in, transitively; realm- or org-scoped), an extra org role, or a direct
-/// grant, so the set is the union of:
-///
-/// - the holders of every *admin role* — a role whose own permissions, or
-///   whose ancestors' (`parent_roles`), include one — through
-///   `list_role_members`, expanding groups to their users;
-/// - the users holding an admin role as an extra org role;
-/// - the users with a direct grant of an admin-grade permission.
-///
-/// A superset is safe (each member is still resolved exactly); a missing
-/// holder would not be, so every source that resolution reads is covered.
-/// More than [`MAX_CEILING_USERS`] holders is refused (fail closed).
 fn admin_holders(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
@@ -1238,7 +833,6 @@ fn admin_holders(
         }
     }
     let names: Vec<&str> = admin_roles.iter().map(|(_, n)| n.as_str()).collect();
-    // One more than the bound: a full list means the set overflows.
     for user in rbac
         .list_additional_role_holders(realm_id, &names, MAX_CEILING_USERS + 1)
         .map_err(|e| ceiling_unresolved(realm_id, "admin extra-role holders", &e))?
@@ -1254,12 +848,6 @@ fn admin_holders(
     Ok(holders)
 }
 
-/// The privilege ceiling for removing `member` from a group: the user itself,
-/// or every user of a nested group.
-///
-/// # Errors
-///
-/// As [`check_user_admin_ceiling`] / [`check_group_admin_ceiling`].
 pub fn check_member_admin_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -1277,13 +865,6 @@ pub fn check_member_admin_ceiling(
     }
 }
 
-/// The privilege ceiling for unassigning a role: the assignment's subject (a
-/// user, or every member of a group) must not out-rank the actor. An unknown
-/// assignment passes, so the unassignment itself answers "not found".
-///
-/// # Errors
-///
-/// As [`check_user_admin_ceiling`] / [`check_group_admin_ceiling`].
 pub fn check_assignment_admin_ceiling(
     identity: &dyn crate::identity::IdentityEngine,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -1315,47 +896,15 @@ pub fn check_assignment_admin_ceiling(
     }
 }
 
-/// Capability a cross-realm admin operation must be granted by a stored
-/// [`crate::identity::CrossRealmTrustPolicy`] in the target realm before it is
-/// permitted. A policy may also carry `*`, which grants every capability.
 pub const CROSS_REALM_ADMIN_CAPABILITY: &str = "hearth.admin";
 
-/// Whether an admin authenticated in one realm may operate on another, as
-/// decided by [`admin_realm_scope`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminRealmScope {
-    /// Same realm, or a system-realm crossing the target's policies allow.
     Permitted,
-    /// A tenant-realm admin addressing a realm that is not its own.
     OtherRealm,
-    /// A system-realm crossing that the target realm's trust policy refuses.
     PolicyDenied,
 }
 
-/// The realm-level object-authorization rule (BOLA guard) shared by every
-/// admin surface that takes a realm id: REST `/admin/realms/{id}/*`.
-///
-/// - `caller_realm == target_realm`: no boundary is crossed, always permitted.
-/// - A tenant realm may not address another realm: [`AdminRealmScope::OtherRealm`].
-/// - The **system realm** (nil UUID) may cross, subject to the target realm's
-///   cross-realm trust policies. Three-way outcome:
-///   1. **Permitted** — a live policy in the target names the system realm and
-///      grants [`CROSS_REALM_ADMIN_CAPABILITY`] (or `*`).
-///   2. **Denied** — a live policy in the target names the system realm but
-///      withholds that capability: [`AdminRealmScope::PolicyDenied`].
-///   3. **Ungoverned** — no live policy in the target names the system realm.
-///      The default is *permissive-with-audit*: the crossing is allowed and a
-///      `WARN`-level record is emitted. Fail-closed here would brick the
-///      system realm's management plane on every deployment that has never
-///      authored a policy.
-///
-/// The removed gRPC `GetRealm` / `DeleteRealm` applied only the first two
-/// rules, so a policy that refused the system realm held on REST and not on
-/// gRPC (GA audit round 3).
-///
-/// # Errors
-///
-/// Propagates an identity-engine error from the policy reads.
 pub fn admin_realm_scope(
     identity: &dyn crate::identity::IdentityEngine,
     caller_realm: &RealmId,
@@ -1399,23 +948,6 @@ pub fn admin_realm_scope(
     Ok(AdminRealmScope::Permitted)
 }
 
-/// Returns whether an access token may be used against an administrative
-/// surface, judged by the client it was issued to (GA audit B1).
-///
-/// A token that names no client (RFC 9068 `client_id`) is a Hearth
-/// first-party session token and passes. A token issued to a client passes
-/// only while that client exists in `realm_id` and is
-/// [`crate::identity::ClientTrustLevel::FirstParty`]: a third-party app a user
-/// signed in to must never administer the realm on the user's behalf, even
-/// when a claim profile releases the user's admin permissions to it. An
-/// unparseable claim or a deleted client answers `false`.
-///
-/// # Errors
-///
-/// The client could not be read. The caller refuses the request with the
-/// error's response (`503` when the cluster is unavailable), never as a
-/// third-party token: a node fenced by replication lag must not tell a valid
-/// admin `403 forbidden`.
 pub(crate) fn token_client_may_administer(
     identity: &dyn crate::identity::IdentityEngine,
     realm_id: &RealmId,
@@ -1424,7 +956,6 @@ pub(crate) fn token_client_may_administer(
     let Some(raw) = claims.client_id() else {
         return Ok(true);
     };
-    // The claim carries the issued client_id; any other form fails closed.
     let Some(client_id) = crate::identity::tokens::parse_issued_client_id(raw) else {
         return Ok(false);
     };
@@ -1451,8 +982,6 @@ mod tests {
     fn client() -> ClientId {
         ClientId::new(Uuid::new_v4())
     }
-
-    // --- AdminRateLimiter ---
 
     #[test]
     fn allows_under_limit() {
@@ -1496,13 +1025,6 @@ mod tests {
         assert_eq!(limiter.check(&a, 0), RateLimitOutcome::Exceeded);
         assert_eq!(limiter.check(&b, 0), RateLimitOutcome::Allowed);
     }
-
-    // --- Configurable limits (HEA-2010) ---
-    //
-    // The saturation rig could not measure the read plane because every rung
-    // was 65-67% HTTP 429 from the compiled-in 100/min admin cap, and the only
-    // escape hatch (`security.load_test_unthrottled`) is refused outside
-    // `--dev`. These cover the operator-facing override, including `0` = off.
 
     #[test]
     fn admin_limit_honours_configured_value() {
@@ -1571,8 +1093,6 @@ mod tests {
             assert_eq!(limiter.check(&u, 0), ExportRateLimitOutcome::Allowed);
         }
     }
-
-    // --- TokenRateLimiter ---
 
     #[test]
     fn token_allows_under_limit() {
@@ -1663,8 +1183,6 @@ mod tests {
         assert_eq!(limiter.check(&r2, &c, 0), TokenRateLimitOutcome::Allowed);
     }
 
-    // --- ExportRateLimiter ---
-
     #[test]
     fn export_allows_under_limit() {
         let limiter = ExportRateLimiter::new();
@@ -1716,13 +1234,10 @@ mod tests {
         );
     }
 
-    // --- disabled() load-test bypass ---
-
     #[test]
     fn admin_disabled_never_limits() {
         let limiter = AdminRateLimiter::disabled();
         let u = user();
-        // Far beyond ADMIN_RATE_LIMIT within a single window: every call allowed.
         for _ in 0..(ADMIN_RATE_LIMIT * 10) {
             assert_eq!(limiter.check(&u, 0), RateLimitOutcome::Allowed);
         }
@@ -1749,8 +1264,6 @@ mod tests {
 
     #[test]
     fn new_default_is_enabled() {
-        // Regression guard: the load-test bypass must default OFF, so a
-        // freshly-constructed limiter still enforces its cap.
         let limiter = TokenRateLimiter::new();
         let r = realm();
         let c = client();
@@ -1765,8 +1278,6 @@ mod tests {
             "new() must be rate-limited; only disabled() bypasses"
         );
     }
-
-    // --- JwksRateLimiter ---
 
     #[test]
     fn jwks_allows_under_limit() {
@@ -1798,7 +1309,6 @@ mod tests {
             let _ = limiter.check("1.2.3.4", 0);
         }
         assert!(!limiter.check("1.2.3.4", 0), "must be limited in-window");
-        // Advance by just over 1 second.
         let later = JWKS_RATE_WINDOW_MICROS + 1;
         assert!(
             limiter.check("1.2.3.4", later),
@@ -1834,13 +1344,6 @@ mod tests {
         );
     }
 
-    /// Audit §4.13#7 (task 20.8): the `0` sentinel had two meanings in one
-    /// file. `AdminRateLimiter`, `TokenRateLimiter` and `ExportRateLimiter`
-    /// read `0` as **unlimited**; `JwksRateLimiter` read it as **deny
-    /// everything** (`count <= 0` is false for the first request), so
-    /// `security.jwks_rps_limit: 0` blackholed every JWKS and discovery fetch
-    /// — an outage for every relying party — while the same value on any other
-    /// limiter removed the cap. `0` now means unlimited everywhere.
     #[test]
     fn jwks_limit_zero_never_sheds() {
         let limiter = JwksRateLimiter::with_rps_limit(0);
@@ -1852,8 +1355,6 @@ mod tests {
         }
     }
 
-    /// The explicit spelling of the same intent, mirroring `disabled()` on the
-    /// other three limiters.
     #[test]
     fn jwks_disabled_never_sheds() {
         let limiter = JwksRateLimiter::disabled();
@@ -1861,8 +1362,6 @@ mod tests {
             assert!(limiter.check("7.7.7.7", 0), "request {i} must be allowed");
         }
     }
-
-    // ── GA sweep 3 E-2: tracker maps shrink after expiry and are capped ─────
 
     fn held(trackers: &Mutex<TrackerMap>) -> usize {
         trackers.lock().expect("tracker lock").len()
@@ -1930,8 +1429,6 @@ mod tests {
         assert_eq!(held(&export.trackers), 1);
     }
 
-    // ── GA sweep 3 E-3: IPv6 callers are one bucket per /64 ─────────────────
-
     #[test]
     fn jwks_counts_an_ipv6_slash64_as_one_caller() {
         let limiter = JwksRateLimiter::with_rps_limit(2);
@@ -1963,12 +1460,6 @@ mod tests {
         );
     }
 
-    // --- Admin permission set (GA audit round 3, G-6) ---
-
-    /// Every seeded `hearth.admin` / `hearth.*.admin` permission is admin-grade.
-    /// A future `hearth.<x>.admin` added to the seed but not to
-    /// `ADMIN_PERMISSIONS` would be unreachable on the admin plane AND left
-    /// unprotected from SCIM provisioning tokens; this fails first.
     #[test]
     fn every_seeded_admin_permission_is_admin_grade() {
         let seeded_admin: Vec<&str> = crate::rbac::SEED_PERMISSIONS
@@ -1988,7 +1479,6 @@ mod tests {
         }
     }
 
-    /// The converse: nothing in the list is a typo the seed never grants.
     #[test]
     fn every_admin_permission_is_seeded() {
         for name in ADMIN_PERMISSIONS {
@@ -2011,8 +1501,6 @@ mod tests {
             assert!(!is_admin_permission(name), "{name} must not be admin-grade");
         }
     }
-
-    // --- Privilege ceiling on user administration (GA audit round 3) ---
 
     fn owned(ps: &[&str]) -> Vec<String> {
         ps.iter().map(|p| (*p).to_string()).collect()

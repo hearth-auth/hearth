@@ -1,9 +1,3 @@
-//! Hardcoded SCIM 2.0 discovery responses.
-//!
-//! These three endpoints advertise the server's capabilities, supported
-//! schemas, and resource types (RFC 7644 §4). Clients read them to know
-//! which operators and attributes Hearth accepts before sending writes.
-
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -15,11 +9,6 @@ use serde_json::json;
 use crate::protocol::http::AppState;
 use crate::protocol::scim::auth::authenticate_discovery as authenticate;
 
-/// `GET /scim/v2/ServiceProviderConfig` — RFC 7644 §4.
-///
-/// Advertises capabilities. Phase 1 supports: PATCH, filtering (limited),
-/// and bulk=false. Authentication is the realm's SCIM token or an admin token
-/// for the realm (see [`crate::protocol::scim::auth::authenticate_discovery`]).
 pub async fn service_provider_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -48,7 +37,6 @@ pub async fn service_provider_config(
     .into_response()
 }
 
-/// `GET /scim/v2/ResourceTypes` — RFC 7644 §4.
 pub async fn resource_types(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(err) = authenticate(&headers, &state) {
         return err.into_response();
@@ -75,7 +63,6 @@ pub async fn resource_types(State(state): State<Arc<AppState>>, headers: HeaderM
     .into_response()
 }
 
-/// `GET /scim/v2/Schemas` — RFC 7643 §8.
 pub async fn schemas(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(err) = authenticate(&headers, &state) {
         return err.into_response();

@@ -1,5 +1,3 @@
-//! Session management endpoints: RP-initiated logout and session-version feed.
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -13,7 +11,6 @@ use super::{
     validate_user_token_with_dpop, AppState,
 };
 
-/// Registers session management and session-version feed routes.
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::get;
     axum::Router::new()
@@ -22,7 +19,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route("/oauth/session-versions/snapshot", get(oauth_sv_snapshot))
 }
 
-/// Registers realm-scoped session routes (nested under `/realms/{realm_name}`).
 pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::get;
     axum::Router::new().route(
@@ -31,23 +27,14 @@ pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
     )
 }
 
-/// Query parameters for `GET /end_session`.
 #[derive(Debug, Deserialize, Default)]
 struct EndSessionParams {
-    /// ID token previously issued to the RP. Accepted even when expired.
     id_token_hint: Option<String>,
-    /// Post-logout URI (must be registered on the client when `client_id` is present).
     post_logout_redirect_uri: Option<String>,
-    /// Client ID — used to validate `post_logout_redirect_uri`.
     client_id: Option<String>,
-    /// Opaque state — echoed to `post_logout_redirect_uri` as `?state=…`.
     state: Option<String>,
 }
 
-/// `GET /realms/{realm}/end_session` — realm-path-scoped RP-initiated logout.
-///
-/// Identical to [`end_session`] but resolves the realm from the URL path
-/// instead of the `X-Realm-ID` header, so browser navigations from SPAs work.
 #[allow(clippy::too_many_lines)]
 async fn realm_end_session(
     State(state): State<Arc<AppState>>,
@@ -59,8 +46,6 @@ async fn realm_end_session(
         Ok(id) => id,
         Err(e) => return e,
     };
-    // Synthesise an X-Realm-ID header so the shared end_session logic can be
-    // reused by constructing a fake HeaderMap with the resolved realm UUID.
     let mut h = headers.clone();
     if let Ok(val) = axum::http::HeaderValue::from_str(&realm_id.as_uuid().to_string()) {
         h.insert("x-realm-id", val);
@@ -71,13 +56,10 @@ async fn realm_end_session(
         .map(|v| v.eq_ignore_ascii_case("https"))
         .unwrap_or(false);
 
-    // Delegate to the core OIDC end_session handler.
     let mut resp = end_session(State(state), h, Query(params))
         .await
         .into_response();
 
-    // Also clear the Hearth UI session cookies so the browser login form
-    // requires re-authentication on the next authorize redirect.
     for cookie in crate::protocol::web::auth::clearing_cookies(is_secure) {
         if let Ok(val) = axum::http::HeaderValue::from_str(&cookie) {
             resp.headers_mut()
@@ -87,14 +69,6 @@ async fn realm_end_session(
     resp
 }
 
-/// `GET /end_session` — RP-initiated logout.
-///
-/// Revokes the session identified by `id_token_hint`, fans out back-channel
-/// logout tokens to all registered RPs, and either redirects to
-/// `post_logout_redirect_uri` or renders a front-channel logout page.
-///
-/// All parameters are optional; when neither `id_token_hint` nor a session
-/// can be inferred, the endpoint returns 400.
 #[allow(clippy::too_many_lines)]
 async fn end_session(
     State(state): State<Arc<AppState>>,
@@ -123,9 +97,6 @@ async fn end_session(
     let result = match state.identity.initiate_logout(&realm_id, &request) {
         Ok(r) => r,
         Err(crate::identity::IdentityError::SessionNotFound) => {
-            // Session already gone. Do NOT redirect to post_logout_redirect_uri here —
-            // we cannot validate it without a known client, so accepting it would be
-            // an open redirect (OIDC RP-Initiated Logout 1.0 §3).
             return (
                 StatusCode::OK,
                 Json(serde_json::json!({"message": "logged out"})),
@@ -140,7 +111,6 @@ async fn end_session(
                 .into_response();
         }
         Err(crate::identity::IdentityError::ClientMismatch) => {
-            // RP-Initiated Logout §2: the hint was issued to another client.
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"error": "invalid_request", "error_description": "id_token_hint was not issued to client_id"})),
@@ -150,8 +120,6 @@ async fn end_session(
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
 
-    // Fan out back-channel logout notifications asynchronously (fire-and-forget).
-    // ureq is a blocking client; run each POST on the blocking thread pool.
     for target in result.backchannel_targets {
         tokio::spawn(async move {
             let uri = target.uri.clone();
@@ -171,9 +139,7 @@ async fn end_session(
         });
     }
 
-    // Serve front-channel logout page (with iframes) or redirect directly.
     if !result.frontchannel_targets.is_empty() {
-        // FCL §2: `iss` and `sid` are the values of the session's ID tokens.
         let sid = result.session_id.to_string();
         let issuer_enc =
             form_urlencoded::byte_serialize(result.issuer.as_bytes()).collect::<String>();
@@ -183,7 +149,6 @@ async fn end_session(
             .frontchannel_targets
             .iter()
             .map(|t| {
-                // Append iss and sid query params per OIDC FCL spec.
                 let sep = if t.uri.contains('?') { '&' } else { '?' };
                 format!(
                     r#"<iframe src="{uri}{sep}iss={issuer}&sid={sid}" style="display:none;width:0;height:0;border:0"></iframe>"#,
@@ -195,7 +160,6 @@ async fn end_session(
             })
             .collect();
 
-        // The same target the plain redirect uses, `state` included.
         let redirect_meta = result
             .post_logout_redirect_uri
             .map(|uri| {
@@ -228,7 +192,6 @@ async fn end_session(
             .into_response();
     }
 
-    // A browser with nowhere to go gets a page, not the JSON body.
     if result.post_logout_redirect_uri.is_none()
         && crate::protocol::web::signed_out_page::accepts_html(&headers)
     {
@@ -237,31 +200,9 @@ async fn end_session(
     end_session_redirect(result.post_logout_redirect_uri, result.state)
 }
 
-/// Connect timeout for one back-channel logout POST.
 const BCL_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-/// Total timeout for one back-channel logout POST.
 const BCL_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Delivers one OIDC back-channel logout token to a relying party.
-///
-/// The destination comes from `backchannel_logout_uri`, a client field a tenant
-/// admin controls, and Hearth dereferences it server-side. It is therefore an
-/// SSRF sink and is guarded exactly as webhook egress is (audit §4.3#2):
-///
-/// 1. `check_webhook_url` refuses a non-`https` scheme and any host that
-///    resolves into a private, loopback, link-local or cloud-metadata range —
-///    `169.254.169.254` included.
-/// 2. The agent is built through `ssrf_agent`, so the connect-time DNS lookup
-///    is validated too, closing the rebinding race the pre-flight leaves open.
-/// 3. Redirects are refused, so a `3xx` cannot walk the request to an
-///    unchecked internal host.
-///
-/// Blocking: call from `spawn_blocking`.
-///
-/// # Errors
-///
-/// Returns a message describing the refusal or the transport failure. The
-/// caller logs it; a failed notification never fails the user's logout.
 fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), String> {
     crate::webhook::ssrf::check_webhook_url(uri)
         .map_err(|e| format!("SSRF guard blocked back-channel logout: {e}"))?;
@@ -285,8 +226,6 @@ fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// The post-logout redirect target: `uri`, with `state` appended as a query
-/// parameter when present.
 fn with_state(uri: String, state: Option<String>) -> String {
     match state {
         None => uri,
@@ -298,7 +237,6 @@ fn with_state(uri: String, state: Option<String>) -> String {
     }
 }
 
-/// Builds the post-logout redirect response, appending `state` when present.
 fn end_session_redirect(uri: Option<String>, state: Option<String>) -> Response {
     match uri {
         None => (
@@ -310,7 +248,6 @@ fn end_session_redirect(uri: Option<String>, state: Option<String>) -> Response 
     }
 }
 
-/// HTML-escapes the five special characters to prevent XSS in inline HTML.
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -319,21 +256,12 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
-// ── Session-version feed endpoints ───────────────────────────────────────────
-
-/// Query parameters for the delta feed.
 #[derive(Deserialize)]
 struct SvDeltaQuery {
     since: u64,
     limit: Option<usize>,
 }
 
-/// Whether `claims` may read the realm-wide session-version feed: the token
-/// carries `hearth.sv_feed` or `hearth.admin`, and was not issued to a
-/// third-party client — the feed is an administrative read that a third-party
-/// token never gets, even when a claim profile releases those permissions to
-/// it (GA audit 3 I-14; the admin API's B1 gate). `Err` when the token's
-/// client could not be read.
 fn may_read_sv_feed(
     state: &AppState,
     realm_id: &crate::core::RealmId,
@@ -350,13 +278,6 @@ fn may_read_sv_feed(
         )?)
 }
 
-/// `GET /oauth/session-versions?since=<seq>` — session-version delta feed.
-///
-/// Returns all bump events with `seq > since`, up to `limit` (default: 1000).
-/// Returns 204 when there are no new deltas.
-/// Returns 400 when `since` is older than the retention window.
-/// Returns 404 when session versioning is disabled for the realm.
-/// Requires a bearer token with `hearth.sv_feed` permission.
 async fn oauth_sv_delta_feed(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -364,7 +285,6 @@ async fn oauth_sv_delta_feed(
     headers: HeaderMap,
     Query(params): Query<SvDeltaQuery>,
 ) -> Response {
-    // Validate token — extract realm and check hearth.sv_feed permission.
     let Ok(realm_id) = extract_realm_id(&headers) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -378,10 +298,6 @@ async fn oauth_sv_delta_feed(
         Err(r) => return r.into_response(),
     };
 
-    // Enforce the DPoP sender-constraint (RFC 9449 §7.2) for cnf-bound tokens
-    // before any permission decision, so a stolen bound token cannot be replayed
-    // as a plain Bearer against the realm-wide session-version feed (HEA-2039).
-    // This is a global (non-nested) route, so plain `Uri` yields the full path.
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
     let claims = match validate_user_token_with_dpop(
         &headers,
@@ -450,11 +366,6 @@ async fn oauth_sv_delta_feed(
     }
 }
 
-/// `GET /oauth/session-versions/snapshot` — full session-version snapshot.
-///
-/// Returns gzip-compressed JSON with `{realm, current_seq, versions}`.
-/// Returns 404 when session versioning is disabled for the realm.
-/// Requires a bearer token with `hearth.sv_feed` permission.
 async fn oauth_sv_snapshot(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -474,10 +385,6 @@ async fn oauth_sv_snapshot(
         Err(r) => return r.into_response(),
     };
 
-    // Enforce the DPoP sender-constraint (RFC 9449 §7.2) for cnf-bound tokens
-    // before any permission decision, so a stolen bound token cannot be replayed
-    // as a plain Bearer against the realm-wide session-version snapshot
-    // (HEA-2039). Global (non-nested) route ⇒ plain `Uri` yields the full path.
     let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
     let claims = match validate_user_token_with_dpop(
         &headers,
@@ -575,8 +482,6 @@ async fn oauth_sv_snapshot(
 mod tests {
     use super::deliver_backchannel_logout;
 
-    /// A tenant admin must not be able to point back-channel logout at the
-    /// cloud instance-metadata service (audit §4.3#2).
     #[test]
     fn backchannel_delivery_refuses_the_metadata_address() {
         let err = deliver_backchannel_logout("https://169.254.169.254/logout", "tok")
@@ -587,7 +492,6 @@ mod tests {
         );
     }
 
-    /// RFC 1918 and loopback destinations are refused for the same reason.
     #[test]
     fn backchannel_delivery_refuses_private_and_loopback_hosts() {
         for uri in [
@@ -604,7 +508,6 @@ mod tests {
         }
     }
 
-    /// A non-https scheme never reaches the network.
     #[test]
     fn backchannel_delivery_refuses_non_https() {
         let err = deliver_backchannel_logout("http://example.com/logout", "tok")

@@ -1,19 +1,11 @@
-//! Group CRUD, membership management, and role assignments.
-
 use super::*;
 
-/// Query params for `GET /ui/admin/groups`.
 #[derive(Debug, Default, Deserialize)]
 pub struct GroupListParams {
-    /// 1-based page number.
     pub page: Option<u32>,
-    /// Items per page (allowlist: 5/10/25/50/100; defaults to 25).
     pub per_page: Option<u32>,
-    /// Search query (name or slug). Supports exact (`"…"`) and glob (`*`/`?`) syntax.
     pub q: Option<String>,
-    /// Column to sort by: `name` | `slug`. Unknown values ignored.
     pub sort: Option<String>,
-    /// Sort direction: `asc` | `desc`. Defaults to `asc`.
     pub dir: Option<String>,
 }
 
@@ -44,7 +36,6 @@ impl GroupListParams {
     }
 }
 
-/// Template for `GET /ui/admin/groups`.
 #[derive(Template)]
 #[template(path = "ui/admin/groups/list.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -168,11 +159,6 @@ pub async fn admin_groups_list(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Create group
-// ---------------------------------------------------------------------------
-
-/// Template for `GET /ui/admin/groups/new`.
 #[derive(Template)]
 #[template(path = "ui/admin/groups/new.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -195,7 +181,6 @@ struct GroupNewTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/groups/new`.
 pub async fn admin_group_create_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -222,7 +207,6 @@ pub async fn admin_group_create_form(
     })
 }
 
-/// Form data for `POST /ui/admin/groups/new`.
 #[derive(Debug, Deserialize)]
 pub struct CreateGroupForm {
     #[serde(default)]
@@ -235,7 +219,6 @@ pub struct CreateGroupForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/groups/new`.
 pub async fn admin_group_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -302,26 +285,13 @@ pub async fn admin_group_create_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Group detail
-// ---------------------------------------------------------------------------
-
-/// Display row for a group member (user or nested group).
 pub struct GroupMemberView {
-    /// "user" or "group" — drives template branching.
     pub member_kind: &'static str,
-    /// UUID string used in URLs and DOM IDs.
     pub member_id_uuid: String,
-    /// Display name (user.display_name() or group.name).
     pub display_name: String,
-    /// Subtitle line — user email or group slug.
     pub subtitle: String,
 }
 
-/// Standalone re-render of a single group-member row, used by HTMX
-/// error paths that need to swap a row back into the table when a
-/// mutation fails. Empty bodies + `outerHTML` swap would silently
-/// delete the row from the DOM and lie about success — see BUG-004.
 #[derive(Template)]
 #[template(path = "ui/admin/groups/_member_row.html")]
 struct GroupMemberRowTemplate {
@@ -331,11 +301,6 @@ struct GroupMemberRowTemplate {
     csrf: Option<String>,
 }
 
-/// Re-renders a single group-member row plus an `HX-Trigger: showToast`
-/// header. Mirrors `render_member_row_with_toast` for the org case.
-/// On engine failure the caller HTMX-swaps the same row back into the
-/// table with an error toast, instead of returning an empty body that
-/// would visually delete the row even though the data is unchanged.
 fn render_group_member_row_with_toast(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -397,36 +362,24 @@ fn render_group_member_row_with_toast(
     response
 }
 
-/// Display row for a role assignment on the detail Roles tab.
 pub struct GroupRoleAssignmentView {
-    /// `AssignmentId` UUID string — used in the unassign POST URL.
     pub assignment_id: String,
-    /// Resolved role label ("Editor" or "<unknown role>").
     pub role_label: String,
-    /// "Realm" or "Org: <slug>" — already resolved for display.
     pub scope_label: String,
 }
 
-/// Template for `GET /ui/admin/groups/:id`.
 #[derive(Template)]
 #[template(path = "ui/admin/groups/detail.html")]
 #[allow(clippy::struct_excessive_bools)]
 struct GroupDetailTemplate {
     group: Group,
     realm_name: String,
-    /// Group UUID string — shared with the embedded `_member_row.html`
-    /// partial so member-row form actions can use the parent group's ID.
     group_id: String,
     members: Vec<GroupMemberView>,
     member_count: usize,
     role_assignments: Vec<GroupRoleAssignmentView>,
     role_count: usize,
-    /// Roles available to assign on the Roles tab. Includes `Realm`,
-    /// `Organization`, and `Any`-scoped roles — the form's scope `<select>`
-    /// decides which of those scopes the assignment is recorded against.
     available_roles: Vec<AvailableRole>,
-    /// Orgs available as scope targets in the Roles-tab assign form
-    /// (only shown when the user picks "Org" in the scope dropdown).
     available_orgs: Vec<AvailableOrg>,
     active_subtab: &'static str,
     chrome: bool,
@@ -442,14 +395,12 @@ struct GroupDetailTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Query params for the group-detail page (sub-tab selection).
 #[derive(Debug, Deserialize)]
 pub struct GroupDetailParams {
     #[serde(default)]
     pub tab: Option<String>,
 }
 
-/// `GET /ui/admin/groups/:id`.
 pub async fn admin_group_detail(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -471,11 +422,9 @@ pub async fn admin_group_detail(
         }
     };
 
-    // Resolve direct members (users + nested groups).
     let members = build_group_member_views(&state, target.id(), &group_id);
     let member_count = members.len();
 
-    // Role assignments held by this group.
     let role_assignments_raw = state
         .rbac
         .list_group_assignments(target.id(), &group_id)
@@ -509,13 +458,7 @@ pub async fn admin_group_detail(
         .collect::<Vec<_>>();
     let role_count = role_assignments.len();
 
-    // All realm roles (any scope_kind) — the assign form's scope dropdown
-    // decides which scope the assignment is recorded against. We use the
-    // realm-wide listing here rather than `build_org_available_roles`
-    // because groups can hold both realm-scoped and org-scoped roles.
     let available_roles = build_realm_available_roles(&state, target.id());
-    // Orgs in the realm — surfaced as options when the assign-form scope
-    // dropdown is set to "Org". An empty list disables the Org option.
     let available_orgs: Vec<AvailableOrg> = state
         .identity
         .list_organizations(target.id(), &crate::core::PageRequest::new(0, 200))
@@ -563,15 +506,6 @@ pub async fn admin_group_detail(
     })
 }
 
-/// Returns the UUIDs of users that are already direct members of the
-/// given group. Used to exclude already-assigned users from the
-/// add-member picker so the same user can't be added twice (and the
-/// picker doesn't waste rows on people who are already in the group).
-///
-/// Bounded fetch — for groups with extreme member counts (>1000) this
-/// is a soft cap that mirrors the picker's own scan-window strategy.
-/// Best-effort: a fetch failure returns an empty set rather than
-/// blocking the picker.
 fn group_member_user_ids(
     state: &Arc<WebState>,
     realm_id: &RealmId,
@@ -592,10 +526,6 @@ fn group_member_user_ids(
         .unwrap_or_default()
 }
 
-/// Resolves direct members of a group into display views.
-///
-/// Best-effort: failures fetching individual users/groups are logged and
-/// produce a placeholder row rather than aborting the whole list.
 fn build_group_member_views(
     state: &Arc<WebState>,
     realm_id: &RealmId,
@@ -643,11 +573,6 @@ fn build_group_member_views(
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Edit group
-// ---------------------------------------------------------------------------
-
-/// Template for `GET /ui/admin/groups/:id/edit`.
 #[derive(Template)]
 #[template(path = "ui/admin/groups/edit.html")]
 #[allow(clippy::struct_excessive_bools)]
@@ -671,7 +596,6 @@ struct GroupEditTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/groups/:id/edit`.
 pub async fn admin_group_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -715,7 +639,6 @@ pub async fn admin_group_edit_form(
     }
 }
 
-/// Form data for `POST /ui/admin/groups/:id/edit`.
 #[derive(Debug, Deserialize)]
 pub struct UpdateGroupForm {
     #[serde(default)]
@@ -728,7 +651,6 @@ pub struct UpdateGroupForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/groups/:id/edit`.
 pub async fn admin_group_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -771,7 +693,6 @@ pub async fn admin_group_edit_submit(
                 _ => format!("Unable to update group: {e}"),
             };
             tracing::warn!(error = %e, "update_group failed");
-            // Re-fetch the original group to re-render the edit form.
             let group = match state.rbac.get_group(target.id(), &group_id) {
                 Ok(Some(g)) => g,
                 _ => return super::handlers_common::not_found("Group not found"),
@@ -799,11 +720,6 @@ pub async fn admin_group_edit_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Delete group
-// ---------------------------------------------------------------------------
-
-/// `POST /ui/admin/groups/:id/delete`.
 pub async fn admin_group_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -812,7 +728,6 @@ pub async fn admin_group_delete(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -842,11 +757,6 @@ pub async fn admin_group_delete(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Group members — picker, add, remove
-// ---------------------------------------------------------------------------
-
-/// Template for the inline member-picker HTMX response.
 #[derive(Template)]
 #[template(path = "ui/admin/groups/_member_picker_rows.html")]
 struct GroupMemberPickerRowsTemplate {
@@ -858,7 +768,6 @@ struct GroupMemberPickerRowsTemplate {
     csrf: Option<String>,
 }
 
-/// `GET /ui/admin/groups/:id/members/picker` — HTMX user-search results.
 pub async fn admin_group_member_picker(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -871,19 +780,7 @@ pub async fn admin_group_member_picker(
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
     let query = params.q.trim().to_string();
-    // Existing direct members of the group are excluded from the picker —
-    // re-adding a user errors at the engine level, and showing them as
-    // available options is misleading.
     let exclude = group_member_user_ids(&state, target.id(), &group_id);
-    // Empty query: cursor-paginated browse. Non-empty query: scan a
-    // bounded window and filter case-insensitively in-handler against
-    // both display_name and email. The previous `search_users` path was
-    // matching against unexpected fields / casing — for example, "Bill"
-    // wouldn't match a user named "Bill Williams" with email
-    // "bill@test.com". Mirrors the in-handler substring filter used by
-    // `admin_orgs_list:2844-2873`. For realms with thousands of users
-    // this needs a dedicated index, but at admin-UI scale (a few
-    // hundred) it's acceptable.
     let (users, next_cursor) = if query.is_empty() {
         match state
             .identity
@@ -937,20 +834,16 @@ pub async fn admin_group_member_picker(
     })
 }
 
-/// Form data for `POST /ui/admin/groups/:id/members`.
 #[derive(Debug, Deserialize)]
 pub struct AddGroupMemberForm {
-    /// "user" or "group".
     #[serde(default)]
     pub member_kind: String,
-    /// UUID of the user or nested group.
     #[serde(default)]
     pub member_id: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// `POST /ui/admin/groups/:id/members`.
 pub async fn admin_group_member_add(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -959,7 +852,6 @@ pub async fn admin_group_member_add(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<AddGroupMemberForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1027,10 +919,6 @@ pub async fn admin_group_member_add(
     }
 }
 
-/// `POST /ui/admin/groups/:gid/members/:kind/:mid/remove`.
-///
-/// `kind` is the URL-segment string `"user"` or `"group"`. HTMX caller
-/// (per-row Remove form) gets an empty body + `HX-Trigger: showToast`.
 pub async fn admin_group_member_remove(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1039,7 +927,6 @@ pub async fn admin_group_member_remove(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1094,11 +981,6 @@ pub async fn admin_group_member_remove(
         Err(e) => {
             tracing::warn!(error = %e, "remove_group_member failed");
             if is_htmx {
-                // BUG-004 fix: re-render the row instead of returning an
-                // empty body. The Remove button uses `hx-swap="outerHTML"`,
-                // so an empty error response would visually delete the row
-                // and mask the failure. Mirroring the org pattern keeps
-                // the row in place and surfaces the error via toast.
                 render_group_member_row_with_toast(
                     &state,
                     &session,
@@ -1124,33 +1006,16 @@ pub async fn admin_group_member_remove(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Group role assignment
-// ---------------------------------------------------------------------------
-
-/// Form data for `POST /ui/admin/groups/:id/roles/assign`.
-///
-/// `scope` is the composed string consumed by [`parse_rbac_scope`]:
-/// `"realm"` for realm-wide assignments, or `"org:<uuid>"` to bind the
-/// role to an org-scoped context. The detail-page form builds this
-/// string from two `<select>` widgets before submit.
 #[derive(Debug, Deserialize)]
 pub struct GroupAssignRoleForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    /// UUID of the role to assign.
     #[serde(default)]
     pub role_id: String,
-    /// Composed scope string ("realm" or "org:<uuid>").
     #[serde(default)]
     pub scope: String,
 }
 
-/// `POST /ui/admin/groups/:id/roles/assign`.
-///
-/// Binds a realm or org-scoped role to a group. All transitive members of
-/// the group inherit the role's permissions (subject to the assignment's
-/// scope) at next token issue.
 pub async fn admin_group_role_assign(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1159,7 +1024,6 @@ pub async fn admin_group_role_assign(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<GroupAssignRoleForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1224,11 +1088,6 @@ pub async fn admin_group_role_assign(
     }
 }
 
-/// `POST /ui/admin/groups/:id/roles/:aid/unassign`.
-///
-/// Removes a previously-assigned role from a group. The matching member
-/// permissions disappear at next token issue (no immediate revocation —
-/// already-issued tokens remain valid until they expire).
 pub async fn admin_group_role_unassign(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1237,7 +1096,6 @@ pub async fn admin_group_role_unassign(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -1272,16 +1130,6 @@ pub async fn admin_group_role_unassign(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Group audit helpers
-// ---------------------------------------------------------------------------
-
-/// Best-effort audit for role assign/unassign on a group subject.
-///
-/// Mirrors `audit_role_event` but uses `resource_type: "group"` and the
-/// group's UUID as the resource ID. The role argument is whatever string
-/// the caller has on hand (the role's UUID is fine when the human-readable
-/// name isn't already loaded).
 fn audit_group_role_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -1312,10 +1160,6 @@ fn audit_group_role_event(
     }
 }
 
-/// Best-effort audit for group operations.
-///
-/// Mirrors `audit_org_event` but emits `Group*` actions and lets callers
-/// pass per-operation metadata (e.g. member kind/id for membership events).
 fn audit_group_event(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
@@ -1346,9 +1190,6 @@ fn audit_group_event(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Realm-level role builder (only used in group detail view)
-// ---------------------------------------------------------------------------
 fn build_realm_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac

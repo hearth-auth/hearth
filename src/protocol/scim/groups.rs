@@ -1,11 +1,3 @@
-//! SCIM 2.0 `/Groups` handlers. Maps SCIM Groups onto Hearth
-//! Organizations + `OrganizationMembership`.
-//!
-//! **Role:** all SCIM-managed members are provisioned with role
-//! `Member`. SCIM has no concept of roles beyond membership, and Hearth
-//! already prevents last-owner removal so there's no risk of locking
-//! operators out of organizations they created out-of-band.
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -33,18 +25,10 @@ use crate::protocol::scim::types::{
     ListResponse, Meta, PatchRequest, ScimGroup, ScimMember, GROUP_SCHEMA,
 };
 
-/// Current ETag validator for a group — the weak form of its last-modified
-/// micros, matching the `meta.version` emitted in the resource body.
 fn group_version(org: &Organization) -> String {
     format!("W/\"{}\"", org.updated_at().as_micros())
 }
 
-/// Refuses (`403`) a provisioning-token write to an organization SCIM did not
-/// create. The realm's SCIM token may replace, patch or delete only the
-/// organizations it provisioned ([`Organization::scim_provisioned`]);
-/// organizations an operator created through the admin API, the console or
-/// `hearth.yaml` are read-only to it. Admin-token callers are unaffected
-/// (GA audit round 3).
 fn provisioning_token_may_write(auth: &ScimAuth, org: &Organization) -> Result<(), Response> {
     if auth.provisioning_token && !org.scim_provisioned() {
         return Err(ScimError::forbidden(
@@ -66,9 +50,6 @@ fn iso8601(micros: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
-/// Derives a URL-safe slug from an arbitrary display name. If the base
-/// result collides with an existing org, the caller should retry with a
-/// uuid-suffixed version.
 fn slugify(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut last_hyphen = true;
@@ -91,14 +72,10 @@ fn slugify(name: &str) -> String {
     }
 }
 
-/// The path of a group resource under the request's SCIM base, for example
-/// `/realms/acme/scim/v2/Groups/{id}`.
 fn group_location(base: &ScimBase, org: &Organization) -> String {
     format!("{}/{}", base.collection("Groups"), org.id().as_uuid())
 }
 
-/// Converts an organization to a SCIM Group. `meta.location` is built from
-/// `base`, the base path the request was addressed to.
 fn group_to_scim(
     org: &Organization,
     members: &[ScimMember],
@@ -123,14 +100,8 @@ fn group_to_scim(
     }
 }
 
-/// Page size for reading an organization's membership.
 const MEMBER_PAGE: usize = 1000;
 
-/// Every membership of the organization, read page by page. A group's SCIM
-/// representation and its membership reconciliation must see all of it: a
-/// reconciliation that saw only the first page could not remove the members
-/// beyond it, and a `PATCH` built on a truncated representation would drop
-/// them.
 fn all_members(
     state: &AppState,
     realm_id: &RealmId,
@@ -151,7 +122,6 @@ fn all_members(
     }
 }
 
-/// The organization's members as SCIM `members`.
 fn load_members(
     state: &AppState,
     realm_id: &RealmId,
@@ -188,9 +158,6 @@ fn audit(
     );
 }
 
-/// The user ids `desired` names. A value that is not a user id is refused
-/// (`400 invalidValue`) rather than ignored: ignoring it would turn a
-/// malformed member into a removal.
 fn desired_member_ids(
     desired: &[ScimMember],
 ) -> Result<std::collections::HashSet<UserId>, ScimError> {
@@ -209,8 +176,6 @@ fn desired_member_ids(
         .collect()
 }
 
-/// Refuses (`400 invalidValue`) a member that is not a user of the realm, so
-/// a membership change can be refused before anything is written.
 fn check_members_exist<'u>(
     state: &AppState,
     realm_id: &RealmId,
@@ -234,10 +199,6 @@ fn check_members_exist<'u>(
     Ok(())
 }
 
-/// The current members a reconciliation to `desired` removes. Owners and
-/// Admins are kept: SCIM reconciliation doesn't demote operator-assigned
-/// Owners/Admins who were created out-of-band (and last-owner protection in
-/// the engine would refuse an Owner anyway).
 fn stale_members(
     current: &[crate::identity::OrganizationMembership],
     desired: &std::collections::HashSet<UserId>,
@@ -250,12 +211,6 @@ fn stale_members(
         .collect()
 }
 
-/// Refuses, before any write, a membership change that cannot be applied
-/// whole: one that names a user who does not exist in the realm (`400`), or
-/// one that would drop a member who out-ranks the caller (`403`) — leaving
-/// the organization strips every admin permission the user holds only in it
-/// (GA sweep 4). The provisioning token acts with no admin permission, so it
-/// may drop no admin principal. Reads the full membership.
 fn check_member_change(
     state: &AppState,
     auth: &ScimAuth,
@@ -289,10 +244,6 @@ fn check_member_change(
     })
 }
 
-/// Brings the organization's membership to `desired`, against its full
-/// current membership. The caller ran [`check_member_change`] first; a write
-/// that still fails fails the request, and the error says how much was
-/// applied.
 fn reconcile_members(
     state: &AppState,
     auth: &ScimAuth,
@@ -318,11 +269,6 @@ fn reconcile_members(
     )
 }
 
-/// Applies a membership diff: every add, then every removal. An add of a
-/// current member or a removal of a former one is benign (a concurrent
-/// change got there first). Any other failure stops the diff and fails the
-/// request with an error naming the failed step and how much was applied —
-/// never a silent partial success.
 fn apply_membership_diff(
     to_add: &[UserId],
     to_remove: &[UserId],
@@ -374,8 +320,6 @@ fn apply_membership_diff(
     Ok(())
 }
 
-/// The response to a successful `PUT` / `PATCH`: the group as stored now
-/// (`fallback` if it can no longer be read), with its full membership.
 fn updated_group_response(
     state: &AppState,
     realm_id: &RealmId,
@@ -403,9 +347,6 @@ fn updated_group_response(
     resource_response(&scim, &version)
 }
 
-// ================== Handlers ==================
-
-/// `POST /scim/v2/Groups`
 pub async fn create_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -426,8 +367,6 @@ pub async fn create_group(
         }
     }
 
-    // Every member is checked before the organization is created, so an
-    // unknown or malformed member leaves nothing half-created.
     let validated = desired_member_ids(&body.members)
         .and_then(|ids| check_members_exist(&state, &auth.realm_id, &ids));
     if let Err(e) = validated {
@@ -435,7 +374,6 @@ pub async fn create_group(
     }
 
     let mut slug = slugify(&body.display_name);
-    // Retry with uuid suffix on conflict (up to 3 tries).
     for _ in 0..3 {
         let exists = state
             .identity
@@ -456,8 +394,6 @@ pub async fn create_group(
         config: None,
         attributes: std::collections::BTreeMap::new(),
     };
-    // SCIM-created organizations carry the durable "provisioned by SCIM"
-    // marker: the only ones a provisioning token may later modify or delete.
     let org = match state
         .identity
         .create_scim_organization(&auth.realm_id, &req)
@@ -494,8 +430,6 @@ pub async fn create_group(
     };
     let scim = group_to_scim(&org, &members, body.external_id.clone(), &base);
     let mut resp = (StatusCode::CREATED, Json(scim.clone())).into_response();
-    // The path is built from a UUID and a realm name of ASCII letters, digits,
-    // `-` and `_`, so it is always a valid header value.
     if let Ok(location) = HeaderValue::from_str(&group_location(&base, &org)) {
         resp.headers_mut()
             .insert(axum::http::header::LOCATION, location);
@@ -512,7 +446,6 @@ pub async fn create_group(
     resp
 }
 
-/// `GET /scim/v2/Groups/{id}`
 pub async fn get_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -557,7 +490,6 @@ pub struct ListQuery {
     pub count: Option<usize>,
 }
 
-/// `GET /scim/v2/Groups`
 pub async fn list_groups(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -599,10 +531,8 @@ pub async fn list_groups(
     Json(ListResponse::new(total, start, slice)).into_response()
 }
 
-/// One group of a list page and its SCIM `externalId`.
 type GroupRow = (Organization, Option<String>);
 
-/// The external id of `org`, or `None` when it has none or the read fails.
 fn external_id_of(state: &AppState, realm_id: &RealmId, org: &Organization) -> Option<String> {
     state
         .identity
@@ -611,8 +541,6 @@ fn external_id_of(state: &AppState, realm_id: &RealmId, org: &Organization) -> O
         .flatten()
 }
 
-/// The `[start, start + count)` slice (1-based `start`) of `matches`, and
-/// the number of matches.
 fn page_of(matches: Vec<GroupRow>, start: usize, count: usize) -> (usize, Vec<GroupRow>) {
     let total = matches.len();
     let page = matches
@@ -623,9 +551,6 @@ fn page_of(matches: Vec<GroupRow>, start: usize, count: usize) -> (usize, Vec<Gr
     (total, page)
 }
 
-/// One page of every group of the realm, read directly at `start` (#644).
-///
-/// The total is the exact number of groups of the realm.
 fn unfiltered_groups(
     state: &AppState,
     realm_id: &RealmId,
@@ -633,7 +558,6 @@ fn unfiltered_groups(
     count: usize,
 ) -> Result<(usize, Vec<GroupRow>), ScimError> {
     let offset = u64::try_from(start.saturating_sub(1)).unwrap_or(u64::MAX);
-    // `PageRequest` reads at least one row; `count=0` asks for the total only.
     let limit = u32::try_from(count).unwrap_or(MAX_PAGE_LIMIT);
     let page = state
         .identity
@@ -652,12 +576,6 @@ fn unfiltered_groups(
     Ok((total, rows))
 }
 
-/// The groups that match `expr`, in group-id order (#644).
-///
-/// A filter reads every group of the realm, so a realm with more than
-/// [`SCIM_FILTER_SCAN_LIMIT`] groups gets `400` `tooMany` (RFC 7644 §3.12),
-/// not the matches of part of the realm. Filters never read `members`, so
-/// the match uses the member-less representation.
 fn filtered_groups(
     state: &AppState,
     realm_id: &RealmId,
@@ -683,7 +601,6 @@ fn filtered_groups(
 
     let mut matches = Vec::new();
     let mut offset = 0u64;
-    // The bound holds when groups are created during the walk.
     while offset < scan_limit {
         let page = state
             .identity
@@ -704,7 +621,6 @@ fn filtered_groups(
     Ok(matches)
 }
 
-/// `PUT /scim/v2/Groups/{id}`
 pub async fn replace_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -727,8 +643,6 @@ pub async fn replace_group(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    // Optimistic concurrency: reject a stale `If-Match` before mutating
-    // (HEA-2172).
     if let Err(e) = check_if_match(&headers, &group_version(&existing)) {
         return e.into_response();
     }
@@ -785,7 +699,6 @@ pub async fn replace_group(
     updated_group_response(&state, &auth.realm_id, &org_id, existing, &base)
 }
 
-/// `PATCH /scim/v2/Groups/{id}`
 pub async fn patch_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -797,8 +710,6 @@ pub async fn patch_group(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // A-35a: bound PATCH work per request to avoid a single call fanning out
-    // into unbounded per-operation processing.
     if body.operations.len() > MAX_SCIM_OPERATIONS {
         return ScimError::payload_too_large(format!(
             "PATCH Operations count exceeds maximum of {MAX_SCIM_OPERATIONS}"
@@ -816,8 +727,6 @@ pub async fn patch_group(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    // Optimistic concurrency: reject a stale `If-Match` before mutating
-    // (HEA-2172).
     if let Err(e) = check_if_match(&headers, &group_version(&existing)) {
         return e.into_response();
     }
@@ -842,7 +751,6 @@ pub async fn patch_group(
         return e.into_response();
     }
 
-    // Apply displayName change.
     if scim.display_name != existing.name() {
         let req = UpdateOrganizationRequest {
             name: Some(scim.display_name.clone()),
@@ -859,7 +767,6 @@ pub async fn patch_group(
         }
     }
 
-    // Sync externalId.
     if scim.external_id != current_ext {
         match scim.external_id.as_deref() {
             Some(ext) if !ext.is_empty() => {
@@ -879,7 +786,6 @@ pub async fn patch_group(
         }
     }
 
-    // Reconcile membership.
     if let Err(e) = reconcile_members(&state, &auth, &org_id, &scim.members) {
         return e.into_response();
     }
@@ -896,7 +802,6 @@ pub async fn patch_group(
     updated_group_response(&state, &auth.realm_id, &org_id, existing, &base)
 }
 
-/// `DELETE /scim/v2/Groups/{id}`
 pub async fn delete_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -911,13 +816,9 @@ pub async fn delete_group(
     };
     let org_id = OrganizationId::new(uuid);
 
-    // The provisioning token needs the organization's SCIM marker, and a
-    // caller's `If-Match` needs its version: read it when either applies.
     if auth.provisioning_token || headers.contains_key(axum::http::header::IF_MATCH) {
         match state.identity.get_organization(&auth.realm_id, &org_id) {
             Ok(Some(org)) => {
-                // Optimistic concurrency: reject a stale validator before
-                // deleting (HEA-2172).
                 if let Err(e) = check_if_match(&headers, &group_version(&org)) {
                     return e.into_response();
                 }
@@ -930,8 +831,6 @@ pub async fn delete_group(
         }
     }
 
-    // Deleting the organization strips every admin permission its members
-    // hold only in it (GA sweep 4).
     if let Err(e) = check_org_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -970,8 +869,6 @@ mod tests {
         (0..n).map(|_| UserId::generate()).collect()
     }
 
-    /// A removal that fails fails the whole request, stops the diff there,
-    /// and says how much was applied; it is never swallowed.
     #[test]
     fn a_failed_removal_fails_the_request_and_reports_progress() {
         let (add, remove) = (ids(1), ids(3));
@@ -1011,7 +908,6 @@ mod tests {
         );
     }
 
-    /// A failed addition stops before any removal.
     #[test]
     fn a_failed_addition_stops_before_removals() {
         let (add, remove) = (ids(2), ids(2));
@@ -1043,7 +939,6 @@ mod tests {
         assert_eq!(removals, 0);
     }
 
-    /// A concurrent change that got there first is not a failure.
     #[test]
     fn already_applied_steps_are_benign() {
         let (add, remove) = (ids(1), ids(1));

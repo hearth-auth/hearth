@@ -1,5 +1,3 @@
-//! Admin API endpoints: users, realms, clients, audit, RBAC, webhooks, backup.
-
 #![allow(clippy::too_many_lines)]
 
 use std::sync::Arc;
@@ -39,7 +37,6 @@ use super::{
     BODY_LIMIT_USER_IMPORT,
 };
 
-/// Registers all admin API routes (mounted under `/admin` by the parent router).
 mod orgs;
 mod rbac_extras;
 
@@ -246,30 +243,22 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
-/// Pagination query parameters (also carries optional search query and field filters).
 #[derive(Debug, Deserialize)]
 pub(super) struct PaginationParams {
     pub(super) cursor: Option<String>,
     pub(super) limit: Option<usize>,
     pub(super) search: Option<String>,
-    /// Exact email filter (case-insensitive, applied after normalisation).
     pub(super) email: Option<String>,
-    /// Substring filter on `display_name` (case-insensitive).
     pub(super) username: Option<String>,
-    /// Status filter: accepts `"active"`, `"disabled"`, or `"pending_verification"`.
     pub(super) status: Option<String>,
-    /// Attribute filter in `key:value` form. Matches users whose custom attributes
-    /// contain an entry where `attributes[key] == value` (exact, case-sensitive).
     pub(super) attr: Option<String>,
 }
 
 impl PaginationParams {
-    /// Returns the limit clamped to [1, 100] with a default of 20.
     pub(super) fn effective_limit(&self) -> usize {
         self.limit.unwrap_or(20).clamp(1, 100)
     }
 
-    /// Returns a `PageRequest` treating `cursor` as a decimal offset.
     pub(super) fn as_page_request(&self) -> crate::core::PageRequest {
         let offset: u64 = self
             .cursor
@@ -302,14 +291,6 @@ fn require_realm(state: &AppState, realm_id: &RealmId) -> Result<crate::identity
     }
 }
 
-/// Confirms that `user_id` names a user in `realm_id`.
-///
-/// A sub-resource listing (`/consents`, `/roles`, `/sessions`) scopes its own
-/// query to the caller's realm, so it never serves another realm's rows — but
-/// without this precheck it answers `200 {"items": []}` for a user that does
-/// not exist there, which is indistinguishable from a user that exists and has
-/// no rows. Handlers that read a sub-resource of a user **must** call this
-/// first so the absent parent is reported as `404` (audit 2026-08-28 §4.1#10).
 fn require_user_in_realm(
     state: &AppState,
     realm_id: &RealmId,
@@ -326,9 +307,6 @@ fn require_user_in_realm(
     }
 }
 
-/// Confirms that `group_id` names a group in `realm_id`.
-///
-/// The group twin of [`require_user_in_realm`]; same `§4.1#10` rationale.
 fn require_group_in_realm(
     state: &AppState,
     realm_id: &RealmId,
@@ -345,17 +323,6 @@ fn require_group_in_realm(
     }
 }
 
-/// Refuses a write aimed at the reserved system realm.
-///
-/// The README states the system realm is read-only through public APIs, and
-/// `create_realm`, `register_user`, `register_client` and `create_organization`
-/// enforce that in the identity engine. RBAC role and group writes carried no
-/// such gate, so a `system_access_token` mutated the operators' own realm
-/// through `/admin/*` (audit 2026-08-28 §4.1#7).
-///
-/// The gate sits here rather than in the RBAC engine on purpose: the operator
-/// console at `/ui/admin/admin-users` legitimately creates system-realm role
-/// assignments, and it calls the engine directly rather than through this API.
 fn reject_system_realm_write(auth: &AdminAuth) -> Result<(), Response> {
     if crate::identity::keys::is_system_realm(&auth.realm_id) {
         return Err((
@@ -370,26 +337,6 @@ fn reject_system_realm_write(auth: &AdminAuth) -> Result<(), Response> {
     Ok(())
 }
 
-/// Enforces realm-level object authorization (BOLA guard).
-///
-/// Returns `path_realm_id` when access is permitted, per the shared rule in
-/// [`crate::protocol::admin_auth::admin_realm_scope`]:
-/// - `auth.realm_id == path_realm_id` — no boundary is crossed, always allowed.
-/// - The **system realm** (nil UUID) is a superuser that may operate on any
-///   realm, *subject to the target realm's cross-realm trust policies*.
-/// - Otherwise `403 Forbidden`.
-///
-/// Every handler that exposes a `{realm_id}` path parameter **must** obtain the
-/// realm through this function rather than using `path_realm_id` directly.
-///
-/// A tenant realm can no longer author a policy that names the system realm as
-/// source — `create_cross_realm_policy` in `advanced.rs` refuses that for a
-/// non-system actor, so a tenant cannot deny service to the platform operator.
-/// The deny branch therefore fires only on a policy stored before that rule
-/// existed, or one authored by a system-realm actor. Recovery from such a
-/// policy is `DELETE /v1/cross-realm-policies/{id}` **by that realm's own
-/// admin**: those routes are keyed on the caller's realm, so there is no
-/// operator-side path to them.
 fn scoped_realm(
     state: &AppState,
     auth: &AdminAuth,
@@ -422,9 +369,6 @@ fn scoped_realm(
     }
 }
 
-/// Scans every realm page for the realm whose name equals `slug`.
-///
-/// Blocking: call from inside `spawn_blocking`.
 fn find_realm_id_by_slug(
     identity: &Arc<dyn crate::identity::IdentityEngine>,
     slug: &str,
@@ -453,9 +397,6 @@ fn find_realm_id_by_slug(
     }
 }
 
-/// Lists every realm ID in the deployment.
-///
-/// Blocking: call from inside `spawn_blocking`.
 fn list_all_realm_ids(
     identity: &Arc<dyn crate::identity::IdentityEngine>,
 ) -> Result<Vec<RealmId>, (StatusCode, String)> {
@@ -482,17 +423,6 @@ fn list_all_realm_ids(
     }
 }
 
-/// A backup export by a system-realm caller needs `hearth.admin`.
-///
-/// Such a caller's export is not scoped to one realm: it covers every realm,
-/// the system realm's operator accounts and signing key included.
-/// `extract_admin_auth` admits every `hearth.*.admin` sub-admin, so without
-/// this a system-realm operator delegated only `hearth.users.admin` (plus
-/// `hearth.export`) could export what none of its own permission reaches
-/// anywhere else. A tenant-scoped caller is untouched: its export is confined
-/// to its own realm (B1), and `hearth.export` granted to a tenant sub-admin is
-/// the documented way to run a DR pipeline without full `hearth.admin`
-/// (openspec/specs/abuse-prevention/spec.md A-30.1).
 fn require_system_backup_superuser(
     auth: &AdminAuth,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
@@ -502,45 +432,12 @@ fn require_system_backup_superuser(
     Ok(())
 }
 
-/// A backup restore needs the realm's full admin permission, `hearth.admin`,
-/// whatever realm the caller is scoped to.
-///
-/// A restore writes across every sub-admin domain at once: users, credentials
-/// and factors (`hearth.users.admin`), clients (`hearth.clients.admin`),
-/// roles, role assignments and webhooks (`hearth.realm.admin`), agents
-/// (`hearth.agents.admin`) and retiring signing keys (a rotation needs
-/// `hearth.realm.admin`). No sub-admin permission is a superset of the others;
-/// `hearth.admin` is, and the seeded `realm.admin` role carries it. A tenant
-/// sub-admin holding `hearth.export` could otherwise bring back, from a signed
-/// archive of its own realm, a role assignment an administrator revoked — which
-/// live role management reserves to `hearth.realm.admin` — or clients and keys
-/// its own permission never reaches. A system-realm caller's restore reaches
-/// every realm and needed `hearth.admin` already.
-///
-/// Checked before the export rate limit, so a refused caller never spends
-/// quota and always sees `403`, never `429`.
 fn require_restore_superuser(
     auth: &AdminAuth,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     require_superuser(auth, "a backup restore")
 }
 
-/// Resolves the realms a backup export may cover, from the caller's identity
-/// rather than the request's query string.
-///
-/// `POST /admin/backup` previously resolved `?realm=<slug>` against every realm
-/// in the deployment with no ownership check, and covered every realm when the
-/// parameter was absent. A tenant admin could export a peer tenant in full
-/// (audit 2026-08-28 §3 B1, §4.1#1).
-///
-/// * The **system realm** (nil UUID) may name any realm — `system` names the
-///   system realm itself — and covers every realm, the system realm included,
-///   when no slug is given.
-/// * Every other caller covers its own realm only. A slug is compared against
-///   the caller's own realm name, so a peer slug is `403` and this function
-///   never becomes a realm-existence oracle.
-///
-/// Blocking: call from inside `spawn_blocking`.
 fn authorize_export_realms(
     identity: &Arc<dyn crate::identity::IdentityEngine>,
     auth_realm: &RealmId,
@@ -559,12 +456,6 @@ fn authorize_export_realms(
         return Ok(vec![auth_realm.clone()]);
     }
 
-    // A system-realm caller may also export the system realm itself — the
-    // home of every operator-console account. `list_realms` hides it and it
-    // has no name-index entry, so it is added explicitly: named as `system`,
-    // or appended (last) to a full export. Without it no HTTP export could
-    // restore operator access after a rebuild. The early return above means a
-    // tenant-scoped caller never reaches this, whatever it names.
     let system_id = crate::identity::keys::system_realm_id();
     match requested_slug {
         Some(slug) if slug == crate::identity::keys::SYSTEM_REALM_NAME => Ok(vec![system_id]),
@@ -583,11 +474,6 @@ fn authorize_export_realms(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Handler implementations extracted verbatim from src/protocol/http.rs
-// (lines 3330-3302 skipped: rbac_error_to_response stays in parent module;
-//  PaginationParams defined above)
-// ─────────────────────────────────────────────────────────────────────────────
 async fn admin_list_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -602,8 +488,6 @@ async fn admin_list_users(
     }
 
     if let Some(q) = &params.search {
-        // An empty query returns no users. A query of 1 or 2 characters
-        // matches the start of the email (#644).
         if q.trim().is_empty() {
             return (
                 StatusCode::OK,
@@ -640,8 +524,6 @@ async fn admin_list_users(
         };
     }
 
-    // The cursor names the last user of the previous step (#644): a user
-    // deleted before it does not move another user past the client.
     let after = match parse_user_cursor(params.cursor.as_deref()) {
         Ok(after) => after,
         Err(resp) => return resp,
@@ -661,7 +543,6 @@ async fn admin_list_users(
         );
     }
 
-    // Parse the status filter value if provided.
     let status_filter = if let Some(s) = &params.status {
         match s.as_str() {
             "active" => Some(crate::identity::UserStatus::Active),
@@ -679,8 +560,6 @@ async fn admin_list_users(
         None
     };
 
-    // Parse `?attr=key:value` — split on the first colon only so values may
-    // contain colons (e.g. ISO timestamps or URLs).
     let attr_filter: Option<(String, String)> = params.attr.as_deref().and_then(|s| {
         let (k, v) = s.split_once(':')?;
         Some((k.to_owned(), v.to_owned()))
@@ -721,15 +600,11 @@ async fn admin_list_users(
         true
     };
 
-    // An email filter is one email-index lookup (O(1)): at most one user
-    // matches. This exercises the hot-tier storage path without a corpus
-    // scan, so it suits tier-miss latency profiling (HEA-1876).
     if let Some(email) = params.email.as_deref() {
         let user = match state.identity.get_user_by_email(&auth.realm_id, email) {
             Ok(user) => user.filter(|u| matches(u)),
             Err(e) => return identity_error_to_response(&e).into_response(),
         };
-        // A cursor means the client already has the one match.
         let items: Vec<serde_json::Value> = user
             .filter(|_| after.is_none())
             .iter()
@@ -743,10 +618,6 @@ async fn admin_list_users(
             .into_response();
     }
 
-    // Any other filter walks the users (a status filter: only the users with
-    // that status) from the cursor until the page is full or the walk has
-    // read ADMIN_USER_FILTER_WALK_LIMIT records. Then it answers what it
-    // found, with a cursor to go on from.
     let walk = status_filter.map_or(
         crate::identity::search::UserWalk::All,
         crate::identity::search::UserWalk::Status,
@@ -775,7 +646,6 @@ async fn admin_list_users(
             }
         }
         if full.is_some() {
-            // The page is full: the next page starts after its last user.
             break full;
         }
         if !step.more {
@@ -797,8 +667,6 @@ async fn admin_list_users(
         .into_response()
 }
 
-/// Parses the `cursor` of `GET /admin/users` without search text: the id of
-/// the last user of the previous step. `400` for any other value.
 fn parse_user_cursor(cursor: Option<&str>) -> Result<Option<UserId>, Response> {
     let Some(cursor) = cursor.filter(|c| !c.is_empty()) else {
         return Ok(None);
@@ -815,8 +683,6 @@ fn parse_user_cursor(cursor: Option<&str>) -> Result<Option<UserId>, Response> {
         })
 }
 
-/// One page of `GET /admin/users` without a filter. The walk reads one user
-/// more than the page, so the last page has no `next_cursor`.
 fn list_users_page(
     state: &AppState,
     realm_id: &RealmId,
@@ -847,18 +713,12 @@ fn list_users_page(
     (StatusCode::OK, Json(proto_to_rest_json(&page))).into_response()
 }
 
-/// Import request body — one entry per user to import.
-// A-47: admin request bodies use deny_unknown_fields to prevent silent
-// extension-field bypass.  OAuth/OIDC protocol bodies (HttpTokenRequest,
-// HttpRevocationBody, HttpParRequest) are exempt — RFC 6749 §3.2 allows
-// extension parameters.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportUsersBody {
     users: Vec<ImportUserEntry>,
 }
 
-/// Single user entry in a bulk import request.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportUserEntry {
@@ -868,20 +728,13 @@ struct ImportUserEntry {
     first_name: String,
     #[serde(default)]
     last_name: String,
-    /// Accepts `"active"`, `"disabled"`, `"suspended"`, or `"pending_verification"`.
     status: Option<String>,
     #[serde(default)]
     attributes: std::collections::BTreeMap<String, String>,
-    /// A PHC password hash from another system (#701). Sign-in verifies it,
-    /// and the first successful sign-in replaces it with an Argon2id hash.
     #[serde(default)]
     password_hash: Option<FormSecret>,
 }
 
-/// Reads an import body after the admin token check (#714): at most
-/// [`BODY_LIMIT_USER_IMPORT`] bytes, then the JSON depth check that
-/// `json_depth_guard` skips for this route, then the parse, with the status
-/// codes of the `Json` extractor.
 async fn read_import_body(
     headers: &HeaderMap,
     body: axum::body::Body,
@@ -918,11 +771,6 @@ async fn read_import_body(
         .map_err(IntoResponse::into_response)
 }
 
-/// Admin: bulk import users (`POST /admin/users/import`).
-///
-/// Takes the body as a stream and reads it only after the admin token check,
-/// so a client without a token cannot make the server read up to
-/// [`BODY_LIMIT_USER_IMPORT`] (#714).
 async fn admin_import_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -957,8 +805,6 @@ async fn admin_import_users(
             .into_response();
     }
 
-    // An import creates users: it takes one user-create permit and runs on the
-    // blocking pool (#446), not inline on an async worker.
     let identity = Arc::clone(&state.identity);
     let realm_id = auth.realm_id.clone();
     let users = body.users;
@@ -975,19 +821,11 @@ async fn admin_import_users(
     }
 }
 
-/// The blocking body of `POST /admin/users/import`: imports each entry and
-/// reports per-entry results. Runs under a user-create permit.
-///
-/// The entries go to the engine in one call, so they share fsyncs: one by one,
-/// each user waited for two, and a 10,000-user request ran past the request
-/// timeout (#536).
 fn import_users_blocking(
     identity: &dyn crate::identity::IdentityEngine,
     realm_id: &RealmId,
     users: &[ImportUserEntry],
 ) -> Response {
-    // An entry with an unknown status, or with a password hash that sign-in
-    // cannot verify, is not imported: `Some(reason)`.
     let mut entry_errors: Vec<Option<String>> = Vec::with_capacity(users.len());
     let mut requests = Vec::with_capacity(users.len());
     for entry in users {
@@ -1072,16 +910,11 @@ fn import_users_blocking(
         .into_response()
 }
 
-/// Export format query parameter.
 #[derive(Debug, Deserialize)]
 struct ExportParams {
     format: Option<String>,
 }
 
-/// Admin: bulk export users (`GET /admin/users/export`).
-///
-/// Default format is JSON (`{"count": N, "users": [...]}`).
-/// Pass `?format=ndjson` for newline-delimited JSON (one object per line).
 async fn admin_export_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1095,15 +928,12 @@ async fn admin_export_users(
         return e.into_response();
     }
 
-    // A-30: require hearth.export capability.
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }
-    // A-30: per-export rate limit.
     if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
         return e.into_response();
     }
-    // A-30: watermark this export.
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
         &state,
@@ -1114,8 +944,6 @@ async fn admin_export_users(
         &export_id,
     );
 
-    // Collect all users with one key-cursor walk (#644): each step reads only
-    // its own users, not every key before an offset.
     let mut all_users: Vec<crate::identity::User> = Vec::new();
     let mut after: Option<UserId> = None;
     loop {
@@ -1167,7 +995,6 @@ async fn admin_export_users(
         .into_response()
 }
 
-/// Admin: create user.
 async fn admin_create_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1186,10 +1013,6 @@ async fn admin_create_user(
     let identity = Arc::clone(&state.identity);
     let realm_id = auth.realm_id.clone();
     let admin_actor = auth.user_id.clone();
-    // Creating a user hashes nothing (the request carries no password), so it
-    // takes no KDF permit (#439). It takes a user-create permit instead (#446):
-    // a provisioning burst waits for one asynchronously and is shed with `503`
-    // past the queue wait, rather than filling the blocking pool logins share.
     let result = match super::run_user_create_admitted(
         move || {
             let audit_ctx = AuditContext {
@@ -1219,7 +1042,6 @@ async fn admin_create_user(
     }
 }
 
-/// Admin: get user by ID.
 async fn admin_get_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1262,7 +1084,6 @@ async fn admin_get_user(
     }
 }
 
-/// Admin: update user by ID.
 async fn admin_update_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1288,7 +1109,6 @@ async fn admin_update_user(
         }
     };
 
-    // Validate status if provided
     if let Some(status_val) = body.status {
         if proto_user_status_to_domain(status_val).is_none() {
             return (
@@ -1322,10 +1142,6 @@ async fn admin_update_user(
     }
 }
 
-/// Admin: delete user by ID.
-/// `POST /admin/users/{id}/password-email` — `SendPasswordEmail` (OpenSpec
-/// `password-email`): the welcome email with a set-password link for a user
-/// with no password, the reset email for a user with one.
 async fn admin_send_password_email(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1438,7 +1254,6 @@ async fn admin_delete_user(
     }
 }
 
-/// HTTP request body for bulk user operations.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HttpBulkUsersRequest {
@@ -1449,7 +1264,6 @@ struct HttpBulkUsersRequest {
     user_ids: Vec<String>,
 }
 
-/// Admin: bulk user operations (create or disable).
 #[allow(clippy::too_many_lines)]
 async fn admin_bulk_users(
     State(state): State<Arc<AppState>>,
@@ -1472,8 +1286,6 @@ async fn admin_bulk_users(
                 .map(crate::identity::CreateUserRequest::from)
                 .collect();
 
-            // A bulk create takes one user-create permit and runs on the
-            // blocking pool (#446), not inline on an async worker.
             let identity = Arc::clone(&state.identity);
             let realm_id = auth.realm_id.clone();
             let outcome = match super::run_user_create_admitted(
@@ -1531,8 +1343,6 @@ async fn admin_bulk_users(
                 }
             }
 
-            // All-or-nothing: a batch naming any user who outranks the caller
-            // is refused before the first write.
             for uid in &user_ids {
                 if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, uid) {
                     return e.into_response();
@@ -1575,7 +1385,6 @@ async fn admin_bulk_users(
     }
 }
 
-/// Admin: list realms (paginated).
 async fn admin_list_realms(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1589,9 +1398,6 @@ async fn admin_list_realms(
         return e.into_response();
     }
 
-    // System-realm admins may list all realms; a tenant realm admin sees only
-    // their own realm — the removed gRPC ListRealms twin filtered this way
-    // (audit 2026-08-28 §4.1#2).
     if crate::identity::keys::is_system_realm(&auth.realm_id) {
         match state.identity.list_realms(&params.as_page_request()) {
             Ok(page) => (
@@ -1619,9 +1425,6 @@ async fn admin_list_realms(
     }
 }
 
-/// The `405` of a disabled realm route, after the admin token and
-/// `hearth.realm.admin` checks (#623): a caller without a token gets `401`,
-/// and one without the permission gets `403`, never the method answer.
 fn realm_route_disabled(state: &AppState, headers: &HeaderMap) -> Response {
     let auth = match extract_admin_auth(headers, state) {
         Ok(a) => a,
@@ -1640,7 +1443,6 @@ fn realm_route_disabled(state: &AppState, headers: &HeaderMap) -> Response {
         .into_response()
 }
 
-/// Admin: create realm — disabled; realms are managed via `hearth.yaml`.
 async fn admin_create_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1648,7 +1450,6 @@ async fn admin_create_realm(
     realm_route_disabled(&state, &headers)
 }
 
-/// Admin: get realm by ID.
 async fn admin_get_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1693,7 +1494,6 @@ async fn admin_get_realm(
     }
 }
 
-/// Admin: update realm — disabled; realms are managed via `hearth.yaml`.
 async fn admin_update_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1702,11 +1502,6 @@ async fn admin_update_realm(
     realm_route_disabled(&state, &headers)
 }
 
-/// Admin: delete realm by ID.
-///
-/// Only allows permanent deletion of realms with `Archived` status.
-/// Active or Suspended realms must first be removed from `hearth.yaml`
-/// and the server restarted (which archives them via reconciliation).
 async fn admin_delete_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1736,33 +1531,24 @@ async fn admin_delete_realm(
         Err(e) => return e,
     };
 
-    // The archival gate lives in `delete_realm`, so every adapter gets it
-    // (audit 2026-08-28 §4.20#10). This handler only distinguishes "no such
-    // realm" from a realm it may not delete, and lets the engine decide the
-    // latter.
     match state.identity.get_realm(&tid) {
-        Ok(Some(_)) => {
-            match state.identity.delete_realm(&tid) {
-                Ok(()) => {
-                    // Scoped to the SYSTEM realm: appending under the realm
-                    // that was just deleted would re-create `audit:*` keys in
-                    // a key space the cascade must leave empty (§4.9#1).
-                    crate::protocol::audit_log::record(
-                        state.audit.as_ref(),
-                        &CreateAuditEvent {
-                            realm_id: crate::identity::keys::system_realm_id(),
-                            actor: auth.user_id.as_uuid().to_string(),
-                            action: crate::audit::AuditAction::RealmDeleted,
-                            resource_type: "realm".to_string(),
-                            resource_id: realm_uuid.to_string(),
-                            metadata: Some(serde_json::json!({"via": "admin_api"})),
-                        },
-                    );
-                    StatusCode::NO_CONTENT.into_response()
-                }
-                Err(e) => identity_error_to_response(&e).into_response(),
+        Ok(Some(_)) => match state.identity.delete_realm(&tid) {
+            Ok(()) => {
+                crate::protocol::audit_log::record(
+                    state.audit.as_ref(),
+                    &CreateAuditEvent {
+                        realm_id: crate::identity::keys::system_realm_id(),
+                        actor: auth.user_id.as_uuid().to_string(),
+                        action: crate::audit::AuditAction::RealmDeleted,
+                        resource_type: "realm".to_string(),
+                        resource_id: realm_uuid.to_string(),
+                        metadata: Some(serde_json::json!({"via": "admin_api"})),
+                    },
+                );
+                StatusCode::NO_CONTENT.into_response()
             }
-        }
+            Err(e) => identity_error_to_response(&e).into_response(),
+        },
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "not found"})),
@@ -1772,11 +1558,6 @@ async fn admin_delete_realm(
     }
 }
 
-/// Admin: suspend a realm — the incident-response freeze control.
-///
-/// `POST /admin/realms/{id}/suspend`. Every token of the realm stops
-/// validating, its sessions are revoked, and no new session starts until
-/// `POST /admin/realms/{id}/unsuspend`. See [`admin_set_realm_suspended`].
 async fn admin_suspend_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1785,9 +1566,6 @@ async fn admin_suspend_realm(
     admin_set_realm_suspended(&state, &headers, &id, true)
 }
 
-/// Admin: reinstate a suspended realm.
-///
-/// `POST /admin/realms/{id}/unsuspend`. See [`admin_set_realm_suspended`].
 async fn admin_unsuspend_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1796,14 +1574,6 @@ async fn admin_unsuspend_realm(
     admin_set_realm_suspended(&state, &headers, &id, false)
 }
 
-/// Shared body of the suspend / unsuspend routes.
-///
-/// Gate: a **system-realm** admin holding `hearth.realm.admin` (or
-/// `hearth.admin`), subject to the target realm's cross-realm trust policy
-/// like every other `/admin/realms/{id}/*` crossing. A tenant admin may not
-/// freeze or thaw even its own realm. The engine refuses the system realm
-/// (`403`) and an archived or deleting realm (`409`), and audits the
-/// transition in the target realm with the actor and old/new status.
 fn admin_set_realm_suspended(
     state: &AppState,
     headers: &HeaderMap,
@@ -1855,31 +1625,16 @@ fn admin_set_realm_suspended(
     }
 }
 
-/// Body of `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions`.
-///
-/// Each entry is an action-type string; an unrecognised one is refused with
-/// `400` by the handler, so the entries stay untyped here.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PatchUserRequiredActionsBody {
-    /// Actions to add.
     #[serde(default)]
     add: Vec<serde_json::Value>,
-    /// Actions to remove.
     #[serde(default)]
     remove: Vec<serde_json::Value>,
 }
 
-/// Admin: PATCH required-actions for a specific user in a realm (HEA-807).
-///
-/// `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions`
-///
-/// Body: `{ "add": ["VERIFY_EMAIL"], "remove": [] }`
-///
-/// Validates action strings against the v1 allowlist, adds/removes from the
-/// user's list atomically, emits one audit event per modified action, and
-/// returns the updated user JSON.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 async fn admin_patch_user_required_actions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1907,10 +1662,6 @@ async fn admin_patch_user_required_actions(
                 .into_response()
         }
     };
-    // Route through the shared BOLA guard rather than a hand-rolled equality
-    // check. The hand-rolled copy that stood here omitted `scoped_realm`'s
-    // nil-UUID branch, so the system operator was refused an operation every
-    // other `/admin/realms/{id}/*` handler grants them (audit 2026-08-28 §4.1#6).
     let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -1931,7 +1682,6 @@ async fn admin_patch_user_required_actions(
         return e.into_response();
     }
 
-    // Parse and validate action string arrays from the request body.
     let parse_actions =
         |arr: &[serde_json::Value]| -> Result<Vec<RequiredAction>, axum::response::Response> {
             let mut out = Vec::with_capacity(arr.len());
@@ -2035,20 +1785,7 @@ async fn admin_patch_user_required_actions(
         .into_response()
 }
 
-/// Admin: PATCH realm config — sets `default_required_actions` (HEA-807).
-///
-/// `PATCH /admin/realms/{realm_id}/config`
-///
-/// Body: `{ "default_required_actions": ["VERIFY_EMAIL"] }`
-///
-/// Replaces the realm's default required-actions list. Only affects users
-/// created after this call. Unknown action strings return 400.
-///
-/// Optional fields applied only when present: `mfa_methods`, `email_otp_expiry_seconds`,
-/// `email_otp_max_attempts`,
-/// and `dcr_policy` (`"disabled"`/`"open"`/`"authenticated"`/`null`) — the
-/// Dynamic Client Registration policy for `POST /register`.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 async fn admin_patch_realm_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2075,16 +1812,11 @@ async fn admin_patch_realm_config(
                 .into_response()
         }
     };
-    // Same shared BOLA guard as every other `/admin/realms/{id}/*` handler; see
-    // the note on `admin_patch_user_required_actions` (audit 2026-08-28 §4.1#6).
     let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
 
-    // Audit §4.13#6: an unrecognised key used to be dropped on the floor and
-    // the request answered `200`, so a misspelled `defualt_required_actions`
-    // looked applied and was not. Refuse it instead.
     const KNOWN_KEYS: &[&str] = &[
         "default_required_actions",
         "mfa_methods",
@@ -2113,10 +1845,6 @@ async fn admin_patch_realm_config(
             .into_response();
     }
 
-    // Audit §4.13#6: absent means "leave unchanged". `body["…"].as_array()`
-    // yielded `None` for both an absent key and an explicit `[]`, and the
-    // `unwrap_or_default()` collapsed them — so a PATCH that only set
-    // `mfa_methods` cleared the realm's default required actions.
     let action_strs: Option<Vec<serde_json::Value>> = match body.get("default_required_actions") {
         None => None,
         Some(serde_json::Value::Array(a)) => Some(a.clone()),
@@ -2167,13 +1895,9 @@ async fn admin_patch_realm_config(
         config.default_required_actions = actions;
     }
 
-    // Optional fields: apply only when present in the JSON body.
     match body.get("mfa_methods") {
-        // Absent or `null` leaves the list unchanged, as it always has.
         None | Some(serde_json::Value::Null) => {}
         Some(serde_json::Value::Array(methods)) => {
-            // A non-string entry used to be silently dropped; refuse it so the
-            // stored list is exactly what the operator sent.
             let mut strs: Vec<String> = Vec::with_capacity(methods.len());
             for v in methods {
                 let Some(s) = v.as_str() else {
@@ -2187,7 +1911,6 @@ async fn admin_patch_realm_config(
                 };
                 strs.push(s.to_string());
             }
-            // The same rule the YAML validator applies: known names only.
             if let Err(reason) = crate::config::check_mfa_methods(&strs) {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -2260,15 +1983,6 @@ async fn admin_patch_realm_config(
     }
 }
 
-/// Reads the optional `grace_period_secs` query parameter for a signing-key
-/// rotation. Absent means 0 — revoke.
-///
-/// # Errors
-///
-/// Returns a `400` response when the parameter is present but is not a
-/// non-negative integer. Failing here rather than falling back to a default
-/// keeps the operator's intent explicit: a typo must not silently grant a
-/// window during an incident.
 fn parse_grace_period_secs(query: Option<&str>) -> Result<u64, Response> {
     let Some(query) = query else {
         return Ok(0);
@@ -2290,21 +2004,6 @@ fn parse_grace_period_secs(query: Option<&str>) -> Result<u64, Response> {
     })
 }
 
-/// Admin: rotate the Ed25519 signing key for a realm.
-///
-/// Generates a new key, promotes it to the active key, and **revokes every
-/// retired key for the realm**. Credentials signed with the old key stop
-/// validating immediately, which is what makes this endpoint a usable remedy
-/// for a leaked key (audit 2026-08-28 B9).
-///
-/// A planned rotation — routine key hygiene rather than an incident — can keep
-/// existing sessions alive by opting into a grace window:
-/// `?grace_period_secs=86400`. During that window a token signed with the
-/// retired key still validates. **Do not use it after a compromise:** the
-/// window protects whoever holds the leaked key just as faithfully.
-///
-/// Omitting the parameter revokes. `grace_period_secs=0` is the same thing
-/// said explicitly.
 async fn admin_rotate_realm_signing_key(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2334,8 +2033,6 @@ async fn admin_rotate_realm_signing_key(
         Err(e) => return e,
     };
 
-    // Default 0 — revoke. An operator opts into a grace window explicitly,
-    // after authentication, so a malformed value cannot probe the endpoint.
     let grace_period_secs = match parse_grace_period_secs(query.as_deref()) {
         Ok(secs) => secs,
         Err(response) => return response,
@@ -2372,11 +2069,6 @@ async fn admin_rotate_realm_signing_key(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Realm branding & email-template admin API
-// ---------------------------------------------------------------------------
-
-/// Request body for `PATCH /realms/{id}/branding`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PatchRealmBrandingRequest {
@@ -2384,12 +2076,10 @@ struct PatchRealmBrandingRequest {
     logo_url: Option<String>,
     #[serde(default)]
     primary_color: Option<String>,
-    /// Email-level branding (accent_color, support_email, custom_footer_text).
     #[serde(default)]
     email_branding: Option<EmailBranding>,
 }
 
-/// Response body for `GET /realms/{id}/branding`.
 #[derive(Debug, Serialize)]
 struct RealmBrandingResponse {
     logo_url: Option<String>,
@@ -2397,7 +2087,6 @@ struct RealmBrandingResponse {
     email_branding: Option<EmailBranding>,
 }
 
-/// `GET /realms/{id}/branding` — return current per-realm branding settings.
 async fn admin_get_realm_branding(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2434,10 +2123,6 @@ async fn admin_get_realm_branding(
         .into_response()
 }
 
-/// `PATCH /realms/{id}/branding` — update per-realm branding settings.
-///
-/// Only fields present in the request body are updated; omitted fields are
-/// left unchanged. Use `null` to clear a previously-set value.
 async fn admin_patch_realm_branding(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2464,7 +2149,6 @@ async fn admin_patch_realm_branding(
         Err(e) => return e,
     };
 
-    // Validate hex color format if provided.
     if let Some(color) = body.primary_color.as_deref() {
         if !color.starts_with('#') || (color.len() != 4 && color.len() != 7) {
             return (
@@ -2479,11 +2163,6 @@ async fn admin_patch_realm_branding(
     }
 
     let mut new_config = realm.config().clone();
-    // Merge: explicit `Some` overwrites; `None` in request body clears.
-    // The PATCH semantics here treat the request as a partial update where
-    // serde's `#[serde(default)]` delivers `None` for absent fields — so
-    // we only overwrite when the caller explicitly sent the field.
-    // Use JSON `null` to explicitly clear a field.
     if body.logo_url.is_some() {
         new_config.logo_url = body.logo_url;
     }
@@ -2528,7 +2207,6 @@ async fn admin_patch_realm_branding(
     }
 }
 
-/// `GET /realms/{id}/email-templates` — list all stored template overrides.
 async fn admin_list_realm_email_templates(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2556,7 +2234,6 @@ async fn admin_list_realm_email_templates(
     (StatusCode::OK, Json(realm.config().email_templates.clone())).into_response()
 }
 
-/// `GET /realms/{id}/email-templates/{kind}` — get a single stored template.
 async fn admin_get_realm_email_template(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2591,10 +2268,6 @@ async fn admin_get_realm_email_template(
     }
 }
 
-/// `PUT /realms/{id}/email-templates/{kind}` — upsert a stored template.
-///
-/// Validates that all `{{placeholder}}` tokens in the body are in the
-/// allowlist for the given template kind before persisting.
 async fn admin_put_realm_email_template(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2617,7 +2290,6 @@ async fn admin_put_realm_email_template(
         Err(e) => return e,
     };
 
-    // Validate template kind and placeholders in all body fields.
     let fields_to_validate: Vec<(&str, &str)> = {
         let mut v = Vec::new();
         if let Some(ref s) = body.default.subject {
@@ -2693,7 +2365,6 @@ async fn admin_put_realm_email_template(
     }
 }
 
-/// `DELETE /realms/{id}/email-templates/{kind}` — remove a stored template override.
 async fn admin_delete_realm_email_template(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2755,7 +2426,6 @@ async fn admin_delete_realm_email_template(
     }
 }
 
-/// Admin: list clients (paginated).
 async fn admin_list_clients(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2782,7 +2452,6 @@ async fn admin_list_clients(
     }
 }
 
-/// Admin: register a new client.
 async fn admin_register_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2796,9 +2465,6 @@ async fn admin_register_client(
         return e.into_response();
     }
 
-    // `jwks`, `jwks_uri` and `dpop_bound_access_tokens` ride beside the proto
-    // fields, so an operator can register a `private_key_jwt` or DPoP-bound
-    // client over REST.
     let request = match super::oauth::admin_registration_request(body) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2827,13 +2493,6 @@ async fn admin_register_client(
     }
 }
 
-/// Admin: regenerate a confidential client's secret
-/// (`POST /admin/applications/{id}/regenerate-secret`).
-///
-/// Answers `200` with the client record and the new `client_secret`, the
-/// only time it is returned; the old secret stops authenticating at once.
-/// Audited with the acting admin. `400` for a public client, `404` for an
-/// unknown client.
 async fn admin_regenerate_client_secret(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2866,7 +2525,6 @@ async fn admin_regenerate_client_secret(
     }
 }
 
-/// Admin: get client by ID.
 async fn admin_get_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2909,10 +2567,6 @@ async fn admin_get_client(
     }
 }
 
-/// JSON body for `PATCH /admin/applications/{id}`.
-///
-/// Extends the proto `UpdateClientRequest` with logout URI fields that are
-/// not (yet) in the proto schema.
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct AdminUpdateClientBody {
@@ -2921,61 +2575,26 @@ struct AdminUpdateClientBody {
     redirect_uris: Vec<String>,
     #[serde(default)]
     grant_types: Vec<String>,
-    /// Back-channel logout URI. `null` clears it; omit to leave unchanged.
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     backchannel_logout_uri: Option<Option<String>>,
-    /// Front-channel logout URI. `null` clears it; omit to leave unchanged.
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     frontchannel_logout_uri: Option<Option<String>>,
-    /// Replaces the allowed post-logout redirect URI list.
     post_logout_redirect_uris: Option<Vec<String>>,
-    /// Whether user consent is required for this client. `true` for
-    /// third-party apps; `false` for trusted first-party clients.
     require_consent: Option<bool>,
-    /// Access-token authorization mode. `null`/omitted leaves unchanged.
     access_token_authorization: Option<String>,
-    /// Per-client MFA requirement. `true` forces MFA enrollment for all users
-    /// of this client. `null`/omitted leaves unchanged.
     #[serde(default)]
     mfa_required: Option<bool>,
-    /// Replaces the CORS allowed origins list. `null`/omitted leaves unchanged;
-    /// `[]` clears all CORS origins.
     cors_origins: Option<Vec<String>>,
-    /// Trust level for this client: `"first_party"` or `"third_party"`.
-    /// Omit to leave unchanged.
     trust_level: Option<String>,
-    /// Base64url-encoded Ed25519 public key (32 bytes) used to verify this
-    /// client's signed assertions — RFC 7523 `private_key_jwt` client
-    /// authentication and the `urn:ietf:params:oauth:grant-type:jwt-bearer`
-    /// grant. `null` clears it; omit to leave unchanged.
-    ///
-    /// 22.15 (audit 2026-08-28 §4.22#7): the engine has read this key since
-    /// those features shipped, and `UpdateClientRequest` has carried the field
-    /// all along, but no protocol surface ever set it — every caller passed
-    /// `None`. Discovery advertised `private_key_jwt` against a key an operator
-    /// had no way to install.
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     assertion_public_key: Option<Option<String>>,
-    /// ID-token signing algorithm: `"RS256"` or `"EdDSA"` (task 26.55).
-    /// Omit to leave unchanged; the engine refuses any other value. Without
-    /// this field the body silently dropped the key and answered `200`.
     id_token_signed_response_alg: Option<String>,
-    /// The client's public JWK Set (RFC 7517): an object, or a JSON string
-    /// holding one. `null` clears it; omit to leave unchanged. Validated by
-    /// the engine (public signing keys only).
     #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
     jwks: Option<Option<String>>,
-    /// RFC 9449 §5.2 `dpop_bound_access_tokens`: `true` makes every token
-    /// request from this client need a DPoP proof. Omit to leave unchanged.
     dpop_bound_access_tokens: Option<bool>,
-    /// #780: `false` lets this confidential client send an authorization
-    /// request without PKCE. Omit to leave unchanged; the engine refuses
-    /// `false` for a public client.
     require_pkce: Option<bool>,
 }
 
-/// Deserializes `jwks` for [`AdminUpdateClientBody`]: absent → `None`,
-/// `null` → `Some(None)`, an object or a string → `Some(Some(json))`.
 fn deserialize_nullable_jwks<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -2990,27 +2609,14 @@ where
     }
 }
 
-/// Deserializes an optional nullable string field.
-///
-/// - Field absent → `None` (leave unchanged)
-/// - `null` → `Some(None)` (clear the field)
-/// - `"uri"` → `Some(Some("uri"))` (set to value)
 fn deserialize_nullable_string<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize;
-    // `Option::<Option<String>>::deserialize` does NOT distinguish the two:
-    // serde collapses an explicit `null` to the outer `None`, which is the
-    // same value an ABSENT field produces, so `null` silently meant "leave
-    // unchanged" instead of "clear". `#[serde(default)]` supplies `None` when
-    // the field is absent, and this function runs only when it is present, so
-    // wrapping one level here is what makes `null` reach the engine as
-    // `Some(None)`.
     Ok(Some(Option::<String>::deserialize(d)?))
 }
 
-/// Admin: update client by ID.
 async fn admin_update_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3066,18 +2672,10 @@ async fn admin_update_client(
         trust_level,
         mfa_required: body.mfa_required.map(Some),
         cors_origins: body.cors_origins,
-        // 22.15: the operator surface for `private_key_jwt` / `jwt-bearer`.
-        // `update_client_inner` validates the base64url decode and the 32-byte
-        // Ed25519 length before it writes.
         assertion_public_key: body.assertion_public_key,
-        // Validated (RS256 | EdDSA) by `update_client_inner`, which also
-        // provisions the realm's RSA ID-token key on a switch to RS256.
         id_token_signed_response_alg: body.id_token_signed_response_alg,
-        // Validated by `update_client_inner` (public signing keys only).
         jwks: body.jwks,
         dpop_bound_access_tokens: body.dpop_bound_access_tokens,
-        // Validated by `update_client_inner` (`false` only for a confidential
-        // client).
         require_pkce: body.require_pkce,
         ..Default::default()
     };
@@ -3108,7 +2706,6 @@ async fn admin_update_client(
     }
 }
 
-/// Admin: delete client by ID.
 async fn admin_delete_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3155,24 +2752,15 @@ async fn admin_delete_client(
     }
 }
 
-// === Audit Endpoint ===
-
-/// Query params for `GET /admin/audit`.
 #[derive(Debug, Deserialize)]
 struct AuditQueryParams {
-    /// Filter by actor UUID (as string).
     actor: Option<String>,
-    /// Filter by action name (e.g. `user_created`).
     action: Option<String>,
-    /// Start of time window (inclusive, Unix micros).
     start_time: Option<i64>,
-    /// End of time window (exclusive, Unix micros).
     end_time: Option<i64>,
-    /// Maximum number of events to return (default 50).
     limit: Option<usize>,
 }
 
-/// `GET /admin/audit` — queries the audit log.
 async fn admin_list_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3186,10 +2774,6 @@ async fn admin_list_audit(
         return e.into_response();
     }
 
-    // A reversed window (`start_time > end_time`) builds a reversed storage
-    // scan window, which used to abort the whole process (audit §4.9#7).
-    // Refuse it here so the caller learns why. Equal bounds are legal and
-    // select nothing.
     if let (Some(start), Some(end)) = (params.start_time, params.end_time) {
         if start > end {
             return (
@@ -3218,9 +2802,6 @@ async fn admin_list_audit(
         tool: None,
     };
 
-    // With no start time, the page holds the newest events, newest first,
-    // and reads only recent time windows (#644). A start time keeps the
-    // forward order, so a client can read the log page by page.
     let result = if query.start_time.is_none() {
         state.audit.recent(&query)
     } else {
@@ -3243,9 +2824,6 @@ async fn admin_list_audit(
     }
 }
 
-// === OAuth Consent (self-service + admin) ===
-
-/// `GET /oauth/consents` — lists the current user's consents.
 async fn admin_list_user_consents(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3266,7 +2844,6 @@ async fn admin_list_user_consents(
             .into_response();
     };
     let user_id = UserId::new(uuid);
-    // Absent parent ⇒ 404, not an empty 200 (audit 2026-08-28 §4.1#10).
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
@@ -3291,8 +2868,6 @@ async fn admin_list_user_consents(
     }
 }
 
-/// `DELETE /admin/users/{id}/consents/{client_id}` — admin revoke on
-/// behalf of a user.
 async fn admin_revoke_user_consent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3324,8 +2899,6 @@ async fn admin_revoke_user_consent(
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id) {
         return e.into_response();
     }
-    // The engine writes one `ClientConsentRevoked` per deleted row, naming
-    // the admin as the actor.
     match state.identity.revoke_consent(
         &auth.realm_id,
         &user_id,
@@ -3336,7 +2909,6 @@ async fn admin_revoke_user_consent(
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
-/// Response body for effective-permissions endpoints.
 #[derive(Debug, serde::Serialize)]
 struct MePermissionsResponse {
     roles: Vec<String>,
@@ -3345,12 +2917,6 @@ struct MePermissionsResponse {
     scope: Option<String>,
 }
 
-/// `GET /admin/users/{id}/effective-permissions` — resolves the effective
-/// roles, groups, and permissions for a given user in the admin's realm.
-///
-/// Accepts optional `org_id` and `scope` query parameters. Returns the
-/// same response shape as `GET /v1/me/permissions` but scoped to an
-/// arbitrary user (admin-only).
 async fn admin_get_user_effective_permissions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3373,7 +2939,6 @@ async fn admin_get_user_effective_permissions(
     };
     let user_id = UserId::new(uuid);
 
-    // Precheck: the target user must exist in the admin's realm.
     match state.identity.get_user(&auth.realm_id, &user_id) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -3402,9 +2967,6 @@ async fn admin_get_user_effective_permissions(
         }
         None => None,
     };
-    // A suspended or archived organisation grants nothing, here as in tokens
-    // and `/v1/me/permissions` (the removed gRPC twin applied this; REST did
-    // not).
     let org_id = state.identity.active_org_context(&auth.realm_id, org_id);
     let scope = params.get("scope").cloned();
 
@@ -3434,17 +2996,6 @@ async fn admin_get_user_effective_permissions(
         .into_response()
 }
 
-// === Dev Bootstrap Endpoint ===
-
-/// Generates a random 32-character alphanumeric password using the OS CSPRNG.
-/// `GET /dev/probe-user?realm_id={uuid}&email={email}` — dev-mode-only storage
-/// latency probe for the tier-miss load sweep (C8, HEA-1876).
-///
-/// Performs a hot-tier-aware indexed user lookup (`get_user_by_email`) and
-/// returns 200 OK whether or not the user exists. No bearer token is required;
-/// the route is unregistered in production so it cannot be fingerprinted or
-/// reached in a non-dev deployment. The loopback-only bind constraint (enforced
-/// at config validation) ensures only local processes can reach this endpoint.
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn dev_probe_user(
     State(state): State<Arc<AppState>>,
@@ -3481,18 +3032,8 @@ pub(super) async fn dev_probe_user(
         }
     };
     let realm_id = crate::core::RealmId::new(realm_uuid);
-    // Drive the same two-step indexed storage lookup that ROPC used, so the
-    // hot-vs-cold tier split is visible in the latency distribution.
     let result = state.identity.get_user_by_email(&realm_id, email);
-    // `user_id` lets the migration example scripts resolve a migrated user
-    // without admin credentials for the migrated realm — admin bearer tokens
-    // only validate under the realm in `X-Realm-ID`, so there is otherwise no
-    // lookup path into an imported realm (HEA-2143). Purely additive: the C8
-    // sweep reads only the status code.
     let user_id = result.ok().flatten().map(|u| u.id().as_uuid().to_string());
-    // Return 200 regardless of found/not-found — the measurement is latency,
-    // not correctness. A missing user (e.g. index > corpus_size) contributes
-    // a fast cached-miss path, which is fine noise for the sweep.
     (
         StatusCode::OK,
         Json(serde_json::json!({"ok": true, "user_id": user_id})),
@@ -3500,15 +3041,6 @@ pub(super) async fn dev_probe_user(
         .into_response()
 }
 
-/// POST /dev/seed-session — creates a raw session record for the given user.
-///
-/// Dev-only: the route is registered only when the server runs with `--dev`.
-/// Used by the load-test seed harness so `--sessions-frac > 0` can create real
-/// session records without re-introducing ROPC (removed by HEA-1862, HEA-1907).
-///
-/// Required headers: `X-Realm-ID: <realm-uuid>`
-/// Request body:  `{"user_id": "<user-uuid>"}`
-/// Response body: `{"session_id": "<session-uuid>"}`
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn dev_seed_session(
     State(state): State<Arc<AppState>>,
@@ -3530,9 +3062,6 @@ pub(super) async fn dev_seed_session(
         }
     };
     let user_id = UserId::new(user_uuid);
-    // A seeded user ran no ceremony. This dev-only endpoint already mints a
-    // session with no authentication, so it states a proved second factor, as
-    // bootstrap does; otherwise every realm that requires MFA refuses it.
     match state.identity.create_session(
         &realm_id,
         &user_id,
@@ -3554,16 +3083,6 @@ pub(super) struct DevSeedSessionRequest {
     user_id: String,
 }
 
-/// POST /dev/seed-token — creates a session and issues an access token for the given user.
-///
-/// Dev-only: the route is registered only when the server runs with `--dev`.
-/// Used by the load-test harness to populate a live token corpus (seed step)
-/// and to mint tokens dynamically during issuance + revoke journeys, without
-/// re-introducing ROPC (removed by HEA-1862, fixed by HEA-1991).
-///
-/// Required headers: `X-Realm-ID: <realm-uuid>`
-/// Request body:  `{"user_id": "<user-uuid>"}`
-/// Response body: `{"access_token": "<jwt>"}`
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn dev_seed_token(
     State(state): State<Arc<AppState>>,
@@ -3585,7 +3104,6 @@ pub(super) async fn dev_seed_token(
         }
     };
     let user_id = UserId::new(user_uuid);
-    // Same proof as `dev_seed_session`, for the same reason.
     let session = match state.identity.create_session(
         &realm_id,
         &user_id,
@@ -3614,23 +3132,6 @@ pub(super) struct DevSeedTokenRequest {
     user_id: String,
 }
 
-/// POST /dev/seed-password — sets a password credential on the given user.
-///
-/// Dev-only: the route is registered only when the server runs with `--dev`.
-/// Used by the load-test seed harness to provision the login / KDF saturation
-/// plane, which drives `POST /ui/realms/{realm}/login` (Argon2id `verify_password`)
-/// against the seeded corpus. The plain admin `POST /admin/users` path has no way
-/// to set a credential, so users would otherwise have no password to log in with
-/// (HEA-1998). The password is applied via the same `set_password` primitive the
-/// admin UI uses, so a subsequent login succeeds.
-///
-/// Because `set_password` revokes all of the user's existing sessions (A-42
-/// credential-change revocation), the seeder MUST call this **before** minting
-/// tokens/sessions for the user, or the read-plane corpus would be wiped.
-///
-/// Required headers: `X-Realm-ID: <realm-uuid>`
-/// Request body:  `{"user_id": "<user-uuid>", "password": "<cleartext>"}`
-/// Response: `204 No Content` on success.
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn dev_seed_password(
     State(state): State<Arc<AppState>>,
@@ -3667,15 +3168,11 @@ pub(super) struct DevSeedPasswordRequest {
     password: FormSecret,
 }
 
-/// Seeds the system-realm admin (`admin@hearth.test`) the first time a dev
-/// server is bootstrapped; see [`crate::protocol::dev_accounts::seed_system_admin`].
 #[cfg(feature = "dev-endpoints")]
 fn dev_seed_system_admin(state: &AppState) -> Option<(String, String)> {
     crate::protocol::dev_accounts::seed_system_admin(state.identity.as_ref(), state.rbac.as_ref())
 }
 
-/// The session context for a dev-endpoint session (bootstrap and the seed
-/// endpoints): it records `proof`, the second factor the caller states.
 #[cfg(feature = "dev-endpoints")]
 fn dev_session_context(proof: crate::identity::MfaProof) -> crate::identity::SessionContext {
     crate::identity::SessionContext {
@@ -3684,21 +3181,6 @@ fn dev_session_context(proof: crate::identity::MfaProof) -> crate::identity::Ses
     }
 }
 
-/// Issues a fresh access token for the reserved system-realm admin
-/// (`admin@hearth.test`, nil-UUID realm) seeded by [`dev_seed_system_admin`].
-///
-/// The returned token carries the `realm.admin` permission set and is scoped to
-/// the nil-UUID system realm, so it can manage **any** realm cross-realm — the
-/// `scoped_realm` BOLA guard only permits cross-realm operations for a nil-realm
-/// token. Bootstrap hands this back so SDK / integration consumers have a
-/// credential that can actually perform cross-realm admin (e.g. rotate another
-/// realm's signing key), which the dev-realm `access_token` cannot (HEA-2087).
-///
-/// Best-effort: logs on error and returns `None` rather than failing bootstrap.
-/// Call [`dev_seed_system_admin`] first to guarantee the admin user exists.
-///
-/// The session records `proof`: what the authentication behind this bootstrap
-/// call proved (the TOTP just activated, or the Bearer session's proof).
 #[cfg(feature = "dev-endpoints")]
 fn dev_system_admin_token(state: &AppState, proof: crate::identity::MfaProof) -> Option<String> {
     let sys = crate::identity::keys::system_realm_id();
@@ -3732,14 +3214,6 @@ fn dev_system_admin_token(state: &AppState, proof: crate::identity::MfaProof) ->
     }
 }
 
-/// Builds the `quickstart` snippet returned by `POST /admin/bootstrap`.
-///
-/// Production-readiness task 26.27 (`https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/cold-first-run-2026-09-21.md`
-/// C-7): the snippet used to hard-code `http://127.0.0.1:8420`, so an instance
-/// bound to any other port handed the operator commands that could not run,
-/// and it cited `docs/guides/getting-started.md` — the file is `.mdx`. The host
-/// now comes from the request's `Host` header (the address the caller actually
-/// reached); the literal is only a fallback for a request with no `Host`.
 #[cfg(feature = "dev-endpoints")]
 fn bootstrap_quickstart(headers: &HeaderMap, access_token: &str, realm_id: &str) -> String {
     let host = headers
@@ -3759,16 +3233,7 @@ curl -fsS -X POST http://{host}/clients \
     )
 }
 
-/// POST /admin/bootstrap — creates a realm, admin user, session, assigns
-/// the admin role, and issues tokens. Returns everything needed for SDK tests.
-///
-/// Only available when `AppState.dev_mode` is `true` (i.e., `--dev` flag).
-/// Returns 404 in production mode.
-///
-/// First call: creates the dev-realm and system admin; `admin_password` is
-/// returned once in the response body. Subsequent calls (re-bootstrap) require
-/// a valid Bearer token and do NOT change the existing admin password (HEA-1670).
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn admin_bootstrap(
     State(state): State<Arc<AppState>>,
@@ -3782,17 +3247,9 @@ pub(super) async fn admin_bootstrap(
             .into_response();
     }
 
-    // Create realm — or refresh tokens if it already exists.
-    // The dev-realm is persistent across server restarts; access tokens expire
-    // in 15 minutes, so callers must be able to get fresh tokens without
-    // wiping state. On DuplicateRealmName we look up the existing realm and
-    // admin user, create a new session, and return fresh tokens as 200 OK.
-    // Re-bootstrap requires an existing valid Bearer token (HEA-1670).
     let realm = match crate::protocol::dev_accounts::create_dev_realm(state.identity.as_ref()) {
         Ok(t) => t,
         Err(crate::identity::IdentityError::DuplicateRealmName) => {
-            // Dev-realm already exists — this is a re-bootstrap. Require a
-            // valid Bearer token issued during the first bootstrap (HEA-1670).
             let bearer = match super::auth::extract_bearer_token(&headers) {
                 Ok(t) => t,
                 Err(e) => return e.into_response(),
@@ -3813,8 +3270,6 @@ pub(super) async fn admin_bootstrap(
             };
             let rid = existing.id().clone();
 
-            // Validate the Bearer token against the dev-realm to confirm the
-            // caller completed the first bootstrap.
             let Ok(claims) = state.identity.validate_token(&rid, &bearer) else {
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -3822,7 +3277,6 @@ pub(super) async fn admin_bootstrap(
                 )
                     .into_response();
             };
-            // The new sessions carry what the Bearer token's session proved.
             let proof = claims
                 .sid
                 .parse::<crate::core::SessionId>()
@@ -3831,8 +3285,6 @@ pub(super) async fn admin_bootstrap(
                 .map_or(crate::identity::MfaProof::None, |s| s.mfa_proof());
             let mut totp_secret = String::new();
 
-            // Reconciliation archives realms not in hearth.yaml. Re-activate
-            // the dev-realm so create_session doesn't reject it as non-Active.
             if existing.status() != crate::identity::RealmStatus::Active {
                 if let Err(e) = state.identity.update_realm(
                     &rid,
@@ -3851,8 +3303,6 @@ pub(super) async fn admin_bootstrap(
             {
                 Ok(Some(u)) => u,
                 Ok(None) => {
-                    // User was deleted while dev-realm survived — re-create idempotently
-                    // so callers never need to wipe data just to re-bootstrap.
                     let (new_uid, secret) =
                         match crate::protocol::dev_accounts::provision_dev_realm_admin(
                             state.identity.as_ref(),
@@ -3892,8 +3342,6 @@ pub(super) async fn admin_bootstrap(
             let rid_str = rid.as_uuid().to_string();
             let at_str = tokens.access_token().to_string();
             let qs = bootstrap_quickstart(&headers, &at_str, &rid_str);
-            // Re-bootstrap: do not modify existing password (HEA-1670). Still
-            // mint a fresh cross-realm system token (HEA-2087).
             let admin_totp_secret = dev_seed_system_admin(&state)
                 .map(|(_, secret)| secret)
                 .unwrap_or_default();
@@ -3922,10 +3370,6 @@ pub(super) async fn admin_bootstrap(
 
     let realm_id = realm.id().clone();
 
-    // RBAC defaults, the admin user with its dev password, `realm.admin`
-    // (before tokens are issued, so the token carries the admin permissions)
-    // and a TOTP factor: every realm requires MFA by default, and activating
-    // the factor proves it for the session below.
     let (user_id, totp_secret) = match crate::protocol::dev_accounts::provision_dev_realm_admin(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -3936,7 +3380,6 @@ pub(super) async fn admin_bootstrap(
     };
     let proof = crate::identity::MfaProof::Proved;
 
-    // Create session (API-initiated — no browser context)
     let session =
         match state
             .identity
@@ -3946,8 +3389,6 @@ pub(super) async fn admin_bootstrap(
             Err(e) => return identity_error_to_response(&e).into_response(),
         };
 
-    // Issue tokens — now resolves `realm.admin` role's permissions into
-    // the JWT claim set.
     let tokens = match state
         .identity
         .issue_tokens(&realm_id, &user_id, session.id())
@@ -3961,8 +3402,6 @@ pub(super) async fn admin_bootstrap(
     let quickstart = bootstrap_quickstart(&headers, &access_token_str, &realm_id_str);
 
     let (admin_password, admin_totp_secret) = dev_seed_system_admin(&state).unwrap_or_default();
-    // Cross-realm system-realm admin token (HEA-2087) — the dev-realm
-    // `access_token` above cannot manage other realms.
     let system_access_token = dev_system_admin_token(&state, proof).unwrap_or_default();
     (
         StatusCode::OK,
@@ -3983,10 +3422,6 @@ pub(super) async fn admin_bootstrap(
     )
         .into_response()
 }
-
-// =======================================================================
-// RBAC admin endpoints (openspec/specs/rbac-admin-api/spec.md)
-// =======================================================================
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4036,10 +3471,8 @@ struct UpdateGroupBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddGroupMemberBody {
-    /// `"user"` or `"group"`.
     #[serde(rename = "type")]
     member_type: String,
-    /// UUID of the member entity.
     id: String,
 }
 
@@ -4047,7 +3480,6 @@ struct AddGroupMemberBody {
 #[serde(deny_unknown_fields)]
 struct AssignRoleBody {
     role_id: String,
-    /// Optional org ID for org-scoped assignments; omit for realm scope.
     #[serde(default)]
     org_id: Option<String>,
 }
@@ -4102,9 +3534,6 @@ fn parse_user_id_path(raw: &str) -> Result<UserId, (StatusCode, Json<serde_json:
         })
 }
 
-/// Refuses a role definition that would grant a permission the caller does not
-/// hold (GA audit M6), through the [`crate::protocol::role_ceiling`] check.
-/// `hearth.admin` is exempt.
 fn require_role_definition_ceiling(
     state: &AppState,
     auth: &AdminAuth,
@@ -4228,11 +3657,6 @@ async fn admin_get_role(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // `extract_admin_auth` is the outer gate only — it admits every
-    // `hearth.*.admin` sub-admin. The rest of the role family (list, create,
-    // update, delete) names `hearth.realm.admin`; this handler named nothing,
-    // so a `hearth.clients.admin` token read role definitions
-    // (audit 2026-08-28 §4.1#9).
     if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
         return e.into_response();
     }
@@ -4305,8 +3729,6 @@ async fn admin_update_role(
         scope_kind: None,
         status: None,
     };
-    // Removing an admin permission from the role demotes its holders
-    // (GA sweep 4).
     if let Err(e) = crate::protocol::admin_auth::check_role_change_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -4323,11 +3745,8 @@ async fn admin_update_role(
     }
 }
 
-/// Query of `DELETE /admin/roles/{id}`.
 #[derive(Debug, Default, Deserialize)]
 struct DeleteRoleParams {
-    /// Also remove the role's assignments, parent links and extra org-role
-    /// rows; without it a referenced role answers `409 role_in_use`.
     #[serde(default)]
     cascade: bool,
 }
@@ -4518,8 +3937,6 @@ async fn admin_delete_group(
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
-    // Deleting the group strips its roles from every member: the ceiling
-    // applies to each (GA audit round 3).
     if let Err(e) = crate::protocol::admin_auth::check_group_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -4554,7 +3971,6 @@ async fn admin_list_group_members(
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
-    // Absent parent ⇒ 404, not an empty 200 (audit 2026-08-28 §4.1#10).
     if let Err(resp) = require_group_in_realm(&state, &auth.realm_id, &group_id) {
         return resp;
     }
@@ -4613,11 +4029,6 @@ async fn admin_add_group_member(
                 .into_response();
         }
     };
-    // Adding a member confers the target group's roles on it. A non-superuser
-    // admin must not place a member into a group that grants a permission the
-    // admin does not hold (the privilege-grant ceiling, the mirror of the
-    // role-assignment guard). The REMOVE path carries the symmetric
-    // member-rank ceiling.
     if let Some(refusal) = group_grant_ceiling_refusal(&state, &auth, &group_id) {
         return refusal;
     }
@@ -4668,8 +4079,6 @@ async fn admin_remove_group_member(
                 .into_response();
         }
     };
-    // Removing a member strips the group's roles from it (and, for a nested
-    // group, from its members): the ceiling applies (GA audit round 3).
     if let Err(e) = crate::protocol::admin_auth::check_member_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -4704,7 +4113,6 @@ async fn admin_list_user_assignments(
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    // Absent parent ⇒ 404, not an empty 200 (audit 2026-08-28 §4.1#10).
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
@@ -4769,23 +4177,11 @@ async fn admin_assign_role(
     }
 }
 
-/// The role a role change names, as the route knows it.
 enum ChangedRole<'a> {
-    /// A route that names the role by ID.
     Id(&'a RoleId),
-    /// A route that names the role by name.
     Name(&'a str),
 }
 
-/// Appends a `RoleAssigned` or `RoleRevoked` event for a role change made
-/// through the REST admin API: the event the admin UI writes for the same
-/// change (#620).
-///
-/// The metadata names the role by name and by ID: the name is what an
-/// investigator reads, the ID what stays when the role is renamed. A failed
-/// role lookup still records what the route knows. A failed append is
-/// logged, not fatal: the change already happened (the same rule as the
-/// admin UI and the extra-permission routes).
 fn audit_role_change(
     state: &AppState,
     auth: &AdminAuth,
@@ -4836,13 +4232,6 @@ fn audit_role_change(
     }
 }
 
-/// Privilege-ceiling check (HEA-SEC-13) for granting a role: a sub-admin
-/// (`hearth.realm.admin`) may only hand out roles whose effective permissions
-/// are a subset of its own. `hearth.admin` bypasses this — it unconditionally
-/// holds all permissions. Returns the refusal, or `None` when allowed.
-///
-/// Shared by every route that grants a role: user and group assignment and
-/// extra org roles.
 fn role_permission_ceiling_refusal(
     state: &AppState,
     auth: &AdminAuth,
@@ -4880,12 +4269,6 @@ fn role_permission_ceiling_refusal(
     None
 }
 
-/// The privilege-grant ceiling for adding a member to a group: a non-superuser
-/// admin may not place a member into a group that confers a permission the
-/// admin does not already hold. Adding a member grants it every role the group
-/// carries, directly or through a group the target is a member of — the same
-/// grant power as assigning those roles, which [`role_permission_ceiling_refusal`]
-/// already guards. Returns a `403` response to refuse, `None` to allow.
 fn group_grant_ceiling_refusal(
     state: &AppState,
     auth: &AdminAuth,
@@ -4924,8 +4307,6 @@ fn group_grant_ceiling_refusal(
     None
 }
 
-/// Resolves an optional `org_id` into an assignment scope, refusing an
-/// organization that does not exist in the caller's realm (task 26.45).
 fn resolve_org_scope(
     state: &AppState,
     auth: &AdminAuth,
@@ -4935,39 +4316,21 @@ fn resolve_org_scope(
         Some(s) => {
             let stripped = s.strip_prefix("org_").unwrap_or(s);
             match uuid::Uuid::parse_str(stripped).map(crate::core::OrganizationId::new) {
-                Ok(oid) => {
-                    // Task 26.45: the organisation must exist.
-                    //
-                    // `assign_role` checks that the role exists and that a
-                    // group SUBJECT exists, but says nothing about the scope —
-                    // its own comment notes that user existence is "the
-                    // identity layer's concern", and organisations are the
-                    // same kind of concern, which the RBAC layer may not reach
-                    // upward to ask about. So the check belongs here, where the
-                    // caller's value enters.
-                    //
-                    // Without it a typo'd UUID answered 201 and wrote an
-                    // assignment that can never grant anything: the
-                    // administrator was told the role was assigned and it
-                    // silently never took effect. Not a privilege hole today —
-                    // task 26.16 made `active_org_context` fail closed on an
-                    // unknown organisation — but it was one before that.
-                    match state.identity.get_organization(&auth.realm_id, &oid) {
-                        Ok(Some(_)) => Ok(Scope::Org { org_id: oid }),
-                        Ok(None) => Err((
-                            StatusCode::NOT_FOUND,
-                            Json(serde_json::json!({
-                                "error": "organization not found",
-                                "error_description":
-                                    "the organization named by org_id does not exist in \
-                                     this realm; a role scoped to it could never grant \
-                                     anything"
-                            })),
-                        )
-                            .into_response()),
-                        Err(e) => Err(identity_error_to_response(&e).into_response()),
-                    }
-                }
+                Ok(oid) => match state.identity.get_organization(&auth.realm_id, &oid) {
+                    Ok(Some(_)) => Ok(Scope::Org { org_id: oid }),
+                    Ok(None) => Err((
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({
+                            "error": "organization not found",
+                            "error_description":
+                                "the organization named by org_id does not exist in \
+                                 this realm; a role scoped to it could never grant \
+                                 anything"
+                        })),
+                    )
+                        .into_response()),
+                    Err(e) => Err(identity_error_to_response(&e).into_response()),
+                },
                 Err(_) => Err((
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({"error": "invalid org id"})),
@@ -4998,8 +4361,6 @@ async fn admin_unassign_role(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Unassigning demotes the subject (a user, or every member of a group):
-    // the ceiling applies (GA audit round 3).
     if let Err(e) = crate::protocol::admin_auth::check_assignment_admin_ceiling(
         state.identity.as_ref(),
         state.rbac.as_ref(),
@@ -5009,7 +4370,6 @@ async fn admin_unassign_role(
     ) {
         return ceiling_refusal(e).into_response();
     }
-    // Read before the delete: the audit event names the subject and the role.
     let assignment = match state.rbac.get_assignment(&auth.realm_id, &aid) {
         Ok(a) => a,
         Err(e) => return rbac_error_to_response(&e).into_response(),
@@ -5032,13 +4392,6 @@ async fn admin_unassign_role(
     }
 }
 
-// ============================================================================
-// WebAuthn / Passkey REST API
-// ============================================================================
-
-// === Webhook management (admin) ===
-
-/// JSON body for `POST /admin/webhooks`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateWebhookBody {
@@ -5054,7 +4407,6 @@ fn default_enabled() -> bool {
     true
 }
 
-/// JSON body for `PUT /admin/webhooks/{id}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateWebhookBody {
@@ -5064,13 +4416,11 @@ struct UpdateWebhookBody {
     event_filters: Option<Vec<String>>,
 }
 
-/// Query params for `GET /admin/webhooks`.
 #[derive(Debug, Deserialize, Default)]
 struct WebhookListParams {
     enabled_only: Option<bool>,
 }
 
-/// Query params for `GET /admin/webhooks/{id}/deliveries`.
 #[derive(Debug, Deserialize, Default)]
 struct DeliveryListParams {
     limit: Option<usize>,
@@ -5102,7 +4452,6 @@ fn parse_event_filters(
         .collect()
 }
 
-/// `GET /admin/webhooks` — list webhook subscriptions for the authenticated realm.
 async fn admin_list_webhooks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5142,7 +4491,6 @@ async fn admin_list_webhooks(
     }
 }
 
-/// `POST /admin/webhooks` — create a webhook subscription.
 async fn admin_create_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5173,8 +4521,6 @@ async fn admin_create_webhook(
         event_filters,
     };
 
-    // SSRF guard at registration time (F3/HEA-1651). DNS I/O is blocking so
-    // we run it on the blocking thread pool before persisting the URL.
     let url_to_check = req.url.clone();
     match tokio::task::spawn_blocking(move || {
         crate::webhook::ssrf::check_webhook_url(&url_to_check)
@@ -5221,7 +4567,6 @@ async fn admin_create_webhook(
     }
 }
 
-/// `GET /admin/webhooks/{id}` — fetch a single webhook subscription.
 async fn admin_get_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5261,7 +4606,6 @@ async fn admin_get_webhook(
     }
 }
 
-/// `PUT /admin/webhooks/{id}` — update a webhook subscription.
 async fn admin_update_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5299,7 +4643,6 @@ async fn admin_update_webhook(
         event_filters,
     };
 
-    // SSRF guard: re-validate the new URL if one was supplied (F3/HEA-1651).
     if let Some(url) = req.url.as_deref() {
         let url_to_check = url.to_string();
         match tokio::task::spawn_blocking(move || {
@@ -5353,7 +4696,6 @@ async fn admin_update_webhook(
     }
 }
 
-/// `DELETE /admin/webhooks/{id}` — delete a webhook subscription.
 async fn admin_delete_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5393,7 +4735,6 @@ async fn admin_delete_webhook(
     }
 }
 
-/// `GET /admin/webhooks/{id}/deliveries` — list delivery log for a subscription.
 async fn admin_list_webhook_deliveries(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5404,11 +4745,6 @@ async fn admin_list_webhook_deliveries(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Every sibling in the webhook family names `hearth.realm.admin`; this
-    // handler named nothing, so any sub-admin read the delivery log — which
-    // carries request and response bodies (audit 2026-08-28 §4.1#9). The gate
-    // sits before the engine check so a deployment without webhooks still
-    // answers `403` rather than disclosing that the feature is off.
     if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
         return e.into_response();
     }
@@ -5421,9 +4757,6 @@ async fn admin_list_webhook_deliveries(
         Err(e) => return e.into_response(),
     };
 
-    // The delivery scan is realm-scoped, so an unknown webhook produced an
-    // empty `200` rather than `404` (audit 2026-08-28 §4.1#10). Confirm the
-    // parent subscription exists in this realm first.
     match engine.get(&auth.realm_id, &webhook_id) {
         Ok(_) => {}
         Err(crate::webhook::WebhookError::NotFound { .. }) => {
@@ -5467,7 +4800,6 @@ async fn admin_list_webhook_deliveries(
 }
 
 fn parse_webhook_id(s: &str) -> Result<WebhookId, (StatusCode, Json<serde_json::Value>)> {
-    // IDs arrive either as bare UUIDs or as "wh_{uuid}" — strip the prefix.
     let uuid_str = s.strip_prefix("wh_").unwrap_or(s);
     uuid_str
         .parse::<uuid::Uuid>()
@@ -5480,42 +4812,22 @@ fn parse_webhook_id(s: &str) -> Result<WebhookId, (StatusCode, Json<serde_json::
         })
 }
 
-// === Backup / Restore (admin) ===
-
-/// Query parameters for `POST /admin/backup`.
 #[derive(Debug, Deserialize)]
 struct BackupCreateParams {
-    /// Optional realm slug to restrict the export to a single realm.
     realm: Option<String>,
-    /// Include audit events in the archive (default: false).
     #[serde(default)]
     include_audit: bool,
 }
 
-/// Query parameters for `POST /admin/backup/restore`.
 #[derive(Debug, Deserialize)]
 struct BackupRestoreParams {
-    /// Conflict resolution strategy: `skip` (default), `overwrite`, or `merge`.
     mode: Option<String>,
-    /// Restore only the named realm from the archive.
     realm: Option<String>,
-    /// Parse and validate without writing anything.
     #[serde(default)]
     dry_run: bool,
 }
 
-/// `POST /admin/backup` — export a backup archive and stream it as a download.
-///
-/// Optional query params:
-/// - `realm=<slug>` — restrict to a single realm
-/// - `include_audit=true` — include audit events
-///
-/// Response: `application/octet-stream` with `Content-Disposition: attachment`.
-/// Every section is encrypted with a fresh DEK, and the DEK is wrapped with a
-/// key derived from `HEARTH_MASTER_KEY` (`sections_encrypted = true`), so the
-/// archive's signing keys and credentials are unreadable without that key. A
-/// restore must run with the same `HEARTH_MASTER_KEY`.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 async fn admin_backup_create(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5526,29 +4838,21 @@ async fn admin_backup_create(
         Err(e) => return e.into_response(),
     };
 
-    // A-30: require hearth.export capability (separate from hearth.admin).
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }
     if let Err(e) = require_system_backup_superuser(&auth) {
         return e.into_response();
     }
-    // #654: an archive without the webhook subscriptions loses every working
-    // webhook on restore, so a server without the webhook engine refuses.
     let webhooks = match require_webhook_engine(&state) {
         Ok(w) => w,
         Err(e) => return e.into_response(),
     };
 
-    // A-30: per-export rate limit (10/hour per user).
     if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
         return e.into_response();
     }
 
-    // B1: the realms this export covers come from the caller's identity, never
-    // from the query string (audit 2026-08-28 §3 B1, §4.1#1). Resolved before
-    // the watermark so a refused request does not record an export that never
-    // happened.
     let scope_identity = Arc::clone(&state.identity);
     let scope_realm = auth.realm_id.clone();
     let scope_slug = params.realm.clone();
@@ -5570,7 +4874,6 @@ async fn admin_backup_create(
         Ok(Ok(realms)) => realms,
     };
 
-    // A-30: emit audit watermark at the start of every export.
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
         &state,
@@ -5592,13 +4895,9 @@ async fn admin_backup_create(
     let result = tokio::task::spawn_blocking(move || {
         use crate::backup::{BackupArchive, BackupExporter, BackupManifest, ExportOptions};
 
-        // Write the archive to a temporary file. The response streams it
-        // from there (#866), so the archive is never held in memory.
         let tmp = tempfile::NamedTempFile::new().map_err(|e| format!("tempfile: {e}"))?;
         let tmp_path = tmp.path().to_path_buf();
 
-        // One storage snapshot for every realm of this backup: the archive
-        // is one point in time, and writes continue meanwhile (#643).
         let exporter = BackupExporter::new(
             Arc::clone(&identity),
             Arc::clone(&audit_engine),
@@ -5623,7 +4922,6 @@ async fn admin_backup_create(
             realm_manifests.push(rm);
         }
 
-        // Wrap the DEK with the backup passphrase (#649), never the master key.
         let passphrase = crate::backup::passphrase::required_passphrase_from_env()?;
         let (wrapped_dek_b64, wrapping_params) =
             crate::backup::BackupExporter::wrap_dek(&dek, &passphrase)
@@ -5637,17 +4935,12 @@ async fn admin_backup_create(
             .finish(manifest)
             .map_err(|e| format!("finish archive: {e}"))?;
 
-        // The open handle keeps the file readable after the path is removed:
-        // the temporary file is unlinked here, and its space is freed when
-        // the response has streamed it.
         let archive = tmp.reopen().map_err(|e| format!("reopen archive: {e}"))?;
         let len = archive
             .metadata()
             .map_err(|e| format!("archive size: {e}"))?
             .len();
         drop(tmp);
-        // #648: the time of this backup, for the backup-time gauge. A failed
-        // write costs the metric only, not the backup.
         if let Some(dir) = &marker_dir {
             if let Err(e) = crate::backup::marker::record_success(
                 dir,
@@ -5709,17 +5002,9 @@ async fn admin_backup_create(
     }
 }
 
-/// Bytes of each piece of a streamed backup response.
 const BACKUP_STREAM_PIECE_LEN: usize = 64 * 1024;
-/// Pieces of a streamed backup response that wait for the client.
 const BACKUP_STREAM_QUEUE: usize = 4;
 
-/// A response body that streams `file` from its start (#866).
-///
-/// A blocking task reads the file in pieces of [`BACKUP_STREAM_PIECE_LEN`]
-/// bytes into a queue of [`BACKUP_STREAM_QUEUE`] pieces, so the response holds
-/// at most that many pieces in memory, whatever the size of the file. When the
-/// client goes away, the queue closes and the task stops.
 fn stream_file_body(mut file: std::fs::File) -> axum::body::Body {
     let (tx, rx) =
         tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(BACKUP_STREAM_QUEUE);
@@ -5745,21 +5030,10 @@ fn stream_file_body(mut file: std::fs::File) -> axum::body::Body {
     axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))
 }
 
-/// Why `POST /admin/backup/restore` refused, as the blocking restore task
-/// reports it.
-///
-/// `code` is set for an archive-authentication failure and becomes the
-/// response's `error` field — the machine-readable contract restore has
-/// documented since HEA-1206 (`missing_manifest_signature`,
-/// `invalid_manifest_signature`) — with the human explanation moved to
-/// `error_description`. Every other refusal keeps `{"error": "<message>"}`.
 struct RestoreRefusal {
     status: StatusCode,
     code: Option<&'static str>,
     message: String,
-    /// The restore got past every pre-write check (signature, integrity,
-    /// authorization of every realm) and started importing, so the failure
-    /// may have left some records written and is recorded in the audit log.
     attempted: bool,
 }
 
@@ -5774,9 +5048,6 @@ impl From<(StatusCode, String)> for RestoreRefusal {
     }
 }
 
-/// The HTTP status for an importer error: a realm outside the caller's scope
-/// is an authorization refusal and a live target realm a conflict — neither
-/// is a malformed request.
 fn restore_error_status(e: &crate::backup::BackupError) -> StatusCode {
     match e {
         crate::backup::BackupError::RealmNotPermitted { .. } => StatusCode::FORBIDDEN,
@@ -5785,8 +5056,6 @@ fn restore_error_status(e: &crate::backup::BackupError) -> StatusCode {
     }
 }
 
-/// The stable `error` code for a [`crate::backup::check_restore_signature`]
-/// refusal, or `None` for an error that is not about the signature.
 fn restore_signature_error_code(e: &crate::backup::BackupError) -> Option<&'static str> {
     use crate::backup::BackupError;
     match e {
@@ -5797,17 +5066,7 @@ fn restore_signature_error_code(e: &crate::backup::BackupError) -> Option<&'stat
     }
 }
 
-/// `POST /admin/backup/restore` — restore from a `.hearth-backup` archive.
-///
-/// Body: `multipart/form-data`, field `file` = `.hearth-backup` archive.
-///
-/// Optional query params:
-/// - `mode=skip|overwrite|merge` (default: `skip`)
-/// - `realm=<slug>` — restore only the named realm from the archive
-/// - `dry_run=true` — validate without writing
-///
-/// Response: JSON `ImportReport` with per-realm counts and any conflicts.
-#[allow(clippy::too_many_lines)] // TODO: HEA-1354 split this function
+#[allow(clippy::too_many_lines)]
 async fn admin_backup_restore(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5819,21 +5078,17 @@ async fn admin_backup_restore(
         Err(e) => return e.into_response(),
     };
 
-    // SEC-14: require hearth.export capability for restore (destructive write operation).
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }
     if let Err(e) = require_restore_superuser(&auth) {
         return e.into_response();
     }
-    // #654: the restore writes the webhook subscriptions through the engine
-    // that the dispatcher reads; without it they would be dropped.
     let webhooks = match require_webhook_engine(&state) {
         Ok(w) => w,
         Err(e) => return e.into_response(),
     };
 
-    // SEC-14: per-user rate limit shared with export operations (A-30).
     if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
         return e.into_response();
     }
@@ -5841,20 +5096,9 @@ async fn admin_backup_restore(
     let mode_str = params.mode.as_deref().unwrap_or("skip").to_string();
     let realm_filter = params.realm.clone();
     let dry_run = params.dry_run;
-    // Clone out of Arc before entering spawn_blocking.
     let verify_key_bytes = state.backup_verify_key_bytes;
-    // A-30: outside dev mode a restore must be authenticated by a configured
-    // verify key. There is no request-level override: the CLI's
-    // `--allow-unsigned` is an operator acting on the data directory, while
-    // this route is reachable by anyone holding an export-capable token.
     let allow_unsigned = state.dev_mode;
 
-    // Stream the `file` multipart field to a tempfile to avoid holding the
-    // entire archive in memory while parsing. The file is anonymous (unlinked
-    // from creation) and every later read goes through this one handle, so the
-    // bytes imported are exactly the bytes whose signature and checksums were
-    // verified: there is no path through which they could be swapped between
-    // the two passes.
     let (tmp, mut async_tmp) = match tempfile::tempfile().and_then(|f| {
         let writer = f.try_clone()?;
         Ok((f, writer))
@@ -5878,7 +5122,6 @@ async fn admin_backup_restore(
 
         use tokio::io::AsyncWriteExt as _;
 
-        // Chunk the field into the tempfile.
         let mut field = field;
         loop {
             match field.chunk().await {
@@ -5921,12 +5164,6 @@ async fn admin_backup_restore(
             .into_response();
     }
 
-    // SEC-14: the restore is recorded in the caller's realm — AFTER it ran,
-    // not before. Recorded first, the event preceded every archived audit
-    // event the import then added to the same realm, and a caller refused by
-    // the authorization below had already written to its realm. It is
-    // recorded whenever the import started, whether it completed or failed
-    // partway, and never for a request refused before its first write.
     let audit_metadata = serde_json::json!({
         "dry_run": dry_run,
         "mode": mode_str,
@@ -5937,10 +5174,6 @@ async fn admin_backup_restore(
     let rbac = Arc::clone(&state.rbac);
     let import_audit = Arc::clone(&state.audit);
 
-    // B1: the realm this restore may write comes from the caller's identity,
-    // never from the query string or the archive's manifest. Only the system
-    // realm (nil UUID) may restore a realm other than its own
-    // (audit 2026-08-28 §3 B1, §4.1#1).
     let allowed_realm = if auth.realm_id.as_uuid().is_nil() {
         None
     } else {
@@ -5968,9 +5201,6 @@ async fn admin_backup_restore(
         let reader = BackupArchive::from_file(tmp)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("open archive: {e}")))?;
 
-        // A-30: authenticate the archive before anything else reads it. An
-        // unsigned archive, a bad signature, or — outside dev mode — no verify
-        // key at all is refused (fail-closed).
         match crate::backup::check_restore_signature(
             &reader.manifest,
             verify_key_bytes.as_ref(),
@@ -5991,16 +5221,6 @@ async fn admin_backup_restore(
             }
         }
 
-        // Task 26.42: verify the archive against its manifest BEFORE importing.
-        //
-        // Neither restore path ran this check, so an archive `hearth backup
-        // verify` rejected with exit 3 imported cleanly, and an archive with a
-        // member deleted from it imported a realm with zero users and reported
-        // success (audit re-run 23.5, B-3 and B-7). Unlike the CLI this route
-        // has no opt-out: an archive arriving over HTTP was uploaded by
-        // somebody, and there is no "it is too large to re-read" case worth the
-        // risk here. It runs before `import_realm_record` writes the realm
-        // record, which is the first write a restore performs.
         reader.verify_checksums().map_err(|e| {
             (
                 StatusCode::BAD_REQUEST,
@@ -6021,16 +5241,8 @@ async fn admin_backup_restore(
             dry_run,
             realm_target: None,
             dek_passphrase,
-            // HTTP restore always fails closed on a missing signing key: an
-            // operator recovering over the API must never silently mint a fresh
-            // key that invalidates every pre-restore token. The CLI exposes
-            // `--allow-missing-signing-key` for the deliberate override (HEA-2168).
             allow_missing_signing_key: false,
             allowed_realm,
-            // Over HTTP a restore never replaces a LIVE system signing key: the
-            // caller's own token is signed with it, and the deliberate
-            // replacement is an operator action on the data directory
-            // (`hearth backup restore --replace-system-signing-key`).
             replace_live_system_signing_key: false,
         };
 
@@ -6048,10 +5260,6 @@ async fn admin_backup_restore(
             reader.realms().iter().map(|r| r.slug.clone()).collect()
         };
 
-        // B1: authorize EVERY realm the restore will import before the first
-        // write. `import_realm` checks its own realm too, but an archive
-        // listing the caller's realm before a foreign one would otherwise
-        // have restored the caller's realm and then been refused.
         importer
             .authorize_realms(&slugs, &reader, &opts)
             .map_err(|e| (restore_error_status(&e), format!("{e}")))?;
@@ -6176,11 +5384,6 @@ async fn admin_backup_restore(
     }
 }
 
-// === RP-Initiated Logout (OIDC RPL §2 + OIDC BCL §2.5) ===
-
-/// The privilege ceiling for a session-level action (revoke, sv-bump): the
-/// session's owner must not out-rank the caller. An unknown, expired or
-/// revoked session passes, so the action itself answers.
 fn require_session_owner_ceiling(
     state: &AppState,
     auth: &AdminAuth,
@@ -6195,10 +5398,6 @@ fn require_session_owner_ceiling(
     }
 }
 
-/// `GET /realms/{realm}/end_session` — realm-path-scoped RP-initiated logout.
-///
-/// Identical to [`end_session`] but resolves the realm from the URL path
-/// instead of the `X-Realm-ID` header, so browser navigations from SPAs work.
 async fn admin_sv_bump_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6254,10 +5453,6 @@ async fn admin_sv_bump_session(
     }
 }
 
-/// `POST /admin/realms/{realm_id}/sv-bump-all` — bump every active session in the realm.
-///
-/// Returns `{"bumped": <n>}`. Heavy operation — generates O(active_sessions) delta entries.
-/// Requires `hearth.admin`.
 async fn admin_sv_bump_all(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6267,10 +5462,6 @@ async fn admin_sv_bump_all(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    // Realm-wide session invalidation is superuser-only (see this function's
-    // doc). Unlike the single-session bump, it hits every session in the realm
-    // — the realm owner's and every other admin's included — so no per-session
-    // owner ceiling can gate it. `hearth.admin` is the ceiling.
     if let Err(e) = require_admin_permission(&auth, "hearth.admin") {
         return e.into_response();
     }
@@ -6316,10 +5507,6 @@ async fn admin_sv_bump_all(
     }
 }
 
-/// `GET /admin/users/{id}/sessions` — lists active sessions for a user.
-///
-/// Returns `{"items": [...], "next_cursor": null|"..."}`.
-/// Requires `hearth.users.admin`.
 async fn admin_list_user_sessions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6341,7 +5528,6 @@ async fn admin_list_user_sessions(
             .into_response();
     };
     let user_id = crate::core::UserId::new(uuid);
-    // Absent parent ⇒ 404, not an empty 200 (audit 2026-08-28 §4.1#10).
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
@@ -6350,8 +5536,6 @@ async fn admin_list_user_sessions(
         .list_sessions_by_user(&auth.realm_id, &user_id, &params.as_page_request())
     {
         Ok(page) => {
-            // Filter out revoked sessions before serialising — the engine returns
-            // all index entries regardless of revocation status.
             let items: Vec<serde_json::Value> = page
                 .items
                 .iter()
@@ -6385,11 +5569,6 @@ async fn admin_list_user_sessions(
     }
 }
 
-/// `DELETE /admin/sessions/{id}` — hard-revokes a session by ID.
-///
-/// Marks the session record as revoked and cascades to any grant families
-/// issued under it. Returns `204 No Content` on success.
-/// Requires `hearth.users.admin`.
 async fn admin_revoke_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6432,21 +5611,6 @@ async fn admin_revoke_session(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Cross-realm trust policies, operator side (task 25.14)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Resolves the target realm for the cross-realm policy routes.
-///
-/// Deliberately does NOT consult the target realm's cross-realm policy, unlike
-/// [`scoped_realm`]. These three routes are the operator's recovery valve: a
-/// policy that withholds `hearth.admin` locks the operator out of every other
-/// `/admin/realms/{id}/*` route, and a valve that the lock also closes is not a
-/// valve. Everything else about the guard is unchanged — a tenant admin still
-/// cannot reach a realm that is not their own.
-///
-/// The exemption is narrow and audited: only these routes use it, and every
-/// call still passes through `extract_admin_auth` and a permission gate.
 fn scoped_realm_for_recovery(
     auth: &AdminAuth,
     path_realm_id: RealmId,
@@ -6461,7 +5625,6 @@ fn scoped_realm_for_recovery(
         .into_response())
 }
 
-/// Parses a realm id from the path and applies the recovery-scoped guard.
 fn recovery_target_realm(auth: &AdminAuth, realm_id_str: &str) -> Result<RealmId, Response> {
     let realm_uuid: uuid::Uuid = realm_id_str.parse().map_err(|_| {
         (
@@ -6473,10 +5636,6 @@ fn recovery_target_realm(auth: &AdminAuth, realm_id_str: &str) -> Result<RealmId
     scoped_realm_for_recovery(auth, RealmId::new(realm_uuid))
 }
 
-/// `GET /admin/realms/{realm_id}/cross-realm-policies`
-///
-/// Lists the cross-realm trust policies stored in the named realm, so an
-/// operator can see what governs a realm before changing it.
 async fn admin_list_cross_realm_policies(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6504,12 +5663,6 @@ async fn admin_list_cross_realm_policies(
     }
 }
 
-/// `POST /admin/realms/{realm_id}/cross-realm-policies`
-///
-/// Authors a cross-realm trust policy INTO the named realm. Without this an
-/// operator had no way to write a policy for a tenant realm, so the deny branch
-/// enforced by [`scoped_realm`] was reachable only through data written before
-/// the system-source rule existed.
 async fn admin_create_cross_realm_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6527,9 +5680,6 @@ async fn admin_create_cross_realm_policy(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    // Task 25.11 holds here too: a tenant admin must not author a policy that
-    // names the reserved system realm as its source, or they could revoke the
-    // platform operator.
     if let Err(e) =
         super::advanced::reject_tenant_authored_system_source(&auth.realm_id, &body.source_realm_id)
     {
@@ -6548,10 +5698,6 @@ async fn admin_create_cross_realm_policy(
     }
 }
 
-/// `DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id}`
-///
-/// Removes a policy from the named realm. This is the recovery action: a
-/// deletion can only ever relax the operator's access, never widen it.
 async fn admin_delete_cross_realm_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -6583,8 +5729,6 @@ async fn admin_delete_cross_realm_policy(
     }
 }
 
-/// Secret-bearing request bodies are wiped on drop and never printed by
-/// `Debug` (GA audit L20).
 #[cfg(test)]
 mod secret_field_tests {
     use super::*;

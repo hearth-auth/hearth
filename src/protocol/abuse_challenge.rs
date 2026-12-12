@@ -1,14 +1,3 @@
-//! How a sign-in endpoint answers a challenge from the A-3 detector or the
-//! A-16 challenge state, shared by the login form and the JSON endpoints.
-//!
-//! | CAPTCHA provider | Login page (UI) | API sign-in endpoint |
-//! |---|---|---|
-//! | Configured | the login page again, with the widget | `403` `HEARTH_ABUSE_CHALLENGE_REQUIRED` |
-//! | Not configured | the generic sign-in failure page | `429` `HEARTH_RATE_LIMITED` + `Retry-After` |
-//!
-//! Every challenge is audited as `AbuseDetected`, at most once per guard,
-//! client and username per window. No response names the guard that fired.
-
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -20,17 +9,13 @@ use crate::abuse::runtime::{AbuseGuards, Challenge, PreAuthVerdict};
 use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
 use crate::core::RealmId;
 
-/// Where a challenged sign-in arrived, for the audit metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Surface {
-    /// The browser login page and its passkey endpoint.
     Ui,
-    /// A JSON sign-in endpoint.
     Api,
 }
 
 impl Surface {
-    /// The `surface` value written to the audit metadata.
     fn as_str(self) -> &'static str {
         match self {
             Self::Ui => "ui",
@@ -39,20 +24,13 @@ impl Surface {
     }
 }
 
-/// One challenged sign-in attempt, as the endpoint saw it.
 pub(crate) struct ChallengedAttempt<'a> {
-    /// The realm the attempt targets; the audit event lands there.
     pub realm_id: &'a RealmId,
-    /// The client address the guards counted.
     pub ip: Option<IpAddr>,
-    /// The submitted username, when the endpoint has one.
     pub username: Option<&'a str>,
-    /// Which endpoint family the attempt arrived on.
     pub surface: Surface,
 }
 
-/// Logs the challenge and writes its `AbuseDetected` event, unless one was
-/// written for the same guard, client and username inside the window.
 pub(crate) fn audit_challenge(
     guards: &AbuseGuards,
     audit: &dyn AuditEngine,
@@ -92,9 +70,6 @@ pub(crate) fn audit_challenge(
     );
 }
 
-/// The JSON answer to a challenge the caller did not solve: `403` with the
-/// challenge code when a provider is configured, otherwise a `429` lockout
-/// until the guard's window ends.
 pub(crate) fn api_challenge_response(guards: &AbuseGuards, challenge: &Challenge) -> Response {
     if guards.captcha_provider().is_some() {
         return (
@@ -109,9 +84,6 @@ pub(crate) fn api_challenge_response(guards: &AbuseGuards, challenge: &Challenge
     lockout_response(challenge)
 }
 
-/// `429` with `HEARTH_RATE_LIMITED` and the whole seconds left in the
-/// guard's window, at least `1`. The body is the per-IP login limiter's, so
-/// it does not say which limit fired.
 fn lockout_response(challenge: &Challenge) -> Response {
     let secs = challenge
         .retry_after
@@ -121,8 +93,6 @@ fn lockout_response(challenge: &Challenge) -> Response {
     crate::protocol::http::make_ip_rate_limit_response(u32::try_from(secs).unwrap_or(u32::MAX))
 }
 
-/// Verifies `token` on the blocking pool. A worker that panics counts as
-/// an unsolved challenge.
 pub(crate) async fn verify_captcha(
     guards: &Arc<AbuseGuards>,
     ip: Option<IpAddr>,
@@ -138,12 +108,6 @@ pub(crate) async fn verify_captcha(
         .unwrap_or(false)
 }
 
-/// Runs a JSON sign-in endpoint's guard verdict to its end: `Ok(())` lets
-/// the attempt continue, `Err` is the response to return.
-///
-/// A challenge is audited, then solved by a verified `captcha_token`, or
-/// answered with [`api_challenge_response`]. A refusal (`Deny`) is answered
-/// like an unsolved challenge, so it reveals nothing more.
 pub(crate) async fn gate_api_sign_in(
     guards: &Arc<AbuseGuards>,
     audit: &dyn AuditEngine,
@@ -170,12 +134,8 @@ pub(crate) async fn gate_api_sign_in(
     Err(api_challenge_response(guards, &challenge))
 }
 
-/// The longest username written to the audit metadata, in bytes: the
-/// longest valid email address (RFC 5321).
 const MAX_AUDITED_USERNAME: usize = 254;
 
-/// `username` cut to [`MAX_AUDITED_USERNAME`] bytes on a character boundary.
-/// The value is caller-supplied, so its size in the audit log is bounded.
 fn bounded_username(username: &str) -> &str {
     if username.len() <= MAX_AUDITED_USERNAME {
         return username;

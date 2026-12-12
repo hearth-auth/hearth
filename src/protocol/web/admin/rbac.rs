@@ -1,39 +1,19 @@
-//! RBAC tooling: debugger, scopes viewer, role definitions, permissions browser,
-//! and org-member role/permission management.
-
 use super::orgs::{org_redirect_flash, render_member_row_with_toast};
 use super::*;
-
-// =========================================================================
-// RBAC debug / token preview / scopes / realm admin picker
-// =========================================================================
-// =========================================================================
-// RBAC debugger: resolve effective permissions for a user
-// =========================================================================
 
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/debug.html")]
 struct RbacDebugTemplate {
     realm_name: String,
-    /// UUID string of the user being resolved, if any.
     user_id_input: String,
-    /// Optional org UUID input narrowing the scope.
     org_id_input: String,
-    /// Optional OAuth scope string input narrowing permissions.
     scope_input: String,
-    /// Resolved roles (by name), populated after a successful lookup.
     roles: Vec<String>,
-    /// Resolved group slugs.
     groups: Vec<String>,
-    /// Resolved permission strings.
     permissions: Vec<String>,
-    /// Realm UUID used to run the resolution.
     realm_uuid: String,
-    /// Human-readable error message, if any.
     error: Option<String>,
-    /// True when a resolution was attempted (even if all lists are empty).
     has_result: bool,
-    /// Resolved user context: (display_name, email), shown above the results grid.
     resolved_user: Option<(String, String)>,
     chrome: bool,
     active: &'static str,
@@ -48,7 +28,6 @@ struct RbacDebugTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Query parameters for the RBAC debugger.
 #[derive(Debug, Deserialize)]
 pub struct RbacDebugQuery {
     #[serde(default)]
@@ -59,12 +38,6 @@ pub struct RbacDebugQuery {
     pub scope: String,
 }
 
-/// `GET /ui/admin/permissions/resolve`.
-///
-/// Canonical alias to the RBAC debug page. Preserves query string so
-/// links of the form `/ui/admin/permissions/resolve?user_id=…&org_id=…`
-/// land on the same resolver as `/ui/admin/rbac/debug?user_id=…&org_id=…`.
-/// 302 redirect (not 308) — the resolver is GET-only and idempotent.
 pub async fn admin_permissions_resolve_alias(
     AxumPath(realm_name): AxumPath<String>,
     raw_query: axum::extract::RawQuery,
@@ -78,11 +51,6 @@ pub async fn admin_permissions_resolve_alias(
     axum::response::Redirect::to(&target)
 }
 
-/// `GET /ui/admin/rbac/debug`.
-///
-/// Resolves the RBAC effective permissions for the given user (and
-/// optional org / scope) in the current target realm. Empty form → no
-/// resolution is run.
 pub async fn admin_rbac_debug(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -102,7 +70,6 @@ pub async fn admin_rbac_debug(
     let mut resolved_user: Option<(String, String)> = None;
 
     if !user_id_input.is_empty() {
-        // UX-4: validate org_id early; a non-empty unparseable value is an error.
         let org_id_result: Option<Result<crate::core::OrganizationId, ()>> =
             if org_id_input.is_empty() {
                 None
@@ -149,7 +116,6 @@ pub async fn admin_rbac_debug(
                                 .into_iter()
                                 .map(|p| p.into_string())
                                 .collect();
-                            // UX-3: load resolved user context for the summary banner.
                             if let Ok(Some(user)) = state.identity.get_user(target.id(), &user_id) {
                                 resolved_user = Some((
                                     user.display_name().to_string(),
@@ -190,21 +156,12 @@ pub async fn admin_rbac_debug(
     })
 }
 
-// =========================================================================
-// RBAC token preview (GET /ui/admin/rbac/token-preview)
-// =========================================================================
-
-/// Query parameters for the token preview endpoint.
 #[derive(Debug, Deserialize)]
 pub struct TokenPreviewForm {
-    /// UUID (bare or with `user_` prefix) of the user to preview.
     #[serde(default)]
     pub user_id: String,
 }
 
-/// `GET /ui/admin/rbac/token-preview?user_id=<uuid>` — returns a JSON snippet
-/// previewing the access-token claims that would be embedded for the given
-/// user in the current realm.
 pub async fn admin_rbac_token_preview(
     State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
@@ -265,27 +222,16 @@ pub async fn admin_rbac_token_preview(
         .into_response()
 }
 
-// =========================================================================
-// RBAC scopes list (GET /ui/admin/rbac/scopes)
-// =========================================================================
-
-/// A single row on the scopes list page.
 struct ScopeRow {
-    /// Bundle name (e.g. `read:docs`).
     name: String,
-    /// Optional human-readable description.
     description: String,
-    /// Comma-separated list of permission names this bundle grants.
     permissions: String,
 }
 
-/// Template for `GET /ui/admin/rbac/scopes`.
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/scopes.html")]
 struct RbacScopesTemplate {
-    /// Scope bundle rows for the current realm.
     scopes: Vec<ScopeRow>,
-    /// Realm slug for the breadcrumb nav.
     realm_name: String,
     chrome: bool,
     active: &'static str,
@@ -300,10 +246,6 @@ struct RbacScopesTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/rbac/scopes` — read-only list of registered scope bundles.
-///
-/// Reads the realm's scope bundle definitions from config; these are
-/// YAML-managed and not editable through the UI.
 pub async fn admin_rbac_scopes(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -361,10 +303,6 @@ pub async fn admin_rbac_scopes(
     })
 }
 
-// =========================================================================
-// Realm admin picker (Phase 6 — Roles UI second pass)
-// =========================================================================
-
 #[derive(Template)]
 #[template(path = "ui/admin/realms/_admin_picker_rows.html")]
 struct RealmAdminPickerRowsTemplate {
@@ -376,18 +314,12 @@ struct RealmAdminPickerRowsTemplate {
     csrf: Option<String>,
 }
 
-/// Query params for the realm admin picker.
 #[derive(Debug, Deserialize)]
 pub struct RealmAdminPickerParams {
     #[serde(default)]
     pub q: String,
 }
 
-/// `GET /ui/admin/realms/:id/admins/picker` — HTMX rows-only partial.
-///
-/// Drives the live-search list under the Administrators section on the
-/// realm detail page. Each row is its own one-click grant form, so the
-/// operator never has to copy a UUID by hand.
 pub async fn admin_realm_admin_picker(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -398,8 +330,6 @@ pub async fn admin_realm_admin_picker(
     let realm_id = target.id().clone();
     let query = params.q.trim().to_string();
 
-    // Short queries show the prompt hint in the template; avoid hitting
-    // list_users for what would otherwise be a noisy broad listing.
     let users = if query.len() >= 2 {
         state
             .identity
@@ -425,33 +355,19 @@ pub async fn admin_realm_admin_picker(
     })
 }
 
-// =========================================================================
-// Organization role audit helpers — emit structured audit events for
-// membership changes on the identity-engine `OrganizationMembership`
-// record.
-// =========================================================================
-
-// =========================================================================
-// Per-member org RBAC (form types + handlers)
-// =========================================================================
-
-/// Form for assigning an RBAC role to an org member inline.
 #[derive(Debug, Deserialize)]
 pub struct MemberAssignRoleForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    /// UUID of the role to assign.
     pub role_id: String,
 }
 
-/// Form for unassigning an RBAC role from an org member.
 #[derive(Debug, Deserialize)]
 pub struct MemberUnassignRoleForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
 
-/// Form for granting a direct permission to an org member.
 #[derive(Debug, Deserialize)]
 pub struct MemberGrantPermForm {
     #[serde(rename = "_csrf", default)]
@@ -460,7 +376,6 @@ pub struct MemberGrantPermForm {
     pub scope: String,
 }
 
-/// Form for revoking a direct permission from an org member.
 #[derive(Debug, Deserialize)]
 pub struct MemberRevokePermForm {
     #[serde(rename = "_csrf", default)]
@@ -469,7 +384,6 @@ pub struct MemberRevokePermForm {
     pub scope: String,
 }
 
-/// `POST /ui/admin/organizations/:id/members/:uid/rbac/assign` — assigns an RBAC role to a member.
 pub async fn admin_org_member_assign_role(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -478,7 +392,6 @@ pub async fn admin_org_member_assign_role(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<MemberAssignRoleForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -545,7 +458,6 @@ pub async fn admin_org_member_assign_role(
     }
 }
 
-/// `POST /ui/admin/organizations/:id/members/:uid/rbac/:aid/unassign` — removes an RBAC role from a member.
 pub async fn admin_org_member_unassign_role(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -554,7 +466,6 @@ pub async fn admin_org_member_unassign_role(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<MemberUnassignRoleForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -602,7 +513,6 @@ pub async fn admin_org_member_unassign_role(
     }
 }
 
-/// `POST /ui/admin/organizations/:id/members/:uid/permissions/grant` — grants a direct permission to a member.
 pub async fn admin_org_member_grant_perm(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -612,7 +522,6 @@ pub async fn admin_org_member_grant_perm(
     FriendlyForm(form): FriendlyForm<MemberGrantPermForm>,
 ) -> Response {
     use crate::core::Timestamp;
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -683,7 +592,6 @@ pub async fn admin_org_member_grant_perm(
     }
 }
 
-/// `POST /ui/admin/organizations/:id/members/:uid/permissions/revoke` — revokes a direct permission from a member.
 pub async fn admin_org_member_revoke_perm(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -692,7 +600,6 @@ pub async fn admin_org_member_revoke_perm(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<MemberRevokePermForm>,
 ) -> Response {
-    // Task 21.6: `hearth_ui_flash` must carry `Secure` over TLS.
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -758,20 +665,10 @@ pub async fn admin_org_member_revoke_perm(
     }
 }
 
-// =========================================================================
-// RBAC permissions browser + role definitions
-// =========================================================================
-// =========================================================================
-// RBAC permissions list
-// =========================================================================
-
-/// Template for `GET /ui/admin/rbac/permissions`.
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/permissions.html")]
 struct RbacPermissionsTemplate {
-    /// One row per known permission (declared in YAML or referenced by a role).
     permissions: Vec<PermissionRow>,
-    /// Realm slug for the breadcrumb nav.
     realm_name: String,
     chrome: bool,
     active: &'static str,
@@ -786,39 +683,20 @@ struct RbacPermissionsTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// Row data for a permission in the permissions list template.
 struct PermissionRow {
     name: String,
     description: String,
-    /// True if the permission is declared in the YAML `permissions:` block.
-    /// False means it was discovered only via a role's permission list.
     declared: bool,
-    /// True for permissions baked into Hearth's RBAC seed (`realm.admin`,
-    /// `org.read`, …). The 2026-04-29 audit caught the legacy "UNDECLARED"
-    /// badge surfacing on every seed permission — technically accurate
-    /// (they aren't in the YAML), but unhelpful: an operator can't
-    /// "declare" a built-in permission, and seeing the warning everywhere
-    /// trains them to ignore it. The template renders these as "Built-in"
-    /// so the truly orphan permissions (a role referencing a typoed name,
-    /// for instance) stand out.
     seed_bundled: bool,
-    /// Names of roles that grant this permission, sorted alphabetically.
     roles: Vec<String>,
 }
 
-/// `GET /ui/admin/rbac/permissions` — list every permission known in the realm.
-///
-/// Merges YAML-declared permissions (which carry descriptions) with permissions
-/// referenced by any role. For each permission, reports the count and names of
-/// roles that grant it; flags permissions referenced by roles but missing from
-/// the YAML `permissions:` block as `declared: false`.
 pub async fn admin_rbac_permissions(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
 ) -> Response {
-    // Look up realm name so we can index into config by name.
     let realm_name = state
         .identity
         .get_realm(target.id())
@@ -826,7 +704,6 @@ pub async fn admin_rbac_permissions(
         .flatten()
         .map(|r| r.name().to_string());
 
-    // Source 1: YAML-declared permissions (only place descriptions live).
     let yaml_perms: Vec<(String, String)> = realm_name
         .as_deref()
         .and_then(|name| {
@@ -845,7 +722,6 @@ pub async fn admin_rbac_permissions(
         })
         .unwrap_or_default();
 
-    // Source 2: roles + their direct permissions.
     let roles_page = state
         .rbac
         .list_roles(target.id(), None, 200)
@@ -887,11 +763,6 @@ pub async fn admin_rbac_permissions(
         .map(|mut row| {
             row.roles.sort();
             row.roles.dedup();
-            // Backfill descriptions for built-in seed permissions when the
-            // realm's YAML config doesn't declare an override. A permission
-            // with a known seed description is bundled with Hearth's RBAC
-            // model, not "missing" — the template uses `seed_bundled` to
-            // tell the two cases apart.
             if let Some(d) = crate::rbac::seed_permission_description(&row.name) {
                 if row.description.is_empty() {
                     row.description = d.to_string();
@@ -918,14 +789,6 @@ pub async fn admin_rbac_permissions(
         inline_theme_css: state.inline_theme_css(),
     })
 }
-
-// =========================================================================
-// RBAC role CRUD (create / detail / edit / delete)
-// =========================================================================
-
-// ---------------------------------------------------------------------------
-// Role create
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/role_new.html")]
@@ -973,7 +836,6 @@ impl RoleNewTemplate {
     }
 }
 
-/// `GET /ui/admin/realms/{realm}/rbac/roles/new`
 pub async fn admin_role_create_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1017,7 +879,6 @@ fn parse_scope_kind(s: &str) -> RoleScopeKind {
     }
 }
 
-/// `POST /ui/admin/realms/{realm}/rbac/roles/new`
 pub async fn admin_role_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1090,10 +951,6 @@ pub async fn admin_role_create_submit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Role detail
-// ---------------------------------------------------------------------------
-
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/role_detail.html")]
 struct RoleDetailTemplate {
@@ -1113,7 +970,6 @@ struct RoleDetailTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/realms/{realm}/rbac/roles/{id}`
 pub async fn admin_role_detail(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1155,10 +1011,6 @@ pub async fn admin_role_detail(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Role edit
-// ---------------------------------------------------------------------------
 
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/role_edit.html")]
@@ -1226,7 +1078,6 @@ impl RoleEditTemplate {
     }
 }
 
-/// `GET /ui/admin/realms/{realm}/rbac/roles/{id}/edit`
 pub async fn admin_role_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1266,7 +1117,6 @@ pub struct RoleEditForm {
     pub csrf: String,
 }
 
-/// `POST /ui/admin/realms/{realm}/rbac/roles/{id}/edit`
 pub async fn admin_role_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1338,7 +1188,6 @@ pub async fn admin_role_edit_submit(
                 crate::rbac::RbacError::DuplicateRoleName => {
                     "A role with that name already exists in this realm.".to_string()
                 }
-                // Names `hearth.yaml` as the place to change the role.
                 other => other.to_string(),
             };
             match state.rbac.get_role(target.id(), &role_id) {
@@ -1361,7 +1210,6 @@ pub async fn admin_role_edit_submit(
     }
 }
 
-/// `POST /ui/admin/realms/{realm}/rbac/roles/{id}/delete`
 pub async fn admin_role_delete(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1381,9 +1229,6 @@ pub async fn admin_role_delete(
 
     let realm_name = target.0.name().to_string();
 
-    // The console deletes with cascade: a role's assignments, parent links
-    // and extra org-role rows go with it (the page asks for confirmation, and
-    // only `hearth.admin` reaches it), so nothing is left dangling.
     match state.rbac.delete_role(target.id(), &role_id, true) {
         Ok(()) => {
             Redirect::to(&format!("/ui/admin/realms/{}/rbac/roles", realm_name)).into_response()
@@ -1391,8 +1236,6 @@ pub async fn admin_role_delete(
         Err(crate::rbac::RbacError::RoleNotFound) => {
             super::handlers_common::not_found("Role not found")
         }
-        // A role declared in hearth.yaml: back to its page, saying where to
-        // change it.
         Err(e @ crate::rbac::RbacError::YamlManaged { .. }) => {
             super::templates::redirect_with_flash(
                 &format!(
@@ -1411,26 +1254,17 @@ pub async fn admin_role_delete(
     }
 }
 
-// =========================================================================
-// RBAC roles list
-// =========================================================================
-
-/// Row data for a role in the roles list template.
 struct RoleRow {
     id: String,
     name: String,
     scope: String,
-    /// Direct permission names granted by this role (sorted, deduped).
-    /// Does not include permissions inherited via `parent_roles`.
     permissions: Vec<String>,
     description: String,
 }
 
-/// Template for `GET /ui/admin/rbac/roles`.
 #[derive(Template)]
 #[template(path = "ui/admin/rbac/roles.html")]
 struct RbacRolesTemplate {
-    /// Rows for each role in the current realm.
     roles: Vec<RoleRow>,
     realm_name: String,
     chrome: bool,
@@ -1446,7 +1280,6 @@ struct RbacRolesTemplate {
     inline_theme_css: Option<String>,
 }
 
-/// `GET /ui/admin/rbac/roles` — list of defined roles with links to detail.
 pub async fn admin_rbac_roles(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1500,11 +1333,6 @@ pub async fn admin_rbac_roles(
     })
 }
 
-// =========================================================================
-// Realm claim profile viewer
-// =========================================================================
-
-/// A single row in the claim profile table.
 struct ClaimMappingRow {
     claim: String,
     source: String,
@@ -1515,7 +1343,6 @@ struct ClaimMappingRow {
     required_scopes: Vec<String>,
 }
 
-/// Template for `GET /ui/admin/realms/:id/claims`.
 #[derive(Template)]
 #[template(path = "ui/admin/realms/claims/view.html")]
 struct RealmClaimsTemplate {
@@ -1536,10 +1363,6 @@ struct RealmClaimsTemplate {
     inline_theme_css: Option<String>,
 }
 
-// =========================================================================
-// Realm claims viewer
-// =========================================================================
-/// Converts a [`ClaimSource`] to a short human-readable label.
 fn claim_source_label(source: &ClaimSource) -> String {
     match source {
         ClaimSource::RolesFromAssignments => "roles_from_assignments".to_string(),
@@ -1554,7 +1377,6 @@ fn claim_source_label(source: &ClaimSource) -> String {
     }
 }
 
-/// `GET /ui/admin/realms/{realm}/claims` — read-only claim profile viewer.
 pub async fn admin_realm_claims(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1568,8 +1390,6 @@ pub async fn admin_realm_claims(
         _ => return super::handlers_common::not_found_authed(&state, &session, "Realm not found."),
     };
 
-    // Attempt to find the claim profile from config (YAML-managed) or fall
-    // back to an empty list when no profile has been declared.
     let mappings = state
         .config
         .as_ref()
@@ -1577,16 +1397,10 @@ pub async fn admin_realm_claims(
         .and_then(|realms| realms.get(realm.name()))
         .and_then(|r| r.claims.as_ref().map(|profile| (r, profile)))
         .map(|(r, profile)| {
-            // Config load refused any gate that names no managed client, so
-            // every mapping resolves here.
             let managed = r.managed_client_ids(realm.name(), &mut Vec::new());
             profile
                 .mappings
                 .iter()
-                // Show the *effective* mapping, not the raw YAML. A gate the
-                // operator omitted still has a value at issuance time — the
-                // viewer must show the one the token issuer will use
-                // (audit 2026-08-28 §4.13#3).
                 .filter_map(|m| m.to_domain(&managed).ok())
                 .map(|m| ClaimMappingRow {
                     claim: m.claim.clone(),

@@ -1,22 +1,3 @@
-//! HTTP/HTTPS server startup and shutdown helpers.
-//!
-//! # Connection hardening (GA audit 2026-09-28 B6)
-//!
-//! Every listener here — plaintext, TLS and the HTTP→HTTPS redirect — runs the
-//! same accept loop, [`accept_until`], so a limit cannot land on one listener
-//! and miss another. Before it, one unauthenticated client held every
-//! connection slot: 1100 sockets that each sent a partial request made
-//! `/health` time out, and after 40 s the server had closed none of them.
-//! Each accepted connection now passes, in order:
-//!
-//! 1. the per-address cap (`operational.max_connections_per_ip`), checked
-//!    synchronously in the accept loop so a refused connection costs no task;
-//! 2. the admission gate (`operational.max_connections` / `queue_depth`);
-//! 3. on TLS, a handshake deadline (`operational.tls_handshake_timeout_secs`);
-//! 4. a first-bytes deadline and hyper's HTTP/1 header-read timeout
-//!    (`operational.header_read_timeout_secs`), which also bounds idle
-//!    keep-alive connections; HTTP/2 connections get keep-alive pings.
-
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,7 +19,6 @@ use super::limits::{
 };
 use super::state::AppState;
 
-/// How long an HTTP/2 peer has to acknowledge a keep-alive `PING`.
 const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub async fn serve(
@@ -49,15 +29,6 @@ pub async fn serve(
     serve_router(addr, super::router(state), shutdown).await
 }
 
-/// Starts the HTTP server on the given address with a pre-built router.
-///
-/// Variant of [`serve`] that accepts an already-assembled axum [`Router`]
-/// so callers can merge in additional routers (e.g. the web UI adapter
-/// under `/ui/*`) before handing the final tree to axum.
-///
-/// # Errors
-///
-/// Returns the same errors as [`serve`].
 pub async fn serve_router(
     addr: SocketAddr,
     app: Router,
@@ -67,32 +38,6 @@ pub async fn serve_router(
     serve_router_on(listener, app, shutdown).await
 }
 
-/// Starts the HTTP server on a pre-bound listener.
-///
-/// Variant of [`serve_router`] for callers that need to know the assigned port
-/// before serving (and for tests, which bind `127.0.0.1:0`). Binding outside
-/// this function also removes the bind/connect TOCTOU that a
-/// "bind, read port, drop, re-bind" dance would introduce.
-///
-/// # Operational limits
-///
-/// This loop applies the same limits as
-/// [`serve_tls_router`] — the request deadline from
-/// `operational.request_timeout_secs`, the admission cap from
-/// `operational.max_connections` / `operational.queue_depth`, the connection
-/// hardening described in the module docs, and the HTTP/2 rapid-reset caps
-/// from `security.http2.*`.
-///
-/// # Shutdown
-///
-/// Draining is preserved: every accepted connection is watched by a
-/// [`hyper_util::server::graceful::GracefulShutdown`], the accept loop stops on
-/// the shutdown future, and this function then waits for in-flight exchanges to
-/// finish. The caller (`main.rs`) still owns the drain deadline.
-///
-/// # Errors
-///
-/// Returns the same errors as [`serve_router`].
 pub async fn serve_router_on(
     listener: TcpListener,
     app: Router,
@@ -129,12 +74,6 @@ pub async fn serve_router_on(
     Ok(())
 }
 
-/// Starts the HTTPS server on a pre-bound listener with TLS termination.
-///
-/// Accepts TCP connections, performs TLS handshakes using the provided
-/// `TlsAcceptor`, then serves HTTP/1.1 and HTTP/2 requests via the axum
-/// router. Each connection is spawned independently — a failed handshake
-/// does not block other connections.
 pub async fn serve_tls(
     listener: TcpListener,
     state: Arc<AppState>,
@@ -152,28 +91,6 @@ pub async fn serve_tls(
     .await
 }
 
-/// Starts the HTTPS server with a pre-built router.
-///
-/// Variant of [`serve_tls`] that accepts an already-assembled axum
-/// [`Router`] so callers can merge in additional routers (e.g. the web
-/// UI adapter under `/ui/*`) before handing the final tree to axum.
-///
-/// # Shutdown
-///
-/// On the shutdown signal the accept loop stops taking new connections and
-/// then **drains**: every connection already accepted is told to finish its
-/// current exchange and close, and this function waits for all of them.
-///
-/// It used to `break` and return `Ok(())` on the signal instead, abandoning
-/// every spawned connection task. An in-flight request was cut off mid-response
-/// and the process still exited 0 (audit 2026-08-28 §4.11#9).
-///
-/// # Errors
-///
-/// Returns [`std::io::ErrorKind::TimedOut`] when connections are still open
-/// after `drain_timeout`, so the caller can exit non-zero rather than report a
-/// truncated shutdown as a clean one. Otherwise returns the same errors as
-/// [`serve_tls`].
 pub async fn serve_tls_router(
     listener: TcpListener,
     app: Router,
@@ -195,8 +112,6 @@ pub async fn serve_tls_router(
     );
 
     let app = apply_request_timeout(app);
-    // Watches every accepted connection so the drain below can both signal
-    // them to finish and wait for them.
     let graceful = GracefulShutdown::new();
 
     let mut shutdown_rx = shutdown;
@@ -217,7 +132,6 @@ pub async fn serve_tls_router(
         "HTTPS server shutting down, draining in-flight requests"
     );
 
-    // Signal every watched connection to finish, then wait for them.
     tokio::select! {
         () = graceful.shutdown() => {
             info!("HTTPS server drained all in-flight requests");
@@ -236,11 +150,6 @@ pub async fn serve_tls_router(
     }
 }
 
-/// Accepts connections on `listener` until `shutdown` resolves, serving each
-/// on its own task behind the per-address cap, `gate`, and (with `tls`) a
-/// handshake deadline.
-///
-/// Every connection is registered with `graceful`; the caller drains it.
 async fn accept_until(
     listener: &TcpListener,
     app: &Router,
@@ -267,8 +176,6 @@ async fn accept_until(
 
                 prepare_accepted(&stream);
 
-                // Synchronous and first: a client already at its allowance
-                // costs neither a task nor a place in the admission queue.
                 let Some(ip_guard) = per_ip.try_acquire(peer_addr.ip()) else {
                     debug!(
                         peer = %peer_addr,
@@ -282,18 +189,10 @@ async fn accept_until(
                 let gate = Arc::clone(gate);
                 let tls = tls.cloned();
                 let limits = limits.clone();
-                // A watcher, not the whole handle: the TLS handshake happens
-                // inside the spawned task, and a handshake that never completes
-                // must not hold the drain open.
                 let watcher = graceful.watcher();
 
                 tokio::spawn(async move {
-                    // Held for the connection's lifetime.
                     let _ip_guard = ip_guard;
-                    // Admission happens inside the task so a saturated server
-                    // still drains its accept backlog instead of wedging the
-                    // listener — and before the handshake, so an unadmitted
-                    // connection does not consume a TLS handshake's worth of CPU.
                     let Some(_permit) = gate.admit().await else {
                         debug!(
                             peer = %peer_addr,
@@ -308,8 +207,6 @@ async fn accept_until(
                         serve_connection(stream, peer_addr, app, &limits, upgrades, watcher).await;
                         return;
                     };
-                    // B6: the handshake used to be awaited with no deadline
-                    // while holding the permit taken above.
                     let tls_stream = match tokio::time::timeout(
                         limits.tls_handshake_timeout,
                         acceptor.accept(stream),
@@ -337,19 +234,12 @@ async fn accept_until(
     }
 }
 
-/// Sets the socket options every accepted connection needs.
-///
-/// `TCP_NODELAY`: TLS records and HTTP/2 frames leave in separate small
-/// writes. With Nagle's algorithm on, each waits for the ACK of the one before,
-/// and a client that delays its ACKs stalls the response by about 40 ms.
-/// A failure only costs that latency, so it is logged and the connection kept.
 fn prepare_accepted(stream: &tokio::net::TcpStream) {
     if let Err(e) = stream.set_nodelay(true) {
         debug!(error = %e, "could not set TCP_NODELAY on an accepted connection");
     }
 }
 
-/// Serves HTTP/1.1 and HTTP/2 on one admitted connection until it closes.
 async fn serve_connection<IO>(
     io: IO,
     peer_addr: SocketAddr,
@@ -361,11 +251,6 @@ async fn serve_connection<IO>(
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let io = hyper_util::rt::TokioIo::new(FirstBytesDeadline::new(io, limits.header_read_timeout));
-    // Add `ConnectInfo<SocketAddr>` to every request so each handler sees the
-    // real peer via `PeerAddr` / `ConnectInfo<SocketAddr>` rather than the
-    // FALLBACK_PEER sentinel (HEA-2164). The extension wraps the router once:
-    // `Router::layer` re-wraps every route, which gave each connection its own
-    // copy of the route table (~550 KB with the full router).
     let service = hyper_util::service::TowerToHyperService::new(tower::Layer::layer(
         &axum::Extension(ConnectInfo::<SocketAddr>(peer_addr)),
         app,
@@ -390,20 +275,15 @@ async fn serve_connection<IO>(
     }
 }
 
-/// The hyper connection builder every listener uses.
 fn connection_builder(
     limits: &ServerLimits,
 ) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
     let mut builder =
         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-    // B6: hyper applies no header-read timeout without a timer. The timeout
-    // also closes an HTTP/1.1 keep-alive connection left idle that long.
     builder
         .http1()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(limits.header_read_timeout);
-    // A-39: HTTP/2 rapid-reset defense (CVE-2023-44487) — cap concurrent
-    // streams and the RST_STREAM budget. Keep-alive pings drop dead peers.
     builder
         .http2()
         .timer(hyper_util::rt::TokioTimer::new())
@@ -414,19 +294,6 @@ fn connection_builder(
     builder
 }
 
-/// Starts an HTTP server that redirects all requests to HTTPS via 301.
-///
-/// Accepts connections on the given pre-bound `listener` and responds to every
-/// request with a `301 Moved Permanently` redirect to the HTTPS equivalent URL
-/// on the given `https_port`.
-///
-/// The caller is responsible for binding the listener; this function does not
-/// call `bind()` internally so callers can detect the assigned port before
-/// invoking this function.
-///
-/// The redirect listener runs the same hardened accept loop as the others
-/// (B6), with an admission gate of its own so a flood on port 80 cannot take
-/// the HTTPS listener's slots.
 pub async fn serve_redirect(
     listener: TcpListener,
     https_port: u16,
@@ -439,7 +306,6 @@ pub async fn serve_redirect(
             .and_then(|h| h.to_str().ok())
             .unwrap_or("localhost");
 
-        // Strip port from host if present
         let hostname = host.split(':').next().unwrap_or(host);
         let path = req.uri().path();
         let query = req
@@ -479,9 +345,6 @@ pub async fn serve_redirect(
 mod tests {
     use super::*;
 
-    // TLS records and HTTP/2 frames leave in separate small writes. With
-    // Nagle's algorithm on, such a write waits for the ACK of the one before,
-    // and a client that delays its ACKs stalls the response by about 40 ms.
     #[tokio::test]
     async fn an_accepted_connection_turns_off_nagle() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

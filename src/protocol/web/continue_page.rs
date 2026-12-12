@@ -1,23 +1,3 @@
-//! Ends a hosted form navigation on a Hearth page (`form-action-safe-sign-in`).
-//!
-//! The UI sends `Content-Security-Policy: form-action 'self'`. Browsers check
-//! `form-action` against every URL of a navigation that a form submission
-//! starts, redirects included. The sign-in, second-factor, required-action and
-//! consent forms post to Hearth, and Hearth answers with a `303` chain that
-//! ends on the client's `redirect_uri` — on another origin, so Chrome blocks
-//! it. Any redirect the application makes after its callback is blocked too.
-//!
-//! [`end_form_navigation`] is a per-route layer for those POSTs. It replaces a
-//! `303 See Other` with a `200` page that navigates to the same target through
-//! a `Refresh: 0;url=…` header and a matching `<meta http-equiv="refresh">`,
-//! and shows a link to it. The form navigation ends on that page; the refresh
-//! is a new navigation that no form starts, so `form-action` no longer applies
-//! to it or to anything after it. A document runs only its first declarative
-//! refresh, so the header and the meta tag never navigate twice.
-//!
-//! The layer works on the outer response only. The handlers keep answering
-//! `303`, because the passkey `fetch()` wrappers read the inner `Location`.
-
 use askama::Template;
 use axum::body::Body;
 use axum::extract::Request;
@@ -26,20 +6,12 @@ use axum::middleware::Next;
 use axum::response::Response;
 use tracing::error;
 
-/// The continue page: a refresh to `target` and a link to it.
 #[derive(Template)]
 #[template(path = "ui/continue.html")]
 struct ContinueTemplate<'a> {
-    /// The redirect target the page navigates to. Askama HTML-escapes it.
     target: &'a str,
 }
 
-/// Replaces the `303 See Other` of a hosted form `POST` with a `200` continue
-/// page that navigates to the same target.
-///
-/// Every header of the redirect except `Location` is kept, so the cookies a
-/// sign-in step sets or clears survive. A `GET`, and any status other than
-/// `303`, passes through unchanged.
 pub(crate) async fn end_form_navigation(req: Request, next: Next) -> Response {
     let is_post = req.method() == Method::POST;
     let resp = next.run(req).await;
@@ -55,8 +27,6 @@ pub(crate) async fn end_form_navigation(req: Request, next: Next) -> Response {
     let html = match (ContinueTemplate { target }).render() {
         Ok(html) => html,
         Err(err) => {
-            // The redirect still works outside Chrome; keep it rather than
-            // turn a sign-in into a 500.
             error!(error = %err, "continue page render failed");
             return resp;
         }

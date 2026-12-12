@@ -1,9 +1,5 @@
-//! Identity type conversions: domain <-> proto wire types.
-
 use crate::identity::{self as domain, RequiredAction, UserStatus as DomainUserStatus};
 use crate::protocol::proto::identity::v1 as pb;
-
-// ==================== User ====================
 
 impl From<&domain::User> for pb::User {
     fn from(u: &domain::User) -> Self {
@@ -27,7 +23,6 @@ impl From<&domain::User> for pb::User {
     }
 }
 
-/// Returns the canonical wire-format string for a `RequiredAction`.
 pub(crate) fn required_action_to_wire(action: RequiredAction) -> &'static str {
     required_action_to_str(action)
 }
@@ -41,9 +36,6 @@ fn required_action_to_str(action: RequiredAction) -> &'static str {
     }
 }
 
-// ==================== UserStatus ====================
-
-/// Converts domain `UserStatus` to proto enum value.
 pub(crate) fn domain_user_status_to_proto(s: DomainUserStatus) -> pb::UserStatus {
     match s {
         DomainUserStatus::Active => pb::UserStatus::Active,
@@ -52,9 +44,6 @@ pub(crate) fn domain_user_status_to_proto(s: DomainUserStatus) -> pb::UserStatus
     }
 }
 
-/// Converts proto `UserStatus` i32 to domain `UserStatus`.
-///
-/// Returns `None` for `UNSPECIFIED` or unknown values.
 pub(crate) fn proto_user_status_to_domain(v: i32) -> Option<DomainUserStatus> {
     match pb::UserStatus::try_from(v).ok()? {
         pb::UserStatus::Unspecified => None,
@@ -63,8 +52,6 @@ pub(crate) fn proto_user_status_to_domain(v: i32) -> Option<DomainUserStatus> {
         pb::UserStatus::PendingVerification => Some(DomainUserStatus::PendingVerification),
     }
 }
-
-// ==================== CreateUserRequest ====================
 
 impl From<pb::CreateUserRequest> for domain::CreateUserRequest {
     fn from(r: pb::CreateUserRequest) -> Self {
@@ -77,8 +64,6 @@ impl From<pb::CreateUserRequest> for domain::CreateUserRequest {
         }
     }
 }
-
-// ==================== UpdateUserRequest ====================
 
 impl From<pb::UpdateUserRequest> for domain::UpdateUserRequest {
     fn from(r: pb::UpdateUserRequest) -> Self {
@@ -102,8 +87,6 @@ impl From<pb::UpdateUserRequest> for domain::UpdateUserRequest {
     }
 }
 
-// ==================== Realm ====================
-
 impl From<&domain::Realm> for pb::Realm {
     fn from(t: &domain::Realm) -> Self {
         Self {
@@ -117,20 +100,14 @@ impl From<&domain::Realm> for pb::Realm {
     }
 }
 
-// ==================== RealmStatus ====================
-
-/// Converts domain `RealmStatus` to proto enum value.
 pub(crate) fn domain_realm_status_to_proto(s: domain::RealmStatus) -> pb::RealmStatus {
     match s {
         domain::RealmStatus::Active => pb::RealmStatus::Active,
-        // Archived and DeletingInProgress behave like Suspended on the wire (no proto value yet).
         domain::RealmStatus::Suspended
         | domain::RealmStatus::Archived
         | domain::RealmStatus::DeletingInProgress => pb::RealmStatus::Suspended,
     }
 }
-
-// ==================== RealmConfig ====================
 
 impl From<&domain::RealmConfig> for pb::RealmConfig {
     fn from(c: &domain::RealmConfig) -> Self {
@@ -142,9 +119,6 @@ impl From<&domain::RealmConfig> for pb::RealmConfig {
     }
 }
 
-// ==================== PagedResult → proto page ====================
-
-/// Converts a `PagedResult<Realm>` to a proto `RealmPage`.
 pub(crate) fn realm_page_to_proto(page: &crate::core::PagedResult<domain::Realm>) -> pb::RealmPage {
     let next_cursor = next_offset_cursor(page.total, page.offset, page.items.len() as u64);
     pb::RealmPage {
@@ -153,10 +127,6 @@ pub(crate) fn realm_page_to_proto(page: &crate::core::PagedResult<domain::Realm>
     }
 }
 
-/// Returns `Some("<next-offset>")` when more pages exist, or `None` on the last page.
-///
-/// The cursor is a decimal offset string. Phase 3 will replace cursor fields
-/// with explicit `total`/`offset`/`limit` proto fields.
 fn next_offset_cursor(total: u64, offset: u64, n: u64) -> Option<String> {
     let next = offset + n;
     if next < total {
@@ -166,9 +136,6 @@ fn next_offset_cursor(total: u64, offset: u64, n: u64) -> Option<String> {
     }
 }
 
-// ==================== BulkResult ====================
-
-/// Converts a domain `BulkResult<User>` to a proto `BulkResultEntry`.
 pub(crate) fn user_bulk_result_to_proto(
     r: &domain::BulkResult<domain::User>,
 ) -> pb::BulkResultEntry {
@@ -190,7 +157,6 @@ pub(crate) fn user_bulk_result_to_proto(
     }
 }
 
-/// Converts a bulk delete/disable result to a proto `BulkResultEntry`.
 pub(crate) fn void_bulk_result_to_proto(r: &domain::BulkResult<()>) -> pb::BulkResultEntry {
     match &r.result {
         Ok(()) => pb::BulkResultEntry {
@@ -237,7 +203,6 @@ mod tests {
         assert_eq!(proto.created_at, 1_000_000);
         assert_eq!(proto.updated_at, 2_000_000);
 
-        // Verify JSON serialization matches expected field names and enum format
         let json: serde_json::Value = serde_json::to_value(&proto).expect("serialize");
         assert_eq!(json["status"], "USER_STATUS_ACTIVE");
         assert_eq!(json["display_name"], "Alice");
@@ -293,7 +258,6 @@ mod tests {
             Some(3_600_000_000)
         );
 
-        // Verify JSON serialization
         let json: serde_json::Value = serde_json::to_value(&proto).expect("serialize");
         assert_eq!(json["status"], "REALM_STATUS_ACTIVE");
     }
@@ -324,8 +288,6 @@ mod tests {
         assert_eq!(domain_req.status, Some(DomainUserStatus::Disabled));
     }
 
-    /// Realm config only flows domain → proto: realms are YAML-managed, so no
-    /// RPC accepts a proto `RealmConfig` (GA audit round 3, G-7).
     #[test]
     fn realm_config_domain_to_proto() {
         let domain_cfg = domain::RealmConfig {
@@ -340,7 +302,6 @@ mod tests {
         assert_eq!(proto_cfg.password_time_cost, Some(3));
     }
 
-    /// Helper: parse a UUID string into a `UserId`.
     fn parse_user_id(s: &str) -> Option<UserId> {
         uuid::Uuid::parse_str(s).ok().map(UserId::new)
     }
