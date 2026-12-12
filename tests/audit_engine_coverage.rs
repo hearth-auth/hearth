@@ -149,10 +149,6 @@ async fn test_delete_realm_cascading_one_event() {
         .delete_realm(&realm_id)
         .expect("delete realm");
 
-    // The RealmDeleted event is written under the SYSTEM realm, not the
-    // deleted realm: appending under the deleted realm would re-create
-    // `audit:*` keys in a key space the cascade must leave empty
-    // (audit 2026-08-28 §4.9#1).
     let system_realm = RealmId::new(uuid::Uuid::nil());
     let system_events = harness
         .audit()
@@ -171,8 +167,6 @@ async fn test_delete_realm_cascading_one_event() {
     );
     assert_eq!(realm_deleted_events[0].actor, "system");
 
-    // The deleted realm's own key space carries no audit events — nothing at
-    // all survives the sweep.
     let deleted_realm_events = harness
         .audit()
         .query(&AuditQuery::for_realm(realm_id))
@@ -196,11 +190,8 @@ async fn test_destructive_delete_fails_when_audit_down() {
 
     struct FailingAuditEngine;
     impl hearth::audit::AuditEngine for FailingAuditEngine {
-        // Task 26.47: this double owns no chain-head cache, so there is
-        // nothing to invalidate.
         fn on_replicated_row(&self, _realm_id: &hearth::core::RealmId, _key: &[u8]) {}
         fn on_replicated_snapshot(&self) {}
-        // No per-realm state to drop (#609).
         fn forget_realm(&self, _realm_id: &hearth::core::RealmId) {}
         fn recent(
             &self,

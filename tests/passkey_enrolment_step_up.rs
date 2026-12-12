@@ -1,16 +1,3 @@
-//! Step-up authentication on passkey enrolment (audit 2026-08-28 §4.18#2).
-//!
-//! A session alone MUST NOT be enough to enrol a new passkey. A stolen session
-//! would otherwise mint a permanent credential the account owner never sees.
-//! Both enrolment surfaces share one challenge store, so both are covered here:
-//!
-//! * `POST /ui/account/passkeys/register-begin` — browser, session cookie.
-//! * `POST /webauthn/register/begin` — REST, user access token.
-//!
-//! Accepted step-up proofs: the account password, a current TOTP code, or an
-//! assertion from an already-enrolled passkey. An account that holds none of
-//! the three has nothing to prove, so enrolment proceeds.
-
 mod common;
 
 use std::sync::Arc;
@@ -34,15 +21,8 @@ use tower::ServiceExt as _;
 const COOKIE_SECRET_BYTES: [u8; 32] = [42u8; 32];
 const PASSWORD: &str = "correct-horse-battery-staple";
 const WRONG_PASSWORD: &str = "not-the-password-at-all-1234";
-/// `public_origin_str` falls back to the `Host` header, which `oneshot`
-/// requests omit — so the pinned origin is `http://localhost` and the RP ID
-/// is `localhost`.
 const TEST_ORIGIN: &str = "http://localhost";
 const TEST_RP_ID: &str = "localhost";
-
-// ---------------------------------------------------------------------------
-// Minimal mock authenticator — trimmed copy of the helper in `tests/webauthn.rs`.
-// ---------------------------------------------------------------------------
 
 mod webauthn_helper {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -127,7 +107,7 @@ mod webauthn_helper {
             data.push(flags);
             data.extend_from_slice(&sign_count.to_be_bytes());
             if include_credential {
-                data.extend_from_slice(&[0u8; 16]); // AAGUID
+                data.extend_from_slice(&[0u8; 16]);
                 data.extend_from_slice(&(self.credential_id.len() as u16).to_be_bytes());
                 data.extend_from_slice(&self.credential_id);
                 data.extend_from_slice(&self.cose_public_key());
@@ -155,7 +135,6 @@ mod webauthn_helper {
             key_pair.sign(&rng, data).expect("sign").as_ref().to_vec()
         }
 
-        /// Returns `(client_data_json, attestation_object)`.
         pub fn registration(&self, challenge: &[u8], origin: &str) -> (Vec<u8>, Vec<u8>) {
             let client_data_json = Self::client_data_json("webauthn.create", challenge, origin);
             let auth_data = self.build_auth_data(0, true, true);
@@ -178,7 +157,6 @@ mod webauthn_helper {
             (client_data_json, att_bytes)
         }
 
-        /// Returns `(client_data_json, authenticator_data, signature)`.
         pub fn assertion(
             &self,
             challenge: &[u8],
@@ -203,7 +181,6 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Computes a TOTP code from a base32 secret — same algorithm as the engine.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -221,10 +198,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     ]);
     format!("{:06}", binary % 1_000_000)
 }
-
-// ---------------------------------------------------------------------------
-// Browser rig
-// ---------------------------------------------------------------------------
 
 struct WebRig {
     app: axum::Router,
@@ -248,8 +221,6 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Builds the `/ui` router with one active user. `with_password` decides
-/// whether the account holds a password credential at all.
 fn build_web_rig(with_password: bool) -> WebRig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -363,7 +334,6 @@ fn auth_cookie(rig: &WebRig, csrf: &str) -> String {
     )
 }
 
-/// Posts a step-up body to the browser enrolment endpoint.
 async fn web_register_begin(rig: &WebRig, body: serde_json::Value) -> (StatusCode, String) {
     let response = rig
         .app
@@ -386,10 +356,6 @@ async fn web_register_begin(rig: &WebRig, body: serde_json::Value) -> (StatusCod
         .expect("body");
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
-
-// ---------------------------------------------------------------------------
-// Browser surface
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn web_enrolment_without_a_proof_is_refused() {
@@ -447,7 +413,6 @@ async fn web_enrolment_with_a_current_totp_code_is_allowed() {
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &code)
         .expect("verify_totp_enrollment");
 
-    // A fresh code from the next time step — the enrolment code is burned.
     let next = compute_totp_code(&enrollment.secret_base32, now_secs + 30);
     let (status, body) = web_register_begin(&rig, serde_json::json!({ "totp_code": next })).await;
 
@@ -458,7 +423,6 @@ async fn web_enrolment_with_a_current_totp_code_is_allowed() {
 async fn web_enrolment_with_an_existing_passkey_assertion_is_allowed() {
     let rig = build_web_rig(true);
 
-    // Enrol a first passkey directly through the engine.
     let authenticator = TestAuthenticator::new(TEST_RP_ID);
     let challenge = rig
         .identity
@@ -484,7 +448,6 @@ async fn web_enrolment_with_an_existing_passkey_assertion_is_allowed() {
         )
         .expect("complete registration");
 
-    // Step-up assertion challenge for that credential.
     let assertion_challenge = rig
         .identity
         .start_webauthn_authentication(
@@ -535,7 +498,6 @@ async fn web_enrolment_with_a_forged_assertion_is_refused() {
 
 #[tokio::test]
 async fn web_enrolment_proceeds_when_the_account_holds_no_step_up_credential() {
-    // No password, no TOTP, no passkey — there is no credential to prove.
     let rig = build_web_rig(false);
     let (status, body) = web_register_begin(&rig, serde_json::json!({})).await;
 
@@ -651,10 +613,6 @@ async fn web_enrolment_no_longer_answers_a_bare_get() {
         "the ungated GET enrolment path must be gone"
     );
 }
-
-// ---------------------------------------------------------------------------
-// REST surface — the twin that shares the same challenge store
-// ---------------------------------------------------------------------------
 
 struct RestRig {
     app: axum::Router,
@@ -788,7 +746,6 @@ async fn rest_enrolment_with_a_wrong_password_is_refused() {
     assert!(body.contains("step_up_required"), "body: {body}");
 }
 
-/// Sets the realm's attestation policy to require PRF and/or largeBlob.
 fn require_extensions(
     identity: &Arc<dyn IdentityEngine>,
     realm_id: &RealmId,
@@ -817,9 +774,6 @@ fn require_extensions(
         .expect("update realm");
 }
 
-/// Asserts the creation options request exactly the extensions the policy
-/// requires: `prf: {}` for `require_prf`, `largeBlob: {support: "required"}`
-/// for `require_large_blob`, and no `extensions` member when neither is set.
 fn assert_requested_extensions(body: &str, prf: bool, large_blob: bool, case: &str) {
     let opts: serde_json::Value = serde_json::from_str(body).expect("json body");
     if !prf && !large_blob {
@@ -847,8 +801,6 @@ fn assert_requested_extensions(body: &str, prf: bool, large_blob: bool, case: &s
 const EXTENSION_POLICIES: [(bool, bool); 4] =
     [(false, false), (true, false), (false, true), (true, true)];
 
-/// The browser registration options request PRF / largeBlob exactly when the
-/// realm's attestation policy requires them, so a real browser can satisfy it.
 #[tokio::test]
 async fn web_register_begin_requests_the_extensions_the_policy_requires() {
     for (prf, large_blob) in EXTENSION_POLICIES {
@@ -864,7 +816,6 @@ async fn web_register_begin_requests_the_extensions_the_policy_requires() {
     }
 }
 
-/// The REST registration options do the same.
 #[tokio::test]
 async fn rest_register_begin_requests_the_extensions_the_policy_requires() {
     for (prf, large_blob) in EXTENSION_POLICIES {
@@ -880,7 +831,6 @@ async fn rest_register_begin_requests_the_extensions_the_policy_requires() {
     }
 }
 
-/// Sets the realm's WebAuthn `userVerification` policy to `required`.
 fn require_user_verification(identity: &Arc<dyn IdentityEngine>, realm_id: &RealmId) {
     let realm = identity
         .get_realm(realm_id)
@@ -899,23 +849,10 @@ fn require_user_verification(identity: &Arc<dyn IdentityEngine>, realm_id: &Real
         .expect("update realm");
 }
 
-/// Task 26.4 — the step-up ceremony must honour the realm's `userVerification`
-/// policy.
-///
-/// `passkey_step_up_begin` hard-coded `"preferred"`, ignoring the realm. The
-/// completion path already enforces the realm setting
-/// (`realm_requires_user_verification`), so a realm that requires user
-/// verification did not ask the authenticator for it and then rejected the
-/// assertion at the end. The user gets a failure instead of a PIN prompt.
-/// Registration and passkey *login* read the config correctly, which is what
-/// makes this one an oversight rather than a design choice.
 #[tokio::test]
 async fn step_up_begin_honours_the_realms_user_verification_policy() {
     let rig = build_web_rig(true);
 
-    // Control: with no policy set, the ceremony offers the safe default, so
-    // the assertion below cannot pass merely because the field is always
-    // "required".
     let default_uv = step_up_user_verification(&rig).await;
     assert_eq!(
         default_uv, "preferred",
@@ -932,7 +869,6 @@ async fn step_up_begin_honours_the_realms_user_verification_policy() {
     );
 }
 
-/// Runs `step-up-begin` and returns its `userVerification` field.
 async fn step_up_user_verification(rig: &WebRig) -> String {
     let response = rig
         .app
@@ -960,12 +896,6 @@ async fn step_up_user_verification(rig: &WebRig) -> String {
         .to_string()
 }
 
-// ---------------------------------------------------------------------------
-// Removal (GA audit 3 D-6): removing a passkey needs the same step-up as
-// enrolling one. A session alone stripped the phishing-resistant factor.
-// ---------------------------------------------------------------------------
-
-/// Enrols a passkey for the rig's user directly through the engine.
 fn enrol_web_passkey(rig: &WebRig) -> TestAuthenticator {
     let authenticator = TestAuthenticator::new(TEST_RP_ID);
     let challenge = rig
@@ -1001,7 +931,6 @@ fn web_passkey_count(rig: &WebRig) -> usize {
         .len()
 }
 
-/// Posts the browser removal form for `credential` with extra form fields.
 async fn web_remove_passkey(
     rig: &WebRig,
     credential: &TestAuthenticator,
@@ -1061,7 +990,6 @@ async fn web_passkey_removal_with_the_current_password_is_allowed() {
     assert_eq!(web_passkey_count(&rig), 0, "the passkey is removed");
 }
 
-/// A passkey-only account proves itself with an assertion.
 #[tokio::test]
 async fn web_passkey_removal_with_a_passkey_assertion_is_allowed() {
     let rig = build_web_rig(false);
@@ -1091,14 +1019,6 @@ async fn web_passkey_removal_with_a_passkey_assertion_is_allowed() {
     assert_eq!(web_passkey_count(&rig), 0);
 }
 
-// ---------------------------------------------------------------------------
-// Console enrolment is first-party only (GA audit 3 B-5, round 3)
-// ---------------------------------------------------------------------------
-
-/// The console enrolment endpoints authenticate by Hearth's own MAC-checked
-/// session cookie only; a third-party client's bearer token — even with a
-/// valid step-up proof and CSRF token — must not start or finish an
-/// enrolment. Guards the console twin of the REST first-party gate.
 #[tokio::test]
 async fn web_enrolment_refuses_a_third_party_clients_bearer_token() {
     use hearth::identity::{ClientTrustLevel, RegisterClientRequest};
@@ -1133,7 +1053,6 @@ async fn web_enrolment_refuses_a_third_party_clients_bearer_token() {
             session.id(),
             &TokenIssuanceContext {
                 client_id: Some(client),
-                // A third-party client must request at least one scope.
                 granted_scopes: std::iter::once("openid".to_string()).collect(),
                 ..TokenIssuanceContext::default()
             },

@@ -1,50 +1,3 @@
-//! HEA-2112 — `client_secret_basic` advertisement + Basic-auth hardening.
-//!
-//! The external audit claimed HTTP Basic client authentication was not
-//! implemented. That was a misdiagnosis — `parse_basic_auth` has handled it
-//! since HEA-1755 — but verifying the claim surfaced real defects:
-//!
-//! 1. Discovery omitted `client_secret_basic` from
-//!    `token_endpoint_auth_methods_supported`, contradicting the auth method
-//!    DCR hands to every registered client
-//!    (`basic_auth_discovery_advertises_client_secret_basic`).
-//! 2. `parse_basic_auth` did not percent-decode credentials per RFC 6749
-//!    §2.3.1, so strict clients whose secrets contain reserved characters
-//!    could never authenticate via Basic
-//!    (`basic_auth_percent_encoded_credentials_authenticate`).
-//! 3. A request carrying both Basic and body credentials that disagree was
-//!    silently resolved in favor of the Basic header instead of being
-//!    rejected — RFC 6749 §2.3.1 forbids more than one client
-//!    authentication mechanism per request, and §5.2 prescribes
-//!    `invalid_request` for it
-//!    (`basic_auth_vs_body_secret_disagreement_rejected`,
-//!    `basic_auth_vs_body_client_id_disagreement_rejected`,
-//!    `basic_auth_vs_body_disagreement_rejected_at_introspect`).
-//! 4. Body `client_id` was a required deserialization field, so a strictly
-//!    compliant `client_secret_basic` client — which per RFC 6749 §3.2.1
-//!    carries its identity only in the Authorization header — was rejected
-//!    before reaching any handler, contradicting the newly advertised
-//!    discovery metadata
-//!    (`basic_only_code_exchange_without_body_client_id_succeeds`,
-//!    `basic_only_code_exchange_succeeds_on_realm_path`,
-//!    `basic_auth_with_explicitly_empty_body_client_id_succeeds`).
-//! 5. The empty-field-is-absent rule from (4) was first applied per callsite
-//!    (`client_id` at the token grant arms only), leaving empty
-//!    `client_secret=` at /token and empty `client_id=` at /introspect and
-//!    /revoke reading as *conflicting* credentials. Normalization now lives
-//!    inside `verify_endpoint_client` / `enforce_confidential_client_auth`,
-//!    covering every caller by construction
-//!    (`basic_auth_with_explicitly_empty_body_client_secret_succeeds`,
-//!    `basic_auth_with_explicitly_empty_body_client_id_succeeds_at_introspect`).
-//!
-//! The related timing oracle (unknown client ids failed without an Argon2
-//! verification) is covered by unit tests in `src/identity/engine/mod.rs`
-//! because it asserts the code path, not a wall-clock duration.
-//!
-//! `basic_auth_code_exchange_succeeds` and
-//! `basic_auth_unencoded_legacy_secret_still_authenticates` are regression
-//! fences: they passed before this change and must keep passing.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -64,7 +17,6 @@ use tower::ServiceExt as _;
 
 const REDIRECT_URI: &str = "https://app.example.com/cb";
 
-/// A fixed PKCE verifier/challenge (S256) pair used across the exchange flows.
 fn pkce_pair() -> (String, String) {
     let verifier = "hea2112-verifier-abcdefghijklmnopqrstuvwxyz-012345".to_string();
     let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
@@ -112,7 +64,6 @@ fn register_client(
         .unwrap()
 }
 
-/// Runs `authorize` (PKCE) and returns the freshly minted authorization code.
 fn mint_code(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -152,7 +103,6 @@ fn basic_header(user: &str, password: &str) -> String {
     )
 }
 
-/// POSTs `body` to `path` with an optional `Authorization` header value.
 async fn post_json(
     state: &Arc<AppState>,
     path: &str,
@@ -182,7 +132,6 @@ async fn post_json(
     (status, json)
 }
 
-/// Everything a code-exchange test needs, minted through the domain API.
 struct Fixture {
     state: Arc<AppState>,
     realm_id_str: String,
@@ -226,18 +175,12 @@ fn exchange_body(f: &Fixture) -> serde_json::Value {
     })
 }
 
-/// The same exchange body a strict `client_secret_basic` client sends:
-/// per RFC 6749 §3.2.1, `client_id` stays out of the body because the
-/// client authenticates via the Authorization header.
 fn exchange_body_without_client_id(f: &Fixture) -> serde_json::Value {
     let mut body = exchange_body(f);
     body.as_object_mut().unwrap().remove("client_id");
     body
 }
 
-/// Regression fence for the misdiagnosed audit finding: a confidential
-/// client's full authorization-code exchange authenticated purely via
-/// `Authorization: Basic` (no body `client_secret`) already worked.
 #[tokio::test]
 async fn basic_auth_code_exchange_succeeds() {
     let secret = "hea2112-basic-secret!";
@@ -263,10 +206,6 @@ async fn basic_auth_code_exchange_succeeds() {
     );
 }
 
-/// RFC 6749 §3.2.1: body `client_id` is REQUIRED only "if the client is not
-/// authenticating with the authorization server". A strictly compliant
-/// `client_secret_basic` client therefore omits it — the exchange must still
-/// succeed with the identity taken from the Authorization header.
 #[tokio::test]
 async fn basic_only_code_exchange_without_body_client_id_succeeds() {
     let secret = "hea2112-basic-secret!";
@@ -292,8 +231,6 @@ async fn basic_only_code_exchange_without_body_client_id_succeeds() {
     );
 }
 
-/// Same strict Basic-only exchange through the realm-scoped
-/// `/realms/{{name}}/token` handler, which has its own dispatch path.
 #[tokio::test]
 async fn basic_only_code_exchange_succeeds_on_realm_path() {
     let secret = "hea2112-basic-secret!";
@@ -319,9 +256,6 @@ async fn basic_only_code_exchange_succeeds_on_realm_path() {
     );
 }
 
-/// An explicitly empty `client_id=` next to Basic auth is an absent
-/// identifier, not a disagreeing credential — it must not trip the RFC 6749
-/// §2.3.1 mismatch rejection.
 #[tokio::test]
 async fn basic_auth_with_explicitly_empty_body_client_id_succeeds() {
     let secret = "hea2112-basic-secret!";
@@ -345,9 +279,6 @@ async fn basic_auth_with_explicitly_empty_body_client_id_succeeds() {
     );
 }
 
-/// An explicitly empty `client_secret=` next to Basic auth is likewise an
-/// absent credential, not a disagreeing one — clients that emit empty form
-/// defaults must keep authenticating via the Basic header.
 #[tokio::test]
 async fn basic_auth_with_explicitly_empty_body_client_secret_succeeds() {
     let secret = "hea2112-basic-secret!";
@@ -375,9 +306,6 @@ async fn basic_auth_with_explicitly_empty_body_client_secret_succeeds() {
     );
 }
 
-/// The empty-field-is-absent rule must hold on the `verify_endpoint_client`
-/// path too (introspection) — it was previously applied only at the token
-/// grant arms, so `client_id=` next to Basic auth 400'd at /introspect.
 #[tokio::test]
 async fn basic_auth_with_explicitly_empty_body_client_id_succeeds_at_introspect() {
     let secret = "hea2112-basic-secret!";
@@ -408,8 +336,6 @@ async fn basic_auth_with_explicitly_empty_body_client_id_succeeds_at_introspect(
     );
 }
 
-/// RFC 6749 §2.3.1 / §5.2: Basic and body secrets that disagree must be
-/// rejected as `invalid_request`, not silently resolved in Basic's favor.
 #[tokio::test]
 async fn basic_auth_vs_body_secret_disagreement_rejected() {
     let secret = "hea2112-basic-secret!";
@@ -438,9 +364,6 @@ async fn basic_auth_vs_body_secret_disagreement_rejected() {
     );
 }
 
-/// A Basic username that names a different client than the body `client_id`
-/// must be rejected — previously the Basic secret was verified against the
-/// body's client, so a cross-client credential mix-up passed.
 #[tokio::test]
 async fn basic_auth_vs_body_client_id_disagreement_rejected() {
     let secret = "hea2112-basic-secret!";
@@ -464,8 +387,6 @@ async fn basic_auth_vs_body_client_id_disagreement_rejected() {
     assert_eq!(json["error"].as_str(), Some("invalid_request"));
 }
 
-/// The same disagreement rejection must hold on the `verify_endpoint_client`
-/// path (introspection), not just the code-exchange arm.
 #[tokio::test]
 async fn basic_auth_vs_body_disagreement_rejected_at_introspect() {
     let secret = "hea2112-basic-secret!";
@@ -492,20 +413,12 @@ async fn basic_auth_vs_body_disagreement_rejected_at_introspect() {
     assert_eq!(json["error"].as_str(), Some("invalid_request"));
 }
 
-/// RFC 6749 §2.3.1: Basic credentials are form-urlencoded before base64.
-/// A strict client whose secret contains reserved characters
-/// (space, `%`, `+`, `:`, `&`, `=`) percent-encodes them — the server must
-/// decode before verifying.
 #[tokio::test]
 async fn basic_auth_percent_encoded_credentials_authenticate() {
-    // Raw secret registered with the client.
     let secret = "sec ret%+:&=";
-    // What a strict RFC 6749 client sends: form-urlencoded value encoding.
     let encoded_secret = "sec+ret%25%2B%3A%26%3D";
     let f = fixture_with_secret(secret).await;
 
-    // Over-encode one unreserved character of the client_id too — legal
-    // per the encoding, and proves the userid is decoded as well.
     let first = &f.client_id[..1];
     let encoded_id = format!("%{:02X}{}", first.as_bytes()[0], &f.client_id[1..]);
 
@@ -526,9 +439,6 @@ async fn basic_auth_percent_encoded_credentials_authenticate() {
     assert!(json["access_token"].as_str().is_some_and(|t| !t.is_empty()));
 }
 
-/// Regression fence: a legacy client sending its secret raw (unencoded, with
-/// a `%` that is not a valid escape) must keep authenticating — the decoder
-/// is lenient and passes malformed escapes through unchanged.
 #[tokio::test]
 async fn basic_auth_unencoded_legacy_secret_still_authenticates() {
     let secret = "100%legit-secret";
@@ -550,16 +460,11 @@ async fn basic_auth_unencoded_legacy_secret_still_authenticates() {
     );
 }
 
-/// Discovery must advertise `client_secret_basic` — the very method DCR
-/// returns for every dynamically registered client — alongside the other
-/// supported methods.
 #[tokio::test]
 async fn basic_auth_discovery_advertises_client_secret_basic() {
     let harness = common::TestHarness::in_process().await.unwrap();
     let doc = harness.identity().oidc_discovery();
 
-    // The method DCR hands out (`token_endpoint_auth_method` in DcrResponse)
-    // must be present, plus the previously advertised set.
     for method in [
         "client_secret_basic",
         "client_secret_post",

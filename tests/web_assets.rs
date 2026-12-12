@@ -1,10 +1,3 @@
-//! Asset sentinel smoke tests.
-//!
-//! Guards against the unstyled-UI regression class: if the Tailwind build
-//! pipeline silently produces an empty or token-stripped `app.css`, or if the
-//! named-theme CSS loses its `:root` block, these tests fail at CI time
-//! instead of waiting for an operator to notice via screenshot.
-
 use hearth::protocol::web::themes::{theme_css, VALID_THEMES};
 use hearth::protocol::web::{
     assert_app_css_sane, assert_bytes_sane, APP_CSS_FALLBACK, APP_CSS_MIN_BYTES, APP_CSS_SENTINEL,

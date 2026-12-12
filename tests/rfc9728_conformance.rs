@@ -1,20 +1,3 @@
-//! RFC 9728 Protected Resource Metadata — conformance fixtures.
-//!
-//! Validates the `/.well-known/oauth-protected-resource` document shape
-//! against `tests/fixtures/rfc9728/conformance_vectors.json`.
-//!
-//! Coverage:
-//! - Endpoint returns HTTP 200 with `Content-Type: application/json`
-//! - Required fields present: `resource`, `authorization_servers` (RFC 9728 §3)
-//! - Recommended fields present: `jwks_uri`, `scopes_supported`,
-//!   `bearer_methods_supported`, `resource_signing_alg_values_supported`
-//! - All MCP scopes from fixture are listed in `scopes_supported`
-//! - `authorization_servers` is a non-empty JSON array
-//! - `bearer_methods_supported` contains only RFC-allowed values
-//!
-//! Spec refs: RFC 9728 §3
-//! Test vectors: tests/fixtures/rfc9728/conformance_vectors.json
-
 #![allow(clippy::unwrap_used)]
 
 use axum::body::Body;
@@ -32,7 +15,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const VECTORS: &str = include_str!("fixtures/rfc9728/conformance_vectors.json");
 
-/// Build a minimal AppState (no realm, no config needed for the PRM endpoint).
 fn make_app_state() -> Arc<AppState> {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -69,9 +51,6 @@ fn make_app_state() -> Arc<AppState> {
     Arc::new(AppState::new_dev(identity, rbac, audit))
 }
 
-// ── Fixture structure ─────────────────────────────────────────────────────────
-
-/// Fixture JSON parses and lists required + recommended field names.
 #[test]
 fn fixture_parses_and_lists_fields() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse rfc9728 fixture JSON");
@@ -80,7 +59,6 @@ fn fixture_parses_and_lists_fields() {
         .as_array()
         .expect("recommended_fields");
 
-    // Spot-check the two normative required fields from RFC 9728 §3.
     let required_names: Vec<&str> = required
         .iter()
         .map(|v| v["field"].as_str().unwrap())
@@ -94,16 +72,12 @@ fn fixture_parses_and_lists_fields() {
         "fixture must list 'authorization_servers' as required"
     );
 
-    // All recommended fields should be named.
     assert!(
         !recommended.is_empty(),
         "fixture should document recommended fields"
     );
 }
 
-// ── HTTP response shape ───────────────────────────────────────────────────────
-
-/// PRM endpoint returns HTTP 200 with application/json Content-Type.
 #[tokio::test]
 async fn prm_endpoint_returns_200_json() {
     let app = http_router(make_app_state());
@@ -135,7 +109,6 @@ async fn prm_endpoint_returns_200_json() {
     );
 }
 
-/// RFC 9728 §3 REQUIRED fields are all present in the response.
 #[tokio::test]
 async fn prm_required_fields_present() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
@@ -169,7 +142,6 @@ async fn prm_required_fields_present() {
         );
     }
 
-    // `authorization_servers` must be a non-empty array.
     let as_arr = prm["authorization_servers"]
         .as_array()
         .expect("authorization_servers must be an array");
@@ -179,7 +151,6 @@ async fn prm_required_fields_present() {
     );
 }
 
-/// RFC 9728 §3 RECOMMENDED fields are present in the Hearth PRM document.
 #[tokio::test]
 async fn prm_recommended_fields_present() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
@@ -214,7 +185,6 @@ async fn prm_recommended_fields_present() {
     }
 }
 
-/// All MCP scopes listed in the fixture appear in `scopes_supported`.
 #[tokio::test]
 async fn prm_mcp_scopes_all_present_in_scopes_supported() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
@@ -255,7 +225,6 @@ async fn prm_mcp_scopes_all_present_in_scopes_supported() {
     }
 }
 
-/// `bearer_methods_supported` only contains RFC-valid values (header, form, query).
 #[tokio::test]
 async fn prm_bearer_methods_are_rfc_valid() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");

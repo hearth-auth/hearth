@@ -1,24 +1,3 @@
-//! Required-action flows driven through a real-browser cookie jar outside
-//! `--dev`:
-//!
-//! * every `/required-action/*` form completes, and refuses a forged
-//!   cross-site `POST`;
-//! * an enrolment or verification action the user has already satisfied is
-//!   cleared and the login continues — the page never redirects to itself.
-//!
-//! These tests never hand-build a `Cookie:` header. They drive each flow
-//! through a cookie jar that sends only the cookies a browser would send to
-//! the requested path (see `support/browser.rs`). Hand-built headers hid a
-//! production bug: `POST /required-action/UPDATE_PASSWORD` demanded the
-//! `hearth_ui_csrf` double-submit cookie, which is scoped to `Path=/ui`, so a
-//! browser never sent it there and the form could never be submitted.
-//!
-//! The forms under `/required-action/*` now carry a per-page token bound to
-//! the required-action session cookie (an HMAC of it under the cookie
-//! secret) in their `_csrf` field. The page can embed it; a cross-site
-//! attacker, who can neither read the HttpOnly cookie nor compute the MAC,
-//! cannot.
-
 #[path = "support/browser.rs"]
 mod browser;
 #[path = "common/webauthn_helper.rs"]
@@ -45,8 +24,6 @@ const COOKIE_SECRET: [u8; 32] = [31u8; 32];
 const PASSWORD: &str = "browser-jar-password-1";
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const CALLBACK: &str = "https://app.example.com/cb";
-
-// ── Capturing transports ─────────────────────────────────────────────────────
 
 #[derive(Default)]
 struct Outbox {
@@ -78,7 +55,6 @@ impl Outbox {
     }
 }
 
-/// The first run of exactly six digits in `text`.
 fn six_digit_code(text: &str) -> String {
     let bytes = text.as_bytes();
     (0..bytes.len().saturating_sub(5))
@@ -91,8 +67,6 @@ fn six_digit_code(text: &str) -> String {
         .expect("a six-digit code in the message")
 }
 
-// ── Rig ──────────────────────────────────────────────────────────────────────
-
 struct Rig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
@@ -103,16 +77,10 @@ struct Rig {
     realm_name: String,
 }
 
-/// A production-mode (`dev_mode = false`) web router over plain HTTP, in a
-/// realm offering the second factors `mfa_methods` (each offered factor the
-/// user lacks is enrolled as an extra required action, so a test offers only
-/// the one it drives).
 fn build_rig(mfa_methods: &[&str]) -> Rig {
     build_rig_with(mfa_methods, false)
 }
 
-/// [`build_rig`], optionally in a realm that requires a passkey
-/// (`webauthn_required`).
 fn build_rig_with(mfa_methods: &[&str], webauthn_required: bool) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -204,14 +172,10 @@ fn build_rig_with(mfa_methods: &[&str], webauthn_required: bool) -> Rig {
     }
 }
 
-/// Creates an active user with `actions` pending and a browser holding the
-/// session cookies the login form would have set (their real `Set-Cookie`
-/// lines, so the jar applies their `Path`).
 fn signed_in_browser(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> (Browser, UserId) {
     signed_in_browser_with(rig, email, actions, hearth::identity::MfaProof::Proved)
 }
 
-/// [`signed_in_browser`] with the login's MFA proof spelled out.
 fn signed_in_browser_with(
     rig: &Rig,
     email: &str,
@@ -254,8 +218,6 @@ fn signed_in_browser_with(
         .create_session(
             &rig.realm_id,
             user.id(),
-            // A signed-in browser: the login proved whatever factors the realm
-            // demands (a passkey-requiring realm refuses a session otherwise).
             &SessionContext {
                 mfa_proof,
                 ..SessionContext::default()
@@ -283,8 +245,6 @@ fn authorize_uri(rig: &Rig) -> String {
     )
 }
 
-/// Starts the authorization flow and follows it to the first required-action
-/// page, returning that page's path.
 async fn start_flow(rig: &Rig, browser: &mut Browser) -> String {
     let resp = browser.get(&authorize_uri(rig)).await;
     assert!(
@@ -300,15 +260,12 @@ async fn start_flow(rig: &Rig, browser: &mut Browser) -> String {
     next
 }
 
-/// GETs `page` and returns its HTML.
 async fn open(browser: &mut Browser, page: &str) -> String {
     let resp = browser.get(page).await;
     assert_eq!(resp.status(), StatusCode::OK, "GET {page}");
     body_text(resp).await
 }
 
-/// Submits the form posting to `action` on `html`: its hidden fields plus
-/// `typed`, the fields a user fills in.
 async fn submit(
     browser: &mut Browser,
     html: &str,
@@ -324,8 +281,6 @@ async fn submit(
     browser.post_form(action, &fields).await
 }
 
-/// Same as [`submit`], but drops the `_csrf` field — the shape of a forged
-/// cross-site POST that rides the victim's cookies.
 async fn submit_forged(
     browser: &mut Browser,
     html: &str,
@@ -342,9 +297,6 @@ async fn submit_forged(
     browser.post_form(action, &fields).await
 }
 
-/// The continue page a sign-in form POST ends on (`form-action-safe-sign-in`):
-/// `200` with a `Refresh: 0;url=…` header and no `Location`. Returns the
-/// target.
 fn continue_target(resp: &axum::response::Response) -> String {
     assert_eq!(
         resp.status(),
@@ -358,15 +310,10 @@ fn continue_target(resp: &axum::response::Response) -> String {
     location(resp).expect("Refresh: 0;url=")
 }
 
-/// The action completed: its form POST ends on the continue page, which sends
-/// the browser out of the required-action flow — back to the client with a
-/// code, or on to the login's remaining step.
 fn assert_flow_finished(resp: &axum::response::Response) {
     assert_leaves_flow(&continue_target(resp));
 }
 
-/// A GET of an already-satisfied action's page redirects the browser out of
-/// the required-action flow.
 fn assert_redirected_out_of_flow(resp: &axum::response::Response) {
     assert!(
         resp.status().is_redirection(),
@@ -390,8 +337,6 @@ fn assert_refused(resp: &axum::response::Response) {
         "a POST without the page's token must be refused"
     );
 }
-
-// ── UPDATE_PASSWORD ─────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn update_password_completes_in_a_real_browser() {
@@ -459,8 +404,6 @@ async fn update_password_refuses_a_forged_post() {
         .expect("verify"));
 }
 
-// ── ENROLL_EMAIL_OTP ────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn email_otp_enrolment_completes_in_a_real_browser() {
     let rig = build_rig(&["email_otp"]);
@@ -520,9 +463,6 @@ async fn email_otp_enrolment_refuses_forged_posts() {
     assert_refused(&forged);
 }
 
-// ── enroll-mfa (TOTP) ───────────────────────────────────────────────────────
-
-/// RFC 6238 TOTP (SHA-1, 6 digits, 30 s) for the current time step.
 fn totp_now(secret_base32: &str) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.trim_end_matches('=').as_bytes())
@@ -584,8 +524,6 @@ async fn totp_enrolment_refuses_a_forged_post() {
     assert_refused(&forged);
 }
 
-// ── VERIFY_EMAIL (emailed link) ─────────────────────────────────────────────
-
 #[tokio::test]
 async fn email_verification_completes_in_a_real_browser() {
     let rig = build_rig(&[]);
@@ -597,7 +535,6 @@ async fn email_verification_completes_in_a_real_browser() {
     let page = start_flow(&rig, &mut browser).await;
     assert_eq!(page, "/required-action/VERIFY_EMAIL");
     open(&mut browser, &page).await;
-    // Follow the emailed link: the first hop moves the token into a cookie.
     let mail = rig.outbox.last_mail();
     let start = mail
         .find("/required-action/VERIFY_EMAIL/confirm?token=")
@@ -614,10 +551,6 @@ async fn email_verification_completes_in_a_real_browser() {
     assert_flow_finished(&resp);
 }
 
-// ── The generic `/required-action/{action}` route ───────────────────────────
-
-/// A POST straight to an action's page path must not mark the action done
-/// without doing it.
 #[tokio::test]
 async fn an_action_cannot_be_skipped_by_posting_to_its_page() {
     for (methods, email, action, path) in [
@@ -639,8 +572,6 @@ async fn an_action_cannot_be_skipped_by_posting_to_its_page() {
         let page = start_flow(&rig, &mut browser).await;
         assert_eq!(page, path);
         let html = open(&mut browser, &page).await;
-        // Carry the page's own token when it offers one, to be generous to
-        // the attacker.
         let token = html
             .split("name=\"_csrf\" value=\"")
             .nth(1)
@@ -658,16 +589,6 @@ async fn an_action_cannot_be_skipped_by_posting_to_its_page() {
     }
 }
 
-// ── Already-satisfied actions never loop ────────────────────────────────────
-//
-// A pending enrolment or verification action can already be satisfied when
-// the page is reached: an operator put it on an account that holds the
-// factor, or the user completed it in another tab. `/required-action/enroll-mfa`
-// used to redirect to itself in that case — a loop the browser gives up on.
-// Each such page now records the action as completed, clears it from the
-// account, and continues the login.
-
-/// Enrols TOTP for `user` through the engine, as the account page would.
 fn enrol_totp(rig: &Rig, user: &UserId) {
     let enrolment = rig
         .identity
@@ -696,8 +617,6 @@ fn auto_cleared_events(rig: &Rig) -> Vec<hearth::audit::AuditEvent> {
         .expect("audit query")
 }
 
-/// GETs the page `page` and asserts it did not answer with a redirect back to
-/// itself; returns the response.
 async fn get_without_self_redirect(browser: &mut Browser, page: &str) -> axum::response::Response {
     let resp = browser.get(page).await;
     assert_ne!(
@@ -750,7 +669,6 @@ async fn a_satisfied_enrol_mfa_hands_over_to_the_next_pending_action() {
     let next = "/required-action/ENROLL_EMAIL_OTP";
     assert_eq!(location(&resp).as_deref(), Some(next));
 
-    // The next action works with the cookie the hand-over set.
     let html = open(&mut browser, next).await;
     let resp = submit(
         &mut browser,
@@ -861,23 +779,12 @@ async fn a_verified_email_with_a_pending_verification_continues_the_login() {
     assert!(!pending_on_account(&rig, &user).contains(&RequiredAction::VerifyEmail));
 }
 
-// ── Passkey enrolment during login ──────────────────────────────────────────
-//
-// A realm that requires a passkey (`webauthn_required`) used to answer a user
-// without one with a dead-end 409. The login now registers one: after the
-// password (and any existing second factor), `/required-action/enroll-mfa`
-// runs a WebAuthn registration with user verification REQUIRED, bound to the
-// required-action session, and the session created at the end records
-// `ProvedWebAuthn`.
-
-/// The origin and RP ID the server derives for a request with no `Host`.
 const ORIGIN: &str = "http://localhost";
 const RP_ID: &str = "localhost";
 const PASSKEY_PAGE: &str = "/required-action/enroll-mfa";
 const PASSKEY_BEGIN: &str = "/required-action/enroll-mfa/passkey/begin";
 const PASSKEY_COMPLETE: &str = "/required-action/enroll-mfa/passkey/complete";
 
-/// Creates an active user with a password and nothing else.
 fn password_only_user(rig: &Rig, email: &str) -> UserId {
     let user = rig
         .identity
@@ -912,8 +819,6 @@ fn password_only_user(rig: &Rig, email: &str) -> UserId {
     user.id().clone()
 }
 
-/// Signs in through the realm's login form (CSRF cookie and field, password)
-/// and returns the browser and where the login sent it.
 async fn log_in(rig: &Rig, email: &str) -> (Browser, String) {
     let mut browser = Browser::new(rig.app.clone());
     let login = format!("/ui/realms/{}/login", rig.realm_name);
@@ -929,7 +834,6 @@ async fn log_in(rig: &Rig, email: &str) -> (Browser, String) {
     (browser, next)
 }
 
-/// The `<meta name="csrf">` token the page's script sends as `X-CSRF-Token`.
 fn page_csrf(html: &str) -> String {
     html.split("<meta name=\"csrf\" content=\"")
         .nth(1)
@@ -942,7 +846,6 @@ fn b64(bytes: &[u8]) -> String {
     data_encoding::BASE64URL_NOPAD.encode(bytes)
 }
 
-/// Starts a registration and returns the challenge the server issued.
 async fn begin_registration(browser: &mut Browser, csrf: &str) -> Vec<u8> {
     let resp = browser
         .post_json(
@@ -988,7 +891,6 @@ fn passkeys(rig: &Rig, user: &UserId) -> usize {
         .len()
 }
 
-/// The `mfa_proof` of the browser session the jar now holds.
 fn session_proof(rig: &Rig, browser: &Browser) -> hearth::identity::MfaProof {
     let cookie = browser
         .cookie("hearth_ui_session")
@@ -1114,9 +1016,6 @@ async fn passkey_registration_refuses_requests_without_the_page_token() {
     assert_eq!(passkeys(&rig, &user), 0, "nothing was registered");
 }
 
-/// The login-time passkey enrolment asks the browser for the extensions the
-/// realm's attestation policy requires (`prf: {}`, `largeBlob: {support:
-/// "required"}`), and for none when the policy requires none.
 #[tokio::test]
 async fn passkey_registration_options_request_the_extensions_the_policy_requires() {
     for (prf, large_blob) in [(false, false), (true, true)] {
@@ -1182,7 +1081,6 @@ async fn a_passkey_that_does_not_prove_user_verification_is_refused() {
     let html = open(&mut browser, PASSKEY_PAGE).await;
     let csrf = page_csrf(&html);
     let challenge = begin_registration(&mut browser, &csrf).await;
-    // User presence only: a touch, no PIN, no biometric.
     let touch_only = webauthn_helper::TestAuthenticator::new(RP_ID)
         .build_registration_response(&challenge, ORIGIN);
     let resp = complete_registration(&mut browser, &csrf, &touch_only).await;
@@ -1204,7 +1102,6 @@ async fn a_registration_challenge_is_single_use() {
     let challenge = begin_registration(&mut browser, &csrf).await;
     let authenticator = webauthn_helper::TestAuthenticator::new(RP_ID);
 
-    // First use of the challenge (refused: presence only) spends it.
     let first = complete_registration(
         &mut browser,
         &csrf,
@@ -1212,7 +1109,6 @@ async fn a_registration_challenge_is_single_use() {
     )
     .await;
     assert_eq!(first.status(), StatusCode::BAD_REQUEST);
-    // Replaying the same challenge, even with a good response, is refused.
     let replay = complete_registration(
         &mut browser,
         &csrf,
@@ -1226,7 +1122,6 @@ async fn a_registration_challenge_is_single_use() {
     );
     assert_eq!(passkeys(&rig, &user), 0);
 
-    // A fresh challenge works.
     let challenge = begin_registration(&mut browser, &csrf).await;
     let ok = complete_registration(
         &mut browser,
@@ -1251,7 +1146,6 @@ async fn a_challenge_from_another_required_action_session_is_refused() {
     let attacker_html = open(&mut attacker_browser, PASSKEY_PAGE).await;
     let attacker_csrf = page_csrf(&attacker_html);
 
-    // The attacker's challenge, answered in the victim's session.
     let challenge = begin_registration(&mut attacker_browser, &attacker_csrf).await;
     let registration = webauthn_helper::TestAuthenticator::new(RP_ID)
         .build_verified_registration_response(&challenge, ORIGIN);
@@ -1264,8 +1158,6 @@ async fn a_challenge_from_another_required_action_session_is_refused() {
     assert_eq!(passkeys(&rig, &victim), 0);
 }
 
-/// A realm that requires a passkey but does not offer the `webauthn` method
-/// cannot register one: say so plainly, never loop.
 #[tokio::test]
 async fn a_passkey_realm_that_does_not_offer_passkeys_says_so() {
     let rig = build_rig_with(&["totp"], true);
@@ -1290,9 +1182,6 @@ async fn a_passkey_realm_that_does_not_offer_passkeys_says_so() {
     );
 }
 
-// ── ENROLL_EMAIL_OTP after a magic link (GA sweep 4 round 2) ────────────────
-
-/// The `mfa_proof` of the browser session the jar now holds.
 fn jar_session_proof(rig: &Rig, browser: &Browser) -> hearth::identity::MfaProof {
     let cookie = browser
         .cookie("hearth_ui_session")
@@ -1308,7 +1197,6 @@ fn jar_session_proof(rig: &Rig, browser: &Browser) -> hearth::identity::MfaProof
         .mfa_proof()
 }
 
-/// An active user with `actions` pending and no session.
 fn user_with_actions(rig: &Rig, email: &str, actions: Vec<RequiredAction>) {
     let (_unused_browser, user) =
         signed_in_browser_with(rig, email, actions, hearth::identity::MfaProof::None);
@@ -1317,7 +1205,6 @@ fn user_with_actions(rig: &Rig, email: &str, actions: Vec<RequiredAction>) {
         .expect("sign the setup session out");
 }
 
-/// Completes the pending `ENROLL_EMAIL_OTP` page the browser was sent to.
 async fn enrol_email_otp(rig: &Rig, browser: &mut Browser, page: &str) -> axum::response::Response {
     assert_eq!(page, "/required-action/ENROLL_EMAIL_OTP");
     let html = open(browser, page).await;
@@ -1340,14 +1227,6 @@ async fn enrol_email_otp(rig: &Rig, browser: &mut Browser, page: &str) -> axum::
     .await
 }
 
-/// A magic link proves the inbox. Enrolling email OTP in the required-action
-/// detour that follows proves the same inbox again: one factor, not two —
-/// the rule a magic-link login already applies to an email-OTP second factor
-/// (D-4). The enrolment used to raise the session to `Proved`.
-///
-/// Once enrolled, email OTP is a factor the account holds and a magic-link
-/// login cannot prove it — exactly where a magic-link login of a user who
-/// already holds email OTP stands — so the flow ends without a session.
 #[tokio::test]
 async fn an_email_otp_enrolled_after_a_magic_link_is_not_a_second_factor() {
     let rig = build_rig(&["email_otp"]);
@@ -1390,10 +1269,6 @@ async fn an_email_otp_enrolled_after_a_magic_link_is_not_a_second_factor() {
     );
 }
 
-/// The control: after a password login the same enrolment proves the
-/// email-OTP factor the account now holds, so the flow ends in a session on
-/// this realm, which does not require MFA. The proof is an inbox
-/// (`EmailOtp`), never MFA (spec `mfa-policy`).
 #[tokio::test]
 async fn an_email_otp_enrolled_after_a_password_login_proves_the_inbox() {
     let rig = build_rig(&["email_otp"]);

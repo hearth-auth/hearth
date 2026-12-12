@@ -1,12 +1,3 @@
-//! Integration tests for HEA-502 Security Phase B acceptance criteria.
-//!
-//! Covers:
-//! - F-03: Security response headers on UI routes (X-Frame-Options, CSP, etc.)
-//! - F-04: `Secure` cookie attribute when TLS is active
-//! - F-05: CORS preflight and response headers on OAuth token endpoints
-//! - F-06: Per-`(realm, client)` token endpoint rate limiting (429 + Retry-After)
-//! - HEA-1318: Login CSRF — Origin header validation on login endpoints
-
 mod common;
 
 use std::sync::Arc;
@@ -31,10 +22,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 fn null_email_service() -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
@@ -49,7 +36,6 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Builds a `WebState` for UI-layer tests with a seeded "default" realm.
 fn make_web_state() -> WebState {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -105,8 +91,6 @@ fn make_web_state() -> WebState {
     .with_dev_mode(true)
 }
 
-/// Builds an `AppState` for HTTP-layer tests.  Returns both state and the
-/// seeded realm id so callers can register clients against it.
 fn make_app_state() -> (Arc<AppState>, RealmId) {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -149,11 +133,6 @@ fn make_app_state() -> (Arc<AppState>, RealmId) {
     (state, realm_id)
 }
 
-// ---------------------------------------------------------------------------
-// F-03: Security headers
-// ---------------------------------------------------------------------------
-
-/// Security headers are injected on every UI response, including the login page.
 #[tokio::test]
 async fn security_headers_present_on_ui_route() {
     let app = web::router(make_web_state());
@@ -190,7 +169,6 @@ async fn security_headers_present_on_ui_route() {
     );
 }
 
-/// HSTS header is emitted only when `tls_enabled = true`.
 #[tokio::test]
 async fn hsts_header_present_when_tls_enabled() {
     let app = web::router(make_web_state().with_tls_enabled(true));
@@ -210,8 +188,6 @@ async fn hsts_header_present_when_tls_enabled() {
     );
 }
 
-/// CSP must contain neither 'unsafe-eval' nor 'unsafe-inline' (Alpine removed, HEA-850)
-/// and must have no third-party origins (HEA-630).
 #[tokio::test]
 async fn csp_no_unsafe_eval_no_unsafe_inline_no_third_party() {
     let app = web::router(make_web_state());
@@ -257,11 +233,6 @@ async fn csp_no_unsafe_eval_no_unsafe_inline_no_third_party() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// F-04: Secure cookie flag
-// ---------------------------------------------------------------------------
-
-/// When `secure = true`, both session and CSRF cookies carry `; Secure`.
 #[test]
 fn session_cookie_has_secure_flag_when_tls_on() {
     let secret = CookieSecret::random();
@@ -282,7 +253,6 @@ fn session_cookie_has_secure_flag_when_tls_on() {
     );
 }
 
-/// When `secure = false` (plain HTTP), neither cookie carries `; Secure`.
 #[test]
 fn session_cookie_no_secure_flag_when_tls_off() {
     let secret = CookieSecret::random();
@@ -303,12 +273,6 @@ fn session_cookie_no_secure_flag_when_tls_off() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// F-05: CORS
-// ---------------------------------------------------------------------------
-
-/// Helper: registers a confidential client with a known redirect URI and
-/// returns the registered `ClientId`.
 fn register_cors_client(state: &AppState, realm_id: &RealmId) -> ClientId {
     let client = state
         .identity
@@ -328,7 +292,6 @@ fn register_cors_client(state: &AppState, realm_id: &RealmId) -> ClientId {
     client.client_id().clone()
 }
 
-/// OPTIONS `/token` from a registered origin → 204 with CORS headers.
 #[tokio::test]
 async fn cors_preflight_allowed_origin_returns_headers() {
     let (state, realm_id) = make_app_state();
@@ -365,12 +328,6 @@ async fn cors_preflight_allowed_origin_returns_headers() {
     );
 }
 
-/// POST `/token` from an unregistered origin → response has NO CORS headers.
-///
-/// HEA-SEC-28: the OPTIONS preflight now echoes any origin uniformly (closing
-/// the CORS-oracle leak), so the real security boundary is the POST response.
-/// An origin not in `cors_origins` must NOT appear in `Access-Control-Allow-Origin`
-/// on the actual token response.
 #[tokio::test]
 async fn cors_preflight_unregistered_origin_no_cors_headers() {
     let (state, realm_id) = make_app_state();
@@ -404,8 +361,6 @@ async fn cors_preflight_unregistered_origin_no_cors_headers() {
     );
 }
 
-/// POST `/token` with `Origin` from a registered domain → response has
-/// `Access-Control-Allow-Origin` echoing that origin.
 #[tokio::test]
 async fn token_response_includes_cors_header_for_registered_origin() {
     let (state, realm_id) = make_app_state();
@@ -440,12 +395,6 @@ async fn token_response_includes_cors_header_for_registered_origin() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// F-06: Token rate limiting
-// ---------------------------------------------------------------------------
-
-/// After exceeding `TOKEN_RATE_LIMIT` requests per window, the next request
-/// receives `429 Too Many Requests` with a `Retry-After` header.
 #[tokio::test]
 async fn token_rate_limit_returns_429_with_retry_after() {
     let (state, realm_id) = make_app_state();
@@ -465,7 +414,6 @@ async fn token_rate_limit_returns_429_with_retry_after() {
         .expect("register client");
     let client_id = client.client_id().clone();
 
-    // Pre-exhaust the rate window by calling the limiter directly (fast path).
     #[allow(clippy::cast_possible_truncation)]
     let now_micros = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -477,7 +425,6 @@ async fn token_rate_limit_returns_429_with_retry_after() {
             .check(&realm_id, &client_id, now_micros);
     }
 
-    // The next request via HTTP should be rejected with 429.
     let app = http_router(Arc::clone(&state));
     let body = serde_json::json!({
         "grant_type": "client_credentials",
@@ -509,17 +456,10 @@ async fn token_rate_limit_returns_429_with_retry_after() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// HEA-1318: Login CSRF — Origin header validation
-// ---------------------------------------------------------------------------
-
 const CSRF_TEST_EMAIL: &str = "csrf-test@hearth.test";
 const CSRF_TEST_PASSWORD: &str = "CsrfTest123!";
 
-/// Seeds a user in the "default" realm (sole realm in `make_web_state`).
-/// Returns the realm's id so callers can target it if needed.
 fn seed_login_user(state: &WebState) {
-    // The sole realm resolves automatically (sole-realm shortcut in the resolver).
     let realm = state
         .identity
         .get_realm_by_name("default")
@@ -562,7 +502,6 @@ fn seed_login_user(state: &WebState) {
         .expect("activate user");
 }
 
-/// Seeds an admin user in the system realm for admin-login CSRF tests.
 fn seed_admin_login_user(state: &WebState) {
     let user = state
         .identity
@@ -599,13 +538,6 @@ fn seed_admin_login_user(state: &WebState) {
         .expect("activate admin user");
 }
 
-/// The target of a continue page's `Refresh: 0;url=…` header, if the response
-/// is one.
-///
-/// A successful hosted sign-in POST ends on that page
-/// (`form-action-safe-sign-in`): `200` plus the `Refresh` header, where it used
-/// to answer `303 See Other`. A failed one answers the form again, also `200`,
-/// so the header is what marks success.
 fn continue_target(resp: &axum::response::Response) -> Option<&str> {
     resp.headers()
         .get(axum::http::header::REFRESH)
@@ -613,7 +545,6 @@ fn continue_target(resp: &axum::response::Response) -> Option<&str> {
         .and_then(|v| v.strip_prefix("0;url="))
 }
 
-/// Asserts that `resp` is the continue page of a successful sign-in.
 fn assert_continue_page(resp: &axum::response::Response, what: &str) {
     assert_eq!(resp.status(), StatusCode::OK, "{what}: status");
     assert!(
@@ -627,10 +558,6 @@ fn assert_continue_page(resp: &axum::response::Response, what: &str) {
     );
 }
 
-/// Cross-origin POST to `/ui/login` with valid credentials must be rejected
-/// (must NOT sign in: no continue page to the dashboard).
-///
-/// Fails against pre-fix code where the login succeeds regardless of Origin.
 #[tokio::test]
 async fn login_csrf_cross_origin_rejected() {
     let state = make_web_state();
@@ -664,8 +591,6 @@ async fn login_csrf_cross_origin_rejected() {
     );
 }
 
-/// POST to `/ui/login` with no `Origin` header and valid credentials must
-/// succeed (same-site form submission; CSRF guard must not fire).
 #[tokio::test]
 async fn login_csrf_same_origin_no_header_accepted() {
     let state = make_web_state();
@@ -693,10 +618,6 @@ async fn login_csrf_same_origin_no_header_accepted() {
     );
 }
 
-/// Cross-origin POST to `/ui/admin/login` with valid credentials must be
-/// rejected (must NOT sign in: no continue page).
-///
-/// Fails against pre-fix code where the admin login succeeds regardless of Origin.
 #[tokio::test]
 async fn admin_login_csrf_cross_origin_rejected() {
     let state = make_web_state();
@@ -733,21 +654,12 @@ async fn admin_login_csrf_cross_origin_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// HEA-1321: CSRF form-field double-submit verification on login
-// ---------------------------------------------------------------------------
-
-/// POST to `/ui/admin/login` with a `hearth_ui_csrf` cookie present but a
-/// mismatched `_csrf` form field must show a CSRF-specific error (not silently
-/// log the user in). Before the fix, valid credentials + wrong `_csrf` field
-/// returned 303 See Other — the silent redirect described in the issue.
 #[tokio::test]
 async fn admin_login_mismatched_csrf_token_shows_error() {
     let state = make_web_state();
     seed_admin_login_user(&state);
     let app = web::router(state);
 
-    // Cookie claims one token; form field submits a different one.
     let body = format!(
         "email={}&password={}&_csrf=intentionally-wrong-token",
         "csrf-admin@hearth.test", CSRF_TEST_PASSWORD
@@ -789,17 +701,12 @@ async fn admin_login_mismatched_csrf_token_shows_error() {
         !body_str.contains("Invalid security token"),
         "the old engineer-speak CSRF copy must not resurface (HEA-1913)"
     );
-    // The banner must offer a recovery link back to the login form, which
-    // re-issues a fresh CSRF token (HEA-1913).
     assert!(
         body_str.contains(r#"href="/ui/admin/login""#) && body_str.contains("Reload the page"),
         "CSRF banner must link back to the originating form"
     );
 }
 
-/// POST to `/ui/login` with a matching `hearth_ui_csrf` cookie + `_csrf` form
-/// field must succeed (the continue page) — the CSRF guard must not fire for a
-/// correct double-submit pair.
 #[tokio::test]
 async fn login_matching_csrf_token_accepted() {
     let state = make_web_state();
@@ -819,7 +726,6 @@ async fn login_matching_csrf_token_accepted() {
                 .uri("/ui/login")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .header("host", "localhost")
-                // Cookie and form field both carry the same value.
                 .header("cookie", format!("hearth_ui_csrf={shared_token}"))
                 .body(Body::from(body))
                 .expect("build request"),

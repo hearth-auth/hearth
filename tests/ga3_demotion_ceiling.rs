@@ -1,14 +1,3 @@
-//! GA audit round 3 — the privilege ceiling covers demotion and revocation.
-//!
-//! Round 2 stopped a sub-admin from modifying or deleting a user who
-//! out-ranks it. The same sub-admin could still *demote* that user — unassign
-//! the role that makes them a superuser, revoke a direct grant, drop them from
-//! the group that carries the role, or delete that group — and could revoke
-//! their sessions and consents. Every such operation now runs
-//! `admin_auth::check_user_admin_ceiling` (or its group form) on each affected
-//! user, over REST. The ceiling also counts admin permissions a user
-//! holds only through an organization-scoped grant.
-
 mod common;
 
 use std::sync::Arc;
@@ -27,8 +16,6 @@ use hearth::rbac::{
 };
 use serde_json::json;
 use tower::ServiceExt as _;
-
-// ── fixture ──────────────────────────────────────────────────────────────────
 
 struct Fixture {
     h: common::TestHarness,
@@ -97,7 +84,6 @@ impl Fixture {
             .id
     }
 
-    /// A superuser (seeded `realm.admin`): `(user, its assignment)`.
     fn superuser(&self) -> (UserId, AssignmentId) {
         let id = self.user("root");
         let a = self.assign(Subject::User(id.clone()), "realm.admin");
@@ -123,7 +109,6 @@ impl Fixture {
             .to_string()
     }
 
-    /// A token for a fresh sub-admin holding exactly `role`.
     fn sub_admin(&self, role: &str) -> String {
         let id = self.user("sub");
         self.assign(Subject::User(id.clone()), role);
@@ -150,7 +135,6 @@ impl Fixture {
         group.id
     }
 
-    /// A new group with no members and no role assignment.
     fn empty_group(&self) -> GroupId {
         self.h
             .rbac()
@@ -216,11 +200,6 @@ impl Fixture {
     }
 }
 
-// ── demotion over REST ───────────────────────────────────────────────────────
-
-/// `DELETE /admin/assignments/{id}` on a superuser's role, by a realm
-/// sub-admin, must be refused; the same sub-admin may still unassign a role
-/// from a plain user.
 #[tokio::test]
 async fn rest_realm_sub_admin_cannot_unassign_a_superusers_role() {
     let f = Fixture::new().await;
@@ -252,8 +231,6 @@ async fn rest_realm_sub_admin_cannot_unassign_a_superusers_role() {
     assert_eq!(allowed, StatusCode::NO_CONTENT, "plain user's assignment");
 }
 
-/// Dropping a superuser from the group that carries their role, deleting that
-/// group, or unassigning the role from the group, all demote them.
 #[tokio::test]
 async fn rest_realm_sub_admin_cannot_demote_through_a_group() {
     let f = Fixture::new().await;
@@ -298,17 +275,9 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_group() {
     );
 }
 
-// ── grant ceiling on group-member ADD over REST ──────────────────────────────
-
-/// Adding a member to a group confers the group's roles on the member. A
-/// realm sub-admin must not place a principal into a group that grants a
-/// permission the sub-admin does not hold: that is a self-serve escalation
-/// (POST /admin/groups/{id}/members). The REMOVE path already has this
-/// ceiling; the ADD path must too.
 #[tokio::test]
 async fn rest_realm_sub_admin_cannot_add_a_member_to_a_group_above_its_ceiling() {
     let f = Fixture::new().await;
-    // A group that confers superuser (`hearth.admin`) through `realm.admin`.
     let group = f.empty_group();
     f.assign(Subject::Group(group.clone()), "realm.admin");
     let victim = f.user("victim");
@@ -330,15 +299,11 @@ async fn rest_realm_sub_admin_cannot_add_a_member_to_a_group_above_its_ceiling()
     );
 }
 
-/// The same escalation through a nested group: the target group carries no
-/// role itself, but is a member of a parent group that grants `realm.admin`,
-/// so its members inherit superuser. The ceiling must see the inherited grant.
 #[tokio::test]
 async fn rest_realm_sub_admin_cannot_add_through_a_nested_group() {
     let f = Fixture::new().await;
     let parent = f.empty_group();
     f.assign(Subject::Group(parent.clone()), "realm.admin");
-    // `child` carries no role, but is a member of `parent`.
     let child = f.empty_group();
     f.h.rbac()
         .add_group_member(&f.realm, &parent, &GroupMember::Group(child.clone()))
@@ -366,15 +331,12 @@ async fn rest_realm_sub_admin_cannot_add_through_a_nested_group() {
     );
 }
 
-/// A superuser (`hearth.admin`) clears the grant ceiling: it may add a member
-/// to a group that confers superuser.
 #[tokio::test]
 async fn rest_superuser_may_add_a_member_to_a_superuser_group() {
     let f = Fixture::new().await;
     let group = f.empty_group();
     f.assign(Subject::Group(group.clone()), "realm.admin");
     let newcomer = f.user("newcomer");
-    // `realm.admin` grants `hearth.admin` (superuser), which clears the ceiling.
     let token = f.sub_admin("realm.admin");
 
     let status = f
@@ -393,8 +355,6 @@ async fn rest_superuser_may_add_a_member_to_a_superuser_group() {
     );
 }
 
-/// The ceiling does not block an ordinary add: a realm sub-admin may add a
-/// member to a group that confers no permission it lacks (here, no role).
 #[tokio::test]
 async fn rest_realm_sub_admin_may_add_a_member_to_a_plain_group() {
     let f = Fixture::new().await;
@@ -414,10 +374,6 @@ async fn rest_realm_sub_admin_may_add_a_member_to_a_plain_group() {
     assert_eq!(status, StatusCode::CREATED, "plain add");
 }
 
-// ── sessions and consents over REST ──────────────────────────────────────────
-
-/// A users-admin may not revoke (or sv-bump) a superuser's session, nor
-/// revoke their consents; a plain user's session is still revocable.
 #[tokio::test]
 async fn rest_sub_admin_cannot_revoke_a_superusers_sessions_or_consents() {
     let f = Fixture::new().await;
@@ -471,10 +427,6 @@ async fn rest_sub_admin_cannot_revoke_a_superusers_sessions_or_consents() {
     assert_eq!(plain_revoke, StatusCode::NO_CONTENT, "plain user's session");
 }
 
-// ── organization-scoped admin permissions ────────────────────────────────────
-
-/// `hearth.admin` held only through an organization-scoped grant still
-/// out-ranks a realm-level users-admin.
 #[tokio::test]
 async fn org_scoped_admin_permission_counts_for_the_ceiling() {
     let f = Fixture::new().await;

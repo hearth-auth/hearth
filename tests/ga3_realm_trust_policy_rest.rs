@@ -1,13 +1,3 @@
-//! GA audit round 3 — `GET` / `DELETE /admin/realms/{id}` honour the target
-//! realm's cross-realm trust policy.
-//!
-//! A realm opts into enforcement by storing a policy that names the system
-//! realm as its source. REST routes every `/admin/realms/{id}` request through
-//! `scoped_realm`, which refuses the crossing when such a policy withholds
-//! `hearth.admin`, and permits it when the pair is ungoverned or the policy
-//! grants `hearth.admin`. (These assertions were first written against the
-//! gRPC twins, removed with the public gRPC API.)
-
 mod common;
 
 use std::sync::Arc;
@@ -28,12 +18,10 @@ fn system_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
-/// A system-realm `realm.admin` (holds `hearth.admin`) and its token.
 fn system_admin_token(h: &common::TestHarness) -> String {
     system_admin(h).1
 }
 
-/// A system-realm `realm.admin`: `(user id, token)`.
 fn system_admin(h: &common::TestHarness) -> (hearth::core::UserId, String) {
     let sys = system_realm();
     h.rbac().seed_realm(&sys).expect("seed system rbac");
@@ -99,8 +87,6 @@ fn archive(h: &common::TestHarness, realm: &RealmId) {
         .expect("archive realm");
 }
 
-/// Stores a policy in `target` naming the system realm as source and granting
-/// `capability`.
 fn store_policy(h: &common::TestHarness, target: &RealmId, capability: &str) {
     h.identity()
         .create_cross_realm_policy(
@@ -114,13 +100,10 @@ fn store_policy(h: &common::TestHarness, target: &RealmId, capability: &str) {
         .expect("store policy");
 }
 
-/// Stores a policy in `target` naming the system realm as source but granting
-/// only an unrelated capability — i.e. the realm refuses admin crossings.
 fn deny_system_crossings(h: &common::TestHarness, target: &RealmId) {
     store_policy(h, target, "search:read");
 }
 
-/// Sends `method /admin/realms/{target}` as the system realm.
 async fn rest_realm(
     h: &common::TestHarness,
     method: &str,
@@ -148,8 +131,6 @@ async fn rest_realm(
     )
 }
 
-/// A policy that withholds `hearth.admin` from the system realm refuses the
-/// read; the same token reads an ungoverned realm (control).
 #[tokio::test]
 async fn get_realm_refused_when_target_policy_denies_system_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -173,15 +154,12 @@ async fn get_realm_refused_when_target_policy_denies_system_realm() {
     );
 }
 
-/// The destructive variant: an archived realm whose policy refuses the system
-/// realm may not be purged; an archived ungoverned realm may (control).
 #[tokio::test]
 async fn delete_realm_refused_when_target_policy_denies_system_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let token = system_admin_token(&h);
     let control = tenant_realm(&h);
     let target = tenant_realm(&h);
-    // The policy first: a non-active realm refuses new policies.
     deny_system_crossings(&h, &target);
     archive(&h, &target);
     archive(&h, &control);
@@ -201,8 +179,6 @@ async fn delete_realm_refused_when_target_policy_denies_system_realm() {
     );
 }
 
-/// Ungoverned pairs stay permissive-with-audit, and a policy that grants
-/// `hearth.admin` allows the crossing — enforcement must not over-refuse.
 #[tokio::test]
 async fn get_realm_permitted_when_ungoverned_or_granted() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -218,8 +194,6 @@ async fn get_realm_permitted_when_ungoverned_or_granted() {
     }
 }
 
-/// `DELETE /admin/realms/{id}` writes `realm_deleted` in the system realm (the
-/// deleted realm's own key space must stay empty), attributed to the caller.
 #[tokio::test]
 async fn delete_realm_is_audited_in_the_system_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");

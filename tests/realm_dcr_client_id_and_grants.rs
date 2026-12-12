@@ -1,15 +1,3 @@
-//! §4.22#9 (task 22.17) — realm-scoped Dynamic Client Registration.
-//!
-//! `POST /realms/{realm}/register` had two defects the global `POST /register`
-//! endpoint does not share:
-//!
-//! 1. It rendered `client_id` with the [`hearth::core::ClientId`] `Display`
-//!    impl, which prefixes the UUID (`client_<uuid>`). Every token-endpoint arm
-//!    parses `client_id` with `uuid::Uuid::parse_str`, so the id handed back by
-//!    registration could never authenticate — the client was born unusable.
-//! 2. It hard-coded `grant_types` to `["authorization_code"]`, silently
-//!    discarding whatever the RFC 7591 request asked for.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -71,10 +59,6 @@ async fn register(realm: &Realm, body: serde_json::Value) -> (StatusCode, serde_
     )
 }
 
-/// A registration is only useful if the `client_id` it returns is the exact
-/// string the token endpoint accepts. This asserts the parse rule directly and
-/// then proves it end-to-end with a real authorization-code exchange against
-/// the same realm's token endpoint.
 #[tokio::test]
 async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -98,8 +82,6 @@ async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
          returned {client_id:?}"
     );
 
-    // End-to-end: mint a code for this client and redeem it at the realm's
-    // token endpoint using the *returned* client_id string verbatim.
     let user = h
         .identity()
         .create_user(
@@ -182,8 +164,6 @@ async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
         .is_some_and(|s| !s.is_empty()));
 }
 
-/// RFC 7591 §2 — the registered `grant_types` must reflect what was asked for.
-/// The handler used to overwrite the request with `["authorization_code"]`.
 #[tokio::test]
 async fn realm_dcr_honours_requested_grant_types() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -213,9 +193,6 @@ async fn realm_dcr_honours_requested_grant_types() {
     assert!(granted.contains(&"authorization_code".to_string()));
 }
 
-/// A grant type the deployment does not support must be refused outright —
-/// RFC 7591 §3.2.2 `invalid_client_metadata` — rather than silently narrowed
-/// to something the caller did not ask for.
 #[tokio::test]
 async fn realm_dcr_rejects_an_unsupported_grant_type() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -238,8 +215,6 @@ async fn realm_dcr_rejects_an_unsupported_grant_type() {
     assert_eq!(body["error"].as_str(), Some("invalid_client_metadata"));
 }
 
-/// Omitting `grant_types` keeps the RFC 7591 §2 default of
-/// `["authorization_code"]`.
 #[tokio::test]
 async fn realm_dcr_defaults_to_authorization_code_when_unspecified() {
     let h = common::TestHarness::in_process().await.unwrap();

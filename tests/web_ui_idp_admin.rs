@@ -1,5 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! HTTP-level integration tests for the IdP admin read-only handlers (list + detail).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,11 +24,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [11u8; 32];
 
-/// No-op HIBP transport for integration tests.
-///
-/// Integration tests compile `hearth` without `#[cfg(test)]`, so the library
-/// uses the real `ureq` HTTP transport by default. This stub prevents real
-/// network calls to the HIBP API from within the test process.
 struct NoOpHibpTransport;
 impl HibpTransport for NoOpHibpTransport {
     fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
@@ -98,7 +92,6 @@ fn build_rig() -> Rig {
         })
         .expect("create realm");
 
-    // Pre-register a connector (simulates what YAML reconciliation would write).
     let idp_id = IdpId::generate();
     identity
         .register_idp(&IdpConfig {
@@ -129,7 +122,6 @@ fn build_rig() -> Rig {
         })
         .expect("register idp");
 
-    // Create admin user in the system realm.
     let admin_realm_id = RealmId::new(uuid::Uuid::nil());
     let admin_user = identity
         .create_admin_user(&CreateUserRequest {
@@ -221,10 +213,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Test 1 — GET detail (existing) → 200 with provider display name
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn get_detail_existing_returns_200_with_display_name() {
     let rig = build_rig();
@@ -258,10 +246,6 @@ async fn get_detail_existing_returns_200_with_display_name() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test 2 — GET detail (unknown UUID) → 404
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn get_detail_unknown_returns_404() {
     let rig = build_rig();
@@ -290,21 +274,11 @@ async fn get_detail_unknown_returns_404() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-// ---------------------------------------------------------------------------
-// Test 3 — 22.18: the list emits the prefixed `idp_<uuid>` display form
-// ---------------------------------------------------------------------------
-
-/// The link the list page renders must resolve at the detail handler.
-///
-/// Audit 2026-08-28 §4.22#10: `IdpRow::id` was `IdpId::to_string()`, whose
-/// `Display` is the prefixed `idp_<uuid>` form, while `admin_idp_detail`
-/// parsed a bare `uuid::Uuid`. Every provider name on the list page 404'd.
 #[tokio::test]
 async fn list_link_target_resolves_at_the_detail_handler() {
     let rig = build_rig();
     let cookie = admin_cookie(&rig, "csrf-list-link");
 
-    // 1. Render the list and pull the href the template actually emitted.
     let list = rig
         .app
         .clone()
@@ -336,7 +310,6 @@ async fn list_link_target_resolves_at_the_detail_handler() {
         .expect("list page must link to a provider detail page");
     assert!(!href.is_empty(), "provider link had an empty id segment");
 
-    // 2. Follow it. This is the assertion that was failing: 404, not 200.
     let detail = rig
         .app
         .clone()
@@ -357,8 +330,6 @@ async fn list_link_target_resolves_at_the_detail_handler() {
     );
 }
 
-/// The detail handler accepts the prefixed display form as well as the bare
-/// UUID, so a link built from either spelling resolves (22.18).
 #[tokio::test]
 async fn detail_accepts_the_prefixed_idp_id_form() {
     let rig = build_rig();
@@ -384,7 +355,6 @@ async fn detail_accepts_the_prefixed_idp_id_form() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// A prefixed id that is not a UUID is still a 404, not a 500 (22.18).
 #[tokio::test]
 async fn detail_rejects_a_prefixed_non_uuid() {
     let rig = build_rig();
@@ -409,17 +379,6 @@ async fn detail_rejects_a_prefixed_non_uuid() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-// ---------------------------------------------------------------------------
-// Test 4 — 22.16: the published callback URL must be the one sent upstream
-// ---------------------------------------------------------------------------
-
-/// The detail page publishes the absolute, realm-scoped callback URL that
-/// `build_service` transmits as `redirect_uri` (audit §4.22#8).
-///
-/// The old value was `/realms/{realm}/federation/callback` — relative, and
-/// missing the `/ui` prefix, so it matched neither a real Hearth route nor the
-/// `redirect_uri` the connector actually sent. An operator pasting it into
-/// Google's console got `redirect_uri_mismatch` on every login.
 #[tokio::test]
 async fn detail_publishes_the_callback_url_that_is_sent_upstream() {
     let rig = build_rig();
@@ -454,7 +413,6 @@ async fn detail_publishes_the_callback_url_that_is_sent_upstream() {
         text.contains(&expected),
         "detail page must publish the absolute realm-scoped callback URL ({expected})"
     );
-    // The old, unroutable relative form must be gone.
     assert!(
         !text.contains(&format!(">/realms/{}/federation/callback<", rig.realm_name)),
         "the relative `/realms/.../federation/callback` form is not a real route"

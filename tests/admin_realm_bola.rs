@@ -1,29 +1,3 @@
-//! Regression tests for HEA-1649: cross-realm BOLA in REST realm admin handlers.
-//!
-//! ## Failing-first test matrix
-//!
-//! Tests marked `_is_forbidden` FAIL on pre-fix code (handler returns 2xx/4xx ≠ 403)
-//! and PASS after the fix (handler returns 403 Forbidden).
-//!
-//! | Handler                                        | Negative (BOLA → 403)                             |
-//! |------------------------------------------------|---------------------------------------------------|
-//! | GET    /admin/realms/{id}                      | `cross_realm_get_realm_is_forbidden`              |
-//! | GET    /admin/realms/{id}/branding             | `cross_realm_get_branding_is_forbidden`           |
-//! | PATCH  /admin/realms/{id}/branding             | `cross_realm_patch_branding_is_forbidden`         |
-//! | GET    /admin/realms/{id}/email-templates      | `cross_realm_list_email_templates_is_forbidden`   |
-//! | GET    /admin/realms/{id}/email-templates/{k}  | `cross_realm_get_email_template_is_forbidden`     |
-//! | PUT    /admin/realms/{id}/email-templates/{k}  | `cross_realm_put_email_template_is_forbidden`     |
-//! | DELETE /admin/realms/{id}/email-templates/{k}  | `cross_realm_delete_email_template_is_forbidden`  |
-//! | POST   /admin/realms/{id}/rotate-signing-key   | `cross_realm_rotate_signing_key_is_forbidden`     |
-//! | POST   /admin/realms/{id}/sv-bump-all          | `cross_realm_sv_bump_all_is_forbidden`            |
-//! | DELETE /admin/realms/{id}                      | `cross_realm_delete_realm_is_forbidden`           |
-//! | PATCH  /admin/realms/{id}                      | `cross_realm_update_realm_is_refused_and_leaves_realm_b_intact` (405) |
-//! | POST   /admin/realms                           | `cross_realm_create_realm_is_refused_and_creates_nothing` (405) |
-//!
-//! Positive path (system realm superuser):
-//! | `system_realm_admin_can_get_any_realm`                                                         |
-//! | `own_realm_admin_can_get_own_realm`                                                            |
-
 mod common;
 
 use std::sync::Arc;
@@ -35,8 +9,6 @@ use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 fn system_realm_id() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
@@ -50,7 +22,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// Creates an admin user with `realm.admin` in `realm` and returns an access token.
 async fn admin_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) -> String {
     let user = h
         .identity()
@@ -94,7 +65,6 @@ async fn admin_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) -> 
         .to_string()
 }
 
-/// Creates a realm, seeds RBAC, creates an admin, returns `(realm_id, token)`.
 async fn setup_realm_admin(h: &common::TestHarness, suffix: &str) -> (RealmId, String) {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed rbac");
@@ -119,9 +89,6 @@ fn req(method: &str, uri: String, token: &str, auth_realm: &RealmId, body: &str)
         })
         .expect("build request")
 }
-
-// ─── Negative (BOLA) tests ────────────────────────────────────────────────────
-// Each test FAILS on pre-fix code and PASSES after the HEA-1649 fix.
 
 #[tokio::test]
 async fn cross_realm_get_realm_is_forbidden() {
@@ -247,8 +214,6 @@ async fn cross_realm_put_email_template_is_forbidden() {
     let (realm_a, token_a) = setup_realm_admin(&h, "ptet-a").await;
     let (realm_b, _) = setup_realm_admin(&h, "ptet-b").await;
 
-    // `{}` is valid for LocalizedEmailTemplate — all fields have #[serde(default)].
-    // The scope check fires before template validation so the 403 is returned first.
     let resp = build_app(&h)
         .oneshot(req(
             "PUT",
@@ -364,19 +329,12 @@ async fn cross_realm_delete_realm_is_forbidden() {
     );
 }
 
-// ─── Positive tests ───────────────────────────────────────────────────────────
-
-/// System realm admin (nil UUID) must be able to read any tenant realm.
-///
-/// Uses `create_admin_user` (the only way to create users in the system realm)
-/// rather than the regular `create_user` which is blocked by `SystemRealmProtected`.
 #[tokio::test]
 async fn system_realm_admin_can_get_any_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let sys = system_realm_id();
     h.rbac().seed_realm(&sys).expect("seed system rbac");
 
-    // Create admin in system realm using the system-realm-specific entry point.
     let user = h
         .identity()
         .create_admin_user(&hearth::identity::CreateUserRequest {
@@ -438,7 +396,6 @@ async fn system_realm_admin_can_get_any_realm() {
     );
 }
 
-/// A realm admin must be able to read their own realm.
 #[tokio::test]
 async fn own_realm_admin_can_get_own_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -461,12 +418,6 @@ async fn own_realm_admin_can_get_own_realm() {
     );
 }
 
-// ─── GET /admin/realms visibility (audit 2026-08-28 §4.1#2) ──────────────────
-// The gRPC ListRealms twin filters: system-realm admins see every realm,
-// regular realm admins see only their own. The REST handler returned every
-// tenant to any realm admin.
-
-/// Creates an admin in the system realm and returns its access token.
 fn system_admin_token(h: &common::TestHarness, suffix: &str) -> String {
     let sys = system_realm_id();
     h.rbac().seed_realm(&sys).expect("seed system rbac");
@@ -511,7 +462,6 @@ fn system_admin_token(h: &common::TestHarness, suffix: &str) -> String {
         .to_string()
 }
 
-/// Reads the realm IDs out of a `GET /admin/realms` response body.
 async fn listed_realm_ids(resp: axum::response::Response) -> Vec<String> {
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -525,7 +475,6 @@ async fn listed_realm_ids(resp: axum::response::Response) -> Vec<String> {
         .collect()
 }
 
-/// A tenant realm admin must see only their own realm — not every tenant.
 #[tokio::test]
 async fn list_realms_returns_only_callers_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -554,7 +503,6 @@ async fn list_realms_returns_only_callers_realm() {
     );
 }
 
-/// The system-realm operator keeps full visibility.
 #[tokio::test]
 async fn system_realm_admin_lists_all_realms() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -578,13 +526,6 @@ async fn system_realm_admin_lists_all_realms() {
     }
 }
 
-// ─── Realm writes are YAML-managed (HEA-799, ported from gRPC) ────────────────
-// `PATCH /admin/realms/{id}` and `POST /admin/realms` are refused for every
-// caller since GA audit round 3 (G-7). The cross-realm cases below, ported
-// from the removed `grpc_cross_realm_bfla.rs`, pin that a realm-A admin can
-// neither rename realm-B nor mint a realm.
-
-/// Reads the `message` of a refusal body.
 async fn refusal_message(resp: axum::response::Response) -> String {
     let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
         .await
@@ -606,7 +547,6 @@ async fn cross_realm_update_realm_is_refused_and_leaves_realm_b_intact() {
         .name()
         .to_string();
 
-    // Control: the route exists and the token works — realm-A reads itself.
     let own = build_app(&h)
         .oneshot(req(
             "GET",
@@ -656,7 +596,6 @@ async fn cross_realm_create_realm_is_refused_and_creates_nothing() {
     let (realm_a, token_a) = setup_realm_admin(&h, "cr-a").await;
     let name = format!("new-realm-{}", uuid::Uuid::new_v4());
 
-    // Control: the collection route serves this admin.
     let list = build_app(&h)
         .oneshot(req(
             "GET",
@@ -693,9 +632,6 @@ async fn cross_realm_create_realm_is_refused_and_creates_nothing() {
     );
 }
 
-// ─── #623: the disabled realm routes check authentication first ──────────────
-
-/// The two disabled realm routes: the method and the path.
 fn disabled_realm_routes(realm: &RealmId) -> [(&'static str, String); 2] {
     [
         ("POST", "/admin/realms".to_string()),
@@ -703,9 +639,6 @@ fn disabled_realm_routes(realm: &RealmId) -> [(&'static str, String); 2] {
     ]
 }
 
-/// `POST /admin/realms` and `PATCH /admin/realms/{id}` are disabled (realms
-/// live in `hearth.yaml`), but a caller without a token must get 401, not the
-/// 405 that describes the route. Every admin route checks authentication first.
 #[tokio::test]
 async fn disabled_realm_routes_refuse_a_request_without_a_token_with_401() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -729,7 +662,6 @@ async fn disabled_realm_routes_refuse_a_request_without_a_token_with_401() {
     }
 }
 
-/// A signed-in user without `hearth.realm.admin` must get 403 on both routes.
 #[tokio::test]
 async fn disabled_realm_routes_need_the_realm_admin_permission() {
     let h = common::TestHarness::in_process().await.expect("harness");

@@ -1,12 +1,4 @@
-//! The store-format fixture (#646): what it holds, how to write it, and how to
-//! open it.
-//!
-//! Shared by `tests/store_format_fixture.rs` (reads the committed fixture) and
-//! `examples/gen_store_format_fixture.rs` (writes it). Regenerate the fixture
-//! with `scripts/regen-store-format-fixture.sh`, and only together with a bump
-//! of `hearth::storage::format::STORE_FORMAT_VERSION`.
-
-#![allow(dead_code)] // each includer uses a part of this module
+#![allow(dead_code)]
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,55 +14,34 @@ use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Sub
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde::{Deserialize, Serialize};
 
-/// The fixture directory, relative to the crate root.
 pub const FIXTURE_DIR: &str = "tests/fixtures/store-format";
 
-/// The file in the fixture directory that records what the store holds.
 pub const MANIFEST_FILE: &str = "fixture.json";
 
-/// The fixture's clock: 2026-11-10T00:00:00Z.
 pub const T0_MICROS: i64 = 1_794_268_800_000_000;
 
-/// The key-encryption key of the fixture store. It is a test value; the
-/// fixture holds no real secret.
 pub const KEK: [u8; 32] = [0x46; 32];
 
-/// The password of every fixture user.
 pub const PASSWORD: &str = "store-format-fixture-password";
 
-/// What the generator wrote, so the reader can check it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Manifest {
-    /// `STORE_FORMAT_VERSION` of the build that wrote the fixture.
     pub store_format: u32,
-    /// The fixture realm.
     pub realm_id: uuid::Uuid,
-    /// `(email, user id)` of each user.
     pub users: Vec<(String, uuid::Uuid)>,
-    /// A session of the second user, written after the SST flush (WAL only).
     pub session_id: uuid::Uuid,
-    /// The `kid` of each realm signing key, sorted.
     pub kids: Vec<String>,
-    /// The number of audit events in the realm.
     pub audit_events: u64,
-    /// The effective permissions of the first user, sorted.
     pub admin_permissions: Vec<String>,
 }
 
-/// The engines over one data directory.
 pub struct Engines {
-    /// The storage engine.
     pub storage: Arc<EmbeddedStorageEngine>,
-    /// The identity engine.
     pub identity: Arc<EmbeddedIdentityEngine>,
-    /// The RBAC engine.
     pub rbac: Arc<EmbeddedRbacEngine>,
-    /// The audit engine.
     pub audit: Arc<EmbeddedAuditEngine>,
 }
 
-/// Opens the engines over `data_dir` as `hearth backup create` wires them,
-/// with the fixture KEK and a clock at `now_micros`.
 pub fn open(data_dir: &Path, now_micros: i64) -> Result<Engines, String> {
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.to_path_buf()))
@@ -108,7 +79,6 @@ pub fn open(data_dir: &Path, now_micros: i64) -> Result<Engines, String> {
     })
 }
 
-/// The `kid` of each signing key of `realm`, sorted.
 pub fn kids(identity: &dyn IdentityEngine, realm: &RealmId) -> Result<Vec<String>, String> {
     let mut kids: Vec<String> = identity
         .realm_jwks(realm)
@@ -121,7 +91,6 @@ pub fn kids(identity: &dyn IdentityEngine, realm: &RealmId) -> Result<Vec<String
     Ok(kids)
 }
 
-/// The effective permissions of `user` in `realm`, sorted.
 pub fn permissions(
     rbac: &dyn RbacEngine,
     realm: &RealmId,
@@ -138,11 +107,6 @@ pub fn permissions(
     Ok(perms)
 }
 
-/// Writes a new fixture store into `data_dir`, which must not exist, and
-/// returns its manifest.
-///
-/// The first part of the data goes to an SST (a memtable flush); the session
-/// and the last audit events stay in the WAL, so the reader decodes both.
 pub fn generate(data_dir: &Path) -> Result<Manifest, String> {
     let e = open(data_dir, T0_MICROS)?;
     let realm = e
@@ -232,7 +196,6 @@ pub fn generate(data_dir: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
-/// The realm, user and session ids of `manifest` as Hearth types.
 pub fn ids(manifest: &Manifest) -> (RealmId, Vec<(String, UserId)>, SessionId) {
     (
         RealmId::new(manifest.realm_id),

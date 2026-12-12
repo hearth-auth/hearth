@@ -1,9 +1,3 @@
-//! Integration tests for admin REST API session endpoints.
-//!
-//! Covers:
-//! - `GET  /admin/users/{id}/sessions` — list active sessions for a user
-//! - `DELETE /admin/sessions/{id}` — hard-revoke a specific session
-
 mod common;
 
 use std::sync::Arc;
@@ -64,8 +58,6 @@ fn issue_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
         .access_token()
         .to_string()
 }
-
-// ── GET /admin/users/{id}/sessions ───────────────────────────────────────────
 
 #[tokio::test]
 async fn list_sessions_returns_user_sessions() {
@@ -184,8 +176,6 @@ async fn list_sessions_requires_auth() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
-// ── DELETE /admin/sessions/{id} ───────────────────────────────────────────────
-
 #[tokio::test]
 async fn revoke_session_returns_204() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -270,7 +260,6 @@ async fn revoke_session_actually_invalidates_session() {
         .await
         .expect("send request");
 
-    // Re-list sessions; the revoked session must not appear in the active list.
     let list_resp = build_app(&h)
         .oneshot(
             Request::builder()

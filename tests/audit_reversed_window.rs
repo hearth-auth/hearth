@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Audit §4.9#7 regression: `GET /admin/audit?start_time=…&end_time=…` with
-//! `start_time > end_time` built a reversed storage scan window.
-//!
-//! A reversed window indexed a legacy eager SST body as `entries[lo..hi]` with
-//! `lo > hi`. That panics, and under the release profile's `panic=abort` it
-//! killed the whole multi-tenant process — SIGABRT in 6 of 6 runs from a
-//! single authenticated request.
-//!
-//! The request is now refused with `400 Bad Request` before it reaches
-//! storage, and the storage layer refuses a reversed window on its own.
 
 mod common;
 
@@ -139,13 +129,10 @@ async fn reversed_audit_window_is_refused_and_the_server_survives() {
     let (status, body) = get_audit(&rig, "start_time=2000000&end_time=1000000").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
 
-    // The process is still serving: an ordered window over the same route works.
     let (status, _) = get_audit(&rig, "start_time=1000000&end_time=2000000").await;
     assert_eq!(status, StatusCode::OK);
 }
 
-/// The bound is on ordering only. Equal bounds select an empty window and are
-/// legal; an unbounded query is unaffected.
 #[tokio::test]
 async fn ordered_and_unbounded_audit_windows_are_unaffected() {
     let rig = build_rig();

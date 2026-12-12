@@ -1,11 +1,8 @@
-//! Integration tests for user search and realm name index.
-
 mod common;
 
 use hearth::identity::search::SortDir;
 use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityEngine, RealmStatus};
 
-/// Helper: creates a realm and returns its ID.
 fn setup_realm(identity: &dyn IdentityEngine) -> hearth::core::RealmId {
     identity
         .create_realm(&CreateRealmRequest {
@@ -16,8 +13,6 @@ fn setup_realm(identity: &dyn IdentityEngine) -> hearth::core::RealmId {
         .id()
         .clone()
 }
-
-// ===== search_users tests =====
 
 #[tokio::test]
 async fn search_users_by_email_prefix() {
@@ -114,7 +109,6 @@ async fn search_users_case_insensitive() {
         )
         .expect("create user");
 
-    // Search with different case
     let results = identity
         .search_users(
             &tid,
@@ -190,11 +184,6 @@ async fn search_users_empty_query_matches_all() {
         )
         .expect("create user");
 
-    // Empty or too-short (<2 char) queries now compile to `MatchAll`, so they
-    // return every user rather than nothing. This unifies the search and
-    // sort-only engine paths: a sort with no search term passes an empty query
-    // here and must see the full set. (The HTTP handler still guards the search
-    // box with `len() >= 2`, so the user-facing "empty search" UX is unchanged.)
     let results = identity
         .search_users(
             &tid,
@@ -249,8 +238,6 @@ async fn search_users_no_matches_returns_empty() {
     assert_eq!(results.items, [] as [hearth::identity::User; 0]);
 }
 
-// ===== get_realm_by_name tests =====
-
 #[tokio::test]
 async fn get_realm_by_name_found() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -302,13 +289,11 @@ async fn realm_name_index_survives_rename() {
         )
         .expect("rename");
 
-    // Old name should not resolve
     assert!(identity
         .get_realm_by_name("original-name")
         .expect("lookup old")
         .is_none());
 
-    // New name should resolve
     let found = identity
         .get_realm_by_name("new-name")
         .expect("lookup new")
@@ -331,7 +316,6 @@ async fn realm_name_index_cleaned_on_delete() {
     harness.archive_realm(realm.id());
     identity.delete_realm(realm.id()).expect("delete");
 
-    // Name should not resolve after deletion
     assert!(identity
         .get_realm_by_name("to-delete")
         .expect("lookup")
@@ -362,7 +346,6 @@ async fn realm_archived_status_persists() {
 
     assert_eq!(updated.status(), RealmStatus::Archived);
 
-    // Fetch again to verify persistence
     let fetched = identity
         .get_realm(realm.id())
         .expect("get")

@@ -1,11 +1,3 @@
-//! scope-trim-trusted-core, group 2: the SAML IdP side is removed.
-//!
-//! Hearth no longer issues SAML assertions to service providers. Every IdP
-//! route must answer exactly like an unknown path, and the config key that
-//! registered service providers must stop startup with a named error. The SP
-//! side (Hearth consuming an upstream IdP) stays; its routes are checked
-//! live as a control.
-
 mod common;
 
 use axum::http::Method;

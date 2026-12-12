@@ -1,12 +1,3 @@
-//! The read gate keeps `validate_token` free of heap allocations on a cluster
-//! node (cluster-read-fencing 2.4; `CLAUDE.md` hot-path rule 1).
-//!
-//! `benches/validate_token.rs` gates zero allocations per warm call on
-//! single-node storage, whose `serves_reads` is a constant `Ok`. This test
-//! runs the same warm calls on a real cluster node: a one-voter cluster, so
-//! its lag monitor records contact on every poll and writes the gate word
-//! while the calls read it. Only the measuring thread's allocations count.
-
 #![allow(clippy::unwrap_used)]
 
 mod cluster_fixture;
@@ -33,21 +24,15 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use cluster_fixture::{generate_cluster_certs, pick_free_loopback_ports};
 
-// ── Allocation counting, scoped to the measuring thread ──────────────────────
-
 struct CountingAllocator;
 
 thread_local! {
-    /// Only the thread that sets this is counted, so the Raft and lag-monitor
-    /// threads never contribute. `const`-initialised with no destructor, so
-    /// reading it from inside the allocator cannot itself allocate.
     static COUNTING: Cell<bool> = const { Cell::new(false) };
 }
 
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 
 fn note_allocation() {
-    // `try_with`: the allocator also runs during thread-local teardown.
     if COUNTING.try_with(Cell::get).unwrap_or(false) {
         ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
@@ -81,10 +66,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-/// Warm calls measured after the warm-up.
 const MEASURED_CALLS: usize = 2_000;
 
-/// A one-voter cluster node and the storage handle its application uses.
 async fn one_node_cluster(dir: &std::path::Path) -> (Arc<ClusterEngine>, Arc<dyn StorageEngine>) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (ca_path, mut leafs) = generate_cluster_certs(dir, 1);
@@ -181,7 +164,6 @@ async fn a_warm_validate_token_on_a_cluster_node_allocates_nothing() {
             .unwrap();
         let token = pair.access_token();
 
-        // Warm every cache and this thread's epoch participant.
         for _ in 0..500 {
             black_box(engine.validate_token(&realm, token).unwrap());
         }

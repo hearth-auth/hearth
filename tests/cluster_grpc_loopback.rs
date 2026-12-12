@@ -1,17 +1,3 @@
-//! HEA-612: 3-node loopback integration test for the gRPC peer transport.
-//!
-//! Spins up three `ClusterEngine::build_clustered` instances on `127.0.0.1`
-//! loopback addresses, each with its own mTLS identity signed by a throwaway
-//! CA generated in a tempdir, bootstraps a Raft cluster from node 1, writes
-//! 10 KV entries to the leader, and asserts every node converges on the same
-//! state via real gRPC + mTLS round-trips.
-//!
-//! This is the only test that drives the peer transport over real sockets;
-//! `simulation/src/tests/cluster_failover.rs` and `cluster_chaos.rs` cover
-//! failover and crash recovery through an in-process `RaftNetwork` instead.
-//! (An earlier version of this comment pointed at `tests/cluster_smoke.rs`,
-//! which does not exist — see `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/cluster-ga-readiness-2026-09-21.md` D-5.)
-
 #[path = "common/poll.rs"]
 mod poll;
 
@@ -27,14 +13,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-// ── Throwaway mTLS bundle ────────────────────────────────────────────────────
-
-/// Generates one self-signed CA plus `n_nodes` leaf certs valid for
-/// `127.0.0.1` and `localhost`, writes them as PEM files under `dir`, and
-/// returns `(ca_path, [(cert_path, key_path); n_nodes])`.
-///
-/// Mirrors the rcgen 0.13 pattern already established in `tests/tls.rs` so
-/// the test follows the codebase's existing cert convention.
 fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -49,7 +27,6 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
         let mut leaf_params =
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
                 .expect("leaf params");
-        // Each peer certificate names its node ID (cluster-membership-changes 1.3).
         leaf_params.subject_alt_names.push(rcgen::SanType::URI(
             rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).expect("node uri"),
         ));
@@ -68,12 +45,6 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
     (ca_path, leafs)
 }
 
-// ── Free-port discovery ──────────────────────────────────────────────────────
-
-/// Pre-binds `n` listeners on `127.0.0.1:0` to discover OS-assigned ports,
-/// then drops the listeners so the test's gRPC servers can re-bind. There is
-/// a small race window between drop and re-bind, but acceptable for an
-/// integration test in a controlled environment.
 fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
     use std::net::TcpListener;
     let mut ports = Vec::with_capacity(n);
@@ -94,30 +65,18 @@ async fn listening(addr: &str) {
     .await;
 }
 
-// ── Test fixture ─────────────────────────────────────────────────────────────
-
 struct TestCluster {
     engines: Vec<Arc<ClusterEngine>>,
-    /// Per-node outbound-RPC fault injector, indexed like `engines`.
     faults: Vec<Arc<PeerFaults>>,
     server_handles: Vec<tokio::task::JoinHandle<()>>,
-    // Held to keep cert + data files alive for the lifetime of the test.
     tempdir: TempDir,
 }
 
 impl TestCluster {
-    /// Builds an n-node loopback cluster with the default write bound.
     async fn build(n: usize) -> Self {
         Self::build_with_write_timeout(n, None).await
     }
 
-    /// Builds an n-node loopback cluster: generates certs, spawns each
-    /// node's gRPC server, bootstraps membership from node 1, and returns
-    /// once `initialize_cluster` has been accepted.
-    ///
-    /// Every node is built through
-    /// `ClusterEngine::build_clustered_with_peer_faults`, so a test can cut
-    /// any node's outbound Raft edge at will.
     async fn build_with_write_timeout(n: usize, write_timeout_ms: Option<u64>) -> Self {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), n);
@@ -145,8 +104,6 @@ impl TestCluster {
                 tls_cert_path: cert_path,
                 tls_key_path: key_path,
                 tls_ca_cert_path: ca_path.clone(),
-                // Generous so the lag-monitor doesn't gate `get()` during the
-                // brief replication window after the writes burst.
                 read_lag_threshold_ms: Some(10_000),
                 write_timeout_ms,
                 experimental_opt_in: true,
@@ -168,8 +125,6 @@ impl TestCluster {
             let server_engine = Arc::clone(&engine);
             let serve_cfg = cluster_cfg.clone();
             let handle = tokio::spawn(async move {
-                // serve() returns when the underlying tonic Server stops.
-                // Errors during forced shutdown are uninteresting for the test.
                 let _ = serve(&serve_cfg, server_engine).await;
             });
 
@@ -204,8 +159,6 @@ impl TestCluster {
         }
     }
 
-    /// Polls every node's metrics until at least one node reports a stable
-    /// leader (and the leader sees itself as the leader). Panics on timeout.
     async fn wait_for_leader(&self, timeout: Duration) -> u64 {
         poll::eventually(timeout, async || {
             for engine in &self.engines {
@@ -215,8 +168,6 @@ impl TestCluster {
                 let Some(leader) = metrics.current_leader else {
                     continue;
                 };
-                // Confirm the elected leader also reports itself as leader —
-                // a freshly-elected node briefly disagrees with its followers.
                 let self_view = self
                     .engines
                     .iter()
@@ -239,7 +190,6 @@ impl TestCluster {
         .await
     }
 
-    /// Index of `node_id` within `engines`/`faults`.
     fn pos_of(&self, node_id: u64) -> usize {
         self.engines
             .iter()
@@ -247,7 +197,6 @@ impl TestCluster {
             .expect("node id present in cluster")
     }
 
-    /// Every node's ID except `node_id`.
     fn peers_of(&self, node_id: u64) -> Vec<u64> {
         self.engines
             .iter()
@@ -256,13 +205,11 @@ impl TestCluster {
             .collect()
     }
 
-    /// Severs the link between `a` and `b` in **both** directions.
     fn partition(&self, a: u64, b: u64) {
         self.faults[self.pos_of(a)].isolate(b);
         self.faults[self.pos_of(b)].isolate(a);
     }
 
-    /// Restores every link in the cluster.
     fn heal_all(&self) {
         for f in &self.faults {
             f.heal_all();
@@ -308,8 +255,6 @@ impl TestCluster {
             .expect("engine present for node id")
     }
 
-    /// Best-effort cleanup. Tempdir Drop closes log files; aborting the
-    /// server tasks prevents the test process from waiting on them.
     fn shutdown(self) {
         for h in self.server_handles {
             h.abort();
@@ -317,28 +262,13 @@ impl TestCluster {
     }
 }
 
-// ── Test: 3-node gRPC loopback ───────────────────────────────────────────────
-
-/// Per HEA-612 narrowed acceptance criteria:
-///
-/// 1. Spin up 3 `build_clustered` instances on loopback with self-signed certs
-/// 2. Bootstrap from node 1
-/// 3. Wait for leader election via `raft_metrics().current_leader`
-/// 4. Write 10 puts on the leader
-/// 5. Every node reports `last_applied >= 10` and `get()` returns the same values
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn three_node_grpc_loopback_replicates_ten_writes() {
-    // rustls 0.23 requires a process-wide CryptoProvider to be installed
-    // before any TLS handshake. The codebase pairs `tonic` with the
-    // `tls-ring` feature, so use the ring provider to stay consistent with
-    // `src/protocol/tls.rs`. `install_default` is one-shot per process; the
-    // `Err` return on a repeat install is uninteresting for the test.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let _ = tracing_subscriber::fmt::try_init();
 
     let cluster = TestCluster::build(3).await;
 
-    // Election timeouts are 1500–3000 ms; 15 s margin tolerates a slow runner.
     let leader_id = cluster.wait_for_leader(Duration::from_secs(15)).await;
     assert!(
         (1..=3).contains(&leader_id),
@@ -387,8 +317,6 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
     })
     .await;
 
-    // Per-node read consistency: every key must be present and equal on each
-    // node, regardless of leader/follower role.
     for engine in &cluster.engines {
         let node_id = engine.raft_metrics().expect("metrics").id;
         poll::eventually(Duration::from_secs(10), async || {
@@ -413,12 +341,6 @@ async fn three_node_grpc_loopback_replicates_ten_writes() {
     cluster.shutdown();
 }
 
-// ── Shared setup for the transport-failover tests ────────────────────────────
-
-/// Installs the process-wide rustls provider and brings up a three-node
-/// cluster whose leader has applied `n` committed writes.
-///
-/// Returns `(cluster, leader_id, last_applied_on_leader)`.
 async fn cluster_with_committed_baseline(
     write_timeout_ms: Option<u64>,
     n: u32,
@@ -456,50 +378,21 @@ async fn cluster_with_committed_baseline(
     (cluster, leader_id, applied)
 }
 
-/// A fixed realm so the helper and the tests agree on where baseline keys live.
 fn baseline_realm() -> RealmId {
     RealmId::new(Uuid::parse_str("11111111-2222-3333-4444-555555555555").expect("fixed uuid"))
 }
 
-// ── Task 26.59: failover over the REAL gRPC transport ────────────────────────
-
-/// Before this test, **no** test in the repository exercised failover and the
-/// real network layer at the same time: all ten failover, crash-recovery and
-/// partition tests ran against an in-process `RaftNetwork`, and the only
-/// socket-backed test (`three_node_grpc_loopback_replicates_ten_writes`) did
-/// no failure injection at all
-/// (`https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/cluster-ga-readiness-2026-09-21.md`, "Failover and split-brain
-/// test count").
-///
-/// The naive attempts do not work, which is why the seam had to exist first.
-/// Aborting the leader's own gRPC server does not depose it — the leader is
-/// the node that *dials*, so it keeps reaching both followers and keeps their
-/// leases alive. Aborting the followers' servers leaves nobody able to elect.
-/// What has to be severed is the leader's outbound edge, which is exactly what
-/// `PeerFaults` severs, one layer *inside* the real mTLS transport: the
-/// handshake, the tonic channel, the JSON codec and the incoming-RPC dispatch
-/// are all still the production ones.
-///
-/// Asserts the full failover cycle:
-/// 1. the majority elects a replacement at a strictly higher term;
-/// 2. that replacement commits a write the isolated node never saw;
-/// 3. after the heal, the deposed node rejoins and converges on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_survive() {
-    // The baseline index is deliberately unused: this test asserts on the
-    // presence of a key, not on index arithmetic. See step 2.
     let (cluster, old_leader_id, _baseline_idx) =
         cluster_with_committed_baseline(Some(3_000), 3).await;
     let old_term = cluster.current_term(old_leader_id);
     let followers = cluster.peers_of(old_leader_id);
 
-    // Cut the leader's edge to both followers, in both directions. It is now a
-    // minority of one; the two followers still reach each other.
     for &f in &followers {
         cluster.partition(old_leader_id, f);
     }
 
-    // ── 1. The majority elects a replacement, at a higher term ───────────────
     let new_leader_id = poll::eventually(Duration::from_secs(25), async || {
         cluster.leader_excluding(old_leader_id).ok_or_else(|| {
             format!(
@@ -518,7 +411,6 @@ async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_s
          above the isolated node's term {old_term} — two nodes would then lead the same term"
     );
 
-    // ── 2. The replacement commits a write the isolated node cannot see ──────
     let realm = baseline_realm();
     cluster
         .engine_for(new_leader_id)
@@ -526,18 +418,6 @@ async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_s
         .await
         .unwrap_or_else(|e| panic!("post-failover put on new leader {new_leader_id} failed: {e}"));
 
-    // Assert the property this step is named for — the isolated node cannot see
-    // the replacement's write — by reading for the key, not by watching an
-    // index.
-    //
-    // The applied index is the wrong instrument here. The deposed node was the
-    // leader, so entries it had already *committed* before losing its edge are
-    // still waiting to be applied; Raft applies asynchronously, and commit and
-    // apply are separate steps. Its index therefore advances after the cut
-    // through entirely legal work of its own, which is what made this assertion
-    // fail under coverage instrumentation, where the extra time let that
-    // pending apply land. Reading for the key cannot be fooled that way: the
-    // only path to it is replication from the new leader, which is severed.
     let isolated_pos = cluster.pos_of(old_leader_id);
     assert_eq!(
         cluster.engines[isolated_pos]
@@ -550,7 +430,6 @@ async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_s
          can only have received it if the partition is not being injected"
     );
 
-    // ── 3. After the heal the deposed node rejoins and converges ─────────────
     cluster.heal_all();
     let target = cluster.engines[cluster.pos_of(new_leader_id)]
         .raft_metrics()
@@ -579,21 +458,6 @@ async fn a_leader_isolated_over_the_real_grpc_transport_is_replaced_and_writes_s
     cluster.shutdown();
 }
 
-// ── Task 26.58: a write racing a leadership change must be bounded ───────────
-
-/// `propose_with_response` awaited `Raft::client_write` with no timeout.
-///
-/// A leader that loses contact with a quorum *immediately after* accepting a
-/// write never resolves it: the entry is in its own log, the quorum
-/// acknowledgement can never arrive, and openraft 0.9 does not step a leader
-/// down on a lost quorum, so no `ForwardToLeader` is produced either. The
-/// caller — an HTTP handler, holding a connection and on the login path an
-/// advisory lock — waited forever.
-///
-/// This reproduces exactly that: isolate the leader from both peers, then
-/// write on it. The whole call is wrapped in a test-side timeout well above
-/// the configured bound, so a regression fails with a message instead of
-/// hanging the suite.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_write_on_a_leader_that_lost_its_quorum_is_bounded_and_says_so() {
     const BOUND_MS: u64 = 3_000;
@@ -640,17 +504,6 @@ async fn a_write_on_a_leader_that_lost_its_quorum_is_bounded_and_says_so() {
     cluster.shutdown();
 }
 
-// ── Task 26.57: the documented graceful step-down actually steps down ────────
-
-/// `ClusterEngine::transfer_leadership` is the documented graceful-shutdown
-/// path (`docs/guides/clustering.md` § Graceful Shutdown). On a healthy
-/// three-node cluster it always returned "leadership transfer timed out after
-/// 5 s" and leadership never moved.
-///
-/// Asserts the property the endpoint promises — after the call returns, this
-/// node is no longer the leader and a different node is — plus that the
-/// cluster is still writable, which is what catches a step-down that left
-/// `heartbeat` disabled and the cluster in a rolling election.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn transfer_leadership_moves_leadership_off_this_node() {
     let (cluster, old_leader_id, _) = cluster_with_committed_baseline(None, 2).await;
@@ -682,9 +535,6 @@ async fn transfer_leadership_moves_leadership_off_this_node() {
          reports itself as Leader"
     );
 
-    // The cluster must still be writable through the node that took over —
-    // this is what fails if the step-down left `heartbeat` disabled and the
-    // cluster in a rolling election.
     let realm = baseline_realm();
     cluster
         .engine_for(new_leader_id)
@@ -715,9 +565,6 @@ async fn transfer_leadership_moves_leadership_off_this_node() {
     cluster.shutdown();
 }
 
-// ── Test: peer identity (cluster-membership-changes 1.3) ─────────────────────
-
-/// The PEM files of node `node_id`'s peer certificate and key, and the CA.
 fn peer_material(cluster: &TestCluster, node_id: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let dir = cluster.tempdir.path();
     let read = |name: String| std::fs::read(dir.join(name)).expect("read test PKI");
@@ -728,8 +575,6 @@ fn peer_material(cluster: &TestCluster, node_id: u64) -> (Vec<u8>, Vec<u8>, Vec<
     )
 }
 
-/// A Raft client to `target` at `addr`, speaking as node `source` with
-/// node `cert_of`'s certificate.
 async fn peer_client(
     cluster: &TestCluster,
     source: u64,
@@ -752,8 +597,6 @@ async fn peer_client(
         .await
 }
 
-/// A vote request of term 0: every node answers it without granting it, so
-/// it cannot disturb the cluster.
 async fn stale_vote(
     client: &mut hearth::cluster::network::HearthPeerNetwork,
     candidate: u64,
@@ -767,10 +610,6 @@ async fn stale_vote(
         .map_err(|e| e.to_string())
 }
 
-/// Task 1.3: a peer whose certificate names node 2 and whose RPCs claim node
-/// 5 is refused by the node it dials, and a node that dials node 5 refuses a
-/// server whose certificate names node 2. Every node holds the cluster ID
-/// node 1 generated when it initialised the cluster.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -807,19 +646,16 @@ async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
     };
     let term_before = cluster.current_term(1);
 
-    // Server side: node 2's certificate, claiming to be node 5.
     let mut impostor = peer_client(&cluster, 5, 2, 1, &addr(1)).await;
     let refused = stale_vote(&mut impostor, 5)
         .await
         .expect_err("node 1 served an impostor");
     assert!(refused.contains("CERTIFICATE_MISMATCH"), "{refused}");
-    // The same certificate under its own node ID is served.
     let mut honest = peer_client(&cluster, 2, 2, 1, &addr(1)).await;
     stale_vote(&mut honest, 2)
         .await
         .expect("node 1 refused node 2");
 
-    // Client side: node 1 dials node 5 at node 2's address.
     let mut misdialled = peer_client(&cluster, 1, 1, 5, &addr(2)).await;
     let refused = stale_vote(&mut misdialled, 1)
         .await

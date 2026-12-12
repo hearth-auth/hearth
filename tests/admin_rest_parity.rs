@@ -1,17 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! scope-trim-trusted-core, group 4: REST parity for the admin operations
-//! that used to exist only over gRPC.
-//!
-//! Sixteen operations — organization CRUD, group roles, role members, direct
-//! user permissions, extra org roles, the realm permission list and audit
-//! integrity — had no REST route. The public gRPC surface is being removed,
-//! so each gets one here, and every authorization assertion the gRPC tests
-//! made (`grpc_sub_admin_bfla.rs`, `ga3_demotion_ceiling.rs`,
-//! `ga4_ceiling_org_role.rs`, `grpc_audit_service.rs`) is ported to it. Where
-//! the gRPC handler was looser than the REST conventions (no ceiling on an
-//! org suspension, `granted_by` taken from the body, no org-existence check,
-//! a silently ignored `slug`), the REST route follows the stricter rule and a
-//! test pins it.
 
 mod common;
 
@@ -31,8 +18,6 @@ use hearth::rbac::{
 };
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
-
-// ── fixture ──────────────────────────────────────────────────────────────────
 
 struct Fixture {
     h: common::TestHarness,
@@ -119,7 +104,6 @@ impl Fixture {
             .to_string()
     }
 
-    /// `(user, token)` for a fresh admin holding exactly the seeded `role`.
     fn admin(&self, role: &str) -> (UserId, String) {
         let id = self.user(role);
         self.assign(Subject::User(id.clone()), &self.role_id(role));
@@ -127,8 +111,6 @@ impl Fixture {
         (id, token)
     }
 
-    /// As [`Self::admin`], plus direct realm grants of `extra` — granted
-    /// before the token is minted, so the token carries them.
     fn admin_with(&self, role: &str, extra: &[&str]) -> (UserId, String) {
         let id = self.user(role);
         self.assign(Subject::User(id.clone()), &self.role_id(role));
@@ -199,8 +181,6 @@ impl Fixture {
             .expect("add member");
     }
 
-    /// Stores a direct grant through the unchecked path: the ceiling must
-    /// still count a reserved grant stored before such grants were refused.
     fn grant(&self, user: &UserId, perm: &str, scope: Scope) {
         self.h
             .rbac()
@@ -218,7 +198,6 @@ impl Fixture {
             .expect("grant");
     }
 
-    /// A plain org member who holds `hearth.admin` only inside `org`.
     fn org_superuser(&self, org: &OrganizationId) -> UserId {
         let id = self.user("org-root");
         self.join(org, &id);
@@ -279,9 +258,6 @@ fn uuid_of(org: &OrganizationId) -> String {
     org.as_uuid().to_string()
 }
 
-// ── organizations ────────────────────────────────────────────────────────────
-
-/// Full CRUD round trip, with the JSON shape the console and SDKs will use.
 #[tokio::test]
 async fn organization_crud_round_trip() {
     let f = Fixture::new().await;
@@ -431,8 +407,6 @@ async fn organization_unknown_and_malformed_ids() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-/// gRPC silently ignored a `slug` in an update. REST refuses it: the slug is
-/// immutable, and an ignored field is a request the caller thinks succeeded.
 #[tokio::test]
 async fn organization_update_refuses_a_slug_change() {
     let f = Fixture::new().await;
@@ -449,9 +423,6 @@ async fn organization_update_refuses_a_slug_change() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
-/// Ported from `ga4_ceiling_org_role.rs`: deleting an org strips the
-/// org-scoped `hearth.admin` of its members, so a sub-admin may not delete one
-/// whose member out-ranks it, and may still delete a plain one.
 #[tokio::test]
 async fn organization_delete_honours_the_admin_ceiling() {
     let f = Fixture::new().await;
@@ -488,8 +459,6 @@ async fn organization_delete_honours_the_admin_ceiling() {
     assert!(!f.org_exists(&plain));
 }
 
-/// gRPC had no ceiling on suspending an org, though suspension strips the
-/// same org-scoped authority a delete does. REST applies it.
 #[tokio::test]
 async fn organization_suspension_honours_the_admin_ceiling() {
     let f = Fixture::new().await;
@@ -510,7 +479,6 @@ async fn organization_suspension_honours_the_admin_ceiling() {
         "the refused suspension changed nothing"
     );
 
-    // A rename does not strip authority: the sub-admin may make it.
     let (renamed, _) = f
         .call(
             "PATCH",
@@ -520,14 +488,11 @@ async fn organization_suspension_honours_the_admin_ceiling() {
         )
         .await;
     assert_eq!(renamed, StatusCode::OK);
-    // The full admin out-ranks everyone and may suspend.
     let (suspended, _) = f
         .call("PATCH", &uri, &full, Some(&json!({"status": "suspended"})))
         .await;
     assert_eq!(suspended, StatusCode::OK);
 }
-
-// ── group roles ──────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn group_role_assignment_honours_the_ceiling_and_scope() {
@@ -590,10 +555,6 @@ async fn group_role_assignment_honours_the_ceiling_and_scope() {
     );
 }
 
-/// Ported from `ga3_demotion_ceiling.rs`: unassigning a group's role demotes
-/// every member, so a sub-admin may not strip a group that holds a superuser,
-/// and may still unassign a plain group's role. REST does this through the
-/// existing `DELETE /admin/assignments/{id}`.
 #[tokio::test]
 async fn group_role_unassignment_honours_the_ceiling() {
     let f = Fixture::new().await;
@@ -634,8 +595,6 @@ async fn group_role_unassignment_honours_the_ceiling() {
     assert_eq!(allowed, StatusCode::NO_CONTENT);
 }
 
-// ── role members ─────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn role_members_lists_users_and_groups() {
     let f = Fixture::new().await;
@@ -670,9 +629,6 @@ async fn role_members_lists_users_and_groups() {
     );
 }
 
-// ── direct user permissions ──────────────────────────────────────────────────
-
-/// Ported from `grpc_sub_admin_bfla.rs` and `ga3_demotion_ceiling.rs`.
 #[tokio::test]
 async fn user_permission_grants_honour_the_ceiling() {
     let f = Fixture::new().await;
@@ -745,9 +701,6 @@ async fn user_permission_grants_honour_the_ceiling() {
     assert_eq!(revoked, StatusCode::NO_CONTENT);
 }
 
-/// `rbac-model` scenario "Reserved permissions are not granted directly": even
-/// a `hearth.admin` caller cannot grant a `hearth.*` permission as a direct
-/// user permission. Reserved authority comes only from the seeded roles.
 #[tokio::test]
 async fn reserved_permissions_are_not_granted_directly() {
     let f = Fixture::new().await;
@@ -778,8 +731,6 @@ async fn reserved_permissions_are_not_granted_directly() {
     assert!(!f.holds_superuser(&target, None));
 }
 
-/// The unchecked grant path exists only for fixtures: no production module
-/// outside the RBAC engine may call it.
 #[test]
 fn the_unchecked_grant_path_has_no_production_caller() {
     fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
@@ -811,8 +762,6 @@ async fn user_permission_grant_needs_an_existing_org_scope() {
     let (_, full) = f.admin("realm.admin");
     let target = f.user("target");
     let uri = format!("/admin/users/{}/permissions", target.as_uuid());
-    // Control: the route exists and accepts a real org, so the 404 below is
-    // the org check and not a missing route.
     let org = f.org("real");
     let (control, body) = f
         .call(
@@ -856,8 +805,6 @@ async fn user_permission_revocation_honours_the_ceiling() {
         "the superuser keeps hearth.admin"
     );
 }
-
-// ── extra org roles ──────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn additional_org_roles_honour_membership_and_the_ceiling() {
@@ -928,8 +875,6 @@ async fn additional_org_roles_honour_membership_and_the_ceiling() {
     assert_eq!(list["items"], json!([]), "{list}");
 }
 
-/// Ported from `ga3_demotion_ceiling.rs`: removing an extra role from a
-/// superuser demotes them.
 #[tokio::test]
 async fn additional_org_role_removal_honours_the_ceiling() {
     let f = Fixture::new().await;
@@ -956,10 +901,6 @@ async fn additional_org_role_removal_honours_the_ceiling() {
     assert!(f.holds_superuser(&root, Some(&org)));
 }
 
-// ── realm permissions ────────────────────────────────────────────────────────
-
-/// The registry holds the seeded and YAML-declared permissions. (gRPC built
-/// this list from the permissions found on one page of roles instead.)
 #[tokio::test]
 async fn realm_permissions_list_the_registry() {
     let f = Fixture::new().await;
@@ -984,13 +925,9 @@ async fn realm_permissions_list_the_registry() {
     );
 }
 
-// ── audit integrity ──────────────────────────────────────────────────────────
-
-/// Ported from `grpc_audit_service.rs` and `grpc_sub_admin_bfla.rs`.
 #[tokio::test]
 async fn audit_verify_reports_the_chain_and_requires_realm_admin() {
     let f = Fixture::new().await;
-    // Organization writes emit audit events.
     for i in 0..3 {
         f.org(&format!("audited{i}"));
     }

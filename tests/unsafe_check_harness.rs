@@ -1,31 +1,6 @@
-//! `unsafe-check/` must keep covering hearth's `unsafe` code
-//! (`docs/dev/ARCHITECTURE.md` §9.2).
-//!
-//! §9.2: "All unsafe code MUST be covered by Miri tests where feasible, and by
-//! address sanitizer runs in CI." Hearth cannot be built for Miri — `ring`,
-//! `aws-lc-sys` and `zstd-sys` are C — so `unsafe-check/` compiles each source
-//! file that holds `unsafe` on its own, with that file's own unit tests, and
-//! `make miri` / `make asan` run them (CI: the `unsafe-code` job). Before the
-//! harness was committed, Miri had only ever been run by hand, from a scratch
-//! crate, and nothing in CI ran either tool.
-//!
-//! The harness can only vouch for what it compiles, against the dependency
-//! versions hearth ships. These tests hold both, on the stable toolchain that
-//! `make check` already runs:
-//!
-//! 1. A file in `src/` that gains an `unsafe` block, fn, impl or extern must be
-//!    added to `unsafe-check/src/lib.rs` or to [`NOT_UNDER_MIRI`] with the
-//!    reason Miri cannot run it.
-//! 2. The harness must resolve the same `crossbeam-epoch` and
-//!    `crossbeam-utils` as `Cargo.lock`: `EpochCell`'s grace period is
-//!    `crossbeam-epoch`'s, so checking it against another release checks
-//!    nothing about the one in the binary.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// Files in `src/` that hold `unsafe` the harness does not compile, each with
-/// the reason Miri cannot run it.
 const NOT_UNDER_MIRI: &[(&str, &str)] = &[
     (
         "src/storage/fs.rs",
@@ -48,7 +23,6 @@ const NOT_UNDER_MIRI: &[(&str, &str)] = &[
     ),
 ];
 
-/// Dependencies whose code the harness exercises in place of hearth's.
 const PINNED_WITH_HEARTH: &[&str] = &["crossbeam-epoch", "crossbeam-utils"];
 
 fn root() -> &'static Path {
@@ -74,7 +48,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether a line of Rust source opens `unsafe` code, ignoring comments.
 fn opens_unsafe(line: &str) -> bool {
     let code = line.split("//").next().unwrap_or_default();
     ["unsafe {", "unsafe fn ", "unsafe impl", "unsafe extern"]
@@ -82,7 +55,6 @@ fn opens_unsafe(line: &str) -> bool {
         .any(|marker| code.contains(marker))
 }
 
-/// `src/`-relative paths (as `src/...`) of every file holding `unsafe` code.
 fn files_with_unsafe() -> BTreeSet<String> {
     let mut files = Vec::new();
     rust_files(&root().join("src"), &mut files);
@@ -103,8 +75,6 @@ fn files_with_unsafe() -> BTreeSet<String> {
         .collect()
 }
 
-/// The `src/...` files `unsafe-check/src/lib.rs` compiles through
-/// `#[path = "../../src/..."]`.
 fn files_the_harness_compiles() -> BTreeSet<String> {
     read("unsafe-check/src/lib.rs")
         .lines()
@@ -115,7 +85,6 @@ fn files_the_harness_compiles() -> BTreeSet<String> {
         .collect()
 }
 
-/// The version `lockfile` resolves for `krate`, which must be exactly one.
 fn locked_version(lockfile: &str, krate: &str) -> String {
     let lock = read(lockfile);
     let name = format!("name = \"{krate}\"");

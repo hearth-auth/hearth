@@ -1,11 +1,3 @@
-//! Types that carry a password, a code, a token or a provider credential must
-//! not print it through `Debug` (GA audit 2026-09-28, L20; CLAUDE.md: sensitive
-//! data "MUST NOT implement Debug/Display/Serialize revealing contents").
-//!
-//! Each of these derived `Debug`, so any `{:?}` of the value — a tracing
-//! field, a panic message, an `expect` on a `Result` that holds it — wrote the
-//! secret out in clear.
-
 use hearth::config::{MailgunConfig, MailtrapConfig, PostmarkConfig, SendgridConfig, SmtpConfig};
 use hearth::core::FormSecret;
 use hearth::protocol::web::account::ChangePasswordForm;

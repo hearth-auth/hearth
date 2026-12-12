@@ -1,19 +1,3 @@
-//! Task 22.27 (audit 2026-08-28 §4.25#5) — every unguessable handle Hearth
-//! issues must carry at least 128 bits of entropy.
-//!
-//! The defect: PAR `request_uri` identifiers, consent tickets, federation
-//! confirm tickets, the SAML `RelayState` token and session identifiers were
-//! all minted as UUID v4. A v4 UUID pins four bits to the version nibble and
-//! two to the variant, so it carries 122 bits, not 128. RFC 9126 §7.1 makes
-//! 128 bits the normative floor for a PAR `request_uri`.
-//!
-//! How these tests detect it: draw many values and assert that **every one**
-//! of the 128 bits takes both values across the sample. A structurally fixed
-//! bit (a version nibble, a variant prefix) never flips, so a UUID v4 fails
-//! the assertion deterministically for any sample size above a handful, while
-//! a full-entropy draw passes with overwhelming probability (a given bit
-//! staying constant across N draws has probability 2^-(N-1)).
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -26,15 +10,10 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Number of draws per generator. 128 samples puts the false-failure
-/// probability for a genuinely random bit at 2^-127.
 const SAMPLES: usize = 128;
 
-/// S256 challenge for a fixed verifier — PAR refuses a request without PKCE.
 const PKCE_S256_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-/// Asserts every bit position in a set of 16-byte samples is observed both
-/// set and clear — i.e. the value really carries 128 bits of entropy.
 fn assert_all_128_bits_vary(label: &str, samples: &[[u8; 16]]) {
     assert!(samples.len() >= 32, "{label}: need a meaningful sample");
     let mut seen_zero = [false; 128];
@@ -60,7 +39,6 @@ fn assert_all_128_bits_vary(label: &str, samples: &[[u8; 16]]) {
     );
 }
 
-/// Decodes a 32-character lowercase-hex secret into its 16 raw bytes.
 fn hex16(label: &str, s: &str) -> [u8; 16] {
     assert_eq!(
         s.len(),
@@ -140,10 +118,6 @@ fn register_client(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> OAuthCli
         .expect("register client")
 }
 
-// ---------------------------------------------------------------------------
-// PAR request_uri — RFC 9126 §7.1
-// ---------------------------------------------------------------------------
-
 #[test]
 fn par_request_uri_carries_128_bits() {
     let (_dir, engine) = setup_engine();
@@ -181,10 +155,6 @@ fn par_request_uri_carries_128_bits() {
     }
     assert_all_128_bits_vary("PAR request_uri", &samples);
 }
-
-// ---------------------------------------------------------------------------
-// Consent ticket
-// ---------------------------------------------------------------------------
 
 #[test]
 fn consent_ticket_carries_128_bits() {
@@ -224,10 +194,6 @@ fn consent_ticket_carries_128_bits() {
     assert_all_128_bits_vary("consent ticket", &samples);
 }
 
-// ---------------------------------------------------------------------------
-// Session ID
-// ---------------------------------------------------------------------------
-
 #[test]
 fn session_id_carries_128_bits() {
     let (_dir, engine) = setup_engine();
@@ -244,12 +210,6 @@ fn session_id_carries_128_bits() {
     assert_all_128_bits_vary("session id", &samples);
 }
 
-// ---------------------------------------------------------------------------
-// Shared generator behind the SAML RelayState token and the federation
-// confirm-link ticket (both minted inside handler/service code that is not
-// reachable from an integration test without a live IdP).
-// ---------------------------------------------------------------------------
-
 #[test]
 fn shared_secret_generator_carries_128_bits() {
     let samples: Vec<[u8; 16]> = (0..SAMPLES)
@@ -263,11 +223,6 @@ fn shared_secret_generator_carries_128_bits() {
     assert_all_128_bits_vary("random_secret_uuid", &uuids);
 }
 
-// ---------------------------------------------------------------------------
-// Round-trip guard: a full-entropy UUID must still behave like a UUID
-// everywhere the old v4 value did (parsing, storage-key suffixes).
-// ---------------------------------------------------------------------------
-
 #[test]
 fn full_entropy_uuid_round_trips_and_sessions_still_resolve() {
     let (_dir, engine) = setup_engine();
@@ -278,12 +233,10 @@ fn full_entropy_uuid_round_trips_and_sessions_still_resolve() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("create session");
 
-    // The ID must survive a string round trip (cookie encode/decode path).
     let as_string = session.id().as_uuid().to_string();
     let parsed: uuid::Uuid = as_string.parse().expect("full-entropy UUID must parse");
     assert_eq!(&parsed, session.id().as_uuid());
 
-    // And the session must still be resolvable by that ID (storage key shape).
     let fetched = engine
         .get_session(&realm, session.id())
         .expect("get_session")
@@ -291,10 +244,6 @@ fn full_entropy_uuid_round_trips_and_sessions_still_resolve() {
     assert_eq!(fetched.id(), session.id());
 }
 
-/// `ClientId` must keep its UUID **v5** heuristic: reconciliation uses
-/// `get_version_num() == 5` to tell YAML-managed clients from hand-registered
-/// ones, so the 128-bit change must not have been applied globally to every
-/// ID newtype.
 #[test]
 fn registered_client_ids_are_not_full_entropy() {
     let (_dir, engine) = setup_engine();

@@ -1,13 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for reconcile_seed_users.
-//!
-//! Exercises the `seed_users:` block inside a realm declaration through the
-//! public `reconcile_realms()` entry point (the private `reconcile_seed_users`
-//! helper is not separately callable).  Three scenarios:
-//!
-//! 1. Seed users are created with Active status and declared role assignments.
-//! 2. A second reconcile run is idempotent (no duplicate-user error).
-//! 3. An invalid role name logs a warning but does not abort reconciliation.
 
 mod common;
 
@@ -17,7 +8,6 @@ use hearth::config::{Config, RealmYamlConfig, SeedUserYamlConfig};
 use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::UserStatus;
 
-/// Builds a minimal `Config` with one realm that declares the given seed users.
 fn config_with_seed_users(realm_name: &str, seed_users: Vec<SeedUserYamlConfig>) -> Config {
     let mut config = Config::dev();
     let realm_cfg = RealmYamlConfig {
@@ -30,11 +20,6 @@ fn config_with_seed_users(realm_name: &str, seed_users: Vec<SeedUserYamlConfig>)
     config
 }
 
-// ===== Scenario 1: seed users created with Active status and role assignments =====
-//
-// When a RealmYamlConfig includes seed_users with a valid role, reconcile_realms
-// must create the user, activate it, and assign the declared realm role.
-
 #[tokio::test]
 async fn seed_users_created_with_active_status_and_roles() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -45,7 +30,6 @@ async fn seed_users_created_with_active_status_and_roles() {
         email: "alice@seed.test".to_string(),
         display_name: "Alice Seed".to_string(),
         password: "S33dP@ssword!".to_string(),
-        // realm.admin is always present after seed_realm runs on a new realm
         roles: vec!["realm.admin".to_string()],
         email_verified: true,
     }];
@@ -58,7 +42,6 @@ async fn seed_users_created_with_active_status_and_roles() {
         .expect("get_realm_by_name")
         .expect("realm must exist after reconcile");
 
-    // User must exist with correct display name
     let user = identity
         .get_user_by_email(realm.id(), "alice@seed.test")
         .expect("get_user_by_email")
@@ -71,7 +54,6 @@ async fn seed_users_created_with_active_status_and_roles() {
         "seed user must be activated by reconcile"
     );
 
-    // The declared role must be assigned
     let admin_role = rbac
         .get_role_by_name(realm.id(), "realm.admin")
         .expect("get_role_by_name")
@@ -84,11 +66,6 @@ async fn seed_users_created_with_active_status_and_roles() {
     let has_admin = assignments.iter().any(|a| a.role_id == admin_role.id);
     assert!(has_admin, "realm.admin must be assigned to the seed user");
 }
-
-// ===== Scenario 2: second reconcile run is idempotent =====
-//
-// Calling reconcile_realms twice with the same config must not error or
-// produce duplicate user records.
 
 #[tokio::test]
 async fn reconcile_seed_users_is_idempotent() {
@@ -106,10 +83,8 @@ async fn reconcile_seed_users_is_idempotent() {
 
     let config = config_with_seed_users("idempotent", seed_users);
 
-    // First run — creates the realm and user
     reconcile_realms(identity, rbac, &config).expect("first reconcile must succeed");
 
-    // Second run — must skip the existing user without returning an error
     reconcile_realms(identity, rbac, &config).expect("second reconcile must succeed");
 
     let realm = identity
@@ -128,12 +103,6 @@ async fn reconcile_seed_users_is_idempotent() {
     );
 }
 
-// ===== Scenario 3: invalid role name logs warning but does not abort =====
-//
-// When a seed user declares a role that does not exist in the realm, reconcile
-// must log a warning and continue — it must NOT return an Err or skip creating
-// the user entirely.
-
 #[tokio::test]
 async fn invalid_role_name_does_not_abort_reconcile() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -144,7 +113,6 @@ async fn invalid_role_name_does_not_abort_reconcile() {
         email: "carol@seed.test".to_string(),
         display_name: "Carol Seed".to_string(),
         password: "S33dP@ssword!".to_string(),
-        // This role name does not exist; reconcile must warn and continue.
         roles: vec!["nonexistent.role.xyz".to_string()],
         email_verified: true,
     }];
@@ -162,7 +130,6 @@ async fn invalid_role_name_does_not_abort_reconcile() {
         .expect("get_realm_by_name")
         .expect("realm must still be created");
 
-    // The user must exist even though the role assignment was skipped
     let user = identity
         .get_user_by_email(realm.id(), "carol@seed.test")
         .expect("get_user_by_email")
@@ -174,7 +141,6 @@ async fn invalid_role_name_does_not_abort_reconcile() {
         "user must be Active despite the missing role"
     );
 
-    // No role assignments should exist (the nonexistent role was skipped)
     let assignments = rbac
         .list_user_assignments(realm.id(), user.id())
         .expect("list_user_assignments");

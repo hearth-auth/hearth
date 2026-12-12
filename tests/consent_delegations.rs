@@ -1,12 +1,3 @@
-//! Integration tests for the consent delegation management (openspec/specs/delegated-authorization/spec.md).
-//!
-//! TDD — tests written before implementation. Covers:
-//! - §3.5: Delegation grant persisted after RFC 8693 token exchange
-//! - §3.5: list_delegation_grants returns active grants for the user
-//! - §3.5: revoke_delegation_grant immediately invalidates the grant
-//! - §3.5: revoked delegation does not appear in listing
-//! - §3.5: revocation of another user's grant returns DelegationGrantNotFound
-
 mod common;
 
 use hearth::core::{ClientId, RealmId, UserId};
@@ -16,12 +7,6 @@ use hearth::identity::{
     SessionContext, TokenIssuanceContext,
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Creates a realm that declares the MCP scope the token fixtures mint; the
-/// scope registry refuses a name it does not define.
 fn make_realm(harness: &common::TestHarness) -> RealmId {
     let realm_id = harness
         .identity()
@@ -51,11 +36,6 @@ fn make_user(identity: &dyn IdentityEngine, realm_id: &RealmId) -> UserId {
         .clone()
 }
 
-/// Register an OAuth client and issue a real `client_credentials` access token.
-///
-/// Returns `(client_id, access_token)`. The `client_id` MUST be used as
-/// `Rfc8693Request.client_id` so that the `actor_token.sub == client_id` assertion passes
-/// (F3 / HEA-1466).
 fn make_actor_token(
     identity: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -69,7 +49,6 @@ fn make_actor_token(
             &RegisterClientRequest {
                 client_name: format!("cd-actor-{}", uuid::Uuid::new_v4()),
                 client_secret: Some(SECRET.to_string()),
-                // GA audit M8: an exchanging client must hold the grant.
                 grant_types: vec![
                     "client_credentials".to_string(),
                     "urn:ietf:params:oauth:grant-type:token-exchange".to_string(),
@@ -104,10 +83,6 @@ fn make_actor_token(
     (client_id, resp.access_token().to_string())
 }
 
-/// Issue a real Ed25519-signed access token for `user_id` with explicit `scope`.
-///
-/// After HEA-1470, `rfc8693_token_exchange` calls `validate_token`, so subject
-/// tokens must be cryptographically valid.
 fn build_subject_jwt(
     identity: &dyn IdentityEngine,
     user_id: &UserId,
@@ -138,11 +113,6 @@ fn build_subject_jwt(
         .to_string()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// §3.5 Delegation persistence
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// RFC 8693 token exchange → delegation grant appears in list.
 #[tokio::test]
 async fn delegation_grant_persisted_after_exchange() {
     let harness = common::TestHarness::in_process()
@@ -154,7 +124,6 @@ async fn delegation_grant_persisted_after_exchange() {
 
     let subject_token = build_subject_jwt(identity, &user_id, &realm_id, "mcp:tools:invoke");
 
-    // F3 (HEA-1466): use a Hearth-signed actor token; client_id must match actor_token.sub.
     let (actor_client_id, actor_token) = make_actor_token(identity, &realm_id, "mcp:tools:invoke");
 
     let request = Rfc8693Request {
@@ -194,14 +163,6 @@ async fn delegation_grant_persisted_after_exchange() {
     assert!(!g.delegation_id.is_empty(), "delegation_id must be set");
 }
 
-/// G1 regression (HEA-1753): revoking a delegation consent must immediately
-/// invalidate the previously-issued, **session-bound** OBO access token — not
-/// merely drop it from the listing. The prior test only asserted the listing no
-/// longer showed the grant (false confidence): it never re-validated the issued
-/// token, so the broken session-path revocation check went undetected. The OBO
-/// token issued by `rfc8693_token_exchange` inherits the subject's `sid`
-/// (session-bound), and revocation projects its `jti` into the revocation
-/// cache; `validate_token` must reject it on the session path.
 #[tokio::test]
 async fn revoked_delegation_rejects_previously_issued_obo_token() {
     let harness = common::TestHarness::in_process()
@@ -233,7 +194,6 @@ async fn revoked_delegation_rejects_previously_issued_obo_token() {
         .expect("exchange should succeed");
     let obo_token = exchange.access_token.clone();
 
-    // Sanity: the freshly-issued OBO token validates before revocation.
     identity
         .validate_token(&realm_id, &obo_token)
         .expect("OBO token must be valid before consent revocation");
@@ -245,19 +205,16 @@ async fn revoked_delegation_rejects_previously_issued_obo_token() {
     assert_eq!(grants.len(), 1, "setup: one delegation expected");
     let delegation_id = grants[0].delegation_id.clone();
 
-    // Revoke the delegation consent.
     identity
         .revoke_delegation_grant(&realm_id, &delegation_id, &user_sub)
         .expect("revoke should succeed");
 
-    // The previously-issued session-bound OBO token must now be rejected.
     let after = identity.validate_token(&realm_id, &obo_token);
     assert!(
         after.is_err(),
         "revoked delegation must invalidate the previously-issued OBO token, got: {after:?}"
     );
 
-    // And it must no longer appear in the listing (retains prior coverage).
     let grants_after = identity
         .list_delegation_grants(&realm_id, &user_sub)
         .expect("list after revoke should succeed");
@@ -267,22 +224,8 @@ async fn revoked_delegation_rejects_previously_issued_obo_token() {
     );
 }
 
-/// §4.19#5 (audit 2026-08-28): a revoked delegation's session-bound OBO token
-/// must go `active: false` on `introspect` and lose its permission on `decide`.
-///
-/// Both endpoints consulted the JTI revocation blocklist only in the
-/// `sid == "none"` branch. The OBO token from `rfc8693_token_exchange` is
-/// session-bound, so it took the session branch — which checks only that the
-/// session still exists. Revoking the delegation projects the token's `jti`
-/// into the blocklist and `validate_token` honours it, but `introspect` and
-/// `decide` did not, so a revoked delegation stayed `active: true` with live
-/// permissions on exactly the two endpoints a resource server calls.
-///
-/// An exchange without an actor token now carries no permissions (the
-/// exchanging client holds none), so `decide` denies the token before and
-/// after revocation; revocation itself is observed through `introspect`.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // role setup + exchange + before/after on two endpoints
+#[allow(clippy::too_many_lines)]
 async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
     use hearth::identity::{DecidePermissionRequest, TokenIntrospectionRequest};
     use hearth::rbac::{
@@ -296,7 +239,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
     let realm_id = make_realm(&harness);
     let user_id = make_user(identity, &realm_id);
 
-    // Give the user a real permission, which the delegation must not carry.
     let role = harness
         .rbac()
         .create_role(
@@ -323,8 +265,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
         )
         .expect("assign role");
 
-    // The MCP scope bundles `tools.invoke`, so the subject token carries the
-    // user's realm-scoped `tools.invoke`.
     harness
         .rbac()
         .reconcile_scopes(
@@ -337,10 +277,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
         .expect("bundle tools.invoke under the MCP scope");
     let scope = "mcp:tools:invoke openid";
     let subject_token = build_subject_jwt(identity, &user_id, &realm_id, scope);
-    // No actor token: the exchanging client is the actor. A client holds no
-    // RBAC permissions, and a delegated token is capped at the actor ∩
-    // subject intersection fixed at exchange (openspec/specs/rbac-model/spec.md
-    // §16), so the delegation carries none of the user's `tools.invoke`.
     let (actor_client_id, _actor_token) = make_actor_token(identity, &realm_id, scope);
     let request = Rfc8693Request {
         client_id: actor_client_id,
@@ -360,7 +296,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
         .expect("exchange should succeed")
         .access_token;
 
-    // Sanity before revocation: introspect active, decide allowed.
     let intro_before = identity
         .introspect_token(
             &realm_id,
@@ -391,7 +326,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
         "a delegated token without an actor token carries no permissions"
     );
 
-    // Revoke the delegation.
     let user_sub = user_id.to_string();
     let delegation_id = identity
         .list_delegation_grants(&realm_id, &user_sub)
@@ -402,7 +336,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
         .revoke_delegation_grant(&realm_id, &delegation_id, &user_sub)
         .expect("revoke");
 
-    // Both resource-server endpoints must now refuse the token.
     let intro_after = identity
         .introspect_token(
             &realm_id,
@@ -434,8 +367,6 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
     );
 }
 
-/// Exchanges `subject_token` once more, as a new actor client with its own
-/// actor token. Returns the onward access token.
 fn exchange_onward(
     identity: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -478,9 +409,6 @@ fn introspects_active(identity: &dyn IdentityEngine, realm_id: &RealmId, token: 
         .active
 }
 
-/// `delegated-authorization` scenario "Revoking a delegation revokes onward
-/// exchanges": a token exchanged onward from a delegated token, and one
-/// exchanged onward again from that, both die with the first delegation.
 #[tokio::test]
 async fn revoking_a_delegation_revokes_onward_exchanges() {
     let harness = common::TestHarness::in_process()
@@ -536,7 +464,6 @@ async fn revoking_a_delegation_revokes_onward_exchanges() {
     );
 }
 
-/// Revocation of another user's grant returns DelegationGrantNotFound.
 #[tokio::test]
 async fn revoke_other_users_delegation_is_not_found() {
     let harness = common::TestHarness::in_process()
@@ -568,7 +495,6 @@ async fn revoke_other_users_delegation_is_not_found() {
         .rfc8693_token_exchange(&realm_id, &request)
         .expect("exchange should succeed");
 
-    // user_a's delegation_id
     let sub_a = user_a.to_string();
     let grants = identity
         .list_delegation_grants(&realm_id, &sub_a)
@@ -576,7 +502,6 @@ async fn revoke_other_users_delegation_is_not_found() {
     assert_eq!(grants.len(), 1);
     let delegation_id = grants[0].delegation_id.clone();
 
-    // user_b tries to revoke user_a's delegation — must fail
     let sub_b = user_b.to_string();
     let err = identity
         .revoke_delegation_grant(&realm_id, &delegation_id, &sub_b)
@@ -588,7 +513,6 @@ async fn revoke_other_users_delegation_is_not_found() {
     );
 }
 
-/// Revocation idempotency — revoking twice is safe.
 #[tokio::test]
 async fn revoke_delegation_is_idempotent() {
     let harness = common::TestHarness::in_process()
@@ -625,7 +549,6 @@ async fn revoke_delegation_is_idempotent() {
         .expect("list should succeed");
     let delegation_id = grants[0].delegation_id.clone();
 
-    // Precondition: the grant is present (listing excludes revoked grants).
     assert!(
         grants.iter().any(|g| g.delegation_id == delegation_id),
         "grant must be present before revocation"
@@ -635,9 +558,6 @@ async fn revoke_delegation_is_idempotent() {
         .revoke_delegation_grant(&realm_id, &delegation_id, &user_sub)
         .expect("first revoke should succeed");
 
-    // After the first revoke the grant is gone: idempotency is proven by
-    // observing the grant transition present -> absent, not merely by the
-    // second call returning Ok (which would also hold if revoke were a no-op).
     let after_first = identity
         .list_delegation_grants(&realm_id, &user_sub)
         .expect("list after first revoke");
@@ -646,7 +566,6 @@ async fn revoke_delegation_is_idempotent() {
         "grant must be absent after the first revoke"
     );
 
-    // Second revoke — idempotent (grant already absent, must still succeed).
     identity
         .revoke_delegation_grant(&realm_id, &delegation_id, &user_sub)
         .expect("second revoke should be idempotent");
@@ -662,7 +581,6 @@ async fn revoke_delegation_is_idempotent() {
     );
 }
 
-/// Empty sub returns empty list without error.
 #[tokio::test]
 async fn list_delegation_grants_empty_for_new_user() {
     let harness = common::TestHarness::in_process()

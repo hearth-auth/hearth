@@ -1,13 +1,3 @@
-//! scope-trim-trusted-core, group 10: the abuse extras are removed — IP
-//! reputation (P-2), bot signals (P-3), email reputation (P-5) and the A-17
-//! login tarpit.
-//!
-//! A-17 is now met by removal: an operator who tries to switch the tarpit
-//! back on is refused at startup, not silently ignored. The guards that stay
-//! — the per-IP and per-account limiters, the CAPTCHA challenge (A-16), the
-//! outbound volume shield (A-4) and the cross-realm cap (A-50) — keep their
-//! own suites.
-
 use hearth::config::{Config, ConfigError};
 
 const REMOVED: &[(&str, &str)] = &[
@@ -39,8 +29,6 @@ fn assert_names_removed(err: &ConfigError, key: &str) {
     assert!(msg.contains("3.0.0"), "{key}: {msg}");
 }
 
-/// A-17 adversarial: enabling the removed tarpit, or any removed reputation
-/// or bot-signal provider, stops the checked loader.
 #[test]
 fn a17_removed_abuse_keys_stop_the_checked_loader() {
     for (yaml, key) in REMOVED {
@@ -49,7 +37,6 @@ fn a17_removed_abuse_keys_stop_the_checked_loader() {
     }
 }
 
-/// The `--dev` loader refuses the same keys.
 #[test]
 fn a17_removed_abuse_keys_stop_the_dev_loader() {
     for (yaml, key) in REMOVED {
@@ -58,7 +45,6 @@ fn a17_removed_abuse_keys_stop_the_dev_loader() {
     }
 }
 
-/// Control: the kept guards still parse.
 #[test]
 fn kept_abuse_guards_still_parse() {
     let yaml = "security:\n  outbound_volume_shield:\n    enabled: true\n  \

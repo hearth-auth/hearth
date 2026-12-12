@@ -1,13 +1,3 @@
-//! `POST /realms/{realm}/introspect` and `/revoke` must require client
-//! authentication and the RFC 7662 audience restriction, exactly like their
-//! header-form twins (audit 2026-08-28 §4.1#3, §4.19#2, §4.22#1, §4.25#1).
-//!
-//! Before the fix the realm-scoped routes read no client credentials at all:
-//! an anonymous internet caller got `active: true` with the subject from
-//! introspect, and could destroy a session through revoke. The introspect
-//! response also omitted `active` on the negative answer (§4.1#4) because it
-//! serialized through proto3, which drops `false` defaults.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -15,7 +5,6 @@ use hearth::identity::{ClientCredentialsRequest, CreateRealmRequest, RegisterCli
 
 const CLIENT_SECRET: &str = "realm-introspect-secret-1!";
 
-/// Creates a realm and returns `(name, id)`.
 fn make_realm(h: &common::TestHarness) -> (String, RealmId) {
     let name = format!("intro-auth-{}", uuid::Uuid::new_v4());
     let realm = h
@@ -28,7 +17,6 @@ fn make_realm(h: &common::TestHarness) -> (String, RealmId) {
     (name, realm.id().clone())
 }
 
-/// Registers a confidential client and returns its ID string.
 fn register_client(h: &common::TestHarness, realm: &RealmId, name: &str) -> String {
     h.identity()
         .register_client(
@@ -49,9 +37,7 @@ fn register_client(h: &common::TestHarness, realm: &RealmId, name: &str) -> Stri
         .to_string()
 }
 
-/// Mints a client-credentials access token for `client_id`.
 fn mint_token(h: &common::TestHarness, realm: &RealmId, client_id: &str) -> String {
-    // The scope registry refuses a scope the realm does not define.
     h.declare_scopes(realm, &["read"]);
     h.identity()
         .client_credentials_token(
@@ -71,8 +57,6 @@ fn mint_token(h: &common::TestHarness, realm: &RealmId, client_id: &str) -> Stri
         .to_string()
 }
 
-/// An anonymous introspection must be refused — not answer `active: true`
-/// with the subject.
 #[tokio::test]
 async fn realm_introspect_refuses_anonymous_caller() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -95,7 +79,6 @@ async fn realm_introspect_refuses_anonymous_caller() {
     );
 }
 
-/// An anonymous revocation must be refused, and the token must stay valid.
 #[tokio::test]
 async fn realm_revoke_refuses_anonymous_caller() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -116,7 +99,6 @@ async fn realm_revoke_refuses_anonymous_caller() {
         "anonymous revocation must be refused (audit §4.1#3)"
     );
 
-    // The token must have survived the anonymous attempt.
     let introspect = h
         .identity()
         .introspect_token(
@@ -134,8 +116,6 @@ async fn realm_revoke_refuses_anonymous_caller() {
     );
 }
 
-/// The authenticated owner can introspect its own token, and the negative
-/// response carries an explicit `active: false` (RFC 7662 §2.2, audit §4.1#4).
 #[tokio::test]
 async fn realm_introspect_authenticated_owner_and_explicit_negative() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -185,8 +165,6 @@ async fn realm_introspect_authenticated_owner_and_explicit_negative() {
     );
 }
 
-/// RFC 7662 §2 audience restriction: client B may not introspect a
-/// machine-to-machine token minted for client A.
 #[tokio::test]
 async fn realm_introspect_enforces_audience_restriction() {
     let h = common::TestHarness::server().await.expect("server harness");

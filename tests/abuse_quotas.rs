@@ -1,12 +1,3 @@
-//! Tests for A-24 (per-realm resource quotas) and A-25 (audit auto-retention
-//! max_rows backstop).
-//!
-//! D-4 taxonomy: unit (config serde + count), integration (quota enforcement
-//! on create), adversarial (exact-limit boundary, fail-closed, bypass attempt).
-//!
-//! Plan sections §3.25 (A-24) and §3.26 (A-25) from
-//! `openspec/specs/abuse-prevention/spec.md`.
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -16,10 +7,6 @@ use hearth::identity::{
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, IdentityError, RealmConfig,
     RealmQuotaConfig, RegisterClientRequest, SessionContext, User,
 };
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn unique_email(tag: &str) -> String {
     format!("{tag}-{}@quota-test.invalid", uuid::Uuid::new_v4())
@@ -52,11 +39,6 @@ fn realm_with_quota(h: &common::TestHarness, quota: RealmQuotaConfig) -> hearth:
         .clone()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Unit: config types
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A `RealmQuotaConfig` with all `None` fields round-trips through JSON.
 #[test]
 fn quota_config_default_roundtrip() {
     let cfg = RealmQuotaConfig::default();
@@ -65,7 +47,6 @@ fn quota_config_default_roundtrip() {
     assert_eq!(cfg, back);
 }
 
-/// A fully-populated `RealmQuotaConfig` round-trips through JSON.
 #[test]
 fn quota_config_populated_roundtrip() {
     let cfg = RealmQuotaConfig {
@@ -75,14 +56,13 @@ fn quota_config_populated_roundtrip() {
         max_agents: Some(20),
         max_sessions: Some(5000),
         max_audit_rows: Some(100_000),
-        max_disk_bytes: Some(1_073_741_824), // 1 GiB
+        max_disk_bytes: Some(1_073_741_824),
     };
     let json = serde_json::to_string(&cfg).expect("serialize");
     let back: RealmQuotaConfig = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(cfg, back);
 }
 
-/// `RealmConfig` with a `quotas` field round-trips cleanly.
 #[test]
 fn realm_config_quotas_field_roundtrip() {
     let config = RealmConfig {
@@ -100,10 +80,8 @@ fn realm_config_quotas_field_roundtrip() {
     );
 }
 
-/// Legacy `RealmConfig` JSON without a `quotas` field deserializes to `None`.
 #[test]
 fn realm_config_missing_quotas_deserializes_to_none() {
-    // Minimal valid RealmConfig JSON that has no `quotas` key.
     let legacy = "{}";
     let config: RealmConfig = serde_json::from_str(legacy).expect("deserialize");
     assert!(
@@ -112,7 +90,6 @@ fn realm_config_missing_quotas_deserializes_to_none() {
     );
 }
 
-/// `AuditRetentionConfig` with `max_rows` round-trips through JSON.
 #[test]
 fn audit_retention_max_rows_roundtrip() {
     let cfg = AuditRetentionConfig {
@@ -125,7 +102,6 @@ fn audit_retention_max_rows_roundtrip() {
     assert_eq!(cfg.max_rows, back.max_rows);
 }
 
-/// Legacy `AuditRetentionConfig` without `max_rows` deserializes to `None`.
 #[test]
 fn audit_retention_legacy_missing_max_rows() {
     let legacy = r#"{"retention_days": 90}"#;
@@ -134,12 +110,6 @@ fn audit_retention_legacy_missing_max_rows() {
     assert!(cfg.max_rows.is_none(), "max_rows must default to None");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration: A-24 user quota
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Creating users up to the limit succeeds; the next create fails with
-/// `QuotaExceeded` naming the "users" resource.
 #[tokio::test]
 async fn a24_user_quota_enforced() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -179,20 +149,15 @@ async fn a24_user_quota_enforced() {
     );
 }
 
-/// Without a quota, user creates are unlimited.
 #[tokio::test]
 async fn a24_no_quota_unlimited_users() {
     let harness = common::TestHarness::in_process().await.expect("setup");
-    // TestHarness::create_realm() sets no quota.
     let realm = harness.create_realm();
 
     for i in 0..10 {
         create_user(&harness, &realm, i);
     }
 
-    // Assert against production output (not just "no panic"): all 10 users must
-    // be persisted and countable via list_users. A regression that silently
-    // capped creates would show a total < 10 here.
     let listed = harness
         .identity()
         .list_users(&realm, &hearth::core::PageRequest::new(0, 50))
@@ -204,11 +169,6 @@ async fn a24_no_quota_unlimited_users() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration: A-24 org quota
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Org quota blocks create once the limit is reached.
 #[tokio::test]
 async fn a24_org_quota_enforced() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -261,11 +221,6 @@ async fn a24_org_quota_enforced() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration: A-24 client quota
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Client quota blocks registration once the limit is reached.
 #[tokio::test]
 async fn a24_client_quota_enforced() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -320,11 +275,6 @@ async fn a24_client_quota_enforced() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration: A-24 session quota
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Realm-wide session quota blocks new sessions once the limit is reached.
 #[tokio::test]
 async fn a24_session_quota_enforced() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -336,7 +286,6 @@ async fn a24_session_quota_enforced() {
         },
     );
 
-    // Two different users — first fills the realm quota, second is rejected.
     let user_a = create_user(&harness, &realm, 1);
     let user_b = create_user(&harness, &realm, 2);
 
@@ -375,12 +324,6 @@ async fn a24_session_quota_enforced() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Integration: A-25 audit count_events + prune_oldest
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// `count_events` returns a stable count for a fresh realm (may include
-/// realm-creation audit events, but must not grow without appends).
 #[tokio::test]
 async fn a25_count_events_stable_without_appends() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -399,7 +342,6 @@ async fn a25_count_events_stable_without_appends() {
     );
 }
 
-/// `count_events` accurately tracks appended events.
 #[tokio::test]
 async fn a25_count_events_tracks_appends() {
     use hearth::audit::{AuditAction, CreateAuditEvent};
@@ -430,7 +372,6 @@ async fn a25_count_events_tracks_appends() {
     );
 }
 
-/// `prune_oldest` removes exactly the requested number of oldest events.
 #[tokio::test]
 async fn a25_prune_oldest_removes_n_events() {
     use hearth::audit::{AuditAction, CreateAuditEvent};
@@ -466,7 +407,6 @@ async fn a25_prune_oldest_removes_n_events() {
     assert_eq!(remaining, total - 4, "remaining must be total minus pruned");
 }
 
-/// `prune_oldest` with n > total events deletes all events and returns actual count.
 #[tokio::test]
 async fn a25_prune_oldest_capped_at_total() {
     use hearth::audit::{AuditAction, CreateAuditEvent};
@@ -492,7 +432,6 @@ async fn a25_prune_oldest_capped_at_total() {
     let total = harness.audit().count_events(&realm).expect("total");
     assert_eq!(total, initial + 3);
 
-    // Ask to prune more than exist — must cap at actual total.
     let deleted = harness
         .audit()
         .prune_oldest(&realm, 1_000_000)
@@ -506,7 +445,6 @@ async fn a25_prune_oldest_capped_at_total() {
     assert_eq!(remaining, 0, "no events must remain after prune_oldest(1M)");
 }
 
-/// Simulates the max_rows backstop: append events, then prune oldest excess.
 #[tokio::test]
 async fn a25_max_rows_backstop_simulation() {
     use hearth::audit::{AuditAction, CreateAuditEvent};
@@ -553,12 +491,6 @@ async fn a25_max_rows_backstop_simulation() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Adversarial: exact boundary and quota metadata
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// The error carries the correct limit and current values so callers can
-/// surface them to operators.
 #[tokio::test]
 async fn a24_quota_error_carries_metadata() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -598,7 +530,6 @@ async fn a24_quota_error_carries_metadata() {
     }
 }
 
-/// Zero quota (limit=0) blocks all creates immediately.
 #[tokio::test]
 async fn a24_adversarial_zero_quota_blocks_all() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -635,23 +566,20 @@ async fn a24_adversarial_zero_quota_blocks_all() {
     );
 }
 
-/// Quota on one resource does not block creates of a different resource.
 #[tokio::test]
 async fn a24_quota_isolation_across_resources() {
     let harness = common::TestHarness::in_process().await.expect("setup");
     let realm = realm_with_quota(
         &harness,
         RealmQuotaConfig {
-            max_orgs: Some(0), // orgs blocked
-            max_users: None,   // users unlimited
+            max_orgs: Some(0),
+            max_users: None,
             ..RealmQuotaConfig::default()
         },
     );
 
-    // Users can still be created.
     create_user(&harness, &realm, 1);
 
-    // Orgs are blocked.
     let err = harness
         .identity()
         .create_organization(
@@ -678,12 +606,6 @@ async fn a24_quota_isolation_across_resources() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Regression (#630): the documented quota block loads from hearth.yaml
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A production `hearth.yaml` (it passes the checked loader) with `extra`
-/// appended at the top level.
 fn prod_yaml(extra: &str) -> String {
     format!(
         "server:\n  trust_forwarded_proto: true\n  trusted_proxies: [\"127.0.0.1\"]\n\
@@ -695,9 +617,6 @@ fn prod_yaml(extra: &str) -> String {
     )
 }
 
-/// Scenario "Regression — documented quota block loads": the production loader
-/// accepts `realms.<name>.quotas`, every key reaches the realm config, and the
-/// eleventh user create fails with `HEARTH_QUOTA_EXCEEDED`.
 #[tokio::test]
 async fn a24_documented_quota_block_loads_from_yaml() {
     let config = hearth::config::Config::from_yaml_str(&prod_yaml(
@@ -761,8 +680,6 @@ async fn a24_documented_quota_block_loads_from_yaml() {
     assert_eq!(err.wire_error_code(), Some("HEARTH_QUOTA_EXCEEDED"));
 }
 
-/// A quota key that is not in the documented set refuses to load, as every
-/// other misspelt `hearth.yaml` key does.
 #[test]
 fn a24_a_misspelt_quota_key_is_refused() {
     let err = hearth::config::Config::from_yaml_str(&prod_yaml(
@@ -775,12 +692,6 @@ fn a24_a_misspelt_quota_key_is_refused() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// #630: the quota count reads keys, not values
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Storage that refuses a value scan of the whole user prefix (the scan a
-/// quota count does when it reads every user record) and serves key walks.
 struct UserValueScanRefused {
     inner: std::sync::Arc<hearth::storage::EmbeddedStorageEngine>,
 }
@@ -860,9 +771,6 @@ impl hearth::storage::StorageEngine for UserValueScanRefused {
     }
 }
 
-/// The user quota counts the realm's user keys without reading a user record:
-/// with a value scan of the user prefix refused, users below the limit are
-/// still created, and the create at the limit still fails.
 #[test]
 fn a24_the_user_quota_counts_keys_without_reading_values() {
     use std::sync::Arc;

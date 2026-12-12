@@ -1,24 +1,3 @@
-//! CSRF coverage for the `/ui/admin` mutations that previously accepted the
-//! session cookie alone (production-readiness task 11.1, audit §4.23#1a).
-//!
-//! Each route below is reachable by a top-level form POST from a
-//! same-registrable-domain sibling host: the browser attaches
-//! `hearth_ui_session` and `hearth_ui_csrf` automatically, and the attacker
-//! cannot read the CSRF cookie but can force the request. Every one of them
-//! MUST therefore verify a `_csrf` form field (or an `X-CSRF-Token` header
-//! for the bodyless API routes) against the session's CSRF cookie.
-//!
-//! Routes covered:
-//! - `POST /ui/admin/realms/{realm}/users/{id}/reset-password`
-//! - `POST /ui/admin/realms/{realm}/users/{id}/disable-mfa`
-//! - `POST /ui/admin/realms/{realm}/users/{id}/reset-mfa-codes`
-//! - `POST /ui/admin/realms/{realm}/users/{id}/sessions/{sid}/revoke`
-//! - `POST /ui/admin/realms/{realm}/users/{id}/webauthn/{cred}/revoke`
-//! - `POST /ui/admin/realms/{realm}/audit/verify`
-//! - `POST /ui/admin/api/realms/{realm}/audit/prune`
-//! - `POST /ui/admin/api/config/reload`
-//! - `POST /ui/admin/settings/editor/preview`
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -61,7 +40,7 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-#[allow(clippy::too_many_lines)] // mirrors the shared admin-UI rig
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -203,8 +182,6 @@ fn admin_cookie(rig: &Rig) -> String {
     )
 }
 
-/// Every mutation reachable by a cross-site top-level form POST, with the
-/// form body an attacker could supply (no readable CSRF token).
 fn form_routes(rig: &Rig) -> Vec<String> {
     let realm = &rig.tenant_realm_name;
     let uid = rig.tenant_user_id.as_uuid();
@@ -219,8 +196,6 @@ fn form_routes(rig: &Rig) -> Vec<String> {
     ]
 }
 
-/// Bodyless API mutations on the `/ui` router. A cross-site form POST cannot
-/// set `X-CSRF-Token`, so these MUST require that header.
 fn header_routes(rig: &Rig) -> Vec<String> {
     let realm = &rig.tenant_realm_name;
     vec![
@@ -262,8 +237,6 @@ async fn post_with_csrf_header(rig: &Rig, uri: &str, token: Option<&str>) -> Sta
         .status()
 }
 
-/// A cross-site form POST carrying the session and CSRF cookies but no
-/// `_csrf` field is refused with 403 on every admin mutation.
 #[tokio::test]
 async fn form_mutations_without_csrf_field_are_forbidden() {
     let rig = build_rig();
@@ -277,8 +250,6 @@ async fn form_mutations_without_csrf_field_are_forbidden() {
     }
 }
 
-/// A guessed `_csrf` value is refused too — the token is unguessable, so a
-/// wrong one must not pass.
 #[tokio::test]
 async fn form_mutations_with_wrong_csrf_field_are_forbidden() {
     let rig = build_rig();
@@ -292,8 +263,6 @@ async fn form_mutations_with_wrong_csrf_field_are_forbidden() {
     }
 }
 
-/// The same-origin admin console supplies the matching `_csrf` field, so the
-/// guard must not break the real UI: the request gets past the CSRF check.
 #[tokio::test]
 async fn form_mutations_with_matching_csrf_field_pass_the_guard() {
     let rig = build_rig();
@@ -307,8 +276,6 @@ async fn form_mutations_with_matching_csrf_field_pass_the_guard() {
     }
 }
 
-/// The bodyless API mutations refuse a request with no `X-CSRF-Token` header,
-/// which is exactly the shape a cross-site form POST can produce.
 #[tokio::test]
 async fn api_mutations_without_csrf_header_are_forbidden() {
     let rig = build_rig();
@@ -322,7 +289,6 @@ async fn api_mutations_without_csrf_header_are_forbidden() {
     }
 }
 
-/// A wrong `X-CSRF-Token` header is refused.
 #[tokio::test]
 async fn api_mutations_with_wrong_csrf_header_are_forbidden() {
     let rig = build_rig();
@@ -336,7 +302,6 @@ async fn api_mutations_with_wrong_csrf_header_are_forbidden() {
     }
 }
 
-/// The console's own fetch calls send the matching header and still work.
 #[tokio::test]
 async fn api_mutations_with_matching_csrf_header_pass_the_guard() {
     let rig = build_rig();

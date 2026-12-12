@@ -1,12 +1,3 @@
-//! RFC 7009 revocation must not persist the presented bearer token.
-//!
-//! Audit 2026-08-28 §4.16#9 (MEDIUM): `revoke_token` recorded the raw token
-//! string as the audit event's `resource_id`. The audit log is durable, is
-//! exported to CSV from the admin console, and is readable by every realm
-//! admin — so a still-valid access token sat there as a replayable credential
-//! at rest. The event must reference the token by a non-reversible
-//! identifier instead (its `jti`, else a truncated SHA-256 digest).
-
 mod common;
 
 use common::TestHarness;
@@ -27,8 +18,6 @@ async fn create_test_realm(harness: &TestHarness) -> RealmId {
     realm.id().clone()
 }
 
-/// The `SessionRevoked` event written by `POST /revoke` must not contain the
-/// token string anywhere in the persisted record.
 #[tokio::test]
 async fn revoke_audit_record_never_contains_the_raw_token() {
     let harness = TestHarness::in_process().await.expect("harness");
@@ -84,9 +73,6 @@ async fn revoke_audit_record_never_contains_the_raw_token() {
         "revocation must still write a SessionRevoked audit event for resource_type=token"
     );
 
-    // The token has three dot-separated JWT segments; the signature segment
-    // alone is enough to replay it, so assert on the whole string *and* on
-    // the payload/signature segments individually.
     let segments: Vec<&str> = access_token.split('.').collect();
     assert_eq!(segments.len(), 3, "access token must be a compact JWT");
 
@@ -111,8 +97,6 @@ async fn revoke_audit_record_never_contains_the_raw_token() {
     }
 }
 
-/// The replacement identifier must be *stable* — revoking the same token
-/// twice references it the same way, so operators can still correlate.
 #[tokio::test]
 async fn revoke_audit_reference_is_stable_and_opaque() {
     let harness = TestHarness::in_process().await.expect("harness");

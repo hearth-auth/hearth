@@ -1,9 +1,3 @@
-//! Integration tests for SSRF guard on the `/ui/admin/realms/{realm}/webhooks/test-ping`
-//! endpoint (HEA-1673 / HEA-SEC-05).
-//!
-//! Regression suite: the handler must reject cloud-metadata and private-network
-//! URLs with HTTP 422 and must allow properly formed `https://` URLs through.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -165,9 +159,6 @@ fn admin_cookie(rig: &TestRig) -> String {
     mac.update(b"|");
     mac.update(admin_realm.as_uuid().as_bytes());
     let tag = data_encoding::BASE64URL_NOPAD.encode(&mac.finalize().into_bytes());
-    // Task 21.2 gave the JSON-only `/ui/admin` mutations a CSRF check, and
-    // `test-ping` is one of them. The double-submit pair is a
-    // `hearth_ui_csrf` cookie plus a matching `x-csrf-token` header.
     format!(
         "hearth_ui_session={}.{}.{}; hearth_ui_csrf={CSRF}",
         rig.admin_session_id.as_uuid(),
@@ -176,7 +167,6 @@ fn admin_cookie(rig: &TestRig) -> String {
     )
 }
 
-/// Double-submit CSRF token shared by the cookie and the header.
 const CSRF: &str = "webhook-test-ping-csrf-token";
 
 async fn post_test_ping(rig: &TestRig, json_body: &str) -> (StatusCode, serde_json::Value) {
@@ -206,7 +196,6 @@ async fn post_test_ping(rig: &TestRig, json_body: &str) -> (StatusCode, serde_js
     (status, json)
 }
 
-/// AWS/GCP/Azure instance-metadata IP must be rejected with 422.
 #[tokio::test]
 async fn test_ping_rejects_cloud_metadata_ip() {
     let rig = build_rig();
@@ -227,7 +216,6 @@ async fn test_ping_rejects_cloud_metadata_ip() {
     );
 }
 
-/// Plain `http://` scheme must be rejected with 422 even for a public hostname.
 #[tokio::test]
 async fn test_ping_rejects_http_scheme() {
     let rig = build_rig();
@@ -244,17 +232,9 @@ async fn test_ping_rejects_http_scheme() {
     );
 }
 
-/// A well-formed `https://` URL with a publicly-routable destination must NOT
-/// be rejected by the SSRF guard (HTTP 200). The actual delivery may fail
-/// (connection error) but that is a separate concern from the guard.
-///
-/// Uses an IP literal with a closed port so no DNS is required and the
-/// connection fails quickly without hanging the test suite.
 #[tokio::test]
 async fn test_ping_allows_valid_https_url() {
     let rig = build_rig();
-    // 1.1.1.1 is a public Cloudflare IP; port 9999 is almost certainly closed
-    // so ureq fails with connection-refused immediately — no long timeout.
     let (status, _body) = post_test_ping(&rig, r#"{"url": "https://1.1.1.1:9999/hook"}"#).await;
 
     assert_eq!(

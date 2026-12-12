@@ -1,14 +1,3 @@
-//! §4.17#2 (audit 2026-08-28): the browser login form must be rate-shaped so a
-//! flood of password submissions cannot drive unbounded pre-auth Argon2id work.
-//!
-//! The form runs its Argon2id verify inside the shared process-global KDF
-//! admission gate. This test pins that wiring: with the gate saturated (its
-//! sole permit held), a `POST /ui/login` is **shed** with `503 + Retry-After`
-//! rather than running an ungated hash — and the shed lifts once the permit
-//! frees, proving the 503 came from the gate and not an unrelated failure.
-//!
-//! Red against a login handler that runs `verify_password` outside the gate.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -115,9 +104,6 @@ async fn post_login(app: &axum::Router, body: &str) -> (StatusCode, HeaderMap) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn login_form_is_shed_when_kdf_gate_is_saturated() {
-    // Install a 1-permit gate before anything touches `gate()`. First call wins
-    // the process-global OnceLock; nextest isolates this test in its own process
-    // so the tiny bound is deterministic.
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
@@ -130,8 +116,6 @@ async fn login_form_is_shed_when_kdf_gate_is_saturated() {
 
     let app = build_rig();
 
-    // Hold the sole permit. The signal fires from inside the gated closure —
-    // after the permit is acquired — so once received the gate is saturated.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
@@ -144,8 +128,6 @@ async fn login_form_is_shed_when_kdf_gate_is_saturated() {
     });
     rx.await.expect("holder acquired the only permit");
 
-    // A login submission (dev-mode CSRF bypass; single request so the per-IP
-    // limiter, which runs pre-gate, does not trip) must be shed by the gate.
     let body = "email=victim@example.test&password=correcthorsebattery";
     let (status, headers) = post_login(&app, body).await;
     assert_eq!(
@@ -159,8 +141,6 @@ async fn login_form_is_shed_when_kdf_gate_is_saturated() {
         "a shed login must carry a Retry-After header"
     );
 
-    // Release the permit; the same submission must no longer 503 — proving the
-    // shed came from the gate, not an unrelated failure.
     drop(release);
     holder.await.expect("holder task joins");
     let (status_free, _) = post_login(&app, body).await;

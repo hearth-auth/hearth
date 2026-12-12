@@ -1,13 +1,3 @@
-//! RP-initiated logout ends the Hearth browser session, and it sends the
-//! browser somewhere useful (change `logout-ends-sso-session`).
-//!
-//! The ID token's `sid` names the token session that the code exchange
-//! opened, not the browser session that signed the user in. Logout revoked
-//! the token session only, so the next `/authorize` signed the user in again
-//! without a prompt. The redirect was also dropped unless the request carried
-//! `client_id`, which most relying-party libraries do not send, and a browser
-//! then ended on `{"message":"logged out"}`.
-
 #[path = "support/browser.rs"]
 mod browser;
 
@@ -41,9 +31,7 @@ const FCL_URI: &str = "https://app.example.com/fcl";
 const VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 
 struct Rig {
-    /// The browser UI (`/ui/...`).
     ui: axum::Router,
-    /// The JSON and OIDC API (`/end_session`, `/realms/{realm}/end_session`).
     api: axum::Router,
     identity: Arc<dyn IdentityEngine>,
     realm_id: RealmId,
@@ -137,8 +125,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// A first-party client with no consent step and [`SIGNED_OUT`] as its
-/// registered post-logout redirect URI.
 fn register_client(identity: &dyn IdentityEngine, realm: &RealmId) -> OAuthClient {
     let client = identity
         .register_client(
@@ -169,7 +155,6 @@ fn register_client(identity: &dyn IdentityEngine, realm: &RealmId) -> OAuthClien
     client
 }
 
-/// A browser signed in to the UI, and the ID of its session.
 fn signed_in(rig: &Rig) -> (Browser, SessionId) {
     let session = rig
         .identity
@@ -229,8 +214,6 @@ fn exchange(rig: &Rig, code: String) -> OidcTokenResponse {
         .expect("exchange")
 }
 
-/// Runs the browser authorization, exchanges the code, and returns the ID
-/// token.
 async fn sign_in_to_the_client(rig: &Rig, browser: &mut Browser) -> String {
     sign_in_for_tokens(rig, browser)
         .await
@@ -238,7 +221,6 @@ async fn sign_in_to_the_client(rig: &Rig, browser: &mut Browser) -> String {
         .to_string()
 }
 
-/// Runs the browser authorization and exchanges the code.
 async fn sign_in_for_tokens(rig: &Rig, browser: &mut Browser) -> OidcTokenResponse {
     let resp = browser.get(&authorize_uri(rig)).await;
     let next = location(&resp).expect("authorize redirects");
@@ -252,7 +234,6 @@ async fn sign_in_for_tokens(rig: &Rig, browser: &mut Browser) -> OidcTokenRespon
     exchange(rig, code)
 }
 
-/// Calls an end-session endpoint with these query parameters.
 async fn end_session(
     rig: &Rig,
     realm_path: bool,
@@ -318,10 +299,6 @@ async fn a_back_end_logout_ends_the_browser_session() {
     );
 }
 
-/// A client can mint a code with its own access token (JSON `/authorize`).
-/// The new token session links to the browser session at the top, not to
-/// the token session behind the bearer, so logout still ends the browser
-/// session.
 #[tokio::test]
 async fn a_code_minted_with_a_bearer_token_links_to_the_browser_session() {
     let rig = build_rig();

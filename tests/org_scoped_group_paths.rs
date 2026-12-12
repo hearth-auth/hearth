@@ -1,9 +1,3 @@
-//! Integration tests for HEA-909: org-scoped group paths in OIDC token claims.
-//!
-//! Verifies that tokens issued in an organization context carry both:
-//! - `groups`: flat RBAC group slugs (backward compat)
-//! - `org_groups`: `/org-slug/group-name` paths for multi-org tenancy
-
 mod common;
 
 use hearth::identity::{
@@ -15,15 +9,12 @@ use hearth::rbac::{
 };
 use std::collections::BTreeSet;
 
-// ===== Integration Scenario: tokens in org context carry org-scoped group paths =====
-
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 async fn org_context_token_emits_org_groups_paths() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
 
-    // Create an organization with a known slug.
     let org = h
         .identity()
         .create_organization(
@@ -38,7 +29,6 @@ async fn org_context_token_emits_org_groups_paths() {
         )
         .expect("create org");
 
-    // Create a user and put them in two RBAC groups.
     let user = h
         .identity()
         .create_user(
@@ -92,8 +82,6 @@ async fn org_context_token_emits_org_groups_paths() {
         )
         .expect("add to devs");
 
-    // Attach a role so permissions resolve (not strictly required for this test,
-    // but makes the group membership show up in resolved.groups).
     let role = h
         .rbac()
         .create_role(
@@ -124,7 +112,6 @@ async fn org_context_token_emits_org_groups_paths() {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("create session");
 
-    // Issue token WITHOUT org context — org_groups must be absent.
     let pair_no_org = h
         .identity()
         .issue_tokens_with_context(
@@ -150,7 +137,6 @@ async fn org_context_token_emits_org_groups_paths() {
         "flat groups must still be present without org context"
     );
 
-    // Issue token WITH org context — org_groups must carry /org-slug/group-name paths.
     let pair_with_org = h
         .identity()
         .issue_tokens_with_context(
@@ -172,7 +158,6 @@ async fn org_context_token_emits_org_groups_paths() {
         .validate_token(&realm, pair_with_org.access_token())
         .expect("validate org token");
 
-    // Flat groups unchanged (backward compat).
     assert!(
         claims.groups.contains(&"admins".to_string()),
         "flat groups must still contain 'admins'; got: {:?}",
@@ -184,7 +169,6 @@ async fn org_context_token_emits_org_groups_paths() {
         claims.groups
     );
 
-    // Org-scoped paths present.
     assert!(
         claims.org_groups.contains(&"/acme-corp/admins".to_string()),
         "org_groups must contain '/acme-corp/admins'; got: {:?}",
@@ -198,15 +182,12 @@ async fn org_context_token_emits_org_groups_paths() {
         claims.org_groups
     );
 
-    // org_groups count matches groups count.
     assert_eq!(
         claims.groups.len(),
         claims.org_groups.len(),
         "org_groups and groups must have the same cardinality"
     );
 }
-
-// ===== Flat groups preserved for non-org tokens (backward compat) =====
 
 #[tokio::test]
 async fn non_org_token_has_no_org_groups() {

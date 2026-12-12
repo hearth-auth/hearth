@@ -1,20 +1,3 @@
-//! RFC 9449 §5.2 `dpop_bound_access_tokens`: a client registered with the
-//! flag gets tokens only against a DPoP proof, on every grant.
-//!
-//! This replaces the FAPI 2.0 gate removed in 3.0.0 (scope-trim-trusted-core,
-//! group 9): what used to be "a FAPI client or realm without DPoP is refused"
-//! is now "a `dpop_bound_access_tokens` client without DPoP is refused with
-//! `InvalidDPopProof`". Each grant is pinned here with its control — the same
-//! client with a proof gets a token bound to that key (`cnf.jkt`):
-//!
-//! - authorization code;
-//! - refresh token (including a family issued before the flag was set);
-//! - JWT bearer (RFC 7523) — the refusal leaves the assertion unspent;
-//! - device code (RFC 8628) — the refusal leaves the approved code redeemable.
-//!
-//! `client_credentials` is pinned in `tests/fapi_jarm_removed.rs` and
-//! `tests/abuse_dpop_act.rs` (A-38a).
-
 mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,7 +13,6 @@ use hearth::identity::{
 
 const REDIRECT_URI: &str = "https://app.example.com/callback";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-/// S256 of [`PKCE_VERIFIER`] (RFC 7636 Appendix B).
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SECRET: &str = "dpop-bound-client-secret-0123456789";
 const JKT: &str = "dpop-bound-client-thumbprint-A";
@@ -54,7 +36,6 @@ async fn env() -> Env {
         .expect("create realm")
         .id()
         .clone();
-    // The scope registry refuses a scope the realm does not define.
     h.declare_scopes(&realm, &["read"]);
     let user = h
         .identity()
@@ -92,7 +73,6 @@ fn assert_bound(h: &common::TestHarness, realm: &RealmId, access_token: &str, wh
 }
 
 impl Env {
-    /// A confidential authorization-code client with the refresh grant.
     fn code_client(&self, dpop_bound: bool) -> ClientId {
         self.h
             .identity()
@@ -181,8 +161,6 @@ impl Env {
     }
 }
 
-// ── authorization code ───────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn authorization_code_without_a_proof_is_refused() {
     let env = env().await;
@@ -208,7 +186,6 @@ async fn authorization_code_with_a_proof_gets_a_bound_token() {
     );
 }
 
-/// Control: a client without the flag still redeems a code without a proof.
 #[tokio::test]
 async fn authorization_code_without_the_flag_stays_bearer() {
     let env = env().await;
@@ -220,11 +197,6 @@ async fn authorization_code_without_the_flag_stays_bearer() {
     assert!(claims.cnf.is_none(), "no proof, no binding");
 }
 
-// ── refresh token ────────────────────────────────────────────────────────────
-
-/// A family issued as Bearer before the client was flagged no longer
-/// refreshes without a proof once the flag is set; with a proof it does, and
-/// the new access token is bound.
 #[tokio::test]
 async fn refresh_without_a_proof_is_refused_once_the_client_is_flagged() {
     let env = env().await;
@@ -277,8 +249,6 @@ async fn refresh_without_a_proof_is_refused_once_the_client_is_flagged() {
     );
 }
 
-/// A family bound at issuance refreshes with the same key, and the refreshed
-/// access token carries `cnf.jkt` (RFC 9449 §5, §7).
 #[tokio::test]
 async fn refresh_with_the_bound_proof_gets_a_bound_token() {
     let env = env().await;
@@ -307,8 +277,6 @@ async fn refresh_with_the_bound_proof_gets_a_bound_token() {
     );
 }
 
-/// Control: a client without the flag refreshes a Bearer family without a
-/// proof.
 #[tokio::test]
 async fn refresh_without_the_flag_stays_bearer() {
     let env = env().await;
@@ -332,8 +300,6 @@ async fn refresh_without_the_flag_stays_bearer() {
     let claims = decode_claims_unverified(refreshed.access_token()).expect("decode");
     assert!(claims.cnf.is_none(), "no proof, no binding");
 }
-
-// ── JWT bearer (RFC 7523) ────────────────────────────────────────────────────
 
 fn realm_issuer(h: &common::TestHarness, realm: &RealmId) -> String {
     let name = h
@@ -366,9 +332,6 @@ fn jwt_bearer_assertion(key: &SigningKey, client: &ClientId, audience: &str) -> 
     .expect("sign assertion")
 }
 
-/// The flag refuses a jwt-bearer grant without a proof; the refusal leaves
-/// the assertion's `jti` unspent, so the same assertion succeeds with a proof
-/// and yields a bound token.
 #[tokio::test]
 async fn jwt_bearer_without_a_proof_is_refused_and_the_assertion_stays_usable() {
     let env = env().await;
@@ -425,10 +388,6 @@ async fn jwt_bearer_without_a_proof_is_refused_and_the_assertion_stays_usable() 
     assert_bound(&env.h, &env.realm, resp.access_token(), "jwt-bearer");
 }
 
-// ── device code (RFC 8628) ───────────────────────────────────────────────────
-
-/// The flag refuses the device grant without a proof; the refusal does not
-/// consume the approved code, so the device can retry with one.
 #[tokio::test]
 async fn device_code_without_a_proof_is_refused_and_the_code_stays_redeemable() {
     let env = env().await;

@@ -1,7 +1,3 @@
-//! Integration tests for `GET /admin/users/{id}/effective-permissions`.
-//!
-//! Covers AUTHZ §8.2 — admin effective-permissions endpoint.
-
 mod common;
 
 use std::sync::Arc;
@@ -84,7 +80,6 @@ async fn happy_path_returns_effective_permissions() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    // Create a target user and assign them a role with some permissions.
     let target_user = h
         .identity()
         .create_user(
@@ -180,8 +175,6 @@ async fn non_admin_token_returns_403() {
     let (non_admin_token, _) = issue_token_for(&h, &realm, "user@example.com", false).await;
     let app = build_app(&h).await;
 
-    // Use a synthetic UUID for the target — we should get 403 before
-    // the handler even reaches user lookup.
     let dummy_id = "00000000-0000-0000-0000-000000000000";
     let uri = format!("/admin/users/{dummy_id}/effective-permissions");
 
@@ -210,7 +203,6 @@ async fn unknown_user_returns_404() {
     let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true).await;
     let app = build_app(&h).await;
 
-    // Use a UUID that does not correspond to any existing user.
     let nonexistent_id = "ffffffff-ffff-ffff-ffff-ffffffffffff";
     let uri = format!("/admin/users/{nonexistent_id}/effective-permissions");
 
@@ -236,7 +228,6 @@ async fn bad_org_id_returns_400() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    // Create a target user so we pass the precheck.
     let target_user = h
         .identity()
         .create_user(
@@ -298,7 +289,6 @@ async fn scope_narrowing_filters_permissions() {
         )
         .expect("create target user");
 
-    // Role with two permissions.
     let doc_read = Permission::new("docs.read").expect("valid");
     let doc_write = Permission::new("docs.write").expect("valid");
     let role = h
@@ -326,7 +316,6 @@ async fn scope_narrowing_filters_permissions() {
         )
         .expect("assign role");
 
-    // Create and reconcile a scope that only maps to docs.read.
     h.rbac()
         .reconcile_scopes(
             &realm,

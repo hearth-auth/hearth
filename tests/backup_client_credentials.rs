@@ -1,19 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! A backup restore must never turn an authenticated OAuth client into a
-//! public one.
-//!
-//! The export writes the whole `OAuthClient` record — the stored secret hash,
-//! the inline JWKS, the assertion key, the security profile. The restore read
-//! none of those fields and re-created every client as a secretless Standard
-//! client, so after a restore `is_public()` was true for all of them: anyone
-//! who knew a `client_id` could push to `/as/par`, start a device flow, and
-//! take a `client_credentials` token for a client that used to require a
-//! secret or a signed assertion.
-//!
-//! Each test registers clients on a source instance, exports the realm,
-//! restores it into a fresh server, and then checks through HTTP that every
-//! restored client still authenticates with its credential AND is still
-//! refused without it.
 
 mod common;
 
@@ -33,13 +18,10 @@ use secrecy::SecretString;
 use tempfile::NamedTempFile;
 
 const REDIRECT_URI: &str = "https://app.example.com/cb";
-/// S256 of the RFC 7636 Appendix B verifier.
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CALLER_SECRET: &str = "restore-argon2id-client-secret-0123456789";
-
-// ── keys ─────────────────────────────────────────────────────────────────────
 
 struct ClientKey(Ed25519KeyPair);
 
@@ -86,14 +68,10 @@ impl ClientKey {
     }
 }
 
-// ── backup plumbing ──────────────────────────────────────────────────────────
-
 fn passphrase() -> SecretString {
     SecretString::new("backup-client-credentials-passphrase".into())
 }
 
-/// Exports `realm` from `src` and restores it into `dst`, returning the
-/// restored realm's id and name.
 fn export_and_restore(
     src: &common::TestHarness,
     realm: &RealmId,
@@ -147,8 +125,6 @@ fn export_and_restore(
         .to_string();
     (restored, name, report)
 }
-
-// ── HTTP ─────────────────────────────────────────────────────────────────────
 
 struct Dst {
     h: common::TestHarness,
@@ -279,13 +255,6 @@ fn all_grants() -> Vec<String> {
     ]
 }
 
-// ── tests ────────────────────────────────────────────────────────────────────
-
-/// A client with a caller-chosen secret (Argon2id) and one with a
-/// Hearth-generated secret (the fast `$hearth-sha256$` format) both come back
-/// holding the SAME stored hash, still authenticate with their secret, and
-/// are still refused without it at `/token`, `/as/par` and
-/// `/device_authorization`.
 #[tokio::test]
 async fn restored_secret_clients_still_require_their_secret() {
     let src = common::TestHarness::in_process()
@@ -393,9 +362,6 @@ async fn restored_secret_clients_still_require_their_secret() {
     }
 }
 
-/// A `private_key_jwt` client (inline JWKS, no secret) and its assertion key
-/// come back intact: it authenticates with a signed assertion and is refused
-/// on its `client_id` alone.
 #[tokio::test]
 async fn restored_private_key_jwt_client_still_requires_its_assertion() {
     let src = common::TestHarness::in_process()
@@ -480,9 +446,6 @@ async fn restored_private_key_jwt_client_still_requires_its_assertion() {
     }
 }
 
-/// A JWKS-only client is never public (bf9fbfbd). It comes back with its JWKS
-/// and its `dpop_bound_access_tokens` flag, and PAR still demands its
-/// assertion.
 #[tokio::test]
 async fn restored_jwks_client_keeps_its_flags_and_is_never_public() {
     let src = common::TestHarness::in_process()
@@ -531,8 +494,6 @@ async fn restored_jwks_client_keeps_its_flags_and_is_never_public() {
     }
 }
 
-/// A genuinely public client (no credential in the source) still restores
-/// public — the fix must not break SPAs and native apps.
 #[tokio::test]
 async fn restored_public_client_stays_public() {
     let src = common::TestHarness::in_process()
@@ -562,7 +523,6 @@ async fn restored_public_client_stays_public() {
     assert_eq!(s, 201, "a public client pushes on its client_id alone: {b}");
 }
 
-/// #780: a backup restore keeps a confidential client's `require_pkce: false`.
 #[tokio::test]
 async fn restored_client_keeps_require_pkce_false() {
     let src = common::TestHarness::in_process()

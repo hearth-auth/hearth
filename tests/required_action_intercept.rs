@@ -1,10 +1,3 @@
-//! Integration tests for the Required-Action OIDC interceptor (HEA-806).
-//!
-//! Covers:
-//! * AC-1: authorize route intercepts users with pending required actions
-//! * AC-3: sequential multi-action completion
-//! * AC-5: users with no required actions proceed normally (no-op path)
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -26,8 +19,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [7u8; 32];
 
-/// Appends the `_csrf` form token a `/required-action/*` page embeds for the RA
-/// session cookie `ra_token` (bound to the cookie, not a `/ui` CSRF cookie).
 fn with_ra_csrf(ra_token: &str, body: impl std::fmt::Display) -> String {
     let token = hearth::protocol::web::required_action::ra_form_token_for(
         &hearth::protocol::web::CookieSecret::from_bytes(COOKIE_SECRET),
@@ -36,8 +27,6 @@ fn with_ra_csrf(ra_token: &str, body: impl std::fmt::Display) -> String {
     format!("{body}&_csrf={token}")
 }
 
-/// The confirmation page's POST body for the stashed link `token`
-/// (GA audit L18).
 fn link_binding_body(token: &str) -> String {
     format!(
         "link_binding={}",
@@ -124,8 +113,6 @@ fn build_rig_with_realm_actions(default_actions: Vec<RequiredAction>) -> Rig {
                 redirect_uris: vec!["https://app.example.com/cb".to_string()],
                 require_consent: false,
                 grant_types: vec!["authorization_code".to_string()],
-                // FirstParty trust level bypasses consent (engine ignores require_consent field;
-                // it derives consent requirement from trust_level == ThirdParty).
                 trust_level: hearth::identity::ClientTrustLevel::FirstParty,
                 ..Default::default()
             },
@@ -157,7 +144,6 @@ fn build_rig_with_realm_actions(default_actions: Vec<RequiredAction>) -> Rig {
     }
 }
 
-/// Creates an active user and returns their UserId + a valid session cookie string.
 fn create_active_user_with_session(rig: &Rig, email: &str) -> (UserId, String) {
     let user = rig
         .identity
@@ -200,7 +186,6 @@ fn create_active_user_with_session(rig: &Rig, email: &str) -> (UserId, String) {
     (user.id().clone(), cookie)
 }
 
-/// Builds a signed UI session cookie.
 fn session_cookie(realm_id: &RealmId, session_id: &SessionId, csrf: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -245,8 +230,6 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Where the browser goes next: the `Location` of a redirect, or the target
-/// of a continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location_of(resp: &axum::response::Response) -> Option<String> {
     let value = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION).map(str::to_string).or_else(|| {
@@ -256,9 +239,6 @@ fn location_of(resp: &axum::response::Response) -> Option<String> {
     })
 }
 
-/// Asserts `resp` is the continue page a sign-in form POST ends on
-/// (`form-action-safe-sign-in`): `200` with a `Refresh: 0;url=…` header and no
-/// `Location`.
 fn assert_continue_page(resp: &axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -296,10 +276,6 @@ async fn body_utf8(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf-8")
 }
 
-// ==========================================================================
-// AC-5: No required actions → flow proceeds normally
-// ==========================================================================
-
 #[tokio::test]
 async fn no_required_actions_issues_code_normally() {
     let rig = build_rig_with_realm_actions(vec![]);
@@ -319,7 +295,6 @@ async fn no_required_actions_issues_code_normally() {
         .await
         .expect("oneshot");
 
-    // Trusted client (require_consent=false) → immediate code redirect to redirect_uri.
     assert!(
         resp.status().is_redirection(),
         "expected redirect, got {}",
@@ -330,13 +305,8 @@ async fn no_required_actions_issues_code_normally() {
         loc.starts_with("https://app.example.com/cb?code="),
         "expected code redirect, got: {loc}"
     );
-    // No RA cookie should be set.
     assert!(ra_cookie_value(&resp).is_none(), "unexpected RA cookie set");
 }
-
-// ==========================================================================
-// AC-1: Single required action → intercepts before code issuance
-// ==========================================================================
 
 #[tokio::test]
 async fn single_required_action_intercepts_authorize() {
@@ -357,7 +327,6 @@ async fn single_required_action_intercepts_authorize() {
         .await
         .expect("oneshot");
 
-    // Must redirect to the RA action page, not to the client redirect_uri.
     assert!(
         resp.status().is_redirection(),
         "expected redirect, got {}",
@@ -369,25 +338,20 @@ async fn single_required_action_intercepts_authorize() {
         "unexpected redirect location: {loc}"
     );
 
-    // RA session cookie must be set.
     let ra_token = ra_cookie_value(&resp).expect("RA session cookie should be set");
     assert!(!ra_token.is_empty(), "RA token must not be empty");
 
-    // No code should be in the location.
     assert!(
         !loc.contains("code="),
         "auth code must NOT be issued during intercept"
     );
 }
 
-// Tests the generic RA-completion framework using UPDATE_PASSWORD (which has a POST handler).
-// VERIFY_EMAIL completion is tested separately in required_action_verify_email.rs via GET /confirm.
 #[tokio::test]
 async fn single_required_action_completion_resumes_oidc_flow() {
     let rig = build_rig_with_realm_actions(vec![RequiredAction::UpdatePassword]);
     let (_, ui_cookie) = create_active_user_with_session(&rig, "complete@example.com");
 
-    // 1. GET authorize → intercepted, RA cookie set.
     let resp = rig
         .app
         .clone()
@@ -408,7 +372,6 @@ async fn single_required_action_completion_resumes_oidc_flow() {
     );
     let ra_token = ra_cookie_value(&resp).expect("RA token");
 
-    // 2. POST /required-action/UPDATE_PASSWORD (action complete) with RA cookie.
     let resp2 = rig
         .app
         .clone()
@@ -430,7 +393,6 @@ async fn single_required_action_completion_resumes_oidc_flow() {
         .await
         .expect("oneshot");
 
-    // All actions complete → must redirect to client redirect_uri with auth code.
     assert_continue_page(&resp2);
     let loc2 = location_of(&resp2).expect("Location after completion");
     assert!(
@@ -442,7 +404,6 @@ async fn single_required_action_completion_resumes_oidc_flow() {
         "state param must be preserved: {loc2}"
     );
 
-    // RA cookie must be cleared (Max-Age=0).
     let cleared = resp2
         .headers()
         .get_all(header::SET_COOKIE)
@@ -454,20 +415,14 @@ async fn single_required_action_completion_resumes_oidc_flow() {
     );
 }
 
-// ==========================================================================
-// AC-3: Multiple required actions → sequential completion
-// ==========================================================================
-
 #[tokio::test]
 async fn multiple_required_actions_sequential_completion() {
-    // Realm defaults: both actions required. Priority: VerifyEmail(1) first.
     let rig = build_rig_with_realm_actions(vec![
-        RequiredAction::UpdatePassword, // stored out-of-priority-order
+        RequiredAction::UpdatePassword,
         RequiredAction::VerifyEmail,
     ]);
     let (user_id, ui_cookie) = create_active_user_with_session(&rig, "multi@example.com");
 
-    // Step 1: authorize → intercepted, redirected to VERIFY_EMAIL (lower priority = first).
     let resp = rig
         .app
         .clone()
@@ -489,8 +444,6 @@ async fn multiple_required_actions_sequential_completion() {
     );
     let ra_token_1 = ra_cookie_value(&resp).expect("RA token after first intercept");
 
-    // Step 2: complete VERIFY_EMAIL via the confirm path (VERIFY_EMAIL uses GET /confirm,
-    // not the generic POST handler) → should redirect to UPDATE_PASSWORD (not to client).
     let ve_token = rig
         .identity
         .issue_email_verification_token(&rig.realm_id, &user_id)
@@ -502,8 +455,6 @@ async fn multiple_required_actions_sequential_completion() {
             Request::builder()
                 .method("POST")
                 .uri("/required-action/VERIFY_EMAIL/confirm")
-                // GA audit L18: the link's first GET moved the token into this
-                // cookie; only the confirmation page's POST spends it.
                 .header(
                     header::COOKIE,
                     format!("hearth_ra_session={ra_token_1}; hearth_link_token={ve_token}"),
@@ -521,14 +472,12 @@ async fn multiple_required_actions_sequential_completion() {
         loc2, "/required-action/UPDATE_PASSWORD",
         "second action must be UPDATE_PASSWORD: {loc2}",
     );
-    // A fresh RA token must be issued for the second action.
     let ra_token_2 = ra_cookie_value(&resp2).expect("fresh RA token for second action");
     assert_ne!(
         ra_token_1, ra_token_2,
         "each step must issue a fresh RA JWT"
     );
 
-    // Step 3: complete UPDATE_PASSWORD — now requires a new-password form submission.
     let resp3 = rig
         .app
         .clone()
@@ -562,12 +511,6 @@ async fn multiple_required_actions_sequential_completion() {
     );
 }
 
-// ==========================================================================
-// Adversarial: missing / tampered RA cookie → 400
-// ==========================================================================
-
-// Every action completes through its own handler (there is no generic
-// "mark complete" POST). Use UPDATE_PASSWORD to test the RA-cookie guard.
 #[tokio::test]
 async fn action_complete_without_ra_cookie_returns_bad_request() {
     let rig = build_rig_with_realm_actions(vec![]);

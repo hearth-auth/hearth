@@ -1,20 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! SCIM 2.0 under the realm path, `/realms/{realm_name}/scim/v2` (OpenSpec
-//! change `scim-realm-path`).
-//!
-//! An IdP such as Okta or Entra takes a SCIM base URL and a bearer token. Many
-//! IdPs cannot send a custom header, so they cannot send `X-Realm-ID`. SCIM
-//! was mounted only at `/scim/v2`, where that header selects the realm. The
-//! realm path names the realm in the URL, as every other per-realm protocol
-//! surface does.
-//!
-//! 1. The realm path works with the realm's provisioning token and with an
-//!    admin token, without `X-Realm-ID`. The URLs SCIM writes
-//!    (`meta.location`, `Location`) use the path the client used.
-//! 2. A header that names another realm is `400`. An unknown realm is `404`.
-//! 3. A credential of one realm cannot act on another realm through that
-//!    realm's path.
-//! 4. The legacy `/scim/v2` mount still works with the header.
 
 mod common;
 
@@ -32,8 +16,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 
-// ── fixtures ─────────────────────────────────────────────────────────────────
-
 fn app(h: &common::TestHarness) -> axum::Router {
     router(Arc::new(AppState::new(
         h.identity_arc(),
@@ -42,20 +24,17 @@ fn app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// A realm under test: its ID and its URL name.
 struct TestRealm {
     id: RealmId,
     name: String,
 }
 
 impl TestRealm {
-    /// The SCIM base URL path of this realm.
     fn scim(&self) -> String {
         format!("/realms/{}/scim/v2", self.name)
     }
 }
 
-/// A seeded realm with no SCIM provisioning token: SCIM takes admin tokens.
 fn jwt_realm(h: &common::TestHarness) -> TestRealm {
     let name = format!(
         "scim-path-{}",
@@ -75,8 +54,6 @@ fn jwt_realm(h: &common::TestHarness) -> TestRealm {
     }
 }
 
-/// A seeded realm with a SCIM provisioning token. Returns the realm and the
-/// plaintext token.
 fn token_realm(h: &common::TestHarness) -> (TestRealm, String) {
     let realm = jwt_realm(h);
     let token = format!("scim-path-token-{}", uuid::Uuid::new_v4());
@@ -99,7 +76,6 @@ fn token_realm(h: &common::TestHarness) -> (TestRealm, String) {
     (realm, token)
 }
 
-/// An access token of a fresh user who holds the seeded `realm.admin` role.
 fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
@@ -141,14 +117,12 @@ fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
         .to_string()
 }
 
-/// One SCIM response: the status, the `Location` header and the JSON body.
 struct Reply {
     status: StatusCode,
     location: Option<String>,
     body: Value,
 }
 
-/// Sends one SCIM request. `realm_header` is the `X-Realm-ID` value, if any.
 async fn send(
     app: &axum::Router,
     method: &str,
@@ -206,9 +180,6 @@ fn user_in(h: &common::TestHarness, realm: &RealmId, email: &str) -> Option<User
         .map(|u| u.id().clone())
 }
 
-/// Asserts a `201` create through `base` and returns the new resource's ID.
-/// The body's `meta.location` and the `Location` header must both be
-/// `{base}/{collection}/{id}`.
 fn assert_created(reply: &Reply, base: &str, collection: &str) -> String {
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     let id = reply.body["id"].as_str().expect("SCIM id").to_string();
@@ -226,8 +197,6 @@ fn assert_created(reply: &Reply, base: &str, collection: &str) -> String {
     );
     id
 }
-
-// ── 1. the realm path, both credentials ──────────────────────────────────────
 
 #[tokio::test]
 async fn provisioning_token_creates_a_user_through_the_realm_path() {
@@ -249,7 +218,6 @@ async fn provisioning_token_creates_a_user_through_the_realm_path() {
     let stored = user_in(&h, &realm.id, &address).expect("the user exists in the path realm");
     assert_eq!(stored.as_uuid().to_string(), id);
 
-    // The location the server wrote is a working URL for the same client.
     let location = reply.body["meta"]["location"].as_str().unwrap();
     let read = send(&app, "GET", location, &token, None, None).await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
@@ -286,8 +254,6 @@ async fn admin_token_creates_a_user_through_the_realm_path() {
     assert_eq!(read.body["id"].as_str(), Some(id.as_str()));
 }
 
-// ── 2. header disagreement and unknown realms ───────────────────────────────
-
 #[tokio::test]
 async fn a_header_naming_another_realm_is_rejected() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -310,7 +276,6 @@ async fn a_header_naming_another_realm_is_rejected() {
     assert!(user_in(&h, &realm.id, &address).is_none());
     assert!(user_in(&h, &other.id, &address).is_none());
 
-    // A header that agrees with the path is accepted.
     let reply = send(
         &app,
         "POST",
@@ -347,8 +312,6 @@ async fn an_unknown_realm_name_is_not_found() {
             "{method} {path}: {}",
             reply.body
         );
-        // A SCIM error, so the 404 comes from the realm lookup and not from
-        // a route that does not exist.
         assert_eq!(
             reply.body["schemas"][0].as_str(),
             Some("urn:ietf:params:scim:api:messages:2.0:Error"),
@@ -359,8 +322,6 @@ async fn an_unknown_realm_name_is_not_found() {
     }
 }
 
-// ── 3. a credential stays in its realm ──────────────────────────────────────
-
 #[tokio::test]
 async fn a_provisioning_token_cannot_act_on_another_realm_through_its_path() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -369,8 +330,6 @@ async fn a_provisioning_token_cannot_act_on_another_realm_through_its_path() {
     let fallback_victim = jwt_realm(&h);
     let app = app(&h);
 
-    // The victim realm has its own token, and the victim realm accepts admin
-    // tokens: the home realm's token is a credential for neither.
     for target in [&victim, &fallback_victim] {
         let address = email("cross-token");
         let reply = send(
@@ -410,8 +369,6 @@ async fn an_admin_token_cannot_act_on_another_realm_through_its_path() {
     assert!(user_in(&h, &victim.id, &address).is_none());
 }
 
-// ── 4. the legacy mount ─────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn the_legacy_mount_still_works_with_the_header() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -446,8 +403,6 @@ async fn the_legacy_mount_still_works_with_the_header() {
         Some(format!("/scim/v2/Users/{id}").as_str())
     );
 }
-
-// ── the whole surface works under the realm path ─────────────────────────────
 
 #[tokio::test]
 async fn the_realm_path_serves_the_user_lifecycle() {

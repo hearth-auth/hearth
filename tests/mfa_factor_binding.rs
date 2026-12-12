@@ -1,16 +1,3 @@
-//! A second factor the USER holds binds on every login path (GA audit
-//! 2026-09-28, findings B4 and B5).
-//!
-//! `create_session` used to read realm policy only (`mfa_required`,
-//! `webauthn_required`), so any path that never challenged the user's own
-//! enrolled factor — a magic link, a password login for a passkey-only user, a
-//! federated login — opened a full session. And `has_second_factor` ignored
-//! passkeys, so an `mfa_required` realm pushed a passkey-only user whose
-//! password was stolen into enrolling a TOTP the attacker controls.
-//!
-//! These tests drive the engine gate, the `/ui` router and the `/token`
-//! endpoint.
-
 mod common;
 
 #[path = "common/webauthn_helper.rs"]
@@ -47,7 +34,6 @@ fn create_realm(h: &common::TestHarness, config: RealmConfig) -> (RealmId, Strin
     (realm.id().clone(), realm.name().to_string())
 }
 
-/// An active user with a password.
 fn create_user(h: &common::TestHarness, realm: &RealmId) -> User {
     let user = h
         .identity()
@@ -121,7 +107,6 @@ fn enrol_totp(h: &common::TestHarness, realm: &RealmId, user: &User) {
         .expect("verify_totp_enrollment");
 }
 
-/// Registers a passkey for `user` and returns the authenticator holding it.
 fn enrol_passkey(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -205,7 +190,6 @@ fn set_cookies(response: &axum::response::Response) -> Vec<String> {
         .collect()
 }
 
-/// The `name=value` pair of a cookie the response set (not a clearing one).
 fn cookie_pair(cookies: &[String], name: &str) -> Option<String> {
     let prefix = format!("{name}=");
     cookies
@@ -219,8 +203,6 @@ fn has_session_cookie(cookies: &[String]) -> bool {
     cookie_pair(cookies, "hearth_ui_session").is_some()
 }
 
-/// Where the browser goes next: `Location` of a redirect, or the target of a
-/// continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location(response: &axum::response::Response) -> String {
     let value = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION)
@@ -250,10 +232,6 @@ async fn get(app: &axum::Router, uri: &str, cookie: Option<&str>) -> axum::respo
         .expect("oneshot")
 }
 
-/// Redeems a magic link the way a browser does after the emailed link's
-/// first hop (GA audit L18): the token rides in the link cookie and the
-/// confirmation page's POST carries its binding. The rig runs in dev mode,
-/// so the absent CSRF cookie is tolerated.
 async fn redeem_magic_link(
     app: &axum::Router,
     realm_name: &str,
@@ -299,7 +277,6 @@ async fn post_json(
 }
 
 async fn post_login(app: &axum::Router, realm_name: &str, email: &str) -> axum::response::Response {
-    // Test addresses and the password are plain ASCII; only `@` needs escaping.
     let body = format!(
         "email={}&password={}",
         email.replace('@', "%40"),
@@ -319,11 +296,6 @@ async fn post_login(app: &axum::Router, realm_name: &str, email: &str) -> axum::
         .expect("oneshot")
 }
 
-// ─── the engine gate ────────────────────────────────────────────────────────
-
-/// B4 root cause: on a realm that does NOT set `mfa_required`, a user who
-/// enrolled TOTP must still not be handed a session by a path that proved no
-/// second factor.
 #[tokio::test]
 async fn an_unproved_session_is_refused_for_a_totp_holder_on_an_optional_mfa_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -340,7 +312,6 @@ async fn an_unproved_session_is_refused_for_a_totp_holder_on_an_optional_mfa_rea
         "expected MfaRequired, got {err:?}"
     );
 
-    // The control: the same user, having proved the factor, is admitted.
     let session = h
         .identity()
         .create_session(
@@ -355,7 +326,6 @@ async fn an_unproved_session_is_refused_for_a_totp_holder_on_an_optional_mfa_rea
     assert_eq!(session.user_id(), user.id());
 }
 
-/// B5: a passkey is a second factor. A path that proved nothing is refused.
 #[tokio::test]
 async fn an_unproved_session_is_refused_for_a_passkey_holder() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -385,9 +355,6 @@ async fn an_unproved_session_is_refused_for_a_passkey_holder() {
     );
 }
 
-/// A UV-less passkey login is possession of the passkey the account holds.
-/// It opens a session for a passkey-only user, and is refused for a user who
-/// also holds TOTP — that factor is still owed.
 #[tokio::test]
 async fn passkey_possession_satisfies_only_a_passkey_only_user() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -413,8 +380,6 @@ async fn passkey_possession_satisfies_only_a_passkey_only_user() {
     assert!(matches!(err, IdentityError::MfaRequired), "got {err:?}");
 }
 
-/// The session records what its authentication proved, and the record
-/// survives a reload from storage.
 #[tokio::test]
 async fn a_session_records_the_proof_its_authentication_made() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -450,10 +415,6 @@ async fn a_session_records_the_proof_its_authentication_made() {
     assert_eq!(loaded.mfa_proof(), MfaProof::None);
 }
 
-// ─── B4: magic link ─────────────────────────────────────────────────────────
-
-/// Browser magic-link redemption for a TOTP holder must send the browser to
-/// the TOTP challenge with a pending cookie — never set a session cookie.
 #[tokio::test]
 async fn magic_link_redemption_challenges_an_enrolled_totp() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -480,7 +441,6 @@ async fn magic_link_redemption_challenges_an_enrolled_totp() {
     );
 }
 
-/// The same for a passkey-only user: the passkey is challenged.
 #[tokio::test]
 async fn magic_link_redemption_challenges_an_enrolled_passkey() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -500,11 +460,6 @@ async fn magic_link_redemption_challenges_an_enrolled_passkey() {
     assert!(!has_session_cookie(&cookies), "cookies: {cookies:?}");
 }
 
-/// GA audit round 3, D-4: a magic link and an email OTP both prove the same
-/// inbox — one factor, not two. On a realm that requires MFA, a user whose
-/// only factor is email OTP must not be signed in by the link plus a code
-/// read from the same mailbox; the login is not even routed to the email
-/// code.
 #[tokio::test]
 async fn magic_link_and_email_otp_are_one_factor_not_two() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -552,7 +507,6 @@ async fn magic_link_and_email_otp_are_one_factor_not_two() {
     assert!(!has_session_cookie(&cookies), "cookies: {cookies:?}");
 }
 
-/// A user with no second factor still signs in with the link alone.
 #[tokio::test]
 async fn magic_link_redemption_still_signs_in_a_user_without_a_factor() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -601,8 +555,6 @@ async fn magic_link_grant(
     (status, body_text(response).await)
 }
 
-/// The `/token` magic-link grant has no challenge surface, so it must refuse
-/// a user who holds a second factor instead of minting tokens.
 #[tokio::test]
 async fn magic_link_grant_refuses_a_user_who_holds_a_second_factor() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -623,10 +575,6 @@ async fn magic_link_grant_refuses_a_user_who_holds_a_second_factor() {
     assert!(text.contains("HEARTH_MFA_REQUIRED"), "body: {text}");
 }
 
-// ─── B5: password login for a passkey holder ────────────────────────────────
-
-/// On a realm that does not require MFA, a correct password for a user who
-/// holds a passkey must lead to a passkey challenge, not a session.
 #[tokio::test]
 async fn password_login_challenges_an_enrolled_passkey() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -637,17 +585,12 @@ async fn password_login_challenges_an_enrolled_passkey() {
 
     let response = post_login(&app, &realm_name, user.email()).await;
     let cookies = set_cookies(&response);
-    // A sign-in POST ends on the continue page (`form-action-safe-sign-in`).
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(location(&response), "/ui/mfa-passkey-challenge");
     assert!(cookie_pair(&cookies, "hearth_ui_mfa_pending").is_some());
     assert!(!has_session_cookie(&cookies), "cookies: {cookies:?}");
 }
 
-/// The B5 account takeover: on an `mfa_required` realm a passkey-only user
-/// was sent to forced TOTP enrolment, where the password holder enrolled a
-/// TOTP of their own. They must be sent to the passkey challenge instead, and
-/// the enrolment page must refuse them outright.
 #[tokio::test]
 async fn an_mfa_required_realm_never_offers_forced_enrolment_to_a_passkey_holder() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -664,7 +607,6 @@ async fn an_mfa_required_realm_never_offers_forced_enrolment_to_a_passkey_holder
 
     let response = post_login(&app, &realm_name, user.email()).await;
     let cookies = set_cookies(&response);
-    // A sign-in POST ends on the continue page (`form-action-safe-sign-in`).
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         location(&response),
@@ -673,8 +615,6 @@ async fn an_mfa_required_realm_never_offers_forced_enrolment_to_a_passkey_holder
     );
     let pending = cookie_pair(&cookies, "hearth_ui_mfa_pending").expect("pending cookie");
 
-    // Going straight to the enrolment page with the pending cookie must not
-    // mint a TOTP secret for the password holder.
     let enrol = get(&app, "/ui/mfa-enroll-required", Some(&pending)).await;
     let status = enrol.status();
     let loc = location(&enrol);
@@ -689,8 +629,6 @@ async fn an_mfa_required_realm_never_offers_forced_enrolment_to_a_passkey_holder
     );
 }
 
-/// Runs the passkey second-factor ceremony with `authenticator` under the
-/// pending cookie and returns the completion response.
 async fn complete_passkey_challenge(
     app: &axum::Router,
     pending: &str,
@@ -743,8 +681,6 @@ async fn complete_passkey_challenge(
     .await
 }
 
-/// The password + passkey login completes, and the session records the
-/// WebAuthn proof.
 #[tokio::test]
 async fn the_passkey_challenge_completes_a_password_login() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -781,8 +717,6 @@ async fn the_passkey_challenge_completes_a_password_login() {
     assert_eq!(session.mfa_proof(), MfaProof::ProvedWebAuthn);
 }
 
-/// An assertion from ANOTHER user's passkey must not complete this user's
-/// pending login.
 #[tokio::test]
 async fn the_passkey_challenge_refuses_another_users_passkey() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -801,8 +735,6 @@ async fn the_passkey_challenge_refuses_another_users_passkey() {
     assert_ne!(complete.status(), StatusCode::OK);
     assert!(!has_session_cookie(&cookies), "cookies: {cookies:?}");
 }
-
-// ─── B5: client `mfa_required` reads factor USE ─────────────────────────────
 
 const REDIRECT: &str = "https://app.example.com/cb";
 const PKCE_VERIFIER: &str = "factor-binding-verifier-verifier-verifier-01";
@@ -847,10 +779,6 @@ async fn authorize(
     location(&response)
 }
 
-/// B5, trigger A: a session opened before the user held a factor proved
-/// nothing. A client that sets `mfa_required` must not be issued a code on
-/// the strength of the passkey the account holds now — the session has to
-/// prove it.
 #[tokio::test]
 async fn an_mfa_required_client_refuses_a_session_that_proved_no_factor() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -859,10 +787,8 @@ async fn an_mfa_required_client_refuses_a_session_that_proved_no_factor() {
     let client = mfa_client(&h, &realm);
     let app = build_web_app(&h);
 
-    // Password-only login: the user holds no factor yet, so no proof.
     let login = post_login(&app, &realm_name, user.email()).await;
     let session = cookie_pair(&set_cookies(&login), "hearth_ui_session").expect("session");
-    // The account gains a passkey afterwards.
     enrol_passkey(&h, &realm, &user, true);
 
     let loc = authorize(&app, &realm_name, &client, &session).await;
@@ -873,7 +799,6 @@ async fn an_mfa_required_client_refuses_a_session_that_proved_no_factor() {
     assert!(!loc.contains("code="), "no code may be issued: {loc}");
 }
 
-/// The control: a session that proved the passkey is issued the code.
 #[tokio::test]
 async fn an_mfa_required_client_accepts_a_session_that_proved_a_factor() {
     let h = common::TestHarness::in_process().await.expect("harness");

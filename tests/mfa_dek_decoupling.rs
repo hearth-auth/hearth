@@ -1,12 +1,3 @@
-//! Regression tests for HEA-1724: MFA at-rest DEK decoupled from signing key.
-//!
-//! The critical invariant: TOTP verification and recovery-code redemption must
-//! continue to work after signing-key rotation because the MFA DEK is now a
-//! dedicated 32-byte random key independent of the signing key.
-//!
-//! These tests MUST fail on the old code (which derived the DEK via
-//! HKDF-SHA256 from the signing key's PKCS#8 bytes).
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -31,11 +22,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// enroll TOTP → rotate signing key → TOTP verify still succeeds.
-///
-/// This is the primary regression scenario for HEA-1724.  On the old code the
-/// signing-key rotation would change the HKDF-derived DEK, making the stored
-/// secret undecryptable and locking the user out of MFA permanently.
 #[tokio::test]
 async fn totp_verify_survives_signing_key_rotation() {
     let harness = common::TestHarness::in_process().await.unwrap();
@@ -64,11 +50,9 @@ async fn totp_verify_survives_signing_key_rotation() {
         )
         .unwrap();
 
-    // Step 1 — enroll TOTP.
     let enrollment = harness.identity().enroll_totp(&realm, user.id()).unwrap();
     let secret = enrollment.secret_base32.clone();
 
-    // Step 2 — activate enrollment with current time step.
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -84,14 +68,11 @@ async fn totp_verify_survives_signing_key_rotation() {
         "MFA must be enabled before testing rotation"
     );
 
-    // Step 3 — rotate the signing key.
     harness
         .identity()
         .rotate_realm_signing_key(&realm, 86_400)
         .expect("rotate_realm_signing_key");
 
-    // Step 4 — TOTP must still work after rotation.
-    // Use a code from the NEXT 30-second step to avoid replay-protection.
     let post_rotation_secs = now_secs + 30;
     let verify_code = compute_totp_code(&secret, post_rotation_secs);
     harness
@@ -100,10 +81,6 @@ async fn totp_verify_survives_signing_key_rotation() {
         .expect("verify_totp must succeed after signing-key rotation (HEA-1724)");
 }
 
-/// enroll TOTP → rotate signing key → recovery code still redeemable.
-///
-/// Recovery code hashes are Argon2id (not encrypted), so this mostly validates
-/// that `load_mfa_state` can still read the blob after rotation.
 #[tokio::test]
 async fn recovery_code_survives_signing_key_rotation() {
     let harness = common::TestHarness::in_process().await.unwrap();
@@ -145,21 +122,17 @@ async fn recovery_code_survives_signing_key_rotation() {
         .verify_totp_enrollment(&realm, user.id(), &compute_totp_code(&secret, now_secs))
         .expect("verify_totp_enrollment");
 
-    // Rotate.
     harness
         .identity()
         .rotate_realm_signing_key(&realm, 86_400)
         .expect("rotate_realm_signing_key");
 
-    // Recovery code must be redeemable post-rotation.
     harness
         .identity()
         .verify_recovery_code(&realm, user.id(), &recovery_code)
         .expect("verify_recovery_code must succeed after signing-key rotation (HEA-1724)");
 }
 
-/// Signing-key rotation is idempotent for MFA: multiple rotations must not
-/// invalidate TOTP (each rotation migrates blobs to the same stable DEK).
 #[tokio::test]
 async fn totp_survives_multiple_signing_key_rotations() {
     let harness = common::TestHarness::in_process().await.unwrap();
@@ -200,7 +173,6 @@ async fn totp_survives_multiple_signing_key_rotations() {
         .verify_totp_enrollment(&realm, user.id(), &compute_totp_code(&secret, now_secs))
         .expect("verify_totp_enrollment");
 
-    // Three back-to-back rotations.
     harness
         .identity()
         .rotate_realm_signing_key(&realm, 86_400)
@@ -214,7 +186,6 @@ async fn totp_survives_multiple_signing_key_rotations() {
         .rotate_realm_signing_key(&realm, 86_400)
         .expect("rotation 3");
 
-    // TOTP must still work using the next step (T+1) after the enrollment step (T).
     let post_secs = now_secs + 30;
     harness
         .identity()

@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! HTTP-level integration tests for the `/ui/federation/*` handlers.
-//!
-//! Boots a full axum router with a real `EmbeddedIdentityEngine`, a
-//! real `EmbeddedAuditEngine`, and a stubbed `FederationHttpTransport`
-//! — issues HTTP requests through the router and asserts on redirect
-//! targets, cookies, and audit rows.
-//!
-//! Complements the engine-level tests in `tests/federation.rs` and
-//! the connector unit tests in `src/identity/federation/oidc.rs` by
-//! exercising the Web adapter end-to-end.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -89,8 +79,6 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
         Arc::clone(&clock),
     )) as Arc<dyn RbacEngine>;
 
-    // Create the demo realm with default LinkMode::Confirm (None ≡
-    // Confirm in RealmConfig).
     let realm = identity
         .create_realm(&CreateRealmRequest {
             name: "demo".to_string(),
@@ -99,8 +87,6 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    // Register a connector. URLs point at idp.example; the stub will
-    // intercept `/token`, `/jwks`, etc.
     let idp_id = IdpId::generate();
     identity
         .register_idp(&IdpConfig {
@@ -182,7 +168,6 @@ fn set_link_mode(rig: &Rig, mode: LinkMode) {
         .expect("update realm");
 }
 
-/// Returns the `Cookie` header value containing the A-48 state-binding MAC.
 fn fed_bind_cookie(state_token: &str) -> String {
     let mac = compute_federation_state_mac(&COOKIE_SECRET, state_token);
     format!("hearth_fed_bind={mac}")
@@ -308,19 +293,14 @@ fn begin_known_connector_302s_to_upstream_and_persists_state() {
     assert!(location.contains("state="));
     assert!(location.contains("code_challenge="));
 
-    // Pull the state token out of the URL and confirm the engine has
-    // a persisted bag for it.
     let state_tok = location
         .split('&')
         .find_map(|p| p.strip_prefix("state="))
         .expect("state param");
-    // `take` consumes, so calling it here ends the bag — that's fine
-    // for this test.
     rig.identity
         .take_federation_state(&rig.realm_id, state_tok)
         .expect("state persisted");
 
-    // Audit: FederationLoginStarted emitted.
     let events = rig
         .audit
         .query(&AuditQuery {
@@ -390,7 +370,6 @@ fn login_page_renders_federation_buttons_when_connectors_exist() {
         .block_on(to_bytes(resp.into_body(), 1024 * 1024))
         .unwrap();
     let body = String::from_utf8_lossy(&bytes);
-    // The button row is present.
     assert!(
         body.contains("data-testid=\"federation-button\""),
         "body missing federation button marker"
@@ -399,7 +378,6 @@ fn login_page_renders_federation_buttons_when_connectors_exist() {
         body.contains("Sign in with Upstream"),
         "body missing button label"
     );
-    // The URL points at the scoped begin endpoint.
     assert!(
         body.contains("/ui/realms/demo/federation/begin?idp=upstream"),
         "button URL missing or unscoped"
@@ -408,9 +386,6 @@ fn login_page_renders_federation_buttons_when_connectors_exist() {
 
 #[test]
 fn login_page_omits_federation_section_when_no_connectors() {
-    // Build a rig, then delete the connector so the login page has
-    // no federation options to render. The section should disappear
-    // entirely — no empty "or continue with" divider.
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(stub);
     rig.identity
@@ -484,9 +459,6 @@ fn callback_auto_links_existing_user_on_verified_email() {
     );
 }
 
-/// A federated login rotates the browser's session: a session cookie the
-/// browser already holds is revoked, and the login issues a session with a
-/// new ID.
 #[test]
 fn callback_revokes_the_prior_session_and_issues_a_new_one() {
     use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
@@ -524,8 +496,6 @@ fn callback_revokes_the_prior_session_and_issues_a_new_one() {
         .expect("cookie pair")
         .to_string();
 
-    // Derived at runtime: the state and nonce are protocol values, not
-    // fixtures worth a compile-time literal.
     let state = format!("state-rotate-{}", uuid::Uuid::new_v4());
     let nonce = format!("nonce-rotate-{}", uuid::Uuid::new_v4());
     seed_state(&rig, &state, &nonce);
@@ -576,10 +546,6 @@ fn callback_revokes_the_prior_session_and_issues_a_new_one() {
     );
 }
 
-/// A realm that sets `mfa_required` demands a second factor on the federation
-/// path too (audit 2026-08-28 §4.18#3, task 9.6). The upstream IdP asserts a
-/// first factor only, so the callback must hand the browser to Hearth's own
-/// MFA step instead of issuing a session cookie.
 #[test]
 fn callback_demands_mfa_when_the_realm_requires_it() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -631,7 +597,6 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
     );
 
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    // No TOTP is enrolled, so the user is sent to forced enrolment.
     assert_eq!(
         resp.headers().get("location").unwrap().to_str().unwrap(),
         "/ui/mfa-enroll-required"
@@ -692,8 +657,6 @@ fn callback_confirm_mode_redirects_to_confirm_link_for_existing_user() {
     );
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    // 22.19: the redirect names the realm the login started in. GA audit
-    // L18: it carries no ticket — that lives only in the confirm cookie.
     assert_eq!(
         location, "/ui/realms/demo/federation/confirm-link",
         "unexpected confirm redirect: {location}"
@@ -770,17 +733,6 @@ fn callback_disabled_mode_creates_separate_user_on_email_collision() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 22.19 — confirm-to-link must resolve the realm the login started in
-// ---------------------------------------------------------------------------
-
-/// Creates a second realm so the bare (unscoped) resolver can no longer fall
-/// back to `demo` via the sole-realm shortcut.
-///
-/// `realm_resolver::resolve(state, None)` returns `Resolved::Realm` only when
-/// storage holds exactly one realm (or a `default_realm_name` is configured).
-/// With two realms and no declared default it returns `MustChoose`, which is
-/// the shape every real multi-realm deployment has.
 fn add_second_realm(rig: &Rig) {
     rig.identity
         .create_realm(&CreateRealmRequest {
@@ -790,7 +742,6 @@ fn add_second_realm(rig: &Rig) {
         .expect("create second realm");
 }
 
-/// The ticket inside a `hearth_ui_fed_confirm={ticket}.{mac}` cookie pair.
 fn ticket_from_confirm_cookie(cookie: &str) -> String {
     cookie
         .strip_prefix("hearth_ui_fed_confirm=")
@@ -799,7 +750,6 @@ fn ticket_from_confirm_cookie(cookie: &str) -> String {
         .expect("confirm cookie carries {ticket}.{mac}")
 }
 
-/// Pulls the `hearth_ui_fed_confirm` cookie out of a response's `Set-Cookie`.
 fn confirm_cookie_from(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get_all("set-cookie")
@@ -810,8 +760,6 @@ fn confirm_cookie_from(resp: &axum::http::Response<Body>) -> String {
         .expect("confirm-link cookie must be set")
 }
 
-/// Drives a Confirm-mode federation callback and returns
-/// `(confirm_redirect_location, confirm_cookie, local_user_id)`.
 fn start_confirm_link_flow(
     rig: &Rig,
     stub: &StubFederationTransport,
@@ -860,13 +808,6 @@ fn start_confirm_link_flow(
     (location, cookie, existing.id().clone())
 }
 
-/// The callback must send the browser to the realm-scoped confirm page.
-///
-/// Audit 2026-08-28 §4.22#11: it redirected to the bare
-/// `/ui/federation/confirm-link`, whose handler resolves the *default* realm.
-/// The ticket lives under the realm the login started in, so on any
-/// multi-realm deployment the lookup missed and the user was bounced to
-/// `/ui/login` with no way to finish linking.
 #[test]
 fn confirm_link_redirect_is_realm_scoped() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -881,8 +822,6 @@ fn confirm_link_redirect_is_realm_scoped() {
     );
 }
 
-/// Following that redirect renders the confirm page; the bare route — which
-/// cannot resolve a realm here — does not.
 #[test]
 fn scoped_confirm_page_renders_where_the_bare_route_cannot() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -891,7 +830,6 @@ fn scoped_confirm_page_renders_where_the_bare_route_cannot() {
 
     let (location, cookie, _user) = start_confirm_link_flow(&rig, &stub);
 
-    // The scoped route resolves `demo` from the path and finds the ticket.
     let scoped = send(
         &rig.app,
         Request::builder()
@@ -918,8 +856,6 @@ fn scoped_confirm_page_renders_where_the_bare_route_cannot() {
         "the confirm form must POST back to the realm-scoped route"
     );
 
-    // The bare route is what the old redirect used. It cannot resolve a realm
-    // on a multi-realm deployment, so it bounces — this is the failure users saw.
     let bare = send(
         &rig.app,
         Request::builder()
@@ -937,8 +873,6 @@ fn scoped_confirm_page_renders_where_the_bare_route_cannot() {
     );
 }
 
-/// The whole round trip completes: POST to the scoped route with the correct
-/// local password links the external identity.
 #[test]
 fn scoped_confirm_submit_links_the_external_identity() {
     use hearth::identity::{CleartextPassword, UpdateUserRequest, UserStatus};
@@ -950,9 +884,6 @@ fn scoped_confirm_submit_links_the_external_identity() {
     let (location, cookie, user_id) = start_confirm_link_flow(&rig, &stub);
     let ticket = ticket_from_confirm_cookie(&cookie);
 
-    // Task 21.14 made the POST handler actually read the `_csrf` field it had
-    // been parsing and ignoring, so the round trip must now fetch the confirm
-    // page first and submit the token it carries alongside its cookie.
     let page = send(
         &rig.app,
         Request::builder()
@@ -1005,15 +936,8 @@ fn scoped_confirm_submit_links_the_external_identity() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 22.23 — Apple `form_post` callbacks must be able to authenticate
-// ---------------------------------------------------------------------------
-
-/// A syntactically valid P-256 PKCS#8 PEM. `AppleConnector::new` only needs
-/// the config to be present; the key is exercised at token-exchange time.
 const APPLE_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----";
 
-/// Registers an Apple Sign In connector named `apple` in the rig's realm.
 fn register_apple_idp(rig: &Rig) {
     use hearth::identity::federation::AppleConfig;
 
@@ -1047,7 +971,6 @@ fn register_apple_idp(rig: &Rig) {
         .expect("register apple idp");
 }
 
-/// Returns the `hearth_fed_bind` `Set-Cookie` line from a response.
 fn bind_cookie_header(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get_all("set-cookie")
@@ -1058,15 +981,6 @@ fn bind_cookie_header(resp: &axum::http::Response<Body>) -> String {
         .expect("begin must plant the A-48 binding cookie")
 }
 
-/// 22.23 (audit 2026-08-28 §4.22#15): `callback_post` / `callback_scoped_post`
-/// could never succeed from a browser.
-///
-/// Apple answers with `response_mode=form_post`, i.e. a cross-site **POST**
-/// back to Hearth. A `SameSite=Lax` cookie is sent on a cross-site top-level
-/// GET but *not* on a cross-site POST, so the A-48 binding cookie never
-/// arrived and the handler always redirected to
-/// `/ui/login?error=federation_failed`. `SameSite=None; Secure` is the only
-/// setting a browser will send on that request.
 #[test]
 fn apple_begin_plants_a_cookie_a_browser_will_send_on_a_cross_site_post() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1095,8 +1009,6 @@ fn apple_begin_plants_a_cookie_a_browser_will_send_on_a_cross_site_post() {
     assert!(cookie.contains("HttpOnly"), "got: {cookie}");
 }
 
-/// Redirect-mode connectors keep `SameSite=Lax` — the change is scoped to the
-/// connectors that actually need the relaxation.
 #[test]
 fn redirect_mode_connectors_keep_samesite_lax() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1118,16 +1030,12 @@ fn redirect_mode_connectors_keep_samesite_lax() {
     );
 }
 
-/// The POST callback route reaches the same handler as the GET one: with a
-/// valid binding cookie it gets past A-48 and fails on the upstream exchange,
-/// not on the cookie check.
 #[test]
 fn form_post_callback_passes_the_binding_check_with_the_cookie_present() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(Arc::clone(&stub));
     seed_state(&rig, "state-formpost", "nonce-formpost");
 
-    // Without the cookie the handler rejects before touching storage.
     let no_cookie = send(
         &rig.app,
         Request::builder()
@@ -1148,8 +1056,6 @@ fn form_post_callback_passes_the_binding_check_with_the_cookie_present() {
         "/ui/login?error=federation_failed"
     );
 
-    // With the cookie the state bag is consumed, proving the POST route runs
-    // the same pipeline as the GET one once the cookie is actually delivered.
     let with_cookie = send(
         &rig.app,
         Request::builder()
@@ -1170,12 +1076,6 @@ fn form_post_callback_passes_the_binding_check_with_the_cookie_present() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 21.14 (audit 2026-08-28 §4.22#12) — the `_csrf` field on
-// `POST /ui/federation/confirm-link` was parsed and ignored
-// ---------------------------------------------------------------------------
-
-/// Reads a response body to a `String`, blocking on the shared helper runtime.
 fn body_text(resp: axum::http::Response<Body>) -> String {
     let fut = to_bytes(resp.into_body(), usize::MAX);
     let bytes = tokio::runtime::Builder::new_current_thread()
@@ -1187,7 +1087,6 @@ fn body_text(resp: axum::http::Response<Body>) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-/// Pulls the `hearth_ui_csrf` cookie out of a response's `Set-Cookie` headers.
 fn csrf_cookie_from(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get_all("set-cookie")
@@ -1198,7 +1097,6 @@ fn csrf_cookie_from(resp: &axum::http::Response<Body>) -> String {
         .expect("the confirm-link page must issue a CSRF cookie")
 }
 
-/// Extracts the hidden `_csrf` value the confirm-link form carries.
 fn csrf_field_from(html: &str) -> String {
     let marker = r#"name="_csrf" value=""#;
     let start = html
@@ -1209,8 +1107,6 @@ fn csrf_field_from(html: &str) -> String {
     html[start..end].to_string()
 }
 
-/// Drives the flow up to a rendered confirm page and returns
-/// `(post_uri, cookie_header, csrf_field, ticket)`.
 fn confirm_page_context(
     rig: &Rig,
     stub: &StubFederationTransport,
@@ -1238,8 +1134,6 @@ fn confirm_page_context(
     )
 }
 
-/// The page must both mint a CSRF cookie and echo the token into the form.
-/// Without one of the two there is nothing for the POST handler to compare.
 #[test]
 fn confirm_link_page_issues_a_csrf_token() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1254,8 +1148,6 @@ fn confirm_link_page_issues_a_csrf_token() {
     );
 }
 
-/// A POST with no `_csrf` — what a cross-origin form can send, since it
-/// cannot read the cookie — must be refused, and must NOT burn the ticket.
 #[test]
 fn confirm_link_submit_without_csrf_is_refused() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1286,8 +1178,6 @@ fn confirm_link_submit_without_csrf_is_refused() {
     );
 }
 
-/// A forged token must not pass either — the check has to compare values, not
-/// merely notice that the field is present.
 #[test]
 fn confirm_link_submit_with_a_wrong_csrf_is_refused() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1295,9 +1185,6 @@ fn confirm_link_submit_with_a_wrong_csrf_is_refused() {
     add_second_realm(&rig);
 
     let (uri, cookie_header, csrf, ticket) = confirm_page_context(&rig, &stub);
-    // Flip the last character to something it is not, keeping the length so
-    // the constant-time compare reaches the byte loop rather than short-
-    // circuiting on a length mismatch.
     let last = csrf.chars().last().expect("non-empty token");
     let flipped = if last == 'A' { 'B' } else { 'A' };
     let forged = format!("{}{flipped}", &csrf[..csrf.len() - 1]);
@@ -1317,9 +1204,6 @@ fn confirm_link_submit_with_a_wrong_csrf_is_refused() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
-/// The matching token still gets through, so the check is not a blanket deny.
-/// The password is wrong, so the handler bounces to the login page — that is
-/// the far side of the CSRF gate, which is what this pins.
 #[test]
 fn confirm_link_submit_with_the_matching_csrf_passes_the_gate() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1352,16 +1236,6 @@ fn confirm_link_submit_with_the_matching_csrf_passes_the_gate() {
     );
 }
 
-/// 22.16 (audit 2026-08-28 §4.22#8): the `redirect_uri` actually transmitted
-/// upstream must be the absolute, realm-scoped callback URL — the same string
-/// the admin Identity Provider detail page publishes for the operator to
-/// register with the provider.
-///
-/// `tests/web_ui_idp_admin.rs` covers the published half; this covers the
-/// transmitted half, so the two ends of the claim are pinned independently and
-/// a future divergence cannot pass both. The old value was
-/// `/realms/{realm}/federation/callback` — relative, and missing the `/ui`
-/// prefix — so upstream IdPs answered `redirect_uri_mismatch`.
 #[test]
 fn begin_transmits_the_absolute_realm_scoped_callback_as_redirect_uri() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -1390,7 +1264,6 @@ fn begin_transmits_the_absolute_realm_scoped_callback_as_redirect_uri() {
             rest[..end].to_string()
         })
         .expect("the authorize URL must carry a redirect_uri");
-    // The parameter is percent-encoded in the query string.
     let decoded = redirect_uri.replace("%3A", ":").replace("%2F", "/");
 
     assert_eq!(
@@ -1404,11 +1277,6 @@ fn begin_transmits_the_absolute_realm_scoped_callback_as_redirect_uri() {
     );
 }
 
-/// GA sweep 4 round 2: the confirm-link password check applies the
-/// account's login lockout. A locked account's right password used to read
-/// as a wrong one (`/ui/login?error=fed_link_failed`); it is now reported as
-/// what it is — `429 Too Many Requests` with `Retry-After` and a lockout
-/// message — and nothing is linked.
 #[test]
 fn confirm_link_submit_reports_a_locked_account_as_locked() {
     let stub = Arc::new(StubFederationTransport::new());

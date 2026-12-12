@@ -1,13 +1,3 @@
-//! Phase D.1 integration tests — Attenuating Authorization Tokens (AATs).
-//!
-//! Covers:
-//! - D.1 derivation rules: scope only narrows
-//! - D.1 chain validation
-//! - D.1 adversarial: escalation via crafted AATs rejected
-//! - D.1 adversarial: derive from revoked parent rejected (jti-reuse)
-//! - D.1 adversarial: forged act-chain payload claim rejected
-//! - D.1 revocation propagates to descendants
-
 mod common;
 
 use common::TestHarness;
@@ -16,8 +6,6 @@ use hearth::identity::{
     AatToolPermission, AgentOwner, CreateAgentRequest, CreateRealmRequest, CreateUserRequest,
     DeriveAatRequest, IdentityError, IssueAatRequest,
 };
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn make_realm(h: &TestHarness) -> RealmId {
     h.identity()
@@ -80,8 +68,6 @@ fn tool_with_constraints(
     }
 }
 
-// ── D.1.1: Root AAT issuance ─────────────────────────────────────────────────
-
 #[tokio::test]
 async fn issue_root_aat_returns_signed_jwt() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -102,13 +88,10 @@ async fn issue_root_aat_returns_signed_jwt() {
         )
         .expect("issue root AAT");
 
-    // Token should be a non-empty JWT (three dot-separated segments).
     let parts: Vec<&str> = resp.aat.split('.').collect();
     assert_eq!(parts.len(), 3, "root AAT must be a valid JWT (3 segments)");
     assert_eq!(resp.expires_in_secs, 300);
 }
-
-// ── D.1.2: Derivation rules — scope only narrows ─────────────────────────────
 
 #[tokio::test]
 async fn derive_aat_with_subset_scope_succeeds() {
@@ -133,22 +116,20 @@ async fn derive_aat_with_subset_scope_succeeds() {
         )
         .expect("issue root AAT");
 
-    // Derive with a strict subset of tools and scope.
     let child = h
         .identity()
         .derive_aat(
             &realm_id,
             &DeriveAatRequest {
                 parent_aat: root.aat.clone(),
-                tools: vec![tool("send_email", &["invoke"])], // narrows: only invoke, not list
-                scope: vec!["email:send".to_string()],        // narrows: no files:write
+                tools: vec![tool("send_email", &["invoke"])],
+                scope: vec!["email:send".to_string()],
                 aud: None,
                 expires_in_secs: Some(60),
             },
         )
         .expect("derive child AAT");
 
-    // Child should also be a valid JWT.
     let parts: Vec<&str> = child.aat.split('.').collect();
     assert_eq!(parts.len(), 3, "child AAT must be a valid JWT");
     assert!(
@@ -156,8 +137,6 @@ async fn derive_aat_with_subset_scope_succeeds() {
         "child TTL must not exceed requested"
     );
 }
-
-// ── D.1.3: Derivation rejected on scope escalation ───────────────────────────
 
 #[tokio::test]
 async fn derive_aat_with_wider_scope_returns_escalation_error() {
@@ -179,7 +158,6 @@ async fn derive_aat_with_wider_scope_returns_escalation_error() {
         )
         .expect("issue root AAT");
 
-    // Attempt to add a new scope not present in the parent.
     let err = h
         .identity()
         .derive_aat(
@@ -187,10 +165,7 @@ async fn derive_aat_with_wider_scope_returns_escalation_error() {
             &DeriveAatRequest {
                 parent_aat: root.aat,
                 tools: vec![tool("send_email", &["invoke"])],
-                scope: vec![
-                    "email:send".to_string(),
-                    "files:delete".to_string(), // escalation!
-                ],
+                scope: vec!["email:send".to_string(), "files:delete".to_string()],
                 aud: None,
                 expires_in_secs: Some(60),
             },
@@ -202,8 +177,6 @@ async fn derive_aat_with_wider_scope_returns_escalation_error() {
         "expected AatScopeEscalation, got {err:?}"
     );
 }
-
-// ── D.1.4: Adversarial — crafted AAT with wider tool permissions rejected ─────
 
 #[tokio::test]
 async fn crafted_aat_with_escalated_tool_rejected() {
@@ -225,7 +198,6 @@ async fn crafted_aat_with_escalated_tool_rejected() {
         )
         .expect("issue root AAT");
 
-    // Attempt to derive with a tool not in the parent.
     let err = h
         .identity()
         .derive_aat(
@@ -234,7 +206,7 @@ async fn crafted_aat_with_escalated_tool_rejected() {
                 parent_aat: root.aat,
                 tools: vec![
                     tool("send_email", &["invoke"]),
-                    tool("delete_database", &["invoke"]), // not in parent!
+                    tool("delete_database", &["invoke"]),
                 ],
                 scope: vec!["email:send".to_string()],
                 aud: None,
@@ -248,8 +220,6 @@ async fn crafted_aat_with_escalated_tool_rejected() {
         "expected AatScopeEscalation, got {err:?}"
     );
 }
-
-// ── D.1.5: Adversarial — numeric constraint escalation rejected ───────────────
 
 #[tokio::test]
 async fn crafted_aat_with_looser_numeric_constraint_rejected() {
@@ -275,7 +245,6 @@ async fn crafted_aat_with_looser_numeric_constraint_rejected() {
         )
         .expect("issue root AAT");
 
-    // Attempt to widen the numeric constraint.
     let err = h
         .identity()
         .derive_aat(
@@ -285,7 +254,7 @@ async fn crafted_aat_with_looser_numeric_constraint_rejected() {
                 tools: vec![tool_with_constraints(
                     "search",
                     &["invoke"],
-                    serde_json::json!({"max_results": 1000}), // exceeds parent's 10!
+                    serde_json::json!({"max_results": 1000}),
                 )],
                 scope: vec!["search:read".to_string()],
                 aud: None,
@@ -299,8 +268,6 @@ async fn crafted_aat_with_looser_numeric_constraint_rejected() {
         "expected AatScopeEscalation, got {err:?}"
     );
 }
-
-// ── D.1.6: Validate AAT — presented AAT must be verifiable ───────────────────
 
 #[tokio::test]
 async fn validate_aat_succeeds_for_valid_token() {
@@ -338,8 +305,6 @@ async fn validate_aat_succeeds_for_valid_token() {
         "root AAT chain has exactly one entry"
     );
 }
-
-// ── D.1.7: Revocation propagates to descendants ───────────────────────────────
 
 #[tokio::test]
 async fn revocation_invalidates_child_aats() {
@@ -380,12 +345,10 @@ async fn revocation_invalidates_child_aats() {
         )
         .expect("derive child");
 
-    // Revoke the root.
     h.identity()
         .revoke_aat(&realm_id, &root_claims.jti)
         .expect("revoke root");
 
-    // Both root and child should now fail validation.
     let root_err = h
         .identity()
         .validate_aat(&realm_id, &root.aat, None)
@@ -405,11 +368,6 @@ async fn revocation_invalidates_child_aats() {
     );
 }
 
-// ── D.1-SECURITY: non-Object constraint type bypass (HEA-1440) ───────────────
-
-/// Issuing a root AAT with a string constraint must be rejected.
-/// PoC: previously a root could be issued with `constraints: "basic"`, after
-/// which deriving with `constraints: "admin"` bypassed narrowing validation.
 #[tokio::test]
 async fn string_constraint_rejected_at_issuance() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -440,7 +398,6 @@ async fn string_constraint_rejected_at_issuance() {
     );
 }
 
-/// Issuing a root AAT with an array constraint must be rejected.
 #[tokio::test]
 async fn array_constraint_rejected_at_issuance() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -471,9 +428,6 @@ async fn array_constraint_rejected_at_issuance() {
     );
 }
 
-/// Derivation with a string child constraint must be rejected even when the
-/// parent's constraint is null.  Previously the `if let (Object, Object)` guard
-/// fell through and the `else if` only caught the null-parent case.
 #[tokio::test]
 async fn derive_aat_string_child_constraint_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -486,7 +440,7 @@ async fn derive_aat_string_child_constraint_rejected() {
             &realm_id,
             &IssueAatRequest {
                 agent_id,
-                tools: vec![tool("fs", &["invoke"])], // null constraints — valid
+                tools: vec![tool("fs", &["invoke"])],
                 scope: vec!["fs:read".to_string()],
                 aud: None,
                 expires_in_secs: Some(300),
@@ -503,7 +457,7 @@ async fn derive_aat_string_child_constraint_rejected() {
                 tools: vec![tool_with_constraints(
                     "fs",
                     &["invoke"],
-                    serde_json::Value::String("admin".to_string()), // escalation via type confusion
+                    serde_json::Value::String("admin".to_string()),
                 )],
                 scope: vec!["fs:read".to_string()],
                 aud: None,
@@ -518,8 +472,6 @@ async fn derive_aat_string_child_constraint_rejected() {
     );
 }
 
-/// Same-value string constraints are also rejected: semantics of narrowing
-/// for non-object types are undefined regardless of whether child == parent.
 #[tokio::test]
 async fn derive_aat_same_string_child_constraint_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -532,7 +484,7 @@ async fn derive_aat_same_string_child_constraint_rejected() {
             &realm_id,
             &IssueAatRequest {
                 agent_id,
-                tools: vec![tool("fs", &["invoke"])], // null constraints — valid
+                tools: vec![tool("fs", &["invoke"])],
                 scope: vec!["fs:read".to_string()],
                 aud: None,
                 expires_in_secs: Some(300),
@@ -549,7 +501,7 @@ async fn derive_aat_same_string_child_constraint_rejected() {
                 tools: vec![tool_with_constraints(
                     "fs",
                     &["invoke"],
-                    serde_json::Value::String("basic".to_string()), // even same-string is rejected
+                    serde_json::Value::String("basic".to_string()),
                 )],
                 scope: vec!["fs:read".to_string()],
                 aud: None,
@@ -564,8 +516,6 @@ async fn derive_aat_same_string_child_constraint_rejected() {
     );
 }
 
-/// Child AAT widening a string constraint key inside an object must be rejected
-/// (HEA-1468: previously only present-checked, not equality-checked).
 #[tokio::test]
 async fn derive_aat_widened_string_object_constraint_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -614,8 +564,6 @@ async fn derive_aat_widened_string_object_constraint_rejected() {
     );
 }
 
-/// Child AAT with identical string constraint value in object must be allowed
-/// (same value is not a widening).
 #[tokio::test]
 async fn derive_aat_equal_string_object_constraint_allowed() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -658,10 +606,6 @@ async fn derive_aat_equal_string_object_constraint_allowed() {
         .expect("derive AAT with same string constraint must succeed");
 }
 
-// ── A child AAT keeps every parent constraint ────────────────────────────────
-
-/// Issues a root AAT whose `search_files` tool carries two constraints, and
-/// returns the derive result for a child with the given constraints.
 async fn derive_under_two_key_parent(
     child_constraints: serde_json::Value,
 ) -> Result<hearth::identity::AatResponse, IdentityError> {
@@ -703,7 +647,6 @@ async fn derive_under_two_key_parent(
     )
 }
 
-/// A child that lists a constrained tool with no constraints is refused.
 #[tokio::test]
 async fn derive_aat_child_without_parent_constraints_rejected() {
     let err = derive_under_two_key_parent(serde_json::Value::Null)
@@ -715,7 +658,6 @@ async fn derive_aat_child_without_parent_constraints_rejected() {
     );
 }
 
-/// A child that keeps only some of the parent's constraint keys is refused.
 #[tokio::test]
 async fn derive_aat_child_missing_one_parent_constraint_rejected() {
     let err = derive_under_two_key_parent(serde_json::json!({"max_results": 50}))
@@ -727,7 +669,6 @@ async fn derive_aat_child_missing_one_parent_constraint_rejected() {
     );
 }
 
-/// A child with an empty constraint object is refused.
 #[tokio::test]
 async fn derive_aat_child_empty_constraint_object_rejected() {
     let err = derive_under_two_key_parent(serde_json::json!({}))
@@ -739,7 +680,6 @@ async fn derive_aat_child_empty_constraint_object_rejected() {
     );
 }
 
-/// A child that keeps every parent key, narrowing the numeric one, is allowed.
 #[tokio::test]
 async fn derive_aat_child_keeping_every_parent_constraint_allowed() {
     let child = derive_under_two_key_parent(serde_json::json!({
@@ -751,11 +691,6 @@ async fn derive_aat_child_keeping_every_parent_constraint_allowed() {
     assert_eq!(child.aat.split('.').count(), 3, "child AAT must be a JWT");
 }
 
-// ── D.1.9: Adversarial — tampered payload without re-signing rejected ─────────
-
-/// Decode the AAT payload, inject a wider scope, re-encode *without* re-signing.
-/// The Ed25519 signature covers the original `header.payload` bytes, so modifying
-/// the payload without a new signature is detected as `InvalidToken`.
 #[tokio::test]
 async fn crafted_aat_tampered_scope_payload_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -784,14 +719,12 @@ async fn crafted_aat_tampered_scope_payload_rejected() {
     let raw = b64.decode(parts[1]).expect("decode payload");
     let mut claims: serde_json::Value = serde_json::from_slice(&raw).expect("parse claims JSON");
 
-    // Inject a scope not present in the original token.
     claims["scope"]
         .as_array_mut()
         .expect("scope is array")
         .push(serde_json::Value::String("admin:write".to_string()));
 
     let tampered = b64.encode(serde_json::to_vec(&claims).expect("re-serialize"));
-    // Reassemble with the *original* signature — which now mismatches.
     let forged = format!("{}.{}.{}", parts[0], tampered, parts[2]);
 
     let err = h
@@ -805,8 +738,6 @@ async fn crafted_aat_tampered_scope_payload_rejected() {
     );
 }
 
-/// Inflate the `aat_chain` claim without re-signing to test that the signature
-/// check fires before chain-depth or revocation logic.
 #[tokio::test]
 async fn crafted_aat_forged_chain_depth_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -833,7 +764,6 @@ async fn crafted_aat_forged_chain_depth_rejected() {
     let raw = b64.decode(parts[1]).expect("decode payload");
     let mut claims: serde_json::Value = serde_json::from_slice(&raw).expect("parse claims JSON");
 
-    // Stuff fake JTIs into aat_chain to push apparent depth to the cap (5).
     let chain = claims["aat_chain"]
         .as_array_mut()
         .expect("aat_chain is array");
@@ -854,8 +784,6 @@ async fn crafted_aat_forged_chain_depth_rejected() {
     );
 }
 
-/// Cross-sign: take the header+payload from AAT B but the signature from AAT A.
-/// The signature does not cover B's payload, so validation must return `InvalidToken`.
 #[tokio::test]
 async fn crafted_aat_cross_signed_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -893,7 +821,6 @@ async fn crafted_aat_cross_signed_rejected() {
     let parts_a: Vec<&str> = aat_a.aat.split('.').collect();
     let parts_b: Vec<&str> = aat_b.aat.split('.').collect();
 
-    // Forge: B's header+payload with A's signature.
     let forged = format!("{}.{}.{}", parts_b[0], parts_b[1], parts_a[2]);
 
     let err = h
@@ -907,8 +834,6 @@ async fn crafted_aat_cross_signed_rejected() {
     );
 }
 
-// ── D.1 Property tests ────────────────────────────────────────────────────────
-
 mod proptests {
     use super::*;
     use proptest::prelude::*;
@@ -920,7 +845,6 @@ mod proptests {
             .expect("harness init")
     }
 
-    /// Strategy: non-empty, deduplicated list of scope strings (e.g. `"ab:cde"`).
     fn scope_list() -> impl Strategy<Value = Vec<String>> {
         proptest::collection::vec("[a-z]{2,6}:[a-z]{2,8}", 1..=8usize)
             .prop_map(|mut v| {
@@ -934,14 +858,11 @@ mod proptests {
     proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(64))]
 
-        /// Property: for any non-empty scope set `P`, deriving an AAT with scope ⊆ P succeeds;
-        /// deriving with any scope ∉ P returns `AatScopeEscalation`.
         #[test]
         fn aat_attenuation_scope_only_narrows(
             parent_scopes in scope_list(),
             extra_scope in "[a-z]{2,6}:extra[0-9]",
         ) {
-            // Make sure the extra scope doesn't accidentally appear in the parent.
             prop_assume!(!parent_scopes.contains(&extra_scope));
 
             let h = make_harness_sync();
@@ -962,7 +883,6 @@ mod proptests {
                 )
                 .expect("issue root AAT");
 
-            // Deriving with the full parent scope (equal set) must succeed.
             let equal_result = h.identity().derive_aat(
                 &realm_id,
                 &DeriveAatRequest {
@@ -978,7 +898,6 @@ mod proptests {
                 "derive with equal scope must succeed; err={equal_result:?}"
             );
 
-            // Deriving with a scope NOT in parent must return AatScopeEscalation.
             let mut escalated = parent_scopes.clone();
             escalated.push(extra_scope.clone());
 
@@ -1000,13 +919,8 @@ mod proptests {
     }
 }
 
-// ── D.1.8: Forged signature is rejected ──────────────────────────────────────
-
 #[tokio::test]
 async fn crafted_aat_jti_reuse_derive_from_revoked_rejected() {
-    // A revoked AAT must not be usable as a parent for derivation.
-    // This covers the "mismatched jti reuse" adversarial case: the
-    // revoked JTI is still present in the aat_chain, making it invalid.
     let h = TestHarness::in_process().await.expect("harness init");
     let realm_id = make_realm(&h);
     let agent_id = make_agent(&h, &realm_id);
@@ -1025,19 +939,16 @@ async fn crafted_aat_jti_reuse_derive_from_revoked_rejected() {
         )
         .expect("issue root AAT");
 
-    // Extract the JTI via validate_aat (returns AatClaims with the jti field).
     let claims = h
         .identity()
         .validate_aat(&realm_id, &root.aat, None)
         .expect("validate root AAT to extract JTI");
     let jti = claims.jti.clone();
 
-    // Revoke the root AAT.
     h.identity()
         .revoke_aat(&realm_id, &jti)
         .expect("revoke root AAT");
 
-    // Attempt to derive from the revoked parent — must fail.
     let err = h
         .identity()
         .derive_aat(
@@ -1058,12 +969,8 @@ async fn crafted_aat_jti_reuse_derive_from_revoked_rejected() {
     );
 }
 
-// ── D.1.9: Forged act-chain claim is rejected ────────────────────────────────
-
 #[tokio::test]
 async fn crafted_aat_forged_act_chain_rejected() {
-    // Tampering with the aat_chain payload claim invalidates the Ed25519 signature.
-    // This proves the chain is tamper-evident: you cannot inject a false ancestor.
     let h = TestHarness::in_process().await.expect("harness init");
     let realm_id = make_realm(&h);
     let agent_id = make_agent(&h, &realm_id);
@@ -1082,7 +989,6 @@ async fn crafted_aat_forged_act_chain_rejected() {
         )
         .expect("issue root AAT");
 
-    // Decode the payload, inject a fake ancestor JTI into aat_chain.
     let parts: Vec<&str> = resp.aat.split('.').collect();
     assert_eq!(parts.len(), 3, "JWT must have 3 segments");
     let payload_json =
@@ -1091,7 +997,6 @@ async fn crafted_aat_forged_act_chain_rejected() {
     let mut claims: serde_json::Value =
         serde_json::from_slice(&payload_json).expect("parse claims JSON");
 
-    // Inject a fake JTI into the aat_chain to forge a longer delegation chain.
     if let Some(chain) = claims.get_mut("aat_chain").and_then(|v| v.as_array_mut()) {
         chain.insert(0, serde_json::json!("fake-ancestor-jti-00000000"));
     }
@@ -1101,7 +1006,6 @@ async fn crafted_aat_forged_act_chain_rejected() {
         serde_json::to_vec(&claims).expect("re-serialize"),
     );
 
-    // Reassemble: original header + tampered payload + original signature.
     let forged = format!("{}.{}.{}", parts[0], forged_payload, parts[2]);
 
     let err = h
@@ -1135,7 +1039,6 @@ async fn forged_aat_signature_rejected() {
         )
         .expect("issue root AAT");
 
-    // Tamper with the signature by flipping the last byte.
     let mut parts: Vec<&str> = resp.aat.split('.').collect();
     let mut sig = parts[2].to_string();
     let last = sig.pop().unwrap_or('A');
@@ -1154,11 +1057,6 @@ async fn forged_aat_signature_rejected() {
     );
 }
 
-// ── HEA-1469: Audience claim validation ──────────────────────────────────────
-
-/// AAT issued for `service-A` must be rejected when presented to `service-B`.
-/// Regression: previously `expected_aud` was not checked and the token was
-/// accepted regardless of audience.
 #[tokio::test]
 async fn aat_audience_mismatch_rejected() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -1179,7 +1077,6 @@ async fn aat_audience_mismatch_rejected() {
         )
         .expect("issue AAT for service-A");
 
-    // Presenting to service-B must be rejected.
     let err = h
         .identity()
         .validate_aat(&realm_id, &resp.aat, Some("service-B"))
@@ -1190,13 +1087,11 @@ async fn aat_audience_mismatch_rejected() {
         "expected AatAudienceMismatch, got {err:?}"
     );
 
-    // Presenting to the correct service must succeed.
     h.identity()
         .validate_aat(&realm_id, &resp.aat, Some("service-A"))
         .expect("AAT must be accepted by its intended audience");
 }
 
-/// AAT with no `aud` claim must be rejected when caller specifies an audience.
 #[tokio::test]
 async fn aat_no_audience_rejects_expected_audience() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -1217,7 +1112,6 @@ async fn aat_no_audience_rejects_expected_audience() {
         )
         .expect("issue unconstrained AAT");
 
-    // An audience-less token must not satisfy an expected_aud check.
     let err = h
         .identity()
         .validate_aat(&realm_id, &resp.aat, Some("service-A"))
@@ -1228,21 +1122,11 @@ async fn aat_no_audience_rejects_expected_audience() {
         "expected AatAudienceMismatch for audience-less token, got {err:?}"
     );
 
-    // Without an audience expectation it must still be valid.
     h.identity()
         .validate_aat(&realm_id, &resp.aat, None)
         .expect("unconstrained AAT must still validate without expected_aud");
 }
 
-// ── Agent kill-switch: revoking the agent must invalidate its AATs ───────────
-//
-// Subsystem audit 2026-09-21 (task 23.11). `issue_aat_inner` requires the agent
-// to be `Active`, but `parse_and_validate_aat` — the single funnel used by both
-// `validate_aat` and `derive_aat` — never looked the agent up again. An AAT
-// therefore outlived the revocation of the very agent it names, for the whole
-// of its (up to one hour) lifetime, and could still spawn fresh children.
-
-/// An AAT minted before the agent was revoked must stop validating.
 #[tokio::test]
 async fn aat_rejected_after_owning_agent_revoked() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -1263,7 +1147,6 @@ async fn aat_rejected_after_owning_agent_revoked() {
         )
         .expect("issue AAT while the agent is active");
 
-    // Sanity: valid while the agent is active.
     h.identity()
         .validate_aat(&realm_id, &resp.aat, None)
         .expect("AAT must validate while its agent is active");
@@ -1282,7 +1165,6 @@ async fn aat_rejected_after_owning_agent_revoked() {
     );
 }
 
-/// A revoked agent must not be able to derive a child from an outstanding AAT.
 #[tokio::test]
 async fn aat_derive_rejected_after_owning_agent_revoked() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -1326,8 +1208,6 @@ async fn aat_derive_rejected_after_owning_agent_revoked() {
     );
 }
 
-/// A suspended agent — the state the abuse monitor auto-applies — must also
-/// stop its outstanding AATs, not merely be barred from minting new ones.
 #[tokio::test]
 async fn aat_rejected_after_owning_agent_suspended() {
     let h = TestHarness::in_process().await.expect("harness init");
@@ -1361,7 +1241,6 @@ async fn aat_rejected_after_owning_agent_suspended() {
         "expected AgentRevoked for a suspended agent, got {err:?}"
     );
 
-    // Reactivating the agent restores its outstanding AATs.
     h.identity()
         .reactivate_agent(&realm_id, &agent_id, None)
         .expect("reactivate agent");

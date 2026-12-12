@@ -1,9 +1,3 @@
-//! Integration tests for admin HTTP auth (permission-gated via `hearth.admin`
-//! and the granular sub-permissions `hearth.users.admin`, `hearth.clients.admin`,
-//! `hearth.realm.admin`).
-//!
-//! HEA-SEC-13 tests are at the bottom: privilege-ceiling enforcement for role assignment.
-
 mod common;
 
 use std::sync::Arc;
@@ -194,8 +188,6 @@ async fn unauthenticated_returns_401() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
-/// Issues a token for a user assigned the named seed sub-admin role
-/// (e.g. `"hearth.users.admin"`). The realm must already be seeded.
 async fn issue_sub_admin_token(
     harness: &common::TestHarness,
     realm: &RealmId,
@@ -261,11 +253,6 @@ async fn http_get(app: axum::Router, token: &str, realm: &RealmId, uri: &str) ->
     .status()
 }
 
-// ---------------------------------------------------------------------------
-// HEA-1328: Granular sub-admin delegation tests
-// ---------------------------------------------------------------------------
-
-/// hearth.users.admin can reach user endpoints.
 #[tokio::test]
 async fn sub_admin_users_can_access_users_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -283,7 +270,6 @@ async fn sub_admin_users_can_access_users_endpoint() {
     );
 }
 
-/// hearth.users.admin is denied on client endpoints.
 #[tokio::test]
 async fn sub_admin_users_denied_clients_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -301,7 +287,6 @@ async fn sub_admin_users_denied_clients_endpoint() {
     );
 }
 
-/// hearth.users.admin is denied on realm-management endpoints.
 #[tokio::test]
 async fn sub_admin_users_denied_realm_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -319,7 +304,6 @@ async fn sub_admin_users_denied_realm_endpoint() {
     );
 }
 
-/// hearth.clients.admin can reach client endpoints.
 #[tokio::test]
 async fn sub_admin_clients_can_access_clients_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -342,7 +326,6 @@ async fn sub_admin_clients_can_access_clients_endpoint() {
     );
 }
 
-/// hearth.clients.admin is denied on user endpoints.
 #[tokio::test]
 async fn sub_admin_clients_denied_users_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -365,7 +348,6 @@ async fn sub_admin_clients_denied_users_endpoint() {
     );
 }
 
-/// hearth.realm.admin can reach role-management endpoints.
 #[tokio::test]
 async fn sub_admin_realm_can_access_roles_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -383,7 +365,6 @@ async fn sub_admin_realm_can_access_roles_endpoint() {
     );
 }
 
-/// hearth.realm.admin is denied on user endpoints.
 #[tokio::test]
 async fn sub_admin_realm_denied_users_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -401,15 +382,6 @@ async fn sub_admin_realm_denied_users_endpoint() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// HEA-1679: hearth.agents.admin outer-gate allowlist regression tests
-// ---------------------------------------------------------------------------
-// Regression guard for HEA-SEC-11: tokens carrying ONLY `hearth.agents.admin`
-// must pass the outer gate (extract_admin_auth) but still be denied on
-// endpoints that require a different sub-permission.
-
-/// Builds an Axum router identical to [`build_app`] but with agent identity
-/// routes enabled so `/v1/agents` is registered.
 async fn build_app_with_agent_routes(harness: &common::TestHarness) -> axum::Router {
     use hearth::protocol::http::AppState;
     let state = Arc::new(
@@ -423,8 +395,6 @@ async fn build_app_with_agent_routes(harness: &common::TestHarness) -> axum::Rou
     router(state)
 }
 
-/// `hearth.agents.admin` passes the outer gate and reaches `/v1/agents`
-/// (response may be 200; must NOT be 403).
 #[tokio::test]
 async fn agents_admin_passes_outer_gate_to_agent_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -442,7 +412,6 @@ async fn agents_admin_passes_outer_gate_to_agent_endpoint() {
     );
 }
 
-/// `hearth.agents.admin` is denied on `/admin/users` (wrong sub-permission).
 #[tokio::test]
 async fn agents_admin_denied_on_users_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -465,7 +434,6 @@ async fn agents_admin_denied_on_users_endpoint() {
     );
 }
 
-/// `hearth.agents.admin` is denied on `/admin/roles` (wrong sub-permission).
 #[tokio::test]
 async fn agents_admin_denied_on_realm_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -488,11 +456,6 @@ async fn agents_admin_denied_on_realm_endpoint() {
     );
 }
 
-/// The agent lifecycle routes added for the 2026-09-21 subsystem audit's
-/// finding A-1 name `hearth.agents.admin` like every other handler in
-/// `src/protocol/http/agents.rs`. A token carrying a *different* sub-admin
-/// permission passes the outer gate and must still be refused: revoking an
-/// agent is the operator kill switch, not a clients-admin affordance.
 #[tokio::test]
 async fn clients_admin_denied_on_agent_lifecycle_routes() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -519,7 +482,6 @@ async fn clients_admin_denied_on_agent_lifecycle_routes() {
     }
 }
 
-/// hearth.admin (full superuser) still grants access to all domains.
 #[tokio::test]
 async fn full_admin_accesses_all_domains() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -528,7 +490,6 @@ async fn full_admin_accesses_all_domains() {
     let token = issue_token_for(&h, &realm, "fulladmin@example.com", true).await;
     let app = build_app(&h).await;
 
-    // The token is shared across oneshot calls via clone.
     for uri in ["/admin/users", "/admin/applications", "/admin/roles"] {
         let status = http_get(app.clone(), &token, &realm, uri).await;
         assert_eq!(
@@ -538,10 +499,6 @@ async fn full_admin_accesses_all_domains() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// HEA-1680 / HEA-SEC-12: Group membership permission checks
-// ---------------------------------------------------------------------------
 
 async fn http_post_json(
     app: axum::Router,
@@ -580,8 +537,6 @@ async fn http_delete(app: axum::Router, token: &str, realm: &RealmId, uri: &str)
     .status()
 }
 
-/// HEA-SEC-12: hearth.users.admin is denied on POST /admin/groups/{id}/members.
-/// A sub-admin must not be able to add themselves to a group and inherit roles.
 #[tokio::test]
 async fn users_admin_denied_add_group_member() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -596,7 +551,6 @@ async fn users_admin_denied_add_group_member() {
     .await;
     let app = build_app(&h).await;
 
-    // Group need not exist — permission check fires before DB lookup.
     let group_id = uuid::Uuid::new_v4();
     let user_id = uuid::Uuid::new_v4();
     let body = format!(r#"{{"id":"{user_id}","type":"user"}}"#);
@@ -615,7 +569,6 @@ async fn users_admin_denied_add_group_member() {
     );
 }
 
-/// HEA-SEC-12: hearth.users.admin is denied on DELETE /admin/groups/{id}/members/{member_id}.
 #[tokio::test]
 async fn users_admin_denied_remove_group_member() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -646,7 +599,6 @@ async fn users_admin_denied_remove_group_member() {
     );
 }
 
-/// HEA-SEC-12: hearth.users.admin is allowed on GET /admin/groups/{id}.
 #[tokio::test]
 async fn users_admin_allowed_get_group() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -688,7 +640,6 @@ async fn users_admin_allowed_get_group() {
     );
 }
 
-/// HEA-SEC-12: hearth.users.admin is allowed on GET /admin/groups/{id}/members.
 #[tokio::test]
 async fn users_admin_allowed_list_group_members() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -730,7 +681,6 @@ async fn users_admin_allowed_list_group_members() {
     );
 }
 
-/// HEA-SEC-12: hearth.realm.admin can add a member to a group.
 #[tokio::test]
 async fn realm_admin_allowed_add_group_member() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -789,13 +739,6 @@ async fn realm_admin_allowed_add_group_member() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// HEA-SEC-13: Privilege-ceiling enforcement on role assignment
-// ---------------------------------------------------------------------------
-
-/// A hearth.realm.admin token MUST NOT be able to assign the `realm.admin` role
-/// because that role carries `hearth.admin` (and other permissions the caller
-/// does not hold).  Doing so would be a privilege-escalation attack.
 #[tokio::test]
 async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -810,7 +753,6 @@ async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
     )
     .await;
 
-    // Target user who will receive the attempted escalated assignment.
     let target = h
         .identity()
         .create_user(
@@ -825,7 +767,6 @@ async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
         )
         .expect("create target user");
 
-    // `realm.admin` role carries `hearth.admin` — the sub-admin must not be able to assign it.
     let full_role = h
         .rbac()
         .get_role_by_name(&realm, "realm.admin")
@@ -849,15 +790,12 @@ async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
     );
 }
 
-/// A hearth.admin (full superuser) token MUST be able to assign ANY role,
-/// including roles that carry hearth.admin itself.
 #[tokio::test]
 async fn full_admin_can_assign_any_role() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    // Full admin: assigned the `realm.admin` seeded role, which includes `hearth.admin`.
     let full_admin_token = issue_token_for(&h, &realm, "fulladmin-ceiling@example.com", true).await;
 
     let target = h

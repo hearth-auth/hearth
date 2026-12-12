@@ -1,16 +1,3 @@
-//! A-3 Distributed-attack detector + A-4 outbound volume shield — integration tests.
-//!
-//! D-4 taxonomy:
-//! - **Unit**: rolling-window cardinality, threshold crossing, bucket rotation.
-//! - **Integration**: username-per-IP and IP-per-username detector, volume shield
-//!   per-realm isolation.
-//! - **Adversarial**: repeated same-item, exact-threshold boundary, hard vs soft cap.
-//!
-//! Closes: HEA-1189 §A-3 (distributed-attack detector) + §A-4 (outbound volume shield).
-//!
-//! The `a3_challenged_*` tests drive the login form and the magic-link request
-//! end to end: a challenge is audited and answered as the A-16 table says.
-
 mod common;
 
 #[path = "common/abuse_rig.rs"]
@@ -26,10 +13,6 @@ use hearth::abuse::detector::{
     VolumeShieldConfig, VolumeShieldOutcome,
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
 fn ip(last_octet: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last_octet))
 }
@@ -38,11 +21,6 @@ fn username(n: u32) -> String {
     format!("user{n}@example.com")
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-3 — DistributedAttackDetector: username-per-IP dimension
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Under the threshold, checking a single IP with few usernames is allowed.
 #[test]
 fn a3_unit_under_username_threshold_allows() {
     let cfg = DetectorConfig {
@@ -54,7 +32,6 @@ fn a3_unit_under_username_threshold_allows() {
     let now = Instant::now();
     let attacker = ip(1);
 
-    // 5 distinct usernames — exactly at threshold, should still allow.
     for i in 0..5 {
         let outcome = det.check_with_time(attacker, &username(i), now);
         assert!(
@@ -64,7 +41,6 @@ fn a3_unit_under_username_threshold_allows() {
     }
 }
 
-/// Crossing the username-per-IP threshold trips Challenge.
 #[test]
 fn a3_unit_over_username_threshold_challenges() {
     let cfg = DetectorConfig {
@@ -79,7 +55,6 @@ fn a3_unit_over_username_threshold_challenges() {
     for i in 0..3 {
         let _ = det.check_with_time(attacker, &username(i), now);
     }
-    // 4th distinct username crosses threshold.
     let outcome = det.check_with_time(attacker, &username(3), now);
     assert!(
         matches!(outcome, DetectorOutcome::Challenge { .. }),
@@ -87,7 +62,6 @@ fn a3_unit_over_username_threshold_challenges() {
     );
 }
 
-/// Repeated same username from the same IP does not inflate the count.
 #[test]
 fn a3_unit_repeated_username_not_inflated() {
     let cfg = DetectorConfig {
@@ -99,7 +73,6 @@ fn a3_unit_repeated_username_not_inflated() {
     let now = Instant::now();
     let attacker = ip(1);
 
-    // Same username 100 times.
     for _ in 0..100 {
         let outcome = det.check_with_time(attacker, "alice@example.com", now);
         assert!(
@@ -109,7 +82,6 @@ fn a3_unit_repeated_username_not_inflated() {
     }
 }
 
-/// Different IPs are tracked independently on the username-per-IP dimension.
 #[test]
 fn a3_unit_different_ips_independent() {
     let cfg = DetectorConfig {
@@ -120,7 +92,6 @@ fn a3_unit_different_ips_independent() {
     let det = DistributedAttackDetector::new(cfg);
     let now = Instant::now();
 
-    // Each IP gets its own counter; 3 usernames each — none crosses threshold.
     for ip_octet in 1..=10 {
         for user_i in 0..3 {
             let outcome = det.check_with_time(ip(ip_octet), &username(user_i), now);
@@ -132,11 +103,6 @@ fn a3_unit_different_ips_independent() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-3 — DistributedAttackDetector: IP-per-username dimension
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Crossing the IP-per-username threshold trips Challenge.
 #[test]
 fn a3_unit_over_ip_per_username_challenges() {
     let cfg = DetectorConfig {
@@ -151,7 +117,6 @@ fn a3_unit_over_ip_per_username_challenges() {
     for i in 0..4 {
         let _ = det.check_with_time(ip(i), victim, now);
     }
-    // 5th distinct IP targeting alice crosses threshold.
     let outcome = det.check_with_time(ip(4), victim, now);
     assert!(
         matches!(outcome, DetectorOutcome::Challenge { .. }),
@@ -159,7 +124,6 @@ fn a3_unit_over_ip_per_username_challenges() {
     );
 }
 
-/// Repeated same IP targeting one username does not inflate the count.
 #[test]
 fn a3_unit_repeated_ip_not_inflated() {
     let cfg = DetectorConfig {
@@ -180,7 +144,6 @@ fn a3_unit_repeated_ip_not_inflated() {
     }
 }
 
-/// Different usernames are tracked independently on the IP-per-username dimension.
 #[test]
 fn a3_unit_different_usernames_independent() {
     let cfg = DetectorConfig {
@@ -191,7 +154,6 @@ fn a3_unit_different_usernames_independent() {
     let det = DistributedAttackDetector::new(cfg);
     let now = Instant::now();
 
-    // 3 IPs each target 10 different usernames — none crosses threshold.
     for user_i in 0..10 {
         let victim = username(user_i);
         for ip_octet in 1..=3 {
@@ -204,11 +166,6 @@ fn a3_unit_different_usernames_independent() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-3 — Window rotation (time-based)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// After the window expires, counts reset and the detector allows again.
 #[test]
 fn a3_window_rotation_resets_count() {
     let window = Duration::from_millis(200);
@@ -221,7 +178,6 @@ fn a3_window_rotation_resets_count() {
     let attacker = ip(1);
     let t0 = Instant::now();
 
-    // Exceed the threshold at t0.
     for i in 0..4 {
         let _ = det.check_with_time(attacker, &username(i), t0);
     }
@@ -231,9 +187,7 @@ fn a3_window_rotation_resets_count() {
         "should be in Challenge at t0",
     );
 
-    // After more than the window has elapsed, the window rotates.
     let t_after = t0 + window + Duration::from_millis(10);
-    // Send just 1 username after rotation — should be allowed.
     let after = det.check_with_time(attacker, &username(99), t_after);
     assert!(
         matches!(after, DetectorOutcome::Allow),
@@ -241,18 +195,12 @@ fn a3_window_rotation_resets_count() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-3 — Disabled detector always allows
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// `DistributedAttackDetector::disabled()` always returns Allow regardless of volume.
 #[test]
 fn a3_disabled_always_allows() {
     let det = DistributedAttackDetector::disabled();
     let attacker = ip(1);
     let now = Instant::now();
 
-    // Hammer 1000 distinct usernames from one IP — must always be Allow.
     for i in 0..1000 {
         let outcome = det.check_with_time(attacker, &username(i), now);
         assert!(
@@ -262,12 +210,6 @@ fn a3_disabled_always_allows() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-3 — Adversarial: distributed spray
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Credential stuffing pattern: 1 attempt per IP, many IPs, 1 username.
-/// The IP-per-username dimension should trigger.
 #[test]
 fn a3_adversarial_distributed_spray_trips_ip_per_username() {
     let cfg = DetectorConfig {
@@ -283,15 +225,12 @@ fn a3_adversarial_distributed_spray_trips_ip_per_username() {
     for octet in 1..=20 {
         last_outcome = det.check_with_time(ip(octet), victim, now);
     }
-    // After 20 distinct IPs (> threshold of 10), must be Challenge.
     assert!(
         matches!(last_outcome, DetectorOutcome::Challenge { .. }),
         "distributed spray must trip IP-per-username detector",
     );
 }
 
-/// Password spray: one IP, many distinct usernames.
-/// The username-per-IP dimension should trigger.
 #[test]
 fn a3_adversarial_password_spray_trips_username_per_ip() {
     let cfg = DetectorConfig {
@@ -313,11 +252,6 @@ fn a3_adversarial_password_spray_trips_username_per_ip() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-4 — OutboundVolumeShield: soft and hard caps
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Under the soft cap, all sends are allowed.
 #[test]
 fn a4_unit_under_soft_cap_allows() {
     let cfg = VolumeShieldConfig {
@@ -339,7 +273,6 @@ fn a4_unit_under_soft_cap_allows() {
     }
 }
 
-/// Crossing the soft cap returns SoftCap outcome.
 #[test]
 fn a4_unit_soft_cap_triggers() {
     let cfg = VolumeShieldConfig {
@@ -351,11 +284,9 @@ fn a4_unit_soft_cap_triggers() {
     let now = Instant::now();
     let realm = "realm1";
 
-    // Reach the soft cap.
     for i in 0..5u32 {
         let _ = shield.check_email_with_time(realm, &format!("user{i}@example.com"), now);
     }
-    // 6th distinct recipient crosses soft cap.
     let outcome = shield.check_email_with_time(realm, "user5@example.com", now);
     assert!(
         matches!(outcome, VolumeShieldOutcome::SoftCap),
@@ -363,7 +294,6 @@ fn a4_unit_soft_cap_triggers() {
     );
 }
 
-/// Crossing the hard cap returns HardCap outcome.
 #[test]
 fn a4_unit_hard_cap_triggers() {
     let cfg = VolumeShieldConfig {
@@ -378,7 +308,6 @@ fn a4_unit_hard_cap_triggers() {
     for i in 0..5u32 {
         let _ = shield.check_email_with_time(realm, &format!("user{i}@example.com"), now);
     }
-    // 6th distinct recipient crosses hard cap.
     let outcome = shield.check_email_with_time(realm, "user5@example.com", now);
     assert!(
         matches!(outcome, VolumeShieldOutcome::HardCap),
@@ -386,7 +315,6 @@ fn a4_unit_hard_cap_triggers() {
     );
 }
 
-/// Repeated sends to the same recipient are not double-counted.
 #[test]
 fn a4_unit_repeated_recipient_not_double_counted() {
     let cfg = VolumeShieldConfig {
@@ -398,7 +326,6 @@ fn a4_unit_repeated_recipient_not_double_counted() {
     let now = Instant::now();
     let realm = "realm1";
 
-    // 100 sends to the same address.
     for _ in 0..100 {
         let outcome = shield.check_email_with_time(realm, "alice@example.com", now);
         assert!(
@@ -408,7 +335,6 @@ fn a4_unit_repeated_recipient_not_double_counted() {
     }
 }
 
-/// Per-realm isolation: one realm crossing its cap does not affect another realm.
 #[test]
 fn a4_unit_per_realm_isolation() {
     let cfg = VolumeShieldConfig {
@@ -419,12 +345,10 @@ fn a4_unit_per_realm_isolation() {
     let shield = OutboundVolumeShield::new(cfg);
     let now = Instant::now();
 
-    // Realm A exhausts its soft cap.
     for i in 0..5u32 {
         let _ = shield.check_email_with_time("realm_a", &format!("user{i}@example.com"), now);
     }
 
-    // Realm B should still be at zero.
     let outcome = shield.check_email_with_time("realm_b", "user0@example.com", now);
     assert!(
         matches!(outcome, VolumeShieldOutcome::Allow),
@@ -432,7 +356,6 @@ fn a4_unit_per_realm_isolation() {
     );
 }
 
-/// After the window expires, distinct-recipient count resets.
 #[test]
 fn a4_window_rotation_resets_count() {
     let window = Duration::from_millis(200);
@@ -445,7 +368,6 @@ fn a4_window_rotation_resets_count() {
     let realm = "realm1";
     let t0 = Instant::now();
 
-    // Cross the soft cap.
     for i in 0..4u32 {
         let _ = shield.check_email_with_time(realm, &format!("user{i}@example.com"), t0);
     }
@@ -455,7 +377,6 @@ fn a4_window_rotation_resets_count() {
         "should be SoftCap before rotation",
     );
 
-    // After more than a full window, counts reset.
     let t_after = t0 + window + Duration::from_millis(10);
     let after = shield.check_email_with_time(realm, "fresh@example.com", t_after);
     assert!(
@@ -464,7 +385,6 @@ fn a4_window_rotation_resets_count() {
     );
 }
 
-/// Disabled shield always allows.
 #[test]
 fn a4_disabled_always_allows() {
     let shield = OutboundVolumeShield::disabled();
@@ -479,12 +399,6 @@ fn a4_disabled_always_allows() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-4 — Adversarial: email pumping scenario
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Email pumping: one tenant sends to 10k distinct recipients in one window.
-/// Hard cap must block once exceeded.
 #[test]
 fn a4_adversarial_email_pumping_hard_cap() {
     let cfg = VolumeShieldConfig {
@@ -510,11 +424,6 @@ fn a4_adversarial_email_pumping_hard_cap() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-3 — a challenge is audited and answered (login-abuse-challenge)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// The metadata of the rig's `AbuseDetected` events for `username`.
 fn events_for(rig: &Rig, username: &str) -> Vec<serde_json::Value> {
     rig.abuse_events()
         .into_iter()
@@ -522,9 +431,6 @@ fn events_for(rig: &Rig, username: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// A-3: without a CAPTCHA provider a challenged login gets the generic
-/// failure page, and an `AbuseDetected` event records the IP, the username,
-/// the guard and the surface.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a3_challenged_login_is_audited_and_challenged() {
     let rig = Rig::new(A3_ONE_USERNAME, false).await;
@@ -564,9 +470,6 @@ async fn a3_challenged_login_is_audited_and_challenged() {
     );
 }
 
-/// A-3: with a provider the challenged caller sees the login page with the
-/// widget, and the page is the same for an address with and without an
-/// account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a3_challenged_login_shows_the_widget_whatever_the_address() {
     let rig = Rig::new(A3_ONE_USERNAME, true).await;
@@ -600,8 +503,6 @@ async fn a3_challenged_login_shows_the_widget_whatever_the_address() {
     );
 }
 
-/// A-3: a sustained attack writes one `AbuseDetected` event per guard, IP and
-/// username per window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a3_challenged_sustained_attack_does_not_flood_the_audit_log() {
     let rig = Rig::new(A3_ONE_USERNAME, true).await;
@@ -620,8 +521,6 @@ async fn a3_challenged_sustained_attack_does_not_flood_the_audit_log() {
     );
 }
 
-/// A-3: a challenged magic-link request gets the API challenge response, with
-/// no detail about which guard fired, and is audited with `surface: "api"`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a3_challenged_magic_link_request() {
     let rig = Rig::new(A3_ONE_USERNAME, true).await;
@@ -648,8 +547,6 @@ async fn a3_challenged_magic_link_request() {
     assert_eq!(events[0]["surface"], "api");
 }
 
-/// A-3 without a provider: the API answers with a timed lockout, `429` with
-/// `HEARTH_RATE_LIMITED` and the seconds left in the detector's window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a3_challenged_api_without_a_provider_is_a_timed_lockout() {
     let rig = Rig::new(A3_ONE_USERNAME, false).await;

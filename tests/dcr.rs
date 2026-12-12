@@ -1,9 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for Dynamic Client Registration (RFC 7591).
-//!
-//! Covers `POST /register` with per-realm DCR policy gating, secret
-//! generation, slug uniqueness, trust level enforcement, and response
-//! shape compliance with RFC 7591 §3.2.1.
 
 mod common;
 
@@ -38,8 +33,6 @@ fn open_dcr_realm_config() -> RealmConfig {
         ..Default::default()
     }
 }
-
-// ===== Scenario D1: Successful DCR flow =====
 
 #[tokio::test]
 async fn dcr_creates_client_with_server_secret() {
@@ -87,13 +80,6 @@ async fn dcr_creates_client_with_server_secret() {
     );
 }
 
-// ===== Scenario D1b: DCR secrets are Hearth-generated and fast-hashed =====
-
-/// A DCR secret is minted by Hearth (256 CSPRNG bits), so it is stored as a
-/// fast SHA-256 digest, not Argon2id — every authenticated introspection
-/// verifies it, and an Argon2id run per call was a throughput collapse and a
-/// CPU/memory amplification vector. A secret the caller tries to choose in the
-/// body is ignored.
 #[tokio::test]
 async fn dcr_secret_is_generated_and_stored_in_the_fast_format() {
     use base64::Engine as _;
@@ -146,8 +132,6 @@ async fn dcr_secret_is_generated_and_stored_in_the_fast_format() {
     assert!(!hash.contains(&secret));
 }
 
-// ===== Scenario D2: DCR rejected when disabled =====
-
 #[tokio::test]
 async fn dcr_rejected_when_disabled() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -185,8 +169,6 @@ async fn dcr_rejected_when_disabled() {
         .as_str()
         .is_some_and(|s| s.contains("disabled")));
 }
-
-// ===== Scenario D3: ThirdParty trust and consent =====
 
 #[tokio::test]
 async fn dcr_sets_third_party_trust_and_consent() {
@@ -239,8 +221,6 @@ async fn dcr_sets_third_party_trust_and_consent() {
     );
     assert!(client.require_consent(), "DCR clients must require consent");
 }
-
-// ===== Scenario D4: Unique slug with random suffix =====
 
 #[tokio::test]
 async fn dcr_generates_unique_slug_with_random_suffix() {
@@ -296,8 +276,6 @@ async fn dcr_generates_unique_slug_with_random_suffix() {
     );
 }
 
-// ===== Scenario D5: Echoes grant_types with engine defaults =====
-
 #[tokio::test]
 async fn dcr_echoes_grant_types_with_engine_defaults() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -312,7 +290,6 @@ async fn dcr_echoes_grant_types_with_engine_defaults() {
 
     let app = build_app(&h).await;
 
-    // Send empty grant_types — engine should default to ["authorization_code"].
     let resp = app
         .oneshot(
             Request::builder()
@@ -344,8 +321,6 @@ async fn dcr_echoes_grant_types_with_engine_defaults() {
         .collect();
     assert_eq!(grant_types, vec!["authorization_code"]);
 }
-
-// ===== Scenario D6: Validates client name =====
 
 #[tokio::test]
 async fn dcr_validates_client_name() {
@@ -383,8 +358,6 @@ async fn dcr_validates_client_name() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-// ===== Scenario D7: Requires X-Realm-ID header =====
-
 #[tokio::test]
 async fn dcr_requires_x_realm_id() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -414,8 +387,6 @@ async fn dcr_requires_x_realm_id() {
         .is_some_and(|s| s.contains("X-Realm-ID")));
 }
 
-// ===== Scenario D8: Realm not found =====
-
 #[tokio::test]
 async fn dcr_unknown_realm_returns_404() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -440,10 +411,6 @@ async fn dcr_unknown_realm_returns_404() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
-// ===== Scenario D9: Authenticated DCR policy rejects anonymous callers (HEA-1671) =====
-
-/// RFC 7591 §3.1: when the realm requires `Authenticated` DCR, anonymous
-/// POST /register must be rejected with 401. Encodes the OAUTH-03 fix.
 #[tokio::test]
 async fn dcr_authenticated_policy_rejects_anonymous() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -484,12 +451,6 @@ async fn dcr_authenticated_policy_rejects_anonymous() {
     );
 }
 
-// ===== Scenario D10: Authenticated DCR policy accepts a valid bearer token (HEA-1671) =====
-
-/// RFC 7591 §3.1 positive path: a valid initial access token must be
-/// accepted. Since GA audit M9 an initial access token is a realm token that
-/// carries `hearth.clients.admin` (an ordinary user token is refused — see
-/// `tests/ga_dcr_initial_access.rs`), so the user here holds that role.
 #[tokio::test]
 async fn dcr_authenticated_policy_accepts_valid_token() {
     let h = common::TestHarness::in_process().await.expect("harness");

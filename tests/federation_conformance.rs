@@ -1,19 +1,3 @@
-//! OIDC RP conformance tests for external `IdP` federation (gap #5).
-//!
-//! Per OIDC Core 1.0 §3.1.3.7 the relying party MUST validate:
-//!
-//! * `iss` matches the expected issuer
-//! * `aud` contains the `client_id`
-//! * `exp` is in the future (with reasonable skew)
-//! * `nbf` (if present) is not in the future
-//! * `nonce` matches what the RP sent
-//! * The ID token signature is valid under a JWKS key
-//!
-//! Plus the happy-path RS256 signature verification that rounds out
-//! the last coverage gap in the federation feature: we generate an
-//! ephemeral RSA-2048 keypair at test time, sign a synthetic JWT, and
-//! verify it through `verify_rs256`.
-
 use std::collections::BTreeMap;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -63,8 +47,6 @@ fn bag_with_nonce(nonce: &str) -> StateBag {
         apple_user_json: None,
     }
 }
-
-// ===== Claim validation per OIDC Core §3.1.3.7 =====
 
 #[test]
 fn rejects_mismatched_issuer() {
@@ -127,8 +109,6 @@ fn accepts_audience_as_array_containing_client() {
             cfg.client_id.clone(),
             "still-other"
         ])),
-        // OIDC Core 3.1.3.7 step 3: a multi-valued `aud` REQUIRES `azp`, and
-        // step 4 requires it to equal our client id (task 22.20).
         azp: Some(cfg.client_id.clone()),
         nbf: None,
         exp: 2_000_000_000,
@@ -182,7 +162,6 @@ fn rejects_missing_nonce_when_expected() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
-        // Provider dropped the nonce.
         nonce: None,
         email: None,
         email_verified: None,
@@ -217,7 +196,6 @@ fn rejects_exp_past_skew_tolerance() {
         given_name: None,
         family_name: None,
     };
-    // exp + 120s > 60s skew → reject.
     assert!(matches!(
         verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_120),
         Err(IdentityError::FederationTokenVerificationFailed)
@@ -244,7 +222,6 @@ fn accepts_exp_within_skew_tolerance() {
         given_name: None,
         family_name: None,
     };
-    // exp + 30s is within 60s skew.
     verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_030).expect("within skew");
 }
 
@@ -257,7 +234,6 @@ fn rejects_nbf_in_the_future_past_skew() {
         sub: "sub".into(),
         aud: Some(serde_json::Value::String(cfg.client_id.clone())),
         azp: None,
-        // nbf 120s in the future → outside 60s skew.
         nbf: Some(2_000_000_120),
         exp: 2_000_000_600,
         iat: Some(2_000_000_000 - 60),
@@ -275,21 +251,8 @@ fn rejects_nbf_in_the_future_past_skew() {
     ));
 }
 
-// ===== RS256 happy-path signature verify =====
-//
-// Generates a fresh RSA-2048 keypair, signs a synthetic ID token with
-// RS256 (via the `rsa` dev-dependency — ring 0.17 doesn't expose key
-// generation), builds a matching JWK from the public modulus + exponent,
-// and verifies through Hearth's `verify_rs256`. This is the one code
-// path the sad-path tests can't cover by construction.
-
 #[test]
 fn rs256_signature_verify_round_trip() {
-    // Generate a 2048-bit RSA keypair via Hearth's `RsaSigningKey`
-    // (rcgen + aws_lc_rs backend) and sign with ring — the same stack
-    // Hearth uses for verification. The `rsa` crate was removed to
-    // eliminate RUSTSEC-2023-0071 from the dependency graph.
-
     let signing_key = RsaSigningKey::generate("rs256-roundtrip", 1).expect("generate rsa key");
     let pub_jwk = signing_key.to_jwk().expect("jwk");
     let rsa_jwk = Jwk {
@@ -303,7 +266,6 @@ fn rs256_signature_verify_round_trip() {
         y: None,
     };
 
-    // Craft the synthetic JWT signing input.
     let header = r#"{"alg":"RS256","typ":"JWT","kid":"test-key-1"}"#;
     let payload =
         r#"{"iss":"https://idp.example","sub":"alice","aud":"c","exp":9999999999,"nonce":"n"}"#;
@@ -311,7 +273,6 @@ fn rs256_signature_verify_round_trip() {
     let payload_b64 = URL_SAFE_NO_PAD.encode(payload.as_bytes());
     let signing_input = format!("{header_b64}.{payload_b64}");
 
-    // RSA_PKCS1_SHA256 — same algorithm Hearth verifies.
     let signature = signing_key
         .sign(signing_input.as_bytes())
         .expect("sign rs256");
@@ -319,10 +280,8 @@ fn rs256_signature_verify_round_trip() {
     let sig_b64 = URL_SAFE_NO_PAD.encode(&signature);
     let jwt = format!("{signing_input}.{sig_b64}");
 
-    // 1. Happy path: verification passes.
     verify_rs256(&jwt, &rsa_jwk).expect("valid RS256 signature");
 
-    // 2. Flip a bit in the signature; verification must now fail.
     let mut tampered = signature.clone();
     tampered[0] ^= 0x01;
     let bad_sig_b64 = URL_SAFE_NO_PAD.encode(&tampered);
@@ -332,7 +291,6 @@ fn rs256_signature_verify_round_trip() {
         Err(IdentityError::FederationTokenVerificationFailed)
     ));
 
-    // 3. Wrong public key: verification must fail.
     let other_key = RsaSigningKey::generate("rs256-other", 1).expect("another key");
     let other_jwk = other_key.to_jwk().expect("other jwk");
     let other_rsa_jwk = Jwk {
@@ -376,7 +334,7 @@ fn rs256_rejects_jwk_missing_components() {
         kty: "RSA".into(),
         alg: Some("RS256".into()),
         kid: Some("k".into()),
-        n: None, // modulus missing
+        n: None,
         e: Some("AQAB".into()),
         x: None,
         crv: None,

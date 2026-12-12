@@ -1,9 +1,3 @@
-//! Integration tests for the admin user management REST API.
-//!
-//! Covers search (`?search=`), bulk import (`POST /admin/api/users/import`),
-//! and bulk export (`GET /admin/api/users/export`), all of which sit on top
-//! of the existing CRUD endpoints introduced in Step 27.
-
 mod common;
 
 use std::sync::Arc;
@@ -15,8 +9,6 @@ use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
-
-// ===== Test helpers =====
 
 async fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
@@ -86,8 +78,6 @@ async fn resp_text(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("UTF-8")
 }
 
-// ===== Search tests =====
-
 #[tokio::test]
 async fn search_users_returns_matching_results() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -95,7 +85,6 @@ async fn search_users_returns_matching_results() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // Create two users; search should only return the alice match.
     for (email, name) in &[
         ("alice@example.com", "Alice Smith"),
         ("bob@example.com", "Bob Jones"),
@@ -135,7 +124,6 @@ async fn search_users_returns_matching_results() {
     assert_eq!(items[0]["email"], "alice@example.com");
 }
 
-/// A search of 1 or 2 characters matches the start of the email (#644).
 #[tokio::test]
 async fn search_users_short_query_matches_the_start_of_the_email() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -182,12 +170,10 @@ async fn search_users_short_query_matches_the_start_of_the_email() {
         .iter()
         .map(|u| u["email"].as_str().expect("email"))
         .collect();
-    // "Alice Clark" holds a "c", but her email does not start with one.
     assert_eq!(emails, ["carla@example.com"]);
     assert_eq!(body["total"], 1);
 }
 
-/// A glob with no 3 characters in a row and no start is too broad (#644).
 #[tokio::test]
 async fn search_users_too_broad_glob_is_a_bad_request() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -248,14 +234,11 @@ async fn list_users_without_search_returns_paginated_results() {
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp_json(resp).await;
-    // Should include at least the newly created user and the admin user.
     assert!(
         !body["items"].as_array().expect("items").is_empty(),
         "at least one user"
     );
 }
-
-// ===== Import tests =====
 
 #[tokio::test]
 async fn import_users_creates_all_valid_entries() {
@@ -303,7 +286,6 @@ async fn import_users_creates_all_valid_entries() {
     assert_eq!(body["failed"], 0, "no failures expected");
     assert_eq!(body["total"], 2);
 
-    // Verify the users actually exist in storage.
     let u1 = h
         .identity()
         .get_user_by_email(&realm, "import1@example.com")
@@ -326,7 +308,6 @@ async fn import_users_reports_per_item_errors() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // First create a user that will collide with the import.
     h.identity()
         .create_user(
             &realm,
@@ -435,10 +416,6 @@ async fn import_users_empty_array_returns_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-// ===== Import with a password hash (#701) =====
-
-/// Posts `payload` to `POST /admin/users/import` and returns the status and
-/// the body text.
 async fn post_import(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -448,8 +425,6 @@ async fn post_import(
     post_import_raw(h, realm, Some(token), payload.to_string()).await
 }
 
-/// Sends `body` as it is to `POST /admin/users/import`, with a bearer token
-/// only when one is given.
 async fn post_import_raw(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -473,12 +448,10 @@ async fn post_import_raw(
     (status, resp_text(resp).await)
 }
 
-/// The first 300 characters of a response, for an assertion message.
 fn head(text: &str) -> &str {
     text.get(..300).unwrap_or(text)
 }
 
-/// A body of `len` bytes: one entry whose display name fills it.
 fn import_body_of(len: usize) -> String {
     let frame = r#"{"users":[{"email":"big@example.com","display_name":""}]}"#;
     let name = "x".repeat(len - frame.len());
@@ -487,8 +460,6 @@ fn import_body_of(len: usize) -> String {
     body
 }
 
-/// 10,000 entries (the import's cap) with password hashes come to about
-/// 1.8 MB: above the 1 MiB default body limit, inside the import's limit.
 #[tokio::test]
 async fn import_users_takes_10000_entries_with_password_hashes_in_one_request() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -538,9 +509,6 @@ async fn import_users_takes_10000_entries_with_password_hashes_in_one_request() 
     );
 }
 
-/// The import checks the token before it reads the body. A body above the
-/// import's own limit gets 401 without a token: a body read first would get
-/// 413, so a client without a token cannot make the server read 16 MiB.
 #[tokio::test]
 async fn import_users_without_a_token_is_refused_before_the_body_is_read() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -568,7 +536,6 @@ async fn import_users_refuses_a_body_above_16_mib() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{}", head(&text));
 }
 
-/// The JSON depth check still applies to the import, after the token check.
 #[tokio::test]
 async fn import_users_refuses_a_deeply_nested_body() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -585,7 +552,6 @@ async fn import_users_refuses_a_deeply_nested_body() {
     assert!(text.contains("nesting depth"), "{}", head(&text));
 }
 
-/// Asserts that the import refused the entry for `email` and created no user.
 fn assert_entry_refused(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -618,9 +584,7 @@ async fn import_users_with_password_hash_signs_in_with_that_password() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // Hashes that another system wrote, at the lowest cost each crate accepts.
     let bcrypt_hash = bcrypt::hash("Bcrypt-Import-1", 4).expect("bcrypt hash");
-    // PHP's password_hash() writes bcrypt as `$2y$`, the same algorithm (#703).
     let bcrypt_2y_hash = bcrypt::hash("Bcrypt-2y-Import-1", 4)
         .expect("bcrypt hash")
         .replacen("$2b$", "$2y$", 1);
@@ -711,14 +675,11 @@ async fn import_users_refuses_a_password_hash_it_cannot_verify() {
     let token = admin_token(&h, &realm).await;
 
     let refused = [
-        // Unsalted MD5: not a format Hearth verifies.
         (
             "md5@example.com",
             "5f4dcc3b5aa765d61d8327deb882cf99".to_string(),
         ),
-        // A bcrypt prefix with no salt or digest.
         ("short-bcrypt@example.com", "$2b$10$tooshort".to_string()),
-        // Argon2i: Hearth verifies Argon2id only.
         (
             "argon2i@example.com",
             format!(
@@ -726,12 +687,10 @@ async fn import_users_refuses_a_password_hash_it_cannot_verify() {
                 "A".repeat(43)
             ),
         ),
-        // A PBKDF2 hash with no digest segment.
         (
             "pbkdf2@example.com",
             "$pbkdf2-sha256$i=27500$c2FsdHNhbHQ".to_string(),
         ),
-        // A PBKDF2 hash with an empty digest.
         (
             "pbkdf2-empty@example.com",
             "$pbkdf2-sha256$i=27500$c2FsdHNhbHQ$".to_string(),
@@ -772,8 +731,6 @@ async fn import_users_refuses_a_password_hash_above_the_work_factor_ceiling() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // Well-formed hashes whose work factors are above what sign-in will
-    // compute (bcrypt cost 17, argon2 m 1 GiB, PBKDF2 2,000,000 rounds).
     let digest = "A".repeat(43);
     let bcrypt_cost_18 = bcrypt::hash("Ceiling-1", 4)
         .expect("bcrypt hash")
@@ -811,8 +768,6 @@ async fn import_users_refuses_a_password_hash_above_the_work_factor_ceiling() {
         );
     }
 }
-
-// ===== Export tests =====
 
 #[tokio::test]
 async fn export_users_returns_all_users_as_json() {
@@ -852,7 +807,6 @@ async fn export_users_returns_all_users_as_json() {
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp_json(resp).await;
-    // 3 regular users + the admin user created in admin_token().
     assert_eq!(
         body["count"],
         serde_json::json!(4),
@@ -873,7 +827,6 @@ async fn export_users_includes_attributes() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // Import a user with attributes, then export and verify they appear.
     h.identity()
         .import_user(
             &realm,
@@ -963,12 +916,10 @@ async fn export_users_ndjson_format() {
     );
 
     let text = resp_text(resp).await;
-    // Each non-empty line must be valid JSON.
     for line in text.lines() {
         let _: serde_json::Value = serde_json::from_str(line)
             .unwrap_or_else(|e| panic!("line is not valid JSON: {e}\nLine: {line}"));
     }
-    // At least two lines: the admin user + the ndjson user.
     assert!(
         text.lines().count() >= 2,
         "at least two NDJSON lines, got: {text}"
@@ -1022,8 +973,6 @@ async fn import_requires_admin_token() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
-// ===== CRUD happy-path tests =====
-
 #[tokio::test]
 async fn create_user_returns_201_with_user_body() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -1062,7 +1011,6 @@ async fn get_user_by_id_returns_correct_user() {
     let token = admin_token(&h, &realm).await;
     let app = build_app(&h).await;
 
-    // Create via domain layer so we have a known ID.
     let user = h
         .identity()
         .create_user(
@@ -1222,7 +1170,6 @@ async fn delete_user_returns_204_and_user_gone() {
         .expect("response");
     assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
 
-    // Confirm the user is no longer reachable.
     let get_resp = app
         .oneshot(
             Request::builder()
@@ -1238,23 +1185,18 @@ async fn delete_user_returns_204_and_user_gone() {
     assert_eq!(get_resp.status(), StatusCode::NOT_FOUND);
 }
 
-// ===== Realm isolation regression =====
-
 #[tokio::test]
 async fn cross_realm_token_denied_on_list() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
-    // realm_a has an admin token; realm_b is a different tenant.
     let realm_a = h.create_realm();
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_a).expect("seed a");
     h.rbac().seed_realm(&realm_b).expect("seed b");
 
-    // Mint a token scoped to realm_a.
     let token_a = admin_token(&h, &realm_a).await;
     let app = build_app(&h).await;
 
-    // Send realm_a token with X-Realm-ID pointing to realm_b.
     let resp = app
         .oneshot(
             Request::builder()
@@ -1268,11 +1210,8 @@ async fn cross_realm_token_denied_on_list() {
         .await
         .expect("response");
 
-    // Must be rejected — realm_a token must not access realm_b data.
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
-
-// ===== Import idempotency =====
 
 #[tokio::test]
 async fn import_duplicate_email_reported_as_per_item_error() {
@@ -1285,7 +1224,6 @@ async fn import_duplicate_email_reported_as_per_item_error() {
 
     let app = build_app(&h).await;
 
-    // First import succeeds.
     let resp1 = app
         .clone()
         .oneshot(
@@ -1304,9 +1242,6 @@ async fn import_duplicate_email_reported_as_per_item_error() {
     assert_eq!(b1["imported"], 1);
     assert_eq!(b1["failed"], 0);
 
-    // Second import with same email: implementation returns DuplicateEmail as
-    // a per-item error (not idempotent upsert). This test documents current
-    // behavior; callers must deduplicate before import.
     let resp2 = app
         .oneshot(
             Request::builder()
@@ -1328,8 +1263,6 @@ async fn import_duplicate_email_reported_as_per_item_error() {
         "duplicate import must surface per-item error"
     );
 }
-
-// ===== HTTP method correctness =====
 
 #[tokio::test]
 async fn update_user_put_returns_405() {
@@ -1369,8 +1302,6 @@ async fn update_user_put_returns_405() {
 
     assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
-
-// ===== Field filter tests =====
 
 #[tokio::test]
 async fn filter_users_by_email_returns_exact_match() {
@@ -1477,7 +1408,6 @@ async fn filter_users_by_status_returns_only_matching_status() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // Import one active and one disabled user so we have known statuses.
     h.identity()
         .import_user(
             &realm,
@@ -1713,17 +1643,8 @@ async fn filter_users_by_attr_missing_colon_returns_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-// ===== Create and the KDF gate =====
-
-/// Creating a user hashes nothing (`CreateUserRequest` carries no password), so
-/// it must not wait for an Argon2 permit. It did: both create handlers ran the
-/// whole create, storage write included, under the KDF gate, so concurrent
-/// creates were limited to the gate's permits and the rest failed with `503`
-/// after the queue wait (2026-10-08 AWS stress run: ~316 sheds/s with the CPU
-/// at 20%).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_user_does_not_wait_for_a_kdf_permit() {
-    // nextest runs this in its own process, so it wins the OnceLock.
     assert!(hearth::identity::init_gate(
         hearth::identity::KdfGateConfig {
             max_in_flight: 1,
@@ -1737,7 +1658,6 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
     let token = admin_token(&h, &realm).await;
     let app = build_app(&h).await;
 
-    // Hold the gate's only permit, as an in-flight password hash would.
     let (held_tx, held_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {

@@ -1,13 +1,6 @@
-//! Integration tests for user CRUD operations.
-//!
-//! Black box tests via `TestHarness` — exercises the identity engine
-//! through the public `IdentityEngine` trait.
-
 mod common;
 
 use hearth::identity::{CreateUserRequest, UpdateUserRequest, UserStatus};
-
-// ===== P0 fast: Full CRUD lifecycle =====
 
 #[tokio::test]
 async fn create_and_read_user_by_id() {
@@ -62,7 +55,6 @@ async fn create_and_read_user_by_email() {
         )
         .expect("create");
 
-    // Lookup by original casing — should still find via normalization
     let fetched = harness
         .identity()
         .get_user_by_email(&realm, "BOB@EXAMPLE.COM")
@@ -109,19 +101,10 @@ async fn update_user_fields() {
 
     assert_eq!(updated.display_name(), "Alice Smith");
     assert_eq!(updated.status(), UserStatus::Disabled);
-    assert_eq!(updated.email(), "alice@example.com"); // unchanged
+    assert_eq!(updated.email(), "alice@example.com");
     assert!(updated.updated_at() >= created.updated_at());
 }
 
-/// Regression: the `usr:email:` index value must round-trip between every
-/// writer and the reader in `get_user_by_email`.
-///
-/// HEA-1896 (`c0954f6b`) changed `create_user` to write the user id as 16 raw
-/// UUID bytes, but left `update_user`'s email-change branch writing a 36-char
-/// hyphenated string and left the reader parsing UTF-8. That mixed the index
-/// format and broke every email-resolved flow (password login, password reset,
-/// adaptive step-up MFA). This test pins both the create-path and the
-/// email-change path through the same reader.
 #[tokio::test]
 async fn email_index_resolves_after_email_change() {
     let harness = common::TestHarness::in_process()
@@ -143,7 +126,6 @@ async fn email_index_resolves_after_email_change() {
         )
         .expect("create");
 
-    // Create path: the id written by `create_user` must be readable back.
     let by_old = harness
         .identity()
         .get_user_by_email(&realm, "old@example.com")
@@ -163,8 +145,6 @@ async fn email_index_resolves_after_email_change() {
         )
         .expect("update email");
 
-    // Email-change path: the id written by `update_user` must use the same
-    // encoding the reader expects.
     let by_new = harness
         .identity()
         .get_user_by_email(&realm, "new@example.com")
@@ -173,7 +153,6 @@ async fn email_index_resolves_after_email_change() {
     assert_eq!(by_new.id(), created.id());
     assert_eq!(by_new.email(), "new@example.com");
 
-    // Old index entry is released.
     assert!(harness
         .identity()
         .get_user_by_email(&realm, "old@example.com")
@@ -260,8 +239,6 @@ async fn duplicate_email_rejected() {
     );
 }
 
-// ===== P0 fast: Delete cascade (partial — user only) =====
-
 #[tokio::test]
 async fn delete_frees_email_for_reuse() {
     let harness = common::TestHarness::in_process()
@@ -288,8 +265,6 @@ async fn delete_frees_email_for_reuse() {
         .delete_user(&realm, first.id())
         .expect("delete");
 
-    // A-20: email is reserved for 90 days after deletion.
-    // Verify the reservation is active.
     let err = harness
         .identity()
         .create_user(
@@ -307,7 +282,6 @@ async fn delete_frees_email_for_reuse() {
         matches!(err, hearth::identity::IdentityError::EmailReserved),
         "expected EmailReserved, got {err:?}"
     );
-    // A different email can be used immediately.
     let second = harness
         .identity()
         .create_user(
@@ -324,8 +298,6 @@ async fn delete_frees_email_for_reuse() {
 
     assert_ne!(first.id(), second.id());
 }
-
-// ===== Cross-realm isolation =====
 
 #[tokio::test]
 async fn cross_realm_isolation() {
@@ -349,7 +321,6 @@ async fn cross_realm_isolation() {
         )
         .expect("create in realm A");
 
-    // Same email in different realm should succeed
     let alice_b = harness
         .identity()
         .create_user(
@@ -366,7 +337,6 @@ async fn cross_realm_isolation() {
 
     assert_ne!(alice_a.id(), alice_b.id());
 
-    // Can't see realm A's user from realm B
     assert!(harness
         .identity()
         .get_user(&realm_b, alice_a.id())
@@ -374,11 +344,6 @@ async fn cross_realm_isolation() {
         .is_none());
 }
 
-// ===== Zero-PII residual checks (HEA-1270) =====
-
-/// After `delete_user`, the ONLY remaining key for the deleted identity is the
-/// A-20 90-day email tombstone (`email:reserved:{email}`).  All PII-bearing
-/// key families must be empty.
 #[tokio::test]
 async fn delete_user_leaves_no_residual_pii() {
     let harness = common::TestHarness::in_process()
@@ -407,7 +372,6 @@ async fn delete_user_leaves_no_residual_pii() {
 
     identity.delete_user(&realm, &user_id).expect("delete user");
 
-    // Helper: assert a prefix is empty in the realm's storage namespace.
     let assert_empty = |prefix: &str, label: &str| {
         let start = prefix.as_bytes().to_vec();
         let mut end = start.clone();
@@ -421,7 +385,6 @@ async fn delete_user_leaves_no_residual_pii() {
         );
     };
 
-    // All PII-bearing key families must be completely gone.
     assert_empty("usr:id:", "user primary record");
     assert_empty("usr:email:", "user email index");
     assert_empty("cred:user:", "credentials");
@@ -437,7 +400,6 @@ async fn delete_user_leaves_no_residual_pii() {
     assert_empty("scim:ext_user_fwd:", "SCIM user forward mapping");
     assert_empty("oauth:consent:", "OAuth consent records");
 
-    // The A-20 tombstone MUST survive for 90 days so re-registration is blocked.
     let reserved_key = format!("email:reserved:{user_email}");
     let start = reserved_key.as_bytes().to_vec();
     let mut end = start.clone();
@@ -450,9 +412,6 @@ async fn delete_user_leaves_no_residual_pii() {
     );
 }
 
-/// After `delete_realm`, ALL key families in the deleted realm's namespace
-/// must be empty — including the A-20 email tombstone, org-slug reservation
-/// tombstones, and device fingerprint entries.  No PII should outlive its realm.
 #[tokio::test]
 async fn delete_realm_leaves_no_residual_pii() {
     let harness = common::TestHarness::in_process()
@@ -463,7 +422,6 @@ async fn delete_realm_leaves_no_residual_pii() {
 
     let realm_id = harness.create_realm();
 
-    // Create a user so that delete_user plants the A-20 tombstone.
     let user = identity
         .create_user(
             &realm_id,
@@ -479,12 +437,10 @@ async fn delete_realm_leaves_no_residual_pii() {
 
     let user_email = user.email().to_string();
 
-    // Delete the user — this writes the email:reserved: tombstone.
     identity
         .delete_user(&realm_id, user.id())
         .expect("delete user");
 
-    // Confirm tombstone exists before realm deletion.
     let reserved_key = format!("email:reserved:{user_email}");
     let ts_start = reserved_key.as_bytes().to_vec();
     let mut ts_end = ts_start.clone();
@@ -498,11 +454,9 @@ async fn delete_realm_leaves_no_residual_pii() {
         "tombstone must exist before realm delete (test pre-condition)"
     );
 
-    // Delete the realm — cascade must clean up the tombstone too.
     harness.archive_realm(&realm_id);
     identity.delete_realm(&realm_id).expect("delete realm");
 
-    // Helper: assert a prefix is empty in the (now-deleted) realm's namespace.
     let assert_empty = |prefix: &str, label: &str| {
         let start = prefix.as_bytes().to_vec();
         let mut end = start.clone();
@@ -516,10 +470,8 @@ async fn delete_realm_leaves_no_residual_pii() {
         );
     };
 
-    // The A-20 tombstone must be gone — it must not outlive the realm.
     assert_empty("email:reserved:", "A-20 email tombstones");
 
-    // All other key families must also be wiped.
     assert_empty("usr:id:", "user records");
     assert_empty("usr:email:", "user email index");
     assert_empty("cred:user:", "credentials");
@@ -537,16 +489,6 @@ async fn delete_realm_leaves_no_residual_pii() {
     assert_empty("usr:srch:", "search index (trigrams of emails and names)");
 }
 
-// ===== §4.20#9: the user cascade against the realm's whole key space =====
-
-/// After `delete_user`, no key in the realm may still name the user.
-///
-/// The allowlist assertions in `delete_user_leaves_no_residual_pii` above check
-/// fourteen named prefixes. They named no family the 2026-08-28 audit found
-/// surviving, and the user they delete has no password, so `cred:history:` — a
-/// family of Argon2id hashes — never exists to be missed. This test seeds the
-/// families the audit named and then scans the realm's whole key space, so a
-/// new key family that forgets the cascade fails here rather than shipping.
 #[tokio::test]
 async fn delete_user_leaves_no_key_naming_the_user() {
     use hearth::identity::{CleartextPassword, CreateRealmRequest, PasswordPolicy, RealmConfig};
@@ -555,8 +497,6 @@ async fn delete_user_leaves_no_key_naming_the_user() {
         .await
         .expect("harness setup");
 
-    // `cred:history:` is written only when the realm's password policy keeps a
-    // history, so the realm has to declare one for the family to exist at all.
     let realm = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -590,7 +530,6 @@ async fn delete_user_leaves_no_key_naming_the_user() {
     let user_uuid = user_id.as_uuid().to_string();
     let user_email = user.email().to_string();
 
-    // The second write pushes the first password into `cred:history:`.
     for secret in ["valid-password123", "valid-password456"] {
         harness
             .identity()
@@ -615,8 +554,6 @@ async fn delete_user_leaves_no_key_naming_the_user() {
         .map(|e| String::from_utf8_lossy(&e.key).into_owned())
         .collect();
 
-    // The A-20 tombstone is the one key that MUST name the deleted address: it
-    // is what blocks re-registration for 90 days.
     let tombstone = format!("email:reserved:{user_email}");
     assert!(
         keys.iter().any(|k| k == &tombstone),
@@ -633,8 +570,6 @@ async fn delete_user_leaves_no_key_naming_the_user() {
         "keys still naming the deleted user: {residue:?}"
     );
 
-    // The search index (#644) names a user by the raw UUID bytes. After the
-    // merge that applies the delete, no key or value may hold them.
     harness
         .identity()
         .merge_search_index(&realm_id, 1_024)

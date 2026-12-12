@@ -1,26 +1,3 @@
-//! MFA login and authorize-gate regressions.
-//!
-//! Origin: these tests were the kept-behaviour half of
-//! `tests/sms_mfa_fail_closed.rs` (GA hardening, "fix/ga-sms"). That file
-//! drove SMS MFA through every surface that could skip it. SMS one-time codes
-//! were removed in Hearth 3.0.0 (scope-trim-trusted-core, group 7), so its
-//! SMS-only tests went with the feature. What remains here are the properties
-//! that never depended on SMS, now driven through email OTP or a required
-//! action:
-//!
-//! * `mfa_methods` writes on the JSON admin API and the admin console refuse
-//!   unknown method names (now including `sms`), non-string entries and
-//!   non-array values, and write nothing when they refuse;
-//! * the login OTP challenge proves the PENDING user's factor via server
-//!   state (a signed challenge cookie), never a form-supplied nonce or factor;
-//! * email OTP codes are never keyed with the old public constant;
-//! * a signed request object (JAR) still runs the required-action intercept,
-//!   keeps its own `state` / `resource`, and is refused for a non-`code`
-//!   `response_type` or an unregistered `redirect_uri` before any
-//!   interstitial; a PAR `resource` reaches the access-token audience;
-//! * device approval runs the required-action intercept, and approves at once
-//!   with no gate pending.
-
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -64,10 +41,6 @@ fn null_email() -> Arc<EmailService> {
         .expect("email service"),
     )
 }
-
-// ===========================================================================
-// JSON admin API — PATCH /admin/realms/{id}/config
-// ===========================================================================
 
 async fn json_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
@@ -149,7 +122,6 @@ fn json_state(h: &common::TestHarness) -> AppState {
     AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
 }
 
-/// Unknown method names were stored verbatim by the JSON admin API.
 #[tokio::test]
 async fn json_admin_api_refuses_an_unknown_mfa_method() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -163,8 +135,6 @@ async fn json_admin_api_refuses_an_unknown_mfa_method() {
     assert_eq!(stored_mfa_methods(&h, &realm), None);
 }
 
-/// `sms` is no longer an MFA method: the JSON admin API refuses it like any
-/// other unknown name, and writes nothing.
 #[tokio::test]
 async fn json_admin_api_refuses_sms_as_an_unknown_mfa_method() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -178,8 +148,6 @@ async fn json_admin_api_refuses_sms_as_an_unknown_mfa_method() {
     );
 }
 
-/// Control: known method names are accepted and stored as sent, so the
-/// refusals above are about the names and not a broken rig.
 #[tokio::test]
 async fn json_admin_api_accepts_known_mfa_methods() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -196,8 +164,6 @@ async fn json_admin_api_accepts_known_mfa_methods() {
     );
 }
 
-/// A non-string entry used to be dropped silently, so the stored list was not
-/// the list the operator sent. It is refused.
 #[tokio::test]
 async fn json_admin_api_refuses_a_non_string_mfa_method_entry() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -206,8 +172,6 @@ async fn json_admin_api_refuses_a_non_string_mfa_method_entry() {
     assert_eq!(stored_mfa_methods(&h, &realm), None);
 }
 
-/// A scalar where a list belongs used to be ignored (the PATCH answered 200
-/// and changed nothing). It is refused.
 #[tokio::test]
 async fn json_admin_api_refuses_a_non_array_mfa_methods() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -215,10 +179,6 @@ async fn json_admin_api_refuses_a_non_array_mfa_methods() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(stored_mfa_methods(&h, &realm), None);
 }
-
-// ===========================================================================
-// Admin console — PATCH /ui/admin/realms/{realm}/config
-// ===========================================================================
 
 struct Engines {
     identity: Arc<dyn IdentityEngine>,
@@ -280,8 +240,6 @@ fn web_state(e: &Engines, email: Arc<EmailService>) -> WebState {
     )
 }
 
-/// Seeds a system-realm admin and a tenant realm; returns the admin cookie
-/// header and the tenant realm id.
 fn console_admin(e: &Engines, tenant_name: &str) -> (String, RealmId) {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -388,7 +346,6 @@ async fn admin_console_refuses_an_unknown_mfa_method() {
     assert_eq!(stored, None);
 }
 
-/// `sms` is no longer an MFA method on the console either.
 #[tokio::test]
 async fn admin_console_refuses_sms_as_an_unknown_mfa_method() {
     let (status, stored) = console_patch_mfa(r#"{"mfa_methods":["sms"]}"#).await;
@@ -396,7 +353,6 @@ async fn admin_console_refuses_sms_as_an_unknown_mfa_method() {
     assert_eq!(stored, None, "a refused PATCH must not write mfa_methods");
 }
 
-/// Control: known method names are accepted and stored as sent.
 #[tokio::test]
 async fn admin_console_accepts_known_mfa_methods() {
     let (status, stored) = console_patch_mfa(r#"{"mfa_methods":["email_otp"]}"#).await;
@@ -404,16 +360,11 @@ async fn admin_console_accepts_known_mfa_methods() {
     assert_eq!(stored, Some(vec!["email_otp".to_string()]));
 }
 
-// ===========================================================================
-// Login rig — a capturing mail transport, an optional email-OTP user
-// ===========================================================================
-
 struct CapturingEmail {
     messages: Mutex<Vec<hearth::identity::EmailMessage>>,
 }
 
 impl CapturingEmail {
-    /// The 6-digit code in the most recent message.
     fn last_code(&self) -> String {
         #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         let guard = self.messages.lock().unwrap();
@@ -443,13 +394,10 @@ struct LoginRig {
     service: Arc<EmailService>,
 }
 
-/// A realm offering only `email_otp`, and a user enrolled in it.
 fn email_otp_rig() -> LoginRig {
     login_rig(Some(vec!["email_otp".to_string()]), true)
 }
 
-/// A realm with no MFA requirement and a user with no second factor: no gate
-/// but the ones a test adds (a required action).
 fn ungated_rig() -> LoginRig {
     login_rig(None, false)
 }
@@ -473,7 +421,6 @@ fn login_rig_with(config: RealmConfig, email_otp_enabled: bool) -> LoginRig {
             config: Some(config),
         })
         .expect("realm");
-    // RFC 8707: a `resource` must name a protected resource of the realm.
     e.identity
         .register_protected_resource(
             realm.id(),
@@ -516,8 +463,6 @@ fn login_rig_with(config: RealmConfig, email_otp_enabled: bool) -> LoginRig {
     rig
 }
 
-/// Adds an active password user to the rig's realm, optionally enrolled in
-/// email OTP.
 fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserId {
     let user = rig
         .state
@@ -556,9 +501,6 @@ fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserId {
     user.id().clone()
 }
 
-/// The key the web tier HMACs email OTP codes under: derived from the cookie
-/// secret (`required_action::derive_email_otp_hmac_key`). Lets a test mint a
-/// genuine code for the user's address outside the challenge.
 fn server_email_otp_key() -> Vec<u8> {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &COOKIE_SECRET);
     ring::hmac::sign(&key, b"hearth/email-otp-hmac-key/v1")
@@ -566,7 +508,6 @@ fn server_email_otp_key() -> Vec<u8> {
         .to_vec()
 }
 
-/// Issues an email OTP for `email` under `key`, outside any challenge.
 fn issue_email_otp(rig: &LoginRig, email: &str, key: &[u8]) -> String {
     rig.state
         .identity
@@ -632,15 +573,9 @@ async fn post_login_as(rig: &LoginRig, email: &str) -> Response<Body> {
         .expect("login")
 }
 
-// ===========================================================================
-// Shared helpers for the OTP surfaces below
-// ===========================================================================
-
 const OTHER_EMAIL: &str = "other-user@fail-closed.test";
 const REDIRECT: &str = "https://app.example.com/cb";
 
-/// S256 challenge for a fixed verifier — the test clients are public, and a
-/// public client must use PKCE.
 fn pkce_challenge() -> String {
     data_encoding::BASE64URL_NOPAD
         .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
@@ -662,8 +597,6 @@ async fn body_string(resp: Response<Body>) -> String {
     .into_owned()
 }
 
-/// Password step for `email`, then the challenge page; returns the pending
-/// cookie pair and the challenge cookie pair the page set.
 async fn start_otp_login(rig: &LoginRig, email: &str) -> (String, String) {
     let resp = post_login_as(rig, email).await;
     let pending = cookie_pair(&resp, MFA_PENDING_COOKIE).expect("pending cookie");
@@ -690,9 +623,6 @@ async fn start_otp_login(rig: &LoginRig, email: &str) -> (String, String) {
     (pending, otp)
 }
 
-/// POSTs the OTP challenge form. `cookies` is the cookie header minus the
-/// CSRF cookie; `extra` is appended to the form body verbatim — client-chosen
-/// fields the server must ignore.
 async fn submit_login_otp(
     rig: &LoginRig,
     cookies: &str,
@@ -714,8 +644,6 @@ async fn submit_login_otp(
         .expect("challenge submit")
 }
 
-/// The login OTP challenge cookie, MAC'd exactly as the challenge page does.
-/// Only for a test that needs an OTP the page itself would refuse to issue.
 fn forge_mfa_otp_cookie(pending_pair: &str, factor: &str, otp_nonce: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -747,24 +675,14 @@ fn clears_cookie(resp: &Response<Body>, name: &str) -> bool {
         .any(|v| v.starts_with(&format!("{name}=;")) && v.contains("Max-Age=0"))
 }
 
-// ===========================================================================
-// Login OTP — the code proves the PENDING user's factor, via server state
-// ===========================================================================
-
-/// Someone who knows the victim's password and holds their own account in the
-/// same realm obtains a genuine code for THEMSELVES, then presents it — with
-/// their own challenge cookie — on the victim's pending login. Neither the OTP
-/// record nor the form named the victim, so it verified as the victim.
 #[tokio::test]
 async fn login_otp_issued_to_another_user_does_not_pass_the_victims_challenge() {
     let rig = email_otp_rig();
     add_user(&rig, OTHER_EMAIL, true);
 
-    // Attacker: their own login, their own genuine code.
     let (_own_pending, own_otp) = start_otp_login(&rig, OTHER_EMAIL).await;
     let own_code = rig.mail.last_code();
 
-    // Victim: password step only (the attacker knows the password).
     let victim = post_login_as(&rig, USER_EMAIL).await;
     let victim_pending = cookie_pair(&victim, MFA_PENDING_COOKIE).expect("pending cookie");
 
@@ -781,8 +699,6 @@ async fn login_otp_issued_to_another_user_does_not_pass_the_victims_challenge() 
     );
 }
 
-/// Control: the user's own code completes the login with nothing but the code
-/// in the form, and the challenge cookie is cleared with the pending one.
 #[tokio::test]
 async fn login_otp_issued_to_the_user_completes_the_login() {
     let rig = email_otp_rig();
@@ -796,18 +712,12 @@ async fn login_otp_issued_to_the_user_completes_the_login() {
     );
 }
 
-/// The form used to name the pending OTP record (`otp_nonce`), so the client
-/// chose which record the typed code was checked against. A code obtained for
-/// the same address by any other route then passed the login challenge. The
-/// record must come from the server-signed challenge cookie only.
 #[tokio::test]
 async fn login_otp_submit_ignores_a_form_supplied_nonce() {
     let rig = email_otp_rig();
     let (pending, otp) = start_otp_login(&rig, USER_EMAIL).await;
     let challenge_code = rig.mail.last_code();
 
-    // A second, genuine OTP for the same address that the challenge never
-    // issued, under the server's own key.
     let other_nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key());
     let other_code = rig.mail.last_code();
     let cookies = format!("{pending}; {otp}");
@@ -824,7 +734,6 @@ async fn login_otp_submit_ignores_a_form_supplied_nonce() {
         "a client-chosen OTP record must not complete the challenge"
     );
 
-    // The record the challenge bound still verifies its own code.
     let resp = submit_login_otp(
         &rig,
         &cookies,
@@ -838,9 +747,6 @@ async fn login_otp_submit_ignores_a_form_supplied_nonce() {
     );
 }
 
-/// The form used to name the factor too. The server-side factor wins: the
-/// user is challenged on email OTP, so email OTP is verified whatever the
-/// form claims.
 #[tokio::test]
 async fn login_otp_submit_ignores_a_form_supplied_factor() {
     let rig = email_otp_rig();
@@ -853,9 +759,6 @@ async fn login_otp_submit_ignores_a_form_supplied_factor() {
     );
 }
 
-/// Without the challenge cookie there is no server-issued OTP to check, so a
-/// genuine code for the user's address — issued outside this challenge — is
-/// refused.
 #[tokio::test]
 async fn login_otp_submit_without_the_challenge_cookie_is_refused() {
     let rig = email_otp_rig();
@@ -874,17 +777,8 @@ async fn login_otp_submit_without_the_challenge_cookie_is_refused() {
     assert!(!has_cookie(&resp, SESSION_COOKIE));
 }
 
-// ===========================================================================
-// Email OTP — the HMAC key is never a public constant
-// ===========================================================================
-
-/// The key email OTP codes used to be HMAC'd under whenever no SMS OTP key was
-/// loaded. It is in the public source, so every stored digest was
-/// brute-forceable offline.
 const OLD_PUBLIC_EMAIL_KEY: &[u8] = b"hearth-dev-email-otp-key-not-for-production";
 
-/// A code HMAC'd under the old public constant must not complete an email OTP
-/// login: that would mean the handler still keys email OTPs with it.
 #[tokio::test]
 async fn email_otp_login_refuses_a_code_keyed_with_the_old_public_constant() {
     let rig = email_otp_rig();
@@ -901,9 +795,6 @@ async fn email_otp_login_refuses_a_code_keyed_with_the_old_public_constant() {
     );
 }
 
-/// Control for the forged cookie above: the same forgery over a code keyed
-/// with the server's own key does complete the login, so the refusal is the
-/// key and not a cookie the handler would never accept.
 #[tokio::test]
 async fn login_otp_forged_challenge_cookie_matches_the_server_format() {
     let rig = email_otp_rig();
@@ -917,9 +808,6 @@ async fn login_otp_forged_challenge_cookie_matches_the_server_format() {
     assert!(has_cookie(&resp, SESSION_COOKIE));
 }
 
-/// Control: email OTP works end to end — the key is a secret derived per
-/// process, not missing — so the refusal above is the key and not a broken
-/// email flow.
 #[tokio::test]
 async fn email_otp_login_works_end_to_end() {
     let rig = email_otp_rig();
@@ -933,11 +821,6 @@ async fn email_otp_login_works_end_to_end() {
     );
 }
 
-// ===========================================================================
-// Authorize helpers
-// ===========================================================================
-
-/// A signed UI session cookie (plus the CSRF cookie) for `user_id`.
 fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -948,8 +831,6 @@ fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
             &rig.realm_id,
             user_id,
             &SessionContext {
-                // The user may hold a second factor, and a session must say it
-                // proved one (GA audit B4/B5): this stands for a completed login.
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
             },
@@ -985,8 +866,6 @@ fn register_client(rig: &LoginRig) -> hearth::identity::OAuthClient {
         .expect("register client")
 }
 
-/// Where the browser goes next: `Location` of a redirect, or the target of a
-/// continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location(resp: &Response<Body>) -> String {
     let value = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION)
@@ -1010,7 +889,6 @@ fn require_password_update(rig: &LoginRig) {
 }
 
 async fn enroll_post(rig: &LoginRig, ra: &str, path: &str, body: String) -> Response<Body> {
-    // The page embeds a form token bound to the RA session cookie.
     let form_token = hearth::protocol::web::required_action::ra_form_token_for(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         ra.strip_prefix("hearth_ra_session=")
@@ -1033,20 +911,12 @@ async fn enroll_post(rig: &LoginRig, ra: &str, path: &str, body: String) -> Resp
         .expect("enrol")
 }
 
-// ===========================================================================
-// Authorize with a signed request object (JAR) — intercepts still run
-// ===========================================================================
-
 const JAR_KID: &str = "mfa-gate-jar-key";
 
-/// Registers a JWKS client and signs a JAR for it; returns the authorize URI.
 fn jar_authorize_uri(rig: &LoginRig) -> String {
     jar_authorize_uri_with(rig, &serde_json::json!({})).0
 }
 
-/// [`jar_authorize_uri`] with `overrides` merged into the request object's
-/// claims (a `null` value removes the claim). Returns the authorize URI and
-/// the client id.
 fn jar_authorize_uri_with(rig: &LoginRig, overrides: &serde_json::Value) -> (String, String) {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -1136,7 +1006,6 @@ async fn jar_authorize(rig: &LoginRig) -> Response<Body> {
         .expect("JAR authorize")
 }
 
-/// The JAR's pending required actions are enforced too.
 #[tokio::test]
 async fn jar_authorize_runs_the_required_action_intercept() {
     let rig = ungated_rig();
@@ -1157,11 +1026,6 @@ async fn jar_authorize_runs_the_required_action_intercept() {
     );
 }
 
-// ===========================================================================
-// JAR authorize — the request object's own parameters are honoured
-// ===========================================================================
-
-/// An RFC 8707 resource indicator for the JAR / PAR audience tests.
 const RESOURCE: &str = "https://api.example.com/v1";
 const PKCE_VERIFIER: &str = "verifier-verifier-verifier-verifier-4";
 
@@ -1186,7 +1050,6 @@ async fn jar_authorize_with(
     (resp, client_id)
 }
 
-/// The value of query parameter `name` in a redirect `location`.
 fn query_param(location: &str, name: &str) -> Option<String> {
     let (_, query) = location.split_once('?')?;
     form_urlencoded::parse(query.as_bytes())
@@ -1194,9 +1057,6 @@ fn query_param(location: &str, name: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// The JAR clients' signing key (one per test process). A client that
-/// registers a JWKS is confidential, so it also signs its `private_key_jwt`
-/// assertions with this key.
 fn jar_key() -> &'static ring::signature::Ed25519KeyPair {
     static KEY: std::sync::OnceLock<ring::signature::Ed25519KeyPair> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
@@ -1207,7 +1067,6 @@ fn jar_key() -> &'static ring::signature::Ed25519KeyPair {
     })
 }
 
-/// A `private_key_jwt` assertion for the JAR client `client_id` (bare UUID).
 fn jar_client_assertion(rig: &LoginRig, client_id: &str) -> String {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -1239,7 +1098,6 @@ fn jar_client_assertion(rig: &LoginRig, client_id: &str) -> String {
     )
 }
 
-/// Exchanges the code in `location` and returns the access token's `aud`.
 fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<String> {
     let code = query_param(location, "code")
         .unwrap_or_else(|| panic!("no code in the redirect: {location}"));
@@ -1265,8 +1123,6 @@ fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<St
                 redirect_uri: REDIRECT.to_string(),
                 code_verifier: Some(PKCE_VERIFIER.to_string()),
                 dpop_jkt: None,
-                // A JAR client registered a JWKS: it authenticates with an
-                // assertion. A public (PAR) client authenticates by PKCE.
                 client_assertion_type: holds_jwks
                     .then(|| "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_string()),
                 client_assertion: holds_jwks.then(|| jar_client_assertion(rig, client_id)),
@@ -1295,9 +1151,6 @@ fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<St
     }
 }
 
-/// Happy path of the JAR branch: no second factor and no required action, so
-/// the code is issued at once — to the JAR's redirect_uri, with the JAR's
-/// state.
 #[tokio::test]
 async fn jar_authorize_without_gates_issues_a_code_with_the_jar_state() {
     let rig = ungated_rig();
@@ -1312,8 +1165,6 @@ async fn jar_authorize_without_gates_issues_a_code_with_the_jar_state() {
     assert_eq!(query_param(&loc, "state").as_deref(), Some("jar-state"));
 }
 
-/// The JAR's RFC 8707 `resource` claim must still bind the code: the engine
-/// used to take it from the request object, and the token audience with it.
 #[tokio::test]
 async fn jar_resource_reaches_the_access_token_audience() {
     let rig = ungated_rig();
@@ -1330,7 +1181,6 @@ async fn jar_resource_reaches_the_access_token_audience() {
     );
 }
 
-/// ... also when it is issued at the end of the required-action flow.
 #[tokio::test]
 async fn jar_resource_survives_a_required_action() {
     let rig = ungated_rig();
@@ -1360,9 +1210,6 @@ async fn jar_resource_survives_a_required_action() {
     );
 }
 
-/// The engine refused a request object whose `response_type` is not `code`;
-/// the web tier now verifies the JAR itself and must refuse it too, not
-/// issue a code for a `token` request.
 #[tokio::test]
 async fn jar_with_a_non_code_response_type_is_refused() {
     let rig = ungated_rig();
@@ -1380,9 +1227,6 @@ async fn jar_with_a_non_code_response_type_is_refused() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A JAR naming a redirect_uri the client never registered is refused before
-/// any interstitial runs: the user has a pending required action, yet no RA
-/// session is started and nothing is redirected there.
 #[tokio::test]
 async fn jar_with_an_unregistered_redirect_uri_is_refused_before_any_interstitial() {
     let rig = ungated_rig();
@@ -1404,7 +1248,6 @@ async fn jar_with_an_unregistered_redirect_uri_is_refused_before_any_interstitia
     );
 }
 
-/// The PAR branch dropped the stored `resource` the same way.
 #[tokio::test]
 async fn par_resource_reaches_the_access_token_audience() {
     let rig = ungated_rig();
@@ -1459,12 +1302,6 @@ async fn par_resource_reaches_the_access_token_audience() {
     );
 }
 
-// ===========================================================================
-// Device approval (/ui/device) — the same gates as code issuance
-// ===========================================================================
-
-/// Registers a device-grant client and starts a device authorization;
-/// returns `(client_id, device_code, user_code)`.
 fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, String) {
     let client = rig
         .state
@@ -1517,7 +1354,6 @@ async fn post_device(rig: &LoginRig, cookies: &str, user_code: &str) -> Response
         .expect("device approve")
 }
 
-/// Whether the device client can now collect tokens for the device code.
 fn device_approved(rig: &LoginRig, client: &hearth::core::ClientId, device_code: &str) -> bool {
     rig.state
         .identity
@@ -1525,7 +1361,6 @@ fn device_approved(rig: &LoginRig, client: &hearth::core::ClientId, device_code:
         .is_ok()
 }
 
-/// Pending required actions are completed before a device is approved.
 #[tokio::test]
 async fn device_approval_runs_the_required_action_intercept() {
     let rig = ungated_rig();
@@ -1544,7 +1379,6 @@ async fn device_approval_runs_the_required_action_intercept() {
     );
 }
 
-/// Control: with no gate pending the device is approved at once.
 #[tokio::test]
 async fn device_approval_without_gates_approves_the_device() {
     let rig = ungated_rig();
@@ -1554,9 +1388,6 @@ async fn device_approval_without_gates_approves_the_device() {
     assert!(device_approved(&rig, &client, &device_code));
 }
 
-/// scope-trim-trusted-core, spec `mfa-policy`: an email OTP does not satisfy
-/// MFA. A password and a correct email OTP in a realm that requires MFA open
-/// no session; the user is sent on to enrol a passkey or TOTP.
 #[tokio::test]
 async fn an_email_otp_does_not_satisfy_a_realm_that_requires_mfa() {
     let rig = login_rig_with(

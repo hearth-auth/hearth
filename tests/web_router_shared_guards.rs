@@ -1,19 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Task 21.1 — the browser router must sit *under* the API router's guard
-//! stack, not beside it.
-//!
-//! Before this change `main.rs` composed the tree as
-//! `http::router(state).merge(web::router(web_state))`. `Router::layer` only
-//! wraps the routes registered **before** it, so every guard installed by
-//! `http::router` — the `Host` allowlist, the per-IP request shaper, the JSON
-//! parse-bomb depth guard, the 1 MiB body limit and the
-//! `hearth_http_request_duration_seconds` histogram — stopped at the API
-//! surface. `/ui/*`, the SAML ACS and `begin` endpoints, and the pre-auth
-//! recovery pages were all served with none of them.
-//!
-//! Each test here drives the *composed* tree and asserts that one guard now
-//! reaches a browser route. Every test carries a control assertion so a
-//! blanket failure cannot make it pass vacuously.
 
 use std::sync::Arc;
 
@@ -33,10 +18,6 @@ use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tower::ServiceExt as _;
 
-// ---------------------------------------------------------------------------
-// Rig
-// ---------------------------------------------------------------------------
-
 fn null_email_service() -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
@@ -51,13 +32,9 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Builds the composed tree exactly as `main.rs` does: one set of engines, an
-/// API `AppState` and a browser `WebState` over them, merged into a single
-/// router. `tune` configures the `AppState` so each test can arm one guard.
 fn app(tune: impl FnOnce(AppState) -> AppState) -> axum::Router {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
-    // Held for the lifetime of the test process.
     let _ = temp.keep();
 
     let storage = Arc::new(
@@ -167,11 +144,6 @@ fn shaper_of_one() -> Arc<RequestShaper> {
     }))
 }
 
-// ---------------------------------------------------------------------------
-// §4.5#1 — Host allowlist
-// ---------------------------------------------------------------------------
-
-/// A `Host` outside `security.allowed_hosts` must be refused on `/ui/*`.
 #[tokio::test]
 async fn host_allowlist_reaches_ui_routes() {
     let denied = app(|s| s.with_allowed_hosts(vec!["allowed.example.com".to_string()]))
@@ -205,8 +177,6 @@ async fn host_allowlist_reaches_ui_routes() {
     );
 }
 
-/// The widened allowlist must not lock an operator out of the documented dev
-/// origins when `--dev` is in force.
 #[tokio::test]
 async fn host_allowlist_admits_loopback_in_dev_mode() {
     let resp = app(|mut s| {
@@ -222,7 +192,6 @@ async fn host_allowlist_admits_loopback_in_dev_mode() {
         "`make dev` must keep working when hearth.yaml also sets allowed_hosts"
     );
 
-    // Control: the dev grace is loopback-only, not "allow everything".
     let denied = app(|mut s| {
         s.dev_mode = true;
         s.with_allowed_hosts(vec!["auth.example.com".to_string()])
@@ -237,11 +206,6 @@ async fn host_allowlist_admits_loopback_in_dev_mode() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §4.5#2 — per-IP request shaper
-// ---------------------------------------------------------------------------
-
-/// A flood against a `/ui/*` route must eventually be shed with 429.
 #[tokio::test]
 async fn rate_cap_reaches_ui_routes() {
     let app = app(|s| s.with_request_shaper(shaper_of_one()));
@@ -261,9 +225,6 @@ async fn rate_cap_reaches_ui_routes() {
     );
 }
 
-/// Static assets are served from the binary with `no-cache` + `ETag`, so one
-/// page navigation re-validates several of them. They must not spend the
-/// caller's per-IP budget.
 #[tokio::test]
 async fn rate_cap_exempts_ui_static_assets() {
     let app = app(|s| s.with_request_shaper(shaper_of_one()));
@@ -281,9 +242,6 @@ async fn rate_cap_exempts_ui_static_assets() {
         );
     }
 
-    // Control: the exemption is path-scoped, not a disabled shaper. The eight
-    // static requests above spent none of the budget, so the first page request
-    // still passes and only the second is shed.
     let first_page = app.clone().oneshot(get("/ui/login")).await.unwrap();
     assert_ne!(
         first_page.status(),
@@ -298,12 +256,6 @@ async fn rate_cap_exempts_ui_static_assets() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §4.5#3 — JSON parse-bomb depth guard
-// ---------------------------------------------------------------------------
-
-/// An over-deep JSON body posted at a `/ui/*` route must be refused by the
-/// depth guard before any handler runs.
 #[tokio::test]
 async fn json_depth_guard_reaches_ui_routes() {
     let app = app(|s| s);
@@ -327,7 +279,6 @@ async fn json_depth_guard_reaches_ui_routes() {
         "the 400 must come from the depth guard, got: {text}"
     );
 
-    // Control: a shallow body of the same shape does not trip the guard.
     let ok = app
         .oneshot(json_post("/ui/login", "[[1]]".to_string()))
         .await
@@ -339,14 +290,6 @@ async fn json_depth_guard_reaches_ui_routes() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §4.5#4 — body limit
-// ---------------------------------------------------------------------------
-
-/// A form POST larger than the 1 MiB default must be refused on `/ui/*`.
-///
-/// The size is chosen between Hearth's 1 MiB limit and axum's own 2 MB
-/// `DefaultBodyLimit`, so a pass cannot be attributed to the framework default.
 #[tokio::test]
 async fn body_limit_reaches_ui_routes() {
     let app = app(|s| s);
@@ -363,7 +306,6 @@ async fn body_limit_reaches_ui_routes() {
         "a 1.5 MiB form POST must be refused on /ui/*"
     );
 
-    // Control: a small body of the same shape is not refused for its size.
     let small = app
         .oneshot(form_post(
             "/ui/login",
@@ -378,9 +320,6 @@ async fn body_limit_reaches_ui_routes() {
     );
 }
 
-/// The SAML assertion consumer receives a base64-inflated signed XML document
-/// with embedded certificates and attribute statements, so it gets a wider
-/// limit than the JSON default.
 #[tokio::test]
 async fn saml_acs_keeps_a_wider_body_limit() {
     let resp = app(|s| s)
@@ -397,12 +336,6 @@ async fn saml_acs_keeps_a_wider_body_limit() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §4.10#8 / §4.24#8 — request-duration metric
-// ---------------------------------------------------------------------------
-
-/// `hearth_http_request_duration_seconds` must observe a `/ui/*` request,
-/// labelled with the matched path template rather than the raw URI.
 #[tokio::test]
 async fn request_duration_metric_records_ui_routes() {
     let before = hearth::metrics::metrics().render();
@@ -425,19 +358,6 @@ async fn request_duration_metric_records_ui_routes() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §4.23#10 / task 21.11 — the tenant-existence oracle is rate-limited
-// ---------------------------------------------------------------------------
-
-/// The audit's §4.23#10 finding has two halves: a real and a non-existent realm
-/// are distinguishable across the pre-auth `/ui/realms/{r}/*` shapes, and there
-/// is **no rate limit on the oracle**. Task 21.1 moved the browser tree under
-/// the API guard stack, so the per-IP request shaper now reaches those routes.
-/// This pins the second half: probing realm names is budgeted like every other
-/// `/ui/*` request, so enumeration cannot be driven at line rate.
-///
-/// The first half — byte-identity between a real and a fabricated realm — is
-/// measured by `tests/tenant_enumeration_oracle.rs`.
 #[tokio::test]
 async fn rate_cap_reaches_realm_scoped_pre_auth_probes() {
     let app = app(|s| s.with_request_shaper(shaper_of_one()));
@@ -453,8 +373,6 @@ async fn rate_cap_reaches_realm_scoped_pre_auth_probes() {
         "control: the first probe inside the window must pass"
     );
 
-    // A different fabricated name — an enumerator never repeats a guess, so the
-    // cap has to be per-IP, not per-path.
     let second = app
         .oneshot(get("/ui/realms/also-not-real/login"))
         .await

@@ -1,10 +1,3 @@
-//! Role changes through the REST admin API write audit events (#620).
-//!
-//! The admin UI writes `RoleAssigned` / `RoleRevoked` for every role change.
-//! The REST routes that make the same changes wrote nothing, so an operator
-//! who manages roles through the API had no record of who gave a user more
-//! access, or when.
-
 mod common;
 
 use std::sync::Arc;
@@ -22,7 +15,6 @@ use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, RoleId, Scope, Subject
 use serde_json::json;
 use tower::ServiceExt as _;
 
-/// The role every test hands out: a seeded role with one permission.
 const ROLE: &str = "hearth.users.admin";
 
 struct Fixture {
@@ -34,7 +26,6 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A seeded realm and an admin who holds `realm.admin`.
     async fn new() -> Self {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h
@@ -164,7 +155,6 @@ impl Fixture {
         )
     }
 
-    /// The `action` events this fixture's admin wrote.
     fn events(&self, action: AuditAction) -> Vec<AuditEvent> {
         let admin = self.admin.as_uuid().to_string();
         self.h
@@ -180,7 +170,6 @@ impl Fixture {
     }
 }
 
-/// The single event of `action` by the admin, checked for its target.
 fn only_event(f: &Fixture, action: AuditAction, kind: &str, target: &str) -> AuditEvent {
     let events = f.events(action.clone());
     assert_eq!(

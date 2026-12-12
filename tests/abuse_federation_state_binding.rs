@@ -1,27 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Adversarial tests for A-48 (OAuth state↔session binding).
-//!
-//! D-4 taxonomy:
-//! - **A-48 adversarial (HTTP)**: three attack scenarios against the
-//!   `hearth_fed_bind` cookie guard — missing cookie, wrong state,
-//!   garbled cookie — all must redirect to the login-error page.
-//!
-//! Closes: HEA-1200 §A-48.
-//!
-//! Origin: split out of the former `tests/abuse_a48_a49.rs` when the A-49
-//! refresh-context drift scoring was removed in Hearth 3.0.0. Its removal is
-//! covered by `tests/abuse_risk_and_sms_removed.rs`.
-
-// ─────────────────────────────────────────────────────────────────────────────
-// A-48 — OAuth state↔session binding (adversarial HTTP tests)
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// These tests spin up a full axum router (embedded engines + stubbed
-// federation transport) and issue raw HTTP requests to exercise the
-// `hearth_fed_bind` cookie guard in `callback_impl`.
-//
-// The guard is fail-closed: any deviation from a valid cookie → 303 to
-// `/ui/login?error=federation_failed`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,7 +21,6 @@ use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
-/// Server-side cookie secret used in all rig instances.
 const COOKIE_SECRET: [u8; 32] = [13u8; 32];
 
 fn null_email_service() -> Arc<EmailService> {
@@ -162,21 +138,11 @@ fn send(app: &axum::Router, req: Request<Body>) -> axum::http::Response<Body> {
         .expect("router response")
 }
 
-/// Helper: produce a valid `hearth_fed_bind` cookie value for the given state.
 fn valid_bind_cookie(state_token: &str) -> String {
     let mac = compute_federation_state_mac(&COOKIE_SECRET, state_token);
     format!("hearth_fed_bind={mac}")
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-48: adversarial — missing cookie
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// An attacker who can intercept or predict the `state` token but does NOT
-/// control the victim's browser cannot replay the callback because the
-/// `hearth_fed_bind` cookie is absent.
-///
-/// Expected: 303 → `/ui/login?error=federation_failed` (fail-closed).
 #[test]
 fn a48_callback_without_any_cookie_is_rejected() {
     let rig = build_rig();
@@ -204,21 +170,9 @@ fn a48_callback_without_any_cookie_is_rejected() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-48: adversarial — cookie bound to a different state token
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// An attacker who steals another user's valid `state` token cannot pair it
-/// with their own browser's cookie, because the MAC is bound to a SPECIFIC
-/// state token.  Mismatching cookie-state and URL-state must be rejected.
-///
-/// Expected: 303 → `/ui/login?error=federation_failed` (fail-closed).
 #[test]
 fn a48_callback_with_cookie_for_different_state_is_rejected() {
     let rig = build_rig();
-    // Attacker's browser initiated a flow with "attacker-state".
-    // Victim's flow produced "victim-state".
-    // The attacker tries to replay the victim's state with their own cookie.
     let attacker_cookie = valid_bind_cookie("attacker-state");
     let resp = send(
         &rig.app,
@@ -236,18 +190,9 @@ fn a48_callback_with_cookie_for_different_state_is_rejected() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-48: adversarial — garbled / forged cookie value
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// An attacker who fabricates a `hearth_fed_bind` cookie with an arbitrary
-/// value (or with a MAC computed from a DIFFERENT secret) must be rejected.
-///
-/// Expected: 303 → `/ui/login?error=federation_failed` (fail-closed).
 #[test]
 fn a48_callback_with_forged_cookie_mac_is_rejected() {
     let rig = build_rig();
-    // Attacker guesses or constructs an invalid MAC.
     let forged_cookie = "hearth_fed_bind=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let resp = send(
         &rig.app,
@@ -265,12 +210,9 @@ fn a48_callback_with_forged_cookie_mac_is_rejected() {
     );
 }
 
-/// A valid MAC computed with the WRONG server secret must be rejected — the
-/// server's `cookie_secret` is required.
 #[test]
 fn a48_callback_with_cookie_signed_by_wrong_secret_is_rejected() {
     let rig = build_rig();
-    // Compute a valid-looking MAC but with a different 32-byte secret.
     let wrong_secret = [99u8; 32];
     let wrong_mac = compute_federation_state_mac(&wrong_secret, "state-token-x");
     let cookie = format!("hearth_fed_bind={wrong_mac}");

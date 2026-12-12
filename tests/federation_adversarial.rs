@@ -1,10 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Adversarial tests for external `IdP` federation (gap #5).
-//!
-//! Consolidates security-critical sad paths at the engine layer:
-//! state-token replay, cross-realm state reuse, confirm-link cookie
-//! cross-user replay, crafted ID-token claim tampering, and upstream
-//! userinfo content that could leak into UI templates.
 
 mod common;
 
@@ -56,8 +50,6 @@ fn realm_named(h: &TestHarness, name: &str) -> RealmId {
         .clone()
 }
 
-// ===== State token replay / cross-realm =====
-
 #[tokio::test]
 async fn state_token_cannot_be_consumed_twice() {
     let h = TestHarness::in_process().await.unwrap();
@@ -80,8 +72,6 @@ async fn state_token_cannot_be_consumed_twice() {
     h.identity()
         .take_federation_state(&realm, "replay")
         .expect("first take");
-    // Second take is rejected. Intentionally vague error (no
-    // "already-consumed" vs "not-found" distinction).
     let err = h
         .identity()
         .take_federation_state(&realm, "replay")
@@ -91,9 +81,6 @@ async fn state_token_cannot_be_consumed_twice() {
 
 #[tokio::test]
 async fn state_token_put_in_one_realm_is_invisible_to_another() {
-    // Storage keys are realm-scoped — confirming the invariant at the
-    // engine layer. An attacker who knows a state token from realm A
-    // cannot take it from realm B to hijack that realm's session.
     let h = TestHarness::in_process().await.unwrap();
     let realm_a = realm_named(&h, "a");
     let realm_b = realm_named(&h, "b");
@@ -114,46 +101,28 @@ async fn state_token_put_in_one_realm_is_invisible_to_another() {
     };
     h.identity().put_federation_state(&bag).unwrap();
 
-    // Same token, wrong realm — must fail.
     let err = h
         .identity()
         .take_federation_state(&realm_b, "cross")
         .unwrap_err();
     assert!(matches!(err, IdentityError::FederationInvalidState));
 
-    // Right realm still works (state not consumed by the miss).
     h.identity()
         .take_federation_state(&realm_a, "cross")
         .expect("right realm take");
 }
 
-// ===== Confirm-link ticket cross-user replay =====
-
 #[tokio::test]
 async fn confirm_link_ticket_cannot_be_stolen_by_another_user() {
-    // Attacker model: user knows the opaque ticket string (e.g., via
-    // a stray log or a copy/paste into a bug report). Without the
-    // HMAC-bound cookie, can they attach an identity to their own
-    // account? Hearth has two defenses:
-    //
-    //   1. Cookie MAC binds the ticket to the matched UserId
-    //      (`compute_confirm_ticket_mac`).
-    //   2. The engine-layer ticket persists the matched UserId; the
-    //      POST handler re-checks it.
-    //
-    // This test exercises defense (1) directly.
     let secret = [7u8; 32];
     let alice = UserId::generate();
     let bob = UserId::generate();
     let ticket = "ticket-42";
     let tag = compute_confirm_ticket_mac(&secret, &alice, ticket);
-    // Positive: alice's own tag is valid — proves the function works at all
-    // and that a stolen-tag check cannot pass by always returning false.
     assert!(
         verify_confirm_ticket_mac(&secret, &alice, ticket, &tag),
         "alice's own MAC must verify"
     );
-    // Negative: bob cannot use alice's tag.
     assert!(
         !verify_confirm_ticket_mac(&secret, &bob, ticket, &tag),
         "alice's MAC must not verify for bob's user id"
@@ -205,8 +174,6 @@ async fn confirm_link_ticket_cannot_be_replayed() {
         .unwrap_err();
     assert!(matches!(err, IdentityError::FederationInvalidState));
 }
-
-// ===== ID-token claim tampering =====
 
 fn claims_with(iss: &str, aud: serde_json::Value, exp: i64, nonce: &str) -> IdTokenClaims {
     IdTokenClaims {
@@ -293,9 +260,6 @@ async fn tampered_nonce_is_rejected() {
 
 #[tokio::test]
 async fn absent_nonce_in_id_token_is_rejected() {
-    // Attacker strips the nonce claim from a replayed ID token, or the
-    // upstream provider omits it entirely.  Hearth always sends a nonce;
-    // absence in the token response is treated as tampering (§8 F8).
     let cfg = oidc_config(&RealmId::generate(), &IdpId::generate(), "g");
     let state = state_bag_for("expected-nonce");
     let mut claims = claims_with(
@@ -314,8 +278,6 @@ async fn absent_nonce_in_id_token_is_rejected() {
 
 #[tokio::test]
 async fn correct_nonce_in_id_token_is_accepted() {
-    // Baseline: a token carrying the exact nonce we sent must succeed
-    // (guards against regressions that make the check too strict).
     let cfg = oidc_config(&RealmId::generate(), &IdpId::generate(), "g");
     let state = state_bag_for("expected-nonce");
     let claims = claims_with(
@@ -338,7 +300,6 @@ async fn expired_id_token_beyond_skew_is_rejected() {
         1_700_000_000,
         "nnn",
     );
-    // Now = exp + 120 → outside the 60s tolerance.
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_120).unwrap_err();
     assert!(matches!(
         err,
@@ -346,15 +307,8 @@ async fn expired_id_token_beyond_skew_is_rejected() {
     ));
 }
 
-// ===== GitHub userinfo content preserved verbatim =====
-
 #[tokio::test]
 async fn userinfo_display_name_with_html_is_preserved_verbatim() {
-    // Template-layer escaping is the protection against script-in-name
-    // attacks (Askama `{{ row.display_name }}` auto-escapes by default).
-    // At the domain layer, we assert the string round-trips unchanged
-    // so the attacker's input reaches the template as-is — which is
-    // then escaped.
     let id = ExternalIdentity {
         idp_id: IdpId::generate(),
         external_sub: "42".to_string(),
@@ -372,10 +326,6 @@ async fn userinfo_display_name_with_html_is_preserved_verbatim() {
 
 #[tokio::test]
 async fn link_external_identity_refuses_to_rehome_across_users() {
-    // Repeated from integration tests — but asserted here as an
-    // adversarial invariant: a malicious IdP that re-emits the same
-    // external sub for a different upstream user account cannot
-    // hijack a local Hearth user's link.
     let h = TestHarness::in_process().await.unwrap();
     let realm = realm_named(&h, "demo");
     let idp = IdpId::generate();

@@ -1,10 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for YAML-driven RBAC reconciliation.
-//!
-//! Verifies that `RbacEngine::reconcile_permissions`, `reconcile_roles`, and
-//! `reconcile_scopes` upsert per-realm RBAC state by name and are idempotent
-//! across re-runs (so server restarts converge on YAML-declared state without
-//! duplication or drift).
 
 mod common;
 
@@ -28,7 +22,6 @@ async fn reconcile_creates_yaml_role_referencing_seed_parent() {
         name: "org.billing_admin".to_string(),
         description: Some("Manages billing".to_string()),
         permissions: vec!["billing.read".to_string(), "billing.write".to_string()],
-        // org.admin is a SEED role — reconcile must resolve it by name.
         parent_names: vec!["org.admin".to_string()],
         scope_kind: RoleScopeKind::Organization,
     }];
@@ -52,7 +45,6 @@ async fn reconcile_creates_yaml_role_referencing_seed_parent() {
         "parent name must resolve to a single role id"
     );
 
-    // The resolved parent must point to the seed org.admin role.
     let org_admin = h
         .rbac()
         .get_role_by_name(&realm, "org.admin")
@@ -88,8 +80,6 @@ async fn reconcile_is_idempotent_and_repairs_drift() {
         .expect("created")
         .id;
 
-    // Second run: same spec → must not change the role ID (no duplicate
-    // create) and must keep the description.
     h.rbac()
         .reconcile_roles(&realm, &specs_v1)
         .expect("roles #2 idempotent");
@@ -100,8 +90,6 @@ async fn reconcile_is_idempotent_and_repairs_drift() {
         .expect("present");
     assert_eq!(after_idempotent.id, id_v1, "role id must be stable");
 
-    // Third run: change description and add a permission → drift repair
-    // updates the existing role in place (still same ID).
     h.rbac()
         .reconcile_permissions(&realm, &["reports.export".to_string()])
         .expect("perms #2");
@@ -174,7 +162,6 @@ async fn reconcile_scopes_persists_bundle() {
         .reconcile_scopes(&realm, &specs)
         .expect("scopes reconcile");
 
-    // Re-running the same spec must not error or duplicate.
     h.rbac()
         .reconcile_scopes(&realm, &specs)
         .expect("scopes idempotent");
@@ -200,7 +187,6 @@ async fn reconcile_does_not_leak_across_realms() {
     }];
     h.rbac().reconcile_roles(&realm_a, &specs).expect("roles a");
 
-    // Realm B must not see realm A's custom role.
     let leaked = h
         .rbac()
         .get_role_by_name(&realm_b, "a.role")
@@ -217,7 +203,6 @@ fn declared_group(realm: &RealmId, name: &str, slug: &str) -> hearth::rbac::Grou
         description: None,
         created_at: hearth::core::Timestamp::from_micros(0),
         updated_at: hearth::core::Timestamp::from_micros(0),
-        // The input marker is ignored: reconciliation sets it.
         yaml_managed: false,
     }
 }
@@ -232,9 +217,6 @@ fn group_by_slug(h: &common::TestHarness, realm: &RealmId, slug: &str) -> hearth
         .unwrap()
 }
 
-/// Reconciliation still writes YAML-managed state although the admin API may
-/// not: a declared group is marked YAML-managed when created, a drifted one is
-/// repaired, and a group no longer declared is released to runtime management.
 #[tokio::test]
 async fn reconcile_groups_marks_repairs_and_releases_yaml_groups() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -252,7 +234,6 @@ async fn reconcile_groups_marks_repairs_and_releases_yaml_groups() {
     let ops = group_by_slug(&h, &realm, "ops");
     assert!(ops.yaml_managed, "a declared group is YAML-managed");
 
-    // Drift: the YAML renames `ops`; `sales` is no longer declared.
     h.rbac()
         .reconcile_groups(&realm, &[declared_group(&realm, "Operations", "ops")])
         .unwrap();
@@ -269,8 +250,6 @@ async fn reconcile_groups_marks_repairs_and_releases_yaml_groups() {
         .expect("a released group can be deleted at runtime");
 }
 
-/// Reconciliation repairs a drifted YAML-managed role although the admin API
-/// refuses to edit one.
 #[tokio::test]
 async fn reconcile_roles_still_repairs_a_yaml_managed_role() {
     let h = common::TestHarness::in_process().await.expect("harness");

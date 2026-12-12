@@ -1,10 +1,3 @@
-//! One driver per registered entry point.
-//!
-//! A driver runs the steps that lead to its entry point, applies the
-//! violation (if any) immediately before the request to the entry point, and
-//! returns whether that request issued what the entry point issues. A step
-//! before the entry point that fails is a broken driver, so it panics.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::OnceLock;
@@ -34,35 +27,25 @@ use super::fixture::{
 };
 use super::webauthn_helper::TestAuthenticator;
 
-/// The variant of an entry point a case drives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
-    /// The entry point in realm context.
     Plain,
-    /// The entry point for an organization (`organization` parameter).
     Org,
-    /// One grant of the token endpoint.
     Grant(&'static str),
-    /// One grant of the token endpoint for an organization.
     OrgGrant(&'static str),
 }
 
-/// One run target: an entry point id from `ENTRY_POINTS` and its variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Case {
-    /// The `ENTRY_POINTS` id.
     pub entry: &'static str,
-    /// Which variant.
     pub variant: Variant,
 }
 
 impl Case {
-    /// Whether the case runs in an organization context.
     pub fn org(self) -> bool {
         matches!(self.variant, Variant::Org | Variant::OrgGrant(_))
     }
 
-    /// The token grant, for a token-endpoint case.
     pub fn grant(self) -> Option<&'static str> {
         match self.variant {
             Variant::Grant(g) | Variant::OrgGrant(g) => Some(g),
@@ -82,7 +65,6 @@ impl fmt::Display for Case {
     }
 }
 
-/// The token grants a token-endpoint case can drive.
 pub const GRANTS: &[&str] = &[
     "authorization_code",
     "refresh_token",
@@ -93,11 +75,8 @@ pub const GRANTS: &[&str] = &[
     "urn:hearth:grant-type:magic-link",
 ];
 
-/// The token grants that can carry an organization context.
 pub const ORG_GRANTS: &[&str] = &["authorization_code", "refresh_token"];
 
-/// Runs `case` in `fx`, with `v` applied just before the entry point.
-/// Returns whether the entry point issued.
 pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
     let realm_ui = format!("/ui/realms/{}", fx.realm_name);
     match case.entry {
@@ -156,10 +135,6 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
     }
 }
 
-// ── shared steps ────────────────────────────────────────────────────────────
-
-/// Follows same-origin redirects and continue pages from `resp` until a page
-/// renders. Returns the page's path and HTML.
 async fn follow(b: &mut Browser, mut resp: Response, mut path: String) -> (String, String) {
     for _ in 0..10 {
         match location(&resp) {
@@ -176,15 +151,11 @@ async fn follow(b: &mut Browser, mut resp: Response, mut path: String) -> (Strin
     panic!("the redirects do not end");
 }
 
-/// Opens the realm's login page and submits the password. Returns the POST
-/// response.
 async fn submit_password(fx: &Fx, b: &mut Browser, login_path: &str) -> Response {
     let fields = login_fields(b, login_path, fx.user.email()).await;
     b.post_form(login_path, &fields).await
 }
 
-/// Opens the login page at `login_path` and returns its form fields, filled
-/// in for `email` and [`PASSWORD`].
 async fn login_fields(b: &mut Browser, login_path: &str, email: &str) -> Vec<(String, String)> {
     let page = b.get(login_path).await;
     assert_eq!(page.status(), StatusCode::OK, "login page {login_path}");
@@ -195,8 +166,6 @@ async fn login_fields(b: &mut Browser, login_path: &str, email: &str) -> Vec<(St
     fields
 }
 
-/// Signs in with the password and follows the flow to the second-factor
-/// page. Returns the page's path and HTML.
 async fn password_to_second_factor(fx: &Fx, b: &mut Browser) -> (String, String) {
     let login_path = format!("/ui/realms/{}/login", fx.realm_name);
     let resp = submit_password(fx, b, &login_path).await;
@@ -207,14 +176,10 @@ async fn password_to_second_factor(fx: &Fx, b: &mut Browser) -> (String, String)
     follow(b, resp, login_path).await
 }
 
-/// Enrols a TOTP factor for the user and returns its secret.
 fn enrol_totp(fx: &Fx) -> String {
     enrol_totp_in(fx, &fx.realm, fx.uid())
 }
 
-/// Enrols a TOTP factor for `user` of `realm` and returns its secret. The
-/// enrolment uses the previous time step, so a later step can use the
-/// current one without a replay refusal.
 fn enrol_totp_in(fx: &Fx, realm: &RealmId, user: &UserId) -> String {
     let id = fx.h.identity();
     let enrolment = id.enroll_totp(realm, user).expect("enroll_totp");
@@ -227,12 +192,10 @@ fn enrol_totp_in(fx: &Fx, realm: &RealmId, user: &UserId) -> String {
     enrolment.secret_base32.clone()
 }
 
-/// Enrols a discoverable, user-verifying passkey for the user.
 fn enrol_passkey(fx: &Fx) -> TestAuthenticator {
     enrol_passkey_in(fx, &fx.realm, fx.uid())
 }
 
-/// Enrols a discoverable, user-verifying passkey for `user` of `realm`.
 fn enrol_passkey_in(fx: &Fx, realm: &RealmId, user: &UserId) -> TestAuthenticator {
     let authenticator = TestAuthenticator::new(RP_ID);
     let id = fx.h.identity();
@@ -252,7 +215,6 @@ fn enrol_passkey_in(fx: &Fx, realm: &RealmId, user: &UserId) -> TestAuthenticato
     authenticator
 }
 
-/// The assertion JSON a browser posts for `challenge`.
 fn assertion_json(
     authenticator: &TestAuthenticator,
     challenge_b64: &str,
@@ -275,7 +237,6 @@ fn assertion_json(
     body
 }
 
-/// The query of an authorization request from `client`.
 fn authorize_query(client: &ClientId, org: bool) -> String {
     let mut query = form_urlencoded::Serializer::new(String::new());
     query
@@ -292,12 +253,10 @@ fn authorize_query(client: &ClientId, org: bool) -> String {
     query.finish()
 }
 
-/// Whether `target` hands the client an authorization code.
 fn has_code(target: Option<&str>) -> bool {
     target.is_some_and(|t| t.starts_with(&format!("{CALLBACK}?")) && t.contains("code="))
 }
 
-/// An authorization code for the app client, minted through the engine.
 fn mint_code(fx: &Fx, org: bool) -> String {
     fx.h.identity()
         .authorize(
@@ -323,8 +282,6 @@ fn mint_code(fx: &Fx, org: bool) -> String {
         .code()
         .to_string()
 }
-
-// ── sessions ────────────────────────────────────────────────────────────────
 
 async fn password_login(fx: &Fx, login_path: &str, v: Option<Violation>) -> bool {
     let mut b = fx.browser(None);
@@ -388,8 +345,6 @@ async fn magic_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
         fx.h.identity()
             .request_magic_link(&fx.realm, fx.user.email())
             .expect("mint magic link");
-    // The link's GET moves the token into a cookie and renders the
-    // confirmation form; its POST redeems the link.
     let mut b = fx.browser(None);
     let link = format!("{path}?token={}", minted.token());
     let first = b.get(&link).await;
@@ -491,13 +446,6 @@ async fn enroll_required(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
-// ── operator console ────────────────────────────────────────────────────────
-
-/// The system realm always requires MFA, so the operator console sign-in
-/// issues a session only after the second factor. The driver applies the
-/// violation before the password POST and reports whether the sign-in ends
-/// with a session. Under [`Violation::MfaRequired`] the operator holds no
-/// second factor (the system realm cannot turn MFA off).
 async fn admin_password_login(fx: &Fx, v: Option<Violation>) -> bool {
     let sys = system_realm();
     let op = fx.operator();
@@ -514,7 +462,6 @@ async fn admin_password_login(fx: &Fx, v: Option<Violation>) -> bool {
     if b.has_cookie("hearth_ui_session") || resp.status() != StatusCode::OK {
         return b.has_cookie("hearth_ui_session");
     }
-    // The password POST renders the TOTP form in place.
     let (_, html) = follow(&mut b, resp, login_path.to_string()).await;
     let mut fields = hidden_fields(&html, "/ui/mfa-challenge");
     fields.push(("code".to_string(), totp(&secret, now_secs() + 30)));
@@ -527,8 +474,6 @@ async fn admin_passkey_login(fx: &Fx, v: Option<Violation>) -> bool {
     passkey_login_as(fx, "/ui/admin/login", &system_realm(), op.id(), v).await
 }
 
-/// The operator token: a console session that proved a passkey, then the
-/// form with the password and a TOTP code (step-up).
 async fn admin_api_token(fx: &Fx, v: Option<Violation>) -> bool {
     const PAGE: &str = "/ui/admin/api-tokens";
     let sys = system_realm();
@@ -551,10 +496,6 @@ async fn admin_api_token(fx: &Fx, v: Option<Violation>) -> bool {
     body_text(resp).await.contains("id=\"api-token\"")
 }
 
-// ── required actions ────────────────────────────────────────────────────────
-
-/// Gives the user `actions`, signs in with the password and returns the
-/// browser and the target of the continue page the login answers.
 async fn login_with_actions(
     fx: &Fx,
     actions: Vec<RequiredAction>,
@@ -581,15 +522,12 @@ fn set_actions(fx: &Fx, actions: Vec<RequiredAction>) {
         .expect("set required actions");
 }
 
-/// GETs `page` and returns its HTML.
 async fn open(b: &mut Browser, page: &str) -> String {
     let resp = b.get(page).await;
     assert_eq!(resp.status(), StatusCode::OK, "the page opens");
     body_text(resp).await
 }
 
-/// The login reaches the action page; the GET of the page completes the
-/// action because the email is verified already.
 async fn ra_verify_email_page(fx: &Fx, v: Option<Violation>) -> bool {
     let id = fx.h.identity();
     let token = id
@@ -617,7 +555,6 @@ async fn ra_verify_email_confirm(fx: &Fx, v: Option<Violation>) -> bool {
         .chars()
         .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '<')
         .collect();
-    // The link's GET moves the token into a cookie.
     let hop = b.get(&link).await;
     let confirm = location(&hop).expect("the link redirects to the confirm page");
     let html = open(&mut b, &confirm).await;
@@ -641,8 +578,6 @@ async fn ra_update_password(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
-/// The user holds email OTP and proves it at the login; the GET of the
-/// action page completes the action because the factor is held.
 async fn ra_email_otp_page(fx: &Fx, v: Option<Violation>) -> bool {
     fx.edit_realm(|c| c.mfa_methods = Some(vec!["totp".to_string(), "email_otp".to_string()]));
     fx.h.identity()
@@ -690,8 +625,6 @@ async fn ra_email_otp_verify(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
-/// The user holds TOTP and proves it at the login; the GET of the action
-/// page completes the action because the factor is held.
 async fn ra_enroll_mfa_page(fx: &Fx, v: Option<Violation>) -> bool {
     fx.edit_realm(|c| c.mfa_methods = Some(vec!["totp".to_string()]));
     let secret = enrol_totp(fx);
@@ -725,8 +658,6 @@ async fn ra_enroll_mfa(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
-/// A realm that requires a passkey: the login of a password-only user
-/// registers one.
 async fn ra_enroll_passkey(fx: &Fx, v: Option<Violation>) -> bool {
     fx.edit_realm(|c| {
         c.webauthn_required = Some(true);
@@ -769,22 +700,17 @@ async fn ra_enroll_passkey(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
-// ── federation ──────────────────────────────────────────────────────────────
-
 const UPSTREAM: &str = "https://idp.example";
 const UPSTREAM_CLIENT: &str = "inv-client";
 const EXTERNAL_SUB: &str = "inv-external-sub";
 const FED_STATE: &str = "inv-fed-state";
 const FED_NONCE: &str = "inv-fed-nonce";
 
-/// One RSA key for every upstream ID token and SAML response: a key takes
-/// long to generate in a debug build.
 fn upstream_key() -> &'static RsaSigningKey {
     static KEY: OnceLock<RsaSigningKey> = OnceLock::new();
     KEY.get_or_init(|| RsaSigningKey::generate("inv-upstream", 365).expect("RSA key"))
 }
 
-/// Registers an identity provider of `kind` in the fixture realm.
 fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpId {
     let id = IdpId::generate();
     let saml = kind == IdpKind::Saml;
@@ -818,7 +744,6 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             } else {
                 UPSTREAM_CLIENT.to_string()
             },
-            // A SAML connector keeps the IdP certificate here.
             client_secret: FederationSecret::new(if saml {
                 cert_pem(upstream_key().cert_der())
             } else {
@@ -847,9 +772,6 @@ fn cert_pem(der: &[u8]) -> String {
     out
 }
 
-/// Seeds the state of a login at `idp` and makes the upstream answer the
-/// code exchange with an ID token for [`EXTERNAL_SUB`] and the user's email.
-/// Returns a browser that holds the state's binding cookie.
 fn upstream_login(fx: &Fx, idp: &IdpId) -> Browser {
     fx.h.identity()
         .put_federation_state(&StateBag {
@@ -906,7 +828,6 @@ fn upstream_login(fx: &Fx, idp: &IdpId) -> Browser {
     b
 }
 
-/// The callback of a login by a user whose external identity is linked.
 async fn social_callback(fx: &Fx, path: &str, post: bool, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Oidc, false);
     fx.h.identity()
@@ -927,8 +848,6 @@ async fn social_callback(fx: &Fx, path: &str, post: bool, v: Option<Violation>) 
     b.has_cookie("hearth_ui_session")
 }
 
-/// The first login with an upstream identity that names the email of a
-/// local account: the user confirms the link with the local password.
 async fn social_confirm_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Oidc, false);
     let mut b = upstream_login(fx, &idp);
@@ -951,8 +870,6 @@ async fn social_confirm_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool 
     b.has_cookie("hearth_ui_session")
 }
 
-/// A signed SAML response for the user's email (the NameID), linked to the
-/// user, posted to the realm's assertion consumer.
 async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
     use hearth::identity::federation::saml::{
         build_response_xml, sign_element, ResponseBuilder, SamlNameIdFormat, SamlStateBag,
@@ -973,7 +890,6 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
             created_at: Timestamp::now(),
         })
         .expect("seed SAML state");
-    // With no Host header the SP origin is the loopback default.
     let sp = format!("http://localhost:8420/ui/realms/{}", fx.realm_name);
     let acs = format!("{sp}/federation/saml/acs");
     let now = Timestamp::now();
@@ -1011,10 +927,6 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
-// ── agent tokens ────────────────────────────────────────────────────────────
-
-/// An admin of the fixture realm with `hearth.agents.admin`, and its access
-/// token. The admin is not the fixture user: the user owns the agents.
 fn agents_admin(fx: &Fx) -> String {
     let rbac = fx.h.rbac();
     rbac.seed_realm(&fx.realm).expect("seed the realm roles");
@@ -1047,7 +959,6 @@ fn agents_admin(fx: &Fx) -> String {
         .to_string()
 }
 
-/// An agent owned by the fixture user.
 fn agent(fx: &Fx) -> AgentId {
     fx.h.identity()
         .create_agent(
@@ -1127,8 +1038,6 @@ async fn agent_api_key(fx: &Fx, v: Option<Violation>) -> bool {
         .await;
     (200..300).contains(&status)
 }
-
-// ── authorization codes and device approval ─────────────────────────────────
 
 async fn authorize_browser(fx: &Fx, base: &str, org: bool, v: Option<Violation>) -> bool {
     let mut b = fx.signed_in(fx.uid(), None);
@@ -1211,9 +1120,6 @@ async fn device_approval(fx: &Fx, v: Option<Violation>) -> bool {
     location(&resp).as_deref() == Some("/ui/device?flash=approved")
 }
 
-// ── the token endpoint ──────────────────────────────────────────────────────
-
-// One arm per grant; splitting them apart would only scatter the table.
 #[allow(clippy::too_many_lines)]
 async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
     let grant = case.grant().expect("a token case names its grant");

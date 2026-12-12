@@ -1,17 +1,3 @@
-//! `max_age`, `prompt=login` and the ID token's `auth_time` (#782).
-//!
-//! OIDC Core §3.1.2.1: with `prompt=login`, or with `max_age` shorter than
-//! the time since the user's last sign-in, the OP MUST make the user sign in
-//! again before it issues a code. With `prompt=none`, such a request gets
-//! `login_required`. OIDC Core §2: the ID token MUST carry `auth_time` when
-//! the request had `max_age`; Hearth always sends it for a browser sign-in.
-//!
-//! `auth_time` is the time of the session's last completed interactive
-//! sign-in, including a required second factor. A forced sign-in is a normal
-//! sign-in: it opens a new session and revokes the old one (session-id
-//! rotation). The authorize request that resumes after it carries a signed,
-//! short-lived, single-use marker, so it does not force a sign-in again.
-
 #[path = "support/browser.rs"]
 mod browser;
 
@@ -51,8 +37,6 @@ struct Rig {
     client: OAuthClient,
 }
 
-/// A realm without required MFA, one active user with a password, and a
-/// first-party client that needs no consent.
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -182,8 +166,6 @@ fn unix_secs() -> i64 {
     .expect("seconds fit in i64")
 }
 
-/// Signs in on the realm's login page `login_url` (which may carry a
-/// `return_to`) and returns the login form's response.
 async fn sign_in_at(browser: &mut Browser, login_url: &str) -> Response {
     let action = login_url.split('?').next().expect("a path").to_string();
     let page = body_text(browser.get(login_url).await).await;
@@ -193,7 +175,6 @@ async fn sign_in_at(browser: &mut Browser, login_url: &str) -> Response {
     browser.post_form(&action, &fields).await
 }
 
-/// A browser that signed in with the password form.
 async fn signed_in_browser(rig: &Rig) -> Browser {
     let mut browser = Browser::new(rig.ui.clone());
     let resp = sign_in_at(
@@ -206,7 +187,6 @@ async fn signed_in_browser(rig: &Rig) -> Browser {
     browser
 }
 
-/// The realm-scoped authorize URI for the rig's client, plus `extra`.
 fn authorize_uri(rig: &Rig, extra: &str) -> String {
     let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
         &ring::digest::SHA256,
@@ -221,7 +201,6 @@ fn authorize_uri(rig: &Rig, extra: &str) -> String {
     )
 }
 
-/// The value of query parameter `name` in `url`.
 fn query_param(url: &str, name: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
     form_urlencoded::parse(query.as_bytes())
@@ -229,8 +208,6 @@ fn query_param(url: &str, name: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// Exchanges the code in the callback `location` and returns the ID token's
-/// claims.
 fn id_token_claims(rig: &Rig, location: &str) -> serde_json::Value {
     assert!(location.starts_with(CALLBACK), "a callback: {location}");
     let code = query_param(location, "code").expect("a code in the callback");
@@ -255,14 +232,10 @@ fn id_token_claims(rig: &Rig, location: &str) -> serde_json::Value {
         .expect("JSON claims")
 }
 
-/// `true` when `location` is the realm's sign-in page.
 fn is_sign_in_page(rig: &Rig, location: &str) -> bool {
     location.starts_with(&format!("/ui/realms/{}/login", rig.realm_name))
 }
 
-/// Runs a forced sign-in to its end: from the sign-in redirect `to_login`,
-/// signs in again, follows the login form back to the authorize request, and
-/// returns the authorize response's `Location` and the resumed URI.
 async fn complete_forced_sign_in(
     rig: &Rig,
     browser: &mut Browser,
@@ -395,8 +368,6 @@ async fn a_replayed_reauthentication_marker_forces_sign_in_again() {
         "control: the first use issues a code: {next}"
     );
 
-    // The same resumed request again, in the same fresh session: the marker
-    // is spent, so the user must sign in again.
     let resp = browser.get(&resume).await;
     let again = location(&resp).expect("authorize redirects");
     assert!(
@@ -410,8 +381,6 @@ async fn a_marker_issued_before_the_last_sign_in_does_not_skip_it() {
     let rig = build_rig();
     let mut browser = signed_in_browser(&rig).await;
 
-    // The marker is issued, but the user does not sign in again: the session
-    // is older than the marker, so the request still needs a sign-in.
     let resp = browser.get(&authorize_uri(&rig, "&prompt=login")).await;
     let to_login = location(&resp).expect("authorize redirects");
     let resume = query_param(&to_login, "return_to").expect("a return_to");

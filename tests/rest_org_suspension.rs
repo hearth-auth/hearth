@@ -1,20 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Task 26.34 (follow-up to 26.16) — the organisation kill switch on the admin
-//! effective-permissions read.
-//!
-//! Task 26.16 made `OrganizationStatus::Suspended` mean something: token
-//! issuance in a suspended org context is refused, and the live-RBAC paths drop
-//! the org context so org-scoped authority evaporates while realm-scoped
-//! authority survives. The admin resolver
-//! (`GET /admin/users/{id}/effective-permissions?org_id=`, formerly also the
-//! gRPC `ResolveEffectivePermissions`) takes a caller-supplied `org_id`; an
-//! operator who froze a tenant must not still be told that tenant's members
-//! hold their org-scoped permissions.
-//!
-//! The shape matches `tests/org_suspension_kill_switch.rs`: two roles, one
-//! realm-scoped and one org-scoped, so a suspension that killed both would be
-//! as wrong as one that killed neither. Ported from the removed
-//! `grpc_org_suspension.rs`.
 
 mod common;
 
@@ -47,9 +31,7 @@ fn perms(list: &[&str]) -> Vec<Permission> {
         .collect()
 }
 
-/// Builds a realm with an organisation, a member holding one realm-scoped role
-/// and one org-scoped role, and an admin token for the REST admin API.
-#[allow(clippy::too_many_lines)] // Fixture setup: one realm, one org, four roles, two users.
+#[allow(clippy::too_many_lines)]
 async fn ctx() -> Ctx {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
@@ -129,7 +111,6 @@ async fn ctx() -> Ctx {
             .expect("assign role");
     }
 
-    // The admin identity the REST call authenticates as.
     let admin = h
         .identity()
         .create_user(
@@ -184,7 +165,6 @@ async fn ctx() -> Ctx {
     }
 }
 
-/// `GET /admin/users/{id}/effective-permissions` in `ctx.org`'s context.
 async fn resolve(ctx: &Ctx) -> Vec<String> {
     let req = Request::builder()
         .method("GET")
@@ -210,15 +190,10 @@ async fn resolve(ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
-/// A suspended organisation must stop granting its org-scoped permissions over
-/// the admin resolver, exactly as it does in tokens and `/v1/me/permissions`.
 #[tokio::test]
 async fn a_suspended_org_stops_granting_on_the_admin_resolver() {
     let ctx = ctx().await;
 
-    // Precondition: while Active the org-scoped permission resolves. Without
-    // this the assertion below would also pass against a fixture that never
-    // granted it.
     let active = resolve(&ctx).await;
     assert!(
         active.iter().any(|p| p == "docs.write"),
@@ -243,9 +218,6 @@ async fn a_suspended_org_stops_granting_on_the_admin_resolver() {
         "a suspended org must not keep granting its org-scoped permission on \
          the admin resolver; got {suspended:?}"
     );
-    // Realm-scoped authority is untouched: suspension kills the org, not the
-    // member's account. A change that dropped both would be as wrong as one
-    // that dropped neither.
     assert!(
         suspended.iter().any(|p| p == "docs.read"),
         "realm-scoped permissions must survive an org suspension; got {suspended:?}"

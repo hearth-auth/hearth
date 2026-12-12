@@ -1,12 +1,3 @@
-//! Phase D integration tests — DPoP JKT thumbprint blocklist (§10.4).
-//!
-//! Covers:
-//! - `block_dpop_jkt`: token with blocked `cnf.jkt` is rejected with `DPopJktBlocked`
-//! - `unblock_dpop_jkt`: token is accepted again after unblocking
-//! - Tokens without `cnf` are unaffected by the blocklist
-//! - Startup recovery: blocked JKTs survive engine restart via storage scan
-//! - Adversarial: blocking is idempotent
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -21,14 +12,8 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── Shared DPoP JKT thumbprint ────────────────────────────────────────────────
-// A valid base64url-encoded SHA-256 thumbprint (used as a representative value).
 const DUMMY_JKT: &str = "OKVsYiUkGsOrgWxWpGpzDRzZpISBgekj0RvDqxNYors";
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Issues a `client_credentials` access token bound to `DUMMY_JKT`.
-/// Returns `(access_token, jkt)`.
 async fn issue_dpop_bound_token(
     harness: &common::TestHarness,
     realm_id: &RealmId,
@@ -67,9 +52,6 @@ async fn issue_dpop_bound_token(
     (resp.access_token().to_string(), DUMMY_JKT.to_string())
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// A DPoP-bound token is rejected after its `cnf.jkt` is blocked.
 #[tokio::test]
 async fn block_dpop_jkt_rejects_bound_token() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -85,17 +67,14 @@ async fn block_dpop_jkt_rejects_bound_token() {
 
     let (token, jkt) = issue_dpop_bound_token(&h, &realm_id).await;
 
-    // Token is valid before blocking.
     h.identity()
         .validate_token(&realm_id, &token)
         .expect("token valid before block");
 
-    // Block the thumbprint.
     h.identity()
         .block_dpop_jkt(&realm_id, &jkt)
         .expect("block_dpop_jkt");
 
-    // Token must now be rejected.
     let err = h
         .identity()
         .validate_token(&realm_id, &token)
@@ -107,7 +86,6 @@ async fn block_dpop_jkt_rejects_bound_token() {
     );
 }
 
-/// Unblocking a JKT restores token validity.
 #[tokio::test]
 async fn unblock_dpop_jkt_restores_validity() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -139,7 +117,6 @@ async fn unblock_dpop_jkt_restores_validity() {
         .expect("token valid after unblock");
 }
 
-/// Tokens without a `cnf.jkt` claim are unaffected by the blocklist.
 #[tokio::test]
 async fn non_dpop_token_unaffected_by_blocklist() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -176,7 +153,7 @@ async fn non_dpop_token_unaffected_by_blocklist() {
                 client_id: client.client_id().clone(),
                 client_secret: Some("plain-secret!".to_string()),
                 scope: Some("openid".to_string()),
-                dpop_jkt: None, // no DPoP binding
+                dpop_jkt: None,
                 client_assertion_type: None,
                 client_assertion: None,
                 resource: None,
@@ -184,7 +161,6 @@ async fn non_dpop_token_unaffected_by_blocklist() {
         )
         .unwrap();
 
-    // Block a random thumbprint — must not affect this token.
     h.identity()
         .block_dpop_jkt(&realm_id, "some-unrelated-thumbprint")
         .unwrap();
@@ -194,7 +170,6 @@ async fn non_dpop_token_unaffected_by_blocklist() {
         .expect("non-DPoP token unaffected by blocklist");
 }
 
-/// Blocking an already-blocked JKT is idempotent.
 #[tokio::test]
 async fn block_dpop_jkt_is_idempotent() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -216,7 +191,6 @@ async fn block_dpop_jkt_is_idempotent() {
         .expect("second block is idempotent");
 }
 
-/// Blocked JKTs survive an engine restart (startup storage scan).
 #[test]
 fn blocked_jkt_survives_engine_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -243,7 +217,6 @@ fn blocked_jkt_survives_engine_restart() {
         .expect("engine")
     };
 
-    // First engine: create realm, issue a JKT-bound token, block that JKT.
     let engine1 = open_engine(StorageConfig::dev(dir.path().to_path_buf()));
     let realm_id = engine1
         .create_realm(&CreateRealmRequest {
@@ -284,21 +257,15 @@ fn blocked_jkt_survives_engine_restart() {
         .access_token()
         .to_string();
 
-    // Sanity: token is valid before the JKT is blocked.
     engine1
         .validate_token(&realm_id, &token)
         .expect("token valid before block");
 
     engine1.block_dpop_jkt(&realm_id, DUMMY_JKT).expect("block");
 
-    // Simulate restart: drop old engine, open new one on same storage.
     drop(engine1);
     let engine2 = open_engine(StorageConfig::dev(dir.path().to_path_buf()));
 
-    // The blocklist entry must survive the restart AND remain enforced: a token
-    // bound to the blocked JKT must be rejected with `DPopJktBlocked` after the
-    // startup storage scan re-hydrates the in-memory projection. Merely proving
-    // `unblock` returns `Ok` would not distinguish a live blocklist from a no-op.
     let err = engine2
         .validate_token(&realm_id, &token)
         .expect_err("JKT-bound token must be rejected after restart");
@@ -307,8 +274,6 @@ fn blocked_jkt_survives_engine_restart() {
         "expected DPopJktBlocked after restart, got {err:?}"
     );
 
-    // Unblocking must also succeed and restore validity — confirming the
-    // persisted entry is addressable, not a phantom.
     engine2
         .unblock_dpop_jkt(&realm_id, DUMMY_JKT)
         .expect("unblock after restart — entry must survive from storage");

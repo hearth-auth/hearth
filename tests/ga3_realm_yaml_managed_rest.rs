@@ -1,12 +1,3 @@
-//! GA audit round 3 — G-7: realms are declared in `hearth.yaml`, so
-//! `POST /admin/realms` and `PATCH /admin/realms/{id}` are refused with `405`
-//! and the YAML-managed message, and touch nothing.
-//!
-//! The removed gRPC `UpdateRealm` once replaced the realm's WHOLE config with
-//! the three fields its message carried — a "change the session TTL" call
-//! silently dropped the SCIM bearer token, the lockout policy and the rest.
-//! These tests pin that the only remaining runtime surface cannot do that.
-
 mod common;
 
 use std::sync::Arc;
@@ -57,9 +48,6 @@ fn mint(h: &common::TestHarness, realm: &RealmId, user: &hearth::identity::User)
         .to_string()
 }
 
-/// A tenant realm whose config carries a SCIM bearer token, a lockout policy
-/// and a custom session TTL, plus a realm-admin token for it. (Not
-/// `mfa_required`: the fixture must still mint a password-only admin token.)
 fn tenant_realm_with_config(h: &common::TestHarness) -> (RealmId, String) {
     let realm = h
         .identity()
@@ -145,15 +133,12 @@ fn assert_yaml_managed_refusal(status: StatusCode, body: &Value) {
     assert_eq!(body["message"], REALMS_ARE_YAML_MANAGED, "{body}");
 }
 
-/// The audit trigger: a realm admin "changes the session TTL". This must be
-/// refused and the stored config must keep every field it had.
 #[tokio::test]
 async fn update_realm_is_refused_and_leaves_config_intact() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (realm_id, token) = tenant_realm_with_config(&h);
     let uri = format!("/admin/realms/{}", realm_id.as_uuid());
 
-    // Control: the route and realm exist and the token is a working admin.
     let (ok, body) = rest(&h, "GET", &uri, &realm_id, &token, None).await;
     assert_eq!(ok, StatusCode::OK, "control: {body}");
 
@@ -186,8 +171,6 @@ async fn update_realm_is_refused_and_leaves_config_intact() {
     );
 }
 
-/// The status and rename variants are refused the same way: a realm cannot be
-/// suspended or detached from its YAML entry.
 #[tokio::test]
 async fn update_realm_status_and_name_are_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -225,7 +208,6 @@ async fn update_realm_status_and_name_are_refused() {
     assert_eq!(stored.name(), original_name);
 }
 
-/// A system-realm admin cannot create a realm either.
 #[tokio::test]
 async fn create_realm_is_refused_for_system_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -233,8 +215,6 @@ async fn create_realm_is_refused_for_system_admin() {
     let sys = RealmId::new(uuid::Uuid::nil());
     let name = format!("ga3-created-{}", uuid::Uuid::new_v4());
 
-    // Control: the same path answers GET for this admin, so the 405 below is
-    // the method refusal, not a missing route or a bad token.
     let (ok, body) = rest(&h, "GET", "/admin/realms", &sys, &token, None).await;
     assert_eq!(ok, StatusCode::OK, "control: {body}");
 
@@ -257,10 +237,6 @@ async fn create_realm_is_refused_for_system_admin() {
     );
 }
 
-// ── YAML-managed roles and groups (rbac-admin-api "Declarative RBAC") ───────
-
-/// A realm whose `hearth.yaml` declares the role `support.agent` (held by one
-/// user) and the group `ops`, plus a realm-admin token.
 fn realm_with_yaml_rbac(h: &common::TestHarness) -> (RealmId, String, Role, Group) {
     let (realm, token) = tenant_realm_with_config(h);
     h.rbac()
@@ -350,7 +326,6 @@ fn assert_points_to_hearth_yaml(status: StatusCode, body: &Value) {
     );
 }
 
-/// Scenario "An admin edits a YAML-managed role".
 #[tokio::test]
 async fn a_yaml_managed_role_cannot_be_edited_at_runtime() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -375,8 +350,6 @@ async fn a_yaml_managed_role_cannot_be_edited_at_runtime() {
     assert_eq!(stored.description.as_deref(), Some("declared"));
 }
 
-/// Scenario "A YAML-managed role cannot be deleted at runtime": refused even
-/// with `cascade=true`, and the role and its assignment remain.
 #[tokio::test]
 async fn a_yaml_managed_role_cannot_be_deleted_at_runtime() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -392,7 +365,6 @@ async fn a_yaml_managed_role_cannot_be_deleted_at_runtime() {
         .expect("members");
     assert_eq!(members.items.len(), 1, "the assignment remains");
 
-    // Control: a role created at runtime is still deletable.
     let runtime = h
         .rbac()
         .create_role(
@@ -408,8 +380,6 @@ async fn a_yaml_managed_role_cannot_be_deleted_at_runtime() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-/// A group declared in `hearth.yaml` is refused the same way: it cannot be
-/// edited or deleted at runtime.
 #[tokio::test]
 async fn a_yaml_managed_group_cannot_be_edited_or_deleted_at_runtime() {
     let h = common::TestHarness::in_process().await.expect("harness");

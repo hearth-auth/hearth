@@ -1,18 +1,3 @@
-//! Integration tests for the invisible system realm.
-//!
-//! The system realm (`RealmId::nil()`) is Hearth's home for admin
-//! users. It is deliberately not exposed on public surfaces:
-//!
-//! * `list_realms()` filters it out.
-//! * `get_realm_by_name("system")` returns `None`.
-//! * `create_realm` / `update_realm` / `delete_realm` reject it.
-//! * `register_user`, `register_client`, `create_organization` reject it.
-//!
-//! These tests pin the invariants at the engine layer. Web-layer
-//! invariants (admin-login URL, `?realm=system` rejection, switcher
-//! hides it) live in `tests/web_ui_admin.rs` alongside the routing
-//! refactor.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -21,28 +6,21 @@ use hearth::identity::{
     OrganizationConfig, RegisterClientRequest, RegisterUserRequest, RegistrationPolicy,
 };
 
-/// The system realm UUID. Duplicated as a literal here because the
-/// public crate surface doesn't re-export `keys::system_realm_id()` —
-/// external callers should have no reason to target it directly.
 fn system_realm_id() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
-
-// ===== Scenario 1: Seeded on startup =====
 
 #[tokio::test]
 async fn system_realm_exists_after_startup() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
 
-    // Direct lookup: the record is there.
     let realm = identity
         .get_realm(&system_realm_id())
         .expect("get_realm")
         .expect("system realm must exist after startup");
     assert_eq!(realm.id(), &system_realm_id());
 
-    // list_realms hides it.
     let page = identity
         .list_realms(&hearth::core::PageRequest::new(0, 100))
         .expect("list_realms");
@@ -51,8 +29,6 @@ async fn system_realm_exists_after_startup() {
         "list_realms must filter out the system realm"
     );
 }
-
-// ===== Scenario 2: get_realm_by_name hides reserved name =====
 
 #[tokio::test]
 async fn get_realm_by_name_rejects_reserved_name() {
@@ -64,8 +40,6 @@ async fn get_realm_by_name_rejects_reserved_name() {
         "get_realm_by_name(\"system\") must return None even when the record exists"
     );
 }
-
-// ===== Scenario 3-4: Realm mutation guards =====
 
 #[tokio::test]
 async fn create_realm_rejects_reserved_name() {
@@ -92,8 +66,6 @@ async fn delete_realm_rejects_system_realm() {
     );
 }
 
-// ===== Scenario 5-7: Application-user / client / org guards =====
-
 #[tokio::test]
 async fn register_user_rejects_system_realm() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -114,8 +86,7 @@ async fn register_user_rejects_system_realm() {
         matches!(result, Err(IdentityError::SystemRealmProtected { .. })),
         "register_user must never land in the admin realm, got {result:?}"
     );
-    // Sanity: even if the realm somehow had Open policy, the guard runs first.
-    let _ = RegistrationPolicy::Open; // keep the import used
+    let _ = RegistrationPolicy::Open;
 }
 
 #[tokio::test]
@@ -175,7 +146,6 @@ async fn create_admin_user_succeeds_on_system_realm() {
             attributes: Default::default(),
         })
         .expect("create_admin_user");
-    // The user is persisted in the system realm.
     let fetched = identity
         .get_user(&system_realm_id(), user.id())
         .expect("get_user")
@@ -226,10 +196,6 @@ async fn create_organization_rejects_system_realm() {
     );
 }
 
-// ===== Scenario: list_realms pagination never leaks the system realm =====
-
-// ===== Scenario: YAML-level rejection =====
-
 #[tokio::test]
 async fn yaml_rejects_reserved_realm_name() {
     let yaml = r"
@@ -243,8 +209,6 @@ realms:
         "Config::from_yaml_str must reject realms.system, got {result:?}"
     );
 }
-
-// ===== Scenario: onboarding lands admin in system realm =====
 
 #[tokio::test]
 async fn complete_setup_targets_system_realm() {
@@ -298,9 +262,6 @@ async fn complete_setup_targets_system_realm() {
         data_dir.clone(),
     );
 
-    // Simulate the setup token having been emitted by the server.
-    // complete_setup only checks that the file exists; it does not read
-    // the token's contents (that's `verify_setup_token`'s job).
     std::fs::write(
         data_dir.join(hearth::identity::onboarding::SETUP_TOKEN_FILENAME),
         "stub-token",
@@ -323,14 +284,12 @@ async fn complete_setup_targets_system_realm() {
         outcome.realm_id
     );
 
-    // Verification URL must be scoped under /ui/admin, not /ui/verify-email.
     assert!(
         outcome.verification_url.contains("/ui/admin/verify-email"),
         "verification URL must target admin route, got {}",
         outcome.verification_url
     );
 
-    // The admin user has the hearth.admin permission in the system realm.
     let resolved = authz
         .resolve_permissions(&outcome.admin_user_id, &system_realm_id(), None, None)
         .expect("resolve");
@@ -342,8 +301,6 @@ async fn complete_setup_targets_system_realm() {
         "admin user must carry hearth.admin permission in the system realm"
     );
 }
-
-// ===== Scenario: admin routes exist and resolve to system realm =====
 
 #[tokio::test]
 async fn admin_login_route_renders_form() {
@@ -410,7 +367,6 @@ async fn admin_login_route_renders_form() {
     .with_dev_mode(true);
     let app = hearth::protocol::web::router(state);
 
-    // /ui/admin/login is reachable regardless of tenant-realm state.
     let resp = app
         .clone()
         .oneshot(
@@ -429,22 +385,15 @@ async fn admin_login_route_renders_form() {
         "admin login form should render: {}",
         &html[..html.len().min(400)]
     );
-    // The form must POST back to /ui/admin/login, not bare /ui/login.
     assert!(
         html.contains("action=\"/ui/admin/login\""),
         "admin login form must target /ui/admin/login"
     );
-    // The rendered URLs MUST NOT expose the reserved realm name.
-    // (The word "system" can legitimately appear in CSS font stacks
-    // like `system-ui` or in messages like "check your server logs",
-    // so we constrain the check to URL-shaped occurrences.)
     assert!(
         !html.contains("/ui/realms/system"),
         "admin login must not route through the tenant realm path space"
     );
 }
-
-// ===== Scenario: end-to-end setup → admin verify-email → admin login =====
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -495,8 +444,6 @@ async fn admin_setup_verify_login_end_to_end() {
         )
         .expect("email"),
     );
-    // Seed an application realm — part of the test is proving the
-    // admin ends up in the system realm, not this one.
     identity
         .create_realm(&CreateRealmRequest {
             name: "customer-portal".to_string(),
@@ -511,15 +458,12 @@ async fn admin_setup_verify_login_end_to_end() {
         data_dir.clone(),
     ));
 
-    // Pretend setup is in progress — the flow requires the token file
-    // to exist.
     std::fs::write(
         data_dir.join(hearth::identity::onboarding::SETUP_TOKEN_FILENAME),
         "stub-token",
     )
     .expect("write setup token");
 
-    // Run setup. Admin goes to the system realm.
     let outcome = onboarding
         .complete_setup(
             "root@example.com",
@@ -530,7 +474,6 @@ async fn admin_setup_verify_login_end_to_end() {
         .expect("complete_setup");
     assert_eq!(outcome.realm_id, system_realm_id());
 
-    // Extract the verification token from the URL.
     let token = outcome
         .verification_url
         .split_once("token=")
@@ -549,8 +492,6 @@ async fn admin_setup_verify_login_end_to_end() {
     .with_dev_mode(true);
     let app = hearth::protocol::web::router(state);
 
-    // Follow the emailed link. The first hop moves the token into a cookie
-    // and redirects to the same path without it (GA audit L18).
     let hop = app
         .clone()
         .oneshot(
@@ -579,8 +520,6 @@ async fn admin_setup_verify_login_end_to_end() {
         .expect("link-token cookie")
         .to_string();
 
-    // The second hop renders a confirmation form and spends nothing, so a
-    // mail scanner fetching the link cannot verify the address.
     let page = app
         .clone()
         .oneshot(
@@ -622,7 +561,6 @@ async fn admin_setup_verify_login_end_to_end() {
         field("_csrf")
     );
 
-    // Submitting the form MUST succeed and activate the admin.
     let resp = app
         .clone()
         .oneshot(
@@ -650,14 +588,12 @@ async fn admin_setup_verify_login_end_to_end() {
     );
     let body = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
     let html = String::from_utf8_lossy(&body);
-    // The success page's "Sign in" button points at the admin login.
     assert!(
         html.contains("/ui/admin/login"),
         "verify-email success page must link to admin login: {}",
         &html[..html.len().min(400)]
     );
 
-    // Confirm the admin user is now Active in the system realm.
     let user = identity
         .get_user(&system_realm_id(), &outcome.admin_user_id)
         .expect("get_user")
@@ -665,8 +601,6 @@ async fn admin_setup_verify_login_end_to_end() {
     assert_eq!(user.status(), hearth::identity::UserStatus::Active);
     assert_eq!(user.email(), "root@example.com");
 
-    // Finally: submit the admin login form. Should succeed with a
-    // session cookie bound to the system realm.
     let resp = app
         .clone()
         .oneshot(
@@ -681,10 +615,6 @@ async fn admin_setup_verify_login_end_to_end() {
         )
         .await
         .expect("oneshot");
-    // Success ends on the continue page (`form-action-safe-sign-in`): a 200
-    // that navigates on through `Refresh: 0;url=…`. A failed login also
-    // answers 200 (the form with an error), so the `Refresh` header is what
-    // tells them apart.
     assert_eq!(
         resp.status(),
         StatusCode::OK,
@@ -703,7 +633,6 @@ async fn admin_setup_verify_login_end_to_end() {
         resp.headers().get(axum::http::header::LOCATION).is_none(),
         "the continue page must not carry a Location header"
     );
-    // The session cookie must carry the nil UUID for realm binding.
     let cookies: Vec<_> = resp
         .headers()
         .get_all("set-cookie")
@@ -724,8 +653,6 @@ async fn admin_setup_verify_login_end_to_end() {
 async fn list_realms_excludes_system_even_with_many_realms() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
-    // Create five application realms, then list — system realm must not
-    // appear at any position or under any page boundary.
     for i in 0..5 {
         identity
             .create_realm(&CreateRealmRequest {

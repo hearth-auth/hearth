@@ -1,10 +1,3 @@
-//! Route-absence assertions for removed features (scope-trim-trusted-core).
-//!
-//! A removed route must answer exactly like a path that never existed. The
-//! check drives the *composed* tree — the API router with the browser router
-//! nested under it, as `main.rs` builds it — because `TestHarness::server()`
-//! mounts only the API router and would 404 every `/ui/*` path vacuously.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -22,16 +15,11 @@ use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tower::ServiceExt as _;
 
-/// Realm seeded by [`composed_app`], so realm-scoped routes reach their
-/// handler instead of failing realm lookup.
 pub const SEEDED_REALM: &str = "acme";
 
-/// Builds the composed API + browser router over fresh engines, with the
-/// `default` realm and [`SEEDED_REALM`] created.
 pub fn composed_app() -> axum::Router {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
-    // Held for the lifetime of the test process.
     let _ = temp.keep();
 
     let storage = Arc::new(
@@ -115,12 +103,6 @@ async fn send(app: &axum::Router, method: &Method, path: &str) -> (StatusCode, S
     (status, body)
 }
 
-/// Asserts that `method path` answers exactly like an unknown sibling path:
-/// status `404` and the same body (with the request path normalised out).
-///
-/// # Panics
-/// Panics when the route is still served, or when it answers differently
-/// from a path that never existed.
 pub async fn assert_route_absent(app: &axum::Router, method: Method, path: &str) {
     let control = match path.rsplit_once('/') {
         Some((parent, _)) => format!("{parent}/__route_absent_control__"),

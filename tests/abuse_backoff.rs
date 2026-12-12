@@ -1,20 +1,6 @@
-//! Integration tests for A-12 adaptive exponential lockout backoff.
-//!
-//! D-4 taxonomy:
-//! - **Unit**: Escalation through all offense levels.
-//! - **Unit**: Check reflects active lockout; check before lockout allows.
-//! - **Unit**: Clear removes lockout and resets offense history.
-//! - **Adversarial**: Saturation at max offense level; key isolation.
-//!
-//! Closes: HEA-1191 §A-12 (Adaptive lockout backoff).
-
 use std::time::Duration;
 
 use hearth::abuse::backoff::{AdaptiveBackoffStore, BackoffConfig, BackoffOutcome};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn store_4level() -> AdaptiveBackoffStore {
     AdaptiveBackoffStore::with_config(BackoffConfig {
@@ -28,11 +14,6 @@ fn store_4level() -> AdaptiveBackoffStore {
     })
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Disabled store
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Disabled store always allows regardless of how many lockouts are recorded.
 #[test]
 fn a12_disabled_store_always_allows() {
     let s = AdaptiveBackoffStore::disabled();
@@ -42,11 +23,6 @@ fn a12_disabled_store_always_allows() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Escalation
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// First lockout is at offense level 1 with the first duration (~1 min).
 #[test]
 fn a12_first_lockout_is_level_one() {
     let s = store_4level();
@@ -63,7 +39,6 @@ fn a12_first_lockout_is_level_one() {
     );
 }
 
-/// First lockout duration is approximately 60 seconds.
 #[test]
 fn a12_first_lockout_duration_is_one_minute() {
     use std::time::Instant;
@@ -79,7 +54,6 @@ fn a12_first_lockout_duration_is_one_minute() {
     }
 }
 
-/// Each successive lockout call on the same key escalates the offense level.
 #[test]
 fn a12_successive_lockouts_escalate_offense_level() {
     let s = store_4level();
@@ -96,7 +70,6 @@ fn a12_successive_lockouts_escalate_offense_level() {
     }
 }
 
-/// Beyond the maximum level the duration saturates at the last configured value.
 #[test]
 fn a12_beyond_max_level_saturates_at_last_duration() {
     use std::time::Instant;
@@ -115,18 +88,12 @@ fn a12_beyond_max_level_saturates_at_last_duration() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Check
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// check() returns Allow before any lockout is recorded.
 #[test]
 fn a12_check_before_lockout_allows() {
     let s = store_4level();
     assert_eq!(s.check("ip:fresh"), BackoffOutcome::Allow);
 }
 
-/// check() returns Locked immediately after record_lockout().
 #[test]
 fn a12_check_after_lockout_returns_locked() {
     let s = store_4level();
@@ -137,11 +104,6 @@ fn a12_check_after_lockout_returns_locked() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Clear
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// clear() removes lockout state; subsequent check() returns Allow.
 #[test]
 fn a12_clear_removes_lockout() {
     let s = store_4level();
@@ -155,7 +117,6 @@ fn a12_clear_removes_lockout() {
     );
 }
 
-/// clear() on an unknown key is a no-op (must not panic).
 #[test]
 fn a12_clear_unknown_key_noop() {
     let s = store_4level();
@@ -163,18 +124,12 @@ fn a12_clear_unknown_key_noop() {
     assert_eq!(s.check("does:not:exist"), BackoffOutcome::Allow);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Peek
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// peek_next_duration returns first-level duration for a fresh key.
 #[test]
 fn a12_peek_next_duration_fresh_key() {
     let s = store_4level();
     assert_eq!(s.peek_next_duration("new"), Duration::from_secs(60));
 }
 
-/// peek_next_duration returns second-level duration after one lockout.
 #[test]
 fn a12_peek_next_duration_after_one_lockout() {
     let s = store_4level();
@@ -182,11 +137,6 @@ fn a12_peek_next_duration_after_one_lockout() {
     assert_eq!(s.peek_next_duration("k"), Duration::from_secs(300));
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Key isolation
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Lockout on one key does not affect another key.
 #[test]
 fn a12_key_isolation() {
     let s = store_4level();
@@ -199,11 +149,6 @@ fn a12_key_isolation() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Adversarial: single-duration config
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Single-duration config saturates immediately and stays there.
 #[test]
 fn a12_single_duration_always_same_lockout() {
     let s = AdaptiveBackoffStore::with_config(BackoffConfig {
@@ -224,18 +169,11 @@ fn a12_single_duration_always_same_lockout() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Configured schedule reaches the `POST /ui/device` guard
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Builds the device-approval guard the server builds from `security:` YAML.
 fn device_guard_from_yaml(yaml: &str) -> hearth::abuse::device_approval::DeviceApprovalGuard {
     let config = hearth::config::Config::from_yaml_str_unchecked(yaml).expect("config parses");
     hearth::abuse::runtime::build_device_approval_guard(&config.security)
 }
 
-/// Records wrong codes for `key` until the guard locks it, and returns how
-/// long the lockout lasts, measured from just before the tripping attempt.
 fn device_lockout_length(
     guard: &hearth::abuse::device_approval::DeviceApprovalGuard,
     key: &str,
@@ -251,8 +189,6 @@ fn device_lockout_length(
     }
 }
 
-/// `security.adaptive_backoff.durations: ["2m"]` sets the `/ui/device` lockout
-/// to two minutes instead of the compiled one-minute first step.
 #[test]
 fn a12_configured_schedule_reaches_device_approval_guard() {
     let guard = device_guard_from_yaml("security:\n  adaptive_backoff:\n    durations: [\"2m\"]\n");
@@ -263,8 +199,6 @@ fn a12_configured_schedule_reaches_device_approval_guard() {
     );
 }
 
-/// `durations: []` turns off escalation but keeps a flat lockout on
-/// `/ui/device`: a repeat offence locks the key for the same one minute.
 #[test]
 fn a12_empty_schedule_keeps_flat_device_lockout() {
     let guard = device_guard_from_yaml("security:\n  adaptive_backoff:\n    durations: []\n");

@@ -1,16 +1,3 @@
-//! Named adversarial tests for HEA-330 — test pyramid gaps.
-//!
-//! ## Coverage matrix
-//!
-//! | Threat scenario | Named test in this file | Related tests elsewhere |
-//! |---|---|---|
-//! | Timing attack — user enumeration via credential error type | `timing_attack_*` | — |
-//! | Account lockout — brute-force protection | `account_lockout_*` | — |
-//! | Mass enumeration via admin listing — timing | `admin_listing_response_time_constant_wrt_user_count` | — |
-//! | User enumeration — magic link | — | `magic_link::magic_link_enumeration_resistance` |
-//! | TLS downgrade prevention | — | `tls::tls_downgrade_prevention_rejects_tls10` |
-//! | Privilege escalation (RBAC enforcement) | — | `admin_rbac_auth::permission_gated_denies_non_admin` |
-
 mod common;
 
 use std::sync::Arc;
@@ -24,7 +11,6 @@ use hearth::identity::{
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Builds a synchronous identity engine with the given `max_failed_attempts`.
 fn build_engine(max_attempts: u32) -> (impl IdentityEngine, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     let storage = Arc::new(
@@ -80,16 +66,6 @@ fn new_user_req(prefix: &str) -> CreateUserRequest {
     }
 }
 
-// ── Timing attack: user enumeration via credential verify ────────────────────
-
-/// Vulnerability class: User Enumeration via `verify_password` (timing)
-///
-/// When called for a completely nonexistent user ID, `verify_password` must
-/// return `InvalidCredential` — the same error variant as a wrong password.
-/// Returning a distinct variant (e.g. `UserNotFound`) leaks user existence.
-///
-/// Defense: the engine performs a dummy hash comparison even when no record
-/// is found, keeping timing indistinguishable and returning a uniform error.
 #[test]
 fn timing_attack_password_verify_nonexistent_user_identical_error() {
     let (engine, _tmp) = build_engine(5);
@@ -107,12 +83,6 @@ fn timing_attack_password_verify_nonexistent_user_identical_error() {
     );
 }
 
-/// Vulnerability class: User Enumeration via `verify_password` (no credential)
-///
-/// A user who exists but has no password set must return `InvalidCredential`,
-/// not a distinct error (e.g. `CredentialNotFound`). The error type must be
-/// identical to a wrong-password failure so callers cannot distinguish the
-/// two cases.
 #[test]
 fn timing_attack_password_verify_no_credential_identical_error() {
     let (engine, _tmp) = build_engine(5);
@@ -132,20 +102,16 @@ fn timing_attack_password_verify_no_credential_identical_error() {
     );
 }
 
-/// Structural invariant: both code paths (nonexistent user, no credential)
-/// return the same `InvalidCredential` variant, preventing discrimination.
 #[test]
 fn timing_attack_both_failure_paths_return_same_error_variant() {
     let (engine, _tmp) = build_engine(5);
     let realm = make_realm(&engine);
     let pw = CleartextPassword::from_string("pw".to_string());
 
-    // Path A: user does not exist at all.
     let err_nonexistent = engine
         .verify_password(&realm, &UserId::generate(), &pw)
         .expect_err("nonexistent path");
 
-    // Path B: user exists, no credential set.
     let user = engine
         .create_user(&realm, &new_user_req("timing-both"))
         .expect("create user");
@@ -153,7 +119,6 @@ fn timing_attack_both_failure_paths_return_same_error_variant() {
         .verify_password(&realm, user.id(), &pw)
         .expect_err("no-credential path");
 
-    // Both must be InvalidCredential — same discriminant.
     assert!(
         matches!(err_nonexistent, IdentityError::InvalidCredential { .. }),
         "nonexistent path must return InvalidCredential: {err_nonexistent:?}"
@@ -164,13 +129,6 @@ fn timing_attack_both_failure_paths_return_same_error_variant() {
     );
 }
 
-// ── Account lockout: brute-force protection ───────────────────────────────────
-
-/// Vulnerability class: Brute-Force Password Attack
-///
-/// After `max_failed_attempts` consecutive wrong-password calls the account
-/// must be locked — subsequent calls return `RateLimited` regardless of the
-/// password supplied, preventing automated credential guessing.
 #[test]
 fn account_lockout_blocks_after_n_failures() {
     const MAX: u32 = 3;
@@ -190,8 +148,6 @@ fn account_lockout_blocks_after_n_failures() {
 
     let wrong = CleartextPassword::from_string("wrong1111".to_string());
 
-    // First MAX wrong attempts return Ok(false) — the attempt counter increments
-    // on each false verification, but the lockout is not yet applied.
     for attempt in 1..=MAX {
         let result = engine.verify_password(&realm, user.id(), &wrong);
         assert!(
@@ -200,7 +156,6 @@ fn account_lockout_blocks_after_n_failures() {
         );
     }
 
-    // The (MAX+1)th attempt — same wrong password — must now be locked out.
     let result = engine.verify_password(&realm, user.id(), &wrong);
     assert!(
         matches!(result, Err(IdentityError::RateLimited)),
@@ -208,8 +163,6 @@ fn account_lockout_blocks_after_n_failures() {
     );
 }
 
-/// Lockout blocks even the correct password during the lockout window,
-/// preventing "keep guessing until the right answer slips through" attacks.
 #[test]
 fn account_lockout_blocks_correct_password_during_window() {
     const MAX: u32 = 3;
@@ -224,13 +177,11 @@ fn account_lockout_blocks_correct_password_during_window() {
         .set_password(&realm, user.id(), &correct)
         .expect("set password");
 
-    // Exhaust the attempt budget.
     let wrong = CleartextPassword::from_string("wrong1111".to_string());
     for _ in 0..MAX {
         let _ = engine.verify_password(&realm, user.id(), &wrong);
     }
 
-    // Even the correct password must be blocked during the lockout window.
     let result = engine.verify_password(&realm, user.id(), &correct);
     assert!(
         matches!(result, Err(IdentityError::RateLimited)),
@@ -238,32 +189,7 @@ fn account_lockout_blocks_correct_password_during_window() {
     );
 }
 
-// ── Mass enumeration timing: admin user listing ───────────────────────────────
-
-/// Vulnerability class: Mass Enumeration via Admin User Listing (timing)
-///
-/// `GET /admin/users` must not enable an attacker to infer realm user counts
-/// via response timing.  The non-filter path issues a bounded page scan:
-/// Phase 1 does a key-only scan for the total count (O(N_keys) but no value
-/// bytes read), then Phase 2 reads exactly `limit` entries.  For realistic
-/// realm sizes the Phase-1 overhead must not push the response time beyond a
-/// generous ratio relative to an empty realm.
-///
-/// Test methodology:
-/// - 5 warm-up calls (discarded) to stabilise JIT and in-process caches.
-/// - 20 timed samples against an empty realm → median_empty.
-/// - 50 regular users created in the realm.
-/// - 20 timed samples against the populated realm → median_populated.
-/// - Ratio bound: median_populated / median_empty < 25×.
-///
-/// Structural invariant: with `?limit=1` the `items` array always contains at
-/// most 1 entry regardless of total user count, confirming pagination bounds
-/// the response body independently of realm size.
 #[tokio::test]
-// The body is one timing methodology — warm-up, two sample sets, and the
-// structural pagination check — and splitting it would hide the sequence the
-// doc comment above describes. Revealed by the audit's Wave 0: clippy aborted
-// on a hard compile error before it ever reached this file (§2.3).
 #[allow(clippy::too_many_lines)]
 async fn admin_listing_response_time_constant_wrt_user_count() {
     use std::time::Instant;
@@ -279,7 +205,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm roles");
 
-    // Create an admin user with the realm.admin role and issue an access token.
     let admin = h
         .identity()
         .create_user(
@@ -321,7 +246,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
         .to_string();
     let realm_uuid = realm.as_uuid().to_string();
 
-    // Build the router once; clone it per call (Router is Arc-backed and cheap to clone).
     let app = router(Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -338,7 +262,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
             .expect("build list request")
     };
 
-    // Warm-up: 5 discarded calls to stabilise in-process caches.
     for _ in 0..5 {
         app.clone()
             .oneshot(build_req())
@@ -346,7 +269,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
             .expect("warm-up call");
     }
 
-    // Phase 1: baseline timing (admin-only realm, 0 regular users).
     const SAMPLES: usize = 20;
     let mut times_empty: Vec<u128> = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
@@ -365,10 +287,8 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
         times_empty.push(elapsed);
     }
     times_empty.sort_unstable();
-    // Guard against sub-microsecond runs on very fast machines.
     let median_empty = times_empty[SAMPLES / 2].max(1);
 
-    // Populate realm with 50 regular users.
     for i in 0..50u32 {
         h.identity()
             .create_user(
@@ -384,7 +304,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
             .expect("create regular user");
     }
 
-    // Phase 2: populated timing (51 total users, page_size = 1).
     let mut times_populated: Vec<u128> = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
         let t0 = Instant::now();
@@ -404,7 +323,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
     times_populated.sort_unstable();
     let median_populated = times_populated[SAMPLES / 2];
 
-    // Structural check: page bound is honoured regardless of total user count.
     {
         let resp = app
             .clone()
@@ -425,11 +343,6 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
         );
     }
 
-    // Timing ratio assertion.
-    // 25× is a deliberately generous ceiling: well above any realistic
-    // constant-page-size scan difference, yet tight enough to catch an
-    // O(N)-value regression that would make timing-based count inference feasible.
-    // Integer comparison avoids u128-to-f64 precision loss.
     let ceiling = 25 * median_empty;
     assert!(
         median_populated < ceiling,

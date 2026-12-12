@@ -1,18 +1,5 @@
-//! Adversarial tests for the A-45 tenant-content sanitizers.
-//!
-//! Covers (D-4 taxonomy):
-//! - A-45 SVG sanitizer — script injection, event handlers, external refs,
-//!   foreignObject, data-URI hrefs
-//! - A-45 CSS sanitizer — expression(), javascript:, behavior:, -moz-binding,
-//!   @import, data: URLs
-
 use hearth::abuse::sanitize::{sanitize_css, sanitize_svg};
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-45 — SVG sanitizer adversarial tests
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Adversarial: `<script>` element and its body are stripped.
 #[test]
 fn a45_svg_script_element_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.cookie)</script><circle r="5"/></svg>"#;
@@ -31,7 +18,6 @@ fn a45_svg_script_element_stripped() {
     );
 }
 
-/// Adversarial: `onload` event handler attribute is stripped.
 #[test]
 fn a45_svg_onload_handler_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect onload="alert(1)" width="10" height="10"/></svg>"#;
@@ -46,7 +32,6 @@ fn a45_svg_onload_handler_stripped() {
     );
 }
 
-/// Adversarial: arbitrary `on*` event handler (`onmouseover`) is stripped.
 #[test]
 fn a45_svg_arbitrary_event_handler_stripped() {
     let svg =
@@ -59,7 +44,6 @@ fn a45_svg_arbitrary_event_handler_stripped() {
     assert!(out.contains("d="), "path d attr must survive; got: {out}");
 }
 
-/// Adversarial: `href` pointing to external URL is stripped.
 #[test]
 fn a45_svg_external_href_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><use href="https://attacker.example/x.svg#icon"/></svg>"#;
@@ -70,7 +54,6 @@ fn a45_svg_external_href_stripped() {
     );
 }
 
-/// Adversarial: `xlink:href` pointing to external URL is stripped.
 #[test]
 fn a45_svg_xlink_external_href_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="https://evil.com/x.svg#i"/></svg>"#;
@@ -81,7 +64,6 @@ fn a45_svg_xlink_external_href_stripped() {
     );
 }
 
-/// Adversarial: `data:` URI in `href` is stripped.
 #[test]
 fn a45_svg_data_uri_href_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,PHN2Zy8+"/></svg>"#;
@@ -92,7 +74,6 @@ fn a45_svg_data_uri_href_stripped() {
     );
 }
 
-/// Negative: fragment `href` (`#id`) is preserved (used for internal `<use>`).
 #[test]
 fn a45_svg_fragment_href_preserved() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><use href="#logo-path"/></svg>"##;
@@ -103,7 +84,6 @@ fn a45_svg_fragment_href_preserved() {
     );
 }
 
-/// Adversarial: `<foreignObject>` and its entire subtree are stripped.
 #[test]
 fn a45_svg_foreign_object_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="100"><body xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></body></foreignObject><rect width="5" height="5"/></svg>"#;
@@ -122,7 +102,6 @@ fn a45_svg_foreign_object_stripped() {
     );
 }
 
-/// Adversarial: `javascript:` href is stripped.
 #[test]
 fn a45_svg_javascript_href_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><text>click me</text></a></svg>"#;
@@ -133,7 +112,6 @@ fn a45_svg_javascript_href_stripped() {
     );
 }
 
-/// Adversarial: `expression()` in `style` attribute is stripped.
 #[test]
 fn a45_svg_style_expression_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect style="color:expression(alert(1))" width="10" height="10"/></svg>"#;
@@ -148,7 +126,6 @@ fn a45_svg_style_expression_stripped() {
     );
 }
 
-/// Negative: a clean SVG with only safe elements and attributes passes through.
 #[test]
 fn a45_svg_clean_svg_passes_through() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -171,11 +148,6 @@ fn a45_svg_clean_svg_passes_through() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-45 — CSS sanitizer adversarial tests
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Adversarial: `expression()` in a declaration is stripped.
 #[test]
 fn a45_css_expression_stripped() {
     let css = "div { color: expression(alert(document.cookie)); }";
@@ -186,7 +158,6 @@ fn a45_css_expression_stripped() {
     );
 }
 
-/// Adversarial: `javascript:` URL in CSS `background` is stripped.
 #[test]
 fn a45_css_javascript_url_stripped() {
     let css = ".x { background: url(javascript:alert(1)); }";
@@ -197,7 +168,6 @@ fn a45_css_javascript_url_stripped() {
     );
 }
 
-/// Adversarial: `behavior:` property is stripped.
 #[test]
 fn a45_css_behavior_stripped() {
     let css = "li { behavior: url(http://attacker.com/evil.htc); }";
@@ -208,7 +178,6 @@ fn a45_css_behavior_stripped() {
     );
 }
 
-/// Adversarial: `-moz-binding` property is stripped.
 #[test]
 fn a45_css_moz_binding_stripped() {
     let css = "body { -moz-binding: url(http://attacker.com/xss.xml#xss); }";
@@ -219,7 +188,6 @@ fn a45_css_moz_binding_stripped() {
     );
 }
 
-/// Adversarial: `@import` rule is stripped.
 #[test]
 fn a45_css_import_stripped() {
     let css =
@@ -235,7 +203,6 @@ fn a45_css_import_stripped() {
     );
 }
 
-/// Adversarial: `url(data:...)` in CSS is stripped.
 #[test]
 fn a45_css_data_url_stripped() {
     let css = ".logo { background-image: url(data:image/png;base64,abc); }";
@@ -246,7 +213,6 @@ fn a45_css_data_url_stripped() {
     );
 }
 
-/// Adversarial: `progid:` filter string is stripped.
 #[test]
 fn a45_css_progid_stripped() {
     let css = "div { filter: progid:DXImageTransform.Microsoft.AlphaImageLoader(src='evil.png'); }";
@@ -257,7 +223,6 @@ fn a45_css_progid_stripped() {
     );
 }
 
-/// Negative: valid CSS custom-property overrides pass through unmodified.
 #[test]
 fn a45_css_valid_custom_properties_preserved() {
     let css = ":root {\n  --ht-content-brand: #0d9488;\n  --ht-brand-from: #059669;\n}";
@@ -272,7 +237,6 @@ fn a45_css_valid_custom_properties_preserved() {
     );
 }
 
-/// Adversarial: a single dangerous declaration in a block does not strip safe siblings.
 #[test]
 fn a45_css_safe_siblings_preserved_in_mixed_block() {
     let css =
@@ -292,7 +256,6 @@ fn a45_css_safe_siblings_preserved_in_mixed_block() {
     );
 }
 
-/// `true` when every `}` closes an earlier `{` and none is left open.
 fn braces_balanced(css: &str) -> bool {
     let mut depth: i64 = 0;
     for ch in css.chars() {
@@ -310,8 +273,6 @@ fn braces_balanced(css: &str) -> bool {
     depth == 0
 }
 
-/// A rule whose selector or at-rule prelude is dangerous is dropped whole,
-/// inside and outside `@media`, and the output stays well-formed.
 #[test]
 fn a45_css_dangerous_rules_dropped_whole_and_braces_stay_balanced() {
     let css = "@media screen {\n  .evil[title=\"expression(\"] { color: red; }\n  \
@@ -351,7 +312,6 @@ fn a45_css_dangerous_rules_dropped_whole_and_braces_stay_balanced() {
     );
 }
 
-/// Stray and unclosed braces in the input never produce unbalanced output.
 #[test]
 fn a45_css_stray_and_unclosed_braces_are_balanced() {
     for css in [
@@ -372,8 +332,6 @@ fn a45_css_stray_and_unclosed_braces_are_balanced() {
     }
 }
 
-/// A comment inside a dangerous pattern, or a `;` inside `url(…)`, does not
-/// let the declaration through or split it.
 #[test]
 fn a45_css_comment_and_paren_do_not_hide_a_pattern() {
     let out = sanitize_css(
@@ -395,8 +353,6 @@ fn a45_css_comment_and_paren_do_not_hide_a_pattern() {
     assert!(braces_balanced(&out), "balanced: {out}");
 }
 
-/// An SVG that fails to parse yields the empty string, not the part written
-/// before the error.
 #[test]
 fn a45_svg_unparseable_yields_empty() {
     for svg in [
@@ -411,11 +367,6 @@ fn a45_svg_unparseable_yields_empty() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-45 — Render paths run the sanitizers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Collects every message handed to the transport.
 #[derive(Default)]
 struct CapturingSender(std::sync::Mutex<Vec<hearth::identity::email::EmailMessage>>);
 
@@ -432,8 +383,6 @@ impl hearth::identity::email::EmailSender for CapturingSender {
     }
 }
 
-/// Renders a verification email whose configured logo is `logo_svg` and
-/// returns the HTML body.
 fn render_email_with_logo(logo_svg: &str) -> String {
     let dir = tempfile::tempdir().expect("tempdir");
     let logo_path = dir.path().join("logo.svg");
@@ -465,8 +414,6 @@ fn render_email_with_logo(logo_svg: &str) -> String {
     sent[0].html_body.clone()
 }
 
-/// The built-in logo, now sanitized on every email render, keeps its drawing:
-/// gradients, their `#` references and both paths.
 #[test]
 fn a45_builtin_logo_survives_the_svg_sanitizer() {
     let logo = String::from_utf8_lossy(hearth::protocol::web::HEARTH_WIDE_SVG);
@@ -483,8 +430,6 @@ fn a45_builtin_logo_survives_the_svg_sanitizer() {
     );
 }
 
-/// A configured logo SVG carrying `<script>` and `onload` reaches the
-/// outgoing email without either, and keeps its drawing.
 #[test]
 fn a45_email_render_path_sanitizes_logo_svg() {
     let html = render_email_with_logo(

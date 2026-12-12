@@ -1,15 +1,3 @@
-//! Integration tests for RFC 7523 JWT Bearer Token Grant (HEA-908).
-//!
-//! Black-box tests via `TestHarness`.  Exercises:
-//! - Valid assertion → access token issued
-//! - Expired assertion → rejected
-//! - JTI replay → rejected
-//! - Wrong `iss` → rejected
-//! - Wrong `aud` → rejected
-//! - No assertion public key registered → rejected
-//! - Tampered signature → rejected
-//! - OIDC discovery includes `jwt-bearer` grant type
-
 mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -32,8 +20,6 @@ fn realm_issuer(harness: &common::TestHarness, realm_id: &hearth::core::RealmId)
     format!("{}/realms/{}", base, realm.name())
 }
 
-/// Creates a realm that declares the `read` scope the grants request; the
-/// scope registry refuses a name it does not define.
 fn create_realm(h: &common::TestHarness) -> hearth::core::RealmId {
     let realm = h
         .identity()
@@ -48,7 +34,6 @@ fn create_realm(h: &common::TestHarness) -> hearth::core::RealmId {
     realm
 }
 
-/// Makes a signed JWT assertion using the given signing key.
 fn make_assertion(
     key: &SigningKey,
     client_id: &str,
@@ -71,8 +56,6 @@ fn make_assertion(
     key.issue_assertion_jwt(&claims).expect("sign assertion")
 }
 
-// ===== Test: valid assertion issues access token =====
-
 #[tokio::test]
 async fn jwt_bearer_valid_assertion_issues_token() {
     let harness = common::TestHarness::in_process()
@@ -80,11 +63,9 @@ async fn jwt_bearer_valid_assertion_issues_token() {
         .expect("harness setup");
     let realm = create_realm(&harness);
 
-    // Generate a client-side Ed25519 key pair
     let assertion_key = SigningKey::generate().expect("generate key");
     let pk_b64 = URL_SAFE_NO_PAD.encode(assertion_key.public_key_bytes());
 
-    // Register client with jwt-bearer grant and the assertion public key
     let client = harness
         .identity()
         .register_client(
@@ -112,10 +93,8 @@ async fn jwt_bearer_valid_assertion_issues_token() {
         )
         .expect("set assertion key");
 
-    // Get the configured issuer/audience
     let audience = realm_issuer(&harness, &realm);
 
-    // Sign and submit assertion
     let assertion = make_assertion(
         &assertion_key,
         &client.client_id().as_uuid().to_string(),
@@ -141,8 +120,6 @@ async fn jwt_bearer_valid_assertion_issues_token() {
     assert_eq!(resp.token_type(), "Bearer");
     assert!(resp.expires_in() > 0);
 }
-
-// ===== Test: expired assertion is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_expired_assertion_rejected() {
@@ -185,7 +162,7 @@ async fn jwt_bearer_expired_assertion_rejected() {
         &assertion_key,
         &client.client_id().as_uuid().to_string(),
         &issuer,
-        -1, // already expired
+        -1,
         Some(uuid::Uuid::new_v4().to_string()),
     );
 
@@ -210,8 +187,6 @@ async fn jwt_bearer_expired_assertion_rejected() {
         "expected JwtBearerAssertionInvalid, got: {err:?}"
     );
 }
-
-// ===== Test: JTI replay is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_jti_replay_rejected() {
@@ -259,7 +234,6 @@ async fn jwt_bearer_jti_replay_rejected() {
         Some(jti.clone()),
     );
 
-    // First use — must succeed
     harness
         .identity()
         .jwt_bearer_token(
@@ -273,7 +247,6 @@ async fn jwt_bearer_jti_replay_rejected() {
         )
         .expect("first use must succeed");
 
-    // Second use of the same JTI — must be rejected as replay
     let err = harness
         .identity()
         .jwt_bearer_token(
@@ -295,8 +268,6 @@ async fn jwt_bearer_jti_replay_rejected() {
         "expected JwtBearerAssertionInvalid for replay, got: {err:?}"
     );
 }
-
-// ===== Test: wrong issuer is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_wrong_issuer_rejected() {
@@ -335,7 +306,6 @@ async fn jwt_bearer_wrong_issuer_rejected() {
         .expect("set assertion key");
 
     let issuer = realm_issuer(&harness, &realm);
-    // Use a wrong issuer (not the client_id)
     let claims = JwtAssertionClaims {
         iss: "not-the-client-id".to_string(),
         sub: client.client_id().as_uuid().to_string(),
@@ -371,8 +341,6 @@ async fn jwt_bearer_wrong_issuer_rejected() {
         "expected JwtBearerAssertionInvalid for wrong iss, got: {err:?}"
     );
 }
-
-// ===== Test: wrong audience is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_wrong_audience_rejected() {
@@ -440,8 +408,6 @@ async fn jwt_bearer_wrong_audience_rejected() {
     );
 }
 
-// ===== Test: no assertion public key registered → rejected =====
-
 #[tokio::test]
 async fn jwt_bearer_no_registered_key_rejected() {
     let harness = common::TestHarness::in_process()
@@ -450,7 +416,6 @@ async fn jwt_bearer_no_registered_key_rejected() {
     let realm = create_realm(&harness);
     let assertion_key = SigningKey::generate().expect("generate key");
 
-    // Register client WITHOUT setting an assertion_public_key
     let client = harness
         .identity()
         .register_client(
@@ -497,8 +462,6 @@ async fn jwt_bearer_no_registered_key_rejected() {
     );
 }
 
-// ===== Test: tampered signature is rejected =====
-
 #[tokio::test]
 async fn jwt_bearer_tampered_signature_rejected() {
     let harness = common::TestHarness::in_process()
@@ -544,7 +507,6 @@ async fn jwt_bearer_tampered_signature_rejected() {
         Some(uuid::Uuid::new_v4().to_string()),
     );
 
-    // Tamper: replace the signature with garbage
     let parts: Vec<&str> = good_assertion.split('.').collect();
     let tampered = format!("{}.{}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", parts[0], parts[1]);
 
@@ -569,8 +531,6 @@ async fn jwt_bearer_tampered_signature_rejected() {
         "expected JwtBearerAssertionInvalid for tampered sig, got: {err:?}"
     );
 }
-
-// ===== Test: CRIT-1 — assertion without jti is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_no_jti_rejected() {
@@ -609,7 +569,6 @@ async fn jwt_bearer_no_jti_rejected() {
         .expect("set assertion key");
 
     let audience = realm_issuer(&harness, &realm);
-    // Pass jti: None — the server must reject rather than silently skip replay protection.
     let assertion = make_assertion(
         &assertion_key,
         &client.client_id().as_uuid().to_string(),
@@ -639,8 +598,6 @@ async fn jwt_bearer_no_jti_rejected() {
         "expected JwtBearerAssertionInvalid for missing jti, got: {err:?}"
     );
 }
-
-// ===== Test: HIGH-2 — sub != client_id is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_sub_mismatch_rejected() {
@@ -683,7 +640,6 @@ async fn jwt_bearer_sub_mismatch_rejected() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time before UNIX epoch")
         .as_secs() as i64;
-    // iss == client_id but sub is a different value — must be rejected.
     let claims = JwtAssertionClaims {
         iss: client.client_id().as_uuid().to_string(),
         sub: "not-the-client-id".to_string(),
@@ -715,8 +671,6 @@ async fn jwt_bearer_sub_mismatch_rejected() {
         "expected JwtBearerAssertionInvalid for sub mismatch, got: {err:?}"
     );
 }
-
-// ===== Test: MEDIUM-1 — assertion with exp > now + 10 minutes is rejected =====
 
 #[tokio::test]
 async fn jwt_bearer_exp_too_far_future_rejected() {
@@ -755,9 +709,6 @@ async fn jwt_bearer_exp_too_far_future_rejected() {
         .expect("set assertion key");
 
     let audience = realm_issuer(&harness, &realm);
-    // exp = now + 1200 seconds — 2× the 600-second ceiling, giving ample buffer
-    // against CI timing jitter (the original 601 was within 1s of the limit and
-    // failed on slow runners when even 2s of overhead was enough to slip under).
     let assertion = make_assertion(
         &assertion_key,
         &client.client_id().as_uuid().to_string(),
@@ -787,8 +738,6 @@ async fn jwt_bearer_exp_too_far_future_rejected() {
         "expected JwtBearerAssertionInvalid for excessive lifetime, got: {err:?}"
     );
 }
-
-// ===== Test: MEDIUM-6 — corrupted JTI bytes return Internal error (HEA-1136) =====
 
 #[tokio::test]
 async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
@@ -836,7 +785,6 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
         Some(jti.clone()),
     );
 
-    // First use must succeed — this writes 8 valid bytes for the JTI.
     harness
         .identity()
         .jwt_bearer_token(
@@ -850,17 +798,12 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
         )
         .expect("first use must succeed");
 
-    // Corrupt the JTI storage entry: overwrite with 3 bytes instead of 8.
-    // Key format mirrors keys::encode_jwt_bearer_jti ("oauth:jb-jti:{jti}").
     let jti_key = format!("oauth:jb-jti:{jti}").into_bytes();
     harness
         .storage()
         .put(&realm, &jti_key, &[0u8, 1, 2])
         .expect("corrupt storage write");
 
-    // Second use with same assertion: the engine must detect corrupted bytes
-    // and return Internal — not silently treat them as "expired" (epoch 0)
-    // and issue a new token, which would constitute a replay bypass.
     let err = harness
         .identity()
         .jwt_bearer_token(
@@ -879,8 +822,6 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
         "expected Internal error for corrupted JTI bytes, got: {err:?}"
     );
 }
-
-// ===== Test: OIDC discovery includes jwt-bearer grant type =====
 
 #[tokio::test]
 async fn jwt_bearer_grant_in_discovery() {

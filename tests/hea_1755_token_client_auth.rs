@@ -1,17 +1,3 @@
-//! HEA-1755 R6 — Token-endpoint confidential-client authentication.
-//!
-//! Two remediations, each with regression coverage that fails against the
-//! pre-fix code and passes after:
-//!
-//! - **O2**: the `authorization_code` exchange never verified `client_secret`.
-//!   A confidential client's code could be redeemed without proving possession
-//!   of the secret. Fixed at the token endpoint (`enforce_confidential_client_auth`).
-//! - **O1**: the `refresh_token` grant had no client authentication and no
-//!   token↔client binding. A refresh token issued to one confidential client
-//!   could be redeemed unauthenticated or by a different client. Fixed by
-//!   binding the grant family to the authenticated client in
-//!   `rotate_grant_family`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -31,7 +17,6 @@ use tower::ServiceExt as _;
 
 const REDIRECT_URI: &str = "https://app.example.com/cb";
 
-/// A fixed PKCE verifier/challenge (S256) pair used across the exchange flows.
 fn pkce_pair() -> (String, String) {
     let verifier = "hea1755-verifier-abcdefghijklmnopqrstuvwxyz-012345".to_string();
     let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
@@ -79,7 +64,6 @@ fn register_client(
         .unwrap()
 }
 
-/// Runs `authorize` (PKCE) and returns the freshly minted authorization code.
 fn mint_code(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -150,9 +134,6 @@ async fn post_token(
     (status, json)
 }
 
-// ─── O2: authorization_code exchange requires client_secret ──────────────────
-
-/// A confidential client cannot redeem its code without a client_secret.
 #[tokio::test]
 async fn o2_code_exchange_confidential_without_secret_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -179,7 +160,6 @@ async fn o2_code_exchange_confidential_without_secret_rejected() {
             "code": code,
             "redirect_uri": REDIRECT_URI,
             "code_verifier": verifier,
-            // no client_secret
         }),
     )
     .await;
@@ -191,7 +171,6 @@ async fn o2_code_exchange_confidential_without_secret_rejected() {
     );
 }
 
-/// A confidential client cannot redeem its code with the wrong client_secret.
 #[tokio::test]
 async fn o2_code_exchange_confidential_wrong_secret_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -230,7 +209,6 @@ async fn o2_code_exchange_confidential_wrong_secret_rejected() {
     );
 }
 
-/// A confidential client redeems its code with the correct client_secret.
 #[tokio::test]
 async fn o2_code_exchange_confidential_correct_secret_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -271,7 +249,6 @@ async fn o2_code_exchange_confidential_correct_secret_succeeds() {
     assert!(json["access_token"].as_str().is_some_and(|t| !t.is_empty()));
 }
 
-/// Public clients (PKCE, no secret) are unaffected by the O2 fix.
 #[tokio::test]
 async fn o2_code_exchange_public_client_unaffected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -284,7 +261,7 @@ async fn o2_code_exchange_public_client_unaffected() {
         .unwrap();
     let realm_id_str = realm.id().as_uuid().to_string();
     let user = make_user(&h, realm.id());
-    let client = register_client(&h, realm.id(), None); // public
+    let client = register_client(&h, realm.id(), None);
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
     let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
@@ -310,10 +287,6 @@ async fn o2_code_exchange_public_client_unaffected() {
     assert!(json["access_token"].as_str().is_some_and(|t| !t.is_empty()));
 }
 
-// ─── O1: refresh_token grant binds to its confidential client ────────────────
-
-/// Exchanges a confidential client's code (with the correct secret) and returns
-/// the issued refresh token.
 async fn issue_confidential_refresh(
     h: &common::TestHarness,
     state: &Arc<AppState>,
@@ -347,7 +320,6 @@ async fn issue_confidential_refresh(
     json["refresh_token"].as_str().unwrap().to_string()
 }
 
-/// A confidential client's refresh token cannot be redeemed without client auth.
 #[tokio::test]
 async fn o1_refresh_confidential_without_client_auth_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -366,8 +338,6 @@ async fn o1_refresh_confidential_without_client_auth_rejected() {
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client, &user, secret).await;
 
-    // Refresh with NO client_secret → 401 (verify_endpoint_client rejects the
-    // confidential client without a secret).
     let (status, _json) = post_token(
         &state,
         &realm_id_str,
@@ -385,7 +355,6 @@ async fn o1_refresh_confidential_without_client_auth_rejected() {
     );
 }
 
-/// A confidential client's refresh token cannot be redeemed by a different client.
 #[tokio::test]
 async fn o1_refresh_token_bound_to_issuing_client() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -406,8 +375,6 @@ async fn o1_refresh_token_bound_to_issuing_client() {
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client_a, &user, secret_a).await;
 
-    // Engine-level assertion: authenticating as a *different* client (client_b)
-    // must not be able to redeem client_a's refresh token.
     let bind = RefreshBindContext {
         authenticated_client_id: Some(client_b.client_id().clone()),
         dpop_jti: None,
@@ -415,15 +382,12 @@ async fn o1_refresh_token_bound_to_issuing_client() {
     let cross = h
         .identity()
         .refresh_tokens(&realm_id, &refresh, None, Some(&bind));
-    // RFC 6749 §5.2: client_b authenticated; the grant was issued to another
-    // client, so the answer is `invalid_grant` (#639).
     assert!(
         matches!(cross, Err(IdentityError::InvalidGrant { .. })),
         "refresh token issued to client_a must be rejected with InvalidGrant when \
          redeemed by client_b, got: {cross:?}"
     );
 
-    // Sanity: authenticating as the correct client succeeds.
     let bind_ok = RefreshBindContext {
         authenticated_client_id: Some(client_a.client_id().clone()),
         dpop_jti: None,
@@ -438,8 +402,6 @@ async fn o1_refresh_token_bound_to_issuing_client() {
     );
 }
 
-/// Engine-level: a confidential grant family cannot be refreshed with no
-/// authenticated client in the bind context.
 #[tokio::test]
 async fn o1_refresh_confidential_engine_requires_authenticated_client() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -459,7 +421,6 @@ async fn o1_refresh_confidential_engine_requires_authenticated_client() {
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client, &user, secret).await;
 
-    // No authenticated client → rejected.
     let none = h.identity().refresh_tokens(&realm_id, &refresh, None, None);
     assert!(
         matches!(none, Err(IdentityError::InvalidClient)),
@@ -468,17 +429,6 @@ async fn o1_refresh_confidential_engine_requires_authenticated_client() {
     );
 }
 
-// ─── RFC 6749 §5: token-endpoint error codes and caching (#639) ─────────────
-//
-// The OpenID Foundation Basic OP plan found three token-endpoint answers that
-// RFC 6749 §5 does not allow: a reused authorization code answered
-// `"invalid authorization code"` instead of `invalid_grant`; a refresh token
-// presented by another (authenticated) client answered `401 invalid_client`
-// instead of `400 invalid_grant` (§5.2: "issued to another client"); and no
-// token response carried `Cache-Control: no-store` (§5.1).
-
-/// `POST {uri}` with a JSON body. Returns the status, the response headers and
-/// the JSON body.
 async fn post_token_at(
     state: &Arc<AppState>,
     uri: &str,
@@ -504,7 +454,6 @@ async fn post_token_at(
     (status, headers, json)
 }
 
-/// RFC 6749 §5.1: the token response is never cached.
 fn assert_not_cached(headers: &axum::http::HeaderMap, what: &str) {
     assert_eq!(
         headers.get("cache-control").and_then(|v| v.to_str().ok()),
@@ -592,7 +541,6 @@ async fn refresh_token_of_another_client_is_refused_with_invalid_grant() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "another client: {body}");
     assert_eq!(body["error"], "invalid_grant", "another client: {body}");
 
-    // The refused attempt does not burn the token for its own client.
     let (status, headers, body) = post_token_at(
         &state,
         &realm_token,
@@ -609,14 +557,6 @@ async fn refresh_token_of_another_client_is_refused_with_invalid_grant() {
     assert_not_cached(&headers, "refresh");
 }
 
-// ─── RFC 6749 §4.1.2 / RFC 9700 §4.5: a reused code ends its grant (#783) ────
-//
-// A second use of an authorization code must revoke the tokens that the first
-// exchange issued: the access token and the refresh-token family. A refresh
-// token that is not valid gets `400 invalid_grant` (RFC 6749 §5.2), with the
-// stable `error_code` unchanged.
-
-/// `GET /userinfo` with `token` as the bearer. Returns the status.
 async fn userinfo_status(state: &Arc<AppState>, realm_id: &str, token: &str) -> StatusCode {
     router(Arc::clone(state))
         .oneshot(
@@ -633,7 +573,6 @@ async fn userinfo_status(state: &Arc<AppState>, realm_id: &str, token: &str) -> 
         .status()
 }
 
-/// RFC 7662: whether introspection reports `token` as active.
 fn introspected_active(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -683,7 +622,6 @@ async fn reused_authorization_code_revokes_the_tokens_of_the_first_exchange() {
     assert_eq!(status, StatusCode::OK, "first exchange: {first}");
     let access = first["access_token"].as_str().unwrap().to_string();
     let refresh = first["refresh_token"].as_str().unwrap().to_string();
-    // The tokens work before the reuse, so the checks below are not vacuous.
     assert_eq!(
         userinfo_status(&state, &realm_id_str, &access).await,
         StatusCode::OK,

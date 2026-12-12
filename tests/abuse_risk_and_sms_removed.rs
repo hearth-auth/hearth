@@ -1,25 +1,10 @@
-//! scope-trim-trusted-core, group 7: risk scoring, adaptive MFA, device
-//! fingerprinting and SMS OTP are removed.
-//!
-//! A-11 (step-up risk scorer) and A-49 (refresh-context drift scored by the
-//! risk scorer) are now met by removal. MFA is a plain realm policy, never a
-//! score: an operator who tries to switch the scorer back on must be refused
-//! at startup, not silently ignored. A-49's DPoP and client binding on the
-//! refresh path stay, and their own suites cover them.
-//!
-//! SMS OTP is gone: its config keys stop startup with a named error, `sms`
-//! is no longer a valid MFA method, and its browser and admin routes answer
-//! like paths that never existed.
-
 mod common;
 
 use axum::http::Method;
 use common::routes::{assert_route_absent, composed_app, SEEDED_REALM};
 use hearth::config::{Config, ConfigError};
 
-/// Removed config keys, with the YAML that sets each one.
 const REMOVED: &[(&str, &str, &str)] = &[
-    // (yaml, dotted key, word the feature name must contain)
     (
         "security:\n  risk_scorer:\n    enabled: true\n",
         "security.risk_scorer",
@@ -59,8 +44,6 @@ fn assert_names_removed(err: &ConfigError, key: &str, feature_word: &str) {
     assert!(msg.contains("3.0.0"), "{key}: {msg}");
 }
 
-/// A-11 / A-49 adversarial: an operator enabling the removed scorer, or any
-/// SMS key, is refused by the checked loader.
 #[test]
 fn a11_a49_removed_keys_stop_the_checked_loader() {
     for (yaml, key, word) in REMOVED {
@@ -69,7 +52,6 @@ fn a11_a49_removed_keys_stop_the_checked_loader() {
     }
 }
 
-/// The `--dev` loader refuses the same keys.
 #[test]
 fn a11_a49_removed_keys_stop_the_dev_loader() {
     for (yaml, key, word) in REMOVED {
@@ -78,7 +60,6 @@ fn a11_a49_removed_keys_stop_the_dev_loader() {
     }
 }
 
-/// `sms` is no longer an MFA method, in dev mode or out of it.
 #[test]
 fn sms_is_not_a_valid_mfa_method() {
     let yaml = "realms:\n  acme:\n    auth:\n      mfa_methods: [totp, sms]\n";
@@ -132,8 +113,6 @@ async fn sms_and_fingerprint_routes_are_absent() {
     }
 }
 
-/// Control: a kept second-factor route is still served, so the absence check
-/// above is not vacuous.
 #[tokio::test]
 #[should_panic(expected = "is still served")]
 async fn email_otp_enrolment_is_still_served() {

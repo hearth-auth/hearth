@@ -1,27 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 3 B-2 / C-8 / C-9 — the live-RBAC surfaces answer for the TOKEN,
-//! not for the user behind it.
-//!
-//! Introspection-mode resource servers (`/introspect`), decision-mode
-//! resource servers (`POST /oauth/authorize`) and
-//! `GET /v1/me/permissions` resolved the user's full live RBAC set for any
-//! token they were handed:
-//!
-//! - **B-2** — a third-party client's token got the roles, groups and
-//!   permissions the claim profile withholds from third-party clients
-//!   (`first_party_only`), up to `hearth.admin`.
-//! - **C-8** — the decision endpoint narrowed by the token's scope only when
-//!   it carried exactly one, so `openid docs:read` bought more authority than
-//!   `docs:read`; its `resource` (RFC 8707 audience check) was dropped; and a
-//!   delegated (`act`) token was widened back to the user's full authority.
-//! - **C-9** — the decision path skipped the audience cutoff, so a token for a
-//!   removed protected resource kept getting `allowed: true`.
-//!
-//! The live answer is now what an `Embedded` token issued to the same client
-//! for the same grant would carry, resolved now: the token's client claim
-//! profile, narrowed by every permission-bearing scope, capped at the
-//! delegated permissions for an `act` token, and refused for an audience the
-//! token was not minted for.
 
 mod common;
 
@@ -46,19 +23,12 @@ const RS_A: &str = "https://a.example.com/api";
 const RS_B: &str = "https://b.example.com/api";
 const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
-// ── Fixture ─────────────────────────────────────────────────────────────────
-
 struct Fixture {
     h: common::TestHarness,
     realm: RealmId,
     user: UserId,
-    /// A first-party session token (no `client_id` claim), scope
-    /// `openid profile`.
     session_token: String,
-    /// A token issued to a consented third-party client (RFC 9068
-    /// `client_id` = that client), scope `openid profile`.
     third_party_token: String,
-    /// A declared resource server: confidential, `Introspection` mode.
     rs: ClientId,
 }
 
@@ -135,7 +105,6 @@ async fn setup() -> Fixture {
     f
 }
 
-/// Grants `permission` to `user` through a fresh realm-scoped role.
 fn grant(h: &common::TestHarness, realm: &RealmId, user: &UserId, role: &str, permission: &str) {
     let role = h
         .rbac()
@@ -164,8 +133,6 @@ fn grant(h: &common::TestHarness, realm: &RealmId, user: &UserId, role: &str, pe
 }
 
 impl Fixture {
-    /// Gives the user `docs.delete` — the permission no narrowed token may
-    /// reach.
     fn grant_delete(&self) {
         grant(
             &self.h,
@@ -176,7 +143,6 @@ impl Fixture {
         );
     }
 
-    /// Issues an access token for the user on a fresh session.
     fn token(&self, client: Option<&ClientId>, scopes: &[&str], resource: Option<&str>) -> String {
         let session = self
             .h
@@ -217,8 +183,6 @@ impl Fixture {
             .allowed
     }
 
-    /// Introspects `token` as the declared resource server; returns
-    /// `(active, permissions, roles, groups)`.
     fn introspect(&self, token: &str) -> (bool, Vec<String>, Vec<String>, Vec<String>) {
         let r = self
             .h
@@ -299,17 +263,11 @@ fn strings(value: &serde_json::Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-// ── B-2: the token's client claim profile applies to live data ─────────────
-
-/// The default claim profile withholds `roles`, `groups` and `permissions`
-/// from third-party clients. An `Introspection`-mode resource server handed a
-/// third-party client's token got all three, live.
 #[tokio::test]
 async fn introspection_releases_no_live_rbac_for_a_third_party_clients_token() {
     let f = setup().await;
     f.grant_delete();
 
-    // Control: a first-party session token gets the user's live authority.
     let (active, perms, roles, _) = f.introspect(&f.session_token);
     assert!(active, "control token must be active");
     assert!(
@@ -327,8 +285,6 @@ async fn introspection_releases_no_live_rbac_for_a_third_party_clients_token() {
     );
 }
 
-/// A third-party client's token must not be answered `allowed: true` for the
-/// user's permissions — the client may ask the decision endpoint itself.
 #[tokio::test]
 async fn decide_denies_a_third_party_clients_token() {
     let f = setup().await;
@@ -345,11 +301,6 @@ async fn decide_denies_a_third_party_clients_token() {
     assert!(!f.decide(&f.third_party_token, "docs.view", None));
 }
 
-// ── C-8: every permission-bearing scope narrows ─────────────────────────────
-
-/// `docs:read` narrowed a token to `docs.view`; `openid docs:read` — one more
-/// scope — resolved the user's full set, because only a single-scope token
-/// was narrowed. OIDC scopes carry no permissions and must not widen.
 #[tokio::test]
 async fn live_authority_is_narrowed_by_every_permission_scope_of_the_token() {
     let f = setup().await;
@@ -380,16 +331,10 @@ async fn live_authority_is_narrowed_by_every_permission_scope_of_the_token() {
         "introspection must narrow by the same scopes"
     );
 
-    // Control: OIDC-only scopes do not narrow.
     let oidc_only = f.token(None, &["openid", "profile"], None);
     assert!(f.decide(&oidc_only, "docs.delete", None));
 }
 
-// ── C-8: the decision endpoint's RFC 8707 audience check ────────────────────
-
-/// `resource` on `POST /oauth/authorize` is documented as an RFC 8707
-/// audience check but was dropped, so a token minted for resource server A
-/// was `allowed` when replayed at resource server B.
 #[tokio::test]
 async fn decide_refuses_a_resource_the_token_was_not_minted_for() {
     let f = setup().await;
@@ -411,11 +356,6 @@ async fn decide_refuses_a_resource_the_token_was_not_minted_for() {
     );
 }
 
-// ── C-8: a delegated token stays capped at what was delegated ──────────────
-
-/// An RFC 8693 token carries `act` and, as its permissions, the intersection
-/// fixed at exchange time. Live resolution widened it back to the user's full
-/// current set.
 #[tokio::test]
 async fn decide_caps_a_delegated_token_at_its_delegated_permissions() {
     let f = setup().await;
@@ -435,9 +375,6 @@ async fn decide_caps_a_delegated_token_at_its_delegated_permissions() {
             .expect("exchanging client")
             .client_id()
             .clone();
-    // The subject token carries only docs.view. The exchange sends no actor
-    // token, so the exchanging client is the actor; a client holds no RBAC
-    // permissions, so the delegation carries none.
     let delegated =
         f.h.identity()
             .rfc8693_token_exchange(
@@ -487,12 +424,6 @@ async fn decide_caps_a_delegated_token_at_its_delegated_permissions() {
     );
 }
 
-/// C-8 trigger 1: an actor (here a client whose client-credentials token
-/// holds no permissions) exchanges the user's token. The delegation carries
-/// actor ∩ subject = nothing; the decision endpoint answered from the user's
-/// full live set instead ("an actor cannot gain RBAC permissions that it does
-/// not already hold", openspec/specs/delegated-authorization/spec.md). The pre-fix `consent_delegations`
-/// fixture relied on exactly this.
 #[tokio::test]
 async fn decide_denies_a_delegation_beyond_the_actors_permissions() {
     let f = setup().await;
@@ -560,11 +491,6 @@ async fn decide_denies_a_delegation_beyond_the_actors_permissions() {
     );
 }
 
-// ── C-9: the audience cutoff applies to decisions ───────────────────────────
-
-/// Deleting a protected resource stops every token minted for it
-/// (openspec/specs/mcp-authorization/spec.md). `validate_token` and introspection honoured the
-/// cutoff; the decision path, engine and REST alike, did not.
 #[tokio::test]
 async fn decide_denies_a_token_for_a_removed_protected_resource() {
     let f = setup().await;
@@ -602,8 +528,6 @@ async fn decide_denies_a_token_for_a_removed_protected_resource() {
         "POST /oauth/authorize must deny it too; body {body}"
     );
 }
-
-// ── B-2 on every surface ────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn rest_decide_denies_a_third_party_clients_token() {
@@ -679,8 +603,6 @@ async fn rest_introspect_releases_no_live_rbac_for_a_third_party_clients_token()
     );
 }
 
-/// `GET /v1/me/permissions` handed a third-party app the user's full
-/// `roles` / `groups` / `permissions` (B-5): the same profile rule applies.
 #[tokio::test]
 async fn me_permissions_releases_nothing_to_a_third_party_clients_token() {
     let f = setup().await;
@@ -716,12 +638,6 @@ async fn me_permissions_releases_nothing_to_a_third_party_clients_token() {
     );
 }
 
-// ── Round 2: decide answers for the token's organisation only ─────────────
-
-/// `organization_id` on `POST /oauth/authorize` was caller-chosen, so a token
-/// minted in organisation A was answered with the user's authority in
-/// organisation B (or a realm-level token with any organisation's). The org
-/// context is now the token's `oid`; a request naming another is denied.
 #[tokio::test]
 async fn decide_answers_only_for_the_tokens_organization() {
     use hearth::core::OrganizationId;

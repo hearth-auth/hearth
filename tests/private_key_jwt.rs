@@ -1,27 +1,3 @@
-//! Integration tests for `private_key_jwt` client authentication (RFC 7523 §2.2).
-//!
-//! `private_key_jwt` lets confidential clients authenticate to the token endpoint
-//! by presenting a self-signed JWT assertion instead of (or in addition to) a
-//! `client_secret`. The AS verifies the assertion against the client's registered
-//! public key and enforces replay protection via JTI tracking.
-//!
-//! Covers:
-//! - PKJ-01: valid assertion → client_credentials token issued
-//! - PKJ-02: valid assertion → auth code exchange succeeds
-//! - PKJ-03: expired assertion rejected
-//! - PKJ-04: replayed JTI rejected
-//! - PKJ-05: wrong audience rejected
-//! - PKJ-06: wrong iss (client_id mismatch) rejected
-//! - PKJ-07: tampered signature rejected
-//! - PKJ-08: no assertion public key registered → rejected
-//! - PKJ-09: discovery advertises `private_key_jwt` in token_endpoint_auth_methods_supported
-//! - PKJ-10: assertion without jti rejected (replay prevention is mandatory)
-//! - PKJ-11: assertion with lifetime > 5 min rejected (max-lifetime enforcement)
-//! - PKJ-12: private_key_jwt client without assertion bypassed auth code exchange → rejected
-//! - JWKS-only clients (no secret, no assertion key) are never public: they are
-//!   refused on `client_id` alone and authenticate with an assertion signed by
-//!   a key from their JWKS (ES256 / EdDSA, by `kid`) — see `jwks_only_client`.
-
 mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -50,7 +26,6 @@ fn now_secs() -> i64 {
         .as_secs() as i64
 }
 
-/// Returns the token endpoint audience for a realm.
 fn token_endpoint_aud(harness: &common::TestHarness, realm: &hearth::core::RealmId) -> String {
     let base = harness.identity().oidc_discovery().issuer;
     let realm_obj = harness
@@ -79,10 +54,6 @@ fn make_assertion(
     };
     key.issue_assertion_jwt(&claims).expect("sign assertion")
 }
-
-// ---------------------------------------------------------------------------
-// Setup helpers
-// ---------------------------------------------------------------------------
 
 struct Env {
     harness: common::TestHarness,
@@ -225,10 +196,6 @@ async fn setup_auth_code_client() -> Env {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-01: valid assertion → client_credentials token issued
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn valid_assertion_issues_client_credentials_token() {
     let env = setup_cc_client().await;
@@ -264,16 +231,11 @@ async fn valid_assertion_issues_client_credentials_token() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-02: valid assertion → auth code exchange succeeds
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn valid_assertion_exchanges_auth_code() {
     let env = setup_auth_code_client().await;
     let aud = token_endpoint_aud(&env.harness, &env.realm);
 
-    // Issue auth code
     let auth_resp = env
         .harness
         .identity()
@@ -330,10 +292,6 @@ async fn valid_assertion_exchanges_auth_code() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-03: expired assertion rejected
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn expired_assertion_rejected() {
     let env = setup_cc_client().await;
@@ -342,7 +300,7 @@ async fn expired_assertion_rejected() {
         &env.auth_key,
         &env.client_id.as_uuid().to_string(),
         &aud,
-        -60, // expired 60 seconds ago
+        -60,
         Some(uuid::Uuid::new_v4().to_string()),
     );
 
@@ -373,10 +331,6 @@ async fn expired_assertion_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-04: replayed JTI rejected
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn replayed_jti_rejected() {
     let env = setup_cc_client().await;
@@ -391,7 +345,6 @@ async fn replayed_jti_rejected() {
         Some(jti.clone()),
     );
 
-    // First use — must succeed
     env.harness
         .identity()
         .client_credentials_token(
@@ -408,7 +361,6 @@ async fn replayed_jti_rejected() {
         )
         .expect("first use must succeed");
 
-    // Second use — must be rejected (replay)
     let err = env
         .harness
         .identity()
@@ -435,10 +387,6 @@ async fn replayed_jti_rejected() {
         "expected assertion replay error, got: {err:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// PKJ-05: wrong audience rejected
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn wrong_audience_rejected() {
@@ -477,10 +425,6 @@ async fn wrong_audience_rejected() {
         "expected assertion error, got: {err:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// PKJ-06: iss ≠ client_id rejected
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn iss_mismatch_rejected() {
@@ -521,10 +465,6 @@ async fn iss_mismatch_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-07: tampered signature rejected
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn tampered_signature_rejected() {
     let env = setup_cc_client().await;
@@ -537,7 +477,6 @@ async fn tampered_signature_rejected() {
         Some(uuid::Uuid::new_v4().to_string()),
     );
 
-    // Flip one byte in the signature (last JWT part)
     let mut parts: Vec<&str> = assertion.split('.').collect();
     let mut sig = URL_SAFE_NO_PAD.decode(parts[2]).expect("decode sig");
     sig[0] ^= 0xff;
@@ -573,10 +512,6 @@ async fn tampered_signature_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-08: no assertion public key registered → rejected
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn no_assertion_key_registered_rejected() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -591,7 +526,6 @@ async fn no_assertion_key_registered_rejected() {
         .id()
         .clone();
 
-    // Register client WITHOUT assertion_public_key
     let client = harness
         .identity()
         .register_client(
@@ -647,10 +581,6 @@ async fn no_assertion_key_registered_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-09: discovery advertises private_key_jwt
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn discovery_advertises_private_key_jwt_auth_method() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -666,16 +596,11 @@ async fn discovery_advertises_private_key_jwt_auth_method() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-10: assertion without jti rejected (replay prevention is mandatory)
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn assertion_without_jti_rejected() {
     let env = setup_cc_client().await;
     let aud = token_endpoint_aud(&env.harness, &env.realm);
 
-    // Omit jti entirely — the server must reject rather than silently skip replay protection.
     let claims = JwtAssertionClaims {
         iss: env.client_id.as_uuid().to_string(),
         sub: env.client_id.as_uuid().to_string(),
@@ -712,19 +637,11 @@ async fn assertion_without_jti_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-11: assertion with lifetime > 5 min rejected (max-lifetime enforcement)
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn assertion_excessive_lifetime_rejected() {
     let env = setup_cc_client().await;
     let aud = token_endpoint_aud(&env.harness, &env.realm);
 
-    // exp = now + 600 seconds — 2x the 300-second ceiling. The server reads its
-    // own clock after the test does, so a margin of 1 s (the original 301) let a
-    // second boundary between the two reads make the lifetime exactly 300 and the
-    // assertion pass (#449).
     let assertion = make_assertion(
         &env.auth_key,
         &env.client_id.as_uuid().to_string(),
@@ -756,14 +673,6 @@ async fn assertion_excessive_lifetime_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// PKJ-12: private_key_jwt client bypasses assertion in auth code flow → rejected
-// ---------------------------------------------------------------------------
-// Attack: attacker captures the authorization code and replays it without
-// providing client_assertion_type, hoping the server skips client auth.
-// The client is registered with ONLY an assertion_public_key and no client_secret,
-// so it has no other authentication channel.
-
 #[tokio::test]
 async fn auth_code_exchange_without_assertion_rejected_for_pkjwt_client() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -781,7 +690,6 @@ async fn auth_code_exchange_without_assertion_rejected_for_pkjwt_client() {
     let auth_key = SigningKey::generate().expect("generate key");
     let pk_b64 = URL_SAFE_NO_PAD.encode(auth_key.public_key_bytes());
 
-    // Register with NO client_secret — private_key_jwt is the only auth channel.
     let client = harness
         .identity()
         .register_client(
@@ -847,7 +755,6 @@ async fn auth_code_exchange_without_assertion_rejected_for_pkjwt_client() {
         )
         .expect("authorize");
 
-    // Attempt the exchange WITHOUT providing client_assertion_type or client_assertion.
     let err = harness
         .identity()
         .exchange_authorization_code(
@@ -871,17 +778,6 @@ async fn auth_code_exchange_without_assertion_rejected_for_pkjwt_client() {
     );
 }
 
-// ── JWKS-only clients (ported from the removed `fapi_client_auth.rs`) ───────
-//
-// A client that registered only a JWKS used to count as PUBLIC: assertions
-// were verified only against the separate `assertion_public_key`, and
-// "public" meant "no stored secret". So such a client could not authenticate
-// with its registered keys, and every surface that accepts a public client on
-// its `client_id` alone — `/as/par`, the `authorization_code` and
-// `refresh_token` arms of `/token` — accepted it with nothing. An assertion
-// now verifies against the client's JWKS (ES256 / EdDSA, key chosen by `kid`)
-// and a client holding a JWKS is never public. Pinned on both the header-realm
-// and `/realms/{name}/…` routes.
 mod jwks_only_client {
     use super::common;
 
@@ -897,13 +793,9 @@ mod jwks_only_client {
 
     const REDIRECT_URI: &str = "https://app.example.com/cb";
     const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-    /// S256 of [`PKCE_VERIFIER`] (RFC 7636 Appendix B).
     const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
     const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-    // ── keys ─────────────────────────────────────────────────────────────────────
-
-    /// A client signing key registered in the client's JWKS.
     enum ClientKey {
         Es256(EcdsaKeyPair),
         EdDsa(Ed25519KeyPair),
@@ -939,7 +831,6 @@ mod jwks_only_client {
             }
         }
 
-        /// The public key as a JWK (no `kid`/`alg`).
         fn public_jwk(&self) -> serde_json::Value {
             match self {
                 Self::Es256(k) => {
@@ -957,7 +848,6 @@ mod jwks_only_client {
             }
         }
 
-        /// A one-key JWKS for registration.
         fn jwks(&self) -> String {
             let mut jwk = self.public_jwk();
             jwk["kid"] = serde_json::json!(self.kid());
@@ -987,7 +877,6 @@ mod jwks_only_client {
             format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig))
         }
 
-        /// A `private_key_jwt` client assertion (RFC 7523 §2.2).
         fn assertion(&self, client: &ClientId, aud: &str) -> String {
             let now = now_secs();
             self.jws(
@@ -1003,7 +892,6 @@ mod jwks_only_client {
             )
         }
 
-        /// A DPoP proof (RFC 9449) for `POST htu`.
         fn dpop(&self, htu: &str, nonce: &str) -> String {
             self.jws(
                 &serde_json::json!({"alg": self.alg(), "typ": "dpop+jwt", "jwk": self.public_jwk()}),
@@ -1028,14 +916,11 @@ mod jwks_only_client {
         .expect("test setup")
     }
 
-    // ── environment ──────────────────────────────────────────────────────────────
-
     struct Env {
         h: common::TestHarness,
         base: String,
         realm_name: String,
         realm_id: RealmId,
-        /// The realm issuer: the `aud` of client assertions.
         issuer: String,
     }
 
@@ -1075,7 +960,6 @@ mod jwks_only_client {
                         client_name: format!("jwks-client-{}", uuid::Uuid::new_v4()),
                         redirect_uris: vec![REDIRECT_URI.to_string()],
                         require_consent: false,
-                        // First-party: `client_credentials` without a scope.
                         trust_level: ClientTrustLevel::FirstParty,
                         ..req
                     },
@@ -1085,8 +969,6 @@ mod jwks_only_client {
                 .clone()
         }
 
-        /// A client that registered only a JWKS — no secret, no separate
-        /// assertion key.
         fn jwks_only_client(&self, key: &ClientKey) -> ClientId {
             self.register(RegisterClientRequest {
                 jwks: Some(key.jwks()),
@@ -1106,7 +988,6 @@ mod jwks_only_client {
             }
         }
 
-        /// The `htu` the server expects in a token-endpoint DPoP proof.
         fn token_htu(&self, route: Route) -> String {
             match route {
                 Route::Header => self.h.identity().oidc_discovery().token_endpoint,
@@ -1114,7 +995,6 @@ mod jwks_only_client {
             }
         }
 
-        /// An authorization code for `client`.
         async fn code(&self, client: &ClientId) -> String {
             let user = self
                 .h
@@ -1159,9 +1039,7 @@ mod jwks_only_client {
 
     #[derive(Clone, Copy, Debug)]
     enum Route {
-        /// `POST /{endpoint}` with `X-Realm-ID`.
         Header,
-        /// `POST /realms/{name}/{endpoint}`.
         Realm,
     }
 
@@ -1172,8 +1050,6 @@ mod jwks_only_client {
         body: serde_json::Value,
     }
 
-    /// POSTs a form to `url`; `basic` adds `client_secret_basic` credentials and
-    /// `dpop` a `DPoP` header.
     async fn post(
         env: &Env,
         route: Route,
@@ -1186,7 +1062,6 @@ mod jwks_only_client {
         let url = env.url(route, endpoint);
         let mut nonce = String::new();
         if dpop.is_some() {
-            // Every token response carries the current DPoP-Nonce (RFC 9449 §9).
             let mut probe = client.post(&url).form(&[("grant_type", "nonce-probe")]);
             if matches!(route, Route::Header) {
                 probe = probe.header("X-Realm-ID", env.realm_id.as_uuid().to_string());
@@ -1230,8 +1105,6 @@ mod jwks_only_client {
         assert_eq!(a.body["error"], "invalid_client", "{what}: {}", a.body);
     }
 
-    /// The `private_key_jwt` fields (the caller adds `client_id` when its form
-    /// has none).
     fn assertion_form(
         key: &ClientKey,
         client: &ClientId,
@@ -1243,7 +1116,6 @@ mod jwks_only_client {
         ]
     }
 
-    /// A client id as a form field: the bare UUID.
     fn id(client: &ClientId) -> String {
         client.as_uuid().to_string()
     }
@@ -1270,8 +1142,6 @@ mod jwks_only_client {
         ]
     }
 
-    /// Presenting nothing but its `client_id`, a JWKS-only client is refused at PAR and at every token-endpoint arm that used to take it for a
-    /// public client.
     #[tokio::test]
     async fn a_jwks_only_client_presenting_nothing_is_refused() {
         let env = env().await;
@@ -1315,9 +1185,6 @@ mod jwks_only_client {
         }
     }
 
-    /// With an assertion signed by a key from its registered JWKS — ES256 or
-    /// EdDSA, chosen by `kid` — the same client authenticates at PAR and at the
-    /// token endpoint, and can refresh with an assertion but not without one.
     #[tokio::test]
     async fn a_jwks_only_client_authenticates_with_its_jwks() {
         for key in [ClientKey::es256(), ClientKey::eddsa()] {
@@ -1387,7 +1254,6 @@ mod jwks_only_client {
         }
     }
 
-    /// An assertion signed by a key the client did not register is refused.
     #[tokio::test]
     async fn an_assertion_signed_by_an_unregistered_key_is_refused() {
         let env = env().await;

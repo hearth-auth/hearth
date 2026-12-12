@@ -1,9 +1,3 @@
-//! Minimal WebAuthn test authenticator shared by the integration tests.
-//!
-//! Builds bit-accurate mock authenticator responses (CBOR attestation objects,
-//! signed assertions) using ring for P-256 key generation/signing and ciborium
-//! for CBOR encoding. Include it with
-//! `#[path = "common/webauthn_helper.rs"] mod webauthn_helper;`.
 #![allow(dead_code)]
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,7 +5,6 @@ use base64::Engine as _;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
-/// COSE algorithm identifier for ES256.
 const COSE_ALG_ES256: i64 = -7;
 
 pub struct TestAuthenticator {
@@ -20,22 +13,15 @@ pub struct TestAuthenticator {
     rp_id: String,
 }
 
-/// Builds authenticator data (37 bytes) with a custom RP ID and no attested credential.
-///
-/// Used for RP-ID mismatch adversarial tests where the authenticator data
-/// must claim a different RP than the server expects.
 pub fn auth_data_for_rp(rp_id: &str, sign_count: u32) -> Vec<u8> {
     let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, rp_id.as_bytes());
     let mut data = Vec::new();
-    data.extend_from_slice(rp_id_hash.as_ref()); // 32-byte RP ID hash
-    data.push(0x01); // UP flag set, no AT flag
-    data.extend_from_slice(&sign_count.to_be_bytes()); // 4-byte counter
+    data.extend_from_slice(rp_id_hash.as_ref());
+    data.push(0x01);
+    data.extend_from_slice(&sign_count.to_be_bytes());
     data
 }
 
-/// Builds a `webauthn.get` clientDataJSON without signing anything.
-///
-/// Used to construct tampered CDJ payloads independently of the authenticator.
 pub fn get_client_data_json(challenge: &[u8], origin: &str) -> Vec<u8> {
     let challenge_b64 = URL_SAFE_NO_PAD.encode(challenge);
     serde_json::to_vec(&serde_json::json!({
@@ -96,8 +82,6 @@ impl TestAuthenticator {
         buf
     }
 
-    /// Builds authenticator data, optionally setting the UV (user
-    /// verified, `0x04`) flag alongside UP (user present, `0x01`).
     #[allow(clippy::cast_possible_truncation)]
     fn build_auth_data_with_uv(
         &self,
@@ -116,7 +100,7 @@ impl TestAuthenticator {
         data.extend_from_slice(&sign_count.to_be_bytes());
 
         if include_credential {
-            data.extend_from_slice(&[0u8; 16]); // AAGUID
+            data.extend_from_slice(&[0u8; 16]);
             data.extend_from_slice(&(self.credential_id.len() as u16).to_be_bytes());
             data.extend_from_slice(&self.credential_id);
             data.extend_from_slice(&self.cose_public_key());
@@ -143,8 +127,6 @@ impl TestAuthenticator {
         sig.as_ref().to_vec()
     }
 
-    /// Builds a registration response with "none" attestation, proving
-    /// user presence only.
     pub fn build_registration_response(
         &self,
         challenge: &[u8],
@@ -153,8 +135,6 @@ impl TestAuthenticator {
         self.build_registration(challenge, origin, false)
     }
 
-    /// Builds a registration response whose authenticator also proved
-    /// user verification (the UV flag).
     pub fn build_verified_registration_response(
         &self,
         challenge: &[u8],
@@ -192,8 +172,6 @@ impl TestAuthenticator {
         (client_data_json, att_bytes)
     }
 
-    /// Builds an authentication response (assertion) that proves user
-    /// presence only — a touch, with no PIN and no biometric.
     pub fn build_authentication_response(
         &self,
         challenge: &[u8],
@@ -204,8 +182,6 @@ impl TestAuthenticator {
         self.build_assertion(challenge, origin, sign_count, user_handle, false)
     }
 
-    /// Builds an assertion whose authenticator proved user verification
-    /// (the UV flag) as well as user presence.
     pub fn build_verified_authentication_response(
         &self,
         challenge: &[u8],

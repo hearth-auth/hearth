@@ -1,26 +1,11 @@
-//! A walk over the memtable does not keep the rows it passes alive (#445).
-//!
-//! The range iterator of crossbeam-skiplist 0.1.3 keeps one reference on each
-//! entry it passes and never gives it back. So a row that a walk passed was
-//! never freed when a later write replaced it (an overwrite or a delete). The
-//! cleanup sweep walks expiring rows and then deletes them, and the memtable
-//! leaked about 9 MB an hour under sign-in load.
-//!
-//! Each test writes the same rows again and again. After each write it walks
-//! the rows with one storage API, then measures the live heap.
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── Live heap of the whole process ───────────────────────────────────────────
-
-/// Live heap bytes allocated through [`LiveAllocator`].
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 
-/// A `System`-backed allocator that tracks the live heap of every thread.
 struct LiveAllocator;
 
 // SAFETY: every method forwards to `System` with the same `Layout`; the only
@@ -66,24 +51,13 @@ unsafe impl GlobalAlloc for LiveAllocator {
 #[global_allocator]
 static ALLOCATOR: LiveAllocator = LiveAllocator;
 
-// ── Workload ─────────────────────────────────────────────────────────────────
-
-/// Rows written, and then walked, in each round.
 const ROWS: usize = 2_000;
-/// A small row, as most of Hearth's rows are.
 const VALUE_BYTES: usize = 100;
-/// Entries per `put_batch`.
 const BATCH: usize = 500;
-/// Rounds of write-then-walk.
 const ROUNDS: usize = 12;
-/// Rounds before the first measurement: the first rounds size the engine's
-/// buffers.
 const WARM_UP: usize = 2;
-/// A leaked row holds about 250 bytes, so the defect leaks about 500 KB each
-/// round. The bound is a fifth of one round's leak.
 const MAX_GROWTH_BYTES: isize = 100 * 1024;
 
-/// The key range every walk covers: exactly the rows the test writes.
 const START: &[u8] = b"row:";
 const END: &[u8] = b"row;";
 
@@ -91,7 +65,6 @@ fn key(i: usize) -> Vec<u8> {
     format!("row:{i:06}").into_bytes()
 }
 
-/// An engine that keeps every write in the memtable: no flush, no compaction.
 fn open(dir: &std::path::Path) -> EmbeddedStorageEngine {
     let mut config = StorageConfig::dev(dir.to_path_buf());
     config.compaction.enabled = false;
@@ -100,17 +73,12 @@ fn open(dir: &std::path::Path) -> EmbeddedStorageEngine {
     EmbeddedStorageEngine::open(config).expect("open storage engine")
 }
 
-/// Frees the skiplist nodes that writes replaced. crossbeam-skiplist defers
-/// each free to the default epoch collector; each `flush` moves this thread's
-/// deferred frees to the collector and runs those whose epoch is past.
 fn collect_replaced_nodes() {
     for _ in 0..256 {
         crossbeam_epoch::pin().flush();
     }
 }
 
-/// Writes all rows `ROUNDS` times and walks them with `walk` after each
-/// write. Returns how much the live heap grew after the warm-up.
 fn heap_growth_with(walk: impl Fn(&EmbeddedStorageEngine, &RealmId)) -> isize {
     let dir = tempfile::tempdir().expect("tempdir");
     let engine = open(dir.path());
@@ -139,8 +107,6 @@ fn assert_no_growth(api: &str, growth: isize) {
         ROUNDS - 1 - WARM_UP,
     );
 }
-
-// ── Tests ────────────────────────────────────────────────────────────────────
 
 #[test]
 fn count_prefix_does_not_keep_the_rows_it_passes_alive() {

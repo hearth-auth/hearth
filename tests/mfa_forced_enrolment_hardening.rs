@@ -1,19 +1,3 @@
-//! 19.14 (audit 2026-08-28 §4.18#7) — forced-enrolment activation.
-//!
-//! `POST /ui/mfa-enroll-required/activate` ends in `create_session` exactly as
-//! `POST /ui/mfa-challenge` does, and carried none of the three protections its
-//! sibling has:
-//!
-//! * no CSRF double-submit check — a cross-site POST that landed on the right
-//!   code completed a stranger's forced enrolment and logged them in;
-//! * no redemption of the single-use MFA pending-cookie nonce — one captured
-//!   cookie was replayable for its whole ten-minute life;
-//! * no attempt budget — the pending TOTP secret could be guessed at line rate,
-//!   while the challenge form throttles after five misses.
-//!
-//! These tests drive the real router with `tower::ServiceExt::oneshot` and
-//! `dev_mode` **off**, because the CSRF check is deliberately relaxed in dev.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -34,8 +18,6 @@ use tower::ServiceExt as _;
 
 const COOKIE_SECRET_BYTES: [u8; 32] = [7u8; 32];
 
-/// Policy-valid credential assembled at runtime rather than written as a
-/// literal, so CodeQL's hard-coded-credential rule does not fire.
 fn password() -> String {
     ["correct-horse", "battery", "staple"].join("-")
 }
@@ -61,8 +43,6 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Builds a router over a realm with `mfa_required: true` and a password-only
-/// user, so the direct browser login lands on forced enrolment.
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -156,8 +136,6 @@ fn build_rig() -> Rig {
     }
 }
 
-// ─── cookie plumbing ────────────────────────────────────────────────────────
-
 fn set_cookie_values(resp: &Response<Body>, name: &str) -> Option<String> {
     resp.headers()
         .get_all(header::SET_COOKIE)
@@ -169,8 +147,6 @@ fn set_cookie_values(resp: &Response<Body>, name: &str) -> Option<String> {
         .map(|(_, val)| val.to_string())
 }
 
-/// The pending cookie is `user.realm.expires.return_to.nonce.mac` — plain,
-/// dot-separated, with only the MAC keyed. The nonce is field 4.
 fn nonce_from_pending(cookie_value: &str) -> String {
     cookie_value
         .split('.')
@@ -203,11 +179,6 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Fetches `/ui/login` and returns its `(csrf_cookie, csrf_field)` pair.
-///
-/// The login form is CSRF-protected. A POST without the double-submit pair
-/// re-renders the page with `422` and no inline error, which is
-/// indistinguishable from a rejected password unless you build the pair.
 async fn login_csrf(rig: &Rig) -> (String, String) {
     let page = rig
         .app
@@ -243,8 +214,6 @@ async fn login_csrf(rig: &Rig) -> (String, String) {
     (cookie, html[start..end].to_string())
 }
 
-/// Where a sign-in POST sends the browser: the target of the continue page's
-/// `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn continue_target(resp: &Response<Body>) -> Option<String> {
     resp.headers()
         .get(header::REFRESH)
@@ -253,7 +222,6 @@ fn continue_target(resp: &Response<Body>) -> Option<String> {
         .map(|(_, url)| url.to_string())
 }
 
-/// Logs in with the password and returns the MFA pending cookie value.
 async fn login_to_forced_enrolment(rig: &Rig) -> String {
     let (csrf_cookie, csrf_field) = login_csrf(rig).await;
     let resp = rig
@@ -273,7 +241,6 @@ async fn login_to_forced_enrolment(rig: &Rig) -> String {
         )
         .await
         .expect("login");
-    // A sign-in POST ends on the continue page (`form-action-safe-sign-in`).
     assert_eq!(
         resp.status(),
         StatusCode::OK,
@@ -287,7 +254,6 @@ async fn login_to_forced_enrolment(rig: &Rig) -> String {
     set_cookie_values(&resp, MFA_PENDING_COOKIE).expect("login issues a pending cookie")
 }
 
-/// Fetches the forced-enrolment page and returns `(csrf_value, totp_secret)`.
 async fn open_enrolment_page(rig: &Rig, pending: &str) -> (String, String) {
     let resp = rig
         .app
@@ -311,15 +277,10 @@ async fn open_enrolment_page(rig: &Rig, pending: &str) -> (String, String) {
         html.contains(r#"name="_csrf""#),
         "the activation form must carry the CSRF token the POST now demands"
     );
-    // The page just ran a fresh enrolment; read the pending secret back out of
-    // the engine rather than scraping the QR code.
     let secret = secret_for_user(rig);
     (csrf, secret)
 }
 
-/// Re-reads the user's pending TOTP secret by starting the same enrolment the
-/// page started. `enroll_totp` is idempotent for a not-yet-enabled factor and
-/// returns the live secret.
 fn secret_for_user(rig: &Rig) -> String {
     rig.identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
@@ -328,8 +289,6 @@ fn secret_for_user(rig: &Rig) -> String {
         .clone()
 }
 
-/// Posts the activation form. `csrf` of `None` omits both the cookie and the
-/// hidden field, which is what a cross-site form can manage.
 async fn post_activate(rig: &Rig, pending: &str, csrf: Option<&str>, code: &str) -> Response<Body> {
     let mut cookies = format!("{MFA_PENDING_COOKIE}={pending}");
     let mut body = format!("code={code}");
@@ -353,10 +312,6 @@ async fn post_activate(rig: &Rig, pending: &str, csrf: Option<&str>, code: &str)
         .expect("activate")
 }
 
-// ─── the three protections ──────────────────────────────────────────────────
-
-/// Control: with the CSRF token present, a correct code activates and issues a
-/// session cookie. Every rejection below is measured against this.
 #[tokio::test]
 async fn activation_with_csrf_and_a_valid_code_creates_a_session() {
     let rig = build_rig();
@@ -385,8 +340,6 @@ async fn activation_with_csrf_and_a_valid_code_creates_a_session() {
     );
 }
 
-/// §4.18#7, part 1: the same request without a CSRF token must be refused,
-/// even though the code is correct.
 #[tokio::test]
 async fn activation_without_a_csrf_token_is_refused() {
     let rig = build_rig();
@@ -411,9 +364,6 @@ async fn activation_without_a_csrf_token_is_refused() {
     );
 }
 
-/// §4.18#7, part 1b: a CSRF token that does not match the cookie is no better
-/// than none — this is what an attacker who can set a cookie but not read one
-/// would try.
 #[tokio::test]
 async fn activation_with_a_mismatched_csrf_token_is_refused() {
     let rig = build_rig();
@@ -445,9 +395,6 @@ async fn activation_with_a_mismatched_csrf_token_is_refused() {
     );
 }
 
-/// §4.18#7, part 2: the pending-cookie nonce is single-use. Burning it out of
-/// band stands in for the first use; the activation must then refuse to mint a
-/// session even though the TOTP code is correct.
 #[tokio::test]
 async fn activation_refuses_a_pending_cookie_whose_nonce_was_already_spent() {
     let rig = build_rig();
@@ -480,8 +427,6 @@ async fn activation_refuses_a_pending_cookie_whose_nonce_was_already_spent() {
     );
 }
 
-/// §4.18#7, part 3: guessing the pending TOTP secret must run out of attempts.
-/// The engine's MFA budget is five failures, the same one `verify_totp` uses.
 #[tokio::test]
 async fn activation_throttles_repeated_wrong_codes() {
     let rig = build_rig();

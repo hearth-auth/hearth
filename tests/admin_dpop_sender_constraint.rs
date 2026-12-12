@@ -1,20 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Task 18.18 (audit 2026-08-28 §4.19#8) — the DPoP sender-constraint
-//! (RFC 9449 §7.2) MUST be enforced on the administrative surface.
-//!
-//! `extract_admin_auth` and SCIM's `authenticate` both validated the bearer token's signature, realm and permissions and never
-//! looked at `cnf`. A DPoP-bound admin token — one whose holder proved
-//! possession of a private key at issuance — was therefore replayable as a
-//! plain `Bearer` for every admin read and write, which is precisely the attack
-//! the binding exists to stop. The resource endpoints under `/oauth` have
-//! enforced it since HEA-2031 through `enforce_dpop_binding`; the admin surface
-//! simply never called it.
-//!
-//! Regression contract:
-//!   * `/admin/*` — bound token, no proof → 401 `invalid_token` naming DPoP;
-//!     bound token **with** a valid proof → passes the layer (the fix is not a
-//!     blanket reject); an unbound admin token is untouched.
-//!   * `/scim/v2/*` — same rejection.
 
 mod common;
 
@@ -38,11 +22,8 @@ use tower::ServiceExt as _;
 const REDIRECT_URI: &str = "https://example.com/callback";
 const PKCE_VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567";
 
-// ── DPoP key + proof helpers (mirrors tests/dpop.rs) ────────────────────────
-
 struct DPopKey {
     key_pair: EcdsaKeyPair,
-    /// Public key bytes: `0x04 || x(32) || y(32)`
     pub_bytes: Vec<u8>,
 }
 
@@ -68,7 +49,6 @@ impl DPopKey {
         serde_json::json!({"crv":"P-256","kty":"EC","x":x_b64,"y":y_b64})
     }
 
-    /// RFC 7638 JWK thumbprint (base64url(SHA-256(canonical JWK))).
     fn thumbprint(&self) -> String {
         let jwk_str = serde_json::to_string(&self.public_jwk_json()).unwrap();
         let digest = ring::digest::digest(&ring::digest::SHA256, jwk_str.as_bytes());
@@ -81,8 +61,6 @@ impl DPopKey {
     }
 }
 
-/// Builds a resource-server DPoP proof including the `ath` claim required by
-/// RFC 9449 §4.2.
 #[allow(clippy::similar_names)]
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     let jwk = key.public_jwk_json();
@@ -105,8 +83,6 @@ fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &
     format!("{header_b64}.{claims_b64}.{}", b64.encode(&sig))
 }
 
-// ── Fixture ─────────────────────────────────────────────────────────────────
-
 fn pkce_challenge() -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_ref())
@@ -124,9 +100,7 @@ fn decode_claims_json(token: &str) -> serde_json::Value {
 struct Fixture {
     harness: common::TestHarness,
     realm: RealmId,
-    /// A DPoP-bound access token (`cnf.jkt` present).
     bound_token: String,
-    /// An ordinary, unbound admin token — must keep working.
     unbound_admin_token: String,
     dpop_key: DPopKey,
     issuer: String,
@@ -160,7 +134,6 @@ async fn setup() -> Fixture {
     let jkt = dpop_key.thumbprint();
     let bound_token = mint_bound_token(&harness, &realm, user.id(), client.client_id(), &jkt);
 
-    // Precondition: without a real cnf.jkt the negative tests pass vacuously.
     let claims = decode_claims_json(&bound_token);
     assert_eq!(
         claims["cnf"]["jkt"].as_str(),
@@ -252,9 +225,6 @@ fn mint_bound_token(
         .to_string()
 }
 
-/// An ordinary session-issued token for a user holding the seeded
-/// `hearth.admin` role — the control that proves the new layer does not break
-/// unbound admin auth.
 fn mint_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 
@@ -294,7 +264,6 @@ fn app(f: &Fixture) -> axum::Router {
     )))
 }
 
-/// Asserts the response is the DPoP layer's rejection, not an unrelated 401.
 async fn assert_dpop_rejected(resp: axum::response::Response, what: &str) {
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
@@ -325,8 +294,6 @@ fn get(uri: &str, token: &str, realm: &RealmId, proof: Option<&str>) -> Request<
     builder.body(Body::empty()).unwrap()
 }
 
-// ── /admin ───────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn admin_rejects_bound_token_replayed_as_plain_bearer() {
     let f = setup().await;
@@ -347,9 +314,6 @@ async fn admin_accepts_bound_token_with_a_valid_proof() {
         .await
         .unwrap();
 
-    // The subject is not an admin, so the handler answers 403 — which is the
-    // point: the request got *past* the sender-constraint layer. A blanket
-    // reject would have produced the 401 the previous test asserts.
     assert_ne!(
         resp.status(),
         StatusCode::UNAUTHORIZED,
@@ -378,8 +342,6 @@ async fn admin_still_accepts_an_unbound_admin_token() {
     );
 }
 
-// ── SCIM ─────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn scim_rejects_bound_token_replayed_as_plain_bearer() {
     let f = setup().await;
@@ -390,7 +352,6 @@ async fn scim_rejects_bound_token_replayed_as_plain_bearer() {
     assert_dpop_rejected(resp, "GET /scim/v2/Users").await;
 }
 
-/// The URL name of the fixture realm, for the `/realms/{realm_name}` mounts.
 fn realm_name(f: &Fixture) -> String {
     f.harness
         .identity()
@@ -401,11 +362,6 @@ fn realm_name(f: &Fixture) -> String {
         .to_string()
 }
 
-/// A realm-path SCIM request names its realm in the path and sends no
-/// `X-Realm-ID`. The DPoP layer reads the realm from that header, so the realm
-/// path must set it before the layer runs. Otherwise the layer would find no
-/// realm, pass the request through, and a bound token would replay as a
-/// plain Bearer.
 fn realm_path_get(uri: &str, token: &str, proof: Option<&str>) -> Request<Body> {
     let mut builder = Request::builder()
         .method("GET")
@@ -432,7 +388,6 @@ async fn scim_realm_path_rejects_bound_token_replayed_as_plain_bearer() {
 async fn scim_realm_path_accepts_bound_token_with_a_valid_proof() {
     let f = setup().await;
     let uri = format!("/realms/{}/scim/v2/Users", realm_name(&f));
-    // The proof signs the path the client used, realm prefix included.
     let htu = format!("{}{uri}", f.issuer);
     let proof = make_resource_dpop_proof(&f.dpop_key, "GET", &htu, &f.bound_token);
     let resp = app(&f)
@@ -440,8 +395,6 @@ async fn scim_realm_path_accepts_bound_token_with_a_valid_proof() {
         .await
         .unwrap();
 
-    // The subject holds no admin permission, so SCIM's admin-token fallback
-    // answers 403: the request got past the sender-constraint layer.
     assert_eq!(
         resp.status(),
         StatusCode::FORBIDDEN,
@@ -449,25 +402,6 @@ async fn scim_realm_path_accepts_bound_token_with_a_valid_proof() {
     );
 }
 
-// ── Task 25.17 — the admin surface outside the `/admin` and `/scim/v2` nests ──
-//
-// 18.18 mounted `enforce_admin_dpop` with `route_layer` on exactly two routers:
-// the `/admin` nest and the `/scim/v2` nest. Every *other* handler that
-// authenticates through `extract_admin_auth` was left behind, and there are
-// five files' worth of them merged at the router root rather than nested:
-// `users.rs` (`POST /users`), `oauth.rs` (`POST /clients`), `agents.rs`,
-// `approval.rs` and `advanced.rs`. A stolen `cnf`-bound admin token was still
-// replayable as a plain `Bearer` against all of them — the same defect 18.18
-// closed one nest at a time.
-//
-// `tool_invocation.rs` is deliberately NOT in this list. It reaches the same
-// token through `extract_bearer_token` and already calls `validate_dpop_if_bound`
-// itself, so layering the guard over it would validate the proof twice and the
-// second call would burn the first's `jti` in the replay cache — turning a
-// correct request into a false `invalid_token`.
-
-/// Every route outside the two nests whose handler calls `extract_admin_auth`,
-/// as `(method, uri, body)`.
 const NON_NESTED_ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/users"),
     ("POST", "/clients"),
@@ -476,10 +410,6 @@ const NON_NESTED_ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/aats"),
 ];
 
-/// Builds the router with the three agent capabilities on, so the `agents.rs`,
-/// `approval.rs` and `advanced.rs` routers are actually registered. With the
-/// defaults they are absent from the table and every assertion below would
-/// measure a 404 instead of the guard.
 fn app_with_agent_capabilities(f: &Fixture) -> axum::Router {
     router(Arc::new(
         AppState::new(
@@ -512,12 +442,6 @@ fn admin_req(
     builder.body(Body::from("{}")).unwrap()
 }
 
-/// Asserts the response is *not* the DPoP layer's rejection.
-///
-/// Deliberately weaker than asserting a specific success status: these handlers
-/// answer 403 (no permission) or 422 (empty body) once past the layer, and the
-/// only thing under test is that the sender-constraint guard let the request
-/// through.
 async fn assert_not_dpop_rejected(resp: axum::response::Response, what: &str) {
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();

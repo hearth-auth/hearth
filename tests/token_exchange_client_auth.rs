@@ -1,10 +1,3 @@
-//! M2 — Token-exchange grant requires client authentication (RFC 8693 §2.1).
-//!
-//! Tests that the `urn:ietf:params:oauth:grant-type:token-exchange` grant at the
-//! HTTP layer rejects requests that do not authenticate the client, and that the
-//! `act.sub` claim in the issued token derives from the authenticated client
-//! identity rather than the unauthenticated body `client_id`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -72,7 +65,6 @@ async fn setup_realm_and_client(
     )
 }
 
-/// Issues a subject token (real Ed25519-signed access token) for the given user.
 fn make_subject_token(
     h: &common::TestHarness,
     realm_id_str: &str,
@@ -102,7 +94,6 @@ fn make_subject_token(
         .to_string()
 }
 
-// M2-01: Token exchange without any client credentials → 401 invalid_client.
 #[tokio::test]
 async fn m2_01_token_exchange_without_client_auth_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -111,7 +102,6 @@ async fn m2_01_token_exchange_without_client_auth_is_rejected() {
 
     let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
 
-    // No client_secret supplied.
     let body = serde_json::json!({
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
         "client_id": &client_id,
@@ -140,10 +130,6 @@ async fn m2_01_token_exchange_without_client_auth_is_rejected() {
 
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // The 401 must carry the RFC 6749 §5.2 registered `invalid_client` code
-    // (HEA-1847). The token-exchange client-auth path previously emitted the
-    // non-registered human string "invalid client credentials"; it now matches
-    // the code/refresh arms so strict OAuth clients recognize the failure.
     assert_eq!(
         json["error"].as_str(),
         Some("invalid_client"),
@@ -151,7 +137,6 @@ async fn m2_01_token_exchange_without_client_auth_is_rejected() {
     );
 }
 
-// M2-02: Token exchange with wrong client secret → 401.
 #[tokio::test]
 async fn m2_02_token_exchange_with_wrong_secret_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -188,7 +173,6 @@ async fn m2_02_token_exchange_with_wrong_secret_is_rejected() {
     );
 }
 
-// M2-03: Token exchange with correct credentials → 200, act.sub is the authenticated client.
 #[tokio::test]
 async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -231,7 +215,6 @@ async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
         .as_str()
         .expect("access_token must be present");
 
-    // Decode the issued token and verify act.sub is the authenticated client.
     let parts: Vec<&str> = access_token.splitn(3, '.').collect();
     assert_eq!(parts.len(), 3);
     let claims_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -239,7 +222,6 @@ async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
         .expect("decode claims");
     let claims: serde_json::Value = serde_json::from_slice(&claims_bytes).expect("parse claims");
 
-    // act.sub must match the authenticated client_id UUID string.
     let act_sub = claims["act"]["sub"]
         .as_str()
         .expect("act.sub must be present in issued token");
@@ -249,7 +231,6 @@ async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
     );
 }
 
-// M2-04: Token exchange via HTTP Basic Auth also works correctly.
 #[tokio::test]
 async fn m2_04_token_exchange_via_basic_auth_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -291,8 +272,6 @@ async fn m2_04_token_exchange_via_basic_auth_succeeds() {
         "token-exchange with HTTP Basic Auth must succeed"
     );
 
-    // The issued token must bind the actor to the *Basic-Auth-authenticated* client,
-    // proving the credentials were actually consumed (not just a 200 shell).
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let access_token = json["access_token"]

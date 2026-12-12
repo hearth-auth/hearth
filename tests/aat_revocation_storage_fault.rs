@@ -1,17 +1,3 @@
-//! A-4 / task 26.14 — the AAT revocation blocklist must fail **closed**.
-//!
-//! `parse_and_validate_aat` walks `claims.aat_chain` and asks storage whether
-//! each JTI carries an `aat:rev:` tombstone. The pre-fix loop was
-//! `if let Ok(Some(_)) = self.storage.get(…)`, which put a storage `Err` in the
-//! same branch as "absent" and accepted the token. The fix `?`-propagates the
-//! read; this file is the proof that it does, which the audit could not supply
-//! because it looked only at `FaultFs` (which sits under the filesystem, not
-//! under the `StorageEngine` trait the engine actually calls).
-//!
-//! The wrapper below fails **only** reads of the `aat:rev:` key family, so a
-//! green control case on the same fixture rules out the vacuous reading where
-//! the token is refused for some unrelated reason.
-
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,11 +14,8 @@ use hearth::storage::{
     EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
 };
 
-/// The `aat:rev:` key prefix, mirroring `identity::keys::AAT_REVOKED_JTI_PREFIX`
-/// (crate-private, so the literal is restated here).
 const AAT_REVOKED_PREFIX: &[u8] = b"aat:rev:";
 
-/// Fails `get()` for the AAT revocation blocklist only, once armed.
 struct RevocationReadFaultEngine {
     inner: Arc<EmbeddedStorageEngine>,
     armed: Arc<AtomicBool>,
@@ -78,7 +61,6 @@ impl StorageEngine for RevocationReadFaultEngine {
     }
 }
 
-/// A live AAT plus the switch that breaks its revocation lookup.
 struct Fixture {
     identity: Arc<dyn IdentityEngine>,
     realm: RealmId,
@@ -180,8 +162,6 @@ fn build_fixture() -> Fixture {
     }
 }
 
-/// Control: with the fault disarmed the very same AAT validates. Without this
-/// the fault case below could pass for any reason at all.
 #[tokio::test]
 async fn aat_validates_when_the_revocation_blocklist_is_readable() {
     let fx = build_fixture();
@@ -190,9 +170,6 @@ async fn aat_validates_when_the_revocation_blocklist_is_readable() {
         .expect("a live AAT must validate when the blocklist read succeeds");
 }
 
-/// The defect: a failed revocation-blocklist read must not be treated as
-/// "not revoked". An I/O fault has to fail the validation, not wave the token
-/// through.
 #[tokio::test]
 async fn aat_validation_fails_closed_when_the_revocation_read_errors() {
     let fx = build_fixture();
@@ -208,9 +185,6 @@ async fn aat_validation_fails_closed_when_the_revocation_read_errors() {
     );
 }
 
-/// The same fail-closed rule must hold on the derivation path: `derive_aat`
-/// funnels through the same validator, so a broken blocklist must not let a
-/// fresh child be minted from a parent whose revocation status is unknown.
 #[tokio::test]
 async fn aat_derivation_fails_closed_when_the_revocation_read_errors() {
     use hearth::identity::DeriveAatRequest;

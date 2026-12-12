@@ -1,16 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 2026-09-28 B3 — the device approval page approved a device on the
-//! strength of the user code alone.
-//!
-//! `/ui/device` rendered a code box and nothing else: no client name, no
-//! logo, no scopes. Submitting a code approved it at once and ran no consent.
-//! An attacker who started a device flow for any client could send a victim
-//! the user code ("enter this at /ui/device") and collect the victim's tokens.
-//!
-//! Entering a code now shows which application is asking and for which
-//! scopes; the device is approved only on an explicit Approve, which records
-//! the user's consent for a client that requires it (the same record the
-//! browser consent screen writes). Deny approves nothing.
 
 mod common;
 
@@ -48,7 +36,6 @@ fn rig() -> Rig {
     rig_with_proof(MfaProof::None)
 }
 
-/// A rig whose UI session recorded `mfa_proof` at sign-in.
 fn rig_with_proof(mfa_proof: MfaProof) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -141,13 +128,10 @@ fn rig_with_proof(mfa_proof: MfaProof) -> Rig {
 }
 
 impl Rig {
-    /// Registers a third-party device client and starts a flow for
-    /// `openid profile`; returns `(client, device_code, user_code)`.
     fn start(&self) -> (ClientId, String, String) {
         self.start_for(None)
     }
 
-    /// [`Self::start`] with the client's `mfa_required` set.
     fn start_for(&self, mfa_required: Option<bool>) -> (ClientId, String, String) {
         let client = self
             .state
@@ -207,7 +191,6 @@ impl Rig {
         (status, location, String::from_utf8_lossy(&body).to_string())
     }
 
-    /// Whether the device may now collect tokens.
     fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
         self.state
             .identity
@@ -315,8 +298,6 @@ async fn denying_a_device_approves_nothing() {
     );
 }
 
-// ─── GA audit B5 on the device path: the factor the session PROVED ──────────
-
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -334,8 +315,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Enrols TOTP for the rig's user AFTER its session was opened, so the
-/// session proves nothing while the account now holds a factor.
 fn enrol_totp_after_sign_in(rig: &Rig) {
     let enrollment = rig
         .state
@@ -356,10 +335,6 @@ fn enrol_totp_after_sign_in(rig: &Rig) {
         .expect("verify_totp_enrollment");
 }
 
-/// A device client that sets `mfa_required` must not be approved from a
-/// session that proved no factor, the rule the browser authorize path
-/// applies (`authorize_gate::mfa_use_gate`): the session is ended so the
-/// user signs in again with the factor.
 #[tokio::test]
 async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session() {
     let rig = rig_with_proof(MfaProof::None);
@@ -381,7 +356,6 @@ async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session(
     );
 }
 
-/// The control: a session that proved a factor approves the same client.
 #[tokio::test]
 async fn an_mfa_required_device_client_is_approved_from_a_proved_session() {
     let rig = rig_with_proof(MfaProof::Proved);
@@ -396,12 +370,7 @@ async fn an_mfa_required_device_client_is_approved_from_a_proved_session() {
         .expect("a proved session approves the MFA-required client");
 }
 
-// ── GA audit round 3, D-7: the device token session records the approving
-// session's proof, not `Inherited` ─────────────────────────────────────────
-
 impl Rig {
-    /// Approves `user_code` through `/ui/device` and polls the device's
-    /// tokens; returns the `mfa_proof` of the session the tokens name.
     async fn approved_device_session_proof(
         &self,
         client: &ClientId,

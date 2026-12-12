@@ -1,18 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! SCIM auth-parity regression test.
-//!
-//! Every SCIM 2.0 route exposed at `/scim/v2/*` MUST share the same admin
-//! authentication contract: anonymous requests are rejected with 401, and
-//! a valid realm admin JWT is accepted. This is a regression test for the
-//! defect fixed in commit `f4c3f7f`, where the three discovery endpoints
-//! (`ServiceProviderConfig`, `ResourceTypes`, `Schemas`) drifted to a
-//! different auth path than the user/group handlers.
-//!
-//! The test is table-driven: every SCIM route is enumerated in the
-//! `SCIM_ROUTES` array, and a constant guard asserts the expected route
-//! count. Adding a new route to `src/protocol/scim/mod.rs` will leave
-//! `SCIM_ROUTE_COUNT` stale, forcing the author to add an explicit row
-//! here and re-audit the auth surface.
 
 mod common;
 
@@ -32,27 +18,13 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde_json::json;
 use tower::ServiceExt;
 
-/// Total number of SCIM `(method, path)` routes mounted by
-/// `src/protocol/scim/mod.rs::router`.
-///
-/// If a route is added or removed, update this constant *and* extend
-/// `SCIM_ROUTES` below so the auth-parity invariant is enforced on the
-/// new surface.
 const SCIM_ROUTE_COUNT: usize = 15;
 
-/// Body kinds for routes that consume a JSON payload. Axum's `Json<T>`
-/// extractor runs before the handler body, so anonymous probes still need
-/// a body that parses as `T` — otherwise the request 422s before the
-/// auth check runs and the test asserts the wrong thing.
 #[derive(Copy, Clone)]
 enum Payload {
-    /// Empty body (`GET` / `DELETE`).
     None,
-    /// Minimal valid `ScimUser` JSON.
     User,
-    /// Minimal valid `ScimGroup` JSON.
     Group,
-    /// Minimal valid SCIM PATCH op envelope.
     Patch,
 }
 
@@ -63,10 +35,7 @@ struct ScimRoute {
     payload: Payload,
 }
 
-/// Every SCIM route mounted under `/scim/v2`. Auth contract MUST be
-/// identical for every entry.
 const SCIM_ROUTES: &[ScimRoute] = &[
-    // Discovery (RFC 7644 §4).
     ScimRoute {
         method: "GET",
         path: "/scim/v2/ServiceProviderConfig",
@@ -82,7 +51,6 @@ const SCIM_ROUTES: &[ScimRoute] = &[
         path: "/scim/v2/Schemas",
         payload: Payload::None,
     },
-    // Users.
     ScimRoute {
         method: "POST",
         path: "/scim/v2/Users",
@@ -113,7 +81,6 @@ const SCIM_ROUTES: &[ScimRoute] = &[
         path: "/scim/v2/Users/probe-id",
         payload: Payload::None,
     },
-    // Groups.
     ScimRoute {
         method: "POST",
         path: "/scim/v2/Groups",
@@ -173,10 +140,6 @@ fn payload_body(payload: Payload) -> Body {
     }
 }
 
-// ============================================================
-// Rig — mirrors tests/scim.rs to keep wiring in one place.
-// ============================================================
-
 struct Rig {
     app: axum::Router,
     identity: Arc<EmbeddedIdentityEngine>,
@@ -221,7 +184,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// Provision a realm with an admin user and return `(realm_id, admin JWT)`.
 fn setup_admin(rig: &Rig) -> (RealmId, String) {
     let realm = rig
         .identity
@@ -288,20 +250,10 @@ fn build_request(route: &ScimRoute, realm: &RealmId, auth_header: Option<&str>) 
 async fn status(app: &axum::Router, req: Request<Body>) -> StatusCode {
     let resp = app.clone().oneshot(req).await.expect("request");
     let s = resp.status();
-    // Drain the body so the response future fully resolves — keeps the
-    // assertion failure messages clean if something hangs.
     let _ = to_bytes(resp.into_body(), usize::MAX).await;
     s
 }
 
-// ============================================================
-// Tests.
-// ============================================================
-
-/// Guard rail: keep `SCIM_ROUTES` in sync with `router()` in
-/// `src/protocol/scim/mod.rs`. A failure here means a route was added or
-/// removed without updating this table — fix the table, audit the new
-/// route's auth, then bump `SCIM_ROUTE_COUNT`.
 #[test]
 fn scim_route_table_is_complete() {
     assert_eq!(
@@ -314,10 +266,6 @@ fn scim_route_table_is_complete() {
     );
 }
 
-/// Every SCIM route MUST reject a request with no `Authorization` header.
-/// The previous behavior of the discovery endpoints leaked their own
-/// "SCIM bearer-token" auth path that returned different status codes —
-/// this test forces every route through the admin-JWT contract.
 #[tokio::test]
 async fn every_scim_route_rejects_anonymous_with_401() {
     let rig = build_rig();
@@ -336,9 +284,6 @@ async fn every_scim_route_rejects_anonymous_with_401() {
     }
 }
 
-/// Every SCIM route MUST reject a request whose bearer token is not a
-/// valid admin JWT for the realm. Catches drift toward looser per-route
-/// validators (the f4c3f7f bug class).
 #[tokio::test]
 async fn every_scim_route_rejects_garbage_bearer_with_401() {
     let rig = build_rig();
@@ -357,10 +302,6 @@ async fn every_scim_route_rejects_garbage_bearer_with_401() {
     }
 }
 
-/// Every SCIM route MUST accept a valid realm admin JWT — i.e. the auth
-/// check passes and the response is whatever the handler returns
-/// downstream (200, 201, 404, 400, …), never 401 or 403. If any route
-/// returns 401/403 here, its auth contract has diverged.
 #[tokio::test]
 async fn every_scim_route_accepts_admin_jwt() {
     let rig = build_rig();

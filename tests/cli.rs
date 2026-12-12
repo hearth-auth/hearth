@@ -1,10 +1,3 @@
-//! CLI integration tests.
-//!
-//! Tests the `hearth` binary end-to-end by spawning it as a child process
-//! and verifying behavior via HTTP requests and exit codes.
-//!
-//! Covers TEST\_SCENARIOS: CLI Tool (Integration)
-
 #[path = "common/poll.rs"]
 mod poll;
 
@@ -13,13 +6,11 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
 
-/// Finds an available TCP port by binding to port 0 and reading the assigned port.
 fn find_available_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind to port 0");
     listener.local_addr().expect("local addr").port()
 }
 
-/// Guard that kills the server process on drop for test cleanup.
 struct ServerGuard {
     child: Child,
 }
@@ -73,12 +64,10 @@ fn logged_output(dir: &Path) -> (String, String) {
     (output, tail)
 }
 
-/// Returns the path to the compiled `hearth` binary.
 fn hearth_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
 }
 
-/// Starts the hearth server in dev mode on the given port.
 fn start_server_dev(port: u16) -> ServerGuard {
     let child = Command::new(hearth_bin())
         .args(["serve", "--dev", "--port", &port.to_string()])
@@ -90,15 +79,12 @@ fn start_server_dev(port: u16) -> ServerGuard {
     ServerGuard { child }
 }
 
-/// Waits for the server to accept TCP connections, polling up to `timeout`.
 #[track_caller]
 fn wait_for_server(port: u16, timeout: Duration) {
     poll::blocking::eventually(timeout, || {
         std::net::TcpStream::connect(format!("127.0.0.1:{port}")).map(drop)
     });
 }
-
-// === TEST_SCENARIOS: hearth serve --dev starts server and accepts connections ===
 
 #[tokio::test]
 async fn serve_dev_starts_and_accepts_connections() {
@@ -107,7 +93,6 @@ async fn serve_dev_starts_and_accepts_connections() {
 
     wait_for_server(port, Duration::from_secs(10));
 
-    // Verify a health endpoint responds
     let client = reqwest::Client::new();
     let resp = client
         .get(format!("http://127.0.0.1:{port}/health"))
@@ -153,10 +138,6 @@ async fn serve_dev_exposes_jwks() {
     wait_for_server(port, Duration::from_secs(10));
 
     let client = reqwest::Client::new();
-    // /jwks blocks until the dev-mode signing keys (RSA/EC) are minted, which
-    // observably takes >5s on cold CI runners — the sibling /.well-known/openid-configuration
-    // test only returns precomputed metadata, so 5s is fine there. Use a longer per-request
-    // budget here to absorb cold-runner key-generation variance.
     let resp = client
         .get(format!("http://127.0.0.1:{port}/jwks"))
         .timeout(Duration::from_secs(30))
@@ -169,15 +150,12 @@ async fn serve_dev_exposes_jwks() {
     assert!(body.get("keys").is_some(), "JWKS should have keys array");
 }
 
-/// The value of the unlabelled series `name` in a Prometheus text scrape.
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 fn scraped_value(body: &str, name: &str) -> Option<f64> {
     body.lines()
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
 }
 
-/// #445: a running server exports its allocator's memory on `/metrics`, so a
-/// memory soak can tell live heap apart from memory the allocator keeps.
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 #[tokio::test]
 async fn serve_dev_exports_the_allocator_memory_on_metrics() {
@@ -213,7 +191,6 @@ async fn serve_dev_exports_the_allocator_memory_on_metrics() {
     let resident = read("hearth_allocator_resident_bytes");
     let metadata = read("hearth_allocator_metadata_bytes");
     read("hearth_allocator_retained_bytes");
-    // jemalloc counts the bytes in its thread caches as allocated.
     let tcache = read("hearth_allocator_tcache_bytes");
     assert!(
         allocated > 0.0 && allocated <= active && active < resident && metadata > 0.0,
@@ -224,8 +201,6 @@ async fn serve_dev_exports_the_allocator_memory_on_metrics() {
         "tcache {tcache} above allocated {allocated}"
     );
 }
-
-// === TEST_SCENARIOS: CLI exits with appropriate non-zero error codes ===
 
 #[test]
 fn cli_no_subcommand_exits_with_error() {
@@ -278,11 +253,6 @@ fn cli_serve_missing_config_file_exits_with_error() {
     );
 }
 
-// === TEST_SCENARIOS: cluster init failure is fatal ===
-
-/// A config with a `cluster:` section pointing at unreachable peers must cause
-/// `hearth serve` to exit non-zero rather than silently degrading to single-node
-/// mode (HEA-2108).
 #[test]
 fn serve_cluster_init_failure_is_fatal() {
     use std::io::Write;
@@ -290,8 +260,6 @@ fn serve_cluster_init_failure_is_fatal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("hearth.yaml");
 
-    // Minimal cluster config: node_id + peer_address + unreachable peer + dummy
-    // TLS paths (files do not exist — ClusterEngine::init will fail reading them).
     let cfg_yaml = r#"
 cluster:
   node_id: 1
@@ -309,7 +277,6 @@ cluster:
         .write_all(cfg_yaml.as_bytes())
         .expect("write config");
 
-    // Use --dev so no real storage/email/key setup is needed.
     let output = Command::new(hearth_bin())
         .args([
             "serve",
@@ -326,9 +293,6 @@ cluster:
          stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The report is a log line on stdout. This used to read stderr only, and
-    // the config said `node_id:` for a peer's `id:`, so the test passed on
-    // the YAML parse error and never reached cluster init.
     let all = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -340,8 +304,6 @@ cluster:
     );
 }
 
-/// Writes a CA and one `127.0.0.1` leaf into `dir` as `ca.crt`, `node.crt`
-/// and `node.key`, for the peer mTLS paths of a cluster config.
 fn write_peer_tls(dir: &std::path::Path) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -350,7 +312,6 @@ fn write_peer_tls(dir: &std::path::Path) {
     let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
     let mut leaf_params =
         rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).expect("leaf params");
-    // Node 1's certificate names its node ID (URI SAN).
     leaf_params.subject_alt_names.push(rcgen::SanType::URI(
         rcgen::Ia5String::try_from("urn:hearth:node:1").expect("node uri"),
     ));
@@ -362,10 +323,6 @@ fn write_peer_tls(dir: &std::path::Path) {
     std::fs::write(dir.join("node.key"), leaf_key.serialize_pem()).expect("write key");
 }
 
-/// The peer server binds `cluster.peer_address` at start-up. When it could
-/// not (here: the port is taken), it used to fail inside a spawned task:
-/// one ERROR line, and the node went on running without a peer server, so
-/// it could never join a cluster. `serve` must exit instead.
 #[test]
 fn serve_exits_when_the_peer_server_cannot_bind() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -410,7 +367,6 @@ fn serve_exits_when_the_peer_server_cannot_bind() {
             .ok_or(StillRunning(dir.path()))
     });
     drop(taken);
-    // Logs go to stdout, the start-up fatal report to stderr: read both.
     let (output, tail) = logged_output(dir.path());
     assert!(
         !status.success(),
@@ -422,11 +378,6 @@ fn serve_exits_when_the_peer_server_cannot_bind() {
     );
 }
 
-/// Cluster mode is experimental (docs/dev/CONSISTENCY.md G1–G9) and used to
-/// start with only a warning. A `cluster:` section without
-/// `experimental_opt_in: true` must stop `serve` with an error that names the
-/// key (#650). Everything else in the config is valid, so before the fix the
-/// node started and kept running.
 #[test]
 fn serve_refuses_cluster_mode_without_the_experimental_opt_in() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -479,8 +430,6 @@ fn serve_refuses_cluster_mode_without_the_experimental_opt_in() {
     );
 }
 
-// === TEST_SCENARIOS: CLI management commands ===
-
 #[test]
 fn cli_realm_create_generates_uuid() {
     let output = Command::new(hearth_bin())
@@ -495,7 +444,6 @@ fn cli_realm_create_generates_uuid() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // Should output valid JSON with a realm_id UUID
     let body: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("realm create output should be JSON");
     let realm_id = body["realm_id"].as_str().expect("should have realm_id");
@@ -505,12 +453,6 @@ fn cli_realm_create_generates_uuid() {
     );
 }
 
-// === `serve --dev` on a binary built without the `dev-endpoints` feature ===
-
-/// `dev-endpoints` is not a default feature, so `cargo build` yields a binary
-/// whose `--dev` mode has no `/admin/bootstrap`. The server must say so at
-/// startup and name the fix, rather than leaving the operator to discover a
-/// bare `404` from the first step of every dev recipe.
 #[cfg(not(feature = "dev-endpoints"))]
 #[test]
 fn serve_dev_without_dev_endpoints_feature_says_bootstrap_is_unavailable() {
@@ -541,9 +483,6 @@ async fn cli_app_create_against_running_server() {
 
     wait_for_server(port, Duration::from_secs(10));
 
-    // Client registration is a privileged operation (HEA-1750): mint an admin
-    // token + realm via the dev-only bootstrap endpoint. The target realm is
-    // derived from the token, so we register under the bootstrap realm.
     let client = reqwest::Client::new();
     let boot: serde_json::Value = client
         .post(format!("http://127.0.0.1:{port}/admin/bootstrap"))
@@ -560,7 +499,6 @@ async fn cli_app_create_against_running_server() {
         .expect("access_token")
         .to_string();
 
-    // Register an app (OAuth client) via CLI
     let output = Command::new(hearth_bin())
         .args([
             "app",
@@ -599,17 +537,6 @@ async fn cli_app_create_against_running_server() {
     );
 }
 
-// === TEST_SCENARIOS: CLI config + completions subcommands (HEA-1836) ===
-//
-// These cover the deterministic, no-storage subcommands that previously had no
-// integration coverage: `completions <shell>`, `config example`, and
-// `config validate` (both the accept and reject paths). The storage/server
-// backed subcommands (`migrate`, `backup`, `rbac orphans`, `config reload`)
-// remain follow-up work — they need a seeded data dir or a running process.
-
-/// Writes `content` to a uniquely-named temp file and returns its path.
-/// The caller is responsible for the file living long enough for the child
-/// process to read it; callers keep it around and let the OS reclaim temp.
 fn write_temp_config(tag: &str, content: &str) -> std::path::PathBuf {
     let mut path = std::env::temp_dir();
     let pid = std::process::id();
@@ -678,10 +605,6 @@ fn cli_config_example_prints_yaml() {
 
 #[test]
 fn cli_config_validate_accepts_valid_file() {
-    // `dev_mode` may no longer be set in a config file — `hearth serve --dev`
-    // is the only way to reach dev mode (audit 2026-08-28 §4.7#3), and the
-    // validator refuses the key outright. So this fixture is a minimal but
-    // genuinely valid PRODUCTION config instead.
     let path = write_temp_config(
         "valid",
         concat!(
@@ -715,8 +638,6 @@ fn cli_config_validate_accepts_valid_file() {
 
 #[test]
 fn cli_config_validate_rejects_invalid_file() {
-    // port 0 is out of range (and, in non-dev mode, data_dir is required) — the
-    // validator must collect at least one issue and exit non-zero.
     let path = write_temp_config("invalid", "server:\n  port: 0\n");
     let output = Command::new(hearth_bin())
         .args(["config", "validate"])
@@ -735,12 +656,6 @@ fn cli_config_validate_rejects_invalid_file() {
     );
 }
 
-// ===== §4.9#8, §4.14#6: the backup CLI family must say what happened =====
-
-/// `hearth backup <verb>` installs no tracing subscriber, so every
-/// `tracing::error!` on those paths was written to a dispatcher that does not
-/// exist. A failed `verify` exited 3 with an empty stderr — the operator saw a
-/// number and no reason. Same for `create` failing on the data-directory lock.
 #[test]
 fn backup_verify_failure_reports_the_reason() {
     let missing = std::env::temp_dir().join("hearth-no-such-archive-4f2a.tar.gz");
@@ -759,9 +674,6 @@ fn backup_verify_failure_reports_the_reason() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    // CLI diagnostics follow the same convention as `serve`: the tracing fmt
-    // layer writes to stdout. `examples/auth0-migration/run.sh` parses the
-    // migration summary off stdout, so the stream must not move.
     let output = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -773,8 +685,6 @@ fn backup_verify_failure_reports_the_reason() {
     );
 }
 
-/// `hearth backup create` against a data directory another process holds fails
-/// on the flock. That failure was also silent.
 #[test]
 fn backup_create_lock_failure_reports_the_reason() {
     use fs2::FileExt;
@@ -783,8 +693,6 @@ fn backup_create_lock_failure_reports_the_reason() {
     let data_dir = dir.path().join("data");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
 
-    // Hold the same exclusive flock `EmbeddedStorageEngine::open` takes, so the
-    // child fails on the lock rather than on a missing directory.
     let lock_file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -821,12 +729,6 @@ fn backup_create_lock_failure_reports_the_reason() {
     );
 }
 
-// ===== §4.13#5: security.backup.verify_key must reach the server =====
-
-/// `security.backup.verify_key` was parsed and then dropped: nothing ever put
-/// it on `AppState`, so the restore handler's signature check could not fire on
-/// any deployment. This guards the config → server link that was missing; the
-/// check itself is covered in `tests/backup_http.rs`.
 #[test]
 fn configured_backup_verify_key_reaches_the_server() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -874,15 +776,6 @@ security:
     );
 }
 
-// ===== A-30: `backup restore` refuses archives it cannot authenticate =====
-//
-// The CLI restore never looked at the manifest signature at all — not even
-// with `security.backup.verify_key` configured — so an archive anyone could
-// write restored silently. It now requires a verify key (flag or config) and
-// a valid signature, unless the operator passes `--allow-unsigned`.
-
-/// Writes an unsigned archive with no realms: small, and it restores to exit 0
-/// once past the signature gate, so the gate is the only thing under test.
 fn write_empty_archive(path: &std::path::Path) {
     let writer = hearth::backup::BackupArchive::create(path).expect("create archive");
     writer
@@ -894,7 +787,6 @@ fn run_hearth(args: &[&std::ffi::OsStr]) -> (Option<i32>, String) {
     let out = Command::new(hearth_bin())
         .args(args)
         .env_remove("HEARTH_KEK")
-        // Opening a store outside dev mode requires a master key.
         .env(
             "HEARTH_MASTER_KEY",
             "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
@@ -938,7 +830,6 @@ fn backup_restore_refuses_without_a_verify_key() {
         "the refusal must come before anything is written"
     );
 
-    // Control: the explicit opt-in restores the same archive.
     let (code, out) = run_hearth(&[
         os("backup"),
         os("restore"),
@@ -995,7 +886,6 @@ fn backup_keygen_sign_and_verified_restore_round_trip() {
             "private key must not be group/world readable"
         );
     }
-    // keygen never overwrites an existing key.
     let (code, _) = run_hearth(&[
         os("backup"),
         os("keygen"),
@@ -1027,8 +917,6 @@ fn backup_keygen_sign_and_verified_restore_round_trip() {
     assert_eq!(code, Some(0), "signed archive must restore; output: {out}");
     assert!(out.contains("signature verified"), "{out}");
 
-    // A different key must not verify it — and `--allow-unsigned` does not
-    // override a key that was given.
     let (other, _) = hearth::backup::BackupSigningKey::generate().expect("generate");
     let other_key = other.verify_key_b64();
     let data_dir2 = dir.path().join("data2");
@@ -1065,8 +953,6 @@ fn backup_restore_reads_the_verify_key_from_config_and_it_is_authoritative() {
     )
     .expect("write config");
 
-    // The archive is unsigned. A configured key is authoritative, so the
-    // opt-in for key-less deployments does not wave it through.
     let data_dir = dir.path().join("data");
     let (code, out) = run_hearth(&[
         os("backup"),
@@ -1087,9 +973,6 @@ fn backup_restore_reads_the_verify_key_from_config_and_it_is_authoritative() {
     assert!(out.contains("archive is unsigned"), "{out}");
 }
 
-/// Rewrites the archive at `path` in place, replacing the bytes of member
-/// `name` with `bytes` and leaving `manifest.json` — and so its signature —
-/// exactly as it was.
 fn swap_member(path: &std::path::Path, name: &str, bytes: &[u8]) {
     use std::io::Read as _;
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1121,11 +1004,6 @@ fn swap_member(path: &std::path::Path, name: &str, bytes: &[u8]) {
         .expect("finish");
 }
 
-/// The signature covers the manifest only; members are authenticated through
-/// the manifest's checksums. `--skip-verify` skipped exactly those checksums,
-/// so a signed archive whose members were swapped after signing restored with
-/// "archive signature verified" in the log. A verified signature must imply
-/// verified members.
 #[test]
 fn backup_restore_refuses_skip_verify_when_the_signature_is_checked() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1175,7 +1053,6 @@ fn backup_restore_refuses_skip_verify_when_the_signature_is_checked() {
         "the refusal must come before anything is written"
     );
 
-    // Without the flag the tampered member is caught by the checksum check.
     let (code, out) = run_hearth(&[
         os("backup"),
         os("restore"),
@@ -1190,14 +1067,6 @@ fn backup_restore_refuses_skip_verify_when_the_signature_is_checked() {
     assert!(!data_dir.exists(), "nothing may be written");
 }
 
-// ===== `hearth rbac orphans` must say why it failed =====
-
-/// Runs `hearth rbac orphans <verb> --data-dir <dir>` with NO master key, on a
-/// data directory holding only a `hearth.host_key` file (which production
-/// ignores), and returns (exit code, stdout + stderr).
-///
-/// Both streams count as "reported": CLI diagnostics follow the `serve` /
-/// `backup` convention above, where the tracing fmt layer writes to stdout.
 fn run_orphans_without_master_key(verb: &str) -> (Option<i32>, String) {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("data");
@@ -1219,9 +1088,6 @@ fn run_orphans_without_master_key(verb: &str) -> (Option<i32>, String) {
     (out.status.code(), text)
 }
 
-/// `hearth rbac orphans list` reported every failure with `tracing::error!`
-/// before any subscriber was installed, so a refused store open exited 1 with
-/// no output at all.
 #[test]
 fn rbac_orphans_list_failure_reports_the_reason() {
     let (code, out) = run_orphans_without_master_key("list");
@@ -1236,7 +1102,6 @@ fn rbac_orphans_list_failure_reports_the_reason() {
     );
 }
 
-/// Same silent failure on `purge`.
 #[test]
 fn rbac_orphans_purge_failure_reports_the_reason() {
     let (code, out) = run_orphans_without_master_key("purge");

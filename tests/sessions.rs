@@ -1,14 +1,8 @@
-//! Integration tests for session management.
-//!
-//! Black box tests via `TestHarness` — exercises session operations
-//! through the public `IdentityEngine` trait.
-
 mod common;
 
 use hearth::core::{RealmId, SessionId};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityEngine, User};
 
-/// Helper: creates a user with a unique email in the given realm.
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness
         .identity()
@@ -25,8 +19,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-// ===== Scenario: Full lifecycle (create → validate → refresh → revoke → validate-fails) =====
-
 #[tokio::test]
 async fn session_full_lifecycle() {
     let harness = common::TestHarness::in_process()
@@ -35,7 +27,6 @@ async fn session_full_lifecycle() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // 1. Create session
     let session = harness
         .identity()
         .create_session(
@@ -46,7 +37,6 @@ async fn session_full_lifecycle() {
         .expect("create session");
     assert_eq!(session.user_id(), user.id());
 
-    // 2. Validate (lookup should succeed)
     let fetched = harness
         .identity()
         .get_session(&realm, session.id())
@@ -55,30 +45,23 @@ async fn session_full_lifecycle() {
     assert_eq!(fetched.id(), session.id());
     assert_eq!(fetched.user_id(), user.id());
 
-    // 3. Refresh
     let refreshed = harness
         .identity()
         .refresh_session(&realm, session.id())
         .expect("refresh");
     assert_eq!(refreshed.id(), session.id());
 
-    // 4. Revoke
     harness
         .identity()
         .revoke_session(&realm, session.id())
         .expect("revoke");
 
-    // 5. Validate should now fail
     let gone = harness
         .identity()
         .get_session(&realm, session.id())
         .expect("get");
     assert!(gone.is_none(), "revoked session should not be found");
 }
-
-// ===== Scenario: Session data persists across server restart =====
-// For embedded mode we test that session data survives engine re-creation
-// by re-opening the same storage directory.
 
 #[tokio::test]
 async fn session_persists_across_restart() {
@@ -93,7 +76,6 @@ async fn session_persists_across_restart() {
     let realm;
     let session_id;
 
-    // Phase 1: Create engine, create realm + user + session
     {
         let config = StorageConfig::dev(temp_dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("open"));
@@ -145,16 +127,12 @@ async fn session_persists_across_restart() {
             .expect("create session");
         session_id = session.id().clone();
 
-        // Verify session exists
         let check = engine
             .get_session(&realm, &session_id)
             .expect("get session");
         assert!(check.is_some(), "session should exist before restart");
-
-        // Drop engine — simulates server shutdown
     }
 
-    // Phase 2: Re-open engine with same storage directory
     {
         let config = StorageConfig::dev(temp_dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("reopen"));
@@ -175,7 +153,6 @@ async fn session_persists_across_restart() {
         )
         .expect("engine creation");
 
-        // Session should survive restart (WAL durability)
         let recovered = engine
             .get_session(&realm, &session_id)
             .expect("get after restart");
@@ -186,8 +163,6 @@ async fn session_persists_across_restart() {
     }
 }
 
-// ===== Delete user cascades to sessions =====
-
 #[tokio::test]
 async fn delete_user_invalidates_sessions() {
     let harness = common::TestHarness::in_process()
@@ -196,7 +171,6 @@ async fn delete_user_invalidates_sessions() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // Create sessions
     let s1 = harness
         .identity()
         .create_session(
@@ -214,13 +188,11 @@ async fn delete_user_invalidates_sessions() {
         )
         .expect("session 2");
 
-    // Delete user
     harness
         .identity()
         .delete_user(&realm, user.id())
         .expect("delete user");
 
-    // Sessions should be gone
     assert!(harness
         .identity()
         .get_session(&realm, s1.id())
@@ -232,8 +204,6 @@ async fn delete_user_invalidates_sessions() {
         .expect("get")
         .is_none());
 }
-
-// ===== Cross-realm session isolation =====
 
 #[tokio::test]
 async fn sessions_are_realm_isolated() {
@@ -254,7 +224,6 @@ async fn sessions_are_realm_isolated() {
         )
         .expect("create session");
 
-    // Can't see realm A's session from realm B
     let cross_realm = harness
         .identity()
         .get_session(&realm_b, session.id())
@@ -264,8 +233,6 @@ async fn sessions_are_realm_isolated() {
         "session should not be visible in different realm"
     );
 }
-
-// ===== Session for nonexistent user =====
 
 #[tokio::test]
 async fn create_session_for_nonexistent_user_fails() {
@@ -289,8 +256,6 @@ async fn create_session_for_nonexistent_user_fails() {
     );
 }
 
-// ===== Revoke nonexistent session =====
-
 #[tokio::test]
 async fn revoke_nonexistent_session_returns_error() {
     let harness = common::TestHarness::in_process()
@@ -307,12 +272,6 @@ async fn revoke_nonexistent_session_returns_error() {
         "should indicate session not found: {err}"
     );
 }
-
-// ============================================================================
-// Adversarial tests
-// ============================================================================
-
-// ===== Replayed session tokens rejected after revocation =====
 
 #[tokio::test]
 async fn replayed_session_token_rejected_after_revocation() {
@@ -331,10 +290,8 @@ async fn replayed_session_token_rejected_after_revocation() {
         )
         .expect("create session");
 
-    // Capture the session ID (simulating an attacker who observed it)
     let captured_id = session.id().clone();
 
-    // Session works before revocation
     let pre_revoke = harness
         .identity()
         .get_session(&realm, &captured_id)
@@ -344,13 +301,11 @@ async fn replayed_session_token_rejected_after_revocation() {
         "session should work before revocation"
     );
 
-    // Revoke the session
     harness
         .identity()
         .revoke_session(&realm, &captured_id)
         .expect("revoke");
 
-    // Replaying the same session ID should fail
     let replay = harness
         .identity()
         .get_session(&realm, &captured_id)
@@ -360,7 +315,6 @@ async fn replayed_session_token_rejected_after_revocation() {
         "replayed session token must be rejected after revocation"
     );
 
-    // Attempting to refresh the replayed session should also fail
     let refresh_err = harness
         .identity()
         .refresh_session(&realm, &captured_id)
@@ -371,11 +325,6 @@ async fn replayed_session_token_rejected_after_revocation() {
     );
 }
 
-// ===== Session fixation: pre-auth session ID cannot be reused post-auth =====
-// In our model, sessions are only created for authenticated users (post-authentication),
-// so session fixation is prevented by design. This test verifies that creating a session
-// always generates a fresh ID.
-
 #[tokio::test]
 async fn session_fixation_prevention() {
     let harness = common::TestHarness::in_process()
@@ -384,7 +333,6 @@ async fn session_fixation_prevention() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // Create multiple sessions — each must get a unique ID
     let s1 = harness
         .identity()
         .create_session(
@@ -410,12 +358,10 @@ async fn session_fixation_prevention() {
         )
         .expect("session 3");
 
-    // All session IDs must be distinct (prevents fixation via ID reuse)
     assert_ne!(s1.id(), s2.id(), "sessions must have distinct IDs");
     assert_ne!(s2.id(), s3.id(), "sessions must have distinct IDs");
     assert_ne!(s1.id(), s3.id(), "sessions must have distinct IDs");
 
-    // An attacker-supplied session ID should not be usable
     let attacker_id = SessionId::generate();
     let result = harness
         .identity()
@@ -427,10 +373,8 @@ async fn session_fixation_prevention() {
     );
 }
 
-// ===== Enumeration resistance: all failure modes indistinguishable =====
-
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 async fn enumeration_resistance() {
     use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
     use hearth::core::FakeClock;
@@ -440,7 +384,6 @@ async fn enumeration_resistance() {
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
     use std::sync::Arc;
 
-    // Use FakeClock so we can control expiration
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(temp_dir.path().to_path_buf());
     let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("open"));
@@ -450,7 +393,7 @@ async fn enumeration_resistance() {
     let identity_config = IdentityConfig {
         credential: CredentialConfig::fast_for_testing(),
         session: SessionConfig {
-            ttl_micros: 10_000_000, // 10 seconds for fast testing
+            ttl_micros: 10_000_000,
         },
         ..IdentityConfig::default()
     };
@@ -487,7 +430,6 @@ async fn enumeration_resistance() {
         )
         .expect("create user");
 
-    // Create a session, then revoke it
     let revoked_session = engine
         .create_session(
             &realm,
@@ -499,7 +441,6 @@ async fn enumeration_resistance() {
         .revoke_session(&realm, revoked_session.id())
         .expect("revoke");
 
-    // Create a session, then let it expire
     let expired_session = engine
         .create_session(
             &realm,
@@ -507,9 +448,8 @@ async fn enumeration_resistance() {
             &hearth::identity::SessionContext::default(),
         )
         .expect("create session");
-    clock.advance(10_000_001); // Past TTL
+    clock.advance(10_000_001);
 
-    // Three scenarios:
     let nonexistent_id = SessionId::generate();
 
     let resp_nonexistent = engine
@@ -522,12 +462,10 @@ async fn enumeration_resistance() {
         .get_session(&realm, expired_session.id())
         .expect("get expired");
 
-    // All three must be indistinguishable: None
     assert!(resp_nonexistent.is_none(), "nonexistent should be None");
     assert!(resp_revoked.is_none(), "revoked should be None");
     assert!(resp_expired.is_none(), "expired should be None");
 
-    // Verify that the error type for refresh is also the same
     let err_nonexistent = engine
         .refresh_session(&realm, &nonexistent_id)
         .expect_err("refresh nonexistent");
@@ -538,7 +476,6 @@ async fn enumeration_resistance() {
         .refresh_session(&realm, expired_session.id())
         .expect_err("refresh expired");
 
-    // All should produce the same error message
     let msg_nonexistent = format!("{err_nonexistent}");
     let msg_revoked = format!("{err_revoked}");
     let msg_expired = format!("{err_expired}");

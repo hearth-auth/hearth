@@ -1,9 +1,3 @@
-//! GA audit 2026-09-28 M9 — DCR `authenticated` mode accepted ANY valid realm
-//! access token as the RFC 7591 §3.1 initial access token, so any end user
-//! (or any `client_credentials` token) could register a client. The initial
-//! access token must now carry `hearth.clients.admin` (or `hearth.admin`) —
-//! the same authority the admin `/clients` API requires.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -49,7 +43,6 @@ async fn env() -> Env {
     }
 }
 
-/// A user access token; with `role` the user first gets that seeded role.
 fn token(e: &Env, role: Option<&str>) -> String {
     let user =
         e.h.identity()

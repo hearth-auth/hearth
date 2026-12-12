@@ -1,8 +1,3 @@
-//! Integration tests for OIDC / OAuth 2.0 Authorization Code Flow.
-//!
-//! Black box tests via `TestHarness` — exercises OIDC operations
-//! through the public `IdentityEngine` trait.
-
 mod common;
 #[path = "common/poll.rs"]
 mod poll;
@@ -19,7 +14,6 @@ use hearth::identity::{
 };
 use ring::rand::SecureRandom;
 
-/// Helper: creates a user with a unique email.
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -43,8 +37,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-// ===== Scenario: Full auth code flow round-trip via embedded API =====
-
 #[tokio::test]
 async fn oidc_authorization_code_flow_roundtrip() {
     let harness = common::TestHarness::in_process()
@@ -53,7 +45,6 @@ async fn oidc_authorization_code_flow_roundtrip() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // 1. Register an OAuth client
     let client = harness
         .identity()
         .register_client(
@@ -76,7 +67,6 @@ async fn oidc_authorization_code_flow_roundtrip() {
     assert_eq!(client.client_name(), "Integration Test App");
     assert_eq!(client.redirect_uris().len(), 1);
 
-    // 2. Authorize: generate authorization code
     let auth_response = harness
         .identity()
         .authorize(
@@ -103,7 +93,6 @@ async fn oidc_authorization_code_flow_roundtrip() {
     assert_ne!(auth_response.code(), "");
     assert_eq!(auth_response.state(), "integration-test-state");
 
-    // 3. Exchange: trade auth code for tokens
     let token_response = harness
         .identity()
         .exchange_authorization_code(
@@ -121,14 +110,12 @@ async fn oidc_authorization_code_flow_roundtrip() {
         )
         .expect("exchange code");
 
-    // 4. Verify tokens
     assert_ne!(token_response.access_token(), "");
     assert_ne!(token_response.id_token(), "");
     assert_ne!(token_response.refresh_token(), "");
     assert_eq!(token_response.token_type(), "Bearer");
     assert!(token_response.expires_in() > 0);
 
-    // 5. Access token should be valid via session lookup
     let claims = harness
         .identity()
         .validate_token(&realm, token_response.access_token())
@@ -136,13 +123,11 @@ async fn oidc_authorization_code_flow_roundtrip() {
     assert_eq!(claims.sub, user.id().to_string());
     assert_eq!(claims.tid, realm.to_string());
 
-    // 6. ID token should contain correct user info
     let id_claims = hearth::identity::decode_claims_unverified(token_response.id_token())
         .expect("decode ID token");
     assert_eq!(id_claims.sub, user.id().to_string());
     assert_eq!(id_claims.token_type, "id_token");
 
-    // 7. Access token should be verifiable via the EdDSA entry in realm JWKS
     let jwks = harness.identity().realm_jwks(&realm).expect("realm JWKS");
     let jwk = jwks
         .keys
@@ -158,15 +143,12 @@ async fn oidc_authorization_code_flow_roundtrip() {
             .expect("cryptographic verification");
     assert_eq!(verified_claims.sub, user.id().to_string());
 
-    // 8. Discovery document should have valid endpoints
     let doc = harness.identity().oidc_discovery();
     assert_ne!(doc.issuer, "");
     assert_ne!(doc.authorization_endpoint, "");
     assert_ne!(doc.token_endpoint, "");
     assert_ne!(doc.jwks_uri, "");
 }
-
-// ===== Scenario: Full authorization code flow via HTTP endpoints =====
 
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
@@ -176,12 +158,10 @@ async fn oidc_authorization_code_flow_via_http() {
     use std::process::Command;
     use std::time::Duration;
 
-    // Find available port
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind to port 0");
     let port = listener.local_addr().expect("local addr").port();
     drop(listener);
 
-    // Start server
     let hearth_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"));
 
     let mut child = Command::new(hearth_bin)
@@ -191,13 +171,10 @@ async fn oidc_authorization_code_flow_via_http() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn hearth server");
-    // Keep the server's log for a failure message; reading it also keeps the
-    // pipes from filling and blocking the server.
     let server_output = server_output::ServerOutput::default();
     server_output.capture(child.stdout.take().expect("server stdout is piped"));
     server_output.capture(child.stderr.take().expect("server stderr is piped"));
 
-    // Wait for server to be ready
     let start = std::time::Instant::now();
     poll::eventually(Duration::from_secs(10), async || {
         std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
@@ -214,7 +191,6 @@ async fn oidc_authorization_code_flow_via_http() {
     let base = format!("http://127.0.0.1:{port}");
     let http_client = reqwest::Client::new();
 
-    // Bootstrap a realm so we have a valid realm ID to use throughout the test.
     let bootstrap_started = std::time::Instant::now();
     let bootstrap_resp: serde_json::Value = match http_client
         .post(format!("{base}/admin/bootstrap"))
@@ -240,7 +216,6 @@ async fn oidc_authorization_code_flow_via_http() {
         .expect("access_token in bootstrap response")
         .to_string();
 
-    // 1. Create a user via HTTP (admin-only path — HEA-2023).
     let user_resp = http_client
         .post(format!("{base}/users"))
         .header("X-Realm-ID", &realm_id)
@@ -257,7 +232,6 @@ async fn oidc_authorization_code_flow_via_http() {
     let user_body: serde_json::Value = user_resp.json().await.expect("parse user json");
     let user_id = user_body["id"].as_str().expect("user id in response");
 
-    // 2. Register an OAuth client via HTTP
     let register_resp = http_client
         .post(format!("{base}/clients"))
         .header("X-Realm-ID", &realm_id)
@@ -265,8 +239,6 @@ async fn oidc_authorization_code_flow_via_http() {
         .json(&serde_json::json!({
             "client_name": "HTTP Integration Test App",
             "redirect_uris": ["https://app.example.com/callback"],
-            // The JSON /authorize below has no consent screen, so it issues
-            // only for a client that needs no consent (GA audit B2).
             "trust_level": "CLIENT_TRUST_LEVEL_FIRST_PARTY"
         }))
         .timeout(Duration::from_secs(5))
@@ -279,8 +251,6 @@ async fn oidc_authorization_code_flow_via_http() {
         .as_str()
         .expect("client_id in response");
 
-    // 3. Authorize: generate authorization code via HTTP (PKCE required for public clients).
-    // The admin token authenticates the caller; user_id in body is overridden by token sub (HEA-1721).
     let auth_resp = http_client
         .post(format!("{base}/authorize"))
         .header("X-Realm-ID", &realm_id)
@@ -308,7 +278,6 @@ async fn oidc_authorization_code_flow_via_http() {
         "http-test-state"
     );
 
-    // 4. Exchange code for tokens via HTTP (include PKCE verifier)
     let token_resp = http_client
         .post(format!("{base}/token"))
         .header("X-Realm-ID", &realm_id)
@@ -325,7 +294,6 @@ async fn oidc_authorization_code_flow_via_http() {
     assert_eq!(token_resp.status(), 200, "token exchange should return 200");
     let token_body: serde_json::Value = token_resp.json().await.expect("parse token json");
 
-    // 5. Verify token response contains all expected fields
     assert!(
         !token_body["access_token"].as_str().unwrap_or("").is_empty(),
         "access_token should be non-empty"
@@ -351,17 +319,13 @@ async fn oidc_authorization_code_flow_via_http() {
         "expires_in should be positive"
     );
 
-    // 6. Verify JWKS endpoint returns keys with required security headers.
     let jwks_resp = http_client
         .get(format!("{base}/jwks"))
-        // /jwks blocks until dev-mode RSA/EC signing keys are minted (5-8s on cold CI);
-        // see the matching budget in tests/cli.rs::serve_dev_exposes_jwks.
         .timeout(Duration::from_secs(30))
         .send()
         .await
         .expect("jwks request");
     assert_eq!(jwks_resp.status(), 200);
-    // HEA-SEC-28: JWKS response MUST carry Cache-Control for rotation safety.
     let cc = jwks_resp
         .headers()
         .get("cache-control")
@@ -376,7 +340,6 @@ async fn oidc_authorization_code_flow_via_http() {
         jwks_body["keys"].as_array().is_some_and(|k| !k.is_empty()),
         "JWKS should have at least one key"
     );
-    // HEA-SEC-28: each key must carry the x-key-role annotation.
     for key in jwks_body["keys"].as_array().expect("keys array") {
         assert!(
             key.get("x-key-role").is_some(),
@@ -384,7 +347,6 @@ async fn oidc_authorization_code_flow_via_http() {
         );
     }
 
-    // 7. Test missing realm header returns 400
     let no_realm_resp = http_client
         .post(format!("{base}/clients"))
         .json(&serde_json::json!({
@@ -401,12 +363,9 @@ async fn oidc_authorization_code_flow_via_http() {
         "missing realm header should return 400"
     );
 
-    // Cleanup: kill the server
     let _ = child.kill();
     let _ = child.wait();
 }
-
-// ===== Scenario: PKCE (S256) flow =====
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -436,17 +395,14 @@ async fn oidc_pkce_s256_flow() {
         )
         .expect("register client");
 
-    // Generate a code verifier (random 32 bytes, base64url-encoded)
     let rng = ring::rand::SystemRandom::new();
     let mut verifier_bytes = [0u8; 32];
     rng.fill(&mut verifier_bytes).expect("fill random bytes");
     let code_verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
 
-    // Compute S256 code challenge: BASE64URL(SHA256(code_verifier))
     let digest = ring::digest::digest(&ring::digest::SHA256, code_verifier.as_bytes());
     let code_challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
 
-    // 1. Authorize with PKCE code challenge
     let auth_response = harness
         .identity()
         .authorize(
@@ -470,12 +426,6 @@ async fn oidc_pkce_s256_flow() {
         )
         .expect("authorize with PKCE");
 
-    // 2. Exchange WITHOUT a verifier should fail. The authorization request
-    //    registered a `code_challenge`, so PKCE is mandatory for this code;
-    //    omitting `code_verifier` entirely must be rejected with InvalidGrant.
-    //    (Step 3 below covers the distinct *mismatched* verifier path — this
-    //    step exercises the *missing* verifier branch, which was previously
-    //    untested because the request supplied a verifier.)
     let no_verifier_result = harness.identity().exchange_authorization_code(
         &realm,
         &TokenExchangeRequest {
@@ -494,7 +444,6 @@ async fn oidc_pkce_s256_flow() {
         "exchange with a missing PKCE verifier must return InvalidGrant, got: {no_verifier_result:?}"
     );
 
-    // The code is now used, so we need a new one
     let auth_response2 = harness
         .identity()
         .authorize(
@@ -518,7 +467,6 @@ async fn oidc_pkce_s256_flow() {
         )
         .expect("authorize with PKCE again");
 
-    // 3. Exchange with WRONG verifier should fail
     let wrong_verifier_result = harness.identity().exchange_authorization_code(
         &realm,
         &TokenExchangeRequest {
@@ -540,7 +488,6 @@ async fn oidc_pkce_s256_flow() {
         "exchange with mismatched PKCE verifier must return InvalidGrant"
     );
 
-    // New code needed since previous was consumed by failed PKCE
     let auth_response3 = harness
         .identity()
         .authorize(
@@ -564,7 +511,6 @@ async fn oidc_pkce_s256_flow() {
         )
         .expect("authorize with PKCE third time");
 
-    // 4. Exchange with CORRECT verifier should succeed
     let token_response = harness
         .identity()
         .exchange_authorization_code(
@@ -582,7 +528,6 @@ async fn oidc_pkce_s256_flow() {
         )
         .expect("exchange with correct verifier");
 
-    // Verify tokens are valid
     assert_ne!(token_response.access_token(), "");
     assert_ne!(token_response.id_token(), "");
     assert_eq!(token_response.token_type(), "Bearer");
@@ -594,23 +539,6 @@ async fn oidc_pkce_s256_flow() {
     assert_eq!(claims.sub, user.id().to_string());
 }
 
-// ===== Conformance: OIDC Discovery 1.0 =====
-
-/// Discovery endpoint conforms to `OpenID` Connect Discovery 1.0 specification.
-///
-/// Validates all REQUIRED fields per Section 3 of the spec:
-/// - `issuer` (REQUIRED): URL using https scheme, no query/fragment
-/// - `authorization_endpoint` (REQUIRED): URL
-/// - `token_endpoint` (REQUIRED): URL
-/// - `jwks_uri` (REQUIRED): URL
-/// - `response_types_supported` (REQUIRED): must include "code"
-/// - `subject_types_supported` (REQUIRED): array of subject types
-/// - `id_token_signing_alg_values_supported` (REQUIRED): array, must not include "none"
-///
-/// Also validates RECOMMENDED/OPTIONAL fields:
-/// - `scopes_supported` (RECOMMENDED): must include "openid"
-/// - `token_endpoint_auth_methods_supported` (OPTIONAL)
-/// - `code_challenge_methods_supported` (OPTIONAL): PKCE methods
 #[tokio::test]
 async fn conformance_oidc_discovery_1_0() {
     let harness = common::TestHarness::in_process()
@@ -619,9 +547,6 @@ async fn conformance_oidc_discovery_1_0() {
 
     let doc = harness.identity().oidc_discovery();
 
-    // --- REQUIRED fields (Section 3, OpenID Connect Discovery 1.0) ---
-
-    // issuer: MUST be a URL using the https scheme with no query or fragment
     assert!(!doc.issuer.is_empty(), "issuer MUST be present");
     assert!(
         doc.issuer.starts_with("https://"),
@@ -637,7 +562,6 @@ async fn conformance_oidc_discovery_1_0() {
         "issuer MUST NOT contain fragment component"
     );
 
-    // authorization_endpoint: REQUIRED, MUST be a URL
     assert!(
         !doc.authorization_endpoint.is_empty(),
         "authorization_endpoint MUST be present"
@@ -647,7 +571,6 @@ async fn conformance_oidc_discovery_1_0() {
         "authorization_endpoint MUST be a valid URL"
     );
 
-    // token_endpoint: REQUIRED, MUST be a URL
     assert!(
         !doc.token_endpoint.is_empty(),
         "token_endpoint MUST be present"
@@ -657,14 +580,12 @@ async fn conformance_oidc_discovery_1_0() {
         "token_endpoint MUST be a valid URL"
     );
 
-    // jwks_uri: REQUIRED, MUST be a URL
     assert!(!doc.jwks_uri.is_empty(), "jwks_uri MUST be present");
     assert!(
         doc.jwks_uri.starts_with("https://"),
         "jwks_uri MUST be a valid URL"
     );
 
-    // response_types_supported: REQUIRED, MUST include "code" for auth code flow
     assert!(
         !doc.response_types_supported.is_empty(),
         "response_types_supported MUST be present"
@@ -674,7 +595,6 @@ async fn conformance_oidc_discovery_1_0() {
         "response_types_supported MUST include 'code' for authorization code flow"
     );
 
-    // subject_types_supported: REQUIRED
     assert!(
         !doc.subject_types_supported.is_empty(),
         "subject_types_supported MUST be present"
@@ -686,7 +606,6 @@ async fn conformance_oidc_discovery_1_0() {
         "subject_types_supported must contain valid values (public/pairwise)"
     );
 
-    // id_token_signing_alg_values_supported: REQUIRED, MUST NOT include "none"
     assert!(
         !doc.id_token_signing_alg_values_supported.is_empty(),
         "id_token_signing_alg_values_supported MUST be present"
@@ -697,17 +616,11 @@ async fn conformance_oidc_discovery_1_0() {
         "id_token_signing_alg_values_supported MUST NOT include 'none'"
     );
 
-    // --- RECOMMENDED fields ---
-
-    // scopes_supported: RECOMMENDED, MUST include "openid" per OIDC Core 1.0 §3.1.2.1
     assert!(
         doc.scopes_supported.contains(&"openid".to_string()),
         "scopes_supported MUST include 'openid' per OIDC Core spec"
     );
 
-    // --- Structural consistency ---
-
-    // All endpoints MUST be under the issuer URL
     assert!(
         doc.authorization_endpoint.starts_with(&doc.issuer),
         "authorization_endpoint MUST be under issuer"
@@ -721,12 +634,10 @@ async fn conformance_oidc_discovery_1_0() {
         "jwks_uri MUST be under issuer"
     );
 
-    // Discovery document MUST be serializable to JSON
     let json = serde_json::to_string(&doc).expect("discovery doc must be JSON-serializable");
     let parsed: serde_json::Value = serde_json::from_str(&json).expect("must produce valid JSON");
     assert!(parsed.is_object(), "discovery doc must be a JSON object");
 
-    // Verify all REQUIRED fields appear in JSON output
     for field in [
         "issuer",
         "authorization_endpoint",
@@ -743,17 +654,6 @@ async fn conformance_oidc_discovery_1_0() {
     }
 }
 
-// ===== Conformance: Token endpoint RFC 6749 =====
-
-/// Token endpoint behavior conforms to OAuth 2.0 (RFC 6749) token exchange spec.
-///
-/// Validates:
-/// - Section 4.1.3: Access Token Request requirements
-/// - Section 4.1.4: Access Token Response format
-/// - Section 5.1: Successful Response MUST include `access_token`, `token_type`, `expires_in`
-/// - Section 5.2: Error Response requirements
-/// - Section 4.1.2: Authorization code is single-use
-/// - Section 10.5: Authorization codes MUST be short-lived
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn conformance_token_endpoint_rfc6749() {
@@ -782,9 +682,6 @@ async fn conformance_token_endpoint_rfc6749() {
         )
         .expect("register client");
 
-    // --- Section 4.1.3: Access Token Request ---
-    // The client MUST include: grant_type, code, redirect_uri, client_id
-
     let auth_response = harness
         .identity()
         .authorize(
@@ -808,19 +705,16 @@ async fn conformance_token_endpoint_rfc6749() {
         )
         .expect("authorize");
 
-    // Authorization code MUST be non-empty
     assert!(
         !auth_response.code().is_empty(),
         "RFC 6749 §4.1.2: authorization code MUST be non-empty"
     );
-    // State MUST be echoed back unchanged
     assert_eq!(
         auth_response.state(),
         "rfc6749-state",
         "RFC 6749 §4.1.2: state MUST be echoed back"
     );
 
-    // --- Section 5.1: Successful Response ---
     let token_response = harness
         .identity()
         .exchange_authorization_code(
@@ -838,13 +732,11 @@ async fn conformance_token_endpoint_rfc6749() {
         )
         .expect("exchange code");
 
-    // access_token: REQUIRED (Section 5.1)
     assert!(
         !token_response.access_token().is_empty(),
         "RFC 6749 §5.1: access_token REQUIRED in response"
     );
 
-    // token_type: REQUIRED (Section 5.1), case-insensitive per RFC 6749 §7.1
     assert!(
         !token_response.token_type().is_empty(),
         "RFC 6749 §5.1: token_type REQUIRED in response"
@@ -855,22 +747,16 @@ async fn conformance_token_endpoint_rfc6749() {
         "RFC 6749 §5.1: token_type must be 'Bearer'"
     );
 
-    // expires_in: RECOMMENDED (Section 5.1), MUST be positive
     assert!(
         token_response.expires_in() > 0,
         "RFC 6749 §5.1: expires_in MUST be a positive integer"
     );
 
-    // refresh_token: OPTIONAL but present in our implementation
     assert!(
         !token_response.refresh_token().is_empty(),
         "refresh_token should be present in OIDC flow"
     );
 
-    // --- Section 4.1.2: Authorization code single-use ---
-    // "The client MUST NOT use the authorization code more than once."
-    // "If an authorization code is used more than once, the authorization
-    //  server MUST deny the request"
     let reuse_result = harness.identity().exchange_authorization_code(
         &realm,
         &hearth::identity::TokenExchangeRequest {
@@ -889,8 +775,6 @@ async fn conformance_token_endpoint_rfc6749() {
         "RFC 6749 §4.1.2: reusing authorization code must return InvalidAuthorizationCode"
     );
 
-    // --- Section 5.2: Error Response ---
-    // Invalid code MUST produce an error
     let invalid_result = harness.identity().exchange_authorization_code(
         &realm,
         &hearth::identity::TokenExchangeRequest {
@@ -912,7 +796,6 @@ async fn conformance_token_endpoint_rfc6749() {
         "RFC 6749 §5.2: invalid code must return InvalidAuthorizationCode"
     );
 
-    // Wrong redirect_uri MUST produce an error
     let auth_response2 = harness
         .identity()
         .authorize(
@@ -957,14 +840,11 @@ async fn conformance_token_endpoint_rfc6749() {
         "RFC 6749 §4.1.3: mismatched redirect_uri must return InvalidAuthorizationCode"
     );
 
-    // --- OIDC-specific: ID token MUST be present ---
-    // (Not in RFC 6749 but required by OIDC Core 1.0 §3.1.3.3)
     assert!(
         !token_response.id_token().is_empty(),
         "OIDC Core §3.1.3.3: id_token MUST be present when scope includes 'openid'"
     );
 
-    // ID token MUST be a valid JWT (three dot-separated base64url segments)
     let id_token_parts: Vec<&str> = token_response.id_token().split('.').collect();
     assert_eq!(
         id_token_parts.len(),

@@ -1,9 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! `allowed_clients` names managed clients only (`scope-consent-integrity`
-//! design §3). A client registered through Dynamic Client Registration never
-//! passes a gate, even when its name reads like a managed client's slug.
-//!
-//! Scenario "Slug gates match managed clients only" of `custom-permissions`.
 
 mod common;
 
@@ -19,8 +14,6 @@ use hearth::identity::{
 const REDIRECT_URI: &str = "https://rp.example.com/cb";
 const VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 
-/// A realm whose `portal_tier` claim is gated on the managed client
-/// `customer-portal`.
 fn setup(h: &common::TestHarness) -> (RealmId, UserId) {
     let realm_name = format!("gates-{}", uuid::Uuid::new_v4());
     let realm = h
@@ -39,7 +32,6 @@ fn setup(h: &common::TestHarness) -> (RealmId, UserId) {
                         include_in_userinfo: true,
                         first_party_only: false,
                         required_scopes: None,
-                        // The managed client `customer-portal` of this realm.
                         allowed_clients: Some(vec![deterministic_client_id(
                             &realm_name,
                             "customer-portal",
@@ -70,7 +62,6 @@ fn setup(h: &common::TestHarness) -> (RealmId, UserId) {
 }
 
 fn access_token_for(h: &common::TestHarness, realm: &RealmId, user: &UserId) -> String {
-    // A self-registered client whose name lower-cases to the managed slug.
     let client: ClientId = h
         .identity()
         .register_client(

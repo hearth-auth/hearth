@@ -1,11 +1,3 @@
-//! Registry hygiene (`scope-consent-integrity` design §4).
-//!
-//! Effective-permission resolution is the single enforcement point for a
-//! registry entry that YAML no longer defines: a permission or role removed
-//! from `hearth.yaml` is archived, and resolution skips it and reports it as
-//! an orphan. A bundle removed from YAML is deleted. Scenarios from
-//! `custom-permissions` "Registry reload is lazy and non-destructive".
-
 mod common;
 
 use std::collections::{BTreeSet, HashSet};
@@ -48,7 +40,6 @@ fn yaml_names(list: &[&str]) -> HashSet<String> {
     list.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// A realm whose YAML declares `docs.read` and `docs.archive`.
 fn realm_with_docs_permissions(h: &common::TestHarness) -> RealmId {
     let realm = h.create_realm();
     h.rbac()
@@ -142,8 +133,6 @@ async fn an_extra_permission_ends_with_its_registry_entry() {
 
 #[tokio::test]
 async fn a_permission_never_registered_is_still_granted() {
-    // A realm created at runtime has no YAML vocabulary. Its roles name
-    // permissions that have no registry record, and those stay granted.
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     let user = make_user(&h, &realm);
@@ -296,13 +285,10 @@ fn make_org(h: &common::TestHarness, realm: &RealmId) -> OrganizationId {
 
 #[tokio::test]
 async fn a_skipped_orphan_reference_is_audited() {
-    // Scenario "A skipped orphan reference is audited".
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     let org = make_org(&h, &realm);
     let user = make_user(&h, &realm);
-    // The role comes from YAML; the operator later removes it, so it is
-    // archived while the membership still names it.
     h.rbac()
         .reconcile_permissions(&realm, &["billing.write".into()])
         .expect("reconcile permissions");
@@ -359,8 +345,6 @@ async fn a_skipped_orphan_reference_is_audited() {
 
 #[tokio::test]
 async fn the_orphan_summary_lists_every_skipped_reference() {
-    // Startup logs a summary of these (custom-permissions "Registry reload is
-    // lazy and non-destructive").
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = realm_with_docs_permissions(&h);
     let user = make_user(&h, &realm);

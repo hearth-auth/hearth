@@ -1,10 +1,3 @@
-//! #448 — a refresh-token rotation appends exactly one audit event.
-//!
-//! Redeeming a refresh token rotates the grant family and slides the session's
-//! expiry. No session is created, yet every rotation also appended a
-//! `SessionCreated` event next to `TokenRefreshed`: one extra audit write per
-//! refresh and an audit log that over-reported session creation.
-
 mod common;
 
 use std::collections::HashSet;

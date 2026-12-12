@@ -1,16 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! An email address is attested as verified only when it is (GA audit
-//! round 3, G-3 and B-8).
-//!
-//! * Federated just-in-time provisioning created an `Active` account on
-//!   whatever address the upstream named, whether or not the upstream said it
-//!   verified it. Behind an IdP that lets a user claim any address, an attacker
-//!   pre-created the victim's account (and, through Hearth's SAML IdP, had
-//!   Hearth assert the victim's address to every registered SP). Such an
-//!   account is now created `PendingVerification`, like self-registration, and
-//!   the address owner gets the verification mail.
-//! * `/userinfo` answered `email_verified: true` for every token carrying the
-//!   `email` scope. It now reports the account's own state.
 
 mod common;
 
@@ -41,9 +29,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [53u8; 32];
 
-// ── Federation rig ───────────────────────────────────────────────────────────
-
-/// Every message the realm sent: (recipient, text body).
 #[derive(Default)]
 struct Outbox(Mutex<Vec<(String, String)>>);
 
@@ -166,9 +151,6 @@ fn build_fed_rig(stub: Arc<StubFederationTransport>) -> FedRig {
     }
 }
 
-/// Runs one request on a runtime of its own. Dropping the runtime waits for
-/// the blocking tasks the handler spawned (the verification mail is sent off
-/// the request path), so the outbox is complete when this returns.
 fn send(app: &axum::Router, req: Request<Body>) -> axum::http::Response<Body> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -207,10 +189,6 @@ fn issues_a_session(resp: &axum::http::Response<Body>) -> bool {
         .any(|c| c.starts_with("hearth_ui_session=") && !c.starts_with("hearth_ui_session=;"))
 }
 
-/// Seeds the state bag and stubs the upstream so that the callback for
-/// `state` resolves to an ID token naming `sub` / `email` / `email_verified`.
-/// The stub answers every later token request with the same ID token (its
-/// first matching stub wins), so a later login reuses it via [`seed_state`].
 fn stub_upstream_login(
     rig: &FedRig,
     stub: &StubFederationTransport,
@@ -224,7 +202,6 @@ fn stub_upstream_login(
     stub_id_token(stub, &nonce, external_sub, email, email_verified);
 }
 
-/// Seeds the federation state bag for `state`, expecting `nonce`.
 fn seed_state(rig: &FedRig, state: &str, nonce: &str) {
     rig.identity
         .put_federation_state(&StateBag {
@@ -240,7 +217,6 @@ fn seed_state(rig: &FedRig, state: &str, nonce: &str) {
         .expect("seed federation state");
 }
 
-/// Stubs the upstream token and JWKS endpoints with an ID token for `nonce`.
 fn stub_id_token(
     stub: &StubFederationTransport,
     nonce: &str,
@@ -314,7 +290,6 @@ fn linked_user(rig: &FedRig, sub: &str) -> hearth::identity::User {
         .expect("user exists")
 }
 
-/// The verification token in the last message sent to `recipient`.
 fn verification_token_sent_to(rig: &FedRig, recipient: &str) -> Option<String> {
     let outbox = rig.outbox.0.lock().unwrap();
     outbox
@@ -329,8 +304,6 @@ fn verification_token_sent_to(rig: &FedRig, recipient: &str) -> Option<String> {
         })
 }
 
-/// G-3: an upstream that did NOT assert the address verified gets an account
-/// that waits for the address owner, not a session on that address.
 #[test]
 fn jit_with_an_unverified_upstream_email_waits_for_the_address_owner() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -365,8 +338,6 @@ fn jit_with_an_unverified_upstream_email_waits_for_the_address_owner() {
     );
 }
 
-/// The cookies a response set (`name=value`), leaving out the ones it
-/// cleared — what a browser would send back on its next request.
 fn cookie_jar(resp: &axum::http::Response<Body>) -> Vec<String> {
     set_cookies(resp)
         .iter()
@@ -377,8 +348,6 @@ fn cookie_jar(resp: &axum::http::Response<Body>) -> Vec<String> {
         .collect()
 }
 
-/// Spends `token` on the verification page's `POST`, from a browser holding
-/// `jar` (plus the link cookie the emailed link stashed).
 fn verify_in_browser(rig: &FedRig, token: &str, jar: &[String]) -> axum::http::Response<Body> {
     let binding = web::link_token::link_binding(&CookieSecret::from_bytes(COOKIE_SECRET), token);
     let mut cookies = vec![format!("{}={token}", web::link_token::LINK_TOKEN_COOKIE)];
@@ -395,9 +364,6 @@ fn verify_in_browser(rig: &FedRig, token: &str, jar: &[String]) -> axum::http::R
     )
 }
 
-/// A JIT login on an unverified upstream address: returns the account, the
-/// verification token mailed to it, and the cookies the login left in the
-/// browser that performed it.
 fn pending_jit_account(
     rig: &FedRig,
     stub: &StubFederationTransport,
@@ -415,9 +381,6 @@ fn pending_jit_account(
     (user, token, jar)
 }
 
-/// G-3 leftover (owner decision "bind to originating browser"): the address
-/// owner verifying in the browser that performed the federated login keeps
-/// the federated link, and the next federated login signs in.
 #[test]
 fn verifying_in_the_browser_that_signed_in_keeps_the_federated_link() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -443,10 +406,6 @@ fn verifying_in_the_browser_that_signed_in_keeps_the_federated_link() {
     );
 }
 
-/// G-3 leftover: the unsolicited verification mail completed in any other
-/// browser — the address owner's, who never used that upstream identity —
-/// activates the account WITHOUT the federated link, audited, so the
-/// upstream identity that pre-created the account cannot reach it.
 #[test]
 fn verifying_in_another_browser_activates_the_account_without_the_federated_link() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -454,7 +413,6 @@ fn verifying_in_another_browser_activates_the_account_without_the_federated_link
     let (user, token, _attacker_jar) =
         pending_jit_account(&rig, &stub, "st-other", "ext-other", "owner@corp.example");
 
-    // The address owner's own browser: none of the JIT login's cookies.
     let resp = verify_in_browser(&rig, &token, &[]);
     assert_eq!(resp.status(), StatusCode::OK, "{}", body_text(resp));
 
@@ -503,7 +461,6 @@ fn verifying_in_another_browser_activates_the_account_without_the_federated_link
         "the removal is audited: {unlinked:?}"
     );
 
-    // The upstream identity logs in again: it does not reach the account.
     seed_state(&rig, "st-other-again", "nonce-st-other");
     let _ = callback(&rig, "st-other-again");
     let reached = rig
@@ -524,8 +481,6 @@ fn verifying_in_another_browser_activates_the_account_without_the_federated_link
     );
 }
 
-/// Control: an upstream that asserted the address verified gets an active
-/// account whose address is recorded as verified, and a session.
 #[test]
 fn jit_with_a_verified_upstream_email_is_active_and_verified() {
     let stub = Arc::new(StubFederationTransport::new());
@@ -548,8 +503,6 @@ fn jit_with_a_verified_upstream_email_is_active_and_verified() {
         "the upstream vouched for the address"
     );
 }
-
-// ── /userinfo (B-8) ──────────────────────────────────────────────────────────
 
 const REDIRECT_URI: &str = "https://rp.example.com/cb";
 const VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
@@ -642,8 +595,6 @@ fn userinfo_setup(h: &common::TestHarness) -> (RealmId, UserId) {
     (realm, user)
 }
 
-/// B-8: an operator-created account has not proved its address; `/userinfo`
-/// must say so, and say `true` once the address is verified.
 #[tokio::test]
 async fn userinfo_reports_the_accounts_own_email_verification_state() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -673,8 +624,6 @@ async fn userinfo_reports_the_accounts_own_email_verification_state() {
     assert_eq!(info.email_verified, Some(true));
 }
 
-/// B-8 sibling: an operator changing a verified account's address leaves
-/// the NEW address unproven.
 #[tokio::test]
 async fn changing_the_address_clears_its_verification() {
     let h = common::TestHarness::in_process().await.expect("harness");

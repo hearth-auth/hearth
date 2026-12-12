@@ -1,13 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 3 B-4 — embedded tokens are narrowed by their granted scopes
-//! identically at the code exchange, on refresh and at the device grant.
-//!
-//! The code exchange narrowed only a single-scope grant (`openid docs:read`
-//! resolved the user's full set), refresh rotation re-resolved with no scope
-//! at all — a token narrowed to a bundle at the exchange came back with the
-//! user's full set, `hearth.admin` included, on its first refresh — and the
-//! device grant minted with no scope. Every issuance path now resolves with
-//! `RbacEngine::resolve_for_granted_scopes`, the rule live resolution uses.
 
 mod common;
 
@@ -31,9 +22,6 @@ struct Fixture {
     client: ClientId,
 }
 
-/// A user holding `docs.view`, `docs.delete` and `reports.export`; the realm
-/// bundle `docs:read` admits `docs.view` only; a first-party client
-/// registered for the code, refresh and device grants.
 async fn setup() -> Fixture {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h
@@ -129,7 +117,6 @@ async fn setup() -> Fixture {
 }
 
 impl Fixture {
-    /// Runs the code flow for `scope`; returns `(access_token, refresh_token)`.
     fn code_flow(&self, scope: &str) -> (String, String) {
         let code = self
             .h
@@ -188,8 +175,6 @@ fn permissions(access_token: &str) -> Vec<String> {
     perms
 }
 
-/// B-4's trigger: narrowed at the exchange, widened to the user's full set
-/// (in production, `hearth.admin` included) by the first refresh.
 #[tokio::test]
 async fn a_token_narrowed_to_a_bundle_stays_narrowed_after_refresh() {
     let f = setup().await;
@@ -211,7 +196,6 @@ async fn a_token_narrowed_to_a_bundle_stays_narrowed_after_refresh() {
     );
 }
 
-/// With an OIDC scope beside the bundle the exchange did not narrow at all.
 #[tokio::test]
 async fn the_code_exchange_narrows_by_every_permission_scope() {
     let f = setup().await;
@@ -230,7 +214,6 @@ async fn the_code_exchange_narrows_by_every_permission_scope() {
         vec!["docs.view".to_string()]
     );
 
-    // Control: OIDC scopes alone carry no permissions and narrow nothing.
     let (access, _) = f.code_flow("openid profile");
     assert_eq!(
         permissions(&access),
@@ -242,7 +225,6 @@ async fn the_code_exchange_narrows_by_every_permission_scope() {
     );
 }
 
-/// The device grant minted with no scope and the user's full set.
 #[tokio::test]
 async fn the_device_grant_narrows_to_its_scope() {
     let f = setup().await;

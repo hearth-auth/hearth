@@ -1,18 +1,3 @@
-//! Shared three-node loopback cluster fixture for the cluster test binaries
-//! (`cluster_follower_write_forwarding`, `cluster_peer_message_size`,
-//! `cluster_membership`).
-//!
-//! Three real nodes — three `EmbeddedStorageEngine`s under three
-//! `ClusterEngine`s, talking openraft over real mTLS gRPC sockets on
-//! loopback, each with a `PeerFaults` injector on its outbound peer RPCs.
-//! Spare nodes `4` and `5` start later, pristine, to be added to the
-//! cluster ([`ThreeNodes::start_spare`]). The voters can also start on
-//! copies of one seeded store ([`ThreeNodes::start_on_seeded_store`]).
-//!
-//! Every node answers the promotion preflight's KEK question with the
-//! identity layer's probe, under [`CLUSTER_KEK`] unless a test starts a
-//! spare with another one ([`ThreeNodes::start_spare_with_kek`]).
-
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -36,8 +21,6 @@ use uuid::Uuid;
 
 use crate::poll;
 
-// ── Throwaway mTLS bundle ────────────────────────────────────────────────────
-
 pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -51,7 +34,6 @@ pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(Path
         let mut leaf_params =
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
                 .unwrap();
-        // Each peer certificate names its node ID (cluster-membership-changes 1.3).
         leaf_params.subject_alt_names.push(rcgen::SanType::URI(
             rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).unwrap(),
         ));
@@ -76,24 +58,14 @@ pub fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
         .collect()
 }
 
-// ── The cluster ──────────────────────────────────────────────────────────────
-
-/// One `hearth serve` process: its Raft engine, the storage handle the
-/// application layer uses, the fault injector on its outbound peer RPCs, and
-/// the peer gRPC server task.
 pub struct Node {
     pub id: u64,
-    /// Its peer address.
     pub addr: String,
     pub cluster: Arc<ClusterEngine>,
     pub storage: Arc<dyn StorageEngine>,
     pub faults: Arc<PeerFaults>,
     pub server: tokio::task::JoinHandle<()>,
-    /// Stops the peer server gracefully: it drains its connections, which
-    /// hold handles on the engine.
     stop_server: tokio::sync::oneshot::Sender<()>,
-    /// Its peer certificate and key, and its key-encryption key, kept for a
-    /// restart.
     cert: PathBuf,
     key: PathBuf,
     kek: Option<[u8; 32]>,
@@ -102,32 +74,17 @@ pub struct Node {
 pub struct ThreeNodes {
     pub nodes: Vec<Node>,
     pub leader_id: u64,
-    /// The cluster CA, and the certificate and key of each spare node.
     ca_path: PathBuf,
     spare_certs: BTreeMap<u64, (PathBuf, PathBuf)>,
-    /// Whether the identity engine's start-up rows (the global signing key
-    /// among them) are written yet.
     identity_rows: bool,
     tempdir: TempDir,
 }
 
-/// The node IDs of the first three voters, and of the spare nodes.
 const VOTERS: RangeInclusive<u64> = 1..=3;
 const SPARES: RangeInclusive<u64> = 4..=5;
 
-/// The key-encryption key every node holds unless a test says otherwise:
-/// `HEARTH_KEK` on a real node.
 pub const CLUSTER_KEK: [u8; 32] = [0x4B; 32];
 
-/// Starts node `id` on its data directory under `dir` (created empty on the
-/// first start), serving peer RPCs on `port`, with `leaf` as its peer
-/// certificate and key, `kek` as its key-encryption key and `peers` as its
-/// `cluster.peers`. A new node holds
-/// no cluster until one initialises it or a leader adds it.
-///
-/// A restarted node's previous process may still hold its storage and
-/// `raft.db` for a moment while its tasks wind down, so opening either is
-/// retried for a few seconds.
 async fn start_node(
     dir: &Path,
     id: u64,
@@ -147,8 +104,6 @@ async fn start_node(
         tls_cert_path: cert.clone(),
         tls_key_path: key.clone(),
         tls_ca_cert_path: ca.to_path_buf(),
-        // Generous: follower reads must not be fenced by the lag
-        // monitor during the brief window between commit and apply.
         read_lag_threshold_ms: Some(30_000),
         write_timeout_ms: None,
         experimental_opt_in: true,
@@ -169,7 +124,6 @@ async fn start_node(
         .map_err(|e| format!("node {id} did not open: {e}"))
     })
     .await;
-    // As `hearth serve` does once it knows its KEK.
     cluster.set_signing_key_probe(Arc::new(GlobalSigningKeyProbe::new(
         kek.map(StorageKek::new),
     )));
@@ -198,7 +152,6 @@ async fn start_node(
     }
 }
 
-/// Copies a stopped node's data directory, file by file.
 fn copy_dir(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
     for entry in std::fs::read_dir(src).unwrap() {
@@ -217,10 +170,6 @@ impl ThreeNodes {
         Self::form(tempfile::tempdir().unwrap()).await
     }
 
-    /// Starts three voters as [`Self::start`] does, each on its own copy of
-    /// one store that `seed` wrote before the cluster formed, as the
-    /// clustering guide forms a cluster from a seeded or restored store. The
-    /// seeded rows are in every voter's store and in no Raft log.
     pub async fn start_on_seeded_store(
         seed: impl FnOnce(&dyn StorageEngine) + Send + 'static,
     ) -> Self {
@@ -240,8 +189,6 @@ impl ThreeNodes {
         Self::form(tempdir).await
     }
 
-    /// Starts the three voters on their data directories under `tempdir`
-    /// and forms the cluster.
     async fn form(tempdir: TempDir) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let all = usize::try_from(*SPARES.end()).unwrap();
@@ -291,19 +238,10 @@ impl ThreeNodes {
         }
     }
 
-    /// Starts spare node `id` (4 or 5), pristine, with [`CLUSTER_KEK`]: it
-    /// serves peer RPCs and waits for a leader to add it. Returns it.
     pub async fn start_spare(&mut self, id: u64) -> &Node {
         self.start_spare_with_kek(id, Some(CLUSTER_KEK)).await
     }
 
-    /// Starts spare node `id` (4 or 5) as [`Self::start_spare`] does, with
-    /// `kek` as its key-encryption key (`None`: it has none).
-    ///
-    /// A learner passes the promotion preflight only once it holds the
-    /// global signing key, so the first spare to start has the identity
-    /// engine write its start-up rows through the leader first, under
-    /// [`CLUSTER_KEK`], as the voters' `hearth serve` would have.
     pub async fn start_spare_with_kek(&mut self, id: u64, kek: Option<[u8; 32]>) -> &Node {
         assert!(SPARES.contains(&id), "spare nodes are {SPARES:?}");
         if !self.identity_rows {
@@ -353,8 +291,6 @@ impl ThreeNodes {
         wait_converged(&self.engines(), Duration::from_secs(20)).await;
     }
 
-    /// Cuts every link between a node of `side_a` and a node of `side_b`,
-    /// both ways.
     pub fn partition(&self, side_a: &[u64], side_b: &[u64]) {
         for a in side_a {
             for b in side_b {
@@ -364,22 +300,16 @@ impl ThreeNodes {
         }
     }
 
-    /// Clears every fault on every node: drops, delays and lost replies.
     pub fn heal(&self) {
         for n in &self.nodes {
             n.faults.heal_all();
         }
     }
 
-    /// Restarts node `id` on its data directory, at its address: stops its
-    /// Raft core and peer server, waits until nothing holds its engine, and
-    /// starts it again. The caller must hold no handle on the node's engine
-    /// or storage. Returns the restarted node.
     pub async fn restart(&mut self, id: u64) -> &Node {
         self.restart_with_peers(id, vec![]).await
     }
 
-    /// [`Self::restart`], with `peers` as the node's `cluster.peers`.
     pub async fn restart_with_peers(&mut self, id: u64, peers: Vec<PeerConfig>) -> &Node {
         let at = self.nodes.iter().position(|n| n.id == id).unwrap();
         let Node {
@@ -437,9 +367,6 @@ impl ThreeNodes {
     }
 }
 
-/// Builds an identity engine on `storage` with [`CLUSTER_KEK`], which
-/// writes its start-up rows (the KEK marker, the global signing key and the
-/// system realm), then drops it.
 async fn write_identity_rows(storage: Arc<dyn StorageEngine>) {
     blocking(move || {
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
@@ -457,7 +384,6 @@ async fn write_identity_rows(storage: Arc<dyn StorageEngine>) {
     .await;
 }
 
-/// The node every live node agrees leads, ignoring nodes in `dead`.
 pub async fn wait_for_leader(
     engines: &[Arc<ClusterEngine>],
     dead: &[u64],
@@ -487,11 +413,6 @@ pub async fn wait_for_leader(
     .await
 }
 
-/// Blocks until every node reports ready (`not_ready_reason` is `None`): it
-/// has a leader with a quorum, and its read gate is open. `serve` builds the
-/// application stack under the start-up read exemption; this fixture has
-/// none. A new leader's first heartbeats carry no quorum acknowledgement, so
-/// its followers are out of contact for a moment after the election.
 pub async fn wait_ready(engines: &[Arc<ClusterEngine>], timeout: Duration) {
     poll::eventually(timeout, async || {
         let reasons: Vec<_> = engines.iter().map(|e| e.not_ready_reason()).collect();
@@ -511,7 +432,6 @@ pub fn applied(engine: &ClusterEngine) -> u64 {
         .unwrap_or(0)
 }
 
-/// Waits until every engine has applied every entry any of them has logged.
 pub async fn wait_converged(engines: &[Arc<ClusterEngine>], timeout: Duration) {
     poll::eventually(timeout, async || {
         let target = engines
@@ -547,7 +467,6 @@ pub fn counter(bytes: Option<Vec<u8>>) -> u64 {
     u64::from_le_bytes(bytes.as_slice().try_into().expect("8-byte LE counter"))
 }
 
-/// Runs a synchronous storage call off the async worker (the adapter blocks).
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.unwrap()
 }

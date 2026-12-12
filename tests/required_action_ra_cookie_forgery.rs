@@ -1,14 +1,3 @@
-//! A `/required-action/*` OTP-enrolment surface must verify its RA session
-//! cookie before it acts on it (audit 2026-08-28 §4.19#7).
-//!
-//! These tests were first written against the phone-OTP enrolment surface,
-//! whose `send` handler only checked that the cookie was *present*, then read
-//! the realm out of the unverified payload and sent a one-time code on that
-//! realm's account. SMS one-time codes were removed in Hearth 3.0.0, so the
-//! property is now held on the surviving OTP-enrolment surface,
-//! `ENROLL_EMAIL_OTP`: a forged cookie naming a real realm must neither render
-//! the enrolment page nor spend a delivery, while a genuine cookie still works.
-
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -32,8 +21,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [23u8; 32];
 
-/// Appends the `_csrf` form token a `/required-action/*` page embeds for the RA
-/// session cookie `ra_token` (bound to the cookie, not a `/ui` CSRF cookie).
 fn with_ra_csrf(ra_token: &str) -> String {
     let token = hearth::protocol::web::required_action::ra_form_token_for(
         &hearth::protocol::web::CookieSecret::from_bytes(COOKIE_SECRET),
@@ -43,10 +30,6 @@ fn with_ra_csrf(ra_token: &str) -> String {
 }
 const PASSWORD: &str = "test-password-hearth-ra-email";
 const PKCE_VERIFIER: &str = "dGVzdC12ZXJpZmllci10aGlzLWlzLTQzLWNoYXJhY3RlcnM";
-
-// ---------------------------------------------------------------------------
-// Test-only capturing email sender
-// ---------------------------------------------------------------------------
 
 struct CapturingEmailSender {
     messages: Mutex<usize>,
@@ -73,10 +56,6 @@ impl EmailSender for CapturingEmailSender {
         Ok(())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Rig
-// ---------------------------------------------------------------------------
 
 struct Rig {
     app: axum::Router,
@@ -277,7 +256,6 @@ fn ra_cookie_value(resp: &axum::response::Response) -> Option<String> {
     None
 }
 
-/// Mints an RA-shaped JWT that names `realm` but carries a bogus signature.
 fn forged_ra_token(realm: &RealmId) -> String {
     let header = BASE64URL_NOPAD.encode(br#"{"alg":"EdDSA","typ":"ra+jwt"}"#);
     let exp = std::time::SystemTime::now()
@@ -296,10 +274,6 @@ fn forged_ra_token(realm: &RealmId) -> String {
     let signature = BASE64URL_NOPAD.encode(&[0u8; 64]);
     format!("{header}.{payload}.{signature}")
 }
-
-// ---------------------------------------------------------------------------
-// A forged cookie must not drive a one-time-code send
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_otp_send_refuses_a_forged_ra_cookie() {
@@ -358,10 +332,6 @@ async fn email_otp_page_refuses_a_forged_ra_cookie() {
         "a forged RA cookie must not render the enrolment form"
     );
 }
-
-// ---------------------------------------------------------------------------
-// The genuine flow still works
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_otp_send_still_works_with_a_genuine_ra_cookie() {

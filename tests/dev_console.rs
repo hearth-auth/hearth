@@ -1,9 +1,4 @@
 #![cfg(feature = "dev-endpoints")]
-//! The dev console (`/dev`): one page that sets up the dev accounts and signs
-//! a developer in with one click (`docs/dev/DEVELOPMENT.md`).
-//!
-//! Gates: mounted only under `--dev`, answered only for a loopback peer, and a
-//! cross-site form post cannot sign the browser in.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -114,7 +109,6 @@ async fn body_text(resp: axum::response::Response) -> String {
     .expect("utf8")
 }
 
-/// The `name=value` pairs of every `Set-Cookie`, joined for a `Cookie` header.
 fn cookies_of(resp: &axum::response::Response) -> String {
     resp.headers()
         .get_all(header::SET_COOKIE)
@@ -173,7 +167,6 @@ async fn the_console_sets_up_the_dev_accounts_and_lists_them() {
         .expect("lookup")
         .is_some());
 
-    // A second visit keeps the same accounts.
     let again = send(
         &rig,
         request("GET", "/dev", LOOPBACK.into())
@@ -209,8 +202,6 @@ async fn the_current_codes_are_six_digits() {
 
 #[tokio::test]
 async fn the_credentials_twin_has_the_bootstrap_shape() {
-    // The UI test harness reads it when the accounts were set up from /dev
-    // and a token-less re-bootstrap answers 401.
     let rig = build_rig(true);
     let resp = send(
         &rig,
@@ -274,8 +265,6 @@ async fn one_click_opens_the_admin_console() {
     let cookies = cookies_of(&resp);
     assert!(cookies.contains("hearth_ui_session="));
 
-    // The session counts as having proved a second factor, so the console
-    // (system realm: MFA always required) opens without a code.
     let console = send(
         &rig,
         request("GET", "/ui/admin/realms", LOOPBACK.into())

@@ -1,18 +1,3 @@
-//! Integration tests for the two-phase MFA login flow.
-//!
-//! Drives the axum router via `tower::ServiceExt::oneshot`. Covers:
-//!
-//! * Login without MFA → immediate session (unchanged behaviour).
-//! * Login with MFA → 303 `/ui/mfa-challenge` + pending cookie.
-//! * `GET /ui/mfa-challenge` without pending cookie → 303 `/ui/login`.
-//! * `GET /ui/mfa-challenge` with valid pending → 200 with challenge form.
-//! * `POST /ui/mfa-challenge` with valid TOTP → session created.
-//! * `POST /ui/mfa-challenge` with invalid code → 401 error.
-//! * `POST /ui/mfa-challenge` with expired cookie → 401 "expired".
-//! * `POST /ui/mfa-challenge` with recovery code → session created.
-//! * Login with `return_to` propagated through MFA challenge.
-//! * `POST /ui/mfa-challenge` with tampered cookie → rejected.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -29,7 +14,6 @@ use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
-/// Builds a no-op email service for tests that don't exercise email delivery.
 fn null_email_service() -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
@@ -46,10 +30,6 @@ fn null_email_service() -> Arc<EmailService> {
 
 const COOKIE_SECRET_BYTES: [u8; 32] = [42u8; 32];
 
-/// Policy-valid credential assembled at runtime rather than a compile-time
-/// literal, so it does not trip CodeQL's `rust/hard-coded-cryptographic-value`
-/// rule (lgtm suppression comments are no-ops for Rust). The value is stable
-/// within a run so the same string seeds the user and drives every login.
 fn password() -> String {
     ["correct-horse", "battery", "staple"].join("-")
 }
@@ -153,7 +133,6 @@ fn build_rig() -> TestRig {
     }
 }
 
-/// Enrolls and activates TOTP for the test user. Returns the base32 secret.
 fn enroll_mfa(rig: &TestRig) -> String {
     let enrollment = rig
         .identity
@@ -161,7 +140,6 @@ fn enroll_mfa(rig: &TestRig) -> String {
         .expect("enroll_totp");
     let secret_b32 = enrollment.secret_base32.clone();
 
-    // Generate a valid TOTP code for the current time and verify enrollment.
     let code = compute_totp_code(&secret_b32, current_unix_secs());
     rig.identity
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &code)
@@ -169,7 +147,6 @@ fn enroll_mfa(rig: &TestRig) -> String {
     secret_b32
 }
 
-/// Inline TOTP computation — mirrors `src/identity/totp.rs::compute_totp`.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -197,7 +174,6 @@ fn current_unix_secs() -> u64 {
         .as_secs()
 }
 
-/// Submits the login form and returns the response.
 async fn post_login(
     app: axum::Router,
     email: &str,
@@ -221,8 +197,6 @@ async fn post_login(
     .expect("oneshot")
 }
 
-/// Submits the realm-scoped login form (`/ui/realms/{realm}/login`) and
-/// returns the response. Mirrors `post_login` but exercises the scoped surface.
 async fn post_login_scoped(
     app: axum::Router,
     realm: &str,
@@ -242,7 +216,6 @@ async fn post_login_scoped(
     .expect("oneshot")
 }
 
-/// Extracts all Set-Cookie values from a response.
 fn set_cookies(response: &axum::response::Response) -> Vec<String> {
     response
         .headers()
@@ -252,9 +225,6 @@ fn set_cookies(response: &axum::response::Response) -> Vec<String> {
         .collect()
 }
 
-/// Where a sign-in POST sends the browser: the target of the continue page's
-/// `Refresh: 0;url=…` header (`form-action-safe-sign-in`). The POST answers
-/// `200` with that page instead of a `303` redirect.
 fn continue_target(response: &axum::response::Response) -> Option<&str> {
     response
         .headers()
@@ -264,7 +234,6 @@ fn continue_target(response: &axum::response::Response) -> Option<&str> {
         .map(|(_, url)| url)
 }
 
-/// Finds a cookie value in the Set-Cookie headers by name prefix.
 fn find_cookie_value<'a>(cookies: &'a [String], name: &str) -> Option<&'a str> {
     let prefix = format!("{name}=");
     for c in cookies {
@@ -275,14 +244,9 @@ fn find_cookie_value<'a>(cookies: &'a [String], name: &str) -> Option<&'a str> {
     None
 }
 
-// ===========================================================================
-// Tests
-// ===========================================================================
-
 #[tokio::test]
 async fn login_without_mfa_creates_session_immediately() {
     let rig = build_rig();
-    // No TOTP enrolled — should create session directly.
     let response = post_login(rig.app, "alice@acme.test", &password(), None).await;
 
     assert_eq!(response.status(), StatusCode::OK);
@@ -304,8 +268,6 @@ async fn login_without_mfa_creates_session_immediately() {
 
 #[tokio::test]
 async fn login_with_mfa_shows_totp_inline() {
-    // MFA gate now renders the TOTP input inline on the login page (200)
-    // rather than redirecting to /ui/mfa-challenge (303).
     let rig = build_rig();
     enroll_mfa(&rig);
 
@@ -360,13 +322,11 @@ async fn mfa_challenge_get_with_valid_pending_renders_form() {
     let rig = build_rig();
     enroll_mfa(&rig);
 
-    // First log in to get the pending cookie.
     let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
     let cookies = set_cookies(&login_resp);
     let pending_value =
         find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie must be set");
 
-    // GET /ui/mfa-challenge with the pending cookie.
     let response = rig
         .app
         .clone()
@@ -400,15 +360,11 @@ async fn mfa_challenge_post_valid_totp_creates_session() {
     let rig = build_rig();
     let secret = enroll_mfa(&rig);
 
-    // Login to get pending cookie.
     let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
     let cookies = set_cookies(&login_resp);
     let pending_value =
         find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie must be set");
 
-    // Compute a valid TOTP code for the *next* time step.  Enrollment already
-    // consumed the current step, so using `current_unix_secs()` would hit replay
-    // protection.  The next step is within the ±1 tolerance window.
     let code = compute_totp_code(&secret, current_unix_secs() + 30);
 
     let response = rig
@@ -439,7 +395,6 @@ async fn mfa_challenge_post_valid_totp_creates_session() {
             .any(|c| c.starts_with("hearth_ui_session=") && !c.contains("Max-Age=0")),
         "session cookie must be set: {resp_cookies:?}"
     );
-    // Pending cookie must be cleared.
     assert!(
         resp_cookies
             .iter()
@@ -492,11 +447,9 @@ async fn mfa_challenge_post_expired_cookie_shows_expired() {
     let rig = build_rig();
     enroll_mfa(&rig);
 
-    // Craft an expired pending cookie manually.
     let now = current_unix_secs();
     let expired = now.saturating_sub(10);
     let return_to_b64 = "";
-    // Compute MAC matching the expired timestamp.
     let mac = {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
@@ -549,7 +502,6 @@ async fn mfa_challenge_post_expired_cookie_shows_expired() {
 async fn mfa_challenge_post_recovery_code_creates_session() {
     let rig = build_rig();
 
-    // Enroll MFA and capture recovery codes.
     let enrollment = rig
         .identity
         .enroll_totp(&rig.realm_id, &rig.user_id)
@@ -557,19 +509,16 @@ async fn mfa_challenge_post_recovery_code_creates_session() {
     let recovery_codes: Vec<String> = enrollment.recovery_codes.as_slice().to_vec();
     let secret_b32 = enrollment.secret_base32.clone();
 
-    // Verify enrollment with a valid TOTP code.
     let code = compute_totp_code(&secret_b32, current_unix_secs());
     rig.identity
         .verify_totp_enrollment(&rig.realm_id, &rig.user_id, &code)
         .expect("verify_totp_enrollment");
 
-    // Login to get pending cookie.
     let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
     let cookies = set_cookies(&login_resp);
     let pending_value =
         find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie must be set");
 
-    // Submit a recovery code instead of TOTP.
     let recovery = &recovery_codes[0];
     let response = rig
         .app
@@ -606,7 +555,6 @@ async fn mfa_challenge_preserves_return_to() {
     let rig = build_rig();
     let secret = enroll_mfa(&rig);
 
-    // Login with return_to.
     let login_resp = post_login(
         rig.app.clone(),
         "alice@acme.test",
@@ -618,7 +566,6 @@ async fn mfa_challenge_preserves_return_to() {
     let pending_value =
         find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie must be set");
 
-    // Submit valid TOTP for the next step (current step was consumed by enrollment).
     let code = compute_totp_code(&secret, current_unix_secs() + 30);
     let response = rig
         .app
@@ -651,13 +598,11 @@ async fn mfa_challenge_post_tampered_cookie_rejected() {
     let rig = build_rig();
     enroll_mfa(&rig);
 
-    // Login to get a real pending cookie.
     let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
     let cookies = set_cookies(&login_resp);
     let pending_value =
         find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie must be set");
 
-    // Tamper with the cookie: replace the first char of the MAC (last segment).
     let mut parts: Vec<&str> = pending_value.splitn(5, '.').collect();
     assert_eq!(parts.len(), 5, "cookie should have 5 parts");
     let mac = parts[4].to_string();
@@ -686,7 +631,6 @@ async fn mfa_challenge_post_tampered_cookie_rejected() {
         .await
         .expect("oneshot");
 
-    // Tampered cookie → expired/invalid → 401.
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body_bytes = to_bytes(response.into_body(), 1024 * 1024)
         .await
@@ -703,16 +647,13 @@ async fn mfa_challenge_post_rejected_with_mismatched_csrf() {
     let rig = build_rig();
     let secret = enroll_mfa(&rig);
 
-    // Login to get the MFA pending cookie.
     let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
     let login_cookies = set_cookies(&login_resp);
     let pending_value =
         find_cookie_value(&login_cookies, "hearth_ui_mfa_pending").expect("pending cookie");
 
-    // Use the next time step to avoid replay protection.
     let code = compute_totp_code(&secret, current_unix_secs() + 30);
 
-    // POST with a CSRF cookie present but a non-matching _csrf form field.
     let response = rig
         .app
         .clone()
@@ -738,17 +679,11 @@ async fn mfa_challenge_post_rejected_with_mismatched_csrf() {
     );
 }
 
-/// HEA-1763 (regression): realm-scoped login (`/ui/realms/{realm}/login`) renders
-/// the inline TOTP form after a valid password. That form MUST post to the global
-/// `/ui/mfa-challenge` route — the only registered MFA challenge route — and NOT to
-/// `/ui/realms/{realm}/mfa-challenge`, which does not exist and 404s on submit,
-/// making the HEA-1752 required-action gate unreachable on the scoped surface.
 #[tokio::test]
 async fn scoped_login_inline_totp_form_targets_global_mfa_challenge_route() {
     let rig = build_rig();
     enroll_mfa(&rig);
 
-    // Realm "acme" is created by `build_rig`; drive the scoped login surface.
     let response = post_login_scoped(rig.app.clone(), "acme", "alice@acme.test", &password()).await;
     assert_eq!(
         response.status(),
@@ -761,12 +696,10 @@ async fn scoped_login_inline_totp_form_targets_global_mfa_challenge_route() {
         .expect("body");
     let body = std::str::from_utf8(&body_bytes).expect("utf-8");
 
-    // The TOTP form action must be the global route (matches MfaChallengeTemplate).
     assert!(
         body.contains(r#"action="/ui/mfa-challenge""#),
         "inline TOTP form must post to /ui/mfa-challenge: body did not contain it"
     );
-    // And must NOT carry the scoped prefix that has no registered route.
     assert!(
         !body.contains("/ui/realms/acme/mfa-challenge"),
         "inline TOTP form must NOT target the unregistered scoped mfa-challenge route"
@@ -777,10 +710,6 @@ async fn scoped_login_inline_totp_form_targets_global_mfa_challenge_route() {
     );
 }
 
-/// HEA-1752 D1: a user with a pending required action (e.g. forced password
-/// change) must NOT obtain a session by completing the MFA challenge. The
-/// completion handler must redirect into the required-action flow and issue
-/// no session cookie, mirroring the direct-login and OIDC interceptors.
 #[tokio::test]
 async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
     use hearth::identity::RequiredAction;
@@ -788,7 +717,6 @@ async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
     let rig = build_rig();
     let secret = enroll_mfa(&rig);
 
-    // Attach a pending required action to the user.
     rig.identity
         .update_user(
             &rig.realm_id,
@@ -800,14 +728,11 @@ async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
         )
         .expect("set required action");
 
-    // Log in (password OK) to obtain the MFA pending cookie.
     let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
     let cookies = set_cookies(&login_resp);
     let pending_value =
         find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie must be set");
 
-    // Complete MFA with a valid TOTP for the next step (enrollment consumed the
-    // current step).
     let code = compute_totp_code(&secret, current_unix_secs() + 30);
 
     let response = rig
@@ -828,7 +753,6 @@ async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
         .await
         .expect("oneshot");
 
-    // Must redirect into the required-action flow, NOT to /ui.
     assert_eq!(response.status(), StatusCode::OK);
     let location = continue_target(&response).expect("continue page Refresh target");
     assert!(
@@ -836,7 +760,6 @@ async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
         "must redirect into required-action flow, got: {location}"
     );
 
-    // Crucially, NO usable session cookie may be issued.
     let resp_cookies = set_cookies(&response);
     assert!(
         !resp_cookies

@@ -1,9 +1,3 @@
-//! Integration tests for `/ui/account/sessions` — self-service session
-//! management. Drives the axum router via `tower::ServiceExt::oneshot`
-//! and covers listing, individual revocation (including the critical
-//! ownership check), "revoke all other devices", current-session logout,
-//! CSRF enforcement, and the audit trail.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -238,7 +232,6 @@ async fn sessions_index_lists_only_own_sessions() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_utf8(response).await;
-    // Alice sees both her session IDs rendered (look for substring of each UUID).
     assert!(
         body.contains(&rig.alice_session_current.as_uuid().to_string()),
         "current session missing from listing"
@@ -247,7 +240,6 @@ async fn sessions_index_lists_only_own_sessions() {
         body.contains(&rig.alice_session_other.as_uuid().to_string()),
         "other own session missing from listing"
     );
-    // Bob's session UUID MUST NOT appear.
     assert!(
         !body.contains(&rig.bob_session.as_uuid().to_string()),
         "leaked another user's session into Alice's page"
@@ -276,9 +268,6 @@ async fn sessions_index_marks_current_session() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_utf8(response).await;
-    // The page should carry an explicit "this device" marker.
-    // We deliberately search for the exact badge text so we know the
-    // template distinguishes the current row, not just renders both.
     assert!(
         body.contains("data-current-session"),
         "expected data-current-session attribute marking the current row, got: {body}",
@@ -308,14 +297,12 @@ async fn revoke_own_session_succeeds_and_writes_audit() {
         .await
         .expect("oneshot");
 
-    // PRG redirect back to the index page on success.
     assert!(
         response.status().is_redirection(),
         "expected redirect, got {}",
         response.status()
     );
 
-    // Revoked session is gone; current session is intact.
     let other = rig
         .identity
         .get_session(&rig.realm_id, &rig.alice_session_other)
@@ -327,7 +314,6 @@ async fn revoke_own_session_succeeds_and_writes_audit() {
         .expect("get current");
     assert!(current.is_some(), "current session must still be valid");
 
-    // Audit event written with actor = alice's uuid and via = self.
     let events = rig
         .audit
         .query(&AuditQuery {
@@ -340,7 +326,6 @@ async fn revoke_own_session_succeeds_and_writes_audit() {
         .find(|e| e.resource_id == rig.alice_session_other.as_uuid().to_string())
         .expect("self-revoke audit event present");
     assert_eq!(hit.actor, rig.alice_id.as_uuid().to_string());
-    // metadata (via) tracked in metadata-threading follow-up
 }
 
 #[tokio::test]
@@ -372,7 +357,6 @@ async fn revoke_other_users_session_is_rejected() {
         "expected 404 ownership rejection"
     );
 
-    // Bob's session must still exist.
     let bob_sess = rig
         .identity
         .get_session(&rig.realm_id, &rig.bob_session)
@@ -382,7 +366,6 @@ async fn revoke_other_users_session_is_rejected() {
         "cross-user revoke must not destroy victim session"
     );
 
-    // No audit event written for this attempted revocation.
     let events = rig
         .audit
         .query(&AuditQuery {
@@ -434,7 +417,6 @@ async fn revoke_current_session_clears_cookie_and_redirects_to_login() {
         "expected redirect to /ui/login, got {location}",
     );
 
-    // Cookie-clearing Set-Cookie headers must be present for both cookies.
     let set_cookies: Vec<String> = response
         .headers()
         .get_all(header::SET_COOKIE)
@@ -448,7 +430,6 @@ async fn revoke_current_session_clears_cookie_and_redirects_to_login() {
         "expected session cookie clearing header, got {set_cookies:?}",
     );
 
-    // Session really is revoked on the server.
     let sess = rig
         .identity
         .get_session(&rig.realm_id, &rig.alice_session_current)
@@ -459,7 +440,6 @@ async fn revoke_current_session_clears_cookie_and_redirects_to_login() {
 #[tokio::test]
 async fn revoke_others_revokes_all_but_current() {
     let rig = build_rig();
-    // Seed a third session for Alice.
     let third = rig
         .identity
         .create_session(&rig.realm_id, &rig.alice_id, &SessionContext::default())
@@ -486,7 +466,6 @@ async fn revoke_others_revokes_all_but_current() {
 
     assert!(response.status().is_redirection());
 
-    // Current lives; the other two are revoked.
     assert!(rig
         .identity
         .get_session(&rig.realm_id, &rig.alice_session_current)
@@ -503,7 +482,6 @@ async fn revoke_others_revokes_all_but_current() {
         .expect("get third")
         .is_none());
 
-    // Bob's session is untouched.
     assert!(rig
         .identity
         .get_session(&rig.realm_id, &rig.bob_session)
@@ -533,7 +511,6 @@ async fn csrf_missing_rejects_revoke() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    // Session untouched.
     let still = rig
         .identity
         .get_session(&rig.realm_id, &rig.alice_session_other)

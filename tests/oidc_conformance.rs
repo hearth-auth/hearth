@@ -1,11 +1,3 @@
-//! OIDC Conformance tests (Step 28).
-//!
-//! Verifies compliance with:
-//! - `OpenID` Connect Core 1.0
-//! - `OpenID` Connect Discovery 1.0
-//! - `UserInfo` endpoint (OIDC Core §5.3)
-//! - ID Token validation (required claims)
-
 mod common;
 
 use base64::Engine as _;
@@ -17,9 +9,6 @@ use hearth::identity::{
     RegisterClientRequest, TokenExchangeRequest,
 };
 
-// ===== Helpers =====
-
-/// Sets up a harness with a realm, user, and client for OIDC flows.
 async fn setup_oidc_env() -> (
     common::TestHarness,
     RealmId,
@@ -75,7 +64,6 @@ async fn setup_oidc_env() -> (
     (harness, realm_id, user.id().clone(), client)
 }
 
-/// Runs a full authorization code flow and returns the token response.
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
@@ -131,26 +119,18 @@ fn authorize_and_exchange(
         .expect("exchange code")
 }
 
-// ==========================================================================
-// Conformance Test 1: OpenID Connect Core 1.0
-// All required claims present, correct ID token signing, scope handling.
-// ==========================================================================
-
 #[tokio::test]
 async fn oidc_core_required_claims_and_signing() {
     let (harness, realm_id, user_id, client) = setup_oidc_env().await;
 
     let token_response = authorize_and_exchange(&harness, &realm_id, &user_id, &client, None);
 
-    // 1. ID token MUST be a JWT
     let id_token = token_response.id_token();
     let parts: Vec<&str> = id_token.split('.').collect();
     assert_eq!(parts.len(), 3, "ID token must be a 3-part JWT");
 
-    // 2. Decode and verify ID token claims
     let claims = decode_claims_unverified(id_token).expect("decode ID token claims");
 
-    // OIDC Core §2: REQUIRED claims
     assert!(!claims.sub.is_empty(), "sub claim MUST be present");
     assert!(!claims.iss.is_empty(), "iss claim MUST be present");
     assert!(
@@ -165,7 +145,6 @@ async fn oidc_core_required_claims_and_signing() {
         "aud claim MUST be present"
     );
 
-    // 3. aud MUST contain the client_id
     assert!(
         claims
             .aud
@@ -173,8 +152,6 @@ async fn oidc_core_required_claims_and_signing() {
         "aud must match client_id"
     );
 
-    // 4. iss MUST match the issuer of the realm's discovery document — the
-    //    one an RP of this realm uses (OIDC Core §3.1.3.7 step 2).
     let discovery = harness
         .identity()
         .realm_oidc_discovery(&realm_id)
@@ -184,10 +161,8 @@ async fn oidc_core_required_claims_and_signing() {
         "iss must match discovery issuer"
     );
 
-    // 5. token_type must be id_token
     assert_eq!(claims.token_type, "id_token", "must be id_token");
 
-    // 6. ID token MUST be signed with EdDSA (verify signature)
     let jwks = harness.identity().realm_jwks(&realm_id).expect("jwks");
     assert!(!jwks.keys.is_empty(), "JWKS must have at least one key");
     let pub_key_b64 = jwks.keys[0]
@@ -204,10 +179,8 @@ async fn oidc_core_required_claims_and_signing() {
         "verified signature claims must match decoded claims"
     );
 
-    // 7. exp > iat
     assert!(claims.exp > claims.iat, "exp must be after iat");
 
-    // 8. Access token should also be verifiable
     let access_claims =
         decode_claims_unverified(token_response.access_token()).expect("decode access token");
     assert_eq!(access_claims.token_type, "access");
@@ -217,20 +190,14 @@ async fn oidc_core_required_claims_and_signing() {
         "access token sub must be user_id"
     );
 
-    // 9. Refresh token should be present
     assert!(
         !token_response.refresh_token().is_empty(),
         "refresh token must be present"
     );
 }
 
-// ==========================================================================
-// Conformance Test 2: OpenID Connect Discovery 1.0
-// Well-known endpoint returns all required metadata fields.
-// ==========================================================================
-
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 async fn oidc_discovery_all_required_fields() {
     let harness = common::TestHarness::in_process()
         .await
@@ -238,7 +205,6 @@ async fn oidc_discovery_all_required_fields() {
 
     let doc = harness.identity().oidc_discovery();
 
-    // OIDC Discovery 1.0 §3 REQUIRED fields
     assert!(!doc.issuer.is_empty(), "issuer REQUIRED");
     assert!(
         !doc.authorization_endpoint.is_empty(),
@@ -263,7 +229,6 @@ async fn oidc_discovery_all_required_fields() {
         "id_token_signing_alg_values_supported REQUIRED"
     );
 
-    // OIDC Discovery 1.0 §3 RECOMMENDED fields
     assert!(
         !doc.scopes_supported.is_empty(),
         "scopes_supported RECOMMENDED"
@@ -285,7 +250,6 @@ async fn oidc_discovery_all_required_fields() {
         "token_endpoint_auth_methods_supported RECOMMENDED"
     );
 
-    // Verify required values
     assert!(
         doc.response_types_supported.contains(&"code".to_string()),
         "must support authorization code response type"
@@ -304,7 +268,6 @@ async fn oidc_discovery_all_required_fields() {
         "must support openid scope"
     );
 
-    // Verify standard claims are declared
     for claim in &["sub", "iss", "aud", "exp", "iat", "nonce", "email", "name"] {
         assert!(
             doc.claims_supported.contains(&(*claim).to_owned()),
@@ -312,7 +275,6 @@ async fn oidc_discovery_all_required_fields() {
         );
     }
 
-    // Verify endpoints are well-formed URLs
     assert!(
         doc.authorization_endpoint.starts_with(&doc.issuer),
         "authorization_endpoint must start with issuer"
@@ -330,7 +292,6 @@ async fn oidc_discovery_all_required_fields() {
         "userinfo_endpoint must start with issuer"
     );
 
-    // RFC 7591 Dynamic Client Registration endpoint.
     assert!(
         doc.registration_endpoint
             .as_deref()
@@ -344,7 +305,6 @@ async fn oidc_discovery_all_required_fields() {
         "registration_endpoint must start with issuer"
     );
 
-    // PKCE support
     assert!(
         doc.code_challenge_methods_supported
             .contains(&"S256".to_string()),
@@ -352,52 +312,31 @@ async fn oidc_discovery_all_required_fields() {
     );
 }
 
-// ==========================================================================
-// Conformance Test 3: Dynamic Client Registration (RFC 7591)
-// The registration_endpoint is now advertised in discovery; per-realm
-// gating is enforced server-side by the dcr_policy config field.
-// ==========================================================================
-
-// ==========================================================================
-// Conformance Test 4: UserInfo endpoint
-// Returns correct claims for authenticated user with valid access token.
-// ==========================================================================
-
 #[tokio::test]
 async fn oidc_userinfo_endpoint() {
     let (harness, realm_id, user_id, client) = setup_oidc_env().await;
 
     let token_response = authorize_and_exchange(&harness, &realm_id, &user_id, &client, None);
 
-    // 1. Call userinfo with valid access token
     let userinfo = harness
         .identity()
         .userinfo(&realm_id, token_response.access_token())
         .expect("userinfo should succeed");
 
-    // 2. sub claim MUST always be present (OIDC Core §5.3.2)
     assert_eq!(
         userinfo.sub,
         user_id.to_string(),
         "sub must match authenticated user"
     );
 
-    // 3. email claim should be present (scope included "email" implicitly via openid)
-    // Note: the default scope for auth code is "openid profile email"
-    // But our current authorize flow stores the scope from the request.
-    // Since we're using default scope "openid", email won't appear unless we
-    // add email scope. Let's verify that sub is always present:
     assert!(!userinfo.sub.is_empty(), "sub must be non-empty");
 
-    // 4. Verify userinfo with an invalid token fails
     let bad_result = harness.identity().userinfo(&realm_id, "invalid.token.here");
     assert!(
         matches!(bad_result, Err(IdentityError::InvalidToken)),
         "userinfo with invalid token must return InvalidToken"
     );
 
-    // 5. Verify userinfo with a revoked session token fails
-    // First extract session from claims to revoke it
     let claims =
         decode_claims_unverified(token_response.access_token()).expect("decode access token");
     let session_id: hearth::core::SessionId = claims.sid.parse().expect("parse session id");
@@ -415,16 +354,10 @@ async fn oidc_userinfo_endpoint() {
     );
 }
 
-// ==========================================================================
-// Conformance Test 5: ID Token validation
-// All required claims (iss, sub, aud, exp, iat, nonce) verified.
-// ==========================================================================
-
 #[tokio::test]
 async fn oidc_id_token_required_claims_with_nonce() {
     let (harness, realm_id, user_id, client) = setup_oidc_env().await;
 
-    // 1. Issue tokens WITH a nonce
     let nonce = "conformance-nonce-12345".to_string();
     let token_response =
         authorize_and_exchange(&harness, &realm_id, &user_id, &client, Some(nonce.clone()));
@@ -432,18 +365,14 @@ async fn oidc_id_token_required_claims_with_nonce() {
     let id_token = token_response.id_token();
     let claims = decode_claims_unverified(id_token).expect("decode ID token");
 
-    // 2. Verify all OIDC Core §2 REQUIRED claims
-    // iss — MUST exactly match the issuer in the realm's discovery document
     let discovery = harness
         .identity()
         .realm_oidc_discovery(&realm_id)
         .expect("realm discovery");
     assert_eq!(claims.iss, discovery.issuer, "iss must match discovery");
 
-    // sub — MUST be present and identify the user: the user's bare UUID.
     assert_eq!(claims.sub, user_id.as_uuid().to_string());
 
-    // aud — MUST contain the client_id
     assert!(
         claims
             .aud
@@ -451,20 +380,16 @@ async fn oidc_id_token_required_claims_with_nonce() {
         "aud must contain the client_id"
     );
 
-    // exp — MUST be present, must be in the future relative to iat
     assert!(claims.exp > claims.iat, "exp must be after iat");
 
-    // iat — MUST be present
     assert!(claims.iat > 0, "iat must be positive");
 
-    // nonce — MUST be present and echo the authorization request nonce
     assert_eq!(
         claims.nonce.as_deref(),
         Some("conformance-nonce-12345"),
         "nonce must be echoed from authorization request"
     );
 
-    // 3. Verify cryptographic signature
     let jwks = harness.identity().realm_jwks(&realm_id).expect("jwks");
     let x_b64 = jwks.keys[0]
         .x
@@ -477,7 +402,6 @@ async fn oidc_id_token_required_claims_with_nonce() {
         verify_token_signature(id_token, &pub_key_bytes).expect("signature must verify");
     assert_eq!(verified_claims.sub, claims.sub);
 
-    // 4. Verify that omitting nonce results in no nonce in ID token
     let no_nonce_response = authorize_and_exchange(&harness, &realm_id, &user_id, &client, None);
     let no_nonce_claims =
         decode_claims_unverified(no_nonce_response.id_token()).expect("decode no-nonce ID token");
@@ -486,13 +410,11 @@ async fn oidc_id_token_required_claims_with_nonce() {
         "nonce must be absent when not provided in authorization request"
     );
 
-    // 5. jti MUST be present (uniqueness)
     assert!(
         claims.jti.is_some(),
         "jti must be present for token uniqueness"
     );
 
-    // 6. Two different ID tokens must have different jti values
     let other_response = authorize_and_exchange(
         &harness,
         &realm_id,

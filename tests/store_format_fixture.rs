@@ -1,12 +1,3 @@
-//! #646: this build must read the store that the committed fixture holds.
-//!
-//! `tests/fixtures/store-format/` is a data directory that the generator
-//! (`scripts/regen-store-format-fixture.sh`) wrote with the current store
-//! format. A change to how records, the WAL, SSTs or the key file are laid
-//! out on disk breaks these tests. Then bump
-//! `hearth::storage::format::STORE_FORMAT_VERSION`, regenerate the fixture and
-//! say what an operator must do in `docs/guides/upgrading.md`.
-
 #[path = "store_format/fixture.rs"]
 mod fixture;
 
@@ -26,7 +17,6 @@ fn manifest() -> fixture::Manifest {
     serde_json::from_str(&text).expect("parse the fixture manifest")
 }
 
-/// Copies the fixture into a fresh directory: opening a store writes to it.
 fn copy_of_fixture() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path().join("data");
@@ -40,8 +30,6 @@ fn copy_of_fixture() -> (tempfile::TempDir, PathBuf) {
     (tmp, dir)
 }
 
-/// The fixture must be the format of this build. If this fails, a change
-/// bumped `STORE_FORMAT_VERSION` without a new fixture.
 #[test]
 fn the_fixture_has_this_builds_store_format() {
     let format = std::fs::read_to_string(fixture_dir().join(FORMAT_FILE)).expect("read FORMAT");
@@ -54,9 +42,6 @@ fn the_fixture_has_this_builds_store_format() {
     assert_eq!(manifest().store_format, STORE_FORMAT_VERSION);
 }
 
-/// The data that the fixture holds reads back with this build: users and
-/// passwords, a session (in the WAL), role permissions, signing keys and the
-/// audit chain.
 #[test]
 fn this_build_reads_the_fixture_store() {
     let m = manifest();
@@ -91,8 +76,6 @@ fn this_build_reads_the_fixture_store() {
             "the password of {email} does not verify"
         );
     }
-    // The storage engine keeps the user count (#644, store format 2), so the
-    // list total is the number of users without a walk.
     let listed = e
         .identity
         .list_users(&realm, &hearth::core::PageRequest::new(0, 1))
@@ -102,8 +85,6 @@ fn this_build_reads_the_fixture_store() {
         users.len() as u64,
         "the kept user count is wrong"
     );
-    // A sorted list walks a sort index (#644, store format 3), so the store
-    // must hold an entry of each user.
     let sorted = e
         .identity
         .search_users(
@@ -125,8 +106,6 @@ fn this_build_reads_the_fixture_store() {
         .expect("get session")
         .expect("the session (written to the WAL) is missing");
     assert_eq!(s.user_id(), &users[1].1);
-    // The realm session list walks the live-session index (#644, store
-    // format 4), so the store must hold an entry of the session.
     let live = e
         .identity
         .list_sessions_by_realm(&realm, &hearth::core::PageRequest::new(0, 10))
@@ -164,8 +143,6 @@ fn this_build_reads_the_fixture_store() {
     );
 }
 
-/// Each user write puts an entry in the search index outbox (#644, store
-/// format 5), so the merger applies one entry for each fixture user.
 #[test]
 fn the_fixture_store_holds_one_search_outbox_entry_per_user() {
     let m = manifest();
@@ -180,9 +157,6 @@ fn the_fixture_store_holds_one_search_outbox_entry_per_user() {
     assert_eq!(merges, [users.len(), 0], "one search outbox entry per user");
 }
 
-/// Each session create puts its created-time index keys in the same write
-/// (#847, store format 6), so the fixture session is on the first page of
-/// the realm session list.
 #[test]
 fn the_fixture_session_is_in_the_created_time_index() {
     use hearth::identity::search::{SessionPageCursor, SessionStatusFilter, SortDir};
@@ -207,7 +181,6 @@ fn the_fixture_session_is_in_the_created_time_index() {
     }
 }
 
-/// A store with another format version is refused before any record is read.
 #[test]
 fn a_store_with_another_format_is_refused() {
     let (_tmp, dir) = copy_of_fixture();

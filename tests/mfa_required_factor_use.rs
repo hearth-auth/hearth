@@ -1,12 +1,3 @@
-//! Integration tests for `mfa_required` gating **factor use**, not factor
-//! enrolment (production-readiness audit 2026-08-28 §4.18#3, task 9.6).
-//!
-//! Before this change the engine gate asked "does this user have a factor
-//! enrolled?". Any login path that never ran a challenge — federation, ROPC,
-//! the device grant — therefore issued a session to an MFA-required user on the
-//! strength of the enrolment alone. The gate now asks "was a second factor
-//! proved in this authentication?", carried by [`SessionContext::mfa_proof`].
-
 mod common;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,7 +9,6 @@ use hearth::identity::{
 
 const PASSWORD: &str = "S3cur3P@ss!1";
 
-/// Computes an RFC 6238 TOTP code (SHA-1, 30-second step).
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -44,7 +34,6 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// A realm with `mfa_required: true`, plus a user who holds a password.
 async fn mfa_realm_and_user(
     label: &str,
 ) -> (
@@ -86,7 +75,6 @@ async fn mfa_realm_and_user(
     (h, realm, user)
 }
 
-/// Fully enrols TOTP (pending → active) and returns the base32 secret.
 fn enrol_totp(
     h: &common::TestHarness,
     realm: &hearth::identity::Realm,
@@ -103,11 +91,6 @@ fn enrol_totp(
     enrollment.secret_base32.clone()
 }
 
-// ─── the engine gate ────────────────────────────────────────────────────────
-
-/// An enrolled factor that was never used must not open a session. This is the
-/// federation and device-grant bypass: both call `create_session` with a
-/// default context after proving only the first factor.
 #[tokio::test]
 async fn create_session_refuses_an_enrolled_but_unused_factor() {
     let (h, realm, user) = mfa_realm_and_user("mfa-use-gate").await;
@@ -123,7 +106,6 @@ async fn create_session_refuses_an_enrolled_but_unused_factor() {
     );
 }
 
-/// A context that proves a factor was used opens the session.
 #[tokio::test]
 async fn create_session_accepts_a_proved_factor() {
     let (h, realm, user) = mfa_realm_and_user("mfa-use-proved").await;
@@ -138,7 +120,6 @@ async fn create_session_accepts_a_proved_factor() {
         .expect("a proved second factor must open the session");
 }
 
-/// A realm that does not require MFA is untouched by the gate.
 #[tokio::test]
 async fn create_session_is_unchanged_when_the_realm_does_not_require_mfa() {
     let h = common::TestHarness::in_process().await.expect("harness");

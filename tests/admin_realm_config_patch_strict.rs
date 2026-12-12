@@ -1,14 +1,3 @@
-//! `PATCH /admin/realms/{realm}/config` must be strict (audit §4.13#6, task 20.7).
-//!
-//! Two defects, one handler shape (the REST route in `protocol::http::admin`
-//! and its `/ui` twin in `protocol::web::admin::realms` share it):
-//!
-//! 1. A misspelled key was silently ignored and the request answered `200`, so
-//!    an operator's `defualt_required_actions` looked applied and was not.
-//! 2. `default_required_actions` was *replaced* on every request, using an
-//!    empty list when the key was absent — so a PATCH that only set
-//!    `mfa_methods` wiped the realm's default required actions.
-
 mod common;
 
 use std::sync::Arc;
@@ -122,7 +111,6 @@ async fn omitting_default_required_actions_leaves_them_intact() {
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm).await;
 
-    // Arrange: set a default required action.
     let status = patch_config(
         &h,
         &realm,
@@ -132,11 +120,9 @@ async fn omitting_default_required_actions_leaves_them_intact() {
     .await;
     assert_eq!(status, StatusCode::OK, "setup PATCH must succeed");
 
-    // Act: a PATCH that touches an unrelated field and omits the key.
     let status = patch_config(&h, &realm, &token, r#"{"mfa_methods":["totp"]}"#).await;
     assert_eq!(status, StatusCode::OK, "unrelated PATCH must succeed");
 
-    // Assert: the default required actions survived.
     let updated = h
         .identity()
         .get_realm(&realm)

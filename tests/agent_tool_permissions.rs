@@ -1,16 +1,9 @@
-//! TDD tests for Phase C.1/C.2/C.3: tool permission grammar, deny-wins
-//! evaluation, and scope intersection at delegation.
-//!
-//! These tests are red until the `tool_permissions` module is implemented.
-
 mod common;
 
 use hearth::identity::tool_permissions::{
     evaluate_tool_access, parse_tool_permission, ToolAccessDecision, ToolGroupMap,
     ToolPermissionKind,
 };
-
-// ─── C.1: Permission grammar parsing ────────────────────────────────────────
 
 #[test]
 fn parse_invoke_permission() {
@@ -38,8 +31,6 @@ fn parse_deny_permission() {
 #[test]
 fn parse_toolgroup_invoke_permission() {
     let result = parse_tool_permission("toolgroup.email_suite.invoke");
-    // toolgroup permissions are handled by a separate parse function
-    // tool.* parse returns None for non-tool.* strings
     assert!(
         result.is_none(),
         "toolgroup prefix is not a tool.* permission"
@@ -56,8 +47,6 @@ fn parse_unrelated_permission_returns_none() {
     assert!(parse_tool_permission("tool.foo.unknown_action").is_none());
     assert!(parse_tool_permission("").is_none());
 }
-
-// ─── C.2: Deny-wins evaluation ──────────────────────────────────────────────
 
 #[test]
 fn invoke_permission_yields_allow() {
@@ -93,7 +82,6 @@ fn no_permission_for_tool_yields_deny() {
 
 #[test]
 fn deny_wins_over_invoke() {
-    // The core deny-wins invariant: deny always beats invoke
     let perms = vec![
         "tool.send_email.invoke".to_string(),
         "tool.send_email.deny".to_string(),
@@ -140,7 +128,6 @@ fn toolgroup_invoke_does_not_grant_tools_not_in_group() {
     groups.insert("email_suite".to_string(), vec!["send_email".to_string()]);
     let perms = vec!["toolgroup.email_suite.invoke".to_string()];
     let decision = evaluate_tool_access(&perms, "delete_file", &groups);
-    // Tool not in the group, and no direct permission: Deny
     assert_eq!(decision, ToolAccessDecision::Deny);
 }
 
@@ -156,11 +143,6 @@ fn toolgroup_deny_wins_even_when_direct_invoke_present() {
     assert_eq!(decision, ToolAccessDecision::Deny, "group deny must win");
 }
 
-// ─── C.2 property: deny always wins ─────────────────────────────────────────
-//
-// The property test lives in proptest form. We use a deterministic oracle here
-// to satisfy the TDD red phase; the proptest crate version is in benches.
-
 #[test]
 fn deny_always_wins_property_deterministic() {
     let tools = ["send_email", "delete_file", "search_db", "invoke_payment"];
@@ -168,9 +150,7 @@ fn deny_always_wins_property_deterministic() {
 
     for tool in tools {
         for action in actions {
-            // Build a permissions set that always includes deny, plus the action
             let mut perms = vec![format!("tool.{tool}.deny"), format!("tool.{tool}.{action}")];
-            // Also add spurious other-tool permissions
             perms.push("tool.other.invoke".to_string());
 
             let decision = evaluate_tool_access(&perms, tool, &ToolGroupMap::default());
@@ -183,8 +163,6 @@ fn deny_always_wins_property_deterministic() {
     }
 }
 
-// ─── C.3: Scope intersection at delegation ───────────────────────────────────
-
 #[test]
 fn scope_intersection_result_is_subset_of_inputs() {
     use hearth::identity::mcp::intersect_three;
@@ -195,10 +173,6 @@ fn scope_intersection_result_is_subset_of_inputs() {
 
     let result = intersect_three(subject, actor, Some(requested));
 
-    // The intersection of all three inputs contains exactly `mcp:tools:invoke`
-    // (the only scope common to subject, actor, AND requested). Assert it is
-    // non-empty and carries that scope — otherwise every subset check below
-    // would pass vacuously against an empty result.
     let result_scopes: Vec<&str> = result.split_whitespace().collect();
     assert!(
         !result_scopes.is_empty(),
@@ -209,14 +183,12 @@ fn scope_intersection_result_is_subset_of_inputs() {
         "intersection must retain the common `mcp:tools:invoke` scope; got: {result:?}"
     );
 
-    // Result must be a subset of subject
     for scope in result.split_whitespace() {
         assert!(
             subject.split_whitespace().any(|s| s == scope),
             "scope `{scope}` in result but not in subject"
         );
     }
-    // Result must be a subset of actor
     for scope in result.split_whitespace() {
         assert!(
             actor.split_whitespace().any(|s| s == scope),
@@ -245,16 +217,6 @@ fn scope_intersection_empty_actor_yields_empty() {
     );
 }
 
-// ─── C. Adversarial: server-side enforcement (HEA-1428) ──────────────────────
-
-// ─── HEA-1723 security regressions: H2, M4, M5, M6 ────────────────────────
-
-/// H2 regression: a `toolgroup.{g}.deny` permission on an otherwise-allowed tool
-/// must produce `Deny` even when the tool-group map is populated from realm config.
-///
-/// Before HEA-1723 the handler always passed an empty `ToolGroupMap`, so group-level
-/// denies silently fell through to `Allow`. This test calls the HTTP endpoint to
-/// confirm end-to-end group-deny enforcement.
 #[tokio::test]
 async fn h2_group_deny_wins_over_direct_invoke() {
     use hearth::identity::{CreateRealmRequest, CreateUserRequest, RealmConfig, SessionContext};
@@ -265,7 +227,6 @@ async fn h2_group_deny_wins_over_direct_invoke() {
         .expect("harness");
     let base = h.base_url().expect("server mode").to_string();
 
-    // Create realm with tool_groups: dangerous_suite → [dangerous_op]
     let mut realm_config = RealmConfig::default();
     realm_config.tool_groups.insert(
         "dangerous_suite".to_string(),
@@ -283,7 +244,6 @@ async fn h2_group_deny_wins_over_direct_invoke() {
         .clone();
     h.rbac().seed_realm(&realm).expect("seed realm");
 
-    // User holds direct invoke on the tool BUT the group deny applies.
     let user = h
         .identity()
         .create_user(
@@ -359,9 +319,6 @@ async fn h2_group_deny_wins_over_direct_invoke() {
     );
 }
 
-/// M4 regression: a DPoP-bound access token (`cnf.jkt` present) presented as
-/// plain bearer to `POST /v1/tools/invoke` must be rejected — the stolen-token
-/// replay must fail even without the DPoP proof.
 #[tokio::test]
 async fn m4_bound_token_without_dpop_proof_rejected() {
     use hearth::identity::{
@@ -384,7 +341,6 @@ async fn m4_bound_token_without_dpop_proof_rejected() {
         .clone();
     h.rbac().seed_realm(&realm).expect("seed realm");
 
-    // Register a confidential client that supports client_credentials.
     let client_secret = format!("m4-secret-{}", uuid::Uuid::new_v4());
     let oauth_client = h
         .identity()
@@ -401,8 +357,6 @@ async fn m4_bound_token_without_dpop_proof_rejected() {
         )
         .expect("register client");
 
-    // Issue a DPoP-bound access token by passing a synthetic JKT thumbprint.
-    // The `cnf.jkt` claim is embedded in the token by the engine.
     let fake_jkt = "m4-test-thumbprint-aAbBcCdDeEfF".to_string();
     let cc_resp = h
         .identity()
@@ -422,7 +376,6 @@ async fn m4_bound_token_without_dpop_proof_rejected() {
     let bound_token = cc_resp.access_token().to_string();
     let realm_id_str = realm.as_uuid().to_string();
 
-    // Present the bound token WITHOUT a DPoP proof — must be rejected.
     let http_client = reqwest::Client::new();
     let resp = http_client
         .post(format!("{base}/v1/tools/invoke"))
@@ -441,7 +394,6 @@ async fn m4_bound_token_without_dpop_proof_rejected() {
     );
 }
 
-// Setup for M5 confused-deputy test: creates realm, agent B (the victim), and user A (the intruder).
 struct M5Entities {
     realm: hearth::core::RealmId,
     agent_b_id: hearth::core::AgentId,
@@ -533,8 +485,6 @@ fn setup_m5_entities(h: &common::TestHarness) -> M5Entities {
     }
 }
 
-/// M5 regression: agent A presenting a capability token minted for agent B must
-/// be rejected — the confused-deputy attack must fail even with a valid token.
 #[tokio::test]
 async fn m5_capability_token_caller_mismatch_rejected() {
     use hearth::identity::{ApprovalRequestStatus, CreateApprovalRequestInput, SessionContext};
@@ -549,7 +499,6 @@ async fn m5_capability_token_caller_mismatch_rejected() {
         user_a_id,
     } = setup_m5_entities(&h);
 
-    // Mint a capability token for agent B (sub = agent_b UUID).
     let approval = h
         .identity()
         .create_approval_request(
@@ -574,7 +523,6 @@ async fn m5_capability_token_caller_mismatch_rejected() {
         .expect("capability token")
         .token;
 
-    // Issue a bearer token for user A (sub = user_a UUID, different from agent_b UUID).
     let session_a = h
         .identity()
         .create_session(&realm, &user_a_id, &SessionContext::default())
@@ -586,7 +534,6 @@ async fn m5_capability_token_caller_mismatch_rejected() {
     let bearer_a = tokens_a.access_token().to_string();
     let realm_id_str = realm.as_uuid().to_string();
 
-    // User A presents agent B's capability token — M5 must reject (sub mismatch).
     let resp = reqwest::Client::new()
         .post(format!("{base}/v1/tools/invoke"))
         .header("Authorization", format!("Bearer {bearer_a}"))
@@ -605,9 +552,6 @@ async fn m5_capability_token_caller_mismatch_rejected() {
     );
 }
 
-/// M6 regression: an `Allow`-path tool invocation must produce an `AgentToolInvocation`
-/// audit record. Before HEA-1723, only the approval (capability-token) path emitted
-/// audit events; plain `Allow` returned 200 silently.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn m6_allow_path_emits_audit_record() {
@@ -678,7 +622,6 @@ async fn m6_allow_path_emits_audit_record() {
     let bearer_token = tokens.access_token().to_string();
     let realm_id_str = realm.as_uuid().to_string();
 
-    // Invoke the tool — should be allowed.
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("{base}/v1/tools/invoke"))
@@ -691,7 +634,6 @@ async fn m6_allow_path_emits_audit_record() {
 
     assert_eq!(resp.status().as_u16(), 200, "Allow path must return 200");
 
-    // Verify an AgentToolInvocation audit record was emitted.
     let events = h
         .audit()
         .query(&AuditQuery {
@@ -713,7 +655,6 @@ async fn m6_allow_path_emits_audit_record() {
         !tool_events.is_empty(),
         "Allow-path invocation must produce an AgentToolInvocation audit record"
     );
-    // The resource_id should encode the tool and action.
     assert!(
         tool_events
             .iter()
@@ -726,12 +667,6 @@ async fn m6_allow_path_emits_audit_record() {
     );
 }
 
-/// An agent with `tool.delete_file.invoke_with_approval` permission that calls
-/// `POST /v1/tools/invoke` WITHOUT a capability token must receive 403.
-///
-/// This is the regression test for the "zero production callers" bypass:
-/// the server must evaluate access and demand a capability token — it cannot
-/// rely on the MCP client to self-enforce.
 #[tokio::test]
 async fn agent_skips_approval_flow_direct_invoke_returns_403() {
     use hearth::identity::{CreateRealmRequest, CreateUserRequest, SessionContext};
@@ -742,7 +677,6 @@ async fn agent_skips_approval_flow_direct_invoke_returns_403() {
         .expect("harness");
     let base = h.base_url().expect("server mode").to_string();
 
-    // 1. Set up realm + RBAC.
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -754,7 +688,6 @@ async fn agent_skips_approval_flow_direct_invoke_returns_403() {
         .clone();
     h.rbac().seed_realm(&realm).expect("seed realm");
 
-    // 2. Create a user and a role with invoke_with_approval permission.
     let user = h
         .identity()
         .create_user(
@@ -792,7 +725,6 @@ async fn agent_skips_approval_flow_direct_invoke_returns_403() {
         )
         .expect("assign role");
 
-    // 3. Issue a bearer token for the user.
     let session = h
         .identity()
         .create_session(&realm, user.id(), &SessionContext::default())
@@ -804,7 +736,6 @@ async fn agent_skips_approval_flow_direct_invoke_returns_403() {
     let bearer_token = tokens.access_token().to_string();
     let realm_id_str = realm.as_uuid().to_string();
 
-    // 4. Call POST /v1/tools/invoke WITHOUT a capability token — must return 403.
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("{base}/v1/tools/invoke"))
@@ -821,7 +752,6 @@ async fn agent_skips_approval_flow_direct_invoke_returns_403() {
         "agent without capability token must receive 403 — capability bypass not allowed"
     );
     let body: serde_json::Value = resp.json().await.expect("json body");
-    // Error code must indicate approval is required, not just a generic deny.
     let error = body
         .get("error")
         .and_then(|v| v.as_str())

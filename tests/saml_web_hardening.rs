@@ -1,8 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! HTTP-level regression tests for the SAML service-provider web handlers
-//! (HEA-1751 and later audits): the Assertion Consumer Service, its audit
-//! trail, its audience anchoring, and IdP signing-certificate rollover.
-//! Hearth no longer acts as a SAML IdP (removed in 3.0.0).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,16 +38,11 @@ fn build_app() -> axum::Router {
     build_app_full().0
 }
 
-/// Like [`build_app`] but also returns the shared identity engine and realm id
-/// so a test can register additional SPs (with known certs) against the same
-/// storage the router reads.
 fn build_app_full() -> (axum::Router, Arc<dyn IdentityEngine>, hearth::core::RealmId) {
     let (app, identity, realm_id, _audit) = build_app_audited();
     (app, identity, realm_id)
 }
 
-/// Like [`build_app_full`] but also hands back the audit engine, so a test can
-/// assert on what the handlers recorded (19.5).
 fn build_app_audited() -> (
     axum::Router,
     Arc<dyn IdentityEngine>,
@@ -119,7 +110,6 @@ fn build_app_audited() -> (
     )
 }
 
-/// Encodes a DER certificate as PEM (mirrors the helper in `tests/saml.rs`).
 fn cert_der_to_pem(der: &[u8]) -> String {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
@@ -143,7 +133,6 @@ fn send(app: &axum::Router, req: Request<Body>) -> axum::http::Response<Body> {
         .expect("router response")
 }
 
-/// Minimal percent-encoding for the base64 alphabet's `+`, `/`, and `=`.
 fn urlencoding_lite(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for c in s.chars() {
@@ -157,25 +146,6 @@ fn urlencoding_lite(s: &str) -> String {
     out
 }
 
-// ============================================================================
-// 19.5 (audit 2026-08-28 §4.10#6, §4.22#4) — the SP assertion consumer must
-// create a session.
-//
-// It validated the assertion, wrote a `saml_login_completed` audit event and
-// then 302'd the browser to `return_to` with no cookie and no user. Every
-// downstream page treated the caller as anonymous, while the audit log said a
-// login had completed.
-//
-// 19.6 (§4.10#7) — and the SP entity ID / ACS URL those assertions are
-// validated against must never come from `X-Forwarded-Host`.
-// ============================================================================
-
-/// Registers a SAML-kind IdP connector whose `client_secret` carries the IdP's
-/// signing certificate (the shape `sp_acs` reads).
-///
-/// The connector trusts the asserted address (`trust_asserted_email`), so a
-/// JIT-provisioned user is active at once; see
-/// [`register_saml_idp_trusting`] for one that does not.
 fn register_saml_idp(
     identity: &dyn IdentityEngine,
     realm_id: &hearth::core::RealmId,
@@ -186,7 +156,6 @@ fn register_saml_idp(
     register_saml_idp_trusting(identity, realm_id, name, entity_id, cert_pem, true)
 }
 
-/// [`register_saml_idp`] with `trust_asserted_email` spelled out.
 fn register_saml_idp_trusting(
     identity: &dyn IdentityEngine,
     realm_id: &hearth::core::RealmId,
@@ -227,7 +196,6 @@ fn register_saml_idp_trusting(
     id
 }
 
-/// Builds, signs and base64-encodes a `<Response>` for the ACS.
 fn signed_saml_response_b64(
     key: &hearth::identity::tokens::RsaSigningKey,
     request_id: &str,
@@ -262,7 +230,6 @@ fn signed_saml_response_b64(
     B64.encode(signed)
 }
 
-/// Seeds the in-flight state bag the ACS consumes as `RelayState`.
 fn seed_saml_state(
     identity: &dyn IdentityEngine,
     realm_id: &hearth::core::RealmId,
@@ -304,8 +271,6 @@ fn post_acs(
     send(app, builder.body(Body::from(body)).unwrap())
 }
 
-/// 19.5: a valid assertion must produce a Hearth session — a `Set-Cookie`
-/// carrying the session cookie — and must JIT-provision the asserted user.
 #[test]
 fn sp_acs_valid_assertion_creates_a_session() {
     let (app, identity, realm_id) = build_app_full();
@@ -325,8 +290,6 @@ fn sp_acs_valid_assertion_creates_a_session() {
         "_req_19_5",
     );
 
-    // The router test client sends no Host header, so the SP origin is the
-    // loopback default.
     let sp_entity_id = "http://localhost:8420/ui/realms/demo";
     let acs_url = format!("{sp_entity_id}/federation/saml/acs");
     let b64 = signed_saml_response_b64(
@@ -364,10 +327,6 @@ fn sp_acs_valid_assertion_creates_a_session() {
     );
 }
 
-/// GA audit round 3, G-3: SAML carries no `email_verified`, so a connector
-/// that does not trust the asserted address (`trust_asserted_email: false`,
-/// the default) provisions an account that waits for the address owner to
-/// verify it — no session on an address nobody proved.
 #[test]
 fn sp_acs_untrusted_email_provisions_an_account_pending_verification() {
     let (app, identity, realm_id) = build_app_full();
@@ -413,9 +372,6 @@ fn sp_acs_untrusted_email_provisions_an_account_pending_verification() {
     );
 }
 
-/// 19.6: `X-Forwarded-Host` must not steer the SP entity ID / ACS URL the
-/// assertion is validated against. An assertion minted for the attacker's
-/// origin must be refused even when the attacker sets the header to match.
 #[test]
 fn sp_acs_ignores_x_forwarded_host_when_choosing_the_audience() {
     let (app, identity, realm_id) = build_app_full();
@@ -435,7 +391,6 @@ fn sp_acs_ignores_x_forwarded_host_when_choosing_the_audience() {
         "_req_19_6",
     );
 
-    // Assertion minted for an origin the attacker chose via X-Forwarded-Host.
     let evil_entity_id = "https://evil.attacker.example/ui/realms/demo";
     let acs_url = format!("{evil_entity_id}/federation/saml/acs");
     let b64 = signed_saml_response_b64(
@@ -470,7 +425,6 @@ fn sp_acs_ignores_x_forwarded_host_when_choosing_the_audience() {
     );
 }
 
-/// Counts the realm's audit events with the given action.
 fn count_audit(
     audit: &dyn AuditEngine,
     realm_id: &hearth::core::RealmId,
@@ -481,12 +435,6 @@ fn count_audit(
     audit.query(&q).expect("audit query").len()
 }
 
-/// 19.5 (§4.22#4): the audit log must not claim a login that did not happen.
-///
-/// The ACS wrote `saml_login_completed` unconditionally on the accept path,
-/// while issuing no cookie and authenticating nobody. The event is now gated on
-/// a session cookie actually being set, so a *rejected* assertion must leave the
-/// completed count untouched and record a failure instead.
 #[test]
 fn sp_acs_audits_completed_only_for_a_login_that_happened() {
     use hearth::audit::AuditAction;
@@ -504,8 +452,6 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
     let sp_entity_id = "http://localhost:8420/ui/realms/demo";
     let acs_url = format!("{sp_entity_id}/federation/saml/acs");
 
-    // A rejected assertion first: minted for another SP's audience, so
-    // validation fails before anything downstream runs.
     seed_saml_state(
         identity.as_ref(),
         &realm_id,
@@ -538,7 +484,6 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
         "a refused assertion must be audited as a failure"
     );
 
-    // Now the accepted one, which does issue a session cookie.
     seed_saml_state(identity.as_ref(), &realm_id, &idp_id, "relay-ok", "_req_ok");
     let good = signed_saml_response_b64(
         &idp_key,
@@ -565,14 +510,6 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
     );
 }
 
-// ============================================================================
-// The shared `/ui` CSP (task 21.8 / audit §4.23#7).
-//
-// The per-response POST-binding policy this section used to cover belonged to
-// the SAML IdP side, removed in 3.0.0. The shared layer must still apply its
-// strict policy to every ordinary `/ui` page.
-// ============================================================================
-
 fn csp_of(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get("content-security-policy")
@@ -581,8 +518,6 @@ fn csp_of(resp: &axum::http::Response<Body>) -> String {
         .to_string()
 }
 
-/// Regression guard for the shared layer: it must not stomp the handler's
-/// policy, but it must still apply its own to every other `/ui` response.
 #[test]
 fn shared_ui_csp_still_applies_to_ordinary_pages() {
     let app = build_app();
@@ -600,16 +535,6 @@ fn shared_ui_csp_still_applies_to_ordinary_pages() {
         "a page with no policy of its own must still get the shared strict CSP, got: {csp}"
     );
 }
-
-// ============================================================================
-// GA sweep 3, round 2 — IdP signing-certificate rollover through the ACS.
-//
-// The connector's `idp_certificate_pem` may hold a bundle — the outgoing and
-// the incoming certificate concatenated — while an IdP rolls its key. The
-// ACS used to hand the whole bundle to the verifier as one certificate, which
-// read only the first block, so every assertion signed with the new key was
-// refused until the operator swapped the PEM at exactly the right moment.
-// ============================================================================
 
 #[test]
 fn sp_acs_accepts_an_assertion_signed_by_the_second_certificate_of_a_bundle() {
@@ -665,7 +590,6 @@ fn sp_acs_accepts_an_assertion_signed_by_the_second_certificate_of_a_bundle() {
     );
 }
 
-/// The JSON body of `resp`, or `Null` when the body is not JSON.
 fn body_json(resp: axum::http::Response<Body>) -> serde_json::Value {
     let bytes = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -676,8 +600,6 @@ fn body_json(resp: axum::http::Response<Body>) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
 }
 
-/// Asserts a SAML endpoint refusal: `status` and the `HEARTH_*` wire code in
-/// the REST error shape (`{"error": …, "error_code": …}`).
 fn assert_saml_refusal(resp: axum::http::Response<Body>, status: u16, code: &str, what: &str) {
     assert_eq!(resp.status().as_u16(), status, "{what}: status");
     let body = body_json(resp);
@@ -687,10 +609,6 @@ fn assert_saml_refusal(resp: axum::http::Response<Body>, status: u16, code: &str
     );
 }
 
-/// #629 (`saml-sp-profile`, "SAML failures map to stable wire codes"): the
-/// ACS refused with a plain-text `400` and no wire code. A replayed
-/// assertion, an undecodable `SAMLResponse` and an unknown `RelayState` are
-/// all `HEARTH_SAML_INVALID`.
 #[test]
 fn sp_acs_refusals_carry_the_saml_wire_code() {
     let (app, identity, realm_id) = build_app_full();
@@ -713,7 +631,6 @@ fn sp_acs_refusals_carry_the_saml_wire_code() {
         "saml-629@corp.example",
     );
 
-    // Control: the assertion is accepted once.
     seed_saml_state(
         identity.as_ref(),
         &realm_id,
@@ -728,7 +645,6 @@ fn sp_acs_refusals_carry_the_saml_wire_code() {
         "control: the first use logs in"
     );
 
-    // The same assertion again, under a fresh RelayState for the same request.
     seed_saml_state(
         identity.as_ref(),
         &realm_id,
@@ -758,9 +674,6 @@ fn sp_acs_refusals_carry_the_saml_wire_code() {
     assert_saml_refusal(resp, 400, "HEARTH_SAML_INVALID", "an unknown RelayState");
 }
 
-/// #629: an IdP name that is not a registered SAML IdP of the realm got
-/// `404 "IdP not configured"` with no wire code. The metadata and begin
-/// endpoints now answer `HEARTH_SAML_ENTITY_NOT_FOUND`.
 #[test]
 fn saml_endpoints_answer_an_unknown_idp_with_entity_not_found() {
     let (app, _identity, _realm_id) = build_app_full();

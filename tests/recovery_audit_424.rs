@@ -1,15 +1,3 @@
-//! Regression tests for the audit-2026-08-28 §4.24 browser recovery and
-//! self-registration findings.
-//!
-//! | Finding | Test |
-//! |---|---|
-//! | #10 — admin reset actions mint a token, discard it, report "sent" | `admin_send_reset_actually_delivers_email`, `admin_bulk_send_invite_actually_delivers_email` |
-//! | #7  — admin reset link points at a route that does not exist | `admin_reset_password_route_exists`, `admin_forgot_password_emails_a_resolvable_link` |
-//! | #5  — a short password destroys the link while the page says "try again" | `short_password_does_not_burn_the_reset_link` |
-//! | #3  — `POST /ui/forgot-password` leaks existence via the in-request send | `forgot_password_send_is_off_the_request_path` |
-//! | #4  — the duplicate-email register arm skips Argon2id | `register_duplicate_email_does_the_same_kdf_work` |
-//! | #6  — magic-link login cannot complete | `magic_link_redemption_route_creates_a_session` |
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -30,16 +18,9 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET_BYTES: [u8; 32] = [11u8; 32];
 
-// ── A recording email transport ──────────────────────────────────────────────
-
-/// Captures every message handed to the transport, and optionally blocks
-/// inside `send` until the test releases it. The block is what makes the
-/// "off the request path" property observable without a wall-clock sleep.
 struct RecordingSender {
     inbox: Arc<Mutex<Vec<EmailMessage>>>,
-    /// When set, `send` blocks on this receiver before recording.
     gate: Option<Mutex<mpsc::Receiver<()>>>,
-    /// Incremented the moment `send` is entered, before any blocking.
     entered: Arc<AtomicUsize>,
 }
 
@@ -113,8 +94,6 @@ fn recording_email_service(gate: Option<mpsc::Receiver<()>>) -> (Arc<EmailServic
     (service, Inbox { messages, entered })
 }
 
-// ── Rig ──────────────────────────────────────────────────────────────────────
-
 struct Rig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
@@ -165,7 +144,6 @@ fn build_rig(gate: Option<mpsc::Receiver<()>>) -> Rig {
         })
         .expect("create realm");
 
-    // Admin identity lives in the system realm (nil UUID).
     let admin_realm_id = RealmId::new(uuid::Uuid::nil());
     let admin_user = identity
         .create_admin_user(&CreateUserRequest {
@@ -262,13 +240,10 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-/// The `Cookie` header a browser sends after an emailed reset link's first
-/// GET moved the token out of the URL (GA audit L18).
 fn link_cookie(token: &str) -> String {
     format!("hearth_link_token={token}")
 }
 
-/// The `link_binding` form field the reset page embeds for `token`.
 fn link_binding(token: &str) -> String {
     web::link_token::link_binding(&CookieSecret::from_bytes(COOKIE_SECRET_BYTES), token)
 }
@@ -315,11 +290,6 @@ async fn post_form_authed(
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
-/// Waits for `n` messages to reach the recording transport.
-///
-/// Pre-auth handlers hand the send to the blocking pool so SMTP latency
-/// cannot distinguish a known address from an unknown one
-/// (audit 2026-08-28 §4.24#3), so delivery is observed after the response.
 async fn await_inbox(inbox: &Inbox, n: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while inbox.len() < n && std::time::Instant::now() < deadline {
@@ -361,8 +331,6 @@ fn make_active_user(rig: &Rig, email: &str) -> UserId {
     user.id().clone()
 }
 
-// ── §4.24#10 — the admin reset actions must actually send ────────────────────
-
 #[tokio::test]
 async fn admin_send_reset_actually_delivers_email() {
     let rig = build_rig(None);
@@ -402,7 +370,6 @@ async fn admin_send_reset_actually_delivers_email() {
         rig.inbox.last_body()
     );
 
-    // A user with a password gets a page that says "Reset your password".
     let body = rig.inbox.last_body();
     let token: String = body
         .split("reset-password?token=")
@@ -450,9 +417,6 @@ async fn admin_bulk_send_invite_actually_delivers_email() {
     );
 }
 
-/// A user with no password gets the `welcome` email with a set-password link
-/// from the bulk "Send invite" action, not a reset email for a password the
-/// user never had (OpenSpec change `admin-password-email`).
 #[tokio::test]
 async fn admin_bulk_send_invite_welcomes_a_user_without_a_password() {
     let rig = build_rig(None);
@@ -509,7 +473,6 @@ async fn admin_bulk_send_invite_welcomes_a_user_without_a_password() {
         "the welcome email, not the reset email: subject {subject:?}"
     );
 
-    // The link opens a page that says "Set your password", not "Reset".
     let token = sent
         .split("reset-password?token=")
         .nth(1)
@@ -524,8 +487,6 @@ async fn admin_bulk_send_invite_welcomes_a_user_without_a_password() {
     assert!(!page.contains("Reset your password"), "{page}");
 }
 
-/// The reset page a browser gets after the link's first GET moved `token`
-/// into the link-token cookie.
 async fn reset_page(app: &axum::Router, uri: &str, token: &str) -> String {
     let resp = app
         .clone()
@@ -543,8 +504,6 @@ async fn reset_page(app: &axum::Router, uri: &str, token: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ── §4.24#7 — the admin reset link must point at a live route ────────────────
-
 #[tokio::test]
 async fn admin_reset_password_route_exists() {
     let rig = build_rig(None);
@@ -554,8 +513,6 @@ async fn admin_reset_password_route_exists() {
         .oneshot(
             Request::builder()
                 .uri("/ui/admin/reset-password")
-                // GA audit L18: the link's first GET moved the token into
-                // this cookie.
                 .header(header::COOKIE, "hearth_link_token=whatever")
                 .body(Body::empty())
                 .expect("build GET"),
@@ -574,7 +531,6 @@ async fn admin_reset_password_route_exists() {
 #[tokio::test]
 async fn admin_forgot_password_emails_a_resolvable_link() {
     let rig = build_rig(None);
-    // The admin account lives in the system realm.
     let (status, _) = post_form(
         &rig.app,
         "/ui/admin/forgot-password",
@@ -600,7 +556,6 @@ async fn admin_forgot_password_emails_a_resolvable_link() {
         .expect("admin reset mail must link to /ui/admin/reset-password (audit §4.24#7)");
     assert!(!token.is_empty(), "the emailed link must carry a token");
 
-    // The emailed link must complete a reset, not 404.
     let (status, body) = post_form_authed(
         &rig.app,
         "/ui/admin/reset-password",
@@ -635,8 +590,6 @@ async fn admin_forgot_password_emails_a_resolvable_link() {
     );
 }
 
-// ── §4.24#5 — a rejected password must not burn the link ─────────────────────
-
 #[tokio::test]
 async fn short_password_does_not_burn_the_reset_link() {
     let rig = build_rig(None);
@@ -647,8 +600,6 @@ async fn short_password_does_not_burn_the_reset_link() {
         .expect("request reset")
         .expect("token for a known address");
 
-    // 11 characters: above the handler's old 8-char pre-gate, below the
-    // 12-character policy floor.
     let (status, body) = post_form_authed(
         &rig.app,
         "/ui/reset-password",
@@ -666,7 +617,6 @@ async fn short_password_does_not_burn_the_reset_link() {
          (audit §4.24#5); body: {body}"
     );
 
-    // The link must still work with a compliant password.
     let (status, body) = post_form_authed(
         &rig.app,
         "/ui/reset-password",
@@ -700,18 +650,12 @@ async fn short_password_does_not_burn_the_reset_link() {
     );
 }
 
-// ── §4.24#3 — the SMTP send must not sit on the request path ─────────────────
-
 #[tokio::test]
 async fn forgot_password_send_is_off_the_request_path() {
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let rig = build_rig(Some(release_rx));
     make_active_user(&rig, "known@acme.test");
 
-    // Watchdog: if the send is still on the request path the handler would
-    // block forever, so release the transport after a bounded wait. The
-    // assertions below then fail (the message landed before the response),
-    // rather than the test hanging.
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
         let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
@@ -721,8 +665,6 @@ async fn forgot_password_send_is_off_the_request_path() {
 
     let (status, _) = post_form(&rig.app, "/ui/forgot-password", "email=known%40acme.test").await;
     let delivered_before_response = rig.inbox.len();
-    // Wait for the deferred send to at least *enter* the transport, so the
-    // assertion below cannot pass vacuously by no mail being attempted.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while rig.inbox.entered() == 0 && std::time::Instant::now() < deadline {
         tokio::task::yield_now().await;
@@ -743,7 +685,6 @@ async fn forgot_password_send_is_off_the_request_path() {
          account-existence oracle (audit §4.24#3)"
     );
 
-    // Release and confirm the mail is still genuinely sent.
     let _ = release_tx.send(());
     await_inbox(&rig.inbox, 1).await;
     assert_eq!(
@@ -753,13 +694,8 @@ async fn forgot_password_send_is_off_the_request_path() {
     );
 }
 
-// ── §4.24#4 — the duplicate-email register arm must do equal work ────────────
-
 #[tokio::test]
 async fn register_duplicate_email_does_the_same_kdf_work() {
-    // Real (not `fast_for_testing`) Argon2id parameters so the skipped work is
-    // measurable. The assertion is a lower bound on the duplicate arm, which
-    // is robust: it cannot fail by the machine being slow.
     let temp = tempfile::tempdir().expect("tempdir");
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(temp.path().to_path_buf()))
@@ -797,22 +733,18 @@ async fn register_duplicate_email_does_the_same_kdf_work() {
         invitation_token: None,
     };
 
-    // Arm A: a fresh address — pays for Argon2id.
     let t0 = std::time::Instant::now();
     identity
         .register_user(realm.id(), &req("fresh@dup.test"))
         .expect("first registration");
     let fresh_cost = t0.elapsed();
 
-    // Arm B: the same address again — must pay the same.
     let t1 = std::time::Instant::now();
     identity
         .register_user(realm.id(), &req("fresh@dup.test"))
         .expect("duplicate registration must still look like success");
     let duplicate_cost = t1.elapsed();
 
-    // Guard against a degenerate measurement: if the fresh arm were itself
-    // ~free the ratio assertion below would pass vacuously.
     assert!(
         fresh_cost.as_millis() >= 5,
         "the fresh arm must actually pay for Argon2id for this comparison to mean \
@@ -825,8 +757,6 @@ async fn register_duplicate_email_does_the_same_kdf_work() {
          fresh={fresh_cost:?} duplicate={duplicate_cost:?}"
     );
 }
-
-// ── §4.24#6 — magic-link login must be able to complete ──────────────────────
 
 #[tokio::test]
 async fn magic_link_redemption_route_creates_a_session() {
@@ -845,8 +775,6 @@ async fn magic_link_redemption_route_creates_a_session() {
             Request::builder()
                 .method("POST")
                 .uri("/ui/magic-link")
-                // GA audit L18: the link's first GET moved the token into
-                // this cookie; the confirmation page's POST redeems it.
                 .header(
                     header::COOKIE,
                     format!("hearth_link_token={}", response.token()),
@@ -884,7 +812,6 @@ async fn magic_link_redemption_route_creates_a_session() {
         "redeeming a magic link must issue a browser session cookie; got {cookies:?}"
     );
 
-    // Single use: the second redemption must not mint another session.
     let resp2 = rig
         .app
         .clone()
@@ -892,8 +819,6 @@ async fn magic_link_redemption_route_creates_a_session() {
             Request::builder()
                 .method("POST")
                 .uri("/ui/magic-link")
-                // GA audit L18: the link's first GET moved the token into
-                // this cookie; the confirmation page's POST redeems it.
                 .header(
                     header::COOKIE,
                     format!("hearth_link_token={}", response.token()),

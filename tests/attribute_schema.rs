@@ -1,11 +1,3 @@
-//! Integration tests for attribute schema enforcement and org attribute round-trips.
-//!
-//! Exercises:
-//! - Schema-defined mode: unknown key rejection, required key enforcement
-//! - Free-form mode: any valid key accepted
-//! - Org attribute create/update round-trip
-//! - Adversarial: >50 keys, >256-char values (per issue spec)
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -33,10 +25,6 @@ fn string_def(key: &str, required: bool) -> AttributeDefinition {
         enum_values: vec![],
     }
 }
-
-// ---------------------------------------------------------------------------
-// Schema enforcement — users
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn user_schema_unknown_key_rejected() {
@@ -198,10 +186,6 @@ async fn user_free_form_accepts_any_valid_key() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Org attribute round-trip
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn org_create_with_attributes_stored_and_returned() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -311,10 +295,6 @@ async fn org_update_none_attributes_leaves_existing() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Org schema enforcement
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn org_schema_unknown_key_rejected() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -390,10 +370,6 @@ async fn org_schema_required_key_enforced() {
         "missing required org attribute must be rejected; got: {result:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Adversarial
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn user_more_than_50_keys_rejected() {

@@ -1,8 +1,3 @@
-//! Integration and adversarial tests for TLS Termination (Step 26).
-//!
-//! Tests HTTPS serving, HTTP→HTTPS redirect, mTLS, TLS downgrade prevention,
-//! and certificate hot-reload through real TCP connections.
-
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -20,7 +15,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, watch};
 
-/// Creates a test app state for the HTTP server.
 fn test_app_state(temp_dir: &Path) -> Arc<AppState> {
     let config = StorageConfig::dev(temp_dir.to_path_buf());
     let engine = Arc::new(EmbeddedStorageEngine::open(config).expect("open storage"));
@@ -52,8 +46,6 @@ fn test_app_state(temp_dir: &Path) -> Arc<AppState> {
     ))
 }
 
-/// Generates a self-signed CA, server cert, and writes them to PEM files.
-/// Returns `(ca_cert_path, server_cert_path, server_key_path, ca_cert, ca_key)`.
 fn generate_server_certs(
     dir: &Path,
 ) -> (
@@ -63,7 +55,6 @@ fn generate_server_certs(
     rcgen::Certificate,
     rcgen::KeyPair,
 ) {
-    // CA cert
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca keygen");
@@ -72,7 +63,6 @@ fn generate_server_certs(
     let ca_cert_path = dir.join("ca.pem");
     std::fs::write(&ca_cert_path, ca_cert.pem()).expect("write ca cert");
 
-    // Server cert signed by CA
     let server_params =
         rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
             .expect("server params");
@@ -84,7 +74,6 @@ fn generate_server_certs(
     let cert_path = dir.join("server.pem");
     let key_path = dir.join("server-key.pem");
 
-    // Write cert chain: server cert + CA cert
     let mut cert_chain = server_cert.pem();
     cert_chain.push_str(&ca_cert.pem());
     std::fs::write(&cert_path, cert_chain).expect("write server cert");
@@ -93,7 +82,6 @@ fn generate_server_certs(
     (ca_cert_path, cert_path, key_path, ca_cert, ca_key)
 }
 
-/// Generates a client certificate signed by the given CA.
 fn generate_client_cert(
     dir: &Path,
     ca_cert: &rcgen::Certificate,
@@ -113,11 +101,6 @@ fn generate_client_cert(
 
     (cert_path, key_path)
 }
-
-// ===== Scenario 4: HTTPS endpoint serves valid TLS (P0) =====
-//
-// Start an in-process HTTPS server with a test CA, connect with reqwest
-// trusting the test CA, verify /health returns 200.
 
 #[tokio::test]
 async fn https_endpoint_serves_valid_tls() {
@@ -146,7 +129,6 @@ async fn https_endpoint_serves_valid_tls() {
 
     let (shutdown_tx, shutdown_rx) = watch::channel(());
 
-    // Spawn the HTTPS server
     let server_handle = tokio::spawn(async move {
         http::serve_tls(
             listener,
@@ -159,7 +141,6 @@ async fn https_endpoint_serves_valid_tls() {
         .expect("serve_tls");
     });
 
-    // Build a reqwest client trusting our test CA
     let ca_pem = std::fs::read(&ca_cert_path).expect("read CA cert");
     let ca_cert_reqwest = reqwest::Certificate::from_pem(&ca_pem).expect("parse CA cert");
 
@@ -175,22 +156,12 @@ async fn https_endpoint_serves_valid_tls() {
     let body: serde_json::Value = resp.json().await.expect("parse JSON");
     assert_eq!(body["status"], "ok");
 
-    // Shutdown
     drop(shutdown_tx);
-    // Wait with timeout to avoid hanging
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_handle).await;
 }
 
-// ===== Scenario 5: HTTP to HTTPS redirect (P0) =====
-//
-// Start a redirect listener and verify plaintext HTTP requests receive
-// 301 with correct Location header.
-
 #[tokio::test]
 async fn http_to_https_redirect() {
-    // Bind before spawning so the socket is in LISTEN state immediately.
-    // serve_redirect now accepts a pre-bound listener, eliminating the TOCTOU
-    // window that previously required an unconditional sleep.
     let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind redirect");
@@ -209,7 +180,6 @@ async fn http_to_https_redirect() {
             .expect("serve_redirect");
     });
 
-    // Send a plain HTTP request without following redirects
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -232,15 +202,9 @@ async fn http_to_https_redirect() {
         "should redirect to HTTPS with correct port, path, and query"
     );
 
-    // Shutdown
     drop(shutdown_tx);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_handle).await;
 }
-
-// ===== Scenario 6: Mutual TLS (mTLS) (P1) =====
-//
-// Server requires client cert. Verify: client with valid cert succeeds,
-// client without cert has handshake fail.
 
 #[tokio::test]
 async fn mtls_valid_client_cert_succeeds() {
@@ -251,7 +215,6 @@ async fn mtls_valid_client_cert_succeeds() {
     let (ca_cert_path, cert_path, key_path, ca_cert, ca_key) =
         generate_server_certs(cert_dir.path());
 
-    // Generate client cert signed by same CA
     let (client_cert_path, client_key_path) =
         generate_client_cert(cert_dir.path(), &ca_cert, &ca_key);
 
@@ -285,7 +248,6 @@ async fn mtls_valid_client_cert_succeeds() {
         .expect("serve_tls");
     });
 
-    // Build reqwest client with CA trust + client cert
     let ca_pem = std::fs::read(&ca_cert_path).expect("read CA cert");
     let ca_cert_reqwest = reqwest::Certificate::from_pem(&ca_pem).expect("parse CA cert");
 
@@ -352,7 +314,6 @@ async fn mtls_missing_client_cert_rejected() {
         .expect("serve_tls");
     });
 
-    // Build reqwest client with CA trust but NO client cert
     let ca_pem = std::fs::read(&ca_cert_path).expect("read CA cert");
     let ca_cert_reqwest = reqwest::Certificate::from_pem(&ca_pem).expect("parse CA cert");
 
@@ -364,11 +325,6 @@ async fn mtls_missing_client_cert_rejected() {
     let url = format!("https://localhost:{}/health", local_addr.port());
     let result = client.get(&url).send().await;
 
-    // Should fail before any HTTP response is sent — the server closes the TLS
-    // handshake with a CertificateRequired alert, so no HTTP status is produced.
-    // We check `status().is_none()` rather than `is_connect()` because reqwest
-    // classifies TLS-handshake failures as request-layer errors in some hyper
-    // backend versions.
     let err = result.expect_err("request without client cert should fail");
     assert!(
         err.status().is_none(),
@@ -378,11 +334,6 @@ async fn mtls_missing_client_cert_rejected() {
     drop(shutdown_tx);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_handle).await;
 }
-
-// ===== Scenario 7: TLS downgrade prevention (P0) =====
-//
-// Send a raw TLS 1.0 ClientHello via TCP. The server (rustls) should
-// reject the connection because it does not implement TLS 1.0.
 
 #[tokio::test]
 async fn tls_downgrade_prevention_rejects_tls10() {
@@ -423,39 +374,23 @@ async fn tls_downgrade_prevention_rejects_tls10() {
         .expect("serve_tls");
     });
 
-    // Use a rustls ClientConfig that only supports TLS 1.2 with a cipher
-    // that we know works, but force version to only TLS 1.2 and use
-    // an SNI mismatch or similar approach. Actually, the simplest way
-    // to test downgrade prevention is to build a rustls client that
-    // only offers ciphers not supported by the server.
-    //
-    // Since rustls itself doesn't support TLS 1.0/1.1, the most meaningful
-    // test is to send raw bytes of a TLS 1.0 ClientHello and verify
-    // the server rejects it (closes connection or sends alert).
-
-    // Craft a TLS 1.0 ClientHello with only TLS-1.0-era cipher suites
-    // that rustls server does not support
     #[rustfmt::skip]
     let client_hello: Vec<u8> = vec![
-        // TLS record header
-        0x16,       // ContentType: Handshake
-        0x03, 0x01, // Version: TLS 1.0
-        0x00, 0x31, // Length (49 bytes)
-        // Handshake header
-        0x01,             // HandshakeType: ClientHello
-        0x00, 0x00, 0x2d, // Length (45 bytes)
-        // ClientHello body
-        0x03, 0x01, // client_version: TLS 1.0
-        // 32 bytes random (all zeros for test)
+        0x16,
+        0x03, 0x01,
+        0x00, 0x31,
+        0x01,
+        0x00, 0x00, 0x2d,
+        0x03, 0x01,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, // session_id length: 0
-        0x00, 0x04, // cipher_suites length: 4 bytes (2 suites)
-        0x00, 0x0a, // TLS_RSA_WITH_3DES_EDE_CBC_SHA
-        0x00, 0x2f, // TLS_RSA_WITH_AES_128_CBC_SHA
-        0x01, 0x00, // compression_methods: length 1, null
+        0x00,
+        0x00, 0x04,
+        0x00, 0x0a,
+        0x00, 0x2f,
+        0x01, 0x00,
     ];
 
     let mut stream = tokio::net::TcpStream::connect(local_addr)
@@ -467,29 +402,22 @@ async fn tls_downgrade_prevention_rejects_tls10() {
         .expect("write ClientHello");
     stream.flush().await.expect("flush");
 
-    // Close our write half to signal we're done sending
     stream.shutdown().await.ok();
 
-    // Read the server response — expect either connection close or TLS alert
     let mut buf = vec![0u8; 256];
     let result =
         tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut buf)).await;
 
     match result {
         Ok(Ok(n)) if n > 0 => {
-            // Should be a TLS alert (ContentType 0x15) indicating
-            // protocol_version or handshake_failure
             assert_eq!(buf[0], 0x15, "expected TLS alert, got: {:02x}", buf[0]);
         }
-        // Connection closed, error, or timeout — all indicate TLS 1.0 rejection
         _ => {}
     }
 
     drop(shutdown_tx);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_handle).await;
 }
-
-// ===== HEA-SEC-33: TLS 1.3-only mode rejects TLS 1.2 clients =====
 
 #[tokio::test]
 async fn tls13_only_rejects_tls12_client() {
@@ -529,7 +457,6 @@ async fn tls13_only_rejects_tls12_client() {
         .expect("serve_tls");
     });
 
-    // Build a rustls client restricted to TLS 1.2 only.
     let ca_pem = std::fs::read(&ca_cert_path).expect("read CA cert");
     let mut root_store = rustls::RootCertStore::empty();
     for cert in rustls_pki_types::pem::PemObject::pem_slice_iter(ca_pem.as_slice())
@@ -564,16 +491,8 @@ async fn tls13_only_rejects_tls12_client() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_handle).await;
 }
 
-// ===== A-44: SIGHUP reloads the CRLs =====
-//
-// A client certificate revoked by a CRL written after startup is refused once
-// the client verifier reloads; a CRL that fails to load at reload time leaves
-// the previous verifier in place.
-
-/// Serial number of the client certificate the CRL test revokes.
 const CRL_CLIENT_SERIAL: u64 = 0x4242;
 
-/// Writes a CRL signed by the CA that revokes the `revoked` serials.
 fn write_crl(
     path: &Path,
     ca_cert: &rcgen::Certificate,
@@ -602,8 +521,6 @@ fn write_crl(
     std::fs::write(path, crl.pem().expect("CRL PEM")).expect("write CRL");
 }
 
-/// GETs `/health` over a fresh mTLS client (no pooled connection, no session
-/// resumption). `Ok(status)` when the handshake completed.
 async fn mtls_get_health(
     port: u16,
     ca_pem: &[u8],
@@ -630,7 +547,6 @@ async fn mtls_crl_reload_refuses_newly_revoked_client_cert() {
     let (ca_cert_path, cert_path, key_path, ca_cert, ca_key) =
         generate_server_certs(cert_dir.path());
 
-    // Client certificate with a known serial, so a CRL can name it.
     let mut client_params =
         rcgen::CertificateParams::new(vec!["client".to_string()]).expect("client params");
     client_params.serial_number = Some(rcgen::SerialNumber::from(CRL_CLIENT_SERIAL));
@@ -641,7 +557,6 @@ async fn mtls_crl_reload_refuses_newly_revoked_client_cert() {
     let mut identity_pem = client_cert.pem().into_bytes();
     identity_pem.extend_from_slice(client_key.serialize_pem().as_bytes());
 
-    // At startup the CRL revokes some other certificate.
     let crl_path = cert_dir.path().join("clients.crl.pem");
     write_crl(&crl_path, &ca_cert, &ca_key, 1, &[0x01]);
 
@@ -681,7 +596,6 @@ async fn mtls_crl_reload_refuses_newly_revoked_client_cert() {
         .expect("a certificate absent from the CRL must be accepted");
     assert_eq!(before, reqwest::StatusCode::OK);
 
-    // A CRL that does not load at reload time keeps the previous verifier.
     std::fs::write(&crl_path, b"not a CRL").expect("corrupt CRL");
     let err = client_verifier
         .reload()
@@ -695,7 +609,6 @@ async fn mtls_crl_reload_refuses_newly_revoked_client_cert() {
         .expect("a failed reload must keep the previous verifier serving");
     assert_eq!(kept, reqwest::StatusCode::OK);
 
-    // The operator revokes the client certificate and reloads.
     write_crl(&crl_path, &ca_cert, &ca_key, 2, &[0x01, CRL_CLIENT_SERIAL]);
     client_verifier.reload().expect("reload the updated CRL");
 

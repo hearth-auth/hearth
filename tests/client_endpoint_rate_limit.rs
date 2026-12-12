@@ -1,15 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! The per-client token rate limit covers every endpoint that authenticates
-//! a client, and is checked BEFORE the client is verified.
-//!
-//! - `POST /as/par` and `POST /realms/{name}/as/par` had no rate limit at all,
-//!   unlike `/token`: a client could push without bound, and each push of an
-//!   Argon2id secret costs a KDF permit.
-//! - `/introspect` and `/revoke` checked the limit only AFTER verifying the
-//!   client, so a flood of wrong secrets was never limited and every one of
-//!   them was hashed. `/token` limits first, keyed on the claimed client (body
-//!   `client_id` or Basic username) or, with none, the client IP; the others
-//!   now do the same.
 
 mod common;
 
@@ -35,7 +24,6 @@ struct Env {
     identity: Arc<dyn hearth::identity::IdentityEngine>,
 }
 
-/// A server whose token rate limit is [`LIMIT`] requests per client.
 async fn env() -> Env {
     let h = common::TestHarness::in_process().await.expect("harness");
     let identity = h.identity_arc();
@@ -128,7 +116,6 @@ fn par_form(client_id: String) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// PAR, on both routes, answers `429` once a client exceeds its limit.
 #[tokio::test]
 async fn pushed_authorization_requests_are_rate_limited_per_client() {
     let env = env().await;
@@ -147,8 +134,6 @@ async fn pushed_authorization_requests_are_rate_limited_per_client() {
     }
 }
 
-/// A push naming no parseable client is bucketed by client IP, as `/token`
-/// buckets its clientless requests.
 #[tokio::test]
 async fn a_clientless_push_is_rate_limited_by_ip() {
     let env = env().await;
@@ -161,9 +146,6 @@ async fn a_clientless_push_is_rate_limited_by_ip() {
     assert_eq!(status, 429, "past the limit, the IP bucket refuses");
 }
 
-/// `/introspect` and `/revoke` limit the claimed client BEFORE verifying it:
-/// a flood of wrong secrets is refused with `429` once past the limit instead
-/// of being verified (and hashed) one by one.
 #[tokio::test]
 async fn introspection_and_revocation_are_limited_before_the_client_is_verified() {
     let env = env().await;
@@ -191,15 +173,11 @@ async fn introspection_and_revocation_are_limited_before_the_client_is_verified(
     }
 }
 
-/// `/as/par` has its own per-client bucket: a login is one push plus one
-/// code exchange, so sharing the `/token` bucket charged every login twice and
-/// let `/token` traffic starve pushes (review L6).
 #[tokio::test]
 async fn par_and_token_do_not_share_a_bucket() {
     let env = env().await;
     let client = env.client(None);
     let id = client.as_uuid().to_string();
-    // Exhaust the client's /token bucket.
     let token_form = vec![
         ("grant_type", "authorization_code".to_string()),
         ("client_id", id.clone()),
@@ -215,7 +193,6 @@ async fn par_and_token_do_not_share_a_bucket() {
         429,
         "control: /token is exhausted"
     );
-    // A push for the same client is still served.
     let status = env.post("/as/par", true, &par_form(id), None).await;
     assert_eq!(status, 201, "/as/par must not draw on the /token bucket");
 }

@@ -1,13 +1,3 @@
-//! G6 — an RFC 8707 `resource` must name a registered protected resource on
-//! every authorization surface, not only at the token-exchange endpoint.
-//!
-//! The authorization request's `resource` becomes the `aud` of the code's
-//! access token. PAR stored any value, and `/authorize` (JSON — which takes a
-//! resource only through a pushed `request_uri`) issued a code for it,
-//! so a client could mint a Hearth-signed token for a resource server the
-//! realm never declared, or for one removed since the request was pushed.
-//! Each surface now answers RFC 8707 `invalid_target`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -122,7 +112,6 @@ async fn setup() -> Env {
     }
 }
 
-/// `POST /as/par` with `resource`; returns the status and the JSON body.
 async fn push(env: &Env, resource: &str) -> (reqwest::StatusCode, serde_json::Value) {
     let resp = reqwest::Client::new()
         .post(format!("{}/as/par", env.base))
@@ -144,9 +133,6 @@ async fn push(env: &Env, resource: &str) -> (reqwest::StatusCode, serde_json::Va
     (status, resp.json().await.unwrap_or_default())
 }
 
-/// A `request_uri` pushed for [`REGISTERED`], whose resource is then removed
-/// from the registry (YAML reconcile with it gone) before the code is asked
-/// for.
 async fn request_uri_for_a_removed_resource(env: &Env) -> String {
     let (status, body) = push(env, REGISTERED).await;
     assert_eq!(

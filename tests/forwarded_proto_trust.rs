@@ -1,16 +1,3 @@
-//! GA audit 2026-09-28 L4 — `X-Forwarded-Proto` was trusted from any peer.
-//!
-//! With `server.trust_forwarded_proto: true`, `WebState::is_secure_request`
-//! (the `Secure` cookie attribute, the login Origin check) and the HSTS layer
-//! read the header whatever TCP peer sent it. `server.trusted_proxies` was
-//! consulted only for `X-Forwarded-For`, so a client that reached the listener
-//! directly — around the proxy — chose for itself whether its responses were
-//! treated as HTTPS. The comments claiming the header "came through a proxy
-//! the operator named" were false at runtime.
-//!
-//! The header is now honoured only when the connection's peer is listed in
-//! `server.trusted_proxies`.
-
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -33,7 +20,6 @@ async fn app(h: &common::TestHarness) -> axum::Router {
     app_trusting(h, &["10.0.0.7"]).await
 }
 
-/// The app with `server.trusted_proxies` set to `trusted`.
 async fn app_trusting(h: &common::TestHarness, trusted: &[&str]) -> axum::Router {
     let trusted = TrustedProxies::parse(trusted).expect("valid trusted_proxies");
     let email = Arc::new(
@@ -69,8 +55,6 @@ async fn app_trusting(h: &common::TestHarness, trusted: &[&str]) -> axum::Router
     router_with(Arc::new(app_state), web::router(web_state))
 }
 
-/// Requests the admin login page from `peer` claiming HTTPS, and reports
-/// whether the response treated the request as secure (HSTS emitted).
 async fn hsts_for(app: axum::Router, peer: IpAddr) -> bool {
     let request = Request::builder()
         .uri("/ui/admin/login")
@@ -93,8 +77,6 @@ async fn forwarded_proto_from_a_peer_that_is_not_a_trusted_proxy_is_ignored() {
     );
 }
 
-/// The control: the same header from the named proxy is honoured, so the test
-/// above cannot pass merely because HSTS is never emitted.
 #[tokio::test]
 async fn forwarded_proto_from_a_trusted_proxy_is_honoured() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -104,12 +86,6 @@ async fn forwarded_proto_from_a_trusted_proxy_is_honoured() {
     );
 }
 
-// ── CIDR trusted_proxies (G3) ───────────────────────────────────────────────
-//
-// Ingress-controller pod IPs change on reschedule, so operators list a range.
-// The header check must use the same range match as the X-Forwarded-For walk.
-
-/// A peer anywhere inside a trusted CIDR is a proxy: its header is honoured.
 #[tokio::test]
 async fn forwarded_proto_from_a_peer_inside_a_trusted_cidr_is_honoured() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -120,7 +96,6 @@ async fn forwarded_proto_from_a_peer_inside_a_trusted_cidr_is_honoured() {
     );
 }
 
-/// One address past the range is an ordinary client: its header is removed.
 #[tokio::test]
 async fn forwarded_proto_from_a_peer_outside_a_trusted_cidr_is_ignored() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -131,7 +106,6 @@ async fn forwarded_proto_from_a_peer_outside_a_trusted_cidr_is_ignored() {
     );
 }
 
-/// IPv6 ranges and dual-stack (`::ffff:a.b.c.d`) peers use the same match.
 #[tokio::test]
 async fn forwarded_proto_honours_ipv6_and_v4_mapped_peers_by_range() {
     let h = common::TestHarness::in_process().await.expect("harness");

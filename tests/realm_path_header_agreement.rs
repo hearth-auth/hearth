@@ -1,25 +1,7 @@
-//! `X-Realm-ID` must agree with the realm named in a `/realms/{name}/…` path
-//! (audit 2026-08-28 §4.16#12).
-//!
-//! The deployment guide (`docs/guides/concepts.md`, "Multi-tenancy routing in
-//! depth") tells operators to put a reverse proxy in front of Hearth that maps
-//! a tenant subdomain to `X-Realm-ID`. Every realm-path route used to ignore
-//! that header entirely, so `tenant-a.auth.example.com/realms/tenant-b/token`
-//! silently served tenant B while the proxy believed it had pinned tenant A —
-//! a tenant-confusion hazard.
-//!
-//! The rule implemented here is the safe reading: when the header is present it
-//! MUST name the same realm as the path, otherwise the request is refused with
-//! `400 realm_mismatch`. The header never *overrides* the path realm, and a
-//! request with no header behaves exactly as before.
-
 mod common;
 
 use hearth::identity::CreateRealmRequest;
 
-/// Every route mounted under `/realms/{realm_name}` in `http::router()`, as
-/// `(method, path suffix)`. Kept in sync with `oauth::realm_routes()` +
-/// `session::realm_routes()`.
 const REALM_ROUTES: &[(&str, &str)] = &[
     ("GET", "/.well-known/openid-configuration"),
     ("GET", "/.well-known/jwks.json"),
@@ -34,7 +16,6 @@ const REALM_ROUTES: &[(&str, &str)] = &[
     ("GET", "/end_session"),
 ];
 
-/// Creates a realm and returns its name plus its UUID string.
 fn make_realm(h: &common::TestHarness, prefix: &str) -> (String, String) {
     let name = format!("{prefix}-{}", uuid::Uuid::new_v4());
     let realm = h
@@ -56,8 +37,6 @@ fn request(client: &reqwest::Client, method: &str, url: &str) -> reqwest::Reques
     }
 }
 
-/// A header naming a different realm than the path must be refused on every
-/// realm-scoped route — never silently ignored.
 #[tokio::test]
 async fn realm_path_routes_refuse_a_mismatched_realm_header() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -88,8 +67,6 @@ async fn realm_path_routes_refuse_a_mismatched_realm_header() {
     }
 }
 
-/// A header that agrees with the path is accepted — the guard must not break
-/// the subdomain-to-header routing the deployment guide prescribes.
 #[tokio::test]
 async fn realm_path_routes_accept_a_matching_realm_header() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -116,7 +93,6 @@ async fn realm_path_routes_accept_a_matching_realm_header() {
     }
 }
 
-/// No header at all must keep working exactly as before.
 #[tokio::test]
 async fn realm_path_routes_still_work_without_a_realm_header() {
     let h = common::TestHarness::server().await.expect("server harness");
@@ -141,8 +117,6 @@ async fn realm_path_routes_still_work_without_a_realm_header() {
     assert_eq!(resp.status().as_u16(), 200, "no header must still resolve");
 }
 
-/// A malformed `X-Realm-ID` cannot agree with the path realm, so it is refused
-/// rather than ignored.
 #[tokio::test]
 async fn realm_path_routes_refuse_a_malformed_realm_header() {
     let h = common::TestHarness::server().await.expect("server harness");

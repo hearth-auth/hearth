@@ -1,20 +1,7 @@
-//! Black-box integration tests for the SMTP email transport.
-//!
-//! These tests exercise the full pipeline from YAML config -> validation
-//! -> construction of an `EmailSender` -> message delivery, using
-//! `lettre::transport::stub::StubTransport` as the backing transport so
-//! no real network I/O is performed. The goal is to catch regressions
-//! where the config shape, validator, and sender wiring drift out of
-//! sync with each other.
-//!
-//! See `src/identity/email/smtp.rs` for unit tests on the sender itself.
-
 use hearth::config::{Config, EmailTransport, SmtpConfig, SmtpEncryption};
 use hearth::identity::email::{EmailMessage, EmailSender, SmtpEmailSender};
 use lettre::message::Mailbox;
 use lettre::transport::stub::StubTransport;
-
-// ===== Config validation round-trips =====
 
 #[test]
 fn smtp_config_yaml_round_trips_with_all_encryption_modes() {
@@ -147,8 +134,6 @@ email:
     assert!(display.contains("email.smtp.username"), "got: {display}");
 }
 
-/// `log` is still the default transport, but production accepts it only with
-/// the explicit `allow_log_transport_in_production` opt-in (GA audit M15).
 #[test]
 fn log_transport_is_the_default_and_needs_the_production_opt_in() {
     let yaml = |email: &str| {
@@ -176,8 +161,6 @@ security:
     assert_eq!(config.email.transport, EmailTransport::Log);
     assert!(config.email.smtp.is_none());
 }
-
-// ===== End-to-end delivery through StubTransport =====
 
 fn stub_sender_from_config(config: &Config, stub: StubTransport) -> SmtpEmailSender<StubTransport> {
     assert_eq!(

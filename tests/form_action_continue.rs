@@ -1,12 +1,3 @@
-//! `form-action-safe-sign-in`: a hosted form submission never ends in a
-//! redirect off Hearth's origin.
-//!
-//! Browsers apply CSP `form-action 'self'` to every redirect that follows a
-//! form POST, so the sign-in, consent and required-action POSTs answer `200`
-//! with a continue page (a `Refresh` header plus a meta refresh) instead of a
-//! `303`. These tests drive the flows through the production-mode web router
-//! with a cookie jar, the way a browser does.
-
 #[path = "support/browser.rs"]
 mod browser;
 
@@ -192,7 +183,6 @@ fn authorize_path(rig: &Rig, client: &OAuthClient) -> String {
     format!("/ui/realms/{}/oauth/authorize?{query}", rig.realm_name)
 }
 
-/// Asserts `resp` is a continue page and returns its target.
 async fn continue_target(resp: Response) -> String {
     assert_eq!(
         resp.status(),
@@ -214,15 +204,12 @@ async fn continue_target(resp: Response) -> String {
     target
 }
 
-/// Path and query of `url`, for a same-origin `Browser::get`.
 fn path_of(url: &str) -> String {
     url.strip_prefix("http://localhost")
         .unwrap_or(url)
         .to_string()
 }
 
-/// Opens the authorize URL signed out, follows it to the login form and
-/// submits the password. Returns the login POST response.
 async fn sign_in(rig: &Rig, browser: &mut Browser, client: &OAuthClient, email: &str) -> Response {
     let authorize = browser.get(&authorize_path(rig, client)).await;
     assert_eq!(
@@ -258,8 +245,6 @@ async fn sign_in_for_a_client_on_another_origin_ends_on_a_continue_page() {
         "target is the UI authorize URL: {target}"
     );
 
-    // The refresh is a plain navigation: the authorize page redirects to the
-    // client, off Hearth's origin, with a code.
     let authorize = browser.get(&target).await;
     assert_eq!(authorize.status(), StatusCode::SEE_OTHER);
     let callback = location(&authorize).expect("callback redirect");
@@ -269,7 +254,6 @@ async fn sign_in_for_a_client_on_another_origin_ends_on_a_continue_page() {
     );
 }
 
-/// Signs in for the consent-requiring client and opens the consent form.
 async fn consent_form(rig: &Rig, browser: &mut Browser, email: &str) -> Vec<(String, String)> {
     let login = sign_in(rig, browser, &rig.third_party, email).await;
     let authorize = browser.get(&continue_target(login).await).await;
@@ -327,10 +311,8 @@ async fn a_required_action_ends_on_a_continue_page_to_the_client() {
     );
     let mut browser = Browser::new(rig.app.clone());
 
-    // Sign-in hands over to the required action, still through a continue page.
     let login = sign_in(&rig, &mut browser, &rig.first_party, "ra@continue.test").await;
     let mut next = continue_target(login).await;
-    // Follow plain redirects until the UPDATE_PASSWORD form renders.
     let page = loop {
         let resp = browser.get(&path_of(&next)).await;
         if resp.status() != StatusCode::SEE_OTHER {
@@ -347,8 +329,6 @@ async fn a_required_action_ends_on_a_continue_page_to_the_client() {
 
     let resp = browser.post_form(action, &fields).await;
     let mut target = continue_target(resp).await;
-    // The action resumes the authorization request: the chain that follows
-    // the continue page ends on the client with a code.
     while !target.starts_with(FIRST_PARTY_CB) {
         let resp = browser.get(&path_of(&target)).await;
         assert_eq!(

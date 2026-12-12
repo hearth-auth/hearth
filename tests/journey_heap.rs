@@ -1,25 +1,3 @@
-//! The heap does not grow with the journeys the server serves (#445).
-//!
-//! A 12-hour soak on AWS cannot see a leak smaller than about 2 MiB an hour,
-//! because the resident memory moves by about 20 MiB from hour to hour. At
-//! 120 journeys a second, 2 MiB an hour is about 5 bytes a journey. This test
-//! counts every allocation of the process instead, so it sees much less.
-//!
-//! The test sends the soak's journey mix through the HTTP router in-process:
-//! refresh 65, sign-in 15 (hosted login form, authorization code, PKCE),
-//! userinfo 15, admin lookup 5. Each client signs in again after 20 refreshes,
-//! as the soak does, or when its access token is near its expiry (here, once
-//! a round). After each round, a fake clock moves past every token,
-//! session and marker lifetime, and the test runs the work the server runs in
-//! the background: the cleanup sweep, a memtable flush and, every fourth
-//! round, a compaction. The sweep thus walks the round's rows and deletes
-//! them while they are still in the memtable, as it does in the server. The
-//! caches are small, so they are full after the warm-up. From then on, the
-//! live heap must stay level: [`MAX_BYTES_PER_JOURNEY`].
-//!
-//! With the `SkipMap::range` leak of #445 put back (before #498), the heap
-//! grew 307 bytes a journey here.
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
@@ -43,12 +21,8 @@ use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Sub
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt as _;
 
-// ── Live heap of the whole process ───────────────────────────────────────────
-
-/// Live heap bytes allocated through [`LiveAllocator`].
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 
-/// A `System`-backed allocator that tracks the live heap of every thread.
 struct LiveAllocator;
 
 // SAFETY: every method forwards to `System` with the same `Layout`; the only
@@ -94,44 +68,20 @@ unsafe impl GlobalAlloc for LiveAllocator {
 #[global_allocator]
 static ALLOCATOR: LiveAllocator = LiveAllocator;
 
-// ── Workload ─────────────────────────────────────────────────────────────────
-
-/// Journeys in one round.
 const ROUND_JOURNEYS: usize = 500;
-/// Rounds in all.
 const ROUNDS: usize = 72;
-/// Rounds before the first measurement. The live heap rises for about 20
-/// rounds while the caches and maps fill to their size limits; from then on
-/// it is level in every run of the fixed code.
 const WARM_UP: usize = 24;
-/// Simulated seconds that pass after each round: more than the longest
-/// lifetime below (120 s) plus the 60 s grace of a single-use marker, so each
-/// round's rows expire before the next round. Inside a round the clock stands
-/// still.
 const ROUND_SECS: i64 = 200;
-/// The largest growth of the live heap the test accepts, in bytes a journey:
-/// about 1.2 MiB an hour at 120 journeys a second. The live heap moves by
-/// about 22 KiB from round to round (caches, and replaced values that wait
-/// for the next write to their cell), so one slope has a standard error of
-/// about 0.5 bytes a journey. In 8 runs of the fixed code the slope was
-/// between -0.4 and +1.1. A leak of 5 bytes a journey (2 MiB an hour at 120
-/// journeys a second) is 4 standard errors above the bound.
 const MAX_BYTES_PER_JOURNEY: f64 = 3.0;
 
-/// Users that sign in.
 const USERS: usize = 64;
-/// Clients, each with its own refresh-token chain.
 const CLIENTS: usize = 32;
-/// Concurrent workers; each drives its own share of the clients.
 const WORKERS: usize = 4;
-/// Refreshes after which a client signs in again (the soak's CHAIN_REFRESHES).
 const CHAIN_REFRESHES: u32 = 20;
 
-/// Token and session lifetimes, short so that they expire in the test.
 const ACCESS_TOKEN_SECS: i64 = 60;
 const REFRESH_TOKEN_SECS: i64 = 120;
 const SESSION_SECS: i64 = 120;
-/// A client gets a new access token when this much of its life has passed.
 const RENEW_AFTER_SECS: i64 = 45;
 
 const REDIRECT: &str = "https://app.example.com/cb";
@@ -139,7 +89,6 @@ const REDIRECT_ENCODED: &str = "https%3A%2F%2Fapp.example.com%2Fcb";
 const PKCE_VERIFIER: &str = "journey-heap-verifier-journey-heap-verifier";
 const PASSWORD: &str = "journey-heap-pass-phrase";
 
-/// HIBP stub: never "pwned", no network.
 struct NotPwned;
 impl HibpTransport for NotPwned {
     fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
@@ -147,7 +96,6 @@ impl HibpTransport for NotPwned {
     }
 }
 
-/// The server under test and what the journeys need.
 struct Rig {
     app: axum::Router,
     clock: Arc<FakeClock>,
@@ -163,7 +111,6 @@ struct Rig {
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 
-/// A client's refresh-token chain.
 struct Chain {
     access: String,
     refresh: String,
@@ -171,7 +118,6 @@ struct Chain {
     issued_at: i64,
 }
 
-/// The realm admin's access token.
 struct AdminToken {
     access: String,
     issued_at: i64,
@@ -181,12 +127,10 @@ fn now_secs(clock: &FakeClock) -> i64 {
     clock.now().as_micros() / 1_000_000
 }
 
-/// Builds the server: storage, engines, realm, client, users and router.
-#[allow(clippy::too_many_lines)] // one linear setup, read top to bottom
+#[allow(clippy::too_many_lines)]
 fn rig() -> Rig {
     let storage_dir = tempfile::tempdir().expect("tempdir");
     let mut config = StorageConfig::dev(storage_dir.path().to_path_buf());
-    // The test flushes and compacts after each round itself.
     config.compaction.enabled = false;
     config.set_memtable_flush_bytes(256 << 20);
     config.set_hot_tier_capacity(64);
@@ -315,8 +259,6 @@ fn rig() -> Rig {
         Some(email_service),
     )
     .with_default_realm(Some(realm_name.clone()));
-    // Every in-process request comes from the same peer; the per-IP limits
-    // would refuse the load, as they would refuse one busy client.
     let app_state = AppState::new(
         Arc::clone(&identity_dyn),
         Arc::clone(&rbac_dyn),
@@ -375,8 +317,6 @@ fn active_user(identity: &dyn IdentityEngine, realm_id: &RealmId, email: &str) -
     user.id().clone()
 }
 
-// ── HTTP helpers ─────────────────────────────────────────────────────────────
-
 async fn send(rig: &Rig, request: Request<Body>) -> Response<Body> {
     rig.app.clone().oneshot(request).await.expect("router")
 }
@@ -407,7 +347,6 @@ async fn body_text(response: Response<Body>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// `name=value` of the cookie `name` that `response` sets.
 fn cookie_pair(response: &Response<Body>, name: &str) -> Option<String> {
     response
         .headers()
@@ -418,7 +357,6 @@ fn cookie_pair(response: &Response<Body>, name: &str) -> Option<String> {
         .map(|v| v.split(';').next().unwrap_or("").to_string())
 }
 
-/// Where the browser goes next: `Location`, or a continue page's `Refresh`.
 fn location(response: &Response<Body>) -> String {
     let value = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION)
@@ -434,7 +372,6 @@ fn query_param(location: &str, name: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// The access and refresh tokens of a token response.
 async fn tokens(response: Response<Body>, what: &str) -> (String, String) {
     let status = response.status();
     let text = body_text(response).await;
@@ -449,10 +386,6 @@ async fn tokens(response: Response<Body>, what: &str) -> (String, String) {
     (field("access_token"), field("refresh_token"))
 }
 
-// ── Journeys ─────────────────────────────────────────────────────────────────
-
-/// Signs `user` in as a browser does: the login form, the authorization
-/// request with PKCE, and the code exchange.
 async fn sign_in(rig: &Rig, user: usize) -> Chain {
     let page = send(rig, get("/ui/login", "")).await;
     let csrf_cookie = cookie_pair(&page, "hearth_ui_csrf").expect("CSRF cookie");
@@ -510,7 +443,6 @@ async fn sign_in(rig: &Rig, user: usize) -> Chain {
     }
 }
 
-/// Rotates `chain`'s refresh token.
 async fn refresh(rig: &Rig, chain: &mut Chain) {
     let response = send(
         rig,
@@ -587,8 +519,6 @@ fn admin_token(rig: &Rig) -> AdminToken {
     }
 }
 
-/// A client's chain, after a new sign-in when the soak would sign in again:
-/// no chain yet, 20 refreshes done, or an access token near its expiry.
 async fn live_chain<'a>(
     rig: &Rig,
     chains: &'a mut [Option<Chain>],
@@ -605,7 +535,6 @@ async fn live_chain<'a>(
     chains[client].as_mut().expect("chain")
 }
 
-/// A small deterministic random sequence (a 64-bit LCG).
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self, n: usize) -> usize {
@@ -617,9 +546,6 @@ impl Lcg {
     }
 }
 
-/// One worker's share of the clients: their refresh-token chains, its admin
-/// token and its random sequence. Each client belongs to one worker, so no
-/// two workers present the same refresh token.
 struct Worker {
     index: usize,
     rng: Lcg,
@@ -627,7 +553,6 @@ struct Worker {
     admin: AdminToken,
 }
 
-/// One worker's share of a round of the soak's mix.
 async fn worker_round(rig: Arc<Rig>, mut worker: Worker) -> Worker {
     let rig = rig.as_ref();
     for _ in 0..ROUND_JOURNEYS / WORKERS {
@@ -659,14 +584,6 @@ async fn worker_round(rig: Arc<Rig>, mut worker: Worker) -> Worker {
     worker
 }
 
-/// The work the server runs in the background, then the deferred frees.
-///
-/// The clock first moves past every token, session and marker lifetime, so
-/// the sweep finds the round's own rows expired while they are still in the
-/// memtable: it walks them, then deletes them. In the server the memtable
-/// lives longer than these lifetimes and than the sweep interval, so the
-/// sweep does this all the time. Then the memtable flushes; every fourth
-/// round also compacts. Returns how many expired rows the sweep deleted.
 fn background_work(rig: &Rig, round: usize) -> u64 {
     rig.clock.advance(ROUND_SECS * 1_000_000);
     let swept = rig
@@ -678,16 +595,13 @@ fn background_work(rig: &Rig, round: usize) -> u64 {
         rig.storage.compact_ssts(2).expect("compaction");
     }
 
-    // crossbeam-skiplist defers each freed node to the default epoch
-    // collector; each `flush` runs the frees whose epoch is past.
     for _ in 0..256 {
         crossbeam_epoch::pin().flush();
     }
     swept.consumed_markers_deleted + swept.grant_families_deleted + swept.auth_codes_deleted
 }
 
-/// The least-squares slope of `ys` against `xs`.
-#[allow(clippy::cast_precision_loss)] // n is a count of rounds
+#[allow(clippy::cast_precision_loss)]
 fn slope(xs: &[f64], ys: &[f64]) -> f64 {
     let n = xs.len() as f64;
     let mx = xs.iter().sum::<f64>() / n;
@@ -698,10 +612,8 @@ fn slope(xs: &[f64], ys: &[f64]) -> f64 {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss)] // journey counts and heap sizes far below 2^52
+#[allow(clippy::cast_precision_loss)]
 fn the_live_heap_stays_level_under_the_soak_mix() {
-    // The threads live for the whole test, so their own state is part of the
-    // level the heap reaches in the warm-up.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(WORKERS)
         .max_blocking_threads(WORKERS)
@@ -729,8 +641,6 @@ fn the_live_heap_stays_level_under_the_soak_mix() {
                 workers.push(worker.await.expect("worker"));
             }
             let deleted = background_work(&rig, r);
-            // Without this the test could pass without the pattern that
-            // leaked: a walk over memtable rows, then their deletion.
             assert!(
                 deleted >= (ROUND_JOURNEYS / 4) as u64,
                 "round {r}: the sweep deleted only {deleted} expired rows"

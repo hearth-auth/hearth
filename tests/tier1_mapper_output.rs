@@ -1,11 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Tier 1 claim names never come from mapper output (`scope-consent-integrity`
-//! design §3). Config load refuses a mapping that targets a Tier 1 name, but a
-//! claim profile can reach the engine without that check (a realm config set
-//! through the API, a restored backup). Issuance drops such mappings, so core
-//! issuance alone writes Tier 1 claims.
-//!
-//! Scenario "Tier 1 names never come from mapper output" of `custom-permissions`.
 
 mod common;
 
@@ -33,7 +26,6 @@ fn constant(claim: &str, value: serde_json::Value) -> ClaimMapping {
     }
 }
 
-/// A realm whose claim profile, never checked at load, maps Tier 1 names.
 fn setup(h: &common::TestHarness) -> (RealmId, UserId) {
     let realm = h
         .identity()
@@ -132,7 +124,6 @@ fn access_token_for(h: &common::TestHarness, realm: &RealmId, user: &UserId) -> 
         .to_string()
 }
 
-/// The payload of a compact JWT, as raw JSON text.
 fn payload_text(jwt: &str) -> String {
     let payload = jwt.split('.').nth(1).expect("payload segment");
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD

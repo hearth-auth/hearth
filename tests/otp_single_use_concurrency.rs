@@ -1,14 +1,3 @@
-//! Concurrency guards for one-time codes (audit 2026-08-28 §4.18#4).
-//!
-//! A TOTP, recovery or email-OTP code MUST be redeemable exactly
-//! once, including when two submissions of the same code race.
-//!
-//! Every verifier is an unsynchronised read-modify-write on storage: load the
-//! record, check it, write it back. Without a lock, two concurrent callers
-//! both load the not-yet-consumed record and both succeed. Each test below
-//! fires `CONCURRENCY` submissions of one code through a barrier and asserts
-//! that exactly one of them returns `Ok`.
-
 mod common;
 
 use std::sync::{Arc, Barrier, Mutex};
@@ -19,14 +8,9 @@ use hearth::identity::{
     IdentityEngine, RealmConfig,
 };
 
-/// Number of racing submissions of the same code.
 const CONCURRENCY: usize = 6;
 
 const EMAIL_HMAC_KEY: &[u8] = b"test-email-otp-hmac-key-not-for-prod";
-
-// ---------------------------------------------------------------------------
-// Test-only capturing senders
-// ---------------------------------------------------------------------------
 
 struct CapturingEmailSender {
     messages: Mutex<Vec<EmailMessage>>,
@@ -56,10 +40,6 @@ impl EmailSender for CapturingEmailSender {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 fn now_unix_ts() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -73,8 +53,6 @@ fn create_realm(harness: &common::TestHarness, prefix: &str) -> RealmId {
         .create_realm(&CreateRealmRequest {
             name: format!("{prefix}-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
-                // Canonical names per VALID_MFA_METHODS; "email" is not one of
-                // them, and task 19.15 made the gate actually enforce the list.
                 mfa_methods: Some(vec!["totp".to_string(), "email_otp".to_string()]),
                 ..RealmConfig::default()
             }),
@@ -100,7 +78,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> UserId {
         .clone()
 }
 
-/// Computes a TOTP code from a base32 secret — same algorithm as the engine.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -119,8 +96,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Runs `f` on `CONCURRENCY` blocking threads released by one barrier, and
-/// returns how many of them returned `Ok`.
 async fn count_concurrent_successes<F>(engine: &Arc<dyn IdentityEngine>, f: F) -> usize
 where
     F: Fn(&Arc<dyn IdentityEngine>) -> Result<(), hearth::identity::IdentityError>
@@ -151,10 +126,6 @@ where
     successes
 }
 
-// ---------------------------------------------------------------------------
-// TOTP
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn totp_code_is_redeemable_once_under_concurrency() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -172,7 +143,6 @@ async fn totp_code_is_redeemable_once_under_concurrency() {
         .verify_totp_enrollment(&realm, &user, &code)
         .expect("verify enrollment");
 
-    // The enrolment consumed this step, so race the next step's code.
     let next_code = compute_totp_code(&enrollment.secret_base32, now + 30);
     let engine = harness.identity_arc();
     let successes =
@@ -184,10 +154,6 @@ async fn totp_code_is_redeemable_once_under_concurrency() {
         "one TOTP code must be redeemable exactly once, got {successes} successes"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Recovery code
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovery_code_is_redeemable_once_under_concurrency() {
@@ -218,10 +184,6 @@ async fn recovery_code_is_redeemable_once_under_concurrency() {
         "one recovery code must be redeemable exactly once, got {successes} successes"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Email OTP
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn email_otp_is_redeemable_once_under_concurrency() {

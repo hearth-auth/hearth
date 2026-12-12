@@ -1,16 +1,3 @@
-//! GA audit 2026-09-28 — OAuth client lifecycle.
-//!
-//! - **B9**: a client archived by removal from `hearth.yaml` (status
-//!   `Archived`) kept working on every grant except `/authorize`. Every grant,
-//!   client authentication and PAR must refuse it, and archival must revoke
-//!   its outstanding refresh tokens (grant families).
-//! - **L5**: a `client_credentials` access token stayed valid after its client
-//!   was archived or deleted, because validation only consults the revoked-JTI
-//!   projection. Archival and deletion now project a client-wide cutoff into
-//!   that same projection.
-//! - **L10**: a public client's refresh token could be redeemed under a
-//!   different `client_id`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -32,7 +19,6 @@ use tower::ServiceExt as _;
 const SECRET: &str = "ga-lifecycle-secret-0123456789!";
 const REDIRECT_URI: &str = "https://app.example.com/cb";
 
-/// Registers a client — confidential when `secret` is `Some`, public otherwise.
 fn register(h: &common::TestHarness, realm: &RealmId, secret: Option<&str>) -> ClientId {
     h.identity()
         .register_client(
@@ -74,7 +60,6 @@ fn archive(h: &common::TestHarness, realm: &RealmId, client: &ClientId) {
     set_status(h, realm, client, ApplicationStatus::Archived);
 }
 
-/// A refresh token whose grant family is bound to `client`.
 fn client_refresh(h: &common::TestHarness, realm: &RealmId, client: &ClientId) -> String {
     let user = h
         .identity()
@@ -146,8 +131,6 @@ fn par_request(client: &ClientId) -> PushedAuthorizationRequest {
         prompt: None,
     }
 }
-
-// ─── B9: every grant refuses an archived client ─────────────────────────────
 
 #[tokio::test]
 async fn archived_client_cannot_use_client_credentials() {
@@ -231,8 +214,6 @@ async fn archival_revokes_the_clients_refresh_tokens() {
     let client = register(&h, &realm, Some(SECRET));
     let refresh = client_refresh(&h, &realm, &client);
 
-    // Archive, then restore. A status gate alone would let the old refresh
-    // token work again after the restore; archival must have revoked it.
     archive(&h, &realm, &client);
     set_status(&h, &realm, &client, ApplicationStatus::Active);
     let err = h
@@ -241,7 +222,6 @@ async fn archival_revokes_the_clients_refresh_tokens() {
         .expect_err("a refresh token issued before archival must stay revoked");
     assert!(matches!(err, IdentityError::TokenRevoked), "got {err:?}");
 
-    // Control: a family issued after the restore works.
     let fresh = client_refresh(&h, &realm, &client);
     h.identity()
         .refresh_tokens(&realm, &fresh, None, Some(&bind(&client)))
@@ -304,8 +284,6 @@ async fn post_token(state: &Arc<AppState>, realm: &RealmId, form: &str) -> Statu
     status
 }
 
-/// Black box: `POST /token grant_type=client_credentials` for an archived
-/// client answers 401, as for an unknown one.
 #[tokio::test]
 async fn archived_client_credentials_over_http_is_401() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -324,8 +302,6 @@ async fn archived_client_credentials_over_http_is_401() {
         StatusCode::UNAUTHORIZED
     );
 }
-
-// ─── L5: outstanding client_credentials tokens die with their client ───────
 
 #[tokio::test]
 async fn archival_invalidates_outstanding_client_credentials_tokens() {
@@ -348,7 +324,6 @@ async fn archival_invalidates_outstanding_client_credentials_tokens() {
         "a client_credentials token must stop validating once its client is archived"
     );
 
-    // Restoring the client does not resurrect the pre-archival token.
     set_status(&h, &realm, &client, ApplicationStatus::Active);
     assert!(
         h.identity().validate_token(&realm, &token).is_err(),
@@ -387,8 +362,6 @@ async fn deletion_invalidates_outstanding_client_credentials_tokens() {
         .expect("another client's token is unaffected");
 }
 
-// ─── L10: a public client's refresh token is bound to that client ───────────
-
 #[tokio::test]
 async fn public_refresh_token_cannot_be_redeemed_under_another_client_id() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -401,13 +374,11 @@ async fn public_refresh_token_cannot_be_redeemed_under_another_client_id() {
         .identity()
         .refresh_tokens(&realm, &refresh, None, Some(&bind(&other)))
         .expect_err("another public client must not redeem the refresh token");
-    // RFC 6749 §5.2: a grant issued to another client is `invalid_grant` (#639).
     assert!(
         matches!(err, IdentityError::InvalidGrant { .. }),
         "got {err:?}"
     );
 
-    // The refused attempt must not have burned the token for its owner.
     h.identity()
         .refresh_tokens(&realm, &refresh, None, Some(&bind(&owner)))
         .expect("the owning public client still redeems it");

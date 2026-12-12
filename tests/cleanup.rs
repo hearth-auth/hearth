@@ -1,7 +1,3 @@
-//! Black-box integration tests for periodic cleanup via the
-//! `IdentityEngine` trait. Verifies that `sweep_expired()` is wired
-//! correctly through the trait → engine → cleanup module → storage path.
-
 mod common;
 
 #[tokio::test]
@@ -29,7 +25,6 @@ async fn sweep_expired_on_empty_realm_returns_zero() {
 #[tokio::test]
 async fn sweep_expired_does_not_error_on_deleted_realm_id() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    // Use a non-existent realm ID — sweep should still succeed with zero deletions.
     let fake_realm = hearth::core::RealmId::generate();
 
     let stats = harness

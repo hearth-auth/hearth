@@ -1,13 +1,3 @@
-//! GA audit 2026-09-28 M6 — REST role create/update privilege ceiling.
-//!
-//! gRPC `CreateRole`/`UpdateRole` refuse a sub-admin who defines a role
-//! carrying a permission they do not hold themselves; the REST twins
-//! (`POST /admin/roles`, `PATCH /admin/roles/{id}`) did not. A
-//! `hearth.realm.admin` sub-admin could therefore add a permission it lacks to
-//! a role that is already assigned to it and raise its own authority without
-//! the assignment-time ceiling ever running. The ceiling also covers
-//! `parent_roles`: naming a parent role grants its permissions too.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -40,8 +30,6 @@ fn create_role(h: &common::TestHarness, realm: &RealmId, name: &str, perms: &[&s
         .unwrap()
 }
 
-/// A token for a user holding the seeded `hearth.realm.admin` role plus the
-/// custom role `extra`.
 fn sub_admin_token(h: &common::TestHarness, realm: &RealmId, extra: &Role) -> String {
     let user = h
         .identity()
@@ -134,7 +122,6 @@ async fn sub_admin_cannot_add_a_permission_it_lacks_to_its_own_role() {
     let e = env().await;
     let uri = format!("/admin/roles/{}", e.own_role.id);
 
-    // Control: re-stating a permission the caller holds is allowed.
     let ok = send(
         &e.h,
         Method::PATCH,
@@ -238,7 +225,6 @@ async fn full_admin_is_not_bound_by_the_ceiling() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).unwrap();
     let own_role = create_role(&h, &realm, "docs-reader", &["docs.read"]);
-    // `realm.admin` carries `hearth.admin`.
     let full = h
         .rbac()
         .get_role_by_name(&realm, "realm.admin")

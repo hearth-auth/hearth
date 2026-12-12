@@ -1,6 +1,3 @@
-//! Integration test: RBAC data in realm A is invisible to queries scoped
-//! to realm B — both at the engine level and through the public API.
-
 mod common;
 
 use hearth::core::{RealmId, UserId};
@@ -40,14 +37,12 @@ async fn assignment_in_realm_a_not_visible_in_realm_b() {
         )
         .expect("assign in A");
 
-    // Resolve in realm A: sees the permission.
     let in_a = h
         .rbac()
         .resolve_permissions(&user, &realm_a, None, None)
         .expect("resolve A");
     assert_ne!(in_a.permissions, [] as [hearth::rbac::Permission; 0]);
 
-    // Resolve in realm B: must see nothing.
     let in_b = h
         .rbac()
         .resolve_permissions(&user, &realm_b, None, None)
@@ -77,7 +72,6 @@ async fn role_lookup_by_id_does_not_cross_realms() {
         )
         .expect("create");
 
-    // Looking it up in realm B via its ID must return None.
     let result = h.rbac().get_role(&realm_b, &role.id).expect("get");
     assert!(result.is_none(), "role must not be visible across realms");
 }

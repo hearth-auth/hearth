@@ -1,15 +1,3 @@
-//! Audit 2026-08-28 §4.20#4: RBAC rows outliving the realm that owned them.
-//!
-//! The audit found three families surviving `delete_realm` — direct permission
-//! grants, org extra roles, and every group-subject assignment — and reported
-//! that they were silently reactivated when the same `UserId` was re-imported.
-//!
-//! The cascade now sweeps the realm's entire key space rather than a
-//! hand-written prefix allowlist, and every RBAC write is partitioned under the
-//! realm it belongs to, so all three families should go with the realm. These
-//! tests hold that: they build each family, delete the realm, and then rebuild
-//! the realm and the user under their original IDs to check nothing came back.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -26,15 +14,12 @@ use hearth::rbac::{
     UserPermissionGrant,
 };
 
-/// Everything the three named families need, all under one realm.
 struct RealmFixture {
     realm_id: RealmId,
     user_id: UserId,
     permission: Permission,
 }
 
-/// Builds a realm holding one direct permission grant, one org extra role, and
-/// one group-subject role assignment.
 fn build_realm_with_every_rbac_family(h: &common::TestHarness, slug: &str) -> RealmFixture {
     let realm = h
         .identity()
@@ -59,7 +44,6 @@ fn build_realm_with_every_rbac_family(h: &common::TestHarness, slug: &str) -> Re
         .expect("create user");
     let user_id = user.id().clone();
 
-    // 1. A direct permission grant, held outside any role.
     let permission = Permission::new("docs.read").expect("build permission");
     h.rbac()
         .grant_user_permission(
@@ -75,7 +59,6 @@ fn build_realm_with_every_rbac_family(h: &common::TestHarness, slug: &str) -> Re
         )
         .expect("grant direct permission");
 
-    // 2. An org membership carrying an extra role beyond the membership role.
     let org = h
         .identity()
         .create_organization(
@@ -96,7 +79,6 @@ fn build_realm_with_every_rbac_family(h: &common::TestHarness, slug: &str) -> Re
         .add_additional_role(&realm_id, org.id(), &user_id, "realm.admin", None)
         .expect("add org extra role");
 
-    // 3. A group holding the user, with a role assigned to the group itself.
     let group = h
         .rbac()
         .create_group(
@@ -135,7 +117,6 @@ fn build_realm_with_every_rbac_family(h: &common::TestHarness, slug: &str) -> Re
     }
 }
 
-/// Every `rba:` key the realm still holds, as readable strings.
 fn surviving_rbac_keys(h: &common::TestHarness, realm_id: &RealmId) -> Vec<String> {
     h.storage()
         .scan(realm_id, b"rba:", b"rba;")
@@ -145,13 +126,11 @@ fn surviving_rbac_keys(h: &common::TestHarness, realm_id: &RealmId) -> Vec<Strin
         .collect()
 }
 
-/// The three families the audit named must go with the realm's key space.
 #[tokio::test]
 async fn realm_deletion_removes_every_rbac_family() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let fixture = build_realm_with_every_rbac_family(&h, "residue");
 
-    // Precondition: all three families really exist before the delete.
     let before = surviving_rbac_keys(&h, &fixture.realm_id);
     for family in ["rba:user_perm:", "rba:org_role:", "rba:assign:group:"] {
         assert!(
@@ -173,8 +152,6 @@ async fn realm_deletion_removes_every_rbac_family() {
     );
 }
 
-/// Re-creating the realm under its old ID and re-importing the user under its
-/// old `UserId` must not resurrect anything the delete removed.
 #[tokio::test]
 async fn a_reimported_user_inherits_no_grant_from_the_deleted_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -185,7 +162,6 @@ async fn a_reimported_user_inherits_no_grant_from_the_deleted_realm() {
         .delete_realm(&fixture.realm_id)
         .expect("delete realm");
 
-    // Rebuild the realm under its original ID, as a backup restore would.
     h.identity()
         .import_realm(
             &CreateRealmRequest {

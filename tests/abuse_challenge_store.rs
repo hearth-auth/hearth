@@ -1,24 +1,8 @@
-//! Tests for the A-16 CAPTCHA challenge plumbing and the A-48 federation
-//! state↔session MAC primitive.
-//!
-//! D-4 taxonomy: unit + adversarial (challenge isolation, threshold edge
-//! cases, MAC tampering) per the abuse prevention plan §4.1.
-//!
-//! Closes: §3.18 (no CAPTCHA-of-last-resort).
-//!
-//! Origin: split out of the former `tests/abuse_risk.rs` when the A-11 risk
-//! scorer and the A-49 refresh-context drift scoring were removed in Hearth
-//! 3.0.0. Their removal is covered by `tests/abuse_risk_and_sms_removed.rs`.
-
 use std::net::{IpAddr, Ipv4Addr};
 
 use hearth::abuse::challenge::{
     CaptchaProvider, ChallengeConfig, ChallengeOutcome, IpChallengeStore, NoopCaptchaProvider,
 };
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn ip(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
@@ -31,13 +15,6 @@ fn store(threshold: u32) -> IpChallengeStore {
     })
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-16 — Challenge store: unit tests
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Unit: disabled store
-
-/// Disabled store must always allow, never challenge.
 #[test]
 fn a16_disabled_store_always_allows() {
     let s = IpChallengeStore::disabled();
@@ -52,9 +29,6 @@ fn a16_disabled_store_always_allows() {
     }
 }
 
-// Unit: threshold crossing
-
-/// IP must remain in Allow until threshold is reached.
 #[test]
 fn a16_under_threshold_allows() {
     let s = store(5);
@@ -73,7 +47,6 @@ fn a16_under_threshold_allows() {
     );
 }
 
-/// Exactly at threshold: that failure's `record_failure` returns `ChallengeRequired`.
 #[test]
 fn a16_threshold_triggers_challenge_on_crossing() {
     let s = store(3);
@@ -87,7 +60,6 @@ fn a16_threshold_triggers_challenge_on_crossing() {
     );
 }
 
-/// After threshold crossed, `check()` must return `ChallengeRequired`.
 #[test]
 fn a16_check_reflects_challenge_state() {
     let s = store(2);
@@ -100,9 +72,6 @@ fn a16_check_reflects_challenge_state() {
     );
 }
 
-// Unit: clear
-
-/// `clear()` must reset challenge state.
 #[test]
 fn a16_clear_resets_challenge_state() {
     let s = store(2);
@@ -117,17 +86,13 @@ fn a16_clear_resets_challenge_state() {
     );
 }
 
-/// `clear()` on an unknown IP must not panic.
 #[test]
 fn a16_clear_unknown_ip_is_noop() {
     let s = store(5);
-    s.clear(ip(200)); // never seen IP — must not panic
+    s.clear(ip(200));
     assert_eq!(s.check(ip(200)), ChallengeOutcome::Allow);
 }
 
-// Unit: IP isolation
-
-/// Challenges on one IP must not affect other IPs.
 #[test]
 fn a16_ip_isolation() {
     let s = store(1);
@@ -140,15 +105,11 @@ fn a16_ip_isolation() {
     );
 }
 
-// Unit: noop provider
-
-/// `NoopCaptchaProvider::widget_html` must return an empty string.
 #[test]
 fn a16_noop_provider_empty_widget() {
     assert_eq!(NoopCaptchaProvider.widget_html(), "");
 }
 
-/// `NoopCaptchaProvider::verify` must always return `true` (fail-open).
 #[test]
 fn a16_noop_provider_always_verifies() {
     let p = NoopCaptchaProvider;
@@ -157,11 +118,6 @@ fn a16_noop_provider_always_verifies() {
     assert!(p.verify("garbage-xyz-123", ip(2)));
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-16 — Adversarial: challenge store edge cases
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Adversarial: threshold = 1 means the first failure triggers a challenge.
 #[test]
 fn a16_adversarial_threshold_one_immediate_challenge() {
     let s = store(1);
@@ -173,13 +129,12 @@ fn a16_adversarial_threshold_one_immediate_challenge() {
     assert_eq!(s.check(ip(20)), ChallengeOutcome::ChallengeRequired);
 }
 
-/// Adversarial: subsequent failures after threshold keep IP in challenge.
 #[test]
 fn a16_adversarial_additional_failures_keep_challenge() {
     let s = store(2);
     s.record_failure(ip(30));
-    s.record_failure(ip(30)); // threshold reached
-    s.record_failure(ip(30)); // additional failure
+    s.record_failure(ip(30));
+    s.record_failure(ip(30));
     assert_eq!(
         s.check(ip(30)),
         ChallengeOutcome::ChallengeRequired,
@@ -187,20 +142,19 @@ fn a16_adversarial_additional_failures_keep_challenge() {
     );
 }
 
-/// Adversarial: clearing then failing again re-enters challenge at threshold.
 #[test]
 fn a16_adversarial_reenter_challenge_after_clear() {
     let s = store(2);
     s.record_failure(ip(40));
-    s.record_failure(ip(40)); // enter challenge
-    s.clear(ip(40)); // exit challenge
+    s.record_failure(ip(40));
+    s.clear(ip(40));
     s.record_failure(ip(40));
     assert_eq!(
         s.check(ip(40)),
         ChallengeOutcome::Allow,
         "one failure after clear must allow"
     );
-    s.record_failure(ip(40)); // second failure
+    s.record_failure(ip(40));
     assert_eq!(
         s.check(ip(40)),
         ChallengeOutcome::ChallengeRequired,
@@ -208,18 +162,15 @@ fn a16_adversarial_reenter_challenge_after_clear() {
     );
 }
 
-/// Adversarial: many different IPs do not interfere.
 #[test]
 fn a16_adversarial_many_ips_independent() {
     let s = store(3);
-    // Exhaust threshold for every even IP.
     for i in (0u8..20).step_by(2) {
         s.record_failure(ip(i));
         s.record_failure(ip(i));
         s.record_failure(ip(i));
         assert_eq!(s.check(ip(i)), ChallengeOutcome::ChallengeRequired);
     }
-    // Odd IPs must be unaffected.
     for i in (1u8..20).step_by(2) {
         assert_eq!(
             s.check(ip(i)),
@@ -230,11 +181,6 @@ fn a16_adversarial_many_ips_independent() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-48 — Federation state↔session binding (MAC primitive tests)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// The federation state MAC must be deterministic for the same inputs.
 #[test]
 fn a48_federation_state_mac_is_deterministic() {
     use hearth::identity::federation::compute_federation_state_mac;
@@ -246,7 +192,6 @@ fn a48_federation_state_mac_is_deterministic() {
     assert!(!mac1.is_empty(), "MAC must be non-empty");
 }
 
-/// The federation state MAC verifier must accept the correct MAC.
 #[test]
 fn a48_federation_state_mac_roundtrip() {
     use hearth::identity::federation::{compute_federation_state_mac, verify_federation_state_mac};
@@ -259,7 +204,6 @@ fn a48_federation_state_mac_roundtrip() {
     );
 }
 
-/// A wrong MAC must fail verification.
 #[test]
 fn a48_federation_state_mac_rejects_wrong_mac() {
     use hearth::identity::federation::{compute_federation_state_mac, verify_federation_state_mac};
@@ -271,7 +215,6 @@ fn a48_federation_state_mac_rejects_wrong_mac() {
     );
 }
 
-/// A wrong secret must fail verification.
 #[test]
 fn a48_federation_state_mac_rejects_wrong_secret() {
     use hearth::identity::federation::{compute_federation_state_mac, verify_federation_state_mac};
@@ -283,7 +226,6 @@ fn a48_federation_state_mac_rejects_wrong_secret() {
     );
 }
 
-/// The federation state MAC must be domain-separated from the confirm-ticket MAC.
 #[test]
 fn a48_federation_state_mac_domain_separated() {
     use hearth::core::UserId;

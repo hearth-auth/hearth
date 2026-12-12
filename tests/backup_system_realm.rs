@@ -1,18 +1,3 @@
-//! Restoring the system realm (the nil-UUID realm that holds every
-//! operator-console account).
-//!
-//! An unfiltered backup has carried the system realm since task 26.39, but
-//! restore refused it (`operation not permitted on the system realm:
-//! import_realm`) and aborted. After a rebuild or a disaster recovery there was
-//! then no supported way back into the operator console: the first-run setup
-//! link is only issued while the store holds no realm, and no CLI command
-//! creates an operator.
-//!
-//! These tests drive the library restore path end to end: export the system
-//! realm from one store, restore it into another, and prove the operator can
-//! authenticate with the original credentials, keeps their second factor and
-//! their `realm.admin` grant, and that the system signing key came back.
-
 mod common;
 
 use base64::Engine as _;
@@ -27,7 +12,6 @@ use hearth::core::{RealmId, UserId};
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 
-/// The archive slug the exporter gives the system realm (`slugify("system")`).
 const SYSTEM_SLUG: &str = "system";
 
 fn system_realm() -> RealmId {
@@ -55,8 +39,6 @@ fn importer(h: &common::TestHarness) -> BackupImporter {
     )
 }
 
-/// Creates an operator in the system realm exactly as first-run setup does:
-/// `create_admin_user`, a password, and the `realm.admin` grant.
 fn seed_operator(h: &common::TestHarness, email: &str, password: &str) -> UserId {
     let sys = system_realm();
     let user = h
@@ -94,7 +76,6 @@ fn seed_operator(h: &common::TestHarness, email: &str, password: &str) -> UserId
     user.id().clone()
 }
 
-/// Exports the given realms into one encrypted archive.
 fn export(h: &common::TestHarness, realms: &[RealmId]) -> NamedTempFile {
     let tmp = NamedTempFile::new().expect("tempfile");
     let mut writer = BackupArchive::create(tmp.path()).expect("create archive");
@@ -175,7 +156,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Rewrites an archive with one member removed, `manifest.json` untouched.
 fn strip_member(src: &std::path::Path, drop_path: &str) -> NamedTempFile {
     use std::io::Read as _;
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -217,14 +197,6 @@ fn strip_member(src: &std::path::Path, drop_path: &str) -> NamedTempFile {
     out
 }
 
-// ── Full recovery into a fresh store ──────────────────────────────────────────
-
-/// The disaster-recovery case: a fresh data directory (whose system realm was
-/// seeded, with a throwaway key and no operator, when the engine opened it)
-/// receives the system realm from a backup. The operator must be able to
-/// authenticate with the ORIGINAL password, keep their TOTP factor and their
-/// `realm.admin` grant, and the system realm must sign with the ORIGINAL key so
-/// a token issued before the backup still verifies against its JWKS.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_signing_key() {
@@ -234,7 +206,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
     let password = "Operat0r-Pa55word!";
     let op = seed_operator(&src, email, password);
 
-    // Second factor on the operator.
     let enrollment = src.identity().enroll_totp(&sys, &op).expect("enroll totp");
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -248,15 +219,12 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
         )
         .expect("activate totp");
 
-    // A system-realm token issued before the backup.
     let session = src
         .identity()
         .create_session(
             &sys,
             &op,
             &SessionContext {
-                // The user holds a second factor, so a session must say it proved
-                // one (GA audit B4/B5): this stands for a completed login.
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
             },
@@ -293,7 +261,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
     );
     assert_eq!(report.realms.errored, 0);
 
-    // Credentials.
     assert!(
         password_ok(&dst, email, password),
         "the operator must sign in with the original password"
@@ -313,7 +280,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
         .verify_totp(&sys, &op, &next_code)
         .expect("the restored TOTP secret must verify");
 
-    // Authorization: the realm.admin grant the console checks.
     let admin_role = dst
         .rbac()
         .get_role_by_name(&sys, "realm.admin")
@@ -328,8 +294,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
         "the operator must still hold realm.admin in the system realm"
     );
 
-    // Signing key: byte-identical, and a pre-backup token verifies against the
-    // restored system realm's published key.
     assert_eq!(
         system_key(&dst),
         src_key,
@@ -348,7 +312,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
         .expect("a system token issued before the backup must verify after the restore");
     assert_eq!(claims.tid, sys.to_string());
 
-    // The system realm stays invisible to realm listings.
     let listed = dst
         .identity()
         .list_realms(&hearth::core::PageRequest::new(0, 100))
@@ -358,7 +321,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
         "restore must not make the system realm a listed realm"
     );
 
-    // Idempotent: a second run skips everything and changes nothing.
     let again = restore(&dst, &archive, &opts(RestoreMode::Skip)).expect("re-run");
     assert_eq!(again.users.created, 0);
     assert_eq!(again.users.skipped, 1);
@@ -366,12 +328,6 @@ async fn a_restored_system_realm_brings_back_operators_their_factors_and_the_sig
     assert_eq!(system_key(&dst), src_key);
 }
 
-// ── Skip / Merge against a live system realm ─────────────────────────────────
-
-/// Skip and Merge never replace what a live system realm already holds: its
-/// signing key (the one every live operator token is signed with) and every
-/// operator account that already exists. Operators missing from the target
-/// are added.
 #[tokio::test]
 async fn skip_and_merge_keep_a_live_system_realm_and_add_missing_operators() {
     for mode in [RestoreMode::Skip, RestoreMode::Merge] {
@@ -409,12 +365,6 @@ async fn skip_and_merge_keep_a_live_system_realm_and_add_missing_operators() {
     }
 }
 
-// ── Overwrite ─────────────────────────────────────────────────────────────────
-
-/// Overwrite with the explicit opt-in means the archive wins: the live system
-/// key is replaced by the archived one (and the published JWKS follows
-/// immediately), and an existing operator is replaced by its archived record
-/// and credential.
 #[tokio::test]
 async fn overwrite_replaces_the_live_system_key_and_operators() {
     let sys = system_realm();
@@ -428,7 +378,6 @@ async fn overwrite_replaces_the_live_system_key_and_operators() {
 
     let dst = common::TestHarness::in_process().await.expect("dst");
     seed_operator(&dst, "shared@hearth.test", "Live-Pa55word!");
-    // Warm the key cache so a stale cached key would be observable.
     let _ = dst.identity().realm_jwks(&sys).expect("warm jwks");
 
     let report = restore(&dst, &archive, &replace_key(RestoreMode::Overwrite)).expect("restore");
@@ -452,7 +401,6 @@ async fn overwrite_replaces_the_live_system_key_and_operators() {
     assert!(!password_ok(&dst, "shared@hearth.test", "Live-Pa55word!"));
 }
 
-/// `mode` with the explicit opt-in to replace a live system signing key.
 fn replace_key(mode: RestoreMode) -> ImportOptions {
     ImportOptions {
         replace_live_system_signing_key: true,
@@ -460,9 +408,6 @@ fn replace_key(mode: RestoreMode) -> ImportOptions {
     }
 }
 
-/// Overwrite alone replaces the operators but keeps the live system key: that
-/// key signs every live operator token, and replacing it takes an explicit
-/// opt-in (`--replace-system-signing-key`).
 #[tokio::test]
 async fn overwrite_keeps_a_live_system_key_without_the_explicit_opt_in() {
     let src = common::TestHarness::in_process().await.expect("src");
@@ -492,11 +437,6 @@ async fn overwrite_keeps_a_live_system_key_without_the_explicit_opt_in() {
     assert!(password_ok(&dst, "shared@hearth.test", "Archive-Pa55word!"));
 }
 
-/// A key the live system realm rotated away from — for instance after it was
-/// compromised — is never reinstalled by a restore, whatever the mode and even
-/// with the opt-in. Rotation records every key it retires; the check reads that
-/// record, and also the retiring keys still inside their grace window (a
-/// rotation made before the record existed).
 #[tokio::test]
 async fn a_system_key_the_live_realm_rotated_away_from_is_never_reinstalled() {
     let sys = system_realm();
@@ -535,9 +475,6 @@ async fn a_system_key_the_live_realm_rotated_away_from_is_never_reinstalled() {
     }
 }
 
-/// A retiring key the live system realm revoked (a rotation with no grace
-/// window purges every retiring key) is not reinstated as a retiring key by
-/// an archive made while it was still inside its window.
 #[tokio::test]
 async fn a_revoked_system_retiring_key_is_not_reinstated_by_a_restore() {
     let sys = system_realm();
@@ -578,10 +515,6 @@ async fn a_revoked_system_retiring_key_is_not_reinstated_by_a_restore() {
     }
 }
 
-/// A system key a restore DISPLACED is recorded exactly as a rotated-away one:
-/// a later restore of an archive that still carries it never reinstalls it.
-/// Replacing a live key is a re-key, and the key it replaces may be the very
-/// one the operator restored to get away from.
 #[tokio::test]
 async fn a_system_key_a_restore_displaced_is_never_reinstalled() {
     let sys = system_realm();
@@ -609,8 +542,6 @@ async fn a_system_key_a_restore_displaced_is_never_reinstalled() {
     );
     assert_eq!(system_key(&dst), installed, "the displaced key stays out");
 }
-
-// ── Dry run ───────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn a_dry_run_of_the_system_realm_writes_nothing() {
@@ -645,10 +576,6 @@ async fn a_dry_run_of_the_system_realm_writes_nothing() {
     );
 }
 
-/// A dry run reports what the real restore would do with the system signing
-/// key, not an unconditional "created": a live system realm keeps its key in
-/// skip and merge (and in overwrite without the opt-in), and a key the target
-/// rotated away from is refused.
 #[tokio::test]
 async fn a_dry_run_predicts_what_the_restore_does_with_the_system_key() {
     let sys = system_realm();
@@ -691,8 +618,6 @@ async fn a_dry_run_predicts_what_the_restore_does_with_the_system_key() {
     .expect("dry run");
     assert_eq!(predicted.realms.overwritten, 1, "the opt-in replaces it");
 
-    // A key the target rotated away from: the dry run refuses as the restore
-    // would.
     let own = export(&dst, std::slice::from_ref(&sys));
     dst.identity()
         .rotate_realm_signing_key(&sys, 0)
@@ -709,11 +634,6 @@ async fn a_dry_run_predicts_what_the_restore_does_with_the_system_key() {
     assert!(err.to_string().contains("rotated away"), "{err}");
 }
 
-// ── Authorization ─────────────────────────────────────────────────────────────
-
-/// A caller scoped to a tenant realm (`allowed_realm = Some(tenant)`, what the
-/// HTTP route passes for every non-system caller) must never write the system
-/// realm, and the refusal comes before anything is written.
 #[tokio::test]
 async fn a_realm_scoped_restore_refuses_the_system_realm_before_writing() {
     let src = common::TestHarness::in_process().await.expect("src");
@@ -748,12 +668,6 @@ async fn a_realm_scoped_restore_refuses_the_system_realm_before_writing() {
     assert_eq!(system_key(&dst), seeded);
 }
 
-// ── Signing-key fail-closed rules ─────────────────────────────────────────────
-
-/// The same `--allow-missing-signing-key` semantics as every other realm: an
-/// archive whose system realm carries no signing key is refused with nothing
-/// written; with the explicit opt-in the restore proceeds and the target keeps
-/// the key it already has.
 #[tokio::test]
 async fn a_system_realm_without_its_signing_key_fails_closed_unless_allowed() {
     let src = common::TestHarness::in_process().await.expect("src");
@@ -799,11 +713,6 @@ async fn a_system_realm_without_its_signing_key_fails_closed_unless_allowed() {
     ));
 }
 
-// ── Tenant realms beside the system realm ────────────────────────────────────
-
-/// A full archive (tenant realm + system realm) restores both, and an archive
-/// without the system realm still restores without error and leaves the
-/// target's system realm alone.
 #[tokio::test]
 async fn full_archives_restore_both_and_tenant_only_archives_leave_the_system_realm_alone() {
     let src = common::TestHarness::in_process().await.expect("src");
@@ -818,7 +727,6 @@ async fn full_archives_restore_both_and_tenant_only_archives_leave_the_system_re
         .name()
         .to_string();
 
-    // Full archive, restored slug by slug as the CLI does.
     let full = export(&src, &[tenant.clone(), system_realm()]);
     let dst = common::TestHarness::in_process().await.expect("dst");
     let reader = BackupArchive::open(full.path()).expect("open");
@@ -835,7 +743,6 @@ async fn full_archives_restore_both_and_tenant_only_archives_leave_the_system_re
         "Operat0r-Pa55word!"
     ));
 
-    // Tenant-only archive.
     let tenant_only = export(&src, std::slice::from_ref(&tenant));
     let dst2 = common::TestHarness::in_process().await.expect("dst2");
     let seeded = system_key(&dst2);
@@ -852,12 +759,6 @@ async fn full_archives_restore_both_and_tenant_only_archives_leave_the_system_re
         .is_none());
 }
 
-// ── System-realm invariants ───────────────────────────────────────────────────
-
-/// Builds an UNENCRYPTED archive of the system realm (`realm.json` of the live
-/// nil realm) carrying `members` — each already-plaintext member body keyed by
-/// its member name. No signing key: restore it with
-/// `allow_missing_signing_key`.
 fn system_archive_with(h: &common::TestHarness, members: &[(&str, Vec<u8>)]) -> NamedTempFile {
     use hearth::backup::{RealmManifest, RecordCounts};
     let tmp = NamedTempFile::new().expect("tempfile");
@@ -889,7 +790,6 @@ fn system_archive_with(h: &common::TestHarness, members: &[(&str, Vec<u8>)]) -> 
     tmp
 }
 
-/// Every member of a tenant realm's archive, decrypted, by member name.
 fn decrypted_members(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -925,14 +825,8 @@ fn decrypted_members(
         .collect()
 }
 
-/// The live API never creates organizations (nor their memberships and
-/// invitations), agents, external IdPs, federation links or a SAML signing
-/// key in the system realm. A system-realm archive
-/// carrying them — hand-built, since no export of a real store can — must not
-/// write them there either: each is refused and reported, and the rest of the
-/// restore carries on.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one record of each forbidden family
+#[allow(clippy::too_many_lines)]
 async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() {
     use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
     use hearth::identity::{
@@ -1014,7 +908,6 @@ async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() 
     .expect("idp");
     id.get_or_create_saml_signing_key(&tenant, "https://tenant.example")
         .expect("saml key");
-    // A consent needs a client, and the system realm refuses clients.
     let client = id
         .register_client(
             &tenant,
@@ -1074,8 +967,6 @@ async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() 
             .cloned()
             .expect("consents.ndjson"),
     ));
-    // SCIM provisions only users and organizations, and the system realm
-    // refuses both through the live API.
     let scim = serde_json::to_vec(&hearth::identity::ScimMappingExport {
         kind: hearth::identity::ScimMappingKind::User,
         external_id: "scim-ext-1".to_string(),

@@ -1,15 +1,3 @@
-//! Regression tests for HEA-1721: unauthenticated POST /authorize must be rejected.
-//!
-//! Verifies that the machine-API authorization endpoint (`POST /authorize` and
-//! `POST /realms/{realm}/authorize`) rejects callers who have not authenticated
-//! as the target user, preventing account-takeover via a caller-supplied `user_id`.
-//!
-//! Coverage:
-//! - `unauth_authorize_http_rejected` — no Bearer token → 401
-//! - `authed_authorize_issues_code_for_token_subject` — valid Bearer for user A
-//!   with a decoy `user_id=B` in the body → code issued for A (the token
-//!   subject), never B; proves the body `user_id` cannot impersonate
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -106,9 +94,6 @@ async fn setup() -> TestEnv {
         let _harness = harness;
         axum::serve(
             listener,
-            // Production installs `ConnectInfo` on both accept loops, and the
-            // dev-endpoint loopback guard (task 20.1) fails CLOSED without it —
-            // a test server that omits it answers 404 on `/admin/bootstrap`.
             router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .with_graceful_shutdown(async {
@@ -128,10 +113,6 @@ async fn setup() -> TestEnv {
     }
 }
 
-/// HEA-1721 regression: POST /authorize without a Bearer token must return 401.
-///
-/// An attacker who knows `client_id`, `redirect_uri`, and `user_id` (all non-secret)
-/// but has no valid credential MUST NOT obtain an authorization code.
 #[tokio::test]
 async fn unauth_authorize_http_rejected() {
     let env = setup().await;
@@ -140,7 +121,6 @@ async fn unauth_authorize_http_rejected() {
     let resp = http
         .post(format!("{}/authorize", env.base))
         .header("X-Realm-ID", &env.realm_uuid)
-        // No Authorization header — the attack vector from HEA-1721.
         .json(&serde_json::json!({
             "client_id": env.client_uuid,
             "redirect_uri": REDIRECT_URI,
@@ -169,17 +149,11 @@ async fn unauth_authorize_http_rejected() {
     );
 }
 
-/// HEA-1721: an authenticated POST /authorize issues a code for the Bearer token's
-/// subject, not the `user_id` supplied in the body.
-///
-/// This confirms that supplying a different `user_id` in the body cannot elevate
-/// privileges or impersonate another user.
 #[tokio::test]
 async fn authed_authorize_issues_code_for_token_subject() {
     let env = setup().await;
     let http = reqwest::Client::new();
 
-    // Provide a different (random) user_id in the body — it must be ignored.
     let decoy_user_id = uuid::Uuid::new_v4().to_string();
 
     let resp = http
@@ -212,8 +186,6 @@ async fn authed_authorize_issues_code_for_token_subject() {
         "response must contain a non-empty code, got: {body}"
     );
 
-    // Exchange the code to confirm the token is for the authenticated user (env.user_uuid),
-    // NOT the decoy user_id supplied in the body.
     let token_resp = http
         .post(format!("{}/token", env.base))
         .header("X-Realm-ID", &env.realm_uuid)
@@ -231,7 +203,6 @@ async fn authed_authorize_issues_code_for_token_subject() {
     let tokens: serde_json::Value = token_resp.json().await.expect("token JSON");
     let access_token = tokens["access_token"].as_str().expect("access_token");
 
-    // Decode the JWT payload (base64url middle segment) to read sub.
     let payload_b64 = access_token.split('.').nth(1).expect("JWT has 3 parts");
     let padding = (4 - payload_b64.len() % 4) % 4;
     let padded = format!("{}{}", payload_b64, "=".repeat(padding));
@@ -240,7 +211,6 @@ async fn authed_authorize_issues_code_for_token_subject() {
     let claims: serde_json::Value =
         serde_json::from_slice(&payload_bytes).expect("decode JWT claims");
 
-    // A user's `sub` is the bare UUID (OpenSpec change `bare-entity-ids`).
     let expected_sub = env.user_uuid.clone();
     assert_eq!(
         claims["sub"].as_str(),

@@ -1,14 +1,3 @@
-//! A send that an outbound email cap stops or flags is audited (#622).
-//!
-//! The A-4 per-realm shield and the A-50 cross-realm cap only logged a
-//! warning. The `abuse-prevention` spec requires an `AbuseDetected` audit
-//! event and the A-7 security webhook, so the operator sees email abuse (a
-//! flood of reset or verification emails) in the audit log and the SIEM.
-//!
-//! The rig's audit engine is wrapped exactly as `serve` wraps it, so an event
-//! that arrives on the broadcast channel is an event the webhook dispatcher
-//! receives.
-
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,19 +22,15 @@ use hearth::webhook::dispatcher::{audit_event_channel, AuditEventReceiver};
 use hearth::webhook::NotifyingAuditEngine;
 use tower::ServiceExt as _;
 
-/// A-4 stops every send: the first recipient is over a hard cap of 0.
 const A4_HARD: &str =
     "outbound_volume_shield:\n  enabled: true\n  email_soft_cap: 0\n  email_hard_cap: 0\n";
 
-/// A-4 flags every send and stops none.
 const A4_SOFT: &str =
     "outbound_volume_shield:\n  enabled: true\n  email_soft_cap: 0\n  email_hard_cap: 1000\n";
 
-/// A-50 stops every send: one realm is over a hard cap of 0.
 const A50_HARD: &str = "cross_realm_aggregation_cap:\n  enabled: true\n  alert_threshold: 0\n  \
      email_realm_soft_cap: 0\n  email_realm_hard_cap: 0\n";
 
-/// Counts the messages handed to the transport.
 struct CountingSender(Arc<AtomicUsize>);
 
 impl EmailSender for CountingSender {
@@ -61,7 +46,6 @@ struct Rig {
     realm_name: String,
     web: axum::Router,
     api: axum::Router,
-    /// What the webhook dispatcher receives.
     webhook_feed: AuditEventReceiver,
     sent: Arc<AtomicUsize>,
 }
@@ -131,7 +115,6 @@ impl Rig {
         }
     }
 
-    /// An active user with a password. Returns the ID and the address.
     fn user(&self) -> (UserId, String) {
         let email = format!("u-{}@capped.test", uuid::Uuid::new_v4().simple());
         let user = self
@@ -168,7 +151,6 @@ impl Rig {
         (user.id().clone(), email)
     }
 
-    /// A bearer token for a user who holds `realm.admin`.
     fn admin_token(&self) -> String {
         let (admin, _) = self.user();
         let role = self
@@ -203,7 +185,6 @@ impl Rig {
             .to_string()
     }
 
-    /// `POST /ui/realms/<realm>/forgot-password`.
     async fn forgot_password(&self, email: &str) -> StatusCode {
         let body = format!(
             "email={}",
@@ -225,7 +206,6 @@ impl Rig {
         response.status()
     }
 
-    /// `POST /admin/users/{id}/password-email`.
     async fn admin_password_email(&self, token: &str, user: &UserId) -> StatusCode {
         let response = self
             .api
@@ -246,8 +226,6 @@ impl Rig {
         status
     }
 
-    /// The next `AbuseDetected` event the webhook dispatcher receives. The
-    /// capped send runs off the request path, so it lands after the response.
     async fn next_abuse_event(&mut self) -> AuditEvent {
         let wait = async {
             loop {
@@ -269,7 +247,6 @@ impl Rig {
         self.h.audit().query(&query).expect("query audit log")
     }
 
-    /// Waits until the transport has received `n` messages.
     async fn await_sent(&self, n: usize) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while self.sent.load(Ordering::SeqCst) < n && std::time::Instant::now() < deadline {
@@ -330,8 +307,6 @@ async fn a_reset_email_over_the_realm_soft_cap_is_audited_and_sent() {
     assert_eq!(rig.sent.load(Ordering::SeqCst), 1, "a soft cap still sends");
 }
 
-/// Two refused sends in one window write one event, and the event names
-/// neither the recipient nor how many realms targeted it (A-50).
 #[tokio::test]
 async fn admin_password_emails_over_the_cross_realm_cap_are_audited_once() {
     let rig = Rig::new(A50_HARD).await;
@@ -365,8 +340,6 @@ async fn admin_password_emails_over_the_cross_realm_cap_are_audited_once() {
     assert_eq!(rig.sent.load(Ordering::SeqCst), 0);
 }
 
-/// Every capped send goes through the one check that audits it, so a new
-/// email flow cannot skip the audit event.
 #[test]
 fn every_outbound_email_check_is_the_audited_one() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

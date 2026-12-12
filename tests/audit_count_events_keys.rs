@@ -1,6 +1,3 @@
-//! #630 part 2: `count_events` counts audit keys and reads no event value, so
-//! the daily row-limit check costs no memory per event.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -10,10 +7,6 @@ use hearth::storage::{
     EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
 };
 
-/// Storage that, once armed, refuses a value scan of the audit events (the
-/// scan a count does when it reads every event) and serves key walks. The
-/// first append of a realm scans the events once to start the chain, so the
-/// test arms it after the appends.
 struct EventValueScanRefused {
     inner: Arc<EmbeddedStorageEngine>,
     armed: Arc<AtomicBool>,

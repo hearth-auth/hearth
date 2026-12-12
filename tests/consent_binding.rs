@@ -1,11 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Consent bound to the organization and the resource, checked by
-//! disclosure (`scope-consent-integrity` design §5).
-//!
-//! Scenarios of `custom-permissions` "Consent is bound to the organization
-//! context and the resource", "The consent digest covers what the user agreed
-//! to disclose", "Refresh re-checks consent against the current registry" and
-//! "Revoking an application removes all of its consent".
 
 mod common;
 
@@ -28,14 +21,10 @@ const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const MCP: &str = "https://mcp.acme.com";
 
-/// The operator's registry, as each test changes it.
 #[derive(Clone, Copy, Default)]
 struct Registry {
-    /// `read:docs = [docs.read, docs.list]` instead of `[docs.read]`.
     broadened: bool,
-    /// `read:docs` removed from the YAML.
     bundle_deleted: bool,
-    /// A mapper that releases `salary` to third-party clients.
     salary_mapper: bool,
 }
 
@@ -108,8 +97,6 @@ struct Fixture {
     org_b: OrganizationId,
 }
 
-/// The user holds `docs.read` and `docs.list`, and is a member of `org-a`
-/// and `org-b`.
 async fn setup(r: Registry) -> Fixture {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = reconcile(&h, r);
@@ -242,8 +229,6 @@ impl Fixture {
             .consent
     }
 
-    /// The code flow for a client that holds consent; returns the refresh
-    /// token.
     fn code_flow(&self, client_key: &str, scope: &str) -> String {
         let code = self
             .h
@@ -372,7 +357,6 @@ async fn revoking_an_application_removes_every_consent_row() {
     f.consent("tp", None, None, "openid");
     f.consent("tp", Some(&f.org_a), None, "openid");
     f.consent("tp", None, Some(MCP), "openid");
-    // Another client's row is not touched.
     f.consent("tpx", None, None, "openid");
 
     let deleted =

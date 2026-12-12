@@ -1,11 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for `resolve_claims_for_target` and `gates_pass`.
-//!
-//! Exercises the layered claim-profile system:
-//! - Default profile emits `roles` only for first-party clients.
-//! - `required_scopes` gate uses granted_scopes (not requested).
-//! - Custom overrides fall back to default when gate fails.
-//! - `Omit` source suppresses the default claim.
 
 mod common;
 
@@ -20,10 +13,6 @@ use hearth::identity::{CreateRealmRequest, CreateUserRequest, RegisterClientRequ
 fn granted(scopes: &[&str]) -> BTreeSet<String> {
     scopes.iter().map(|s| (*s).to_string()).collect()
 }
-
-// ---------------------------------------------------------------------------
-// Test 1: default profile emits roles for first-party client
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn default_profile_emits_roles_for_first_party() {
@@ -52,7 +41,6 @@ async fn default_profile_emits_roles_for_first_party() {
         )
         .expect("user");
 
-    // Create a first-party client.
     let client = h
         .identity()
         .register_client(
@@ -96,10 +84,6 @@ async fn default_profile_emits_roles_for_first_party() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test 2: default profile suppresses roles for third-party client
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn default_profile_suppresses_roles_for_third_party() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -127,7 +111,6 @@ async fn default_profile_suppresses_roles_for_third_party() {
         )
         .expect("user");
 
-    // Create a third-party (DCR-like) client.
     let client = h
         .identity()
         .register_client(
@@ -171,12 +154,8 @@ async fn default_profile_suppresses_roles_for_third_party() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test 3: required_scopes gate uses granted_scopes (not merely requested)
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // TODO: split this function
+#[allow(clippy::too_many_lines)]
 async fn required_scopes_gate_uses_granted_not_requested() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
@@ -228,7 +207,6 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         )
         .expect("client");
 
-    // Custom mapping that requires "admin" scope.
     let mapping = ClaimMapping {
         claim: "employee_id".to_string(),
         source: ClaimSource::UserAttribute {
@@ -242,7 +220,6 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         allowed_clients: None,
     };
 
-    // Granted scopes do NOT include "admin" — mapping must be suppressed.
     let ctx_without = ClaimEvaluationContext {
         user: &user,
         client: &client,
@@ -262,7 +239,6 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         "employee_id must be suppressed without 'admin' in granted_scopes"
     );
 
-    // Granted scopes include "admin" — mapping must fire.
     let ctx_with = ClaimEvaluationContext {
         user: &user,
         client: &client,
@@ -273,9 +249,6 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         oid: None,
     };
     let claims_with = resolve_claims_for_target(ClaimTarget::AccessToken, &[mapping], &ctx_with);
-    // The user has no "employee_id" attribute, so value is absent (None from evaluate).
-    // What matters is the gate passed — but since the attribute is missing, the
-    // claim is still omitted. Add a mapping with a Constant to verify the gate:
     let const_mapping = ClaimMapping {
         claim: "dept".to_string(),
         source: ClaimSource::Constant {
@@ -326,12 +299,8 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         !claims_const_without.contains_key("dept"),
         "dept must be suppressed when 'admin' is absent from granted_scopes"
     );
-    let _ = claims_with; // suppress unused warning
+    let _ = claims_with;
 }
-
-// ---------------------------------------------------------------------------
-// Test 4: override with failing gate falls back to default mapping
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn yaml_override_fallback_to_default_when_gate_fails() {
@@ -385,7 +354,6 @@ async fn yaml_override_fallback_to_default_when_gate_fails() {
         )
         .expect("client");
 
-    // Override for "groups" that requires scope "admin" (gate will fail).
     let override_mapping = ClaimMapping {
         claim: "groups".to_string(),
         source: ClaimSource::Constant {
@@ -401,7 +369,6 @@ async fn yaml_override_fallback_to_default_when_gate_fails() {
         allowed_clients: None,
     };
 
-    // Without "admin" scope, the override gate fails → default "groups" mapping wins.
     let ctx = ClaimEvaluationContext {
         user: &user,
         client: &client,
@@ -413,7 +380,6 @@ async fn yaml_override_fallback_to_default_when_gate_fails() {
     };
 
     let claims = resolve_claims_for_target(ClaimTarget::AccessToken, &[override_mapping], &ctx);
-    // The default groups mapping (first_party_only=true, no required_scopes) should win.
     let groups_val = claims.get("groups").expect("groups claim must be present");
     let arr = groups_val.as_array().expect("groups must be array");
     let group_strings: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
@@ -426,10 +392,6 @@ async fn yaml_override_fallback_to_default_when_gate_fails() {
         "custom-group must not appear when override gate fails"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Test 5: Omit source suppresses default claim
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn omit_source_suppresses_default_claim() {
@@ -483,7 +445,6 @@ async fn omit_source_suppresses_default_claim() {
         )
         .expect("client");
 
-    // Override "roles" with Omit — should suppress the default roles claim.
     let omit_roles = ClaimMapping {
         claim: "roles".to_string(),
         source: ClaimSource::Omit,

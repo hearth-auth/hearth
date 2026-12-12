@@ -1,22 +1,3 @@
-//! Task 26.55 — RS256 ID tokens, selected per client with
-//! `id_token_signed_response_alg` (OpenID Connect Dynamic Client Registration
-//! 1.0 §2).
-//!
-//! OIDC Discovery 1.0 §3 and Core §15.1 each make RS256 mandatory for ID
-//! tokens, so an OP that signs them with EdDSA alone cannot pass any OpenID
-//! certification profile. Hearth keeps Ed25519 for everything it issues and
-//! validates, and signs an ID token with RS256 only for a client that asked
-//! for it. These tests pin both halves of that:
-//!
-//! - **the interop half** — discovery advertises RS256; a dynamically
-//!   registered client that omits the parameter gets RS256, as the spec says;
-//!   the ID token verifies against the RSA key published in the realm JWKS;
-//! - **the containment half** — access tokens stay EdDSA, and no Hearth path
-//!   that validates an access token ever accepts an RS256 token.
-//!
-//! Rotation, cluster-epoch, KEK and realm-delete behaviour of the RSA key is
-//! covered here too; the backup round-trip lives in `tests/backup.rs`.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -45,10 +26,6 @@ use tower::ServiceExt as _;
 const REDIRECT_URI: &str = "https://rp.example.com/cb";
 const PKCE_VERIFIER: &str = "rs256-verifier-abcdefghijklmnopqrstuvwxyz-0123456789";
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// A realm that allows open Dynamic Client Registration, plus an HTTP router
-/// over the same engines.
 struct DcrRealm {
     state: Arc<AppState>,
     name: String,
@@ -97,8 +74,6 @@ async fn get_json(state: &Arc<AppState>, uri: &str) -> (StatusCode, serde_json::
     .await
 }
 
-/// `POST /realms/{realm}/register` — the registration endpoint the realm's
-/// discovery document advertises.
 async fn realm_register(
     realm: &DcrRealm,
     body: serde_json::Value,
@@ -115,7 +90,6 @@ async fn realm_register(
     .await
 }
 
-/// `POST /register` with `X-Realm-ID` — the global registration endpoint.
 async fn global_register(
     realm: &DcrRealm,
     body: serde_json::Value,
@@ -149,7 +123,6 @@ fn client_id_of(body: &serde_json::Value) -> ClientId {
     ClientId::from_str(body["client_id"].as_str().expect("client_id")).expect("uuid client_id")
 }
 
-/// Registers a client through the administrative engine API.
 fn admin_register(
     engine: &dyn IdentityEngine,
     realm: &RealmId,
@@ -186,8 +159,6 @@ fn new_user(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::core::UserI
         .clone()
 }
 
-/// Runs a real authorization-code + PKCE flow through the engine and returns
-/// the token response — the same path `/token` takes.
 fn code_flow(engine: &dyn IdentityEngine, realm: &RealmId, client: &ClientId) -> OidcTokenResponse {
     let user = new_user(engine, realm);
     let digest = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
@@ -245,9 +216,6 @@ fn header_kid(token: &str) -> String {
     jws_part(token, 0)["kid"].as_str().expect("kid").to_string()
 }
 
-/// Verifies `token` the way a relying party does: pick the JWK by `kid` from
-/// the published JWKS and check the signature with the algorithm the JWK
-/// names. Returns the matched JWK.
 fn verify_against_jwks(token: &str, jwks: &serde_json::Value) -> serde_json::Value {
     let kid = header_kid(token);
     let jwk = jwks["keys"]
@@ -297,8 +265,6 @@ fn session_of(token: &str) -> SessionId {
     sid.parse().unwrap()
 }
 
-/// An engine over its own storage with a controllable clock — for grace
-/// windows — and the handles a test needs to inspect raw storage.
 fn engine_with_clock(
     kek: Option<[u8; 32]>,
 ) -> (
@@ -352,8 +318,6 @@ fn system_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
-/// Raw storage key of a realm's active RSA ID-token key. Re-derived rather
-/// than imported, so a change to the on-disk layout fails this test.
 fn rsa_key_storage_key(realm: &RealmId) -> Vec<u8> {
     format!("realm:idtoken_rsa:{}", realm.as_uuid()).into_bytes()
 }
@@ -365,12 +329,6 @@ fn rsa_retiring_blobs(storage: &Arc<dyn StorageEngine>, realm: &RealmId) -> usiz
     storage.scan(&system_realm(), &start, &end).unwrap().len()
 }
 
-// ── Discovery ─────────────────────────────────────────────────────────────────
-
-/// OIDC Discovery 1.0 §3: "The algorithm RS256 MUST be included." Both the
-/// global and the realm-scoped document — the OpenID Foundation suite ran
-/// against each and failed both on exactly this (reports/conformance-suite-
-/// run-2026-09-21.md §4.1).
 #[tokio::test]
 async fn discovery_advertises_rs256_and_eddsa_for_id_tokens() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -390,12 +348,6 @@ async fn discovery_advertises_rs256_and_eddsa_for_id_tokens() {
     }
 }
 
-// ── Registration ──────────────────────────────────────────────────────────────
-
-/// OIDC Registration §2: when `id_token_signed_response_alg` is omitted "the
-/// default … is RS256". A client that registers the way a certification suite
-/// does must get exactly that, and the response must say so (RFC 7591 §3.2.1
-/// returns registered metadata, defaults included).
 #[tokio::test]
 async fn dynamic_registration_without_the_parameter_gets_rs256() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -414,7 +366,6 @@ async fn dynamic_registration_without_the_parameter_gets_rs256() {
         IdTokenSigningAlg::Rs256
     );
 
-    // The global endpoint applies the same default.
     let (status, body) = global_register(&realm, registration(serde_json::json!({}))).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["id_token_signed_response_alg"], "RS256");
@@ -453,10 +404,6 @@ async fn dynamic_registration_honours_an_explicit_rs256_or_eddsa() {
     }
 }
 
-/// Anything but RS256/EdDSA is refused with RFC 7591 §3.2.2
-/// `invalid_client_metadata` — never narrowed to a default. `none` and the
-/// symmetric `HS*` family in particular: an HMAC key the client also holds
-/// would let it forge its own ID tokens.
 #[tokio::test]
 async fn dynamic_registration_refuses_unsupported_algorithms() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -492,7 +439,6 @@ async fn dynamic_registration_refuses_unsupported_algorithms() {
         assert_eq!(resp["error"], "invalid_client_metadata", "{bad}");
     }
 
-    // Nothing was registered along the way, and no RSA key was provisioned.
     let page = h
         .identity()
         .list_clients(&realm.id, &hearth::core::PageRequest::new(0, 100))
@@ -507,9 +453,6 @@ async fn dynamic_registration_refuses_unsupported_algorithms() {
     );
 }
 
-/// Administrative surfaces keep Hearth's native algorithm when the parameter
-/// is omitted, persist it explicitly, and validate an explicit value exactly
-/// as dynamic registration does.
 #[tokio::test]
 async fn admin_registration_defaults_to_eddsa_and_validates_the_parameter() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -544,7 +487,6 @@ async fn admin_registration_defaults_to_eddsa_and_validates_the_parameter() {
     }
 }
 
-/// Issues a realm-admin access token for the admin REST API.
 fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     use hearth::rbac::{AssignRoleRequest, Scope, Subject};
     h.rbac().seed_realm(realm).expect("seed rbac");
@@ -598,10 +540,6 @@ async fn admin_call(
     .await
 }
 
-/// The admin REST API — `POST` and `PATCH /admin/applications` — accepts,
-/// validates and reports the algorithm. `PATCH` used a hand-rolled body that
-/// silently dropped unknown keys, so without an explicit field an operator's
-/// switch to RS256 would have been ignored with a `200`.
 #[tokio::test]
 async fn admin_rest_api_sets_and_validates_id_token_signed_response_alg() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -679,13 +617,6 @@ async fn admin_rest_api_sets_and_validates_id_token_signed_response_alg() {
     );
 }
 
-// ── Issuance ──────────────────────────────────────────────────────────────────
-
-/// The core interop property, end to end over HTTP: a client registered
-/// without the parameter receives an RS256 ID token, whose `kid` is published
-/// in the realm JWKS as an RSA key with `alg: RS256`, `use: sig`, `n`, `e` —
-/// and the signature verifies against it. The access token from the same
-/// grant is still EdDSA and verifies against the Ed25519 key.
 #[tokio::test]
 async fn rs256_client_receives_an_id_token_that_verifies_against_the_realm_jwks() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -718,7 +649,6 @@ async fn rs256_client_receives_an_id_token_that_verifies_against_the_realm_jwks(
         "an RSA JWK carries no OKP fields: {jwk}"
     );
 
-    // Access token: EdDSA, verifiable against the same JWKS, and valid for Hearth.
     assert_eq!(header_alg(tokens.access_token()), "EdDSA");
     let access_jwk = verify_against_jwks(tokens.access_token(), &jwks);
     assert_eq!(access_jwk["kty"], "OKP");
@@ -734,9 +664,6 @@ async fn rs256_client_receives_an_id_token_that_verifies_against_the_realm_jwks(
     );
 }
 
-/// An EdDSA client — including every client created before this change,
-/// which reads as EdDSA — keeps EdDSA ID tokens, and a realm with no RS256
-/// client publishes no RSA key.
 #[tokio::test]
 async fn eddsa_client_keeps_eddsa_id_tokens() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -751,8 +678,6 @@ async fn eddsa_client_keeps_eddsa_id_tokens() {
     assert!(jwks.keys.iter().all(|k| k.kty == "OKP"));
 }
 
-/// Switching an existing client to RS256 provisions the key and takes effect
-/// on the next grant; an unsupported value is refused and changes nothing.
 #[tokio::test]
 async fn updating_a_client_switches_its_id_token_algorithm() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -796,8 +721,6 @@ async fn updating_a_client_switches_its_id_token_algorithm() {
     assert_eq!(header_alg(tokens.id_token()), "EdDSA");
 }
 
-/// The device grant also returns an ID token, and signs it with the client's
-/// algorithm too.
 #[tokio::test]
 async fn device_grant_signs_the_id_token_with_the_clients_algorithm() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -841,11 +764,6 @@ async fn device_grant_signs_the_id_token_with_the_clients_algorithm() {
     verify_against_jwks(tokens.id_token(), &jwks);
 }
 
-// ── Containment: Hearth never accepts RS256 where it validates access ─────────
-
-/// A genuine RS256 ID token, signed by the realm's own RSA key, is refused by
-/// every path that validates an access token: `validate_token` (the hot path),
-/// introspection, and `userinfo`.
 #[tokio::test]
 async fn an_rs256_id_token_is_never_accepted_as_an_access_token() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -892,7 +810,6 @@ async fn an_rs256_id_token_is_never_accepted_as_an_access_token() {
         "userinfo accepted an RS256 token: {body}"
     );
 
-    // Control: the EdDSA access token from the same grant is accepted.
     let control = h
         .identity()
         .validate_token(&realm.id, tokens.access_token())
@@ -903,8 +820,6 @@ async fn an_rs256_id_token_is_never_accepted_as_an_access_token() {
     );
 }
 
-/// RP-Initiated Logout: an RS256 ID token is exactly what an RS256 client
-/// holds, so it must work as `id_token_hint` — and a tampered one must not.
 #[tokio::test]
 async fn an_rs256_id_token_hint_ends_the_session_and_a_forged_one_does_not() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -923,7 +838,6 @@ async fn an_rs256_id_token_hint_ends_the_session_and_a_forged_one_does_not() {
         .unwrap()
         .is_some());
 
-    // Forged: same header and signature over a different subject.
     let mut parts: Vec<String> = tokens.id_token().split('.').map(str::to_string).collect();
     let mut claims = jws_part(tokens.id_token(), 1);
     claims["sub"] = serde_json::json!("00000000-0000-0000-0000-000000000000");
@@ -966,9 +880,6 @@ async fn an_rs256_id_token_hint_ends_the_session_and_a_forged_one_does_not() {
         .is_none());
 }
 
-/// Revocation parity: a client may end its session by revoking its ID token,
-/// whichever algorithm signed it (RFC 7009 answers 200 either way, so a
-/// silently ignored RS256 token would report a revocation that never happened).
 #[tokio::test]
 async fn revoking_an_rs256_id_token_ends_its_session() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -993,8 +904,6 @@ async fn revoking_an_rs256_id_token_ends_its_session() {
             &TokenRevocationRequest {
                 token: tokens.id_token().to_string(),
                 token_type_hint: None,
-                // As the `/revoke` wire surfaces do: the ID token was issued to
-                // `client`, so the RFC 7009 §2.1 ownership check must pass.
                 revoking_client_id: Some(client.clone()),
             },
         )
@@ -1006,12 +915,6 @@ async fn revoking_an_rs256_id_token_ends_its_session() {
         .is_none());
 }
 
-// ── Key lifecycle ─────────────────────────────────────────────────────────────
-
-/// Rotation replaces the RSA key with the same grace semantics as the Ed25519
-/// key: the old `kid` stays published — and stays usable as an
-/// `id_token_hint` — until its deadline, new ID tokens use the new key, and
-/// after the deadline the old key is gone from the JWKS and refused.
 #[test]
 fn rotation_keeps_the_old_rsa_kid_valid_through_its_grace_period() {
     let (_dir, engine, clock, storage) = engine_with_clock(None);
@@ -1035,7 +938,6 @@ fn rotation_keeps_the_old_rsa_kid_valid_through_its_grace_period() {
     verify_against_jwks(after.id_token(), &jwks);
     assert_eq!(rsa_retiring_blobs(&storage, &realm), 1);
 
-    // Inside the grace window the pre-rotation ID token still ends its session.
     engine
         .initiate_logout(
             &realm,
@@ -1046,7 +948,6 @@ fn rotation_keeps_the_old_rsa_kid_valid_through_its_grace_period() {
         )
         .expect("an in-grace RS256 hint must be accepted");
 
-    // Past the deadline the old key is neither published nor accepted.
     clock.advance(3_601 * 1_000_000);
     let kids = rsa_kids(&engine.realm_jwks(&realm).unwrap());
     assert_eq!(
@@ -1067,8 +968,6 @@ fn rotation_keeps_the_old_rsa_kid_valid_through_its_grace_period() {
     );
 }
 
-/// A revoking rotation (grace 0) — the response to a leaked key — cuts the old
-/// RSA key off at once and leaves no retiring copy of it in storage.
 #[test]
 fn revoking_rotation_drops_the_old_rsa_key_immediately() {
     let (_dir, engine, _clock, storage) = engine_with_clock(None);
@@ -1086,8 +985,6 @@ fn revoking_rotation_drops_the_old_rsa_key_immediately() {
         vec![old_kid.clone()]
     );
 
-    // A graceful rotation first leaves a retiring key; the revoking one must
-    // purge it along with the key it retires.
     engine.rotate_realm_signing_key(&realm, 3_600).unwrap();
     engine.rotate_realm_signing_key(&realm, 0).unwrap();
 
@@ -1108,7 +1005,6 @@ fn revoking_rotation_drops_the_old_rsa_key_immediately() {
     );
 }
 
-/// Rotation never provisions RS256 for a realm no client asked it of.
 #[test]
 fn rotation_does_not_create_an_rsa_key() {
     let (_dir, engine, _clock, storage) = engine_with_clock(None);
@@ -1124,7 +1020,6 @@ fn rotation_does_not_create_an_rsa_key() {
         .is_none());
 }
 
-/// The RSA private key is sealed under the KEK like every other signing key.
 #[test]
 fn rsa_key_is_stored_enveloped_under_the_kek() {
     let (_dir, engine, _clock, storage) = engine_with_clock(Some([7u8; 32]));
@@ -1140,8 +1035,6 @@ fn rsa_key_is_stored_enveloped_under_the_kek() {
     );
 }
 
-/// Deleting a realm deletes its RSA keys — active and retiring — like its
-/// Ed25519 ones.
 #[test]
 fn realm_delete_removes_the_rsa_keys() {
     let (_dir, engine, _clock, storage) = engine_with_clock(None);
@@ -1167,10 +1060,6 @@ fn realm_delete_removes_the_rsa_keys() {
     assert_eq!(rsa_retiring_blobs(&storage, &realm), 0);
 }
 
-/// Many clients selecting RS256 at once in a fresh realm must converge on ONE
-/// key: every ID token any of them receives verifies against the single RSA
-/// key the JWKS publishes. A losing candidate key that signed anything would
-/// leave that token unverifiable.
 #[tokio::test]
 async fn concurrent_rs256_registrations_converge_on_one_rsa_key() {
     let h = common::TestHarness::in_process().await.unwrap();

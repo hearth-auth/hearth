@@ -1,28 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Pushed Authorization Requests authenticate the client (RFC 9126 §2).
-//!
-//! RFC 9126 §2: "The client MUST authenticate itself using the same method it
-//! uses at the token endpoint" when it is confidential; a public client
-//! identifies itself with `client_id` alone. `POST /as/par` and its realm twin
-//! used to read `client_id` from the body and push the request with no client
-//! authentication at all, so anyone could push scopes, a `resource`, a choice
-//! among the registered redirect URIs, a request object and a `prompt` in the
-//! name of a confidential client.
-//!
-//! Pinned here, on both routes:
-//! - a confidential client with no credentials, a wrong secret, or a
-//!   `private_key_jwt` client with no (or a foreign) assertion gets
-//!   `401 invalid_client` (RFC 6749 §5.2) with `WWW-Authenticate: Basic`;
-//! - `client_secret_basic` (with or without a body `client_id`),
-//!   `client_secret_post` and `private_key_jwt` push successfully (`201`);
-//! - a public client pushes on `client_id` alone, and presenting a secret it
-//!   cannot hold is refused rather than ignored;
-//! - the authenticated client must be the one the body and the request object
-//!   name; combining an assertion with a secret is `400 invalid_request`;
-//! - a secretless client holding keys (JWKS / assertion key) cannot push on
-//!   its `client_id` alone;
-//! - an Argon2id secret whose verification the saturated KDF gate sheds is
-//!   `503` + `Retry-After`, as at the token endpoint.
 
 mod common;
 
@@ -39,7 +15,6 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const SECRET: &str = "par-client-auth-secret-0123456789!";
 const REDIRECT_URI: &str = "https://app.example.com/cb";
-/// S256 of the RFC 7636 Appendix B verifier.
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const JAR_KID: &str = "par-client-auth-jar";
@@ -49,7 +24,6 @@ struct Env {
     base: String,
     realm_name: String,
     realm_id: RealmId,
-    /// The realm issuer — the `aud` of client assertions and request objects.
     issuer: String,
 }
 
@@ -96,7 +70,6 @@ fn register_with(env: &Env, req: RegisterClientRequest) -> ClientId {
         .clone()
 }
 
-/// Registers a client — confidential when `secret` is `Some`, public otherwise.
 fn register(env: &Env, secret: Option<&str>) -> ClientId {
     register_with(
         env,
@@ -107,7 +80,6 @@ fn register(env: &Env, secret: Option<&str>) -> ClientId {
     )
 }
 
-/// Installs a `private_key_jwt` assertion key on a client.
 fn install_assertion_key(env: &Env, client: &ClientId) -> SigningKey {
     let key = SigningKey::generate().expect("key");
     env.h
@@ -124,7 +96,6 @@ fn install_assertion_key(env: &Env, client: &ClientId) -> SigningKey {
     key
 }
 
-/// A secretless client that authenticates with `private_key_jwt`.
 fn register_pkjwt(env: &Env) -> (ClientId, SigningKey) {
     let client = register(env, None);
     let key = install_assertion_key(env, &client);
@@ -141,7 +112,6 @@ fn now_secs() -> i64 {
     .expect("secs")
 }
 
-/// Signs a `private_key_jwt` assertion naming `client` as `iss`/`sub`.
 fn assertion(key: &SigningKey, client: &ClientId, audience: &str) -> String {
     let now = now_secs();
     key.issue_assertion_jwt(&JwtAssertionClaims {
@@ -155,7 +125,6 @@ fn assertion(key: &SigningKey, client: &ClientId, audience: &str) -> String {
     .expect("sign assertion")
 }
 
-/// An Ed25519 request-object signing key and its one-key JWKS.
 struct JarKey {
     pkcs8: Vec<u8>,
     jwks: String,
@@ -174,7 +143,6 @@ fn jar_key() -> JarKey {
     }
 }
 
-/// Signs a request object (RFC 9101) with the given `iss` and `client_id`.
 fn request_object(key: &JarKey, iss: &ClientId, client_id: &ClientId, aud: &str) -> String {
     let now = now_secs();
     let header =
@@ -210,7 +178,6 @@ fn basic(client: &ClientId, secret: &str) -> String {
     )
 }
 
-/// A valid pushed request body; `client_id` is omitted when `None`.
 fn par_body(client: Option<&ClientId>) -> serde_json::Value {
     let mut body = serde_json::json!({
         "redirect_uri": REDIRECT_URI,
@@ -226,7 +193,6 @@ fn par_body(client: Option<&ClientId>) -> serde_json::Value {
     body
 }
 
-/// Adds fields to a JSON body.
 fn with(mut body: serde_json::Value, fields: &[(&str, &str)]) -> serde_json::Value {
     for (k, v) in fields {
         body[*k] = serde_json::json!(v);
@@ -236,9 +202,7 @@ fn with(mut body: serde_json::Value, fields: &[(&str, &str)]) -> serde_json::Val
 
 #[derive(Clone, Copy, Debug)]
 enum Route {
-    /// `POST /as/par` with `X-Realm-ID`.
     Header,
-    /// `POST /realms/{name}/as/par`.
     Realm,
 }
 
@@ -251,7 +215,6 @@ struct Pushed {
     retry_after: bool,
 }
 
-/// POSTs a form-encoded pushed request (RFC 9126 §2.1).
 async fn push(
     env: &Env,
     route: Route,
@@ -324,8 +287,6 @@ fn assert_pushed(p: &Pushed, what: &str) {
     );
 }
 
-// ===== Confidential clients (client_secret_basic / client_secret_post) =====
-
 #[tokio::test]
 async fn confidential_client_without_credentials_is_refused() {
     let env = server_env().await;
@@ -381,8 +342,6 @@ async fn confidential_client_with_its_secret_is_accepted() {
         .await;
         assert_pushed(&p, &format!("{route:?}: client_secret_basic"));
 
-        // RFC 6749 §3.2.1: a client_secret_basic client need not repeat its
-        // client_id in the body.
         let p = push(&env, route, &par_body(None), Some(basic(&client, SECRET))).await;
         assert_pushed(
             &p,
@@ -413,8 +372,6 @@ async fn unknown_client_is_refused() {
     }
 }
 
-// ===== Public clients =====
-
 #[tokio::test]
 async fn public_client_pushes_on_its_client_id_alone() {
     let env = server_env().await;
@@ -444,8 +401,6 @@ async fn public_client_presenting_a_secret_is_refused() {
         assert_invalid_client(&p, &format!("{route:?}: public client + body secret"));
     }
 }
-
-// ===== private_key_jwt =====
 
 #[tokio::test]
 async fn private_key_jwt_client_with_a_valid_assertion_is_accepted() {
@@ -528,8 +483,6 @@ async fn an_assertion_combined_with_a_secret_is_refused() {
     }
 }
 
-// ===== The authenticated client is the client the request names =====
-
 #[tokio::test]
 async fn basic_credentials_for_another_client_are_refused() {
     let env = server_env().await;
@@ -559,7 +512,6 @@ async fn an_assertion_for_another_client_is_refused() {
     let (attacker, attacker_key) = register_pkjwt(&env);
     let (victim, _victim_key) = register_pkjwt(&env);
     for route in ROUTES {
-        // The attacker's own, valid assertion — presented for the victim.
         let body = with(
             par_body(Some(&victim)),
             &[
@@ -589,8 +541,6 @@ async fn a_request_object_naming_another_client_is_refused() {
     );
     let other = register(&env, None);
     for route in ROUTES {
-        // Control: the authenticated client's own request object is accepted,
-        // so the refusals below are about the client it names.
         let own = request_object(&jar, &client, &client, &env.issuer);
         let body = with(par_body(Some(&client)), &[("request", &own)]);
         let p = push(&env, route, &body, Some(basic(&client, SECRET))).await;
@@ -617,14 +567,10 @@ async fn a_request_object_naming_another_client_is_refused() {
     }
 }
 
-// ===== Secretless key-holding clients =====
-
 #[tokio::test]
 async fn secretless_jwks_client_must_push_with_its_assertion() {
     let env = server_env().await;
     let jar = jar_key();
-    // A client that holds no secret and registers a JWKS is not public; it
-    // authenticates with private_key_jwt.
     let client = register_with(
         &env,
         RegisterClientRequest {
@@ -649,12 +595,8 @@ async fn secretless_jwks_client_must_push_with_its_assertion() {
     }
 }
 
-// ===== KDF admission gate =====
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_argon2id_secret_is_verified_behind_the_kdf_gate() {
-    // A 1-permit gate, installed before anything touches `gate()`. nextest
-    // runs this test in its own process, so it wins the OnceLock.
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
@@ -663,7 +605,6 @@ async fn an_argon2id_secret_is_verified_behind_the_kdf_gate() {
     assert!(installed, "init_gate must win the process-global OnceLock");
 
     let env = server_env().await;
-    // A caller-chosen secret is stored as Argon2id.
     let client = register(&env, Some(SECRET));
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

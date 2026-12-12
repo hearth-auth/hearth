@@ -1,16 +1,3 @@
-//! Integration tests for RFC 9207 — Authorization Server Issuer Identification.
-//!
-//! RFC 9207 prevents mix-up attacks by appending an `iss` query parameter to
-//! successful authorization responses. The client must verify the `iss` value
-//! matches the authorization server it sent the request to.
-//!
-//! These tests verify:
-//! - `iss` is present and non-empty in every successful `AuthorizationResponse`
-//! - `iss` matches the global OIDC discovery document's `issuer` field
-//! - The discovery document advertises `authorization_response_iss_parameter_supported: true`
-//! - Per-realm discovery also advertises support
-//! - `iss` is stable across multiple authorization requests for the same realm
-
 mod common;
 
 use hearth::core::UserId;
@@ -18,10 +5,6 @@ use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, OAuthClient,
     RegisterClientRequest,
 };
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 const REDIRECT_URI: &str = "https://app.example.com/callback";
 const PKCE_VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
@@ -111,10 +94,6 @@ fn auth_request(env: &Env) -> AuthorizationRequest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ISS-01: iss is present and non-empty in every successful authorization response
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn iss_is_present_in_authorization_response() {
     let env = setup().await;
@@ -130,11 +109,6 @@ async fn iss_is_present_in_authorization_response() {
         "RFC 9207: iss must be non-empty in authorization response"
     );
 }
-
-// ---------------------------------------------------------------------------
-// ISS-02: iss matches the realm's OIDC discovery document issuer — the
-// document an RP of this realm uses (and the issuer of its tokens).
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn iss_matches_realm_oidc_discovery_issuer() {
@@ -159,10 +133,6 @@ async fn iss_matches_realm_oidc_discovery_issuer() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// ISS-03: discovery document advertises authorization_response_iss_parameter_supported
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn global_discovery_advertises_iss_parameter_supported() {
     let env = setup().await;
@@ -174,10 +144,6 @@ async fn global_discovery_advertises_iss_parameter_supported() {
         "RFC 9207: discovery must advertise authorization_response_iss_parameter_supported: true"
     );
 }
-
-// ---------------------------------------------------------------------------
-// ISS-04: per-realm discovery document also advertises iss support
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn realm_discovery_advertises_iss_parameter_supported() {
@@ -194,10 +160,6 @@ async fn realm_discovery_advertises_iss_parameter_supported() {
         "RFC 9207: per-realm discovery must advertise authorization_response_iss_parameter_supported: true"
     );
 }
-
-// ---------------------------------------------------------------------------
-// ISS-05: iss is stable across repeated authorization requests for the same realm
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn iss_is_stable_across_multiple_requests() {
@@ -221,10 +183,6 @@ async fn iss_is_stable_across_multiple_requests() {
         "RFC 9207: iss must be identical across authorization responses for the same realm"
     );
 }
-
-// ---------------------------------------------------------------------------
-// ISS-06: iss is non-empty even when state is a minimal single character
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn iss_present_with_minimal_state() {

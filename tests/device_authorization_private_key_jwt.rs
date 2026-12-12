@@ -1,15 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! `private_key_jwt` clients can use the device flow (RFC 8628 §3.1).
-//!
-//! `/device_authorization` authenticated a client with a secret or, for a
-//! public client, its `client_id` alone — but read no assertion fields: the
-//! header route rejected a `client_assertion` as an unknown field (`400`) and
-//! the realm route ignored it and answered `401`, because a client with keys
-//! and no secret is not public. A `private_key_jwt` client (JWKS, no secret) could
-//! therefore never start a device flow. Both routes (form and JSON) now
-//! accept and verify `client_assertion_type` +
-//! `client_assertion`; the poll at `/token` (`device_code` grant) takes the
-//! assertion too.
 
 mod common;
 
@@ -65,14 +54,12 @@ impl ClientKey {
 }
 
 struct Env {
-    /// Keeps the engines behind the spawned server alive.
     _h: common::TestHarness,
     base: String,
     realm_name: String,
     realm_id: RealmId,
     issuer: String,
     key: ClientKey,
-    /// JWKS only: no secret, no separate assertion key.
     client: ClientId,
 }
 
@@ -188,7 +175,6 @@ async fn a_private_key_jwt_client_starts_and_polls_a_device_flow() {
         for encoding in [Encoding::Form, Encoding::Json] {
             let what = format!("{route:?} {encoding:?}");
 
-            // Without an assertion: refused (it is not a public client).
             let (status, body) = env
                 .post(
                     route,
@@ -200,7 +186,6 @@ async fn a_private_key_jwt_client_starts_and_polls_a_device_flow() {
             assert_eq!(status, 401, "{what} client_id only: {body}");
             assert_eq!(body["error"], "invalid_client", "{what}: {body}");
 
-            // With its assertion: a device code.
             let (status, body) = env
                 .post(
                     route,
@@ -212,9 +197,6 @@ async fn a_private_key_jwt_client_starts_and_polls_a_device_flow() {
             assert_eq!(status, 200, "{what} with assertion: {body}");
             let device_code = body["device_code"].as_str().unwrap().to_string();
 
-            // The poll authenticates with an assertion too; the code is not
-            // approved yet, so client authentication passing shows as
-            // `authorization_pending`.
             let (status, body) = env
                 .post(
                     route,
@@ -247,8 +229,6 @@ async fn a_private_key_jwt_client_starts_and_polls_a_device_flow() {
     }
 }
 
-/// A forged assertion at `/device_authorization` is refused like everywhere
-/// else (`client_assertion_presence.rs` covers every other surface).
 #[tokio::test]
 async fn a_forged_assertion_is_refused() {
     let env = env().await;

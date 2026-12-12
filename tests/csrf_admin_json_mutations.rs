@@ -1,22 +1,3 @@
-//! CSRF coverage for the eight remaining `/ui/admin` JSON mutations
-//! (production-readiness task 21.2, audit §4.23#1b).
-//!
-//! Task 11.1 closed the form-driven half. These eight are driven by `fetch()`
-//! with a JSON body, so they have no `_csrf` form field — they must require a
-//! matching `X-CSRF-Token` header, which a cross-site request cannot set.
-//! The admin console already sends the header from `<meta name="csrf">`
-//! (`admin.js`, `admin/webhooks-new.js`); the server simply never read it.
-//!
-//! Routes covered:
-//! - `PUT    /ui/admin/api/realms/{realm}/audit/config`
-//! - `PATCH  /ui/admin/realms/{realm}/config`
-//! - `PATCH  /ui/admin/realms/{realm}/users/{id}/required-actions`
-//! - `POST   /ui/admin/realms/{realm}/webhooks/test-ping`
-//! - `POST   /ui/admin/settings/editor/visual/validate`
-//! - `POST   /ui/admin/settings/editor/visual/preview`
-//! - `POST   /ui/admin/settings/editor/visual/export`
-//! - `POST   /ui/admin/settings/editor/visual/apply`  ← whole-file hearth.yaml rewrite
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -45,15 +26,10 @@ struct Rig {
     tenant_user_id: UserId,
 }
 
-/// One mutation under test: method, path, and a body that deserialises so a
-/// pass through the CSRF gate is measured by the handler, not by a 422 from
-/// the `Json` extractor.
 struct Route {
     method: &'static str,
     uri: String,
     body: &'static str,
-    /// `true` when the handler itself legitimately answers 422, so a 422 on the
-    /// happy path does not mean the `Json` extractor rejected the body.
     handler_may_422: bool,
 }
 
@@ -71,7 +47,7 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-#[allow(clippy::too_many_lines)] // mirrors the shared admin-UI rig
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -239,8 +215,6 @@ fn json_routes(rig: &Rig) -> Vec<Route> {
             method: "POST",
             uri: format!("/ui/admin/realms/{realm}/webhooks/test-ping"),
             body: r#"{"url":"https://example.invalid/hook","secret":null}"#,
-            // The SSRF guard answers 422 for a host that does not resolve,
-            // which is the handler running, not the extractor refusing.
             handler_may_422: true,
         },
         Route {
@@ -287,8 +261,6 @@ async fn send(rig: &Rig, route: &Route, csrf_header: Option<&str>) -> StatusCode
         .status()
 }
 
-/// The attack shape: a cross-site request carries the cookies automatically
-/// but cannot set `X-CSRF-Token`. Every one of the eight must refuse.
 #[tokio::test]
 async fn json_mutations_without_csrf_header_are_forbidden() {
     let rig = build_rig();
@@ -304,7 +276,6 @@ async fn json_mutations_without_csrf_header_are_forbidden() {
     }
 }
 
-/// A guessed token must not pass — the cookie value is unguessable.
 #[tokio::test]
 async fn json_mutations_with_wrong_csrf_header_are_forbidden() {
     let rig = build_rig();
@@ -320,7 +291,6 @@ async fn json_mutations_with_wrong_csrf_header_are_forbidden() {
     }
 }
 
-/// The real console sends the matching header, so the guard must not break it.
 #[tokio::test]
 async fn json_mutations_with_matching_csrf_header_pass_the_guard() {
     let rig = build_rig();

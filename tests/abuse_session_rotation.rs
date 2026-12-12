@@ -1,17 +1,7 @@
-//! Integration tests for A-41 (session-ID rotation on auth events) and
-//! A-42 (sensitive-mutation mass-revocation).
-//!
-//! D-4 taxonomy: adversarial (A-41) + integration (A-42).
-//!
-//! Plan sections §3.44 (session fixation) and §3.45 (password-change
-//! mass-revocation) from `openspec/specs/abuse-prevention/spec.md`.
-
 mod common;
 
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext, UpdateUserRequest};
 
-/// A context standing for a completed login. Some users here hold TOTP, and a
-/// session for a user who holds a factor must say it proved one (GA audit B5).
 fn proved() -> SessionContext {
     SessionContext {
         mfa_proof: hearth::identity::MfaProof::Proved,
@@ -19,14 +9,6 @@ fn proved() -> SessionContext {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-41 — Session-ID rotation: old session must not survive re-auth
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A pre-planted session cookie that exists before login must be revoked when
-/// the user authenticates anew.  The web handlers call `revoke_session` on any
-/// existing session ID parsed from the incoming cookie before calling
-/// `create_session`; this test verifies the engine correctly removes it.
 #[tokio::test]
 async fn a41_pre_planted_session_revoked_on_re_auth() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -49,7 +31,6 @@ async fn a41_pre_planted_session_revoked_on_re_auth() {
         .set_password(&realm, user.id(), &pw)
         .expect("set password");
 
-    // 1. Attacker plants a session as if the user was already logged in.
     let old_session = harness
         .identity()
         .create_session(&realm, user.id(), &proved())
@@ -63,15 +44,11 @@ async fn a41_pre_planted_session_revoked_on_re_auth() {
         "planted session must be valid before re-auth"
     );
 
-    // 2. Simulate the login-handler rotation: revoke the old session before
-    //    minting the new one.  This is exactly what `revoke_prior_session_cookie`
-    //    does in `src/protocol/web/handlers.rs`.
     harness
         .identity()
         .revoke_session(&realm, old_session.id())
         .expect("revoke old session on re-auth");
 
-    // 3. Create the fresh session (result of successful login).
     let new_session = harness
         .identity()
         .create_session(&realm, user.id(), &proved())
@@ -82,7 +59,6 @@ async fn a41_pre_planted_session_revoked_on_re_auth() {
         "new session must have a different ID"
     );
 
-    // 4. Old session must be dead — the planted cookie cannot be replayed.
     assert!(
         harness
             .identity()
@@ -92,7 +68,6 @@ async fn a41_pre_planted_session_revoked_on_re_auth() {
         "pre-planted session must not survive re-auth"
     );
 
-    // 5. New session must be valid.
     assert!(
         harness
             .identity()
@@ -103,11 +78,6 @@ async fn a41_pre_planted_session_revoked_on_re_auth() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-42 — revoke_all_user_sessions: basic correctness
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Mass-revocation without a `keep` parameter revokes every live session.
 #[tokio::test]
 async fn a42_revoke_all_user_sessions_revokes_all() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -156,7 +126,6 @@ async fn a42_revoke_all_user_sessions_revokes_all() {
     }
 }
 
-/// Mass-revocation with a `keep` session-ID spares that session.
 #[tokio::test]
 async fn a42_revoke_all_user_sessions_keeps_specified_session() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -213,7 +182,6 @@ async fn a42_revoke_all_user_sessions_keeps_specified_session() {
     }
 }
 
-/// Mass-revocation on a user with no sessions returns `Ok(0)`.
 #[tokio::test]
 async fn a42_revoke_all_user_sessions_no_sessions_is_noop() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -238,11 +206,6 @@ async fn a42_revoke_all_user_sessions_no_sessions_is_noop() {
     assert_eq!(count, 0);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-42 — Sensitive mutations trigger mass-revocation
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// `set_password` revokes all sessions for the user.
 #[tokio::test]
 async fn a42_set_password_revokes_all_sessions() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -292,7 +255,6 @@ async fn a42_set_password_revokes_all_sessions() {
     }
 }
 
-/// `change_password` revokes all sessions for the user.
 #[tokio::test]
 async fn a42_change_password_revokes_all_sessions() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -342,7 +304,6 @@ async fn a42_change_password_revokes_all_sessions() {
     }
 }
 
-/// `disable_mfa` revokes all sessions for the user.
 #[tokio::test]
 async fn a42_disable_mfa_revokes_all_sessions() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -360,7 +321,6 @@ async fn a42_disable_mfa_revokes_all_sessions() {
         )
         .expect("create user");
 
-    // Enroll TOTP so disable_mfa has something to disable.
     let enrollment = harness
         .identity()
         .enroll_totp(&realm, user.id())
@@ -370,7 +330,6 @@ async fn a42_disable_mfa_revokes_all_sessions() {
         .expect("time")
         .as_secs();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
-    // Confirm enrollment; retry with next step on replay-protection hit.
     if harness
         .identity()
         .verify_totp_enrollment(&realm, user.id(), &code)
@@ -409,7 +368,6 @@ async fn a42_disable_mfa_revokes_all_sessions() {
     }
 }
 
-/// Email change (via `update_user`) revokes all sessions for the user.
 #[tokio::test]
 async fn a42_email_change_revokes_all_sessions() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -463,7 +421,6 @@ async fn a42_email_change_revokes_all_sessions() {
     }
 }
 
-/// A display-name-only `update_user` (no email change) must NOT revoke sessions.
 #[tokio::test]
 async fn a42_non_email_update_user_does_not_revoke_sessions() {
     let harness = common::TestHarness::in_process().await.expect("setup");
@@ -508,12 +465,6 @@ async fn a42_non_email_update_user_does_not_revoke_sessions() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Computes a 6-digit TOTP code from a base32 secret and a Unix timestamp,
-/// using the same HMAC-SHA1 algorithm as the identity engine.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())

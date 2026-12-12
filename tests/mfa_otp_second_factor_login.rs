@@ -1,18 +1,3 @@
-//! 19.13 (audit 2026-08-28 §4.18#6) — SMS-OTP and email-OTP factors and the
-//! direct browser login.
-//!
-//! `POST /ui/login` chose its MFA branch on `mfa_enabled`, which answers for
-//! TOTP alone. A user whose only enrolled factor was an SMS or email OTP was
-//! therefore invisible to the gate:
-//!
-//! * on an `mfa_required` realm they were sent to *forced TOTP enrolment*, as
-//!   though they held nothing at all;
-//! * on any other realm the login skipped straight past their factor and
-//!   issued the session.
-//!
-//! The login now routes them to `/ui/mfa-otp-challenge`, which delivers a code
-//! over the factor they hold and completes the login with `MfaProof::Proved`.
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -58,8 +43,6 @@ struct Rig {
     user_id: UserId,
 }
 
-/// Builds a router over a realm whose `mfa_methods` offers TOTP and email
-/// OTP, with a user who has email OTP enrolled and no TOTP.
 fn build_rig(mfa_required: bool) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -95,8 +78,6 @@ fn build_rig(mfa_required: bool) -> Rig {
             name: format!("otp-login-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
                 mfa_required: Some(mfa_required).into(),
-                // Email OTP does not satisfy MFA (spec `mfa-policy`), so a
-                // realm that requires MFA must also offer a factor that does.
                 mfa_methods: Some(vec!["totp".to_string(), "email_otp".to_string()]),
                 ..RealmConfig::default()
             }),
@@ -161,8 +142,6 @@ fn header_str(resp: &Response<Body>, name: header::HeaderName) -> Option<&str> {
     resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Where the browser goes next: `Location` of a redirect, or the target of a
-/// continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn next_url(resp: &Response<Body>) -> Option<&str> {
     header_str(resp, header::LOCATION).or_else(|| {
         header_str(resp, header::REFRESH)
@@ -179,11 +158,6 @@ fn has_cookie(resp: &Response<Body>, name: &str) -> bool {
         .any(|v| v.starts_with(&format!("{name}=")))
 }
 
-/// Fetches `/ui/login` and returns its `(csrf_cookie, csrf_field)` pair.
-///
-/// The login form is CSRF-protected, and a POST without the double-submit pair
-/// re-renders the page with `422` and no inline error — which looks exactly
-/// like a rejected credential, so build the pair rather than guessing.
 async fn login_csrf(rig: &Rig) -> (String, String) {
     let page = rig
         .app
@@ -239,12 +213,9 @@ async fn post_login(rig: &Rig) -> Response<Body> {
         .expect("login")
 }
 
-/// §4.18#6: an email-OTP-only user on an `mfa_required` realm must be
-/// challenged for the factor they hold, not marched through TOTP enrolment as
-/// if they had none.
 #[tokio::test]
 async fn login_challenges_an_email_otp_factor_instead_of_forcing_totp_enrolment() {
-    let rig = build_rig(/* mfa_required */ true);
+    let rig = build_rig(true);
     let resp = post_login(&rig).await;
     let status = resp.status();
     let loc = next_url(&resp).map(str::to_string);
@@ -256,8 +227,6 @@ async fn login_challenges_an_email_otp_factor_instead_of_forcing_totp_enrolment(
             .expect("body"),
     )
     .into_owned();
-    // Only the rendered error line is useful in a failure message; the rest of
-    // the page is boilerplate.
     let body: String = body
         .lines()
         .filter(|l| {
@@ -284,12 +253,9 @@ async fn login_challenges_an_email_otp_factor_instead_of_forcing_totp_enrolment(
     );
 }
 
-/// §4.18#6: the same user on a realm that does *not* mandate MFA. Their own
-/// enrolment must still be honoured — TOTP has always been challenged here
-/// regardless of realm policy, and an OTP factor is no different.
 #[tokio::test]
 async fn login_challenges_an_email_otp_factor_even_when_the_realm_does_not_require_mfa() {
-    let rig = build_rig(/* mfa_required */ false);
+    let rig = build_rig(false);
     let resp = post_login(&rig).await;
     let status = resp.status();
 
@@ -305,13 +271,9 @@ async fn login_challenges_an_email_otp_factor_even_when_the_realm_does_not_requi
     );
 }
 
-/// Control: a user with no OTP factor lands somewhere *else*, so the two
-/// assertions above are not simply observing "every login redirects". The
-/// realm offers TOTP, so a user holding nothing is sent to forced TOTP
-/// enrolment.
 #[tokio::test]
 async fn login_without_any_factor_routes_to_enrolment_not_to_the_otp_challenge() {
-    let rig = build_rig(/* mfa_required */ true);
+    let rig = build_rig(true);
     rig.identity
         .update_user(
             &rig.realm_id,
@@ -339,11 +301,9 @@ async fn login_without_any_factor_routes_to_enrolment_not_to_the_otp_challenge()
     );
 }
 
-/// The challenge page must render, mint a CSRF token and carry the opaque OTP
-/// handle its POST needs — otherwise the redirect above is a dead end.
 #[tokio::test]
 async fn otp_challenge_page_renders_a_verifiable_form() {
-    let rig = build_rig(/* mfa_required */ true);
+    let rig = build_rig(true);
     let login = post_login(&rig).await;
     let pending = login
         .headers()
@@ -396,13 +356,9 @@ async fn otp_challenge_page_renders_a_verifiable_form() {
     );
 }
 
-/// A user who has not verified their email is told so after the password,
-/// before any second-factor step. With MFA required by default, the login
-/// used to send such a user to forced TOTP enrolment, and the enrolment's
-/// session then failed with a 500.
 #[tokio::test]
 async fn an_unverified_user_is_told_to_verify_before_any_second_factor() {
-    let rig = build_rig(/* mfa_required */ true);
+    let rig = build_rig(true);
     rig.identity
         .update_user(
             &rig.realm_id,

@@ -1,8 +1,3 @@
-//! Integration tests for Organizations feature.
-//!
-//! Tests the public `IdentityEngine` API for organization CRUD,
-//! membership management, invitation lifecycle, and cascading deletes.
-
 mod common;
 
 use hearth::core::{OrganizationId, UserId};
@@ -12,7 +7,6 @@ use hearth::identity::{
     UpdateOrganizationRequest,
 };
 
-/// Helper: creates a realm and returns its ID for org tests.
 fn setup_realm(identity: &dyn IdentityEngine) -> hearth::core::RealmId {
     identity
         .create_realm(&CreateRealmRequest {
@@ -24,15 +18,12 @@ fn setup_realm(identity: &dyn IdentityEngine) -> hearth::core::RealmId {
         .clone()
 }
 
-// ===== Integration Scenario 1: Full organization lifecycle =====
-
 #[tokio::test]
 async fn full_organization_lifecycle() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
     let realm_id = setup_realm(identity);
 
-    // 1. Create organization
     let org = identity
         .create_organization(
             &realm_id,
@@ -55,21 +46,18 @@ async fn full_organization_lifecycle() {
     assert_eq!(org.status(), OrganizationStatus::Active);
     assert_eq!(org.config().max_members, Some(100));
 
-    // 2. Get by ID
     let fetched = identity
         .get_organization(&realm_id, org.id())
         .expect("get org")
         .expect("org should exist");
     assert_eq!(fetched.name(), "Acme Corp");
 
-    // 3. Get by slug
     let by_slug = identity
         .get_organization_by_slug(&realm_id, "acme-corp")
         .expect("get by slug")
         .expect("org should exist");
     assert_eq!(by_slug.id(), org.id());
 
-    // 4. Update
     let updated = identity
         .update_organization(
             &realm_id,
@@ -84,19 +72,16 @@ async fn full_organization_lifecycle() {
     assert_eq!(updated.name(), "Acme Corporation");
     assert_eq!(updated.description(), "Updated description");
 
-    // 5. List organizations
     let page = identity
         .list_organizations(&realm_id, &hearth::core::PageRequest::new(0, 10))
         .expect("list orgs");
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].id(), org.id());
 
-    // 6. Delete
     identity
         .delete_organization(&realm_id, org.id())
         .expect("delete org");
 
-    // 7. Verify cleanup
     assert!(
         identity
             .get_organization(&realm_id, org.id())
@@ -113,15 +98,12 @@ async fn full_organization_lifecycle() {
     );
 }
 
-// ===== Integration Scenario 2: Membership lifecycle =====
-
 #[tokio::test]
 async fn membership_lifecycle() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
     let realm_id = setup_realm(identity);
 
-    // Create org
     let org = identity
         .create_organization(
             &realm_id,
@@ -135,7 +117,6 @@ async fn membership_lifecycle() {
         )
         .expect("create org");
 
-    // Create users
     let alice = identity
         .create_user(
             &realm_id,
@@ -162,50 +143,42 @@ async fn membership_lifecycle() {
         )
         .expect("create bob");
 
-    // Add alice as Owner
     let alice_membership = identity
         .add_member(&realm_id, org.id(), alice.id(), OrganizationRole::Owner)
         .expect("add alice");
     assert_eq!(alice_membership.role(), OrganizationRole::Owner);
 
-    // Add bob as Member
     let bob_membership = identity
         .add_member(&realm_id, org.id(), bob.id(), OrganizationRole::Member)
         .expect("add bob");
     assert_eq!(bob_membership.role(), OrganizationRole::Member);
 
-    // List members
     let members = identity
         .list_members(&realm_id, org.id(), None, 10)
         .expect("list members");
     assert_eq!(members.items.len(), 2);
 
-    // List user's organizations
     let alice_orgs = identity
         .list_user_organizations(&realm_id, alice.id(), None, 10)
         .expect("list alice orgs");
     assert_eq!(alice_orgs.items.len(), 1);
     assert_eq!(alice_orgs.items[0].org_id(), org.id());
 
-    // Update bob's role to Admin
     let updated = identity
         .update_member_role(&realm_id, org.id(), bob.id(), OrganizationRole::Admin)
         .expect("update bob role");
     assert_eq!(updated.role(), OrganizationRole::Admin);
 
-    // Get specific membership
     let membership = identity
         .get_membership(&realm_id, org.id(), bob.id())
         .expect("get membership")
         .expect("membership should exist");
     assert_eq!(membership.role(), OrganizationRole::Admin);
 
-    // Remove bob
     identity
         .remove_member(&realm_id, org.id(), bob.id())
         .expect("remove bob");
 
-    // Verify bob is gone
     assert!(
         identity
             .get_membership(&realm_id, org.id(), bob.id())
@@ -214,14 +187,11 @@ async fn membership_lifecycle() {
         "bob membership should be gone"
     );
 
-    // Verify reverse index is also cleaned
     let bob_orgs = identity
         .list_user_organizations(&realm_id, bob.id(), None, 10)
         .expect("list bob orgs");
     assert_eq!(bob_orgs.items.len(), 0);
 }
-
-// ===== Integration Scenario 3: Invitation E2E flow =====
 
 #[tokio::test]
 async fn invitation_e2e_flow() {
@@ -229,7 +199,6 @@ async fn invitation_e2e_flow() {
     let identity = harness.identity();
     let realm_id = setup_realm(identity);
 
-    // Setup: org + admin user
     let org = identity
         .create_organization(
             &realm_id,
@@ -260,7 +229,6 @@ async fn invitation_e2e_flow() {
         .add_member(&realm_id, org.id(), admin.id(), OrganizationRole::Owner)
         .expect("add admin");
 
-    // 1. Create invitation
     let (invitation, token) = identity
         .create_invitation(
             &realm_id,
@@ -277,35 +245,29 @@ async fn invitation_e2e_flow() {
     assert_eq!(invitation.role(), OrganizationRole::Member);
     assert_ne!(token, "");
 
-    // 2. List invitations
     let invitations = identity
         .list_invitations(&realm_id, org.id(), None, 10)
         .expect("list invitations");
     assert_eq!(invitations.items.len(), 1);
 
-    // 3. Accept invitation (auto-creates user)
     let membership = identity
         .accept_invitation(&realm_id, &token)
         .expect("accept invitation");
     assert_eq!(membership.org_id(), org.id());
     assert_eq!(membership.role(), OrganizationRole::Member);
 
-    // 4. Verify user was created
     let new_user = identity
         .get_user_by_email(&realm_id, "newuser@test.com")
         .expect("get user")
         .expect("user should exist");
     assert_eq!(new_user.email(), "newuser@test.com");
 
-    // 5. Verify membership exists
     let m = identity
         .get_membership(&realm_id, org.id(), new_user.id())
         .expect("get")
         .expect("membership should exist");
     assert_eq!(m.role(), OrganizationRole::Member);
 
-    // 6. Verify token can't be reused — must fail with InvitationInvalid (same
-    // opaque error as an entirely fake token to prevent replay enumeration).
     let reuse_result = identity.accept_invitation(&realm_id, &token);
     assert!(
         matches!(
@@ -315,8 +277,6 @@ async fn invitation_e2e_flow() {
         "already-used token must reject with InvitationInvalid, got: {reuse_result:?}"
     );
 }
-
-// ===== Integration Scenario 4: Cascading delete =====
 
 #[tokio::test]
 async fn cascading_delete_org_cleans_memberships_and_invitations() {
@@ -350,12 +310,10 @@ async fn cascading_delete_org_cleans_memberships_and_invitations() {
         )
         .expect("create user");
 
-    // Add member
     identity
         .add_member(&realm_id, org.id(), user.id(), OrganizationRole::Owner)
         .expect("add member");
 
-    // Create invitation
     let (_inv, _token) = identity
         .create_invitation(
             &realm_id,
@@ -368,18 +326,15 @@ async fn cascading_delete_org_cleans_memberships_and_invitations() {
         )
         .expect("create invitation");
 
-    // Delete org
     identity
         .delete_organization(&realm_id, org.id())
         .expect("delete org");
 
-    // Verify membership cleaned up
     let user_orgs = identity
         .list_user_organizations(&realm_id, user.id(), None, 10)
         .expect("list user orgs");
     assert_eq!(user_orgs.items.len(), 0, "membership should be cleaned up");
 
-    // Verify org is gone
     assert!(
         identity
             .get_organization(&realm_id, org.id())
@@ -388,8 +343,6 @@ async fn cascading_delete_org_cleans_memberships_and_invitations() {
         "org should be gone"
     );
 }
-
-// ===== Integration Scenario 5: Last-owner protection =====
 
 #[tokio::test]
 async fn last_owner_cannot_be_removed_or_downgraded() {
@@ -427,7 +380,6 @@ async fn last_owner_cannot_be_removed_or_downgraded() {
         .add_member(&realm_id, org.id(), owner.id(), OrganizationRole::Owner)
         .expect("add owner");
 
-    // Cannot remove last owner
     let remove_result = identity.remove_member(&realm_id, org.id(), owner.id());
     assert!(
         matches!(
@@ -437,7 +389,6 @@ async fn last_owner_cannot_be_removed_or_downgraded() {
         "should prevent removing last owner"
     );
 
-    // Cannot downgrade last owner
     let downgrade_result =
         identity.update_member_role(&realm_id, org.id(), owner.id(), OrganizationRole::Admin);
     assert!(
@@ -448,7 +399,6 @@ async fn last_owner_cannot_be_removed_or_downgraded() {
         "should prevent downgrading last owner"
     );
 
-    // Add second owner, then first can be removed
     let owner2 = identity
         .create_user(
             &realm_id,
@@ -466,13 +416,10 @@ async fn last_owner_cannot_be_removed_or_downgraded() {
         .add_member(&realm_id, org.id(), owner2.id(), OrganizationRole::Owner)
         .expect("add owner2");
 
-    // Now the first owner can be removed
     identity
         .remove_member(&realm_id, org.id(), owner.id())
         .expect("remove owner should now succeed");
 }
-
-// ===== Integration Scenario 6: Slug uniqueness =====
 
 #[tokio::test]
 async fn duplicate_slug_rejected() {
@@ -512,8 +459,6 @@ async fn duplicate_slug_rejected() {
         "should reject duplicate slug"
     );
 }
-
-// ===== Integration Scenario 7: Member limit enforcement =====
 
 #[tokio::test]
 async fn member_limit_enforced() {
@@ -563,12 +508,10 @@ async fn member_limit_enforced() {
         )
         .expect("create user2");
 
-    // First member succeeds
     identity
         .add_member(&realm_id, org.id(), user1.id(), OrganizationRole::Owner)
         .expect("add first member");
 
-    // Second member fails (limit reached)
     let result = identity.add_member(&realm_id, org.id(), user2.id(), OrganizationRole::Member);
     assert!(
         matches!(
@@ -578,8 +521,6 @@ async fn member_limit_enforced() {
         "should enforce member limit"
     );
 }
-
-// ===== Integration Scenario 8: Delete user cascades org memberships =====
 
 #[tokio::test]
 async fn delete_user_cascades_org_memberships() {
@@ -613,7 +554,6 @@ async fn delete_user_cascades_org_memberships() {
         )
         .expect("create user");
 
-    // Need a second owner so delete_user doesn't fail on LastOwner
     let owner = identity
         .create_user(
             &realm_id,
@@ -634,12 +574,10 @@ async fn delete_user_cascades_org_memberships() {
         .add_member(&realm_id, org.id(), user.id(), OrganizationRole::Member)
         .expect("add member");
 
-    // Delete user
     identity
         .delete_user(&realm_id, user.id())
         .expect("delete user");
 
-    // Verify membership cleaned from org's perspective
     let members = identity
         .list_members(&realm_id, org.id(), None, 10)
         .expect("list members");
@@ -650,8 +588,6 @@ async fn delete_user_cascades_org_memberships() {
     );
     assert_eq!(members.items[0].user_id(), owner.id());
 }
-
-// ===== Integration Scenario 9: Invitation revocation =====
 
 #[tokio::test]
 async fn invitation_revocation() {
@@ -697,20 +633,16 @@ async fn invitation_revocation() {
         )
         .expect("create invitation");
 
-    // Revoke it
     identity
         .revoke_invitation(&realm_id, invitation.id())
         .expect("revoke invitation");
 
-    // Try to accept — should fail
     let result = identity.accept_invitation(&realm_id, &token);
     assert!(
         matches!(&result, Err(IdentityError::InvitationInvalid)),
         "revoked invitation must return InvitationInvalid"
     );
 }
-
-// ===== Integration Scenario 10: Organization not found =====
 
 #[tokio::test]
 async fn operations_on_nonexistent_org_fail() {
@@ -720,13 +652,11 @@ async fn operations_on_nonexistent_org_fail() {
 
     let fake_org_id = OrganizationId::generate();
 
-    // Get returns None
     assert!(identity
         .get_organization(&realm_id, &fake_org_id)
         .expect("get")
         .is_none());
 
-    // Update returns error
     assert!(matches!(
         identity.update_organization(
             &realm_id,
@@ -736,27 +666,20 @@ async fn operations_on_nonexistent_org_fail() {
         Err(hearth::identity::IdentityError::OrganizationNotFound)
     ));
 
-    // Delete returns error
     assert!(matches!(
         identity.delete_organization(&realm_id, &fake_org_id),
         Err(hearth::identity::IdentityError::OrganizationNotFound)
     ));
 }
 
-// =========================================================================
-// Property tests
-// =========================================================================
-
 mod proptests {
     use super::*;
     use proptest::prelude::*;
 
-    /// Strategy for valid slugs (3-63 chars, lowercase alphanumeric + hyphens).
     fn valid_slug() -> impl Strategy<Value = String> {
         "[a-z][a-z0-9]{1,10}(-[a-z0-9]{1,10}){0,3}".prop_filter("slug too short", |s| s.len() >= 3)
     }
 
-    /// Helper to create a harness synchronously for property tests.
     fn make_harness() -> common::TestHarness {
         tokio::runtime::Runtime::new()
             .expect("runtime")
@@ -765,8 +688,6 @@ mod proptests {
     }
 
     proptest! {
-        /// Property: a valid slug survives roundtrip through create_organization and
-        /// get_organization_by_slug — the slug stored is the slug queried.
         #[test]
         fn slug_roundtrip_through_engine(slug in valid_slug()) {
             let harness = make_harness();
@@ -795,9 +716,6 @@ mod proptests {
             }
         }
 
-        /// Property: membership indexes are always symmetric — if a user appears in
-        /// list_members(org), then the org appears in list_user_organizations(user),
-        /// and vice versa.
         #[test]
         fn membership_index_symmetry(member_count in 1u32..5) {
             let harness = make_harness();
@@ -837,13 +755,11 @@ mod proptests {
                 user_ids.push(user.id().clone());
             }
 
-            // Check forward: list_members contains all users
             let members = identity
                 .list_members(&realm_id, org.id(), None, 100)
                 .expect("list members");
             prop_assert_eq!(members.items.len(), member_count as usize);
 
-            // Check reverse: each user's org list contains the org
             for uid in &user_ids {
                 let orgs = identity
                     .list_user_organizations(&realm_id, uid, None, 100)
@@ -857,8 +773,6 @@ mod proptests {
             }
         }
 
-        /// Property: CRUD sequences maintain consistent organization count.
-        /// After creating N orgs and deleting M of them, exactly N-M should remain.
         #[test]
         fn crud_count_invariant(
             create_count in 1u32..6,
@@ -909,19 +823,12 @@ mod proptests {
     }
 }
 
-// =========================================================================
-// Adversarial tests
-// =========================================================================
-
-/// Adversarial: invalid invitation tokens should not reveal whether
-/// a token exists or was expired. All errors must be `InvitationInvalid`.
 #[tokio::test]
 async fn token_enumeration_resistance() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
     let realm_id = setup_realm(identity);
 
-    // Attempt to accept a completely fake token
     let fake_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let result = identity.accept_invitation(&realm_id, fake_token);
     assert!(
@@ -932,7 +839,6 @@ async fn token_enumeration_resistance() {
         "fake token should return InvitationInvalid, got: {result:?}"
     );
 
-    // Attempt with empty token
     let result = identity.accept_invitation(&realm_id, "");
     assert!(
         matches!(
@@ -942,7 +848,6 @@ async fn token_enumeration_resistance() {
         "empty token should return InvitationInvalid, got: {result:?}"
     );
 
-    // Attempt with very long token (1 KiB of random characters)
     let long_token = "a".repeat(1024);
     let result = identity.accept_invitation(&realm_id, &long_token);
     assert!(
@@ -954,13 +859,6 @@ async fn token_enumeration_resistance() {
     );
 }
 
-/// Adversarial: last-owner protection cannot be bypassed via role changes.
-///
-/// The identity engine deliberately does NOT enforce caller roles (that is the
-/// authorization layer's job), so this test does not — and must not claim to —
-/// cover privilege escalation. It pins the one org invariant the engine *does*
-/// enforce: the sole `Owner` cannot be demoted to `Member`/`Admin` or removed,
-/// each of which must fail with `IdentityError::LastOwner`.
 #[tokio::test]
 async fn last_owner_cannot_be_demoted_or_removed() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -997,27 +895,22 @@ async fn last_owner_cannot_be_demoted_or_removed() {
         .add_member(&realm_id, org.id(), owner.id(), OrganizationRole::Owner)
         .expect("add owner");
 
-    // Cannot demote the sole owner to Member
     assert!(matches!(
         identity.update_member_role(&realm_id, org.id(), owner.id(), OrganizationRole::Member),
         Err(hearth::identity::IdentityError::LastOwner)
     ));
 
-    // Cannot demote the sole owner to Admin
     assert!(matches!(
         identity.update_member_role(&realm_id, org.id(), owner.id(), OrganizationRole::Admin),
         Err(hearth::identity::IdentityError::LastOwner)
     ));
 
-    // Cannot remove the sole owner
     assert!(matches!(
         identity.remove_member(&realm_id, org.id(), owner.id()),
         Err(hearth::identity::IdentityError::LastOwner)
     ));
 }
 
-/// Adversarial: slug injection — ensure special characters, SQL injection
-/// attempts, and path traversal are rejected by validation.
 #[tokio::test]
 async fn slug_injection_rejected() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1034,8 +927,8 @@ async fn slug_injection_rejected() {
         "-leading-hyphen",
         "trailing-hyphen-",
         "double--hyphen",
-        "ab",            // Too short
-        &"a".repeat(64), // Too long
+        "ab",
+        &"a".repeat(64),
     ];
 
     for slug in &malicious_slugs {
@@ -1059,9 +952,6 @@ async fn slug_injection_rejected() {
     }
 }
 
-// ===== HEA-537: Soft-delete + restore cycle tests =====
-
-/// Archiving an org blocks add_member; restoring it allows add_member again.
 #[tokio::test]
 async fn org_archived_blocks_and_restore_allows_add_member() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1083,7 +973,6 @@ async fn org_archived_blocks_and_restore_allows_add_member() {
 
     let user_id = UserId::generate();
 
-    // Archive the org.
     identity
         .update_organization(
             &realm_id,
@@ -1095,7 +984,6 @@ async fn org_archived_blocks_and_restore_allows_add_member() {
         )
         .expect("archive org");
 
-    // add_member must be rejected while archived.
     let err = identity
         .add_member(&realm_id, org.id(), &user_id, OrganizationRole::Member)
         .expect_err("add_member on archived org must fail");
@@ -1104,7 +992,6 @@ async fn org_archived_blocks_and_restore_allows_add_member() {
         "expected OrganizationSuspended, got {err}"
     );
 
-    // Restore to Active.
     identity
         .update_organization(
             &realm_id,
@@ -1116,8 +1003,6 @@ async fn org_archived_blocks_and_restore_allows_add_member() {
         )
         .expect("restore org");
 
-    // Now the op is blocked only because the user doesn't exist — not because
-    // the org is archived.
     let err2 = identity
         .add_member(&realm_id, org.id(), &user_id, OrganizationRole::Member)
         .expect_err("user doesn't exist");
@@ -1127,7 +1012,6 @@ async fn org_archived_blocks_and_restore_allows_add_member() {
     );
 }
 
-/// Archiving an org blocks create_invitation; restoring it allows invitations again.
 #[tokio::test]
 async fn org_archived_blocks_and_restore_allows_invitation() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -1175,7 +1059,6 @@ async fn org_archived_blocks_and_restore_allows_invitation() {
         "expected OrganizationSuspended, got {err}"
     );
 
-    // Restore and verify the error is gone.
     identity
         .update_organization(
             &realm_id,
@@ -1187,7 +1070,6 @@ async fn org_archived_blocks_and_restore_allows_invitation() {
         )
         .expect("restore org");
 
-    // Invitation should now proceed (or fail for a different reason).
     let result = identity.create_invitation(
         &realm_id,
         &CreateInvitationRequest {

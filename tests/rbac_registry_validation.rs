@@ -1,8 +1,3 @@
-//! Tests for `RealmPermissionRegistry::validate()`.
-//!
-//! Layer: unit tests exercising registry cross-reference and structural rules
-//! defined in `openspec/specs/custom-permissions/spec.md` §"Registry validators".
-
 use hearth::core::{RealmId, Timestamp};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
 use hearth::rbac::registry::{RealmPermissionRegistry, RegistryError};
@@ -11,10 +6,6 @@ use hearth::rbac::{
     ScopeBundle,
 };
 use uuid::Uuid;
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn perm_def(name: &str) -> PermissionDefinition {
     PermissionDefinition {
@@ -69,10 +60,6 @@ fn minimal_mapping(claim: &str) -> ClaimMapping {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Valid registry
-// ---------------------------------------------------------------------------
-
 #[test]
 fn valid_registry_passes() {
     let role_id = RoleId::generate();
@@ -97,15 +84,11 @@ fn empty_registry_passes() {
     reg.validate().expect("empty registry must pass validation");
 }
 
-// ---------------------------------------------------------------------------
-// Scope bundle name grammar
-// ---------------------------------------------------------------------------
-
 #[test]
 fn bundle_name_with_dot_fails() {
     let reg = RealmPermissionRegistry {
         permissions: vec![perm_def("docs.read")],
-        scopes: vec![make_bundle("read.docs", &["docs.read"])], // `.` instead of `:`
+        scopes: vec![make_bundle("read.docs", &["docs.read"])],
         ..Default::default()
     };
     let errs = reg.validate().expect_err("dot in bundle name must fail");
@@ -119,7 +102,7 @@ fn bundle_name_with_dot_fails() {
 fn bundle_name_without_colon_fails() {
     let reg = RealmPermissionRegistry {
         permissions: vec![perm_def("docs.read")],
-        scopes: vec![make_bundle("readdocs", &["docs.read"])], // no separator
+        scopes: vec![make_bundle("readdocs", &["docs.read"])],
         ..Default::default()
     };
     let errs = reg.validate().expect_err("bare-word bundle name must fail");
@@ -151,10 +134,6 @@ fn bundle_name_nested_colons_passes() {
         .expect("bundle name with nested colons must pass validation");
 }
 
-// ---------------------------------------------------------------------------
-// Undeclared permission references
-// ---------------------------------------------------------------------------
-
 #[test]
 fn role_references_undeclared_permission_fails() {
     let role_id = RoleId::generate();
@@ -166,7 +145,6 @@ fn role_references_undeclared_permission_fails() {
             &["docs.read", "docs.write"],
             vec![],
         )],
-        // docs.write not declared!
         ..Default::default()
     };
     let errs = reg
@@ -186,7 +164,6 @@ fn bundle_references_undeclared_permission_fails() {
     let reg = RealmPermissionRegistry {
         permissions: vec![perm_def("docs.read")],
         scopes: vec![make_bundle("read:docs", &["docs.read", "docs.list"])],
-        // docs.list not declared!
         ..Default::default()
     };
     let errs = reg
@@ -209,7 +186,6 @@ fn protected_resource_bundle_references_undeclared_permission_fails() {
             resource_uri: "https://mcp.example.com".to_string(),
             display_name: "MCP Server".to_string(),
             scopes: vec![make_bundle("mcp:invoke", &["mcp.invoke", "mcp.list"])],
-            // mcp.list not declared!
         }],
         ..Default::default()
     };
@@ -224,10 +200,6 @@ fn protected_resource_bundle_references_undeclared_permission_fails() {
         "got {errs:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Role parent references
-// ---------------------------------------------------------------------------
 
 #[test]
 fn role_with_undeclared_parent_id_fails() {
@@ -248,14 +220,9 @@ fn role_with_undeclared_parent_id_fails() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Role parent cycle detection
-// ---------------------------------------------------------------------------
-
 #[test]
 fn role_self_cycle_fails() {
     let id = RoleId::generate();
-    // Role whose parent list contains itself.
     let reg = RealmPermissionRegistry {
         roles: vec![make_role(id.clone(), "cycler", &[], vec![id.clone()])],
         ..Default::default()
@@ -290,7 +257,6 @@ fn role_two_node_cycle_fails() {
 
 #[test]
 fn role_diamond_no_cycle_passes() {
-    // A → B, A → C, B → D, C → D (diamond, not a cycle)
     let id_a = RoleId::generate();
     let id_b = RoleId::generate();
     let id_c = RoleId::generate();
@@ -310,7 +276,6 @@ fn role_diamond_no_cycle_passes() {
 
 #[test]
 fn role_parent_chain_exceeds_depth_fails() {
-    // Build a chain of MAX_ROLE_PARENT_DEPTH + 2 roles: r0 → r1 → … → r_n
     const LIMIT: usize = 10;
     let ids: Vec<RoleId> = (0..=(LIMIT + 2)).map(|_| RoleId::generate()).collect();
     let mut roles = Vec::new();
@@ -333,10 +298,6 @@ fn role_parent_chain_exceeds_depth_fails() {
         "got {errs:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Claim profile: Tier 1 forbidden targets
-// ---------------------------------------------------------------------------
 
 fn reg_with_claim(claim: &str) -> RealmPermissionRegistry {
     RealmPermissionRegistry {
@@ -426,11 +387,6 @@ fn tier3_https_claim_allowed() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Additional Tier 1 / Tier 3 tests (spec §"Registry validation tests")
-// ---------------------------------------------------------------------------
-
-/// Tier 1 claim `sub` must be rejected as a mapper target.
 #[test]
 fn tier1_claim_rejected_as_mapper_target() {
     let errs = reg_with_claim("sub").validate().expect_err("sub is Tier 1");
@@ -441,7 +397,6 @@ fn tier1_claim_rejected_as_mapper_target() {
     );
 }
 
-/// Tier 3 short identifier `employee_id` must be accepted.
 #[test]
 fn tier3_short_claim_accepted() {
     assert!(
@@ -450,7 +405,6 @@ fn tier3_short_claim_accepted() {
     );
 }
 
-/// Tier 3 HTTPS-namespaced `https://example.com/dept` must be accepted.
 #[test]
 fn tier3_https_claim_accepted() {
     assert!(
@@ -461,10 +415,6 @@ fn tier3_https_claim_accepted() {
     );
 }
 
-/// #625 (spec regression scenario): an HTTPS-namespaced claim name gets the
-/// character check of `^https://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+$`. A
-/// space, a control character, or a character outside that set is refused, and
-/// the refusal names the claim.
 #[test]
 fn tier3_https_claim_with_a_character_outside_the_uri_set_rejected() {
     for claim in [
@@ -496,7 +446,6 @@ fn tier3_https_claim_with_a_character_outside_the_uri_set_rejected() {
     }
 }
 
-/// Every character of the spec's set stays accepted in an HTTPS claim name.
 #[test]
 fn tier3_https_claim_with_every_uri_character_accepted() {
     let claim = "https://Acme-0.example.com:8443/a_b.c~d/e?f=g&h=i;j,k+l*m(n)o'p!q$r@s#t[u]v%20";
@@ -505,7 +454,6 @@ fn tier3_https_claim_with_every_uri_character_accepted() {
     }
 }
 
-/// Tier 1 claim `exp` must be rejected as a mapper target.
 #[test]
 fn tier1_claim_exp_rejected() {
     let errs = reg_with_claim("exp").validate().expect_err("exp is Tier 1");

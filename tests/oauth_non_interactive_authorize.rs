@@ -1,28 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 2026-09-28 B2 / L8 — the non-interactive authorization surfaces.
-//!
-//! `POST /authorize` and `POST /realms/{realm}/authorize` mint an authorization code from a bearer token alone. They issued one for
-//! ANY client and ANY scope with no consent: `authorize_inner` only re-checked
-//! a consent record that already existed. Any access token of user U — one
-//! leaked from an unrelated app — became a code for any client, delivered in
-//! the JSON body so the registered redirect URI did not protect it.
-//!
-//! The browser flow runs a consent gate (`authorize_gate::consent_gate`):
-//! issue only when the client does not require consent, or a recorded consent
-//! covers the requested scopes. These surfaces cannot show a consent screen,
-//! so they now apply that same rule and refuse with `consent_required`
-//! otherwise.
-//!
-//! L8: `realm_authorize` built the DPoP `htu` from the nested `Uri`, whose
-//! `/realms/{realm}` prefix axum strips, so no correct proof could ever match.
-//!
-//! A DPoP-bound (`cnf`) token replayed without a proof is refused.
-//!
-//! GA audit 3 B-1: the consent rule alone still let a third-party client's
-//! token mint a code for a first-party public client (which needs no consent)
-//! and redeem it for that client's tokens. A token issued to a client now
-//! authorizes that client only, and a first-party session token a first-party
-//! client only (`HEARTH_CLIENT_MISMATCH` otherwise).
 
 mod common;
 
@@ -44,8 +20,6 @@ use tower::ServiceExt as _;
 const REDIRECT_URI: &str = "https://app.example.com/callback";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-
-// ── DPoP helpers (mirrors tests/admin_dpop_sender_constraint.rs) ────────────
 
 struct DPopKey {
     key_pair: EcdsaKeyPair,
@@ -82,7 +56,6 @@ impl DPopKey {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
     }
 
-    /// A resource-server proof (RFC 9449 §4.2) binding `access_token` via `ath`.
     #[allow(clippy::similar_names)]
     fn resource_proof(&self, htm: &str, htu: &str, access_token: &str) -> String {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -112,14 +85,11 @@ impl DPopKey {
     }
 }
 
-// ── Fixture ─────────────────────────────────────────────────────────────────
-
 struct Fixture {
     harness: common::TestHarness,
     realm: RealmId,
     realm_name: String,
     user: UserId,
-    /// An unbound access token for `user` (a first-party session token).
     token: String,
 }
 
@@ -196,14 +166,10 @@ impl Fixture {
         )))
     }
 
-    /// Mints a DPoP-bound (`cnf.jkt`) access token for `user` via `client`.
     fn bound_token(&self, client: &ClientId, jkt: &str) -> String {
         self.client_token(client, Some(jkt))
     }
 
-    /// Mints an access token for `user` issued to `client` (RFC 9068
-    /// `client_id` = `client`) through the interactive code flow, optionally
-    /// DPoP-bound to `jkt`.
     fn client_token(&self, client: &ClientId, jkt: Option<&str>) -> String {
         let auth = self
             .harness
@@ -215,8 +181,6 @@ impl Fixture {
                     client_id: client.clone(),
                     redirect_uri: REDIRECT_URI.into(),
                     response_type: "code".into(),
-                    // Two scopes: a single-scope token narrows `decide` to that
-                    // scope bundle, which would mask the binding under test.
                     scope: "openid profile".into(),
                     state: "s".into(),
                     nonce: None,
@@ -306,14 +270,10 @@ fn assert_consent_required(status: StatusCode, body: &serde_json::Value, what: &
     assert!(body.get("code").is_none(), "{what}: no code may be issued");
 }
 
-// ── B2: global and realm JSON /authorize ────────────────────────────────────
-
 #[tokio::test]
 async fn json_authorize_refuses_a_client_that_requires_consent_without_a_recorded_consent() {
     let f = setup().await;
     let client = f.register(ClientTrustLevel::ThirdParty, true);
-    // The client's own token: a third-party client may only re-authorize
-    // itself here (GA audit 3 B-1), so the consent gate is what decides.
     let own = f.client_token(&client, None);
 
     let (status, body) = post_authorize(
@@ -378,7 +338,6 @@ async fn json_authorize_issues_a_code_when_a_recorded_consent_covers_the_scopes(
         "a code must be issued; body {body}"
     );
 
-    // A scope the user never approved is not covered.
     let (status, body) = post_authorize(
         &f,
         "/authorize",
@@ -389,8 +348,6 @@ async fn json_authorize_issues_a_code_when_a_recorded_consent_covers_the_scopes(
     .await;
     assert_consent_required(status, &body, "POST /authorize with an unconsented scope");
 }
-
-// ── GA audit 3 B-1: the bearer token must have been issued to the client ────
 
 fn assert_client_mismatch(status: StatusCode, body: &serde_json::Value, what: &str) {
     assert_eq!(
@@ -406,9 +363,6 @@ fn assert_client_mismatch(status: StatusCode, body: &serde_json::Value, what: &s
     assert!(body.get("code").is_none(), "{what}: no code may be issued");
 }
 
-/// A token issued to third-party client T (RFC 9068 `client_id` = T) minted
-/// a code for first-party public client F: F needs no consent, so T turned
-/// its narrow token into F's tokens carrying the user's full permissions.
 #[tokio::test]
 async fn json_authorize_refuses_a_third_party_clients_token_for_a_first_party_client() {
     let f = setup().await;
@@ -437,7 +391,6 @@ async fn json_authorize_refuses_a_third_party_clients_token_for_a_first_party_cl
     .await;
     assert_client_mismatch(status, &body, "POST /realms/{realm}/authorize");
 
-    // Control: the same token re-authorizes its own client once consented.
     f.harness
         .identity()
         .grant_consent(
@@ -473,8 +426,6 @@ async fn json_authorize_refuses_a_third_party_clients_token_for_a_first_party_cl
     );
 }
 
-/// A token issued to one first-party client may not mint a code for another
-/// client either — the rule is equality, not trust level.
 #[tokio::test]
 async fn json_authorize_refuses_a_token_issued_to_a_different_first_party_client() {
     let f = setup().await;
@@ -497,9 +448,6 @@ async fn json_authorize_refuses_a_token_issued_to_a_different_first_party_client
     );
 }
 
-/// A first-party session token (no `client_id` claim) may authorize a
-/// first-party client only; a consented third-party client is refused, since
-/// a code for it would otherwise come from any leaked session token.
 #[tokio::test]
 async fn json_authorize_refuses_a_session_token_for_a_third_party_client() {
     let f = setup().await;
@@ -556,12 +504,6 @@ async fn json_authorize_issues_a_code_for_a_client_that_does_not_require_consent
     );
 }
 
-// ── B2 + B5: the factor the bearer token's session PROVED ───────────────────
-
-/// A client that sets `mfa_required` needs a session that proved a second
-/// factor — the rule `authorize_gate::mfa_use_gate` applies in the browser.
-/// The JSON surface has no challenge to offer, so it refuses outright when the
-/// bearer token's session proved none.
 #[tokio::test]
 async fn json_authorize_refuses_an_mfa_required_client_for_an_unproved_session() {
     let f = setup().await;
@@ -584,7 +526,6 @@ async fn json_authorize_refuses_an_mfa_required_client_for_an_unproved_session()
         .client_id()
         .clone();
 
-    // `f.token` belongs to a session that proved no factor.
     let (status, body) = post_authorize(
         &f,
         "/authorize",
@@ -600,7 +541,6 @@ async fn json_authorize_refuses_an_mfa_required_client_for_an_unproved_session()
         "the refusal must be the MFA refusal; body {body}"
     );
 
-    // Control: a token from a session that proved a factor is issued a code.
     let proved = f
         .harness
         .identity()
@@ -635,8 +575,6 @@ async fn json_authorize_refuses_an_mfa_required_client_for_an_unproved_session()
     );
 }
 
-// ── L8: realm_authorize DPoP htu ─────────────────────────────────────────────
-
 #[tokio::test]
 async fn realm_authorize_accepts_a_dpop_proof_for_the_full_request_path() {
     let f = setup().await;
@@ -663,12 +601,6 @@ async fn realm_authorize_accepts_a_dpop_proof_for_the_full_request_path() {
     );
 }
 
-// ── DPoP: a bound token without a proof ─────────────────────────────────────
-
-/// A sender-constrained (`cnf.jkt`) token replayed as a plain bearer must
-/// not mint a code. (The gRPC `Authorize` twin of this refusal went with the
-/// public gRPC API; `POST /oauth/authorize`'s twin is
-/// `hea_2031_dpop_userinfo_bypass::oauth_decide_permission_denies_bound_token_replayed_as_plain_bearer`.)
 #[tokio::test]
 async fn realm_authorize_refuses_a_dpop_bound_token_without_a_proof() {
     let f = setup().await;
@@ -686,8 +618,6 @@ async fn realm_authorize_refuses_a_dpop_bound_token_without_a_proof() {
     );
     assert!(body.get("code").is_none(), "no code may be issued: {body}");
 
-    // Control: the same token with a valid proof gets a code, so the refusal
-    // above is the missing proof.
     let issuer = f.harness.identity().oidc_discovery().issuer;
     let proof = key.resource_proof("POST", &format!("{issuer}{path}"), &bound);
     let (status, body) = post_authorize(
@@ -705,12 +635,6 @@ async fn realm_authorize_refuses_a_dpop_bound_token_without_a_proof() {
     );
 }
 
-// ── Round 2: PAR on the realm twin ──────────────────────────────────────────
-
-/// `POST /realms/{realm}/authorize` ignored `request_uri`: a client that had
-/// pushed its request (RFC 9126) could use only
-/// the header-routed `POST /authorize`. The realm twin now consumes the pushed
-/// request exactly as the global handler does.
 #[tokio::test]
 async fn realm_authorize_consumes_a_pushed_authorization_request() {
     use hearth::identity::PushedAuthorizationRequest;
@@ -749,7 +673,6 @@ async fn realm_authorize_consumes_a_pushed_authorization_request() {
         .to_string()
     };
 
-    // Control: the global handler consumes it.
     let (status, body) = post_authorize(&f, "/authorize", &f.token, par_body(&push()), None).await;
     assert_eq!(status, StatusCode::OK, "global PAR; body {body}");
     assert_eq!(body["state"], "pushed-state", "body {body}");
@@ -768,7 +691,6 @@ async fn realm_authorize_consumes_a_pushed_authorization_request() {
         "the pushed parameters are used; body {body}"
     );
 
-    // Single use, as on the global handler.
     let (status, body) =
         post_authorize(&f, &realm_uri, &f.token, par_body(&request_uri), None).await;
     assert_eq!(
@@ -778,10 +700,6 @@ async fn realm_authorize_consumes_a_pushed_authorization_request() {
     );
 }
 
-/// #628: `POST /authorize` dropped a pushed request's `response_mode` and so
-/// never checked it. A pushed mode Hearth does not support got a code, while
-/// the browser `/authorize` refuses it. Both routes now answer
-/// `400 invalid_request`.
 #[tokio::test]
 async fn json_authorize_refuses_a_pushed_request_with_an_unsupported_response_mode() {
     use hearth::identity::PushedAuthorizationRequest;

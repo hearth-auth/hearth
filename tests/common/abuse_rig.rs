@@ -1,9 +1,3 @@
-//! A web + REST rig with the login abuse guards configured, shared by the A-3
-//! and A-16 challenge tests. Include it with
-//! `#[path = "common/abuse_rig.rs"] mod abuse_rig;` next to `mod common;`.
-//!
-//! Every request carries no `ConnectInfo`, so every request comes from the
-//! same loopback client.
 #![allow(dead_code)]
 
 use std::net::IpAddr;
@@ -22,13 +16,10 @@ use hearth::identity::{
 };
 use tower::ServiceExt as _;
 
-/// The token [`FakeCaptcha`] accepts.
 pub const SOLVED: &str = "solved-token";
 
-/// Marker the fake widget renders, so a test can find it on a page.
 pub const WIDGET: &str = "data-test-captcha-widget";
 
-/// A CAPTCHA provider that accepts [`SOLVED`] and nothing else.
 pub struct FakeCaptcha;
 
 impl CaptchaProvider for FakeCaptcha {
@@ -41,12 +32,10 @@ impl CaptchaProvider for FakeCaptcha {
     }
 }
 
-/// The password every rig user has.
 pub fn password() -> String {
     ["abuse", "rig", "correct", "staple"].join("-")
 }
 
-/// A fresh wrong password: never any rig user's.
 pub fn wrong_password() -> String {
     format!(
         "{}-{}",
@@ -55,11 +44,9 @@ pub fn wrong_password() -> String {
     )
 }
 
-/// A-3: one distinct username per client is the most allowed.
 pub const A3_ONE_USERNAME: &str = "distributed_attack_detector:\n  enabled: true\n  \
      window: 300s\n  username_per_ip_threshold: 1\n  ip_per_username_threshold: 1000\n";
 
-/// A-16 with `threshold` failures per window, plus A-3 when `with_a3`.
 pub fn a16(threshold: u32, with_a3: bool) -> String {
     let mut yaml = format!(
         "captcha:\n  provider: turnstile\n  challenge_threshold: {threshold}\n  \
@@ -71,7 +58,6 @@ pub fn a16(threshold: u32, with_a3: bool) -> String {
     yaml
 }
 
-/// The rig: one realm, a web router and a REST router sharing one guard set.
 pub struct Rig {
     pub h: crate::common::TestHarness,
     pub realm: RealmId,
@@ -81,8 +67,6 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// Builds the rig from a `security:` block, with the fake CAPTCHA
-    /// provider installed when `provider` is set.
     pub async fn new(security: &str, provider: bool) -> Self {
         let h = crate::common::TestHarness::in_process()
             .await
@@ -121,7 +105,6 @@ impl Rig {
         }
     }
 
-    /// Creates an active user with [`password`] and returns the address.
     pub fn create_user(&self) -> String {
         let email = format!("u-{}@example.com", uuid::Uuid::new_v4().simple());
         let user = self
@@ -160,7 +143,6 @@ impl Rig {
         email
     }
 
-    /// `POST /ui/realms/<realm>/login`.
     pub async fn ui_login(
         &self,
         email: &str,
@@ -192,7 +174,6 @@ impl Rig {
         (status, body_text(response).await)
     }
 
-    /// `GET /ui/realms/<realm>/login`.
     pub async fn ui_login_page(&self) -> (StatusCode, HeaderMap, String) {
         let response = self
             .web
@@ -211,7 +192,6 @@ impl Rig {
         (status, headers, body_text(response).await)
     }
 
-    /// `POST /v1/<realm>/auth/magic-link`.
     pub async fn magic_link(
         &self,
         email: &str,
@@ -232,8 +212,6 @@ impl Rig {
         .await
     }
 
-    /// `POST /webauthn/auth/complete` with a well-formed assertion for a
-    /// credential that does not exist, so the assertion check fails.
     pub async fn api_passkey_complete(
         &self,
         captcha_token: Option<&str>,
@@ -255,8 +233,6 @@ impl Rig {
         .await
     }
 
-    /// The login page's `POST /ui/realms/<realm>/login/passkey-complete` with
-    /// a well-formed assertion that cannot verify.
     pub async fn ui_passkey_complete(&self) -> (StatusCode, HeaderMap, String) {
         let response = self
             .web
@@ -288,7 +264,6 @@ impl Rig {
         (status, headers, json)
     }
 
-    /// Metadata of every `AbuseDetected` event in the rig's realm.
     pub fn abuse_events(&self) -> Vec<serde_json::Value> {
         let mut query = AuditQuery::for_realm(self.realm.clone());
         query.action = Some(AuditAction::AbuseDetected);
@@ -302,8 +277,6 @@ impl Rig {
     }
 }
 
-/// An assertion with valid base64url fields and a user handle that names no
-/// user: every check after decoding fails.
 fn bogus_assertion() -> serde_json::Value {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;

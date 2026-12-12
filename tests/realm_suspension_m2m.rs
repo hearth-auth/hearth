@@ -1,12 +1,3 @@
-//! Realm status must be enforced on the machine-to-machine plane
-//! (audit 2026-08-28 §4.19#6).
-//!
-//! Suspending a realm revokes user sessions, but sessionless tokens have no
-//! session to revoke. Before the fix, the two sessionless grants
-//! (`client_credentials` and `jwt-bearer`) kept minting fresh tokens, and
-//! neither `introspect` nor `decide` consulted realm status — a suspended
-//! tenant's M2M plane kept working.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -18,8 +9,6 @@ use hearth::identity::{
 
 const CLIENT_SECRET: &str = "m2m-suspend-secret-123!";
 
-/// Creates a realm that declares the `read` scope [`cc_request`] asks for;
-/// the scope registry refuses a name it does not define.
 fn create_realm(harness: &common::TestHarness) -> RealmId {
     let realm = harness
         .identity()
@@ -34,7 +23,6 @@ fn create_realm(harness: &common::TestHarness) -> RealmId {
     realm
 }
 
-/// Registers a confidential `client_credentials` client and returns its ID.
 fn register_m2m_client(harness: &common::TestHarness, realm: &RealmId) -> hearth::core::ClientId {
     harness
         .identity()
@@ -81,14 +69,12 @@ fn suspend_realm(harness: &common::TestHarness, realm: &RealmId) {
         .expect("suspend realm");
 }
 
-/// A suspended realm must not mint fresh client-credentials tokens.
 #[tokio::test]
 async fn suspended_realm_refuses_client_credentials_grant() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm = create_realm(&harness);
     let client_id = register_m2m_client(&harness, &realm);
 
-    // Sanity: the grant works while the realm is active.
     harness
         .identity()
         .client_credentials_token(&realm, &cc_request(&client_id))
@@ -106,8 +92,6 @@ async fn suspended_realm_refuses_client_credentials_grant() {
     );
 }
 
-/// The jwt-bearer grant must check realm status before anything else, so a
-/// suspended realm answers `RealmSuspended` — not an assertion error.
 #[tokio::test]
 async fn suspended_realm_refuses_jwt_bearer_grant() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -134,8 +118,6 @@ async fn suspended_realm_refuses_jwt_bearer_grant() {
     );
 }
 
-/// A token minted before suspension must introspect as inactive and must not
-/// authorize through `decide` while the realm is suspended.
 #[tokio::test]
 async fn suspended_realm_token_is_inactive_on_introspect_and_decide() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -149,7 +131,6 @@ async fn suspended_realm_token_is_inactive_on_introspect_and_decide() {
         .access_token()
         .to_string();
 
-    // Sanity: active before suspension.
     let before = harness
         .identity()
         .introspect_token(

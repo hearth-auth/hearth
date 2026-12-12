@@ -1,7 +1,3 @@
-//! Integration tests for `GET /v1/me/permissions`.
-//!
-//! Scenarios: `returns_live_set`, `unauthenticated_401`.
-
 mod common;
 
 use std::sync::Arc;
@@ -57,7 +53,6 @@ async fn returns_live_set_reflecting_post_issuance_changes() {
         .access_token()
         .to_string();
 
-    // Assign a role AFTER the token was issued.
     let role = h
         .rbac()
         .create_role(
@@ -111,8 +106,6 @@ async fn returns_live_set_reflecting_post_issuance_changes() {
     );
 }
 
-/// A realm with organization O, a user, and the role `reports.viewer`
-/// (permission `reports.view`) assigned to that user scoped to O.
 struct OrgFixture {
     h: common::TestHarness,
     realm: RealmId,
@@ -191,7 +184,6 @@ impl OrgFixture {
         }
     }
 
-    /// An access token for the user, issued with `oid` = `org` when given.
     fn token(&self, org: Option<&OrganizationId>) -> String {
         let session = self
             .h
@@ -242,9 +234,6 @@ fn has_permission(body: &serde_json::Value, permission: &str) -> bool {
         .is_some_and(|p| p.iter().any(|v| v == permission))
 }
 
-/// `rbac-admin-api` "The organization comes from the token": a token whose
-/// `oid` is O reports the O-scoped role; a token without `oid` does not, and
-/// no query parameter is needed for either.
 #[tokio::test]
 async fn the_organization_comes_from_the_token() {
     let f = OrgFixture::new(true).await;
@@ -257,7 +246,6 @@ async fn the_organization_comes_from_the_token() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!has_permission(&body, "reports.view"), "no oid: {body}");
 
-    // A member may still name the organization explicitly.
     let uri = format!("/v1/me/permissions?org_id={}", f.org.as_uuid());
     let (status, body) = f.get(&uri, &f.token(None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -267,9 +255,6 @@ async fn the_organization_comes_from_the_token() {
     );
 }
 
-/// `rbac-admin-api` "A caller-chosen organization is refused": a user who is
-/// not a member of O, but holds a role assignment scoped to O, gets `403` for
-/// `?org_id=O` and none of that role's permissions.
 #[tokio::test]
 async fn a_caller_chosen_organization_is_refused() {
     let f = OrgFixture::new(false).await;
@@ -285,7 +270,6 @@ async fn a_caller_chosen_organization_is_refused() {
         assert!(!has_permission(&body, "reports.view"), "{form}");
     }
 
-    // An organization that does not exist is refused the same way.
     let uri = format!("/v1/me/permissions?org_id={}", uuid::Uuid::new_v4());
     let (status, body) = f.get(&uri, &token).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");

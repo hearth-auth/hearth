@@ -1,22 +1,9 @@
-//! CLI integration tests for `hearth config validate` and `hearth config example`.
-//!
-//! Spawns the compiled binary as a child process and verifies exit codes,
-//! stdout/stderr content, and output validity.
-//!
-//! Covers TEST_SCENARIOS: hearth config validate / hearth config example
-
 use std::process::Command;
 
-/// Returns the path to the compiled `hearth` binary.
 fn hearth_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
 }
 
-// === hearth config validate ===
-
-/// A minimal valid production config (data_dir prevents the empty-dir error;
-/// the KEK and trust_forwarded_proto satisfy the HEA-2166 fail-closed gates;
-/// a real email transport satisfies the GA-audit M15 gate).
 const VALID_CONFIG: &str = r#"
 server:
   trust_forwarded_proto: true
@@ -35,13 +22,11 @@ email:
     port: 587
 "#;
 
-/// Config with an invalid field (empty data_dir triggers a validation error).
 const INVALID_CONFIG_EMPTY_DATA_DIR: &str = r#"
 storage:
   data_dir: ""
 "#;
 
-/// Config with a bad SMTP block — missing smtp section when transport = smtp.
 const INVALID_CONFIG_SMTP_MISSING_BLOCK: &str = r#"
 storage:
   data_dir: "/tmp/hearth-test"
@@ -204,9 +189,6 @@ fn validate_prints_parse_error_for_bad_yaml_syntax() {
         .output()
         .expect("spawn hearth");
 
-    // HEA-2011: the parse-error branch reported via `tracing::error!`, but no
-    // subscriber is installed for the `config` subcommand — the operator saw an
-    // exit code and nothing else.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("parse error"),
@@ -214,23 +196,11 @@ fn validate_prints_parse_error_for_bad_yaml_syntax() {
     );
 }
 
-// === hearth serve — startup diagnostics (HEA-2011) ===
-
-/// Production config that is missing `oidc.issuer`, which `serve` (without
-/// `--dev`) rejects during config validation — i.e. before tracing is up.
 const SERVE_CONFIG_MISSING_ISSUER: &str = r#"
 storage:
   data_dir: "/tmp/hearth-test-hea2011"
 "#;
 
-/// HEA-2011: `hearth serve` must not exit 1 in total silence when config
-/// validation fails.
-///
-/// The config load happens before `telemetry::init`, so the `tracing::error!`
-/// on that path wrote the diagnostic nowhere. An operator following the
-/// HEA-1997 saturation runbook §3B saw a server that died with no output at
-/// all, while `hearth config validate` on the same file printed a perfect
-/// field-level report.
 #[test]
 fn serve_prints_field_level_diagnostic_when_config_invalid() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -263,10 +233,6 @@ fn serve_prints_field_level_diagnostic_when_config_invalid() {
     );
 }
 
-// === GA audit 3 round 3: federation PEMs are checked by `config validate` ===
-
-/// `VALID_CONFIG` plus a realm `acme` with a SAML connector `corp` whose
-/// `idp_certificate_pem` is `pem`.
 fn config_with_saml_idp_certificate(pem: &str) -> String {
     format!(
         concat!(
@@ -312,8 +278,6 @@ fn run_validate(config: &str) -> std::process::Output {
         .expect("spawn hearth")
 }
 
-/// An unusable SAML IdP certificate fails `config validate`, naming the
-/// field, the realm and the connector — not the first federated login.
 #[test]
 fn validate_returns_1_for_an_unusable_saml_idp_certificate() {
     let output = run_validate(&config_with_saml_idp_certificate(
@@ -331,7 +295,6 @@ fn validate_returns_1_for_an_unusable_saml_idp_certificate() {
     );
 }
 
-/// Control and rollover shape: two concatenated certificates validate.
 #[test]
 fn validate_accepts_a_saml_idp_certificate_bundle() {
     let bundle = format!("{}{}", certificate_pem("old"), certificate_pem("new"));
@@ -343,7 +306,6 @@ fn validate_accepts_a_saml_idp_certificate_bundle() {
     );
 }
 
-/// `VALID_CONFIG` with a cluster section whose `peer_address` is `addr`.
 fn config_with_peer_address(addr: &str) -> String {
     format!(
         "{VALID_CONFIG}cluster:\n  node_id: 1\n  experimental_opt_in: true\n  \
@@ -355,8 +317,6 @@ fn config_with_peer_address(addr: &str) -> String {
     )
 }
 
-/// The peer server binds `cluster.peer_address`. A host name used to pass
-/// `config validate`, and then the node served without its peer server.
 #[test]
 fn validate_returns_1_for_a_host_name_peer_address() {
     let output = run_validate(&config_with_peer_address("hearth-1.internal:8421"));
@@ -368,8 +328,6 @@ fn validate_returns_1_for_a_host_name_peer_address() {
     );
 }
 
-/// Control: an IP address and port validate, and a peer's `address` may
-/// still be a host name (it is dialled, not bound).
 #[test]
 fn validate_accepts_an_ip_peer_address() {
     let output = run_validate(&config_with_peer_address("10.0.0.1:8421"));
@@ -380,8 +338,6 @@ fn validate_accepts_an_ip_peer_address() {
     );
 }
 
-/// `VALID_CONFIG` with a valid cluster section and
-/// `read_lag_threshold_ms: threshold_ms`.
 fn config_with_read_lag_threshold(threshold_ms: u64) -> String {
     format!(
         "{}  read_lag_threshold_ms: {threshold_ms}\n",
@@ -389,12 +345,6 @@ fn config_with_read_lag_threshold(threshold_ms: u64) -> String {
     )
 }
 
-/// cluster-read-fencing 1.5 and #957 (R2): a follower dates each contact
-/// from its own clock as the leader echoes it. openraft 0.9 sends an idle
-/// follower a heartbeat once per tick, every 375 ms (1.5 x the 250 ms
-/// heartbeat setting), and a lost answer leaves the leader echoing the one
-/// before it: one contact must last three ticks (1125 ms) plus a margin, so
-/// validation refuses a threshold below 1250 ms.
 #[test]
 fn validate_returns_1_for_a_read_lag_threshold_below_three_ticks_and_a_margin() {
     let output = run_validate(&config_with_read_lag_threshold(1249));
@@ -406,7 +356,6 @@ fn validate_returns_1_for_a_read_lag_threshold_below_three_ticks_and_a_margin() 
     );
 }
 
-/// The former floors, 500 ms and 1000 ms, are refused too.
 #[test]
 fn validate_returns_1_for_the_former_floors() {
     for former in [500, 1000] {
@@ -420,7 +369,6 @@ fn validate_returns_1_for_the_former_floors() {
     }
 }
 
-/// Control: the floor itself (the default) validates.
 #[test]
 fn validate_accepts_a_read_lag_threshold_at_the_floor() {
     let output = run_validate(&config_with_read_lag_threshold(1250));
@@ -431,9 +379,6 @@ fn validate_accepts_a_read_lag_threshold_at_the_floor() {
     );
 }
 
-/// `VALID_CONFIG` with the cluster section of node 4, which joins an
-/// existing cluster (`cluster.join_existing: true`), and `peers` as given
-/// (YAML list entries, or empty for none).
 fn config_joining_with_peers(peers: &str) -> String {
     format!(
         "{VALID_CONFIG}cluster:\n  node_id: 4\n  experimental_opt_in: true\n  \
@@ -444,10 +389,6 @@ fn config_joining_with_peers(peers: &str) -> String {
     )
 }
 
-/// cluster-membership-changes 3.4 (design decision 4): a node that joins an
-/// existing cluster takes its membership from the leader, so
-/// `cluster.join_existing: true` with no `peers` validates, with no warning
-/// about the two keys.
 #[test]
 fn validate_accepts_join_existing_with_empty_peers() {
     let output = run_validate(&config_joining_with_peers(""));
@@ -463,8 +404,6 @@ fn validate_accepts_join_existing_with_empty_peers() {
     );
 }
 
-/// 3.4: a joining node does not read `cluster.peers`, so `config validate`
-/// still passes with both keys set but warns, naming both.
 #[test]
 fn validate_warns_when_join_existing_and_peers_are_both_set() {
     let output = run_validate(&config_joining_with_peers(
@@ -481,8 +420,6 @@ fn validate_warns_when_join_existing_and_peers_are_both_set() {
         "the warning names both keys: {stdout}"
     );
 }
-
-// === hearth config example ===
 
 #[test]
 fn example_output_is_valid_yaml() {
@@ -502,7 +439,6 @@ fn example_output_is_valid_yaml() {
         "hearth config example should produce output"
     );
 
-    // The example YAML must parse successfully.
     let parsed: serde_norway::Value =
         serde_norway::from_str(&stdout).expect("example output must be valid YAML");
     assert!(
@@ -551,22 +487,15 @@ fn example_output_file_option_writes_file() {
     let content = std::fs::read_to_string(&out_path).expect("output file should exist");
     assert!(!content.is_empty(), "output file should not be empty");
 
-    // The written file must also parse as valid YAML.
     serde_norway::from_str::<serde_norway::Value>(&content)
         .expect("written example must be valid YAML");
 }
 
-/// HEA-2166: the generated example is a *starting point*, not a production
-/// config. `config validate` applies production rules, so the example must
-/// FAIL until the operator supplies a key-encryption key and TLS — and the
-/// report must name each gap with its remediation. A silently-valid example
-/// is how plaintext-key deployments happened in the first place.
 #[test]
 fn example_written_config_fails_validate_naming_production_gaps() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("hearth.yaml");
 
-    // Generate the example
     Command::new(hearth_bin())
         .args([
             "config",

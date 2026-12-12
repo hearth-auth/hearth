@@ -1,18 +1,3 @@
-//! GA audit 2026-09-28 B6 — one unauthenticated client could use every
-//! connection slot.
-//!
-//! The probe: 1100 sockets each sent `GET /health HTTP/1.1\r\nHost: x\r\n` and
-//! never finished the headers. `/health` then timed out, and after 40 s the
-//! server had closed 0 of the 1100. Neither accept loop set a header-read
-//! timeout, the TLS loop awaited the handshake with no deadline while holding
-//! an admission permit, and nothing capped connections per client address.
-//!
-//! Each test drives the real accept loops (`serve_router_on` for plaintext,
-//! `serve_tls_router` for TLS) with short limits so the suite stays fast.
-//! The attacker connects from `127.0.0.1`; the well-behaved client binds
-//! `127.0.0.2` (Linux routes all of `127.0.0.0/8` to loopback) so the per-address
-//! cap can tell them apart.
-
 #[path = "common/poll.rs"]
 mod poll;
 
@@ -26,34 +11,22 @@ use hearth::protocol::http::limits::{init_server_limits, ServerLimits};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
-/// Budget for a request's headers (and a new connection's first bytes).
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Budget for a TLS handshake.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Connections one address may hold.
 const PER_IP_CAP: u32 = 8;
 
-/// Total connection slots, deliberately small so the attack fills them.
 const MAX_CONNECTIONS: u32 = 16;
 
-/// The attacker's address.
 const ATTACKER: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-/// A well-behaved client's address.
 const CLIENT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
-/// The `server.trusted_proxies` entry: a CIDR range, as an operator fronting
-/// Hearth with rescheduled ingress pods writes it.
 const TRUSTED_PROXY_RANGE: &str = "127.0.1.0/24";
 
-/// An address inside [`TRUSTED_PROXY_RANGE`] — exempt from the per-address
-/// cap, though it is not listed individually.
 const TRUSTED_PROXY: Ipv4Addr = Ipv4Addr::new(127, 0, 1, 9);
 
-/// Installs the limits every test in this binary shares (the limits are a
-/// process-global `OnceLock`; nextest runs one process per test).
 fn install_limits() {
     let _ = init_server_limits(ServerLimits {
         max_connections: MAX_CONNECTIONS,
@@ -84,7 +57,6 @@ async fn spawn_plaintext() -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
     (addr, tx)
 }
 
-/// Opens a TCP connection to `addr` from the loopback address `from`.
 async fn connect_from(from: Ipv4Addr, addr: SocketAddr) -> TcpStream {
     let socket = TcpSocket::new_v4().expect("socket");
     socket
@@ -93,7 +65,6 @@ async fn connect_from(from: Ipv4Addr, addr: SocketAddr) -> TcpStream {
     socket.connect(addr).await.expect("connect")
 }
 
-/// Sends a complete `GET /health` on `sock` and returns the status line.
 async fn get_health(sock: &mut TcpStream) -> String {
     sock.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .await
@@ -117,25 +88,15 @@ fn closed_by_server(sock: &TcpStream) -> bool {
     }
 }
 
-/// Waits until the server closes `sock` and returns how long that took, or
-/// `None` if it was still open after `ceiling`.
 async fn time_until_closed(sock: &mut TcpStream, ceiling: Duration) -> Option<Duration> {
     let started = Instant::now();
     let mut sink = Vec::new();
     match tokio::time::timeout(ceiling, sock.read_to_end(&mut sink)).await {
-        // EOF or a reset: either way the server let go of the connection.
         Ok(_) => Some(started.elapsed()),
         Err(_elapsed) => None,
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Starvation — the audit's probe
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Many unfinished requests from one address must not stop a different client
-/// from being served — and it must be served at once, not only after the
-/// attacker's connections time out.
 #[tokio::test]
 async fn unfinished_requests_from_one_address_cannot_starve_another_client() {
     install_limits();
@@ -144,7 +105,6 @@ async fn unfinished_requests_from_one_address_cannot_starve_another_client() {
     let mut attacker = Vec::new();
     for _ in 0..(MAX_CONNECTIONS * 4) {
         let mut sock = connect_from(ATTACKER, addr).await;
-        // Never finished: no blank line ends the header block.
         let _ = sock.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n").await;
         attacker.push(sock);
     }
@@ -186,12 +146,6 @@ async fn unfinished_requests_from_one_address_cannot_starve_another_client() {
     drop(attacker);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Stalled connections are closed
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A connection whose request headers never finish is closed once
-/// `operational.header_read_timeout_secs` passes.
 #[tokio::test]
 async fn a_connection_with_unfinished_headers_is_closed_after_the_header_timeout() {
     install_limits();
@@ -214,9 +168,6 @@ async fn a_connection_with_unfinished_headers_is_closed_after_the_header_timeout
     );
 }
 
-/// A connection that sends nothing at all is closed too. hyper's automatic
-/// HTTP/1-vs-HTTP/2 detection waits for the first bytes with no timeout of its
-/// own, so the header-read timeout alone would not reach it.
 #[tokio::test]
 async fn a_silent_connection_is_closed_after_the_header_timeout() {
     install_limits();
@@ -232,8 +183,6 @@ async fn a_silent_connection_is_closed_after_the_header_timeout() {
     );
 }
 
-/// A connection that stalls part-way through the HTTP/2 client preface keeps
-/// protocol detection waiting; it must be closed as well.
 #[tokio::test]
 async fn a_connection_stalled_inside_the_http2_preface_is_closed() {
     install_limits();
@@ -251,18 +200,11 @@ async fn a_connection_stalled_inside_the_http2_preface_is_closed() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Per-address cap
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// One address gets `max_connections_per_ip` connections; the next is refused
-/// at once. A trusted proxy — which carries every client behind it — is exempt.
 #[tokio::test]
 async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxies() {
     install_limits();
     let (addr, _shutdown) = spawn_plaintext().await;
 
-    // Fill the attacker's allowance with live keep-alive connections.
     let mut held = Vec::new();
     for i in 0..PER_IP_CAP {
         let mut sock = connect_from(ATTACKER, addr).await;
@@ -283,7 +225,6 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
         PER_IP_CAP + 1
     );
 
-    // The trusted proxy may exceed the per-address allowance.
     let mut proxied = Vec::new();
     for i in 0..(PER_IP_CAP + 2) {
         let mut sock = connect_from(TRUSTED_PROXY, addr).await;
@@ -297,11 +238,6 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
     drop((held, proxied));
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TLS handshake deadline
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Generates a self-signed server cert + key under `dir`.
 fn generate_server_cert(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let key_pair = rcgen::KeyPair::generate().expect("keygen");
     let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("params");
@@ -313,10 +249,6 @@ fn generate_server_cert(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) 
     (cert_path, key_path)
 }
 
-/// A client that opens a TCP connection to the HTTPS listener and never sends
-/// a `ClientHello` must be dropped once the handshake deadline passes. Before
-/// the fix the accept loop took an admission permit and then awaited the
-/// handshake with no deadline, so each such socket held a slot forever.
 #[tokio::test]
 async fn a_stalled_tls_handshake_is_closed_after_the_handshake_timeout() {
     install_limits();

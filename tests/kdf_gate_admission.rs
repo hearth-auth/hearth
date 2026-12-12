@@ -1,19 +1,3 @@
-//! Regression test for HEA-1891 / HEA-1889 Finding 3.
-//!
-//! R1 (HEA-1887) introduced a bounded KDF admission gate but wired it to only
-//! the three login handlers. Every *other* Argon2id caller — self-service
-//! registration, password-reset confirm, account change-password, MFA step-up,
-//! and the REST `create_user` paths — stayed ungated, so a flood on the
-//! unauthenticated `/ui/register` (or `/ui/reset-password`) endpoint could
-//! independently oversubscribe the blocking pool and re-introduce the
-//! `offered × 19 MiB` memory blowup the gate exists to prevent.
-//!
-//! This test pins the fix: with the shared process-global gate saturated,
-//! a registration and a reset-confirm submission are **shed** with
-//! `503 + Retry-After` — proving those paths now share the one permit pool with
-//! login. It also proves the shed is gate-specific: once the permit frees, the
-//! same registration submission is no longer a 503.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,14 +105,8 @@ async fn post_form(app: &axum::Router, path: &str, body: &str) -> (StatusCode, H
     (resp.status(), resp.headers().clone())
 }
 
-/// Saturating the shared KDF gate sheds registration and reset-confirm
-/// submissions with `503 + Retry-After`, and the shed lifts once the permit
-/// frees — proving both paths route through the same admission bound as login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
-    // Install a 1-permit gate BEFORE anything touches `gate()`. First call wins
-    // the process-global OnceLock; nextest isolates this test in its own process
-    // so the tiny bound is deterministic.
     let installed = hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
@@ -141,9 +119,6 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
 
     let app = build_rig();
 
-    // Hold the sole permit for the duration of the probes. The signal fires from
-    // *inside* the gated closure, i.e. after the permit is already acquired, so
-    // once we receive it the gate is provably saturated.
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let holder = tokio::spawn(async move {
@@ -156,7 +131,6 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
     });
     rx.await.expect("holder acquired the only permit");
 
-    // Registration submission (unauthenticated, the priority hole) must shed.
     let reg_body =
         "email=flood@example.test&password=correcthorsebattery&password_confirm=correcthorsebattery";
     let (reg_status, reg_headers) = post_form(&app, "/ui/register", reg_body).await;
@@ -170,9 +144,6 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
         "shed registration must carry a Retry-After header"
     );
 
-    // Reset-confirm submission must also shed through the same gate. The
-    // token rides in the link-token cookie and the form carries its binding
-    // (GA audit L18); both are checked before the gate.
     let binding =
         web::link_token::link_binding(&CookieSecret::from_bytes(COOKIE_SECRET), "whatever-token");
     let reset_body = format!(
@@ -198,8 +169,6 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
         "reset-confirm must be shed by the saturated KDF gate"
     );
 
-    // Release the permit and confirm the shed was gate-specific: the *same*
-    // registration submission is no longer a 503 once capacity is available.
     drop(release);
     holder.await.expect("holder task joins");
     let (reg_status_free, _) = post_form(&app, "/ui/register", reg_body).await;

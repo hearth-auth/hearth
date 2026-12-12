@@ -1,17 +1,3 @@
-//! RFC 8693 token-exchange targets come from the realm's YAML
-//! `protected_resources`.
-//!
-//! GA audit M8 limited an exchange's `audience` / `resource` to an audience
-//! the subject token already carries or the `resource_uri` of a protected
-//! resource in the realm's identity registry. Nothing populated that
-//! registry: YAML `protected_resources` fed only the RBAC scope bundles, and
-//! there is no admin write API. So over the wire an exchange could only
-//! narrow.
-//!
-//! Reconcile now mirrors the YAML entries into the registry at startup and
-//! on every config reload, keyed by `resource_uri`: an entry added to YAML
-//! becomes an allowed target, and an entry removed from YAML stops being one.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -31,8 +17,6 @@ const RS: &str = "https://rs.example.com/api";
 const RS2: &str = "https://mcp.example.com";
 const UNLISTED: &str = "https://unlisted.example.com/api";
 
-/// A `hearth.yaml` holding one realm whose `protected_resources` lists
-/// `uris` (none → the key is omitted entirely).
 fn config(uris: &[&str]) -> Config {
     let resources = if uris.is_empty() {
         String::new()
@@ -95,7 +79,6 @@ fn client(h: &common::TestHarness, realm: &RealmId) -> ClientId {
 }
 
 fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    // The scope registry refuses a scope the realm does not define.
     h.declare_scopes(realm, &["read"]);
     let user = h
         .identity()
@@ -127,7 +110,6 @@ fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
         .to_string()
 }
 
-/// Which request parameter carries the target.
 #[derive(Clone, Copy, Debug)]
 enum Target {
     Audience,
@@ -190,8 +172,6 @@ fn assert_exchange_targets(
     );
 }
 
-/// The full lifecycle for one request parameter: listed → allowed, unlisted →
-/// `invalid_target`, removed from YAML and reconciled → `invalid_target`.
 async fn yaml_lifecycle(via: Target) {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = reconcile(&h, &[RS, RS2]);
@@ -204,7 +184,6 @@ async fn yaml_lifecycle(via: Target) {
         "an audience absent from YAML",
     );
 
-    // Drop RS from YAML and reload: it stops being a target, RS2 stays one.
     reconcile(&h, &[RS2]);
     assert_invalid_target(
         exchange(&h, &realm, &c, via, RS),
@@ -212,7 +191,6 @@ async fn yaml_lifecycle(via: Target) {
     );
     assert_exchange_targets(&h, &realm, &c, via, RS2);
 
-    // Drop the whole `protected_resources` key: nothing is a target.
     reconcile(&h, &[]);
     assert_invalid_target(
         exchange(&h, &realm, &c, via, RS2),
@@ -230,9 +208,6 @@ async fn resource_indicator_follows_yaml_protected_resources() {
     yaml_lifecycle(Target::Resource).await;
 }
 
-/// YAML is the registry's only source of truth: reconcile leaves exactly the
-/// declared `resource_uri`s, removing anything registered another way, and is
-/// idempotent.
 #[tokio::test]
 async fn registry_mirrors_yaml_exactly() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -266,7 +241,6 @@ async fn registry_mirrors_yaml_exactly() {
         .unwrap()
         .id;
 
-    // A second pass with the same YAML changes nothing: same records, same ids.
     reconcile(&h, &[RS, RS2]);
     assert_eq!(
         registered_uris(&h, &realm),
@@ -283,7 +257,6 @@ async fn registry_mirrors_yaml_exactly() {
     assert_eq!(rs_after.display_name, format!("RS {RS}"));
 }
 
-/// A changed `display_name` or scope bundle list updates the record in place.
 #[tokio::test]
 async fn a_changed_yaml_entry_updates_the_record() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -317,9 +290,6 @@ fn declared(uri: &str) -> RegisterProtectedResourceRequest {
     }
 }
 
-/// The engine validates the whole declared set before writing: a duplicate or
-/// malformed entry is refused and the registry is left exactly as it was
-/// (neither the valid new entry is added nor the undeclared one removed).
 #[tokio::test]
 async fn an_invalid_declared_set_changes_nothing() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -342,8 +312,6 @@ async fn an_invalid_declared_set_changes_nothing() {
     }
 }
 
-/// The single-register call applies the same URI rule, so a value the YAML
-/// path refuses cannot enter the registry another way.
 #[tokio::test]
 async fn register_refuses_a_fragment_or_padded_resource_uri() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -364,11 +332,8 @@ async fn register_refuses_a_fragment_or_padded_resource_uri() {
     assert_eq!(registered_uris(&h, &realm), Vec::<String>::new());
 }
 
-// ── One URI rule for the exchange allowlist and RBAC ─────────────────────────
-
 const PERM: &str = "tools.invoke";
 const BUNDLE: &str = "mcp:tools:invoke";
-/// The canonical form of every spelling in `SPELLINGS`.
 const CANON: &str = "https://mcp.example.com/api";
 const SPELLINGS: [&str; 4] = [
     "https://mcp.example.com/api",
@@ -376,7 +341,6 @@ const SPELLINGS: [&str; 4] = [
     "HTTPS://MCP.Example.COM:443/api",
     "https://mcp.EXAMPLE.com:443/api/",
 ];
-/// URIs that differ from `CANON` in something canonicalization keeps.
 const DIFFERENT: [&str; 4] = [
     "https://mcp.example.com/other",
     "https://mcp.example.com/API",
@@ -384,8 +348,6 @@ const DIFFERENT: [&str; 4] = [
     "https://mcp.example.com:8443/api",
 ];
 
-/// Realm YAML declaring `tools.invoke` and, per `uri`, a protected resource
-/// whose `mcp:tools:invoke` bundle grants it (none → no `protected_resources`).
 fn bundle_config(uris: &[&str]) -> Config {
     let mut yaml = format!(
         "auth:\n  mfa_required: false\nrealms:\n  {REALM}:\n    session_ttl: \"12h\"\n    \
@@ -445,9 +407,6 @@ fn user_with_bundle_permission(h: &common::TestHarness, realm: &RealmId) -> hear
     user.id().clone()
 }
 
-/// Whether RBAC grants `mcp:tools:invoke` to a third-party client for a token
-/// bound to `resource` — i.e. whether its resource scope lookup finds the
-/// YAML bundle under that spelling.
 fn rbac_grants_bundle(
     h: &common::TestHarness,
     realm: &RealmId,
@@ -478,9 +437,6 @@ fn rbac_grants_bundle(
     }
 }
 
-/// Every spelling of one URI is the same resource to BOTH layers — the
-/// token-exchange allowlist and RBAC's resource scope lookup — and a URI that
-/// differs in scheme, port, path or path case is a different resource to both.
 #[tokio::test]
 async fn spelling_variants_match_in_both_layers() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -519,9 +475,6 @@ async fn spelling_variants_match_in_both_layers() {
     }
 }
 
-/// RBAC's resource scope bundles mirror YAML exactly, like the registry: a
-/// bundle dropped from a listed resource, a resource dropped from the list,
-/// and an emptied list all remove the bundles.
 #[tokio::test]
 async fn rbac_resource_bundles_follow_yaml() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -530,26 +483,21 @@ async fn rbac_resource_bundles_follow_yaml() {
     assert!(rbac_grants_bundle(&h, &realm, &user, RS));
     assert!(rbac_grants_bundle(&h, &realm, &user, RS2));
 
-    // RS dropped from YAML: its bundles go, RS2's stay.
     reconcile_config(&h, &bundle_config(&[RS2]));
     assert!(!rbac_grants_bundle(&h, &realm, &user, RS), "RS removed");
     assert!(rbac_grants_bundle(&h, &realm, &user, RS2), "RS2 kept");
 
-    // RS2 still listed but without its bundle.
     reconcile_config(&h, &config(&[RS2]));
     assert!(
         !rbac_grants_bundle(&h, &realm, &user, RS2),
         "bundle removed"
     );
 
-    // Back, then the whole key removed.
     reconcile_config(&h, &bundle_config(&[RS2]));
     assert!(rbac_grants_bundle(&h, &realm, &user, RS2), "re-added");
     reconcile_config(&h, &bundle_config(&[]));
     assert!(!rbac_grants_bundle(&h, &realm, &user, RS2), "list emptied");
 }
-
-// ── Removing a resource stops its tokens (openspec/specs/mcp-authorization/spec.md) ────────────────
 
 fn resource_bound_pair(
     h: &common::TestHarness,
@@ -577,8 +525,6 @@ fn resource_bound_pair(
             user.id(),
             session.id(),
             &TokenIssuanceContext {
-                // Under a resource only that resource's bundles and the OIDC
-                // scopes are legal; these resources define no bundle.
                 granted_scopes: std::iter::once("openid".to_string()).collect(),
                 resource: resource.map(|r| hearth::core::Uri::try_from(r.to_string()).unwrap()),
                 ..TokenIssuanceContext::default()
@@ -601,9 +547,6 @@ fn introspect_active(h: &common::TestHarness, realm: &RealmId, token: &str) -> b
         .active
 }
 
-/// Every token whose `aud` names a resource removed from YAML stops
-/// validating and introspects inactive at once, and its refresh token stops
-/// rotating; tokens for other resources and for Hearth alone are untouched.
 #[tokio::test]
 async fn removing_a_resource_stops_its_tokens() {
     let h = common::TestHarness::in_process().await.unwrap();

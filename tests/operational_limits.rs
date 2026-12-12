@@ -1,16 +1,3 @@
-//! Tasks 22.5 and 22.12 — `operational.*` and `security.http2.*` reach both listeners.
-//!
-//! Before this, `operational.request_timeout_secs`, `operational.max_connections`
-//! and `operational.queue_depth` parsed, validated, and were read by nothing: a
-//! 38-second socket transcript ran to completion against a configured 5-second
-//! timeout (audit 2026-08-28 §4.4#3). `security.http2.*` had the same shape,
-//! and the compiled-in caps that stood in for it were applied on the TLS accept
-//! loop only, leaving the plaintext listener with no `MAX_CONCURRENT_STREAMS`
-//! at all (§4.12#20).
-//!
-//! Each test drives the real `serve_router` plaintext path — the listener
-//! `main.rs` uses when no TLS certificate is configured.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,16 +6,10 @@ use hearth::protocol::http::limits::{init_server_limits, ServerLimits};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Distinctive value so a passing assertion cannot be hyper's own default.
 const TEST_MAX_CONCURRENT_STREAMS: u32 = 7;
 
-/// Short enough to keep the suite fast, long enough not to be flaky.
 const TEST_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Installs the limits both tests in this binary share.
-///
-/// `init_server_limits` is a process-global `OnceLock` and nextest runs one
-/// process per test binary, so the two tests below must agree on one value.
 fn install_limits() {
     let _ = init_server_limits(ServerLimits {
         request_timeout: TEST_REQUEST_TIMEOUT,
@@ -40,7 +21,6 @@ fn install_limits() {
     });
 }
 
-/// Serves `app` on an ephemeral port and returns its address plus a shutdown.
 async fn spawn_plaintext(
     app: axum::Router,
 ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
@@ -56,14 +36,6 @@ async fn spawn_plaintext(
     (addr, tx)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 22.5 — operational.request_timeout_secs is enforced
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A handler that never completes must be cut off at the configured deadline.
-///
-/// The handler parks on a `oneshot` that is never sent rather than sleeping, so
-/// the test measures the server's deadline and not a hard-coded delay.
 #[tokio::test]
 async fn a_handler_that_never_returns_is_cut_off_at_the_configured_timeout() {
     install_limits();
@@ -93,8 +65,6 @@ async fn a_handler_that_never_returns_is_cut_off_at_the_configured_timeout() {
         .expect("write request");
 
     let mut response = Vec::new();
-    // The whole exchange must finish well inside a generous ceiling; without
-    // the fix this read blocks until the ceiling and the test fails on it.
     let read =
         tokio::time::timeout(TEST_REQUEST_TIMEOUT * 5, sock.read_to_end(&mut response)).await;
     let elapsed = started.elapsed();
@@ -117,23 +87,10 @@ async fn a_handler_that_never_returns_is_cut_off_at_the_configured_timeout() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 22.12 — security.http2.* reaches the PLAINTEXT listener
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// The client half of the HTTP/2 connection preface (RFC 9113 §3.4).
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-/// `SETTINGS_MAX_CONCURRENT_STREAMS` (RFC 9113 §6.5.2).
 const SETTINGS_MAX_CONCURRENT_STREAMS: u16 = 0x3;
 
-/// The plaintext listener must advertise the configured stream cap.
-///
-/// Read directly off the wire: connect with prior-knowledge h2c, send the
-/// client preface, and parse the server's first `SETTINGS` frame. Before the
-/// fix `serve_router` handed the connection to `axum::serve`, which applies no
-/// HTTP/2 configuration at all — the parameter is simply absent and this test
-/// fails on the lookup.
 #[tokio::test]
 async fn the_plaintext_listener_advertises_the_configured_http2_stream_cap() {
     install_limits();
@@ -143,7 +100,6 @@ async fn the_plaintext_listener_advertises_the_configured_http2_stream_cap() {
 
     let mut sock = TcpStream::connect(addr).await.expect("connect");
     sock.write_all(H2_PREFACE).await.expect("write preface");
-    // The client's own (empty) SETTINGS frame completes the preface.
     sock.write_all(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0])
         .await
         .expect("write client settings");
@@ -168,7 +124,6 @@ async fn the_plaintext_listener_advertises_the_configured_http2_stream_cap() {
     );
 }
 
-/// Reads frames until a `SETTINGS` frame arrives and returns its parameters.
 async fn read_server_settings(sock: &mut TcpStream) -> std::io::Result<Vec<(u16, u32)>> {
     loop {
         let mut header = [0_u8; 9];
@@ -182,7 +137,6 @@ async fn read_server_settings(sock: &mut TcpStream) -> std::io::Result<Vec<(u16,
             sock.read_exact(&mut payload).await?;
         }
 
-        // 0x4 = SETTINGS; flag 0x1 = ACK, which carries no parameters.
         if frame_type == 0x4 && flags & 0x1 == 0 {
             let mut params = Vec::new();
             for chunk in payload.as_chunks::<6>().0 {

@@ -1,12 +1,3 @@
-//! Supplementary integration tests for Required Actions AC-1 through AC-8.
-//!
-//! Covers gaps not addressed by the per-feature test files:
-//!
-//! - AC-3: Skippability — completing the second action first does not bypass the first
-//! - AC-4: userId mismatch — tampered RA token sub is rejected via signature verification
-//! - AC-6: Admin-assigned action causes intercept on next OIDC login
-//! - AC-8: Audit events — RequiredActionCompleted and RequiredActionAutoCleared
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -28,8 +19,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [11u8; 32];
 
-/// Appends the `_csrf` form token a `/required-action/*` page embeds for the RA
-/// session cookie `ra_token` (bound to the cookie, not a `/ui` CSRF cookie).
 fn with_ra_csrf(ra_token: &str, body: impl std::fmt::Display) -> String {
     let token = hearth::protocol::web::required_action::ra_form_token_for(
         &hearth::protocol::web::CookieSecret::from_bytes(COOKIE_SECRET),
@@ -38,8 +27,6 @@ fn with_ra_csrf(ra_token: &str, body: impl std::fmt::Display) -> String {
     format!("{body}&_csrf={token}")
 }
 
-/// The confirmation page's POST body for the stashed link `token`
-/// (GA audit L18).
 fn link_binding_body(token: &str) -> String {
     format!(
         "link_binding={}",
@@ -251,8 +238,6 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Where the browser goes next: the `Location` of a redirect, or the target
-/// of a continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location_of(resp: &axum::response::Response) -> Option<String> {
     let value = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION).map(str::to_string).or_else(|| {
@@ -262,9 +247,6 @@ fn location_of(resp: &axum::response::Response) -> Option<String> {
     })
 }
 
-/// Asserts `resp` is the continue page a sign-in form POST ends on
-/// (`form-action-safe-sign-in`): `200` with a `Refresh: 0;url=…` header and no
-/// `Location`.
 fn assert_continue_page(resp: &axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -296,13 +278,6 @@ fn ra_cookie_value(resp: &axum::response::Response) -> Option<String> {
     None
 }
 
-// ==========================================================================
-// AC-3: Neither action is skippable
-// ==========================================================================
-
-/// With VERIFY_EMAIL (priority 1) and UPDATE_PASSWORD (priority 2) both pending,
-/// a user who bypasses the redirect and POSTs directly to UPDATE_PASSWORD must
-/// still be sent to VERIFY_EMAIL afterward — the first action cannot be skipped.
 #[tokio::test]
 async fn completing_second_action_first_does_not_skip_first_action() {
     let rig = build_rig(vec![]);
@@ -312,7 +287,6 @@ async fn completing_second_action_first_does_not_skip_first_action() {
         vec![RequiredAction::VerifyEmail, RequiredAction::UpdatePassword],
     );
 
-    // Authorize → intercepted at VERIFY_EMAIL (lower priority number = first).
     let resp = rig
         .app
         .clone()
@@ -334,9 +308,6 @@ async fn completing_second_action_first_does_not_skip_first_action() {
     );
     let ra_token = ra_cookie_value(&resp).expect("RA token from intercept");
 
-    // Attempt to skip VERIFY_EMAIL by posting directly to UPDATE_PASSWORD.
-    // The RA token carries both actions; the handler processes UPDATE_PASSWORD
-    // but must return the user to VERIFY_EMAIL (not issue the auth code).
     let resp2 = rig
         .app
         .clone()
@@ -370,13 +341,6 @@ async fn completing_second_action_first_does_not_skip_first_action() {
     );
 }
 
-// ==========================================================================
-// AC-4: userId mismatch — tampered RA token rejected by signature check
-// ==========================================================================
-
-/// Changing the `sub` field in the RA JWT payload without re-signing produces
-/// an invalid Ed25519 signature.  The handler must reject the tampered token
-/// with HTTP 400.  This covers the AC-4 "userId mismatch is rejected" requirement.
 #[tokio::test]
 async fn tampered_ra_token_sub_is_rejected() {
     let rig = build_rig(vec![]);
@@ -386,7 +350,6 @@ async fn tampered_ra_token_sub_is_rejected() {
         vec![RequiredAction::UpdatePassword],
     );
 
-    // Obtain a valid RA token via the authorize intercept.
     let resp = rig
         .app
         .clone()
@@ -403,8 +366,6 @@ async fn tampered_ra_token_sub_is_rejected() {
 
     let ra_token = ra_cookie_value(&resp).expect("RA token");
 
-    // Decode the payload, swap `sub` to a random UUID (different user), re-encode
-    // WITHOUT re-signing — this invalidates the Ed25519 signature over header.payload.
     let parts: Vec<&str> = ra_token.split('.').collect();
     assert_eq!(parts.len(), 3, "RA JWT must have three parts");
 
@@ -417,7 +378,6 @@ async fn tampered_ra_token_sub_is_rejected() {
     let tampered_payload =
         BASE64URL_NOPAD.encode(serde_json::to_vec(&claims).expect("re-encode").as_slice());
 
-    // Original header + tampered payload + original (now-invalid) signature.
     let tampered_token = format!("{}.{}.{}", parts[0], tampered_payload, parts[2]);
 
     let resp2 = rig
@@ -452,22 +412,13 @@ async fn tampered_ra_token_sub_is_rejected() {
     );
 }
 
-// ==========================================================================
-// AC-6: Admin-assigned action causes intercept on next OIDC login
-// ==========================================================================
-
-/// A user who had no required actions initially must be intercepted on their
-/// next OIDC authorization attempt after an admin assigns VERIFY_EMAIL.
-/// This is the end-to-end path for AC-6's "intercepted on next login" criterion.
 #[tokio::test]
 async fn admin_assigned_action_intercepted_on_next_oidc_authorize() {
     let rig = build_rig(vec![]);
 
-    // Create user with no required actions.
     let (user_id, ui_cookie) =
         create_user_with_required_actions(&rig, "no-action@example.com", vec![]);
 
-    // First authorize: no required actions → auth code issued.
     let resp = rig
         .app
         .clone()
@@ -487,7 +438,6 @@ async fn admin_assigned_action_intercepted_on_next_oidc_authorize() {
         "initial authorize (no RAs) must issue code; got: {loc}"
     );
 
-    // Admin assigns VERIFY_EMAIL (mirrors what PATCH /required-actions does).
     rig.identity
         .update_user(
             &rig.realm_id,
@@ -499,14 +449,12 @@ async fn admin_assigned_action_intercepted_on_next_oidc_authorize() {
         )
         .expect("assign required action");
 
-    // Create a new session (simulates user's next login).
     let new_session = rig
         .identity
         .create_session(&rig.realm_id, &user_id, &SessionContext::default())
         .expect("new session");
     let new_cookie = session_cookie(&rig.realm_id, new_session.id(), "csrf2");
 
-    // Next authorize must be intercepted.
     let resp2 = rig
         .app
         .clone()
@@ -537,13 +485,6 @@ async fn admin_assigned_action_intercepted_on_next_oidc_authorize() {
     );
 }
 
-// ==========================================================================
-// AC-8: RequiredActionCompleted audit event — UPDATE_PASSWORD
-// ==========================================================================
-
-/// Successfully completing UPDATE_PASSWORD must emit a RequiredActionCompleted
-/// audit event with `action_type = "UPDATE_PASSWORD"` and the correct user as
-/// the resource.
 #[tokio::test]
 async fn update_password_completion_emits_audit_event() {
     let rig = build_rig(vec![]);
@@ -553,7 +494,6 @@ async fn update_password_completion_emits_audit_event() {
         vec![RequiredAction::UpdatePassword],
     );
 
-    // Intercept.
     let resp = rig
         .app
         .clone()
@@ -569,7 +509,6 @@ async fn update_password_completion_emits_audit_event() {
         .expect("oneshot");
     let ra_token = ra_cookie_value(&resp).expect("RA token");
 
-    // Complete UPDATE_PASSWORD.
     rig.app
         .clone()
         .oneshot(
@@ -613,12 +552,6 @@ async fn update_password_completion_emits_audit_event() {
     );
 }
 
-// ==========================================================================
-// AC-8: RequiredActionCompleted audit event — VERIFY_EMAIL
-// ==========================================================================
-
-/// Clicking the verification link (GET /confirm) must emit RequiredActionCompleted
-/// with `action_type = "VERIFY_EMAIL"`.
 #[tokio::test]
 async fn verify_email_completion_emits_audit_event() {
     let rig = build_rig(vec![]);
@@ -628,7 +561,6 @@ async fn verify_email_completion_emits_audit_event() {
         vec![RequiredAction::VerifyEmail],
     );
 
-    // Intercept.
     let resp = rig
         .app
         .clone()
@@ -644,7 +576,6 @@ async fn verify_email_completion_emits_audit_event() {
         .expect("oneshot");
     let ra_token = ra_cookie_value(&resp).expect("RA token");
 
-    // Issue and consume a verification token.
     let ve_token = rig
         .identity
         .issue_email_verification_token(&rig.realm_id, &user_id)
@@ -656,8 +587,6 @@ async fn verify_email_completion_emits_audit_event() {
             Request::builder()
                 .method("POST")
                 .uri("/required-action/VERIFY_EMAIL/confirm")
-                // GA audit L18: the link's first GET moved the token into this
-                // cookie; only the confirmation page's POST spends it.
                 .header(
                     header::COOKIE,
                     format!("hearth_ra_session={ra_token}; hearth_link_token={ve_token}"),
@@ -692,23 +621,11 @@ async fn verify_email_completion_emits_audit_event() {
     );
 }
 
-// ==========================================================================
-// Security: cross-user VERIFY_EMAIL token substitution (HEA-815)
-// ==========================================================================
-
-/// Submitting User A's email-verification token inside User B's RA session must
-/// be rejected with HTTP 400, and User B's VERIFY_EMAIL action must remain pending.
-///
-/// Regression for FINDING-1 from security review HEA-810: the handler previously
-/// discarded the `verified_user_id` returned by `verify_email_token`, allowing
-/// User B to clear their own VERIFY_EMAIL required-action using a token minted for
-/// User A.
 #[tokio::test]
 #[allow(clippy::similar_names)]
 async fn cross_user_verify_email_token_is_rejected() {
     let rig = build_rig(vec![]);
 
-    // Create User A and User B, both with VERIFY_EMAIL pending.
     let (user_a_id, cookie_a) = create_user_with_required_actions(
         &rig,
         "user-a@example.com",
@@ -720,7 +637,6 @@ async fn cross_user_verify_email_token_is_rejected() {
         vec![RequiredAction::VerifyEmail],
     );
 
-    // Obtain RA session cookies by driving each user through the authorize intercept.
     let resp_a = rig
         .app
         .clone()
@@ -760,13 +676,11 @@ async fn cross_user_verify_email_token_is_rejected() {
     );
     let ra_token_b = ra_cookie_value(&resp_b).expect("User B RA token");
 
-    // Issue a verification token for User A only.
     let token_a = rig
         .identity
         .issue_email_verification_token(&rig.realm_id, &user_a_id)
         .expect("issue ve token for user A");
 
-    // Attack: submit User A's token using User B's RA session.
     let attack_resp = rig
         .app
         .clone()
@@ -774,8 +688,6 @@ async fn cross_user_verify_email_token_is_rejected() {
             Request::builder()
                 .method("POST")
                 .uri("/required-action/VERIFY_EMAIL/confirm")
-                // GA audit L18: the link's first GET moved the token into this
-                // cookie; only the confirmation page's POST spends it.
                 .header(
                     header::COOKIE,
                     format!("hearth_ra_session={ra_token_b}; hearth_link_token={token_a}"),
@@ -794,7 +706,6 @@ async fn cross_user_verify_email_token_is_rejected() {
         attack_resp.status()
     );
 
-    // User B's VERIFY_EMAIL action must still be present in the DB.
     let user_b = rig
         .identity
         .get_user(&rig.realm_id, &user_b_id)
@@ -807,7 +718,6 @@ async fn cross_user_verify_email_token_is_rejected() {
         "User B's VERIFY_EMAIL must NOT have been cleared by the cross-user attack"
     );
 
-    // User A's VERIFY_EMAIL must also still be pending (token was not consumed successfully).
     let user_a = rig
         .identity
         .get_user(&rig.realm_id, &user_a_id)
@@ -821,12 +731,6 @@ async fn cross_user_verify_email_token_is_rejected() {
     );
 }
 
-// ==========================================================================
-// AC-8: RequiredActionAutoCleared audit event
-// ==========================================================================
-
-/// When VERIFY_EMAIL is auto-cleared because the email is already verified in
-/// storage, a RequiredActionAutoCleared event must be emitted.
 #[tokio::test]
 async fn verify_email_auto_clear_emits_audit_event() {
     let rig = build_rig(vec![]);
@@ -836,8 +740,6 @@ async fn verify_email_auto_clear_emits_audit_event() {
         vec![RequiredAction::VerifyEmail],
     );
 
-    // Pre-verify the email (simulates migration: email_verified=true but
-    // VERIFY_EMAIL still in required_actions).
     let token = rig
         .identity
         .issue_email_verification_token(&rig.realm_id, &user_id)
@@ -846,7 +748,6 @@ async fn verify_email_auto_clear_emits_audit_event() {
         .verify_email_token(&rig.realm_id, &token)
         .expect("mark verified");
 
-    // Intercept (VERIFY_EMAIL still listed in required_actions).
     let resp = rig
         .app
         .clone()
@@ -862,7 +763,6 @@ async fn verify_email_auto_clear_emits_audit_event() {
         .expect("oneshot");
     let ra_token = ra_cookie_value(&resp).expect("RA token");
 
-    // GET /required-action/VERIFY_EMAIL — auto-clear fires (email already verified).
     rig.app
         .clone()
         .oneshot(

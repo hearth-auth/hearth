@@ -1,10 +1,3 @@
-//! #636: the `rbac_check` bench's `resolve_permissions` gate times the RBAC
-//! engine's `resolve_permissions` for the spec's typical user (5 roles,
-//! 10 groups, 30 permissions), not a bench-local JWT decode.
-//!
-//! The gate and this test share the fixture and the timed operation, so this
-//! test checks what the gate measures.
-
 #[path = "../benches/support/rbac_typical_user.rs"]
 mod typical_user;
 
@@ -33,14 +26,10 @@ fn the_gate_times_the_engine_resolution_of_the_typical_user() {
         "the spec's typical user"
     );
 
-    // The untimed write between samples does not change the user's answer.
     fixture.invalidate();
     assert_eq!(fixture.resolve(), resolved);
 }
 
-/// The gate in `benches/rbac_check.rs` builds the typical user and times its
-/// resolution. Before #636 it timed `do_jwt_lookup`, a base64 + JSON decode of
-/// a forged token that never reached the RBAC engine.
 #[test]
 fn the_resolve_permissions_gate_times_the_typical_user() {
     let bench = include_str!("../benches/rbac_check.rs");

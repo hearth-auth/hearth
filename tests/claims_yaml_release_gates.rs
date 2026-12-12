@@ -1,22 +1,8 @@
 #![allow(clippy::unwrap_used)]
-//! Claim release gates declared in `hearth.yaml` (audit 2026-08-28 §4.13#3).
-//!
-//! Two defects, one blast radius — a claim that reaches a third-party client
-//! when the operator believed it was gated:
-//!
-//! 1. A **misspelled** release gate (`first_party_onlyy`, `required_scope`)
-//!    was silently discarded. The mapping then carried the struct default —
-//!    `first_party_only: false`, no scope requirement — and the claim was
-//!    emitted to every client.
-//! 2. The documented **Tier-3 default** (`first_party_only: true` for custom
-//!    claim names) was not implemented. A custom mapper declared with no
-//!    gates at all released to third-party clients.
 
 use hearth::config::Config;
 use hearth::identity::claims_config::ClaimMapping;
 
-/// Production validation prerequisites, so these tests fail on the claim
-/// profile and nothing else.
 const PREAMBLE: &str = r#"
 oidc:
   issuer: "https://auth.example.com"
@@ -38,7 +24,6 @@ fn config_with_claims(mappings_yaml: &str) -> Result<Config, String> {
     Config::from_yaml_str(&yaml).map_err(|e| e.to_string())
 }
 
-/// Resolves the realm's effective claim profile the way startup does.
 fn effective_mappings(config: &Config) -> Vec<ClaimMapping> {
     let realms = config.realms.as_ref().expect("realms block");
     let realm = realms.get("acme").expect("acme realm");
@@ -50,8 +35,6 @@ fn effective_mappings(config: &Config) -> Vec<ClaimMapping> {
         .mappings
 }
 
-/// Runs the config and returns the refusal message, panicking if it parsed.
-/// Avoids `expect_err`, which would dump the whole `Config` on failure.
 fn claims_error(mappings_yaml: &str, why: &str) -> String {
     match config_with_claims(mappings_yaml) {
         Ok(_) => panic!("{why}"),
@@ -66,10 +49,6 @@ fn mapping<'a>(mappings: &'a [ClaimMapping], claim: &str) -> &'a ClaimMapping {
         .unwrap_or_else(|| panic!("no mapping for claim `{claim}`"))
 }
 
-// ── Misspelled release gates ──────────────────────────────────────────────
-
-/// A typo in `first_party_only` must not silently downgrade the gate to the
-/// permissive default.
 #[test]
 fn misspelled_first_party_only_is_refused() {
     let err = claims_error(
@@ -87,7 +66,6 @@ fn misspelled_first_party_only_is_refused() {
     );
 }
 
-/// Same for the other two gates.
 #[test]
 fn misspelled_required_scopes_is_refused() {
     let err = claims_error(
@@ -122,10 +100,6 @@ fn misspelled_allowed_clients_is_refused() {
     );
 }
 
-// ── Tier-3 default ────────────────────────────────────────────────────────
-
-/// A custom (Tier 3) claim declared with no release gates defaults to
-/// `first_party_only: true` — over-disclosure is opt-in.
 #[test]
 fn tier3_custom_claim_defaults_to_first_party_only() {
     let config = config_with_claims(
@@ -143,8 +117,6 @@ fn tier3_custom_claim_defaults_to_first_party_only() {
     );
 }
 
-/// The default is a default, not a lock: an operator who writes
-/// `first_party_only: false` gets what they asked for.
 #[test]
 fn explicit_first_party_only_false_is_honored() {
     let config = config_with_claims(
@@ -162,10 +134,6 @@ fn explicit_first_party_only_false_is_honored() {
     );
 }
 
-/// Overriding a claim that the built-in profile already ships inherits that
-/// mapping's gate rather than the Tier-3 default. `email` is released to
-/// third-party clients by default; overriding its source must not silently
-/// withdraw it.
 #[test]
 fn overriding_a_default_claim_inherits_its_gate() {
     let config = config_with_claims(
@@ -183,9 +151,6 @@ fn overriding_a_default_claim_inherits_its_gate() {
     );
 }
 
-/// The inheritance runs in the other direction too: `roles` is
-/// `first_party_only: true` in the built-in profile, so an override that
-/// declares no gate stays gated.
 #[test]
 fn overriding_roles_inherits_its_first_party_gate() {
     let config = config_with_claims(
@@ -203,8 +168,6 @@ fn overriding_roles_inherits_its_first_party_gate() {
     );
 }
 
-// ── `allowed_clients` names managed clients only ─────────────────────────────
-
 fn config_with_apps(apps_yaml: &str, mappings_yaml: &str) -> Result<Config, String> {
     let yaml = format!(
         "{PREAMBLE}realms:\n  acme:\n    applications:\n{apps_yaml}    claims:\n      mappings:\n{mappings_yaml}"
@@ -212,7 +175,6 @@ fn config_with_apps(apps_yaml: &str, mappings_yaml: &str) -> Result<Config, Stri
     Config::from_yaml_str(&yaml).map_err(|e| e.to_string())
 }
 
-/// Runs the realm through the startup path; returns the refusal text.
 fn realm_refusal(config: &Config) -> String {
     let realm = config
         .realms
@@ -236,7 +198,6 @@ const PORTAL_GATE: &str = "        - claim: portal_tier\n\
      \x20         allowed_clients:\n\
      \x20           - customer-portal\n";
 
-/// One managed client under `key`, with an optional explicit `slug`.
 fn app(key: &str, slug: Option<&str>) -> String {
     let slug = slug.map_or(String::new(), |s| format!("        slug: {s}\n"));
     format!(

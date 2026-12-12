@@ -1,13 +1,3 @@
-//! Every login path enforces pending required actions and the realm's network
-//! policy (GA audit 2026-09-28, findings M11 and M13).
-//!
-//! The password form ran the required-action gate and the realm's
-//! `cidr_policy` ("CIDRs permitted to authenticate"); the passkey login, the
-//! magic link (browser and `/token` grant) and the step-up MFA grant ran
-//! neither. An operator-forced password change could be walked around by
-//! signing in another way, and the network restriction held only for one
-//! form.
-
 mod common;
 
 #[path = "common/webauthn_helper.rs"]
@@ -33,8 +23,6 @@ fn password() -> String {
     ["policy", "paths", "horse", "staple"].join("-")
 }
 
-/// Denies the loopback range, which is where every request in these tests
-/// comes from (no `ConnectInfo`, so the peer is the loopback fallback).
 fn loopback_denied() -> RealmConfig {
     RealmConfig {
         cidr_policy: Some(CidrPolicy {
@@ -131,7 +119,6 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Enrols TOTP and returns the secret.
 fn enrol_totp(h: &common::TestHarness, realm: &RealmId, user: &User) -> String {
     let enrollment = h
         .identity()
@@ -260,8 +247,6 @@ async fn redeem_magic_link(
             Request::builder()
                 .method("POST")
                 .uri(format!("/ui/realms/{realm_name}/magic-link"))
-                // GA audit L18: the link's first GET moved the token into
-                // this cookie; the confirmation page's POST redeems it.
                 .header(
                     axum::http::header::COOKIE,
                     format!("hearth_link_token={}", minted.token()),
@@ -342,7 +327,6 @@ async fn step_up_grant(
     (status, body_text(response).await)
 }
 
-/// Runs the discoverable passkey login and returns the completion response.
 async fn passkey_login(
     h: &common::TestHarness,
     realm_name: &str,
@@ -394,9 +378,6 @@ async fn passkey_login(
     .expect("complete")
 }
 
-// ─── M11: pending required actions ──────────────────────────────────────────
-
-/// A passkey login must not walk around a pending password change.
 #[tokio::test]
 async fn passkey_login_enforces_pending_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -415,7 +396,6 @@ async fn passkey_login_enforces_pending_required_actions() {
     );
 }
 
-/// A magic link must not walk around a pending password change.
 #[tokio::test]
 async fn magic_link_redemption_enforces_pending_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -438,8 +418,6 @@ async fn magic_link_redemption_enforces_pending_required_actions() {
     );
 }
 
-/// The `/token` magic-link grant refuses a user with pending actions, as the
-/// password grant does.
 #[tokio::test]
 async fn magic_link_grant_enforces_pending_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -453,9 +431,6 @@ async fn magic_link_grant_enforces_pending_required_actions() {
     assert!(!text.contains("access_token"), "no tokens: {text}");
 }
 
-// ─── M13: the realm's network policy ────────────────────────────────────────
-
-/// The engine refuses a session from a denied network, whatever the path.
 #[tokio::test]
 async fn a_session_from_a_denied_network_is_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -484,9 +459,6 @@ async fn a_session_from_a_denied_network_is_refused() {
         .expect("an allowed network still gets one");
 }
 
-/// Deny is evaluated first, then allow: a deny exception carved out of an
-/// allowed range refuses its address, while the rest of the range still
-/// signs in and everything outside the allow list is refused.
 #[tokio::test]
 async fn a_deny_exception_inside_an_allowed_range_is_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -517,7 +489,6 @@ async fn a_deny_exception_inside_an_allowed_range_is_refused() {
     session_from("192.0.2.10").expect_err("outside the allow list");
 }
 
-/// The step-up grant from a denied network issues no tokens.
 #[tokio::test]
 async fn step_up_grant_from_a_denied_network_is_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -530,7 +501,6 @@ async fn step_up_grant_from_a_denied_network_is_refused() {
     assert!(!text.contains("access_token"), "no tokens: {text}");
 }
 
-/// A magic link redeemed from a denied network signs nobody in.
 #[tokio::test]
 async fn magic_link_from_a_denied_network_is_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -546,7 +516,6 @@ async fn magic_link_from_a_denied_network_is_refused() {
     assert!(!text.contains("access_token"), "no tokens: {text}");
 }
 
-/// A passkey login from a denied network signs nobody in.
 #[tokio::test]
 async fn passkey_login_from_a_denied_network_is_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");

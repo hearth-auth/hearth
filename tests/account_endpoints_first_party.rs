@@ -1,22 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 3 B-5 / D-6 / I-14 — account self-service and permission-gated
-//! realm feeds judge the client the bearer token was issued to.
-//!
-//! - **B-5** — `GET /oauth/consents`, `DELETE /oauth/consents/{client_id}`,
-//!   `GET /webauthn/credentials` and `DELETE /webauthn/credentials/{id}`
-//!   accepted ANY client's access token: a third-party app the user signed in
-//!   to listed the user's other apps, revoked the user's consent to them, and
-//!   stripped the user's passkeys. They now require a first-party token (a
-//!   third-party client may still revoke its OWN consent — "disconnect").
-//! - **D-6** — removing a passkey needed no step-up, unlike enrolling one or
-//!   disabling TOTP; a stolen access token stripped the phishing-resistant
-//!   factor. `DELETE /webauthn/credentials/{id}` now takes the same step-up
-//!   proof as enrolment.
-//! - **I-14** — the session-version feed and the DCR initial-access check read
-//!   `permissions` without the first-party-client gate the admin API applies,
-//!   so a realm whose claim profile released permissions to third-party
-//!   clients let a third-party token read the realm-wide feed and register
-//!   clients.
 
 mod common;
 
@@ -48,16 +30,11 @@ struct Fixture {
     h: common::TestHarness,
     realm: RealmId,
     user: UserId,
-    /// A first-party session token (no `client_id` claim).
     first_party: String,
-    /// The consented third-party client and a token issued to it.
     third_party_client: ClientId,
     third_party: String,
 }
 
-/// A realm whose claim profile releases `permissions` to every client and
-/// allows authenticated DCR, and a user holding the seeded `realm.admin`
-/// role (`hearth.admin`) with a password.
 async fn setup() -> Fixture {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h
@@ -181,7 +158,6 @@ impl Fixture {
                 session.id(),
                 &TokenIssuanceContext {
                     client_id: client.cloned(),
-                    // A third-party client must request at least one scope.
                     granted_scopes: std::iter::once("openid".to_string()).collect(),
                     ..TokenIssuanceContext::default()
                 },
@@ -224,7 +200,6 @@ impl Fixture {
         )
     }
 
-    /// Enrols a passkey for the user; returns its URL-safe credential id.
     fn enrol_passkey(&self) -> String {
         let authenticator = webauthn_helper::TestAuthenticator::new(RP_ID);
         let challenge = self
@@ -288,8 +263,6 @@ fn assert_forbidden(status: StatusCode, body: &serde_json::Value, what: &str) {
     );
 }
 
-// ── B-5: /oauth/consents ────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn consent_listing_refuses_a_third_party_clients_token() {
     let f = setup().await;
@@ -332,7 +305,6 @@ async fn a_third_party_client_cannot_revoke_the_users_consent_to_another_app() {
         "the other app's consent must survive"
     );
 
-    // Control: the user's first-party token revokes it.
     let (status, body) = f.call("DELETE", &uri, &f.first_party, None).await;
     assert!(
         status.is_success(),
@@ -341,8 +313,6 @@ async fn a_third_party_client_cannot_revoke_the_users_consent_to_another_app() {
     assert!(!f.has_consent(&other));
 }
 
-/// "Disconnect this app": a third-party client may still revoke the consent
-/// the user granted IT (the `examples/oauth-consent-flow` client does).
 #[tokio::test]
 async fn a_third_party_client_may_revoke_its_own_consent() {
     let f = setup().await;
@@ -367,8 +337,6 @@ async fn a_third_party_client_may_revoke_its_own_consent() {
     assert!(!f.has_consent(&f.third_party_client));
 }
 
-// ── B-5 + D-6: /webauthn/credentials ────────────────────────────────────────
-
 #[tokio::test]
 async fn passkey_listing_refuses_a_third_party_clients_token() {
     let f = setup().await;
@@ -385,7 +353,6 @@ async fn passkey_listing_refuses_a_third_party_clients_token() {
     assert_forbidden(status, &body, "GET /webauthn/credentials");
 }
 
-/// D-6: a stolen access token alone stripped the user's passkey.
 #[tokio::test]
 async fn passkey_removal_requires_a_step_up() {
     let f = setup().await;
@@ -446,8 +413,6 @@ async fn passkey_removal_refuses_a_third_party_clients_token() {
     assert_eq!(f.passkey_count(), 1);
 }
 
-// ── I-14: permission-gated realm feeds ──────────────────────────────────────
-
 #[tokio::test]
 async fn session_version_feed_refuses_a_third_party_clients_token() {
     let f = setup().await;
@@ -493,11 +458,6 @@ async fn dcr_initial_access_refuses_a_third_party_clients_token() {
     );
 }
 
-// ── Round 3: passkey enrolment is first-party only too ─────────────────────
-
-/// Enrolling a passkey added a credential to the user's account with a
-/// third-party app's token (the step-up still asked for the password, but a
-/// third-party app has no business driving the ceremony at all).
 #[tokio::test]
 async fn passkey_enrolment_refuses_a_third_party_clients_token() {
     let f = setup().await;

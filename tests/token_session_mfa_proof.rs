@@ -1,15 +1,3 @@
-//! A token session records the second factor the browser session behind it
-//! proved (GA audit round 3, D-7).
-//!
-//! Exchanging an authorization code (or polling an approved device code)
-//! opened the token's session with `MfaProof::Inherited`, whatever the browser
-//! session that authorized it had proved. `Inherited` satisfies every
-//! second-factor gate, so the JSON / gRPC `Authorize` check for a client or
-//! role that demands a second factor never fired for a code-flow token: a
-//! password-only or UV-less-passkey session was laundered into one that
-//! "proved" a factor. The code and the device approval now carry the
-//! authorizing session's proof into the token session.
-
 #[path = "support/browser.rs"]
 mod browser;
 
@@ -138,7 +126,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// A browser signed in with a session whose login proved `proof`.
 fn signed_in(rig: &Rig, proof: MfaProof) -> Browser {
     let session = rig
         .identity
@@ -170,8 +157,6 @@ fn challenge() -> String {
     ))
 }
 
-/// Runs the browser authorization and exchanges the code; returns the
-/// access token.
 async fn code_flow_token(rig: &Rig, browser: &mut Browser) -> String {
     let uri = format!(
         "/ui/oauth/authorize?client_id={}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb\
@@ -207,7 +192,6 @@ async fn code_flow_token(rig: &Rig, browser: &mut Browser) -> String {
         .to_string()
 }
 
-/// The `mfa_proof` of the session an access token names.
 fn token_session_proof(rig: &Rig, token: &str) -> MfaProof {
     let claims = rig
         .identity
@@ -242,9 +226,6 @@ async fn a_code_from_an_unproved_session_opens_an_unproved_token_session() {
     );
 }
 
-/// The gate the laundering defeated: once the client demands a second
-/// factor, a code-flow token whose browser session proved none cannot mint
-/// codes for it through the non-interactive `Authorize`.
 #[tokio::test]
 async fn an_unproved_code_flow_token_cannot_authorize_an_mfa_client() {
     let rig = build_rig();

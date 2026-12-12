@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Dynamic Client Registration (RFC 7591) registers clients that can
-//! authenticate — including `private_key_jwt` clients.
-//!
-//! `POST /register` always minted a secret and answered
-//! `token_endpoint_auth_method: client_secret_basic`, and both DCR routes
-//! dropped `jwks`, so DCR could not hand out a `private_key_jwt` client. Now
-//! both routes read `jwks` (RFC 7591 §2, validated) and
-//! `token_endpoint_auth_method`; a client registering keys defaults to
-//! `private_key_jwt` (no secret), and the response states the method that
-//! works.
 
 mod common;
 
@@ -138,8 +128,6 @@ impl Env {
         self.post_json(route, "register", &body).await
     }
 
-    /// Introspects a junk token authenticating with `key`'s assertion: `200`
-    /// means the registered client authenticated.
     async fn introspect_with_assertion(
         &self,
         route: Route,
@@ -167,8 +155,6 @@ fn assert_invalid_metadata(status: u16, body: &serde_json::Value, what: &str) {
     assert_eq!(body["error"], "invalid_client_metadata", "{what}: {body}");
 }
 
-/// A client that registers its JWKS gets `private_key_jwt`, no secret, and
-/// authenticates with an assertion.
 #[tokio::test]
 async fn dcr_registers_a_private_key_jwt_client() {
     let env = env().await;
@@ -204,7 +190,6 @@ async fn dcr_registers_a_private_key_jwt_client() {
     }
 }
 
-/// A secret-based registration still works and says so.
 #[tokio::test]
 async fn dcr_secret_registration_states_its_method() {
     let env = env().await;
@@ -231,7 +216,6 @@ async fn dcr_secret_registration_states_its_method() {
     }
 }
 
-/// Invalid key metadata is refused as `invalid_client_metadata`.
 #[tokio::test]
 async fn dcr_refuses_unusable_keys() {
     let env = env().await;

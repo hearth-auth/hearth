@@ -1,10 +1,3 @@
-//! Integration tests for per-realm auth policy enforcement (HEA-477).
-//!
-//! Confirms that `allowed_auth_methods`, token TTL overrides, `mfa_required`,
-//! and `password_complexity` are enforced at runtime rather than accepted
-//! silently. Each test exercises the identity engine directly so enforcement
-//! cannot be bypassed by omitting web-layer checks.
-
 mod common;
 
 use hearth::core::RealmId;
@@ -14,9 +7,6 @@ use hearth::identity::{
     RegisterClientRequest, SessionContext, TokenExchangeRequest, UpdateRealmRequest,
 };
 
-// ===== TOTP helper (mirrors tests/mfa.rs) =====
-
-/// Computes a TOTP code from a base32 secret at the given Unix timestamp.
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -35,7 +25,6 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Enrolls TOTP for a user and returns after MFA is fully activated.
 fn enroll_mfa(harness: &common::TestHarness, realm: &RealmId, user_id: &hearth::core::UserId) {
     let enrollment = harness
         .identity()
@@ -51,8 +40,6 @@ fn enroll_mfa(harness: &common::TestHarness, realm: &RealmId, user_id: &hearth::
         .verify_totp_enrollment(realm, user_id, &code)
         .expect("verify_totp_enrollment");
 }
-
-// ===== helpers =====
 
 fn create_realm_with_config(
     harness: &common::TestHarness,
@@ -82,8 +69,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> hearth::identi
         )
         .expect("create user")
 }
-
-// ===== allowed_auth_methods enforcement =====
 
 #[tokio::test]
 async fn magic_link_blocked_when_not_in_allowed_methods() {
@@ -146,24 +131,13 @@ async fn magic_link_allowed_when_no_restriction() {
     );
 }
 
-// ===== per-realm token TTL enforcement =====
-
-/// Per-realm access/refresh TTL overrides are applied at **token issuance**,
-/// not just stored in config.
-///
-/// The previous version of this test only asserted that the TTL values
-/// round-tripped through `get_realm` — it never issued a token, so it could
-/// not detect a regression where TTL overrides are persisted but ignored during
-/// issuance. This version drives the full auth-code flow and decodes the real
-/// access token's `exp` claim, proving the per-realm TTL reaches the signed JWT.
 #[tokio::test]
 async fn token_ttl_overrides_applied_at_issuance() {
     use base64::Engine as _;
 
     let harness = common::TestHarness::in_process().await.expect("harness");
 
-    // 5-minute access TTL (tight, easily distinguishable from the default 60-min).
-    let access_ttl_secs: i64 = 5 * 60; // 300 s
+    let access_ttl_secs: i64 = 5 * 60;
     let access_ttl_micros: i64 = access_ttl_secs * 1_000_000;
     let refresh_ttl_micros: i64 = 24 * 60 * 60 * 1_000_000;
 
@@ -176,7 +150,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
         },
     );
 
-    // Config round-trip — the TTL must survive storage.
     let loaded = harness
         .identity()
         .get_realm(realm.id())
@@ -188,9 +161,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
         "access_token_ttl_micros must survive storage round-trip"
     );
 
-    // === Issuance gate — the real assertion ===
-    // Register a minimal public client and run the full authorization_code
-    // flow so we get a real signed access token from this realm.
     let user = create_user(&harness, realm.id());
     let client = harness
         .identity()
@@ -208,7 +178,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
         )
         .expect("register client");
 
-    // PKCE verifier / challenge (S256).
     let pkce_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     let digest = ring::digest::digest(&ring::digest::SHA256, pkce_verifier.as_bytes());
     let pkce_challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
@@ -253,7 +222,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
         )
         .expect("exchange code");
 
-    // Decode the real signed access token and extract `exp`.
     let claims =
         hearth::identity::tokens::decode_claims_unverified(tokens.access_token()).expect("decode");
 
@@ -264,8 +232,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
 
     let lifetime_secs = claims.exp - claims.iat;
 
-    // The per-realm 5-minute TTL must reach the signed JWT.
-    // Allow a ±10 s tolerance for CPU scheduling jitter.
     assert!(
         (lifetime_secs - access_ttl_secs).abs() <= 10,
         "access token lifetime must equal the per-realm 5-minute override \
@@ -274,7 +240,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
         claims.iat,
     );
 
-    // The token must be valid right now.
     assert!(
         claims.exp > now_secs,
         "freshly issued access token must not already be expired: exp={}, now={}",
@@ -282,8 +247,6 @@ async fn token_ttl_overrides_applied_at_issuance() {
         now_secs
     );
 }
-
-// ===== password complexity enforcement (existing, validated here for completeness) =====
 
 #[tokio::test]
 async fn password_complexity_enforced_on_set_password() {
@@ -306,7 +269,6 @@ async fn password_complexity_enforced_on_set_password() {
     );
     let user = create_user(&harness, realm.id());
 
-    // Too short — should fail with a policy violation.
     let err = harness
         .identity()
         .set_password(
@@ -320,7 +282,6 @@ async fn password_complexity_enforced_on_set_password() {
         "expected InvalidInput for short password, got: {err}"
     );
 
-    // Meets policy — should succeed.
     harness
         .identity()
         .set_password(
@@ -330,8 +291,6 @@ async fn password_complexity_enforced_on_set_password() {
         )
         .expect("password meeting policy should succeed");
 }
-
-// ===== mfa_required enforcement (existing, validated here for completeness) =====
 
 #[tokio::test]
 async fn mfa_required_realm_config_persists_and_is_readable() {
@@ -357,21 +316,17 @@ async fn mfa_required_realm_config_persists_and_is_readable() {
     );
 }
 
-// ===== allowed_auth_methods update via UpdateRealmRequest =====
-
 #[tokio::test]
 async fn allowed_auth_methods_can_be_updated() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm = create_realm_with_config(&harness, RealmConfig::default());
     let user = create_user(&harness, realm.id());
 
-    // Initially unrestricted — magic_link works.
     harness
         .identity()
         .request_magic_link(realm.id(), user.email())
         .expect("magic_link should succeed before restriction");
 
-    // Restrict to password only.
     harness
         .identity()
         .update_realm(
@@ -386,7 +341,6 @@ async fn allowed_auth_methods_can_be_updated() {
         )
         .expect("update realm");
 
-    // Now magic_link should be blocked.
     let err = harness
         .identity()
         .request_magic_link(realm.id(), user.email())
@@ -397,8 +351,6 @@ async fn allowed_auth_methods_can_be_updated() {
         "expected AuthMethodNotAllowed after update, got: {err}"
     );
 }
-
-// ===== mfa_required enforcement =====
 
 #[tokio::test]
 async fn mfa_required_blocks_session_when_user_has_no_mfa() {
@@ -423,10 +375,6 @@ async fn mfa_required_blocks_session_when_user_has_no_mfa() {
     );
 }
 
-/// The gate reads factor **use**, not factor enrolment (audit 2026-08-28
-/// §4.18#3). An enrolled TOTP secret that this authentication never exercised
-/// must not open a session: that is how federation and the ROPC grant used to
-/// walk past an `mfa_required` realm.
 #[tokio::test]
 async fn mfa_required_blocks_session_when_the_enrolled_factor_was_not_used() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -480,12 +428,6 @@ async fn mfa_required_allows_session_when_the_factor_was_used() {
 
 #[tokio::test]
 async fn mfa_required_passkey_satisfies_policy() {
-    // A passkey ceremony that proved user verification (possession + PIN or
-    // biometric) is two factors, so it must bypass the TOTP enrollment gate
-    // even when the realm sets mfa_required = true. The web handler sets
-    // `mfa_proof: ProvedWebAuthn` only for such a ceremony (audit B10, task
-    // 25.26); either proved variant clears `mfa_required`, so this test
-    // exercises the engine gate with a proof already established.
     let harness = common::TestHarness::in_process().await.expect("harness");
     let realm = create_realm_with_config(
         &harness,
@@ -511,8 +453,6 @@ async fn mfa_required_passkey_satisfies_policy() {
     );
 }
 
-// ===== allowed_auth_methods enforcement for password =====
-
 #[tokio::test]
 async fn password_blocked_when_not_in_allowed_methods() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -525,7 +465,6 @@ async fn password_blocked_when_not_in_allowed_methods() {
     );
     let user = create_user(&harness, realm.id());
 
-    // Set a password first so the lookup would otherwise succeed.
     harness
         .identity()
         .set_password(
@@ -581,8 +520,6 @@ async fn password_allowed_when_in_allowed_methods() {
     assert!(ok, "correct password should verify as true");
 }
 
-// ===== password complexity: additional coverage =====
-
 #[tokio::test]
 async fn password_complexity_require_special_enforced() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -599,7 +536,6 @@ async fn password_complexity_require_special_enforced() {
     );
     let user = create_user(&harness, realm.id());
 
-    // No special character — should fail.
     let err = harness
         .identity()
         .set_password(
@@ -613,7 +549,6 @@ async fn password_complexity_require_special_enforced() {
         "expected InvalidInput for missing special char, got: {err}"
     );
 
-    // Includes special character — should succeed.
     harness
         .identity()
         .set_password(
@@ -640,7 +575,6 @@ async fn password_complexity_not_email_enforced() {
     );
     let user = create_user(&harness, realm.id());
 
-    // Use the user's email as the password — should fail.
     let err = harness
         .identity()
         .set_password(
@@ -654,7 +588,6 @@ async fn password_complexity_not_email_enforced() {
         "expected InvalidInput for email-as-password, got: {err}"
     );
 
-    // Different password — should succeed.
     harness
         .identity()
         .set_password(

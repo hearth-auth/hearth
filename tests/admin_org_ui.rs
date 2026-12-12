@@ -1,10 +1,3 @@
-//! HTTP-level tests for the redesigned Organization Members admin surface.
-//!
-//! Covers the HTMX / non-HTMX branch split on
-//! `admin_org_update_role` and `admin_org_remove_member`, the
-//! `HX-Trigger` toast header shape the `_layout.html` container listens
-//! for, and the removal of the obsolete `/members/bulk` route.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -44,9 +37,7 @@ struct Rig {
     member_user_id: hearth::core::UserId,
     admin_session_id: SessionId,
     admin_realm_id: RealmId,
-    /// The tenant realm the organization lives in (`acme`).
     org_realm_id: RealmId,
-    /// Audit engine backing the web state, so tests can assert what was written.
     audit: Arc<dyn hearth::audit::AuditEngine>,
 }
 
@@ -149,8 +140,6 @@ fn build_rig_with_email(email: Option<Arc<EmailService>>) -> Rig {
         )
         .expect("assign admin role");
 
-    // Member user lives in the Acme realm. We'll make them a member of the
-    // org so the update-role / remove tests have a real membership record.
     let member_user = identity
         .create_user(
             realm.id(),
@@ -231,9 +220,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     )
 }
 
-/// HTMX role change (with `HX-Request: true`) returns a `<tr>` partial
-/// with the new role selected, plus an `HX-Trigger: showToast` header
-/// shaped the way `_layout.html` expects (`{"showToast":{"message":…,"kind":…}}`).
 #[tokio::test]
 async fn update_role_htmx_returns_row_partial_and_show_toast_trigger() {
     let rig = build_rig();
@@ -283,18 +269,12 @@ async fn update_role_htmx_returns_row_partial_and_show_toast_trigger() {
         .expect("body");
     let body = std::str::from_utf8(&body).expect("utf-8");
     assert!(body.contains("<tr"), "response must be a <tr> partial");
-    // The refreshed row must reflect the new role (Admin option marked
-    // `selected`) — this is the "did my change take effect?" signal the
-    // redesign exists to provide.
     assert!(
         body.contains(r#"value="Admin" selected"#),
         "Admin must be the selected option in the refreshed row; got: {body}"
     );
 }
 
-/// Plain-form callers (no `HX-Request` header) still receive the 303
-/// redirect-with-flash response. Keeps scripted integrations (curl,
-/// automation) working after the HTMX refactor.
 #[tokio::test]
 async fn update_role_non_htmx_returns_303_redirect() {
     let rig = build_rig();
@@ -336,9 +316,6 @@ async fn update_role_non_htmx_returns_303_redirect() {
     );
 }
 
-/// HTMX remove (with `HX-Request: true`) returns an empty body +
-/// `HX-Trigger: showToast`. The calling form's `hx-swap="outerHTML"`
-/// then replaces the row with nothing.
 #[tokio::test]
 async fn remove_member_htmx_returns_empty_body_and_toast_trigger() {
     let rig = build_rig();
@@ -379,10 +356,6 @@ async fn remove_member_htmx_returns_empty_body_and_toast_trigger() {
     );
 }
 
-/// The deleted bulk-add route (`POST /members/bulk`) must return 404 —
-/// nothing external references it (verified at spec time), but the
-/// regression check ensures future revivals of the route require an
-/// explicit opt-in rather than a silent re-introduction.
 #[tokio::test]
 async fn bulk_add_route_is_gone() {
     let rig = build_rig();
@@ -405,8 +378,6 @@ async fn bulk_add_route_is_gone() {
         .await
         .expect("oneshot");
 
-    // Axum returns 404 for an unrouted path; the exact 404/405 code is
-    // less important than "the route is gone."
     assert!(
         response.status() == StatusCode::NOT_FOUND
             || response.status() == StatusCode::METHOD_NOT_ALLOWED,
@@ -415,13 +386,6 @@ async fn bulk_add_route_is_gone() {
     );
 }
 
-/// Regression: the create-org form must accept an empty `max_members`
-/// field (the browser always posts `max_members=` for an empty
-/// `<input type="number">`). Before the fix, `Option<u32>` with the
-/// default `serde_urlencoded` mapping rejected `""` with
-/// `cannot parse integer from empty string` and replaced the page with a
-/// raw error string, losing the user's input. The fix routes those
-/// fields through `empty_string_as_none`.
 #[tokio::test]
 async fn create_org_accepts_empty_max_members() {
     let rig = build_rig();
@@ -462,9 +426,6 @@ async fn create_org_accepts_empty_max_members() {
     );
 }
 
-/// Regression: the edit-org form must also accept clearing
-/// `max_members` (browser posts the empty string). Same root cause /
-/// same fix as `create_org_accepts_empty_max_members`.
 #[tokio::test]
 async fn edit_org_accepts_empty_max_members() {
     let rig = build_rig();
@@ -578,17 +539,6 @@ async fn org_pages_show_the_stored_mfa_setting() {
     assert!(mfa_checkbox(&org_page(&rig, &cookie, &edit).await).contains("checked"));
 }
 
-// ── Organization status change must be audited ──────────────────────────────
-//
-// Subsystem audit 2026-09-21 (task 23.10). `admin_org_status_toggle` called
-// `audit_org_event(.., "status_change")`, but that helper's `match op` knew
-// only "create" | "update" | "delete" and swallowed everything else through a
-// silent `_ => return`. Suspending or resuming an organization — the operator's
-// org-level kill switch — therefore wrote no audit record at all, while the
-// call site read as if it did.
-
-/// Suspending an organization through the console must leave an audit record
-/// naming the acting admin and the organization.
 #[tokio::test]
 async fn org_status_toggle_writes_an_audit_event() {
     let rig = build_rig();
@@ -677,12 +627,6 @@ async fn org_status_toggle_writes_an_audit_event() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 23.12 — an invitation whose email never went out must not flash "sent"
-// ---------------------------------------------------------------------------
-
-/// A transport that always refuses, standing in for an unreachable SMTP relay
-/// or a provider rejecting the API key.
 struct RefusingSender;
 
 impl hearth::identity::email::EmailSender for RefusingSender {
@@ -710,7 +654,6 @@ fn refusing_email_service() -> Arc<EmailService> {
     )
 }
 
-/// Decodes the `hearth_ui_flash` cookie a handler set: `<b64url(msg)>.<kind>`.
 fn flash_from(resp: &axum::response::Response) -> (String, String) {
     let raw = resp
         .headers()
@@ -779,8 +722,6 @@ async fn invite_reports_failure_when_the_transport_refuses_the_message() {
 
 #[tokio::test]
 async fn invite_reports_that_nothing_was_sent_when_no_transport_is_configured() {
-    // `build_rig` wires `WebState` with `email: None`, the shape an operator
-    // gets before configuring `email.transport`.
     let rig = build_rig();
     let resp = post_invite(&rig, "invitee%40acme.test").await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);

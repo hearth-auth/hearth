@@ -1,12 +1,3 @@
-//! Integration tests for config snapshot round-trip and diff engine.
-//!
-//! Verifies:
-//! - Snapshot is `None` before first write (idempotent first startup).
-//! - Snapshot survives a `save_snapshot` → `load_snapshot` round-trip.
-//! - Diff is empty when config hasn't changed.
-//! - Diff is non-empty when config changes between restarts.
-//! - Phase C diff handlers are idempotent and produce correct storage mutations.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -27,7 +18,6 @@ fn base_config() -> hearth::config::Config {
     c
 }
 
-/// Builds a config with a single realm named `"tenant"` using the given YAML config.
 fn config_with_realm(realm_yaml: RealmYamlConfig) -> hearth::config::Config {
     let mut c = base_config();
     let mut realms = std::collections::HashMap::new();
@@ -35,8 +25,6 @@ fn config_with_realm(realm_yaml: RealmYamlConfig) -> hearth::config::Config {
     c.realms = Some(realms);
     c
 }
-
-// ── Snapshot persistence ──────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn snapshot_absent_before_first_write() {
@@ -83,8 +71,6 @@ async fn save_is_idempotent() {
         .expect("present");
     assert_eq!(loaded.token.issuer, snap.token.issuer);
 }
-
-// ── Diff detection ────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn diff_empty_when_config_unchanged() {
@@ -183,7 +169,6 @@ async fn diff_detects_realm_settings_changed() {
     let snap_v1 = ConfigSnapshot::from_config(&config_v1);
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
-    // Change session TTL for the realm.
     let config_v2 = config_with_realm(RealmYamlConfig {
         session_ttl: Some("4h".to_string()),
         ..Default::default()
@@ -351,7 +336,7 @@ async fn diff_detects_org_removed() {
     let snap_v1 = ConfigSnapshot::from_config(&config_v1);
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
-    let config_v2 = config_with_realm(RealmYamlConfig::default()); // org removed
+    let config_v2 = config_with_realm(RealmYamlConfig::default());
     let loaded = load_snapshot(harness.storage())
         .expect("load")
         .expect("present");
@@ -450,7 +435,7 @@ async fn diff_detects_application_removed() {
     let snap_v1 = ConfigSnapshot::from_config(&config_v1);
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
-    let config_v2 = config_with_realm(RealmYamlConfig::default()); // app removed
+    let config_v2 = config_with_realm(RealmYamlConfig::default());
     let loaded = load_snapshot(harness.storage())
         .expect("load")
         .expect("present");
@@ -517,7 +502,7 @@ async fn diff_detects_role_removed() {
     let snap_v1 = ConfigSnapshot::from_config(&config_v1);
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
-    let config_v2 = config_with_realm(RealmYamlConfig::default()); // role removed
+    let config_v2 = config_with_realm(RealmYamlConfig::default());
     let loaded = load_snapshot(harness.storage())
         .expect("load")
         .expect("present");
@@ -580,7 +565,7 @@ async fn diff_detects_group_removed() {
     let snap_v1 = ConfigSnapshot::from_config(&config_v1);
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
-    let config_v2 = config_with_realm(RealmYamlConfig::default()); // group removed
+    let config_v2 = config_with_realm(RealmYamlConfig::default());
     let loaded = load_snapshot(harness.storage())
         .expect("load")
         .expect("present");
@@ -598,11 +583,9 @@ async fn diff_detects_group_removed() {
 
 #[tokio::test]
 async fn no_within_realm_diffs_for_new_realm() {
-    // When a realm is new (RealmAdded), org/app/role/group diffs must NOT be
-    // emitted for it — only RealmAdded should appear.
     let harness = common::TestHarness::in_process().await.expect("harness");
 
-    let config_v1 = base_config(); // no realms
+    let config_v1 = base_config();
     let snap_v1 = ConfigSnapshot::from_config(&config_v1);
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
@@ -650,8 +633,6 @@ async fn no_within_realm_diffs_for_new_realm() {
     );
 }
 
-// ── apply_diff handlers ───────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn apply_diff_config_only_returns_ok() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -685,7 +666,6 @@ async fn apply_diff_config_only_returns_ok() {
 async fn apply_diff_org_added_creates_org_in_storage() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
-    // Create the realm in storage so apply_diff can look it up.
     let realm = harness
         .identity()
         .create_realm(&hearth::identity::CreateRealmRequest {
@@ -694,7 +674,6 @@ async fn apply_diff_org_added_creates_org_in_storage() {
         })
         .expect("create realm");
 
-    // Build a diff: org "newco" was added to the realm's YAML.
     let mut realm_yaml = RealmYamlConfig::default();
     let mut orgs = std::collections::HashMap::new();
     orgs.insert(
@@ -722,7 +701,6 @@ async fn apply_diff_org_added_creates_org_in_storage() {
     )
     .expect("apply_diff");
 
-    // Org should now exist in storage.
     let org = harness
         .identity()
         .get_organization_by_slug(realm.id(), "newco")
@@ -761,7 +739,6 @@ async fn apply_diff_idempotent_on_org_added() {
         slug: "stable-org".to_string(),
     }];
 
-    // Apply twice — second run must not fail or duplicate the org.
     apply_diff(
         &diffs,
         &config_with_org,

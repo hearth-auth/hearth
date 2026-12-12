@@ -1,16 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Public metadata answers cross-origin reads (OpenSpec change
-//! `metadata-cross-origin`).
-//!
-//! A browser application verifies Hearth's tokens with the TypeScript SDK,
-//! which fetches the issuer's discovery document and its `jwks_uri` from the
-//! page's own origin. Hearth sent no `Access-Control-Allow-Origin` on those
-//! responses, so the browser withheld them from a page on another origin, and
-//! every role and permission check reported `false`.
-//!
-//! The documents are public and read without credentials, so they answer
-//! with `Access-Control-Allow-Origin: *` and no
-//! `Access-Control-Allow-Credentials`. No other route gets the header.
 
 mod common;
 
@@ -44,8 +32,6 @@ async fn harness() -> common::TestHarness {
     h
 }
 
-/// A cross-origin `GET` of `path`, as a browser page on `PAGE_ORIGIN` sends
-/// it. Returns the status and the two CORS response headers.
 async fn cross_origin_get(
     app: &axum::Router,
     path: &str,
@@ -100,8 +86,6 @@ async fn every_metadata_document_answers_a_cross_origin_read() {
     }
 }
 
-/// The realm documents the SDK reads must also be served (200), not only
-/// carry the header.
 #[tokio::test]
 async fn the_realm_documents_the_sdk_reads_are_served() {
     let h = harness().await;
@@ -116,7 +100,6 @@ async fn the_realm_documents_the_sdk_reads_are_served() {
     }
 }
 
-/// An unknown realm's error is readable too, so the page can report it.
 #[tokio::test]
 async fn an_unknown_realms_error_is_readable() {
     let h = harness().await;
@@ -127,7 +110,6 @@ async fn an_unknown_realms_error_is_readable() {
     assert_eq!(allow_origin.as_deref(), Some("*"));
 }
 
-/// Endpoints that take a credential stay closed to other origins.
 #[tokio::test]
 async fn a_credentialed_endpoint_gets_no_wildcard() {
     let h = harness().await;

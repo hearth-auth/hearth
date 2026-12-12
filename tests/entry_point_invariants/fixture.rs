@@ -1,11 +1,3 @@
-//! The world every invariant driver runs in, and the violations it can apply.
-//!
-//! One fixture per run: a fresh in-process harness, one tenant realm, one
-//! active user with a password and no second factor, the clients the drivers
-//! need, an organization the user belongs to, and the web and REST routers.
-//! The realm always has a fail-closed pre-token webhook. Its transport allows
-//! until [`Violation::WebhookDenies`] switches it to fail.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,49 +27,31 @@ use tower::ServiceExt as _;
 use super::browser::Browser;
 use super::common;
 
-/// The password of every fixture user.
 pub const PASSWORD: &str = "invariant-registry-password-1";
-/// The redirect URI of the browser clients.
 pub const CALLBACK: &str = "https://app.example.com/cb";
-/// The secret of the confidential client.
 pub const CLIENT_SECRET: &str = "invariant-client-secret-value-1";
-/// The PKCE verifier every authorization request uses.
 pub const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-/// `S256(PKCE_VERIFIER)`.
 pub const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-/// The WebAuthn relying party (the `Host` the passkey drivers send).
 pub const RP_ID: &str = "example.com";
-/// The WebAuthn origin.
 pub const ORIGIN: &str = "http://example.com";
-/// The slug of the organization the user belongs to.
 pub const ORG_SLUG: &str = "acme";
 
-/// The cookie secret of the web router.
 pub const COOKIE_SECRET: [u8; 32] = [77u8; 32];
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
-/// One condition that must stop an entry point from issuing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Violation {
-    /// The realm is suspended.
     RealmSuspended,
-    /// The organization of an org-context flow is suspended.
     OrgSuspended,
-    /// The user is disabled.
     UserDisabled,
-    /// The user's password login is locked after failed attempts.
     UserLocked,
-    /// The client is archived.
     ClientArchived,
-    /// The realm starts to require MFA; the user has no second factor.
     MfaRequired,
-    /// The pre-token webhook fails and the realm's policy is fail-closed.
     WebhookDenies,
 }
 
-/// A webhook transport that allows until it is told to fail.
 #[derive(Default)]
 pub struct SwitchHook {
     fail: AtomicBool,
@@ -103,14 +77,12 @@ impl PreTokenWebhookTransport for SwitchHook {
     }
 }
 
-/// Every mail the web layer sends.
 #[derive(Default)]
 pub struct Outbox {
     mail: Mutex<Vec<String>>,
 }
 
 impl Outbox {
-    /// The text and HTML of the last mail.
     pub fn last(&self) -> String {
         self.mail
             .lock()
@@ -134,42 +106,24 @@ impl EmailSender for CapturingMail {
     }
 }
 
-/// The world of one driver run.
 pub struct Fx {
-    /// The harness.
     pub h: common::TestHarness,
-    /// The tenant realm.
     pub realm: RealmId,
-    /// Its name.
     pub realm_name: String,
-    /// The active user: a password, no second factor.
     pub user: User,
-    /// A confidential first-party client with every user and machine grant.
     pub app: OAuthClient,
-    /// A third-party client that requires consent.
     pub consent: OAuthClient,
-    /// A public client that authenticates with a signed assertion.
     pub jwt_client: ClientId,
-    /// The assertion key of `jwt_client`.
     pub jwt_key: SigningKey,
-    /// An organization the user is a member of.
     pub org: OrganizationId,
-    /// The web router's cookie secret.
     pub secret: CookieSecret,
-    /// The hosted UI router.
     pub web: axum::Router,
-    /// The REST router.
     pub rest: axum::Router,
-    /// Mail the web layer sent.
     pub outbox: Arc<Outbox>,
-    /// The pre-token webhook.
     pub hook: Arc<SwitchHook>,
-    /// The upstream identity provider the web router calls (federation).
     pub upstream: Arc<StubFederationTransport>,
 }
 
-/// Builds a fresh fixture.
-// A flat list of setup steps; splitting it would only scatter them.
 #[allow(clippy::too_many_lines)]
 pub async fn fixture() -> Fx {
     let hook = Arc::new(SwitchHook::default());
@@ -353,7 +307,6 @@ pub async fn fixture() -> Fx {
     }
 }
 
-/// Creates an active user with [`PASSWORD`].
 pub fn create_user(h: &common::TestHarness, realm: &RealmId, email: &str) -> User {
     let user = h
         .identity()
@@ -391,20 +344,13 @@ pub fn create_user(h: &common::TestHarness, realm: &RealmId, email: &str) -> Use
         .expect("user exists")
 }
 
-/// The system realm: the operator console's realm.
 pub fn system_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
 impl Fx {
-    /// Creates an active operator: a system-realm user with [`PASSWORD`] and
-    /// the `realm.admin` role, and no second factor.
-    ///
-    /// A server records `mfa_required: true` on the system realm; the
-    /// in-process harness does not, so this sets it.
     pub fn operator(&self) -> User {
         let sys = system_realm();
-        // The harness seeds tenant realms only.
         self.h
             .rbac()
             .seed_realm(&sys)
@@ -459,17 +405,14 @@ impl Fx {
             .expect("operator exists")
     }
 
-    /// The user's id.
     pub fn uid(&self) -> &UserId {
         self.user.id()
     }
 
-    /// The app client's id.
     pub fn app_id(&self) -> &ClientId {
         self.app.client_id()
     }
 
-    /// Changes the realm config with `edit`.
     pub fn edit_realm(&self, edit: impl FnOnce(&mut RealmConfig)) {
         let mut config = self
             .h
@@ -492,14 +435,10 @@ impl Fx {
             .expect("update realm config");
     }
 
-    /// Applies `v` (when given) to this fixture. `client` is the client the
-    /// entry point acts for, `user` the user it signs in.
     pub fn violate(&self, v: Option<Violation>, client: Option<&ClientId>, user: &UserId) {
         self.violate_in(&self.realm, v, client, user);
     }
 
-    /// [`Self::violate`] for a user of `realm` (the system realm, for the
-    /// operator entry points).
     pub fn violate_in(
         &self,
         realm: &RealmId,
@@ -545,8 +484,6 @@ impl Fx {
             }
             Violation::UserLocked => {
                 let wrong = CleartextPassword::from_string("not-the-password-0".to_string());
-                // The fixture realm locks after 3 failures; the system realm
-                // uses the server default.
                 for _ in 0..20 {
                     if id.login_lockout_remaining(realm, user).is_some() {
                         break;
@@ -574,13 +511,10 @@ impl Fx {
         }
     }
 
-    /// A browser holding a signed-in session (no second factor proved) for
-    /// `user`, plus its CSRF cookie.
     pub fn signed_in(&self, user: &UserId, host: Option<&str>) -> Browser {
         self.signed_in_with(&self.realm, user, SessionContext::default(), host)
     }
 
-    /// [`Self::signed_in`] in `realm`, with the session's `context`.
     pub fn signed_in_with(
         &self,
         realm: &RealmId,
@@ -600,7 +534,6 @@ impl Fx {
         browser
     }
 
-    /// An empty browser for the web router.
     pub fn browser(&self, host: Option<&str>) -> Browser {
         let mut browser = Browser::new(self.web.clone());
         if let Some(host) = host {
@@ -609,7 +542,6 @@ impl Fx {
         browser
     }
 
-    /// Sends one request to `app` and returns the response.
     pub async fn send(
         app: &axum::Router,
         method: &str,
@@ -627,7 +559,6 @@ impl Fx {
             .expect("oneshot")
     }
 
-    /// POSTs a JSON body to the REST router with the realm header.
     pub async fn rest_json(
         &self,
         uri: &str,
@@ -660,7 +591,6 @@ impl Fx {
     }
 }
 
-/// Whether a `Set-Cookie` of `resp` sets a live UI session.
 pub fn sets_session(resp: &Response) -> bool {
     resp.headers()
         .get_all(header::SET_COOKIE)
@@ -669,7 +599,6 @@ pub fn sets_session(resp: &Response) -> bool {
         .any(|c| c.starts_with("hearth_ui_session=") && !c.contains("Max-Age=0"))
 }
 
-/// The TOTP code of `secret` at `unix_secs`.
 pub fn totp(secret_base32: &str, unix_secs: u64) -> String {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
@@ -688,7 +617,6 @@ pub fn totp(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Seconds since the Unix epoch.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -696,7 +624,6 @@ pub fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// The first six-digit run in `text`.
 pub fn six_digit_code(text: &str) -> String {
     let bytes = text.as_bytes();
     (0..bytes.len().saturating_sub(5))

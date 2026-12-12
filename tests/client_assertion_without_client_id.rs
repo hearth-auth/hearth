@@ -1,18 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! A `private_key_jwt` client can omit `client_id` (#785).
-//!
-//! RFC 7521 §4.2 and RFC 7523 §3: when a client authenticates with an
-//! assertion, `client_id` is optional. The client is the assertion's `sub`,
-//! which must equal its `iss`. Hearth refused such a request with `400` and
-//! the free-text `error` "invalid client_id UUID". Now every surface that
-//! reads `client_assertion` takes the client from the assertion when the body
-//! has no `client_id`, and then verifies the assertion in full, as before.
-//!
-//! A request whose client Hearth cannot identify gets `401 invalid_client`
-//! (RFC 6749 §5.2), not a free-text `error`.
-//!
-//! Every case runs on the header-realm route and on its `/realms/{name}/…`
-//! twin.
 
 mod common;
 
@@ -28,23 +14,17 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const REDIRECT_URI: &str = "https://app.example.com/cb";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-/// S256 of [`PKCE_VERIFIER`] (RFC 7636 Appendix B).
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
-// ── keys ─────────────────────────────────────────────────────────────────────
-
-/// An Ed25519 client key, registered in a client's JWKS with `alg` EdDSA.
 struct ClientKey(Ed25519KeyPair);
 
-/// The claims of one assertion.
 struct Claims<'a> {
     iss: &'a ClientId,
     sub: &'a ClientId,
     aud: &'a str,
-    /// Seconds from now.
     exp_in: i64,
 }
 
@@ -91,18 +71,14 @@ impl ClientKey {
     }
 }
 
-// ── environment ──────────────────────────────────────────────────────────────
-
 struct Env {
     h: common::TestHarness,
     base: String,
     realm_name: String,
     realm_id: RealmId,
     issuer: String,
-    /// A `private_key_jwt` client: it holds a JWKS and no secret.
     client: ClientId,
     key: ClientKey,
-    /// A second `private_key_jwt` client with its own key.
     other: ClientId,
     other_key: ClientKey,
 }
@@ -193,7 +169,6 @@ impl Env {
         Answer { status, body }
     }
 
-    /// A valid assertion for [`Env::client`], signed with its key.
     fn assertion(&self) -> String {
         self.key.sign(&Claims {
             iss: &self.client,
@@ -203,7 +178,6 @@ impl Env {
         })
     }
 
-    /// The assertion fields, with no `client_id`.
     fn credentials(assertion: String) -> Vec<(&'static str, String)> {
         vec![
             ("client_assertion_type", JWT_BEARER.to_string()),
@@ -211,7 +185,6 @@ impl Env {
         ]
     }
 
-    /// A fresh authorization code for [`Env::client`].
     fn code(&self) -> String {
         let user = self
             .h
@@ -268,7 +241,6 @@ impl Env {
     }
 }
 
-/// A request form.
 type Form = Vec<(&'static str, String)>;
 
 fn code_form(code: String) -> Vec<(&'static str, String)> {
@@ -285,10 +257,6 @@ fn assert_invalid_client(a: &Answer, label: &str) {
     assert_eq!(a.body["error"], "invalid_client", "{label}: {}", a.body);
 }
 
-// ── the client comes from the assertion ──────────────────────────────────────
-
-/// The OIDF suite's shape: code exchange, refresh, client credentials and
-/// the device grant, each with an assertion and no `client_id`.
 #[tokio::test]
 async fn token_grants_take_the_client_from_the_assertion() {
     let env = env().await;
@@ -333,8 +301,6 @@ async fn token_grants_take_the_client_from_the_assertion() {
             a.body
         );
 
-        // The code is never approved: `authorization_pending` proves that
-        // client authentication passed.
         let mut form = vec![
             ("grant_type", DEVICE_GRANT.to_string()),
             ("device_code", env.device_code()),
@@ -350,8 +316,6 @@ async fn token_grants_take_the_client_from_the_assertion() {
     }
 }
 
-/// `/device_authorization`, `/as/par`, `/introspect` and `/revoke` read the
-/// same fields and take the client from the assertion the same way.
 #[tokio::test]
 async fn other_endpoints_take_the_client_from_the_assertion() {
     let env = env().await;
@@ -397,7 +361,6 @@ async fn other_endpoints_take_the_client_from_the_assertion() {
             let a = env.post(route, endpoint, &form).await;
             assert_eq!(a.status, 200, "{route:?} {endpoint}: {}", a.body);
         }
-        // An unknown token introspects as inactive.
         let mut form = vec![("token", uuid::Uuid::new_v4().to_string())];
         form.extend(Env::credentials(env.assertion()));
         let a = env.post(route, "introspect", &form).await;
@@ -405,10 +368,6 @@ async fn other_endpoints_take_the_client_from_the_assertion() {
     }
 }
 
-// ── the assertion is still verified in full ──────────────────────────────────
-
-/// With no `client_id`, the assertion only names which client's keys verify
-/// it. Every other check still applies.
 #[tokio::test]
 async fn an_assertion_without_client_id_is_still_verified() {
     let env = env().await;
@@ -462,7 +421,6 @@ async fn an_assertion_without_client_id_is_still_verified() {
         ),
     ];
 
-    // Spend the assertion that the "replayed" case presents again.
     let mut first = vec![("grant_type", "client_credentials".to_string())];
     first.extend(Env::credentials(replayed));
     let a = env.post(Route::Header, "token", &first).await;
@@ -490,10 +448,6 @@ async fn an_assertion_without_client_id_is_still_verified() {
     }
 }
 
-// ── a client that cannot be identified ───────────────────────────────────────
-
-/// No credential names a client, or `client_id` is not a client id: `401
-/// invalid_client`, never `400` with a free-text `error`.
 #[tokio::test]
 async fn an_unidentified_client_gets_invalid_client() {
     let env = env().await;

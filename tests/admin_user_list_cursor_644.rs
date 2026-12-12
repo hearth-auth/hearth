@@ -1,12 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! #644: `GET /admin/users` pages with a key cursor, and its field filters
-//! read the whole realm.
-//!
-//! Before, `next_cursor` was a decimal offset: a user deleted during a walk
-//! moved the next user onto the page the client already had, so the client
-//! never saw it. A field filter (`status`, `username`, `attr`) read only the
-//! first 10,000 users of the realm and always answered `next_cursor: null`,
-//! so it showed one page of the matches among those users.
 
 mod common;
 
@@ -23,8 +15,6 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-/// The last possible user id in key order: a user with it is the last one
-/// a walk of the realm reaches.
 const LAST_ID: &str = "ffffffff-ffff-4fff-bfff-ffffffffffff";
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
@@ -35,7 +25,6 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-/// Creates a realm admin and returns its bearer token and user id.
 fn admin(h: &common::TestHarness, realm: &RealmId) -> (String, UserId) {
     let user = h
         .identity()
@@ -161,9 +150,6 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-/// Follows `next_cursor` from the first page until it is absent, and returns
-/// the id of every item with how many times it came back. `between` runs
-/// after the first page.
 async fn walk(
     app: &axum::Router,
     realm: &RealmId,
@@ -207,7 +193,6 @@ async fn following_next_cursor_reads_every_user_once_when_a_user_is_deleted() {
 
     let mut deleted: Option<String> = None;
     let seen = walk(&app, &realm, &token, "limit=10", |first_page| {
-        // Delete a user of the page the client already holds.
         let victim = first_page
             .iter()
             .find(|id| **id != admin_id.as_uuid().to_string())

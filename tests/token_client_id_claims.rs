@@ -1,14 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 3 round 5 — every token field that names a client carries the
-//! `client_id` exactly as registration issued it (the bare UUID).
-//!
-//! OIDC Core §2 / §3.1.3.7: an ID token's `aud` contains the relying party's
-//! `client_id` and `azp`, when present, equals it. RFC 9068 §2.2: an access
-//! token's `client_id` claim is the client identifier. RFC 7662 §2.2: the
-//! introspection `client_id` is the client identifier. Hearth wrote its
-//! internal display form `client_<uuid>` into all of them, so a standard
-//! relying party comparing `aud` with its own client_id refused every Hearth
-//! ID token.
 
 mod common;
 
@@ -81,13 +71,10 @@ fn claims(jwt: &str) -> serde_json::Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
 }
 
-/// What the client was issued at registration, and what it configures as
-/// its `client_id` — the admin API and dynamic registration return this.
 fn issued(client: &OAuthClient) -> String {
     client.client_id().as_uuid().to_string()
 }
 
-/// OIDC Core §3.1.3.7 steps 3–5, as a relying party library performs them.
 fn assert_audience_is_the_client(label: &str, claims: &serde_json::Value, client_id: &str) {
     let aud_contains = match &claims["aud"] {
         serde_json::Value::String(s) => s == client_id,
@@ -198,10 +185,6 @@ async fn access_token_and_introspection_client_id_are_the_issued_client_id() {
     );
 }
 
-/// OIDC RP-Initiated Logout §2: when `client_id` accompanies an
-/// `id_token_hint`, the hint must have been issued to that client (its `aud`
-/// holds the issued client_id). A hint for another client is refused before
-/// any session is revoked.
 #[tokio::test]
 async fn end_session_refuses_an_id_token_hint_issued_to_another_client() {
     use hearth::identity::oidc::RpLogoutRequest;

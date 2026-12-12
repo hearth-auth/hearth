@@ -1,21 +1,3 @@
-//! Tests for P-1 Cloudflare Turnstile CAPTCHA adapter (HEA-1202).
-//!
-//! D-4 taxonomy:
-//! - **Unit**: `NoopCaptchaProvider::widget_html` returns empty string.
-//! - **Unit**: `NoopCaptchaProvider::verify` always returns `true`.
-//! - **Unit**: `TurnstileCaptchaProvider::widget_html` contains the site key.
-//! - **Unit**: `TurnstileCaptchaProvider::widget_html` does NOT contain the secret key.
-//! - **Unit**: `TurnstileCaptchaProvider::widget_html` contains Turnstile CDN script tag.
-//! - **Unit**: `TurnstileCaptchaProvider::verify("")` returns `false` (empty token → fail-closed).
-//! - **Unit**: `TurnstileCaptchaProvider::verify` with unreachable URL fails open (returns `true`).
-//! - **Adversarial**: widget HTML injection — site key is HTML-attribute-safe (no `"` or `>`).
-//! - **Adversarial**: empty secret key is accepted at construction (start-time validation is caller's job).
-//!
-//! Closes: [HEA-1202](/HEA/issues/HEA-1202) (P-1 Turnstile adapter).
-//!
-//! The `a16_*` tests drive the A-16 challenge end to end through the login
-//! form, the magic-link request and both passkey completions.
-
 mod common;
 
 #[path = "common/abuse_rig.rs"]
@@ -36,11 +18,9 @@ fn test_config() -> TurnstileConfig {
     TurnstileConfig {
         site_key: "test-site-key-abc123".to_string(),
         secret_key: "test-secret-key-xyz789".to_string(),
-        verify_url: "http://127.0.0.1:0/siteverify".to_string(), // unreachable → fail-open
+        verify_url: "http://127.0.0.1:0/siteverify".to_string(),
     }
 }
-
-// ── Unit: NoopCaptchaProvider ────────────────────────────────────────────────
 
 #[test]
 fn noop_provider_widget_html_is_empty() {
@@ -66,8 +46,6 @@ fn noop_provider_verify_always_true() {
         "noop provider must return true for any token/IP combination"
     );
 }
-
-// ── Unit: TurnstileCaptchaProvider ──────────────────────────────────────────
 
 #[test]
 fn turnstile_widget_html_contains_site_key() {
@@ -103,15 +81,11 @@ fn turnstile_widget_html_contains_cdn_script() {
 fn turnstile_widget_html_contains_input_name() {
     let provider = TurnstileCaptchaProvider::new(test_config());
     let html = provider.widget_html();
-    // The widget must include a hidden input with name "cf-turnstile-response"
-    // OR the cf-turnstile div that Cloudflare's JS populates.
     assert!(
         html.contains("cf-turnstile") || html.contains("data-sitekey"),
         "widget_html must include the Turnstile widget div; got: {html}"
     );
 }
-
-// ── Unit: verify() — empty token ─────────────────────────────────────────────
 
 #[test]
 fn turnstile_verify_empty_token_returns_false() {
@@ -122,16 +96,12 @@ fn turnstile_verify_empty_token_returns_false() {
     );
 }
 
-// ── Unit: verify() — unreachable URL fails open ──────────────────────────────
-
 #[test]
 fn turnstile_verify_unreachable_url_fails_open() {
-    // Port 0 or a closed port: ureq will fail to connect.
-    // The provider MUST return true (fail-open) on transport error.
     let cfg = TurnstileConfig {
         site_key: "site-key".to_string(),
         secret_key: "secret-key".to_string(),
-        verify_url: "http://127.0.0.1:1/siteverify".to_string(), // port 1 is never open
+        verify_url: "http://127.0.0.1:1/siteverify".to_string(),
     };
     let provider = TurnstileCaptchaProvider::new(cfg);
     assert!(
@@ -140,13 +110,8 @@ fn turnstile_verify_unreachable_url_fails_open() {
     );
 }
 
-// ── Adversarial: site-key HTML safety ────────────────────────────────────────
-
 #[test]
 fn turnstile_widget_html_site_key_is_attribute_safe() {
-    // A malicious site key containing `"` or `>` must not break the HTML attribute.
-    // In practice Cloudflare only issues safe alphanumeric keys, but the code should
-    // not produce broken HTML if given a weird key.
     let cfg = TurnstileConfig {
         site_key: "safe-key-0x4AAAAAAA".to_string(),
         secret_key: "sec".to_string(),
@@ -154,8 +119,6 @@ fn turnstile_widget_html_site_key_is_attribute_safe() {
     };
     let provider = TurnstileCaptchaProvider::new(cfg);
     let html = provider.widget_html();
-    // The HTML must be valid XML-ish — the site key appears in a data-sitekey attribute.
-    // Verify that the key is present and the attribute closes properly.
     assert!(
         html.contains("safe-key-0x4AAAAAAA"),
         "site key must appear in widget HTML"
@@ -164,8 +127,6 @@ fn turnstile_widget_html_site_key_is_attribute_safe() {
 
 #[test]
 fn turnstile_widget_html_site_key_special_chars_escaped() {
-    // WEB-005: site_key with `"`, `<`, `>`, `&` must be HTML-escaped so that a
-    // config-injection attacker cannot break out of the data-sitekey attribute.
     let cfg = TurnstileConfig {
         site_key: r#"key"<script>alert(1)</script>&"#.to_string(),
         secret_key: "sec".to_string(),
@@ -190,26 +151,18 @@ fn turnstile_widget_html_site_key_special_chars_escaped() {
 
 #[test]
 fn turnstile_empty_secret_key_accepted_at_construction() {
-    // Construction must not panic even with an empty secret key.
-    // Runtime verify() with an empty secret returns false at the API level
-    // (Cloudflare rejects it), which is tested separately.
     let cfg = TurnstileConfig {
         site_key: "sk".to_string(),
         secret_key: String::new(),
         verify_url: "http://127.0.0.1:1/siteverify".to_string(),
     };
     let provider = TurnstileCaptchaProvider::new(cfg);
-    // widget_html is still functional even with an empty secret key.
     assert!(
         provider.widget_html().contains("sk"),
         "site key must appear in widget HTML"
     );
 }
 
-// ── A-16 challenge, end to end (login-abuse-challenge) ───────────────────────
-
-/// Puts the rig's client into the A-16 challenge state with `n` wrong
-/// passwords on the login form.
 async fn fail_logins(rig: &Rig, email: &str, n: usize) {
     for i in 0..n {
         let (status, _) = rig.ui_login(email, &wrong_password(), None).await;
@@ -217,8 +170,6 @@ async fn fail_logins(rig: &Rig, email: &str, n: usize) {
     }
 }
 
-/// A-16: a challenged caller is told to solve a challenge, on the API and on
-/// the login page it loads next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_challenged_caller_is_told_to_solve_a_challenge() {
     let rig = Rig::new(&a16(2, false), true).await;
@@ -252,8 +203,6 @@ async fn a16_challenged_caller_is_told_to_solve_a_challenge() {
     );
 }
 
-/// A-16: a hot IP's next login-form attempt is shown the widget, even with
-/// the right password.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_hot_ip_login_attempt_is_shown_the_widget() {
     let rig = Rig::new(&a16(2, false), true).await;
@@ -275,8 +224,6 @@ async fn a16_hot_ip_login_attempt_is_shown_the_widget() {
     );
 }
 
-/// A-16: a solved CAPTCHA on the login form lets the attempt reach the
-/// credential check, and clears the challenge state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_solved_captcha_lets_the_login_continue() {
     let rig = Rig::new(&a16(1, false), true).await;
@@ -297,7 +244,6 @@ async fn a16_solved_captcha_lets_the_login_continue() {
     assert!(!page.contains(WIDGET), "the challenge state is cleared");
 }
 
-/// A-16: a solved CAPTCHA in a JSON sign-in body lets the request continue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_solved_captcha_lets_the_json_sign_in_continue() {
     let rig = Rig::new(&a16(1, false), true).await;
@@ -314,9 +260,6 @@ async fn a16_solved_captcha_lets_the_json_sign_in_continue() {
     );
 }
 
-/// A-16: a token the provider rejects is challenged again and counts as a
-/// failed attempt — here it is the failure that puts the IP in the A-16
-/// state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_wrong_captcha_token_counts_as_a_failure() {
     let rig = Rig::new(&a16(1, true), true).await;
@@ -354,8 +297,6 @@ async fn a16_wrong_captcha_token_counts_as_a_failure() {
     );
 }
 
-/// A-16: failed passkey assertions count, and the next passkey completion is
-/// challenged on both the API and the login page's endpoint.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_failed_passkey_sign_ins_count() {
     let rig = Rig::new(&a16(2, false), true).await;

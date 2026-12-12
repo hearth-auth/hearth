@@ -1,10 +1,3 @@
-//! Integration tests for Pushed Authorization Request — RFC 9126.
-//!
-//! Tests the public `IdentityEngine` surface: `push_authorization_request`
-//! and `realm_oidc_discovery`. Replay-protection and TTL-expiry behaviour
-//! are covered by unit tests in `src/identity/engine.rs` because those
-//! scenarios require calling `consume_par`, which returns a `pub(crate)` type.
-
 mod common;
 
 use std::sync::Arc;
@@ -106,8 +99,6 @@ fn par_request_with_pkce(client_id: hearth::core::ClientId) -> PushedAuthorizati
     }
 }
 
-// ===== P-01: Happy path =====
-
 #[test]
 fn happy_path_returns_request_uri_and_expiry() {
     let env = setup();
@@ -132,8 +123,6 @@ fn happy_path_returns_request_uri_and_expiry() {
         "TTL must be 90 seconds per RFC 9126 §2.2"
     );
 }
-
-// ===== P-02: PKCE enforcement =====
 
 #[test]
 fn public_client_without_pkce_rejected() {
@@ -165,8 +154,6 @@ fn public_client_without_pkce_rejected() {
     );
 }
 
-// ===== P-03: Invalid response_type =====
-
 #[test]
 fn non_code_response_type_rejected() {
     let env = setup();
@@ -197,8 +184,6 @@ fn non_code_response_type_rejected() {
     );
 }
 
-// ===== P-04: Discovery document =====
-
 #[test]
 fn discovery_advertises_par_endpoint() {
     let env = setup();
@@ -216,16 +201,10 @@ fn discovery_advertises_par_endpoint() {
     );
 }
 
-// ===== P-05..P-07: PAR over HTTP =====
-
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 const HTTP_CLIENT_SECRET: &str = "test-secret";
 
-/// Start an in-process axum HTTP server backed by a standard realm.
-///
-/// Returns `(base_url, realm_uuid_string, client_uuid_string, user_uuid_string,
-/// shutdown_sender)`.  Drop the sender to stop the server.
 async fn start_par_http_server() -> (
     String,
     String,
@@ -280,7 +259,6 @@ async fn start_par_http_server() -> (
     let client_uuid = client.client_id().as_uuid().to_string();
     let user_uuid = user.id().as_uuid().to_string();
 
-    // Issue a Bearer token for the test user so tests can authenticate POST /authorize (HEA-1721).
     let session = harness
         .identity()
         .create_session(&realm_id, user.id(), &SessionContext::default())
@@ -305,12 +283,9 @@ async fn start_par_http_server() -> (
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
-        let _harness = harness; // keeps TempDir alive
+        let _harness = harness;
         axum::serve(
             listener,
-            // Production installs `ConnectInfo` on both accept loops, and the
-            // dev-endpoint loopback guard (task 20.1) fails CLOSED without it —
-            // a test server that omits it answers 404 on `/admin/bootstrap`.
             router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .with_graceful_shutdown(async {
@@ -330,21 +305,15 @@ async fn start_par_http_server() -> (
     )
 }
 
-/// P-05 (regression HEA-1025): HTTP PAR→authorize flow succeeds end-to-end.
-///
-/// The HTTP `/authorize` handler must consume the pushed `request_uri` and
-/// return a real auth code.
 #[tokio::test]
 async fn par_http_authorize_flow_succeeds() {
     let (base, realm_uuid, client_uuid, user_uuid, user_token, _shutdown) =
         start_par_http_server().await;
     let http = reqwest::Client::new();
 
-    // Step 1: Push authorization parameters to /as/par to get a request_uri.
     let par_resp: serde_json::Value = http
         .post(format!("{base}/as/par"))
         .header("X-Realm-ID", &realm_uuid)
-        // The client is confidential: RFC 9126 §2 requires it to authenticate.
         .basic_auth(&client_uuid, Some(HTTP_CLIENT_SECRET))
         .json(&serde_json::json!({
             "client_id": client_uuid,
@@ -371,7 +340,6 @@ async fn par_http_authorize_flow_succeeds() {
         "request_uri must use RFC 9126 URN scheme, got: {request_uri}"
     );
 
-    // Step 2: Authorize using the request_uri — the handler must consume it.
     let auth_resp = http
         .post(format!("{base}/authorize"))
         .header("X-Realm-ID", &realm_uuid)
@@ -396,22 +364,15 @@ async fn par_http_authorize_flow_succeeds() {
     assert!(!code.is_empty(), "auth code must be non-empty");
 }
 
-/// P-06 (HEA-1018): replay of a consumed `request_uri` is rejected.
-///
-/// RFC 9126 §4 requires that a `request_uri` is single-use. `consume_par`
-/// marks the entry `used = true` on first consumption. A second `/authorize`
-/// call with the same `request_uri` must return 400 `invalid_request`.
 #[tokio::test]
 async fn par_http_replay_request_uri_rejected() {
     let (base, realm_uuid, client_uuid, user_uuid, user_token, _shutdown) =
         start_par_http_server().await;
     let http = reqwest::Client::new();
 
-    // Push PAR to get a request_uri.
     let par_resp: serde_json::Value = http
         .post(format!("{base}/as/par"))
         .header("X-Realm-ID", &realm_uuid)
-        // The client is confidential: RFC 9126 §2 requires it to authenticate.
         .basic_auth(&client_uuid, Some(HTTP_CLIENT_SECRET))
         .json(&serde_json::json!({
             "client_id": client_uuid,
@@ -434,7 +395,6 @@ async fn par_http_replay_request_uri_rejected() {
         .as_str()
         .expect("PAR response must include request_uri");
 
-    // First use: must succeed.
     let first_resp = http
         .post(format!("{base}/authorize"))
         .header("X-Realm-ID", &realm_uuid)
@@ -454,7 +414,6 @@ async fn par_http_replay_request_uri_rejected() {
         first_resp.status()
     );
 
-    // Second use (replay): must be rejected with invalid_request.
     let replay_resp = http
         .post(format!("{base}/authorize"))
         .header("X-Realm-ID", &realm_uuid)
@@ -480,22 +439,15 @@ async fn par_http_replay_request_uri_rejected() {
     );
 }
 
-/// P-07 (HEA-1018): `client_id` mismatch between `/authorize` body and
-/// stored PAR entry is rejected per RFC 9126 §4.
-///
-/// Without this check an attacker who obtains a `request_uri` (e.g. via
-/// referrer leakage) could submit it using a different `client_id`.
 #[tokio::test]
 async fn par_http_client_id_mismatch_rejected() {
     let (base, realm_uuid, client_uuid, user_uuid, user_token, _shutdown) =
         start_par_http_server().await;
     let http = reqwest::Client::new();
 
-    // Push PAR using the real client.
     let par_resp: serde_json::Value = http
         .post(format!("{base}/as/par"))
         .header("X-Realm-ID", &realm_uuid)
-        // The client is confidential: RFC 9126 §2 requires it to authenticate.
         .basic_auth(&client_uuid, Some(HTTP_CLIENT_SECRET))
         .json(&serde_json::json!({
             "client_id": client_uuid,
@@ -518,7 +470,6 @@ async fn par_http_client_id_mismatch_rejected() {
         .as_str()
         .expect("PAR response must include request_uri");
 
-    // Submit /authorize with a different client_id than the one that pushed the PAR.
     let other_client_id = uuid::Uuid::new_v4().to_string();
     let mismatch_resp = http
         .post(format!("{base}/authorize"))

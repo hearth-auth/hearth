@@ -1,16 +1,3 @@
-//! §4.3#3 (task 22.1) — `update_client` must re-validate redirect URIs.
-//!
-//! `register_client` runs every redirect URI through
-//! `identity::validation::validate_redirect_uri`, which rejects a fragment
-//! component (RFC 6749 §3.1.2), a wildcard, a dangerous scheme, and a
-//! non-loopback `http://` host (RFC 8252 §8.3). `update_client` — the engine
-//! call behind `PATCH /admin/applications/{id}` and the gRPC/web equivalents —
-//! wrote the new list straight onto the record, so every one of those rules was
-//! bypassable by register-then-PATCH.
-//!
-//! These tests drive the engine API directly because that is the single seam
-//! all three protocol surfaces funnel through.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -46,7 +33,6 @@ fn register(h: &common::TestHarness, realm_id: &RealmId) -> hearth::identity::OA
         .unwrap()
 }
 
-/// Attempts a redirect-URI-only update and returns the engine result.
 fn patch_redirects(
     h: &common::TestHarness,
     realm_id: &RealmId,
@@ -63,9 +49,6 @@ fn patch_redirects(
     )
 }
 
-/// The headline bypass from the audit: a client registered with a compliant
-/// `https` URI is PATCHed to a plain-`http`, non-loopback URI carrying a
-/// fragment. Registration refuses this string twice over; the update must too.
 #[tokio::test]
 async fn update_client_rejects_http_non_loopback_uri_with_fragment() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -79,7 +62,6 @@ async fn update_client_rejects_http_non_loopback_uri_with_fragment() {
         "expected InvalidInput, got {err:?}"
     );
 
-    // The stored record must be untouched.
     let stored = h
         .identity()
         .get_client(&realm_id, client.client_id())
@@ -88,8 +70,6 @@ async fn update_client_rejects_http_non_loopback_uri_with_fragment() {
     assert_eq!(stored.redirect_uris(), &[GOOD_URI.to_string()]);
 }
 
-/// Each register-time rule, exercised one at a time so a partial fix cannot
-/// pass by accident.
 #[tokio::test]
 async fn update_client_enforces_every_register_time_redirect_rule() {
     let h = common::TestHarness::in_process().await.unwrap();
@@ -97,16 +77,11 @@ async fn update_client_enforces_every_register_time_redirect_rule() {
     let client = register(&h, &realm_id);
 
     for bad in [
-        // RFC 6749 §3.1.2 — no fragment component.
         "https://app.example.com/cb#frag",
-        // Wildcards are never valid in a registered redirect URI.
         "https://*.example.com/cb",
-        // RFC 8252 §8.3 — http is loopback-only.
         "http://evil.example/cb",
-        // Dangerous schemes.
         "javascript://app.example.com/cb",
         "data://app.example.com/cb",
-        // No scheme at all.
         "app.example.com/cb",
     ] {
         let result = patch_redirects(&h, &realm_id, &client, &[bad]);
@@ -121,7 +96,6 @@ async fn update_client_enforces_every_register_time_redirect_rule() {
         );
     }
 
-    // A second, valid URI alongside a bad one must not smuggle the bad one in.
     let err = patch_redirects(
         &h,
         &realm_id,
@@ -135,8 +109,6 @@ async fn update_client_enforces_every_register_time_redirect_rule() {
     ));
 }
 
-/// Fence: the rules must not have become so strict that a legitimate update
-/// is refused. Loopback http and RFC 8252 native deep links stay valid.
 #[tokio::test]
 async fn update_client_still_accepts_valid_redirect_uris() {
     let h = common::TestHarness::in_process().await.unwrap();

@@ -1,13 +1,3 @@
-//! scope-trim-trusted-core, group 5: the public gRPC API is removed.
-//!
-//! A-43 (gRPC reflection production-disable) is now met by removal: there is
-//! no gRPC listener to reflect, and `security.grpc.reflection_enabled` can no
-//! longer switch reflection back on — the key stops startup.
-//!
-//! Its config keys must stop startup with an error that names the removed
-//! feature, on the checked loader and on the `--dev` loader alike. The Raft
-//! peer transport is internal and stays; the cluster suites cover it.
-
 use hearth::config::{Config, ConfigError};
 
 const CASES: &[(&str, &str)] = &[

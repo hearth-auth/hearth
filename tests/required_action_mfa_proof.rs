@@ -1,17 +1,3 @@
-//! The browser session a required-action detour ends in records the second
-//! factor the login actually proved (GA audit round 3, D-1 / I-2).
-//!
-//! A login that hit a pending required action used to resume with
-//! `MfaProof::Inherited`, which satisfies both `mfa_required` and
-//! `webauthn_required`. So password + TOTP (or a UV-less passkey, or the
-//! password alone) plus ANY pending action opened a session the same login
-//! was refused without the detour. The detour now carries what the login proved, raised only by a
-//! factor the flow itself proves, and a flow that cannot end in a session is
-//! not started at all.
-//!
-//! Every flow is driven through a cookie jar that honours `Path`
-//! (`support/browser.rs`), outside `--dev`.
-
 #[path = "support/browser.rs"]
 mod browser;
 #[path = "common/webauthn_helper.rs"]
@@ -36,7 +22,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 
 const COOKIE_SECRET: [u8; 32] = [47u8; 32];
 const PASSWORD: &str = "ra-proof-password-1";
-/// The origin and RP ID the server derives for a request with no `Host`.
 const ORIGIN: &str = "http://localhost";
 const RP_ID: &str = "localhost";
 const PASSKEY_CHALLENGE: &str = "/ui/mfa-passkey-challenge";
@@ -48,8 +33,6 @@ struct Rig {
     realm_name: String,
 }
 
-/// A production-mode (`dev_mode = false`) web router over plain HTTP, with
-/// one realm configured by `config`.
 fn build_rig(config: RealmConfig) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -123,7 +106,6 @@ fn methods(list: &[&str]) -> Option<Vec<String>> {
     Some(list.iter().map(|m| (*m).to_string()).collect())
 }
 
-/// An active user with a password and `actions` pending.
 fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
     let user = rig
         .identity
@@ -159,7 +141,6 @@ fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
     user.id().clone()
 }
 
-/// The RFC 6238 code for the 30-second step `offset` steps from now.
 fn totp_code(secret_base32: &str, offset: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.trim_end_matches('=').as_bytes())
@@ -178,9 +159,6 @@ fn totp_code(secret_base32: &str, offset: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// Enrols TOTP (confirming with the current step's code) and returns the
-/// secret. The login then answers with the NEXT step's code: the current one
-/// is spent (replay protection).
 fn enrol_totp(rig: &Rig, user: &UserId) -> String {
     let enrolment = rig
         .identity
@@ -192,8 +170,6 @@ fn enrol_totp(rig: &Rig, user: &UserId) -> String {
     enrolment.secret_base32
 }
 
-/// Registers a passkey for `user` through the engine, as the account page
-/// would, and returns the authenticator holding it.
 fn enrol_passkey(
     rig: &Rig,
     user: &UserId,
@@ -230,7 +206,6 @@ fn enrol_passkey(
     authenticator
 }
 
-/// Posts the realm's password form and returns the browser and the response.
 async fn post_password(rig: &Rig, email: &str) -> (Browser, axum::response::Response) {
     let mut browser = Browser::new(rig.app.clone());
     let login = format!("/ui/realms/{}/login", rig.realm_name);
@@ -244,8 +219,6 @@ async fn post_password(rig: &Rig, email: &str) -> (Browser, axum::response::Resp
     (browser, resp)
 }
 
-/// Opens the TOTP challenge page under the jar's pending cookie and submits
-/// `code` through its form.
 async fn submit_totp(browser: &mut Browser, code: &str) -> axum::response::Response {
     let page = browser.get("/ui/mfa-challenge").await;
     assert_eq!(page.status(), StatusCode::OK, "TOTP challenge page");
@@ -255,9 +228,6 @@ async fn submit_totp(browser: &mut Browser, code: &str) -> axum::response::Respo
     browser.post_form("/ui/mfa-challenge", &fields).await
 }
 
-/// Asserts `resp` is the continue page a sign-in form POST ends on
-/// (`form-action-safe-sign-in`): `200` with a `Refresh: 0;url=…` header and no
-/// `Location`.
 fn assert_continue_page(resp: &axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -279,7 +249,6 @@ fn assert_continue_page(resp: &axum::response::Response) {
     );
 }
 
-/// The `mfa_proof` of the browser session the jar now holds.
 fn session_proof(rig: &Rig, browser: &Browser) -> MfaProof {
     let cookie = browser
         .cookie("hearth_ui_session")
@@ -293,10 +262,6 @@ fn session_proof(rig: &Rig, browser: &Browser) -> MfaProof {
         .mfa_proof()
 }
 
-/// D-1: a passkey realm, a user holding a passkey AND TOTP, and a pending
-/// `UPDATE_PASSWORD`. The password login owes the passkey; whoever relays the
-/// password and one TOTP code must not reach a session — nor run the pending
-/// action on the way — by answering the TOTP challenge instead.
 #[tokio::test]
 async fn a_totp_code_cannot_detour_a_passkey_login_through_a_required_action() {
     let rig = build_rig(RealmConfig {
@@ -337,9 +302,6 @@ async fn a_totp_code_cannot_detour_a_passkey_login_through_a_required_action() {
     );
 }
 
-/// I-2 (A): a UV-less passkey proves possession only. On a passkey realm it
-/// is refused outright without a pending action; with one it must not come
-/// out of the required-action flow as a full session either.
 #[tokio::test]
 async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -398,11 +360,6 @@ async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
     assert!(!browser.has_cookie("hearth_ui_session"));
 }
 
-/// I-2 (B): an `mfa_required` realm whose only method is a passkey, and a
-/// password-only user with an operator-forced password change. The pending
-/// action must not stand in for the second factor: the flow it starts also
-/// queues `ENROLL_MFA` (spec `mfa-policy`: the user enrols a passkey or TOTP
-/// before the sign-in completes), and no session is opened on the way.
 #[tokio::test]
 async fn a_required_action_does_not_stand_in_for_the_second_factor_a_realm_requires() {
     let rig = build_rig(RealmConfig {
@@ -435,8 +392,6 @@ async fn a_required_action_does_not_stand_in_for_the_second_factor_a_realm_requi
     );
 }
 
-/// The session a completed detour opens records the factor the login
-/// proved — `Proved` for a TOTP code — never `Inherited`.
 #[tokio::test]
 async fn the_session_after_a_required_action_records_the_factor_the_login_proved() {
     let rig = build_rig(RealmConfig {
@@ -482,10 +437,6 @@ async fn the_session_after_a_required_action_records_the_factor_the_login_proved
     );
 }
 
-/// The resume itself re-checks the proof: a TOTP login on a passkey realm
-/// detours to register a passkey, the user registers one elsewhere meanwhile,
-/// and the action is skipped as satisfied. The login still proved only TOTP,
-/// so it is sent to the passkey rather than into a session.
 #[tokio::test]
 async fn a_skipped_passkey_enrolment_does_not_turn_a_totp_login_into_a_passkey_login() {
     let rig = build_rig(RealmConfig {
@@ -509,7 +460,6 @@ async fn a_skipped_passkey_enrolment_does_not_turn_a_totp_login_into_a_passkey_l
         "the realm requires a passkey the user does not hold yet"
     );
 
-    // Registered from another device while this login waits.
     enrol_passkey(&rig, &user, true);
 
     let resp = browser.get("/required-action/enroll-mfa").await;
@@ -522,10 +472,6 @@ async fn a_skipped_passkey_enrolment_does_not_turn_a_totp_login_into_a_passkey_l
     assert!(!browser.has_cookie("hearth_ui_session"), "no session");
 }
 
-/// Same class, network policy: a passkey login (which leaves the realm's
-/// `cidr_policy` to `create_session`) from a refused network must not start a
-/// required-action flow. The flow's session used to be created with no client
-/// address at all, which the policy check reads as "nothing to refuse".
 #[tokio::test]
 async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -533,7 +479,6 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
 
     let rig = build_rig(RealmConfig {
         mfa_methods: methods(&["webauthn"]),
-        // The test client's peer address is loopback.
         cidr_policy: Some(hearth::identity::CidrPolicy {
             allow: Vec::new(),
             deny: vec!["127.0.0.0/8".to_string()],
@@ -590,8 +535,6 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
     assert!(!browser.has_cookie("hearth_ui_session"));
 }
 
-// ── D-11: no required-action session for an account that cannot sign in ─────
-
 async fn assert_no_required_action_flow(rig: &Rig, email: &str) {
     let (browser, resp) = post_password(rig, email).await;
     let next = location(&resp);
@@ -607,8 +550,6 @@ async fn assert_no_required_action_flow(rig: &Rig, email: &str) {
     assert!(!browser.has_cookie("hearth_ui_session"));
 }
 
-/// GA audit round 3, D-11: a disabled account holder who knows the password
-/// could still run required actions (change the password, enrol a factor).
 #[tokio::test]
 async fn a_disabled_account_is_not_handed_a_required_action_flow() {
     let rig = build_rig(RealmConfig::default());
@@ -630,7 +571,6 @@ async fn a_disabled_account_is_not_handed_a_required_action_flow() {
     assert_no_required_action_flow(&rig, "d11-disabled@example.com").await;
 }
 
-/// D-11: nor an account still waiting for its email to be verified.
 #[tokio::test]
 async fn an_unverified_account_is_not_handed_a_required_action_flow() {
     let rig = build_rig(RealmConfig::default());
@@ -652,12 +592,6 @@ async fn an_unverified_account_is_not_handed_a_required_action_flow() {
     assert_no_required_action_flow(&rig, "d11-unverified@example.com").await;
 }
 
-// ── D-2: a required-action session ends in at most one session, and dies with
-// the user's sessions ─────────────────────────────────────────────────────────
-
-/// An active user whose address is verified, with `VERIFY_EMAIL` still
-/// pending — the action's page clears it as already satisfied and ends the
-/// flow, which is exactly the page a replayed RA cookie used to reuse.
 fn verified_user_with_pending_verification(rig: &Rig, email: &str) -> UserId {
     let user = create_user(rig, email, vec![RequiredAction::VerifyEmail]);
     let token = rig
@@ -670,7 +604,6 @@ fn verified_user_with_pending_verification(rig: &Rig, email: &str) -> UserId {
     user
 }
 
-/// A browser that holds only `ra_cookie` (the value of `hearth_ra_session`).
 fn browser_with_ra_cookie(rig: &Rig, ra_cookie: &str) -> Browser {
     let mut browser = Browser::new(rig.app.clone());
     browser.accept_set_cookie(
@@ -680,7 +613,6 @@ fn browser_with_ra_cookie(rig: &Rig, ra_cookie: &str) -> Browser {
     browser
 }
 
-/// Starts the password login and returns the RA cookie value it was handed.
 async fn start_verify_email_flow(rig: &Rig, email: &str) -> (Browser, String) {
     let (browser, resp) = post_password(rig, email).await;
     assert_eq!(
@@ -694,9 +626,6 @@ async fn start_verify_email_flow(rig: &Rig, email: &str) -> (Browser, String) {
     (browser, ra)
 }
 
-/// GA audit round 3, D-2: replaying the RA cookie after the flow ended
-/// minted a fresh browser session on every replay (the already-satisfied
-/// page ends the flow again). Only UPDATE_PASSWORD was single-use.
 #[tokio::test]
 async fn a_required_action_session_opens_at_most_one_session() {
     let rig = build_rig(RealmConfig::default());
@@ -723,7 +652,6 @@ async fn a_required_action_session_opens_at_most_one_session() {
     );
 }
 
-/// D-2: signing the user out everywhere ends a flow that was under way.
 #[tokio::test]
 async fn revoking_the_users_sessions_ends_a_required_action_flow() {
     let rig = build_rig(RealmConfig::default());
@@ -744,7 +672,6 @@ async fn revoking_the_users_sessions_ends_a_required_action_flow() {
     );
 }
 
-/// D-2: so does signing out of any of the user's sessions.
 #[tokio::test]
 async fn logging_out_ends_a_required_action_flow() {
     let rig = build_rig(RealmConfig::default());
@@ -759,7 +686,6 @@ async fn logging_out_ends_a_required_action_flow() {
         .expect("an existing session");
     let (_, ra) = start_verify_email_flow(&rig, "d2-logout@example.com").await;
 
-    // The user signs out of the existing session in another browser.
     let issued = web::auth::issue_auth_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
@@ -785,10 +711,6 @@ async fn logging_out_ends_a_required_action_flow() {
     );
 }
 
-/// The session a required-action flow ends in records the client like any
-/// other login — its address (which the realm's network policy is checked
-/// against) and its user agent (shown in the user's session list). It used
-/// to record neither.
 #[tokio::test]
 async fn the_session_after_a_required_action_records_the_client() {
     let rig = build_rig(RealmConfig::default());
@@ -820,10 +742,6 @@ async fn the_session_after_a_required_action_records_the_client() {
     assert_eq!(session.user_agent_raw(), Some("RaProofAgent/1.0"));
 }
 
-/// The inline TOTP form the password step renders posts straight to
-/// `/ui/mfa-challenge`. It must carry the CSRF token: without it, the
-/// browser's first code was refused with 422 ("Your session has expired"),
-/// on every sign-in now that MFA is required by default.
 #[tokio::test]
 async fn the_inline_totp_form_completes_the_login_on_the_first_submit() {
     let rig = build_rig(RealmConfig {

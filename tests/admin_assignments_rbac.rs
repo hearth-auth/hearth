@@ -1,7 +1,3 @@
-//! Integration tests for admin HTTP role assignment CRUD.
-//!
-//! Scenarios: `crud`, `assign_unknown_role_404`.
-
 mod common;
 
 use std::sync::Arc;
@@ -66,7 +62,6 @@ async fn ctx() -> Ctx {
         .access_token()
         .to_string();
 
-    // A separate user to target with assignments.
     let target = h
         .identity()
         .create_user(
@@ -126,7 +121,6 @@ async fn send(
 async fn assignment_crud_happy_path() {
     let c = ctx().await;
 
-    // Create a custom role.
     let docs =
         c.h.rbac()
             .create_role(
@@ -141,7 +135,6 @@ async fn assignment_crud_happy_path() {
             )
             .expect("role");
 
-    // Assign to the target user via HTTP.
     let (status, body) = send(
         &c,
         "POST",
@@ -152,7 +145,6 @@ async fn assignment_crud_happy_path() {
     assert_eq!(status, StatusCode::CREATED);
     let assignment_id = body["id"].as_str().expect("id").to_string();
 
-    // List.
     let (status, body) = send(
         &c,
         "GET",
@@ -162,8 +154,6 @@ async fn assignment_crud_happy_path() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let items = body["items"].as_array().expect("items");
-    // The listed assignment must be exactly the one we just created, bound to the
-    // custom role — not merely "some non-empty list".
     assert_eq!(items.len(), 1, "expected exactly one assignment: {body}");
     assert_eq!(
         items[0]["id"].as_str(),
@@ -176,7 +166,6 @@ async fn assignment_crud_happy_path() {
         "listed assignment must reference the assigned role: {body}"
     );
 
-    // Delete.
     let (status, _) = send(
         &c,
         "DELETE",
@@ -228,23 +217,6 @@ async fn invalid_org_id_returns_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-/// Task 26.45 — a role cannot be scoped to an organisation that does not exist.
-///
-/// The handler parsed `org_id` into a `Scope::Org` and passed it straight to
-/// `assign_role`, which checks that the ROLE exists and that a group SUBJECT
-/// exists but never asks about the organisation. So a typo'd UUID answered 201
-/// and wrote an assignment that can never grant anything: the administrator was
-/// told the role was assigned, and it silently never took effect.
-///
-/// It is not a privilege hole *today* — task 26.16 made `active_org_context`
-/// fail closed on an unknown organisation, so the dangling assignment is inert.
-/// Before that it was one: anyone presenting that UUID as their org context
-/// would have been granted the role.
-///
-/// The check lives at the protocol edge rather than in `assign_role`, because
-/// organisations are an identity-layer concern and the RBAC layer may not call
-/// upward — the same reason the comment there says user existence is "the
-/// identity layer's concern".
 #[tokio::test]
 async fn assigning_a_role_to_an_unknown_org_is_refused() {
     let c = ctx().await;
@@ -279,8 +251,6 @@ async fn assigning_a_role_to_an_unknown_org_is_refused() {
          scope that can never grant anything"
     );
 
-    // Control: a real organisation is still accepted, so the assertion above
-    // cannot pass because org-scoped assignment is refused outright.
     let org =
         c.h.identity()
             .create_organization(

@@ -1,20 +1,3 @@
-//! Integration tests for production onboarding (Phase 1.5 / Step 32).
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` § Onboarding (Setup + Email Verification):
-//! - First-run detection toggles when the first realm is created.
-//! - Setup-token lifecycle: generated once, consumed on success, removed
-//!   automatically when the deployment becomes configured.
-//! - Full setup flow: admin (`PendingVerification`) + realm.admin RBAC
-//!   assignment + verification token + verification email (realm comes
-//!   from YAML reconciliation, pre-created in tests via `seed_realm`).
-//! - Session creation is gated on `UserStatus::Active`; a
-//!   `PendingVerification` user cannot create sessions.
-//! - Verification-token reuse, expiry, and enumeration-resistance.
-//!
-//! The tests build their own engine stack rather than going through
-//! `TestHarness` because `OnboardingService` requires `Arc<dyn Trait>`
-//! handles and the harness exposes trait references.
-
 use std::sync::{Arc, Mutex};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -31,7 +14,6 @@ use hearth::identity::{
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Test-only email sender that records every sent [`EmailMessage`].
 #[derive(Default)]
 struct RecordingEmailSender {
     messages: Mutex<Vec<EmailMessage>>,
@@ -54,8 +36,6 @@ impl EmailSender for RecordingEmailSender {
     }
 }
 
-/// Test-only email sender that always fails. Used to validate that
-/// downstream failures are surfaced without swallowing.
 struct FailingEmailSender;
 
 impl EmailSender for FailingEmailSender {
@@ -66,7 +46,6 @@ impl EmailSender for FailingEmailSender {
     }
 }
 
-/// Bundles everything a test needs: engines, data dir, email recorder.
 struct TestEnv {
     identity: Arc<dyn IdentityEngine>,
     authz: Arc<dyn RbacEngine>,
@@ -144,8 +123,6 @@ impl TestEnv {
         self.data_dir().join(SETUP_TOKEN_FILENAME)
     }
 
-    /// Pre-creates a realm so `complete_setup()` can find it.
-    /// (In production, realm reconciliation from YAML does this at startup.)
     fn seed_realm(&self, name: &str) -> Realm {
         self.identity
             .create_realm(&CreateRealmRequest {
@@ -155,8 +132,6 @@ impl TestEnv {
             .expect("seed realm")
     }
 }
-
-// ===== Scenario: first-run lifecycle =====
 
 #[test]
 fn is_first_run_flips_after_first_realm() {
@@ -220,8 +195,6 @@ fn ensure_setup_token_is_idempotent_on_restart() {
 #[test]
 fn ensure_setup_token_preserves_file_when_realms_exist() {
     let env = TestEnv::new();
-    // Seed a token as if a previous startup generated it, then
-    // reconciliation created a realm before setup was completed.
     std::fs::write(env.setup_token_path(), "existing-token").expect("seed");
 
     env.identity
@@ -231,8 +204,6 @@ fn ensure_setup_token_preserves_file_when_realms_exist() {
         })
         .expect("create");
 
-    // Token file is the source of truth — its presence means setup is
-    // still in progress, regardless of realm count.
     let token = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),
@@ -250,8 +221,6 @@ fn ensure_setup_token_preserves_file_when_realms_exist() {
         "token file must not be deleted"
     );
 }
-
-// ===== Scenario: setup-token validation =====
 
 #[test]
 fn consume_setup_token_accepts_matching_token() {
@@ -292,7 +261,6 @@ fn consume_setup_token_rejects_mismatch() {
 #[test]
 fn consume_setup_token_rejects_when_file_absent() {
     let env = TestEnv::new();
-    // No ensure_setup_token call — file does not exist.
     let err = consume_setup_token(env.identity.as_ref(), env.data_dir(), "whatever")
         .expect_err("no file");
     assert!(matches!(err, OnboardingError::InvalidSetupToken));
@@ -312,8 +280,6 @@ fn consume_setup_token_accepts_when_realms_exist_and_file_present() {
     .expect("ensure")
     .expect("token");
 
-    // Simulate reconciliation creating a realm before setup completes.
-    // The token file is the source of truth, not realm count.
     env.identity
         .create_realm(&CreateRealmRequest {
             name: "reconciled-default".to_string(),
@@ -328,7 +294,6 @@ fn consume_setup_token_accepts_when_realms_exist_and_file_present() {
 #[test]
 fn setup_token_survives_realm_reconciliation() {
     let env = TestEnv::new();
-    // Generate setup token on a fresh instance.
     let token = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),
@@ -340,7 +305,6 @@ fn setup_token_survives_realm_reconciliation() {
     .expect("ensure")
     .expect("token on fresh instance");
 
-    // Simulate reconciliation creating a "default" realm.
     env.identity
         .create_realm(&CreateRealmRequest {
             name: "default".to_string(),
@@ -348,9 +312,6 @@ fn setup_token_survives_realm_reconciliation() {
         })
         .expect("create realm");
 
-    // Re-run ensure_setup_token (as happens on server restart). The token
-    // file should still be returned — its presence is the source of truth,
-    // not the realm count.
     let token2 = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),
@@ -364,18 +325,13 @@ fn setup_token_survives_realm_reconciliation() {
 
     assert_eq!(token, token2, "token must be the same across restarts");
 
-    // consume_setup_token should still work.
     consume_setup_token(env.identity.as_ref(), env.data_dir(), &token)
         .expect("token still valid after reconciliation");
 }
 
-// ===== Scenario: complete_setup happy path =====
-
 #[test]
 fn complete_setup_creates_admin_and_sends_email() {
     let env = TestEnv::new();
-    // Mirrors real startup: ensure_setup_token runs first (fresh instance),
-    // then realm reconciliation creates the realm from YAML.
     let _ = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),
@@ -386,9 +342,6 @@ fn complete_setup_creates_admin_and_sends_email() {
     )
     .expect("ensure")
     .expect("token");
-    // Seeding an application realm is no longer required — admins live
-    // in the auto-seeded system realm. We still create one to verify it
-    // is *not* picked (regression test on the old behavior).
     let _ignored = env.seed_realm("hearth-prod");
 
     let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
@@ -402,7 +355,6 @@ fn complete_setup_creates_admin_and_sends_email() {
         )
         .expect("complete_setup");
 
-    // Admin now lives in the system realm, not the YAML-declared app realm.
     assert_eq!(
         outcome.realm_id,
         hearth::core::RealmId::new(uuid::Uuid::nil()),
@@ -416,8 +368,6 @@ fn complete_setup_creates_admin_and_sends_email() {
     assert_eq!(user.status(), UserStatus::PendingVerification);
     assert_eq!(user.email(), "admin@example.com");
 
-    // Email sent once with a non-empty verification URL that routes
-    // through the admin surface.
     assert_eq!(env.email.count(), 1);
     let msg = env.email.last().expect("email sent");
     assert_eq!(msg.to, "admin@example.com");
@@ -434,7 +384,6 @@ fn complete_setup_creates_admin_and_sends_email() {
         outcome.verification_url
     );
 
-    // realm.admin RBAC assignment was written.
     let resolved = env
         .authz
         .resolve_permissions(&outcome.admin_user_id, &outcome.realm_id, None, None)
@@ -447,12 +396,9 @@ fn complete_setup_creates_admin_and_sends_email() {
         "new admin should carry hearth.admin permission"
     );
 
-    // Setup token is gone so the flow cannot be re-triggered.
     assert!(!env.setup_token_path().exists());
     assert!(!is_first_run(env.identity.as_ref()).expect("first-run check"));
 }
-
-// ===== Scenario: PendingVerification gating on sessions =====
 
 #[test]
 fn session_creation_blocked_for_pending_verification_user() {
@@ -491,8 +437,6 @@ fn session_creation_blocked_for_pending_verification_user() {
     );
 }
 
-// ===== Scenario: email verification activates the user =====
-
 #[test]
 fn verify_email_token_activates_user_and_unblocks_session() {
     let env = TestEnv::new();
@@ -516,7 +460,6 @@ fn verify_email_token_activates_user_and_unblocks_session() {
         )
         .expect("complete_setup");
 
-    // Extract the token from the verification URL embedded in the email.
     let msg = env.email.last().expect("email captured");
     let token = msg
         .text_body
@@ -532,7 +475,6 @@ fn verify_email_token_activates_user_and_unblocks_session() {
         .expect("verify");
     assert_eq!(user_id, outcome.admin_user_id);
 
-    // Status transitioned.
     let user = env
         .identity
         .get_user(&outcome.realm_id, &outcome.admin_user_id)
@@ -540,7 +482,6 @@ fn verify_email_token_activates_user_and_unblocks_session() {
         .expect("user");
     assert_eq!(user.status(), UserStatus::Active);
 
-    // Sessions can now be created.
     env.identity
         .create_session(
             &outcome.realm_id,
@@ -577,12 +518,10 @@ fn verify_email_token_rejects_reuse() {
         .expect("token in text body")
         .to_string();
 
-    // First use succeeds.
     env.identity
         .verify_email_token(&outcome.realm_id, &token)
         .expect("first use ok");
 
-    // Second use fails with the vague "invalid" error for enumeration resistance.
     let err = env
         .identity
         .verify_email_token(&outcome.realm_id, &token)
@@ -614,15 +553,11 @@ fn verify_email_token_rejects_unknown_token() {
     ));
 }
 
-// ===== Scenario: complete_setup refuses when already configured =====
-
 #[test]
 fn complete_setup_refuses_when_setup_token_absent() {
     let env = TestEnv::new();
     env.seed_realm("pre-existing");
 
-    // No ensure_setup_token call — the token file does not exist,
-    // simulating a deployment where setup was already completed.
     let pw = CleartextPassword::new(b"pw".to_vec());
     let err = env
         .service
@@ -634,17 +569,9 @@ fn complete_setup_refuses_when_setup_token_absent() {
     );
 }
 
-// ===== Scenario: complete_setup works even with no application realms =====
-//
-// Under the admin-realm architecture the system realm is auto-seeded at
-// engine construction, so setup no longer depends on reconciliation
-// having created any application realm. A deployment with zero declared
-// realms can still complete setup and produce a usable admin.
-
 #[test]
 fn complete_setup_succeeds_without_app_realms() {
     let env = TestEnv::new();
-    // No application realms created — reconciliation did not run.
     let _ = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),
@@ -662,17 +589,13 @@ fn complete_setup_succeeds_without_app_realms() {
         .complete_setup("admin@example.com", "Admin", &pw, "http://localhost:8420")
         .expect("complete_setup");
 
-    // Admin lives in the system realm (nil UUID).
     assert_eq!(
         outcome.realm_id,
         hearth::core::RealmId::new(uuid::Uuid::nil())
     );
 
-    // Setup token has been retired so the flow cannot be re-triggered.
     assert!(!env.setup_token_path().exists());
 }
-
-// ===== Scenario: email failure is surfaced =====
 
 #[test]
 fn complete_setup_surfaces_email_delivery_failure() {
@@ -720,13 +643,10 @@ fn complete_setup_surfaces_email_delivery_failure() {
         temp.path().to_path_buf(),
     );
 
-    // Seed the setup token first (mirrors real startup: ensure_setup_token
-    // runs before realm reconciliation).
     let _ = ensure_setup_token(identity.as_ref(), temp.path(), None, None, None, false)
         .expect("ensure")
         .expect("token");
 
-    // Pre-create a realm (in production, YAML reconciliation does this).
     identity
         .create_realm(&CreateRealmRequest {
             name: "T".to_string(),
@@ -742,17 +662,11 @@ fn complete_setup_surfaces_email_delivery_failure() {
         matches!(err, OnboardingError::Email(_)),
         "expected Email(_), got {err:?}"
     );
-    // The setup token is removed before email delivery because all critical
-    // state (user, password, RBAC role assignment, verification token) is persisted
-    // and the verification URL is logged. This prevents the "first-run setup
-    // required" warning from firing on every restart.
     assert!(
         !temp.path().join(SETUP_TOKEN_FILENAME).exists(),
         "setup token must be removed even when email delivery fails"
     );
 }
-
-// ===== Scenario: ensure_setup_token email notification =====
 
 #[test]
 fn ensure_setup_token_sends_notification_email_when_configured() {
@@ -793,8 +707,6 @@ fn ensure_setup_token_sends_notification_email_when_configured() {
     );
 }
 
-/// When `base_url` is absent the emailed setup URL must still be absolute so
-/// that operators on headless installs can navigate to it.
 #[test]
 fn ensure_setup_token_absolute_url_when_base_url_absent() {
     let env = TestEnv::new();
@@ -831,7 +743,6 @@ fn ensure_setup_token_absolute_url_when_base_url_absent() {
 #[test]
 fn ensure_setup_token_no_email_when_sender_absent() {
     let env = TestEnv::new();
-    // notification_email is set but sender is None → no email, no panic
     let token = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),
@@ -859,7 +770,6 @@ fn ensure_setup_token_failing_email_is_non_fatal() {
     )
     .expect("email service");
 
-    // A failing email sender must not propagate as an error — ensure returns Ok.
     let token = ensure_setup_token(
         env.identity.as_ref(),
         env.data_dir(),

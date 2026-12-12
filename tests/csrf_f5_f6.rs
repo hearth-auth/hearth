@@ -1,12 +1,3 @@
-//! Integration tests for HEA-1367 CSRF fixes F5 and F6.
-//!
-//! F5: device-approval CSRF — POST to `/ui/device` without a valid CSRF token
-//!     must be rejected even when the user is authenticated.
-//!
-//! F6: login/register/MFA CSRF fail-open — when `dev_mode = false`, a missing
-//!     `hearth_ui_csrf` cookie on login, register, or MFA-challenge POSTs must
-//!     be rejected (fail-closed). In dev mode the bypass is allowed.
-
 mod common;
 
 use std::sync::Arc;
@@ -45,7 +36,6 @@ fn null_email() -> Arc<EmailService> {
     )
 }
 
-/// Builds a WebState in **production** (non-dev) mode — CSRF is enforced.
 fn make_prod_state() -> WebState {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -101,10 +91,9 @@ fn make_prod_state() -> WebState {
         CookieSecret::random(),
         None,
     )
-    .with_dev_mode(false) // strict CSRF enforcement
+    .with_dev_mode(false)
 }
 
-/// Seeds a login-capable user into the "default" realm.
 fn seed_user(state: &WebState) {
     let realm = state
         .identity
@@ -148,8 +137,6 @@ fn seed_user(state: &WebState) {
         .expect("activate user");
 }
 
-/// Creates a valid session and returns the `Cookie:` header string.
-/// The CSRF portion is `FIXED_CSRF` — use the same value in form bodies.
 fn make_session_cookie_header(state: &WebState) -> String {
     let realm = state
         .identity
@@ -183,13 +170,6 @@ fn make_session_cookie_header(state: &WebState) -> String {
     format!("{}; {CSRF_COOKIE}={FIXED_CSRF}", session_pair)
 }
 
-/// The target of a continue page's `Refresh: 0;url=…` header, if the response
-/// is one.
-///
-/// A successful hosted sign-in POST ends on that page
-/// (`form-action-safe-sign-in`): `200` plus the `Refresh` header, where it used
-/// to answer `303`. A failed one answers the form again, also `200`, so the
-/// header is what marks success.
 fn continue_target(resp: &axum::response::Response) -> Option<&str> {
     resp.headers()
         .get(header::REFRESH)
@@ -197,7 +177,6 @@ fn continue_target(resp: &axum::response::Response) -> Option<&str> {
         .and_then(|v| v.strip_prefix("0;url="))
 }
 
-/// Asserts that `resp` is the continue page of a successful sign-in step.
 fn assert_continue_page(resp: &axum::response::Response, what: &str) {
     assert_eq!(resp.status(), StatusCode::OK, "{what}: status");
     assert!(
@@ -211,11 +190,6 @@ fn assert_continue_page(resp: &axum::response::Response, what: &str) {
     );
 }
 
-// ============================================================================
-// F5 — device_approve_submit CSRF
-// ============================================================================
-
-/// POST to `/ui/device` without a `csrf_token` field must return 403.
 #[tokio::test]
 async fn f5_device_approve_without_csrf_token_rejected() {
     let state = make_prod_state();
@@ -243,7 +217,6 @@ async fn f5_device_approve_without_csrf_token_rejected() {
     );
 }
 
-/// POST to `/ui/device` with a mismatched `csrf_token` must return 403.
 #[tokio::test]
 async fn f5_device_approve_mismatched_csrf_token_rejected() {
     let state = make_prod_state();
@@ -271,8 +244,6 @@ async fn f5_device_approve_mismatched_csrf_token_rejected() {
     );
 }
 
-/// POST to `/ui/device` with a valid `csrf_token` passes the CSRF gate.
-/// The device code is invalid, so we expect a redirect (not 403).
 #[tokio::test]
 async fn f5_device_approve_valid_csrf_token_passes_gate() {
     let state = make_prod_state();
@@ -307,11 +278,6 @@ async fn f5_device_approve_valid_csrf_token_passes_gate() {
     );
 }
 
-// ============================================================================
-// F6 — login CSRF fail-closed
-// ============================================================================
-
-/// POST to `/ui/login` with no CSRF cookie in prod mode must return 422.
 #[tokio::test]
 async fn f6_login_no_csrf_cookie_prod_rejected() {
     let state = make_prod_state();
@@ -344,7 +310,6 @@ async fn f6_login_no_csrf_cookie_prod_rejected() {
     );
 }
 
-/// POST to `/ui/login` with matching CSRF cookie+field in prod mode must succeed.
 #[tokio::test]
 async fn f6_login_with_csrf_token_prod_accepted() {
     let state = make_prod_state();
@@ -370,7 +335,6 @@ async fn f6_login_with_csrf_token_prod_accepted() {
     assert_continue_page(&resp, "valid CSRF+credentials in prod must succeed");
 }
 
-/// POST to `/ui/login` with no CSRF cookie in dev mode must be allowed.
 #[tokio::test]
 async fn f6_login_no_csrf_cookie_dev_allowed() {
     let state = make_prod_state().with_dev_mode(true);
@@ -395,11 +359,6 @@ async fn f6_login_no_csrf_cookie_dev_allowed() {
     assert_continue_page(&resp, "dev mode must bypass CSRF check");
 }
 
-// ============================================================================
-// F6 — register CSRF fail-closed
-// ============================================================================
-
-/// POST to `/ui/register` without CSRF cookie in prod mode must be rejected.
 #[tokio::test]
 async fn f6_register_no_csrf_cookie_prod_rejected() {
     let state = make_prod_state();
@@ -429,7 +388,6 @@ async fn f6_register_no_csrf_cookie_prod_rejected() {
     );
 }
 
-/// POST to `/ui/register` with matching CSRF must pass the CSRF gate.
 #[tokio::test]
 async fn f6_register_with_csrf_token_prod_passes_gate() {
     let state = make_prod_state();
@@ -462,11 +420,6 @@ async fn f6_register_with_csrf_token_prod_passes_gate() {
     );
 }
 
-// ============================================================================
-// F6 — MFA challenge CSRF (mismatched present cookie)
-// ============================================================================
-
-/// POST to `/ui/mfa-challenge` with present but mismatched CSRF must return 422.
 #[tokio::test]
 async fn f6_mfa_challenge_mismatched_csrf_rejected() {
     let state = make_prod_state();
@@ -488,11 +441,6 @@ async fn f6_mfa_challenge_mismatched_csrf_rejected() {
         .await
         .expect("oneshot");
 
-    // The handler validates the HMAC-signed MFA pending cookie BEFORE the CSRF
-    // check. A fake pending cookie returns 401 (mfa_expired_response) before
-    // the CSRF path is reached. The important guarantee — no redirect to the
-    // dashboard — still holds. The mismatched-CSRF-with-real-pending-cookie
-    // path is covered by web_ui_mfa_login::mfa_challenge_post_rejected_with_mismatched_csrf.
     assert_ne!(
         resp.status(),
         StatusCode::SEE_OTHER,
@@ -504,12 +452,6 @@ async fn f6_mfa_challenge_mismatched_csrf_rejected() {
     );
 }
 
-// ============================================================================
-// HEA-SEC-10: WebState::new() must default to dev_mode = false (fail-closed)
-// ============================================================================
-
-/// `WebState::new()` must default `dev_mode = false` so CSRF enforcement
-/// is fail-closed. Tests that require the bypass must call `.with_dev_mode(true)`.
 #[test]
 fn web_state_new_dev_mode_defaults_to_false() {
     use hearth::storage::StorageEngine;

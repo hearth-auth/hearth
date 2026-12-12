@@ -1,15 +1,3 @@
-//! GA audit round 3 — SCIM may manage only the organizations it created.
-//!
-//! A realm's SCIM provisioning token could replace, patch and delete *every*
-//! organization, including ones an operator created through the admin API,
-//! the console or `hearth.yaml`. Owner decision: organizations carry a durable
-//! "provisioned by SCIM" marker, set only when SCIM creates them. The
-//! provisioning token may modify or delete only marked organizations; others
-//! are read-only to it (403). Admin-token SCIM callers keep their rights
-//! (subject to the `hearth.realm.admin` rule for `/Groups`). No client field —
-//! not a SCIM `PUT` or `PATCH` body — can set the marker, and a backup restore
-//! carries it.
-
 mod common;
 
 use std::sync::Arc;
@@ -55,7 +43,6 @@ fn realm(h: &common::TestHarness) -> RealmId {
     realm
 }
 
-/// Configures a SCIM provisioning token on `realm`; returns the plaintext.
 fn enable_scim_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let token = format!("ga3-scim-{}", uuid::Uuid::new_v4());
     h.identity()
@@ -73,7 +60,6 @@ fn enable_scim_token(h: &common::TestHarness, realm: &RealmId) -> String {
     token
 }
 
-/// An organization created by an operator, not by SCIM.
 fn admin_org(h: &common::TestHarness, realm: &RealmId, name: &str) -> OrganizationId {
     h.identity()
         .create_organization(
@@ -161,7 +147,6 @@ fn group_uri(org: &OrganizationId) -> String {
     format!("/scim/v2/Groups/{}", org.as_uuid())
 }
 
-/// A group body carrying every spelling a client might try for the marker.
 fn group_body(name: &str) -> serde_json::Value {
     json!({
         "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
@@ -179,7 +164,6 @@ fn rename_patch(name: &str) -> serde_json::Value {
     })
 }
 
-/// The provisioning token manages what it created.
 #[tokio::test]
 async fn scim_token_deletes_a_scim_created_group() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -215,7 +199,6 @@ async fn scim_token_deletes_a_scim_created_group() {
     assert_eq!(deleted, StatusCode::NO_CONTENT, "DELETE own group");
 }
 
-/// An operator-created organization is read-only to the provisioning token.
 #[tokio::test]
 async fn scim_token_cannot_modify_or_delete_an_admin_created_org() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -250,10 +233,6 @@ async fn scim_token_cannot_modify_or_delete_an_admin_created_org() {
     assert_eq!(stored.name(), "Finance", "name untouched");
 }
 
-/// No client field sets the marker: an admin-token `PUT` carrying every
-/// plausible spelling leaves the organization unmarked, so once the realm
-/// switches to a provisioning token that token still may not delete it.
-/// Admin-token callers themselves keep their rights (the PUT succeeds).
 #[tokio::test]
 async fn scim_put_cannot_set_the_marker() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -283,7 +262,6 @@ async fn scim_put_cannot_set_the_marker() {
     );
 }
 
-/// Admin-token SCIM callers keep today's rights on operator-created orgs.
 #[tokio::test]
 async fn admin_token_scim_caller_still_deletes_admin_created_org() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -297,9 +275,6 @@ async fn admin_token_scim_caller_still_deletes_admin_created_org() {
     assert_eq!(delete, StatusCode::NO_CONTENT);
 }
 
-/// The marker is part of the organization record a backup exports
-/// (`list_organizations`) and a restore writes back (`import_organization`):
-/// a restored SCIM-created organization stays manageable by the token.
 #[tokio::test]
 async fn backup_restore_keeps_the_marker() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -324,8 +299,6 @@ async fn backup_restore_keeps_the_marker() {
         .items;
     let target = realm(&h);
     for org in &exported {
-        // The backup writes each record as an ndjson line and parses it back
-        // on restore: round-trip through the same serde form.
         let line = serde_json::to_string(org).expect("serialize org");
         let restored: hearth::identity::Organization =
             serde_json::from_str(&line).expect("parse org");

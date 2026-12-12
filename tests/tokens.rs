@@ -1,8 +1,3 @@
-//! Integration tests for JWT token issuance and validation.
-//!
-//! Black box tests via `TestHarness` — exercises token operations
-//! through the public `IdentityEngine` trait.
-
 mod common;
 
 use base64::Engine as _;
@@ -23,7 +18,6 @@ fn make_realm(engine: &impl hearth::identity::IdentityEngine) -> RealmId {
         .clone()
 }
 
-/// Helper: creates a user with a unique email in the given realm.
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness
         .identity()
@@ -40,9 +34,6 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-/// Returns a JWT with a tampered payload and the original signature.
-///
-/// This simulates an attacker mutating claims without access to the signing key.
 fn tamper_jwt_payload<F>(token: &str, mutate: F) -> String
 where
     F: FnOnce(&mut serde_json::Value),
@@ -63,8 +54,6 @@ where
     format!("{}.{}.{}", parts[0], tampered_payload, parts[2])
 }
 
-// ===== Scenario: Token issuance and validation round-trip via public API =====
-
 #[tokio::test]
 async fn token_issuance_and_validation_roundtrip() {
     let harness = common::TestHarness::in_process()
@@ -73,7 +62,6 @@ async fn token_issuance_and_validation_roundtrip() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // Create a session
     let session = harness
         .identity()
         .create_session(
@@ -83,38 +71,27 @@ async fn token_issuance_and_validation_roundtrip() {
         )
         .expect("create session");
 
-    // Issue tokens
     let pair = harness
         .identity()
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // Access token should be non-empty
     assert!(!pair.access_token().is_empty(), "access token should exist");
     assert!(
         !pair.refresh_token().is_empty(),
         "refresh token should exist"
     );
 
-    // Validate access token via session lookup (internal hot path)
     let claims = harness
         .identity()
         .validate_token(&realm, pair.access_token())
         .expect("validate access token");
 
-    // Claims should reference the correct user and session
     assert_eq!(claims.sub, user.id().to_string());
     assert_eq!(claims.sid, session.id().to_string());
     assert_eq!(claims.tid, realm.to_string());
     assert_eq!(claims.token_type, "access");
 
-    // The realm's JWKS should contain the Ed25519 signing key that issued the
-    // token. Session tokens are signed with the per-realm key (HEA-SEC-18 made
-    // signature verification fail-closed on the per-realm key), so external
-    // verifiers must use the realm JWKS — the same key issuance uses.
-    // Every published entry is EdDSA: the RS256/ES256 ecosystem-compat entries
-    // were removed because Hearth signed with neither (audit 2026-08-28
-    // §4.2#4, §4.15#5).
     let jwks = harness.identity().realm_jwks(&realm).expect("realm jwks");
     let jwk = jwks
         .keys
@@ -130,8 +107,6 @@ async fn token_issuance_and_validation_roundtrip() {
     assert_eq!(verified_claims, *claims);
 }
 
-// ===== Scenario: Token refresh flow end-to-end =====
-
 #[tokio::test]
 async fn token_refresh_flow_end_to_end() {
     let harness = common::TestHarness::in_process()
@@ -140,7 +115,6 @@ async fn token_refresh_flow_end_to_end() {
     let realm = harness.create_realm();
     let user = create_user(&harness, &realm);
 
-    // Create session and initial tokens
     let session = harness
         .identity()
         .create_session(
@@ -154,20 +128,17 @@ async fn token_refresh_flow_end_to_end() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // Validate original access token works
     let original_claims = harness
         .identity()
         .validate_token(&realm, original_pair.access_token())
         .expect("validate original");
     assert_eq!(original_claims.token_type, "access");
 
-    // Refresh using the refresh token
     let refreshed_pair = harness
         .identity()
         .refresh_tokens(&realm, original_pair.refresh_token(), None, None)
         .expect("refresh tokens");
 
-    // New access token should be valid and bound to same user/session
     let refreshed_claims = harness
         .identity()
         .validate_token(&realm, refreshed_pair.access_token())
@@ -176,14 +147,12 @@ async fn token_refresh_flow_end_to_end() {
     assert_eq!(refreshed_claims.sid, session.id().to_string());
     assert_eq!(refreshed_claims.token_type, "access");
 
-    // New refresh token should also be valid
     let refreshed_refresh_claims =
         hearth::identity::decode_claims_unverified(refreshed_pair.refresh_token())
             .expect("decode refreshed refresh token");
     assert_eq!(refreshed_refresh_claims.token_type, "refresh");
     assert_eq!(refreshed_refresh_claims.sub, user.id().to_string());
 
-    // Attempt to use access token as refresh token should fail
     let bad_refresh =
         harness
             .identity()
@@ -193,8 +162,6 @@ async fn token_refresh_flow_end_to_end() {
         "using access token as refresh must return InvalidToken"
     );
 }
-
-// ===== Scenario: Token validation fails for revoked session =====
 
 #[tokio::test]
 async fn token_invalid_after_session_revoked() {
@@ -217,7 +184,6 @@ async fn token_invalid_after_session_revoked() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // Token works before revocation
     let pre_revoke_claims = harness
         .identity()
         .validate_token(&realm, pair.access_token())
@@ -228,13 +194,11 @@ async fn token_invalid_after_session_revoked() {
         "pre-revocation token sub must match user"
     );
 
-    // Revoke the session
     harness
         .identity()
         .revoke_session(&realm, session.id())
         .expect("revoke session");
 
-    // Token should now fail validation (session lookup fails)
     let result = harness
         .identity()
         .validate_token(&realm, pair.access_token());
@@ -243,8 +207,6 @@ async fn token_invalid_after_session_revoked() {
         "token must return InvalidToken after session revocation"
     );
 }
-
-// ===== Scenario: Token validation fails for wrong realm =====
 
 #[tokio::test]
 async fn token_invalid_for_different_realm() {
@@ -268,7 +230,6 @@ async fn token_invalid_for_different_realm() {
         .issue_tokens(&realm_a, user.id(), session.id())
         .expect("issue tokens");
 
-    // Validate with wrong realm should fail
     let result = harness
         .identity()
         .validate_token(&realm_b, pair.access_token());
@@ -277,8 +238,6 @@ async fn token_invalid_for_different_realm() {
         "cross-realm token validation must return InvalidToken"
     );
 }
-
-// ===== Scenario: Issue tokens fails for nonexistent user =====
 
 #[tokio::test]
 async fn issue_tokens_fails_nonexistent_user() {
@@ -297,13 +256,11 @@ async fn issue_tokens_fails_nonexistent_user() {
         )
         .expect("create session");
 
-    // Delete the user
     harness
         .identity()
         .delete_user(&realm, user.id())
         .expect("delete user");
 
-    // Issue tokens should fail
     let result = harness
         .identity()
         .issue_tokens(&realm, user.id(), session.id());
@@ -487,10 +444,6 @@ async fn introspection_returns_inactive_for_tampered_payload() {
     );
 }
 
-// ===== Scenario: Expired access token is rejected =====
-
-/// Builds an isolated identity engine backed by a `FakeClock` so we can
-/// advance time without sleeping.
 async fn engine_with_fake_clock() -> (
     impl hearth::identity::IdentityEngine,
     std::sync::Arc<hearth::core::FakeClock>,
@@ -508,7 +461,6 @@ async fn engine_with_fake_clock() -> (
         EmbeddedStorageEngine::open(StorageConfig::dev(temp.path().to_path_buf()))
             .expect("storage"),
     );
-    // Start the clock at a realistic Unix timestamp so exp values are sensible.
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -561,7 +513,6 @@ async fn validate_token_rejects_expired_access_token() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // Token should be valid right after issuance.
     let fresh_claims = engine
         .validate_token(&realm, pair.access_token())
         .expect("freshly issued token must be valid");
@@ -571,7 +522,6 @@ async fn validate_token_rejects_expired_access_token() {
         "fresh token sub must match user"
     );
 
-    // Advance clock past the 900-second access-token TTL.
     clock.advance(901 * 1_000_000);
 
     let result = engine.validate_token(&realm, pair.access_token());
@@ -611,8 +561,6 @@ async fn validate_token_rejects_refresh_token_as_access_token() {
     );
 }
 
-// ===== Scenario: Forged admin permission is rejected =====
-
 #[tokio::test]
 async fn validate_token_rejects_forged_admin_permission() {
     let harness = common::TestHarness::in_process()
@@ -645,12 +593,6 @@ async fn validate_token_rejects_forged_admin_permission() {
     );
 }
 
-// ===== HEA-130: Forged exp extension is rejected =====
-//
-// An attacker with an expired refresh token mutates the `exp` claim to extend
-// its lifetime. The tampered payload invalidates the Ed25519 signature, so
-// `verify_token_signature_for_realm` must catch this before the expiry check.
-
 #[tokio::test]
 async fn refresh_token_rejects_forged_exp_extension() {
     let harness = common::TestHarness::in_process()
@@ -672,8 +614,6 @@ async fn refresh_token_rejects_forged_exp_extension() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // Extend exp by one year. The signature over the original payload no longer
-    // matches this modified payload, so the token must be rejected.
     let tampered = tamper_jwt_payload(pair.refresh_token(), |payload| {
         if let Some(exp) = payload["exp"].as_i64() {
             payload["exp"] = serde_json::Value::Number((exp + 31_536_000).into());
@@ -688,13 +628,6 @@ async fn refresh_token_rejects_forged_exp_extension() {
         "refresh token with forged exp extension must return InvalidToken (signature mismatch)"
     );
 }
-
-// ===== HEA-130: Forged session ID impersonation is rejected =====
-//
-// An attacker swaps `sid` in their own refresh token to point to a victim's
-// session, hoping to mint tokens for the victim. The tampered payload
-// invalidates the Ed25519 signature, so the attempt is blocked at the crypto
-// layer before session ownership is ever evaluated.
 
 #[tokio::test]
 async fn refresh_token_rejects_forged_session_impersonation() {
@@ -727,7 +660,6 @@ async fn refresh_token_rejects_forged_session_impersonation() {
         .issue_tokens(&realm, attacker.id(), attacker_session.id())
         .expect("issue attacker tokens");
 
-    // Attacker replaces their `sid` with the victim's session ID.
     let tampered = tamper_jwt_payload(attacker_pair.refresh_token(), |payload| {
         payload["sid"] = serde_json::Value::String(victim_session.id().to_string());
     });
@@ -740,7 +672,6 @@ async fn refresh_token_rejects_forged_session_impersonation() {
         "refresh token with forged session ID must return InvalidToken (signature mismatch)"
     );
 
-    // Victim's session must remain intact.
     let victim_pair = harness
         .identity()
         .issue_tokens(&realm, victim.id(), victim_session.id())
@@ -755,8 +686,6 @@ async fn refresh_token_rejects_forged_session_impersonation() {
         "intact session token sub must match victim user"
     );
 }
-
-// ===== HTTP-level: introspect/revoke require client authentication (HEA-131) =====
 
 mod http_client_auth {
     use std::sync::Arc;
@@ -779,7 +708,6 @@ mod http_client_auth {
         router(state)
     }
 
-    /// Registers a confidential client and returns (client_id_str, plaintext_secret).
     fn register_confidential_client(
         harness: &common::TestHarness,
         realm: &RealmId,
@@ -967,7 +895,6 @@ mod http_client_auth {
         let (client_id, secret) = register_confidential_client(&h, &realm);
         let app = build_app(&h).await;
 
-        // Revoke an unrecognized token — RFC 7009 says 200 OK regardless.
         let body = serde_json::json!({"token": "not-a-real-token"});
         let resp = app
             .oneshot(
@@ -996,7 +923,6 @@ mod http_client_auth {
         let (client_id, secret) = register_confidential_client(&h, &realm);
         let app = build_app(&h).await;
 
-        // Use body-based client credentials (RFC 6749 §2.3.1 alternative)
         let body = serde_json::json!({
             "token": "totally.forged.token",
             "client_id": client_id,

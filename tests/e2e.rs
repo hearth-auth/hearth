@@ -1,9 +1,3 @@
-//! End-to-end integration tests spanning all layers.
-//!
-//! These tests exercise full user journeys through the public API,
-//! verifying that all layers (storage, identity, authorization, tokens,
-//! OIDC) work together correctly.
-
 mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -14,19 +8,14 @@ use hearth::identity::{
 };
 use ring::rand::SecureRandom;
 
-// === TEST_SCENARIOS: Developer on-ramp ===
-// start server → create realm → create app → complete OIDC login
-
 #[tokio::test]
 async fn developer_onramp_realm_app_oidc_login() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
 
-    // 1. Create a realm (just generate an ID — no separate realm CRUD yet)
     let realm = harness.create_realm();
 
-    // 2. Create a user (the developer)
     let user = harness
         .identity()
         .create_user(
@@ -41,14 +30,12 @@ async fn developer_onramp_realm_app_oidc_login() {
         )
         .expect("create user");
 
-    // 3. Set a password for the user
     let password = CleartextPassword::from_string("s3cureP@ssw0rd!".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &password)
         .expect("set password");
 
-    // 4. Register an OAuth client (the app)
     let client = harness
         .identity()
         .register_client(
@@ -65,14 +52,12 @@ async fn developer_onramp_realm_app_oidc_login() {
         )
         .expect("register client");
 
-    // 5. Verify password (simulating authentication)
     let verified = harness
         .identity()
         .verify_password(&realm, user.id(), &password)
         .expect("verify password");
     assert!(verified, "correct password should verify");
 
-    // 6. Complete OIDC authorization code flow with PKCE
     let rng = ring::rand::SystemRandom::new();
     let mut verifier_bytes = [0u8; 32];
     rng.fill(&mut verifier_bytes).expect("fill random");
@@ -120,7 +105,6 @@ async fn developer_onramp_realm_app_oidc_login() {
         )
         .expect("exchange code");
 
-    // 7. Verify the tokens are valid
     let claims = harness
         .identity()
         .validate_token(&realm, token_response.access_token())
@@ -128,13 +112,9 @@ async fn developer_onramp_realm_app_oidc_login() {
     assert_eq!(claims.sub, user.id().to_string());
     assert_eq!(claims.tid, realm.to_string());
 
-    // 8. JWKS can verify the token externally
     let jwks = harness.identity().jwks();
     assert!(!jwks.keys.is_empty(), "JWKS should have at least one key");
 }
-
-// === TEST_SCENARIOS: User lifecycle ===
-// register → authenticate → receive session → validate token
 
 #[tokio::test]
 async fn user_lifecycle_register_authenticate_session_token() {
@@ -143,7 +123,6 @@ async fn user_lifecycle_register_authenticate_session_token() {
         .expect("harness setup");
     let realm = harness.create_realm();
 
-    // 1. Register: create user
     let user = harness
         .identity()
         .create_user(
@@ -158,21 +137,18 @@ async fn user_lifecycle_register_authenticate_session_token() {
         )
         .expect("create user");
 
-    // 2. Set password
     let password = CleartextPassword::from_string("MyP@ssw0rd123".to_string());
     harness
         .identity()
         .set_password(&realm, user.id(), &password)
         .expect("set password");
 
-    // 3. Authenticate: verify password
     let verified = harness
         .identity()
         .verify_password(&realm, user.id(), &password)
         .expect("verify");
     assert!(verified);
 
-    // Wrong password should fail
     let wrong = CleartextPassword::from_string("WrongPassword".to_string());
     let wrong_result = harness
         .identity()
@@ -180,7 +156,6 @@ async fn user_lifecycle_register_authenticate_session_token() {
         .expect("verify wrong");
     assert!(!wrong_result, "wrong password should not verify");
 
-    // 4. Receive session
     let session = harness
         .identity()
         .create_session(
@@ -191,13 +166,11 @@ async fn user_lifecycle_register_authenticate_session_token() {
         .expect("create session");
     assert_eq!(session.user_id(), user.id());
 
-    // 5. Issue tokens from session
     let tokens = harness
         .identity()
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // 6. Validate token
     let claims = harness
         .identity()
         .validate_token(&realm, tokens.access_token())
@@ -206,7 +179,6 @@ async fn user_lifecycle_register_authenticate_session_token() {
     assert_eq!(claims.sid, session.id().to_string());
     assert_eq!(claims.tid, realm.to_string());
 
-    // 7. Token refresh works
     let refreshed = harness
         .identity()
         .refresh_tokens(&realm, tokens.refresh_token(), None, None)
@@ -218,9 +190,6 @@ async fn user_lifecycle_register_authenticate_session_token() {
     assert_eq!(refreshed_claims.sub, user.id().to_string());
 }
 
-// === TEST_SCENARIOS: Auth + RBAC ===
-// authenticate → create role + assign → resolve permissions → authorized action succeeds
-
 #[tokio::test]
 async fn auth_plus_rbac_permission_grant_and_check() {
     let harness = common::TestHarness::in_process()
@@ -228,7 +197,6 @@ async fn auth_plus_rbac_permission_grant_and_check() {
         .expect("harness setup");
     let realm = harness.create_realm();
 
-    // 1. Create and authenticate user
     let user = harness
         .identity()
         .create_user(
@@ -255,7 +223,6 @@ async fn auth_plus_rbac_permission_grant_and_check() {
         .expect("verify");
     assert!(verified);
 
-    // 2. Create session and tokens
     let session = harness
         .identity()
         .create_session(
@@ -269,14 +236,12 @@ async fn auth_plus_rbac_permission_grant_and_check() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // 3. Validate token to confirm identity
     let claims = harness
         .identity()
         .validate_token(&realm, tokens.access_token())
         .expect("validate");
     assert_eq!(claims.sub, user.id().to_string());
 
-    // 4. Create a role that carries `docs.edit` and assign it to the user.
     let doc_perm = hearth::rbac::Permission::new("docs.edit").expect("valid perm");
     let role = harness
         .rbac()
@@ -304,7 +269,6 @@ async fn auth_plus_rbac_permission_grant_and_check() {
         )
         .expect("assign role");
 
-    // 5. Resolve — should carry docs.edit.
     let resolved = harness
         .rbac()
         .resolve_permissions(user.id(), &realm, None, None)
@@ -314,7 +278,6 @@ async fn auth_plus_rbac_permission_grant_and_check() {
         "user should have docs.edit permission"
     );
 
-    // 6. Non-granted permission should NOT be present.
     assert!(
         !resolved
             .permissions
@@ -323,7 +286,6 @@ async fn auth_plus_rbac_permission_grant_and_check() {
         "user should NOT carry hearth.admin"
     );
 
-    // 7. list_role_members should include the user.
     let members = harness
         .rbac()
         .list_role_members(&realm, &role.id, None, 10)
@@ -337,9 +299,6 @@ async fn auth_plus_rbac_permission_grant_and_check() {
     );
 }
 
-// === TEST_SCENARIOS: Cascading invalidation ===
-// delete user → sessions invalidated → token validation fails
-
 #[tokio::test]
 async fn cascading_invalidation_delete_user_invalidates_everything() {
     let harness = common::TestHarness::in_process()
@@ -347,7 +306,6 @@ async fn cascading_invalidation_delete_user_invalidates_everything() {
         .expect("harness setup");
     let realm = harness.create_realm();
 
-    // 1. Create user with credentials, session, and tokens
     let user = harness
         .identity()
         .create_user(
@@ -382,7 +340,6 @@ async fn cascading_invalidation_delete_user_invalidates_everything() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("issue tokens");
 
-    // Verify everything works before deletion
     let claims = harness
         .identity()
         .validate_token(&realm, tokens.access_token())
@@ -395,20 +352,17 @@ async fn cascading_invalidation_delete_user_invalidates_everything() {
         .expect("get session pre-delete");
     assert!(session_valid.is_some(), "session should exist pre-delete");
 
-    // 2. Delete the user
     harness
         .identity()
         .delete_user(&realm, user.id())
         .expect("delete user");
 
-    // 3. Verify user is gone
     let user_gone = harness
         .identity()
         .get_user(&realm, user.id())
         .expect("get deleted user");
     assert!(user_gone.is_none(), "user should be gone after deletion");
 
-    // 4. Session should be invalidated
     let session_gone = harness
         .identity()
         .get_session(&realm, session.id())
@@ -418,7 +372,6 @@ async fn cascading_invalidation_delete_user_invalidates_everything() {
         "session should be invalidated after user deletion"
     );
 
-    // 5. Token validation should fail (session is gone)
     let token_result = harness
         .identity()
         .validate_token(&realm, tokens.access_token());
@@ -427,7 +380,6 @@ async fn cascading_invalidation_delete_user_invalidates_everything() {
         "token validation should fail after user deletion"
     );
 
-    // 6. Password verification should fail
     let cred_result = harness
         .identity()
         .verify_password(&realm, user.id(), &password);

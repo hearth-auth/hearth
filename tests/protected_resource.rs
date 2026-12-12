@@ -1,10 +1,3 @@
-//! Integration tests for Protected Resource registration (openspec/specs/mcp-authorization/spec.md / B.1).
-//!
-//! Covers:
-//! - B.1: CRUD for protected resources
-//! - B.3: Scope list storage (PRM content is tested via the HTTP endpoint)
-//! - B.2: resource_uri uniqueness within realm
-
 mod common;
 
 use hearth::core::RealmId;
@@ -36,10 +29,6 @@ fn make_resource_request(uri: &str) -> RegisterProtectedResourceRequest {
     }
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// B.1: Registration + retrieval
-// ──────────────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn protected_resource_register_and_get() {
     let harness = common::TestHarness::in_process()
@@ -57,7 +46,6 @@ async fn protected_resource_register_and_get() {
     assert_eq!(resource.display_name, req.display_name);
     assert_eq!(resource.scopes, req.scopes);
 
-    // Retrieve by ID
     let fetched = identity
         .get_protected_resource(&realm_id, &resource.id)
         .expect("get protected resource")
@@ -110,10 +98,6 @@ async fn protected_resource_list_empty_initially() {
     assert_eq!(list, [] as [hearth::identity::ProtectedResource; 0]);
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// B.2: resource_uri uniqueness within realm
-// ──────────────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn protected_resource_duplicate_uri_rejected() {
     let harness = common::TestHarness::in_process()
@@ -149,15 +133,10 @@ async fn protected_resource_same_uri_allowed_in_different_realms() {
         .register_protected_resource(&realm_a, &make_resource_request("https://mcp.example.com"))
         .expect("register in realm A");
 
-    // Same URI in realm B should succeed (isolation).
     identity
         .register_protected_resource(&realm_b, &make_resource_request("https://mcp.example.com"))
         .expect("register same URI in realm B should succeed");
 }
-
-// ──────────────────────────────────────────────────────────────────────────────
-// B.1: Update
-// ──────────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn protected_resource_update_display_name() {
@@ -185,7 +164,6 @@ async fn protected_resource_update_display_name() {
         .expect("update");
 
     assert_eq!(updated.display_name, "Updated Name");
-    // Other fields unchanged
     assert_eq!(updated.resource_uri, "https://mcp.example.com");
     assert_eq!(updated.scopes, resource.scopes);
 }
@@ -245,10 +223,6 @@ async fn protected_resource_update_not_found_returns_error() {
     );
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// B.1: Deletion
-// ──────────────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn protected_resource_delete() {
     let harness = common::TestHarness::in_process()
@@ -265,7 +239,6 @@ async fn protected_resource_delete() {
         .delete_protected_resource(&realm_id, &resource.id)
         .expect("delete");
 
-    // Resource should no longer be retrievable.
     let fetched = identity
         .get_protected_resource(&realm_id, &resource.id)
         .expect("get after delete should not error");
@@ -274,7 +247,6 @@ async fn protected_resource_delete() {
         "resource should be absent after deletion"
     );
 
-    // The URI index should be cleared — re-registering same URI should succeed.
     identity
         .register_protected_resource(&realm_id, &make_resource_request("https://mcp.example.com"))
         .expect("re-register after delete should succeed");
@@ -298,10 +270,6 @@ async fn protected_resource_delete_not_found_returns_error() {
         "expected ProtectedResourceNotFound, got: {err}"
     );
 }
-
-// ──────────────────────────────────────────────────────────────────────────────
-// B.1: Validation
-// ──────────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn protected_resource_empty_uri_rejected() {
@@ -355,10 +323,6 @@ async fn protected_resource_relative_uri_rejected() {
     );
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Realm isolation: resources from realm A invisible to realm B
-// ──────────────────────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn protected_resource_realm_isolation() {
     let harness = common::TestHarness::in_process()
@@ -375,7 +339,6 @@ async fn protected_resource_realm_isolation() {
         )
         .expect("register in realm A");
 
-    // Realm B should not see realm A's resource.
     let fetched = identity
         .get_protected_resource(&realm_b, &resource_a.id)
         .expect("get from realm B should not error");

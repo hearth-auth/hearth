@@ -1,11 +1,3 @@
-//! Integration tests for the VERIFY_EMAIL required-action handler (HEA-808).
-//!
-//! Covers:
-//! * Normal flow: page renders, email sent, confirm link validates token and resumes OIDC
-//! * Expired/invalid token: confirm route renders error page (does not advance RA state)
-//! * Auto-clear: user whose email is already verified is advanced without re-verification
-//! * Missing RA cookie: 400 on both page and confirm routes
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -27,8 +19,6 @@ use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [9u8; 32];
 
-/// The confirmation page's POST body for the stashed link `token`
-/// (GA audit L18).
 fn link_binding_body(token: &str) -> String {
     format!(
         "link_binding={}",
@@ -146,7 +136,6 @@ fn build_rig() -> Rig {
     }
 }
 
-/// Creates an active user with VERIFY_EMAIL in required_actions.
 fn create_user_needing_email_verify(rig: &Rig, email: &str) -> (UserId, String) {
     let user = rig
         .identity
@@ -169,7 +158,6 @@ fn create_user_needing_email_verify(rig: &Rig, email: &str) -> (UserId, String) 
             &CleartextPassword::from_string(PASSWORD.to_string()),
         )
         .expect("set password");
-    // Activate but keep VerifyEmail in required_actions.
     rig.identity
         .update_user(
             &rig.realm_id,
@@ -234,8 +222,6 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Where the browser goes next: the `Location` of a redirect, or the target
-/// of a continue page's `Refresh: 0;url=…` header (`form-action-safe-sign-in`).
 fn location_of(resp: &axum::response::Response) -> Option<String> {
     let value = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
     value(header::LOCATION).map(str::to_string).or_else(|| {
@@ -245,9 +231,6 @@ fn location_of(resp: &axum::response::Response) -> Option<String> {
     })
 }
 
-/// Asserts `resp` is the continue page a sign-in form POST ends on
-/// (`form-action-safe-sign-in`): `200` with a `Refresh: 0;url=…` header and no
-/// `Location`.
 fn assert_continue_page(resp: &axum::response::Response) {
     assert_eq!(
         resp.status(),
@@ -284,12 +267,6 @@ async fn body_text(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf-8")
 }
 
-// ==========================================================================
-// Normal flow: VERIFY_EMAIL page renders and confirm completes the action
-// ==========================================================================
-
-/// GETs the VERIFY_EMAIL confirmation page twice and checks it renders the
-/// form without spending the token (GA audit L18).
 async fn assert_confirm_get_spends_nothing(rig: &Rig, ra_token: &str, token: &str) {
     for _ in 0..2 {
         let page = rig
@@ -330,7 +307,6 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
     let rig = build_rig();
     let (user_id, ui_cookie) = create_user_needing_email_verify(&rig, "user@example.com");
 
-    // 1. GET authorize → intercepted at VERIFY_EMAIL.
     let resp = rig
         .app
         .clone()
@@ -352,7 +328,6 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
     );
     let ra_token = ra_cookie_value(&resp).expect("RA cookie must be set");
 
-    // 2. GET /required-action/VERIFY_EMAIL → renders "check your email" page.
     let resp2 = rig
         .app
         .clone()
@@ -373,8 +348,6 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
         "VERIFY_EMAIL page must return 200"
     );
     let body = body_text(resp2).await;
-    // Must render the actual "check your email" page addressed to this user — the
-    // prior `|| contains("email")` matched almost any HTML page.
     assert!(
         body.contains("user@example.com"),
         "page must show the user's email address: {body}"
@@ -383,17 +356,13 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
         body.contains("Check your email"),
         "page must be the verify-email prompt: {body}"
     );
-    // 3. Get a fresh verification token directly (simulates clicking the email link).
     let token = rig
         .identity
         .issue_email_verification_token(&rig.realm_id, &user_id)
         .expect("issue token");
 
-    // 3b. GA audit L18: the GET a mail scanner or link preview makes renders
-    // a confirmation form and spends nothing — even with the RA session.
     assert_confirm_get_spends_nothing(&rig, &ra_token, &token).await;
 
-    // 4. POST /required-action/VERIFY_EMAIL/confirm with the link cookie → resumes OIDC.
     let resp3 = rig
         .app
         .clone()
@@ -401,8 +370,6 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
             Request::builder()
                 .method("POST")
                 .uri("/required-action/VERIFY_EMAIL/confirm")
-                // GA audit L18: the link's first GET moved the token into this
-                // cookie; only the confirmation page's POST spends it.
                 .header(
                     header::COOKIE,
                     format!("hearth_ra_session={ra_token}; hearth_link_token={token}"),
@@ -425,7 +392,6 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
         "state param must be preserved: {loc}"
     );
 
-    // RA cookie must be cleared (Max-Age=0).
     let cleared = resp3
         .headers()
         .get_all(header::SET_COOKIE)
@@ -433,7 +399,6 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
         .any(|v| v.to_str().unwrap_or("").contains("hearth_ra_session=;"));
     assert!(cleared, "RA cookie must be cleared after completion");
 
-    // The user record must now have email_verified = true.
     let user = rig
         .identity
         .get_user(&rig.realm_id, &user_id)
@@ -445,16 +410,11 @@ async fn verify_email_page_renders_and_confirm_resumes_oidc() {
     );
 }
 
-// ==========================================================================
-// Expired / invalid token → error page rendered, RA state not advanced
-// ==========================================================================
-
 #[tokio::test]
 async fn confirm_with_invalid_token_renders_error_page() {
     let rig = build_rig();
     let (_user_id, ui_cookie) = create_user_needing_email_verify(&rig, "user2@example.com");
 
-    // Intercept.
     let resp = rig
         .app
         .clone()
@@ -470,7 +430,6 @@ async fn confirm_with_invalid_token_renders_error_page() {
         .expect("oneshot");
     let ra_token = ra_cookie_value(&resp).expect("RA cookie");
 
-    // Confirm with an obviously invalid token.
     let resp2 = rig
         .app
         .clone()
@@ -478,8 +437,6 @@ async fn confirm_with_invalid_token_renders_error_page() {
             Request::builder()
                 .method("POST")
                 .uri("/required-action/VERIFY_EMAIL/confirm")
-                // GA audit L18: the link's first GET moved the token into this
-                // cookie; only the confirmation page's POST spends it.
                 .header(
                     header::COOKIE,
                     format!("hearth_ra_session={ra_token}; hearth_link_token=invalid-token-abc123"),
@@ -491,7 +448,6 @@ async fn confirm_with_invalid_token_renders_error_page() {
         .await
         .expect("oneshot");
 
-    // Must render an error page (not redirect to OIDC).
     assert_eq!(
         resp2.status(),
         StatusCode::OK,
@@ -504,17 +460,11 @@ async fn confirm_with_invalid_token_renders_error_page() {
     );
 }
 
-// ==========================================================================
-// Auto-clear: user email_verified=true in storage → action auto-cleared
-// ==========================================================================
-
 #[tokio::test]
 async fn verify_email_auto_clears_when_already_verified() {
     let rig = build_rig();
     let (user_id, ui_cookie) = create_user_needing_email_verify(&rig, "user3@example.com");
 
-    // Mark email as verified in storage without removing the required action.
-    // We do this by consuming a verification token (which sets email_verified=true).
     let token = rig
         .identity
         .issue_email_verification_token(&rig.realm_id, &user_id)
@@ -523,7 +473,6 @@ async fn verify_email_auto_clears_when_already_verified() {
         .verify_email_token(&rig.realm_id, &token)
         .expect("consume token — sets email_verified=true");
 
-    // VERIFY_EMAIL is still in required_actions (user must still be intercepted).
     let user = rig
         .identity
         .get_user(&rig.realm_id, &user_id)
@@ -539,7 +488,6 @@ async fn verify_email_auto_clears_when_already_verified() {
         "VERIFY_EMAIL must still be in required_actions (not yet auto-cleared)"
     );
 
-    // Intercept at OIDC authorize.
     let resp = rig
         .app
         .clone()
@@ -561,7 +509,6 @@ async fn verify_email_auto_clears_when_already_verified() {
     );
     let ra_token = ra_cookie_value(&resp).expect("RA cookie");
 
-    // GET /required-action/VERIFY_EMAIL → auto-clear fires because email_verified=true.
     let resp2 = rig
         .app
         .clone()
@@ -576,7 +523,6 @@ async fn verify_email_auto_clears_when_already_verified() {
         .await
         .expect("oneshot");
 
-    // Must redirect directly to OIDC flow (no verification email needed).
     assert!(
         resp2.status().is_redirection(),
         "auto-clear must redirect, got {}",
@@ -588,10 +534,6 @@ async fn verify_email_auto_clears_when_already_verified() {
         "auto-clear must resume OIDC with auth code: {loc}"
     );
 }
-
-// ==========================================================================
-// Missing RA cookie → HTTP 400
-// ==========================================================================
 
 #[tokio::test]
 async fn verify_email_page_without_ra_cookie_returns_400() {

@@ -1,13 +1,3 @@
-//! Tests for A-37 (`prompt=none` per-(realm, subject) probe limit).
-//!
-//! D-4 taxonomy:
-//! - Unit: audit action round-trip, error display.
-//! - Integration: probe counter increments, rate limit enforced after cap.
-//! - Adversarial: limit resets after window expiry; different subjects
-//!   have independent counters.
-//!
-//! Closes: §3.38 (`prompt=none` silent-auth probing).
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditAction, AuditEngine, EmbeddedAuditEngine};
@@ -17,10 +7,6 @@ use hearth::identity::{
     IdentityConfig, IdentityEngine,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 const START_MICROS: i64 = 1_000_000;
 const ONE_HOUR_MICROS: i64 = 3_600_000_000_i64;
@@ -76,10 +62,6 @@ fn make_realm_and_user(engine: &EmbeddedIdentityEngine, email: &str) -> (RealmId
     (realm_id, user_id)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Unit: audit action round-trip
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn a37_oidc_silent_auth_probed_audit_round_trips() {
     let action = AuditAction::OidcSilentAuthProbed;
@@ -106,24 +88,17 @@ fn a37_silent_auth_rate_limited_error_has_wire_code() {
     assert_eq!(code, Some("HEARTH_SILENT_AUTH_RATE_LIMITED"));
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// A-37 Integration: rate-limit enforcement
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// First 50 probes must succeed; the 51st must be rate-limited.
 #[test]
 fn a37_probe_limit_enforced_at_cap() {
     let (_dir, engine, _clock) = make_timed_engine(START_MICROS);
     let (realm_id, user_id) = make_realm_and_user(&engine, "probe@example.com");
 
-    // First 50 probes: all must succeed.
     for i in 0..50_u32 {
         engine
             .check_silent_auth_probe(&realm_id, &user_id, "client-123", "code_issued")
             .unwrap_or_else(|e| panic!("probe {i} should succeed, got {e}"));
     }
 
-    // 51st probe must be rate-limited.
     let err = engine
         .check_silent_auth_probe(&realm_id, &user_id, "client-123", "code_issued")
         .expect_err("51st probe must be rate-limited");
@@ -133,25 +108,18 @@ fn a37_probe_limit_enforced_at_cap() {
     );
 }
 
-/// After the 1-hour window expires the counter resets and probes succeed again.
 #[test]
 fn a37_probe_limit_resets_after_window() {
     let (_dir, engine, clock) = make_timed_engine(START_MICROS);
     let (realm_id, user_id) = make_realm_and_user(&engine, "reset@example.com");
 
-    // Exhaust the limit.
     for _ in 0..51_u32 {
         let _ =
             engine.check_silent_auth_probe(&realm_id, &user_id, "client-456", "consent_required");
     }
 
-    // Advance past the 1-hour window.
     clock.advance(ONE_HOUR_MICROS + 1);
 
-    // The counter must have FULLY reset, not merely "not immediately fail":
-    // a whole fresh budget of 50 probes succeeds, and only the 51st in the new
-    // window trips again. A single success would not distinguish a real reset
-    // from an off-by-one carry-over.
     for i in 0..50_u32 {
         engine
             .check_silent_auth_probe(&realm_id, &user_id, "client-456", "code_issued")
@@ -166,7 +134,6 @@ fn a37_probe_limit_resets_after_window() {
     );
 }
 
-/// Each subject has an independent counter — exhausting one must not affect another.
 #[test]
 fn a37_different_subjects_have_independent_counters() {
     let (_dir, engine, _clock) = make_timed_engine(START_MICROS);
@@ -205,15 +172,10 @@ fn a37_different_subjects_have_independent_counters() {
         .id()
         .clone();
 
-    // Exhaust user A's limit.
     for _ in 0..51_u32 {
         let _ = engine.check_silent_auth_probe(&realm_id, &user_a, "c", "code_issued");
     }
 
-    // User B must have its OWN full, independent budget: 50 successes then a
-    // rate-limit on the 51st — even though user A is already exhausted. A single
-    // success would not prove B's counter is independent rather than shared with
-    // A (which would already be over the shared limit).
     for i in 0..50_u32 {
         engine
             .check_silent_auth_probe(&realm_id, &user_b, "c", "code_issued")

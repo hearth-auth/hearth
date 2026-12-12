@@ -1,11 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Regression tests for HEA-1750 (A1): OAuth client registration must be a
-//! privileged operation.
-//!
-//! Before this fix, `POST /clients` skipped every authorization gate, letting
-//! any unauthenticated caller mint OAuth clients. It now requires an admin
-//! token carrying `hearth.clients.admin` (or the `hearth.admin` superuser
-//! permission), mirroring the `/admin/clients` gate.
 
 mod common;
 
@@ -36,8 +29,6 @@ fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-/// Issues an admin access token carrying the named seed role's permission.
-/// The realm must already have its RBAC roles seeded.
 fn issue_admin_token(h: &common::TestHarness, realm: &RealmId, role_name: &str) -> String {
     let user = h
         .identity()
@@ -81,8 +72,6 @@ fn issue_admin_token(h: &common::TestHarness, realm: &RealmId, role_name: &str) 
         .to_string()
 }
 
-// ===== A1 (REST): unauthenticated POST /clients is rejected =====
-
 #[tokio::test]
 async fn rest_post_clients_unauthenticated_rejected() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -110,8 +99,6 @@ async fn rest_post_clients_unauthenticated_rejected() {
         "unauthenticated POST /clients must be rejected"
     );
 }
-
-// ===== A1 (REST): admin-gated POST /clients still succeeds =====
 
 #[tokio::test]
 async fn rest_post_clients_admin_succeeds() {

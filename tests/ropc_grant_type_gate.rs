@@ -1,18 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! Integration tests for ROPC (`password` grant) removal at the HTTP layer
-//! (HEA-1862, superseding the per-client gate of HEA-1671).
-//!
-//! HEA-1671 originally gated the `password` grant per client: a client whose
-//! registered `grant_types` omitted `"password"` got `unauthorized_client`,
-//! while a client that opted in could still mint tokens from a raw
-//! username/password. That opt-in path bypassed interactive and step-up MFA,
-//! so HEA-1862 removed the grant from both token endpoints outright.
-//!
-//! These tests assert the stronger property that replaced the gate: the
-//! `password` grant is refused with `unsupported_grant_type` for **every**
-//! client, including one explicitly registered for it, and the refusal happens
-//! before any credential check (so it leaks no user-existence or
-//! password-validity signal).
 
 mod common;
 
@@ -35,8 +21,6 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-/// Fixture: a realm with one user (known-good password) and one client whose
-/// registered `grant_types` are exactly `grant_types`.
 struct Fixture {
     realm_id_str: String,
     client_id: String,
@@ -100,8 +84,6 @@ async fn fixture(h: &common::TestHarness, label: &str, grant_types: &[&str]) -> 
     }
 }
 
-/// POST a `grant_type=password` request to `/token` and return
-/// (status, parsed JSON body).
 async fn post_ropc(
     app: axum::Router,
     f: &Fixture,
@@ -134,11 +116,6 @@ async fn post_ropc(
     (status, json)
 }
 
-// ===== ROPC-G1: client without the password grant is rejected =====
-
-/// A client registered with only `authorization_code` must not be usable for
-/// the `password` grant. Post-HEA-1862 the endpoint no longer reaches the
-/// per-client check at all, so the refusal is `unsupported_grant_type`.
 #[tokio::test]
 async fn ropc_rejected_when_client_not_registered_for_password_grant() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -162,11 +139,6 @@ async fn ropc_rejected_when_client_not_registered_for_password_grant() {
     );
 }
 
-// ===== ROPC-G2: a client cannot opt in to the password grant (3.0.0) =====
-
-/// The HEA-1671 positive path is gone, and since 3.0.0 so is the opt-in:
-/// registering a client with `grant_types: ["password"]` is refused, on
-/// registration and on update, so no stored client can claim the grant.
 #[tokio::test]
 async fn a_client_cannot_be_registered_or_updated_for_the_password_grant() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -214,12 +186,6 @@ async fn a_client_cannot_be_registered_or_updated_for_the_password_grant() {
     );
 }
 
-// ===== ROPC-G3: refusal precedes any credential check =====
-
-/// The refusal must not depend on the supplied password. A correct and an
-/// incorrect password must produce byte-identical responses, proving the
-/// handler rejects on grant type alone and exposes no user-enumeration or
-/// password-validity oracle.
 #[tokio::test]
 async fn ropc_refusal_is_identical_for_valid_and_invalid_passwords() {
     let h = common::TestHarness::in_process().await.expect("harness");

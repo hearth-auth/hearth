@@ -1,22 +1,3 @@
-//! One-time link tokens leave the URL on the first request (GA audit L18).
-//!
-//! Setup, verify-email, reset-password, magic-link, invitation and
-//! required-action verification tokens arrive in emailed links, so the first
-//! GET has to carry them. They used to stay in the URL for the whole flow —
-//! the reset form even echoed the token into a hidden field — which put a live
-//! credential into browser history, `Referer` headers and every proxy access
-//! log on the way. Now the first GET moves the token into a short-lived,
-//! HttpOnly, path-scoped cookie and answers `303` to the same path without it;
-//! every later request, and the form, works from the cookie. No GET spends a
-//! token: verification, magic-link and invitation links render a
-//! confirmation page whose POST (link binding + CSRF) spends it, so a mail
-//! scanner or link preview fetching the URL changes nothing.
-//!
-//! The server-internal `/ui/required-actions/*` flow, which redirected with
-//! `?ra_token=<jwt>`, is removed: nothing outside the identity engine could
-//! mint its first token. The reachable required-action flow lives under
-//! `/required-action/*` and always carried its JWT in a cookie.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -46,8 +27,6 @@ struct Rig {
     data_dir: std::path::PathBuf,
 }
 
-/// Builds the web router. With `with_realm` a realm `acme` exists; without it
-/// the instance is fresh, which is what the first-run setup page needs.
 fn build_rig(with_realm: bool) -> Rig {
     build_rig_with(with_realm, false)
 }
@@ -217,7 +196,6 @@ fn set_cookies(headers: &HeaderMap) -> Vec<String> {
         .collect()
 }
 
-/// The `Set-Cookie` line for the link-token cookie, if the response set one.
 fn link_cookie_line(headers: &HeaderMap) -> Option<String> {
     set_cookies(headers)
         .into_iter()
@@ -231,8 +209,6 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-/// Follows an emailed link's first hop and returns the `Cookie` header value
-/// the browser would send next.
 async fn stash(app: &axum::Router, path: &str, token: &str) -> String {
     let resp = get(app, &format!("{path}?token={token}"), None).await;
     assert_eq!(
@@ -247,9 +223,6 @@ async fn stash(app: &axum::Router, path: &str, token: &str) -> String {
     pair
 }
 
-// ── The first GET: token out of the URL ─────────────────────────────────────
-
-/// Every route an emailed link lands on.
 const LINK_ROUTES: &[&str] = &[
     "/ui/setup",
     "/ui/verify-email",
@@ -338,8 +311,6 @@ async fn a_malformed_token_clears_the_cookie_instead_of_stashing_it() {
     );
 }
 
-// ── Reset password: form from the cookie, single use ───────────────────────
-
 #[tokio::test]
 async fn reset_link_completes_from_the_cookie_and_only_once() {
     let rig = build_rig(true);
@@ -352,8 +323,6 @@ async fn reset_link_completes_from_the_cookie_and_only_once() {
     let path = "/ui/realms/acme/reset-password";
     let cookie = stash(&rig.app, path, &token).await;
 
-    // The page renders from the cookie and never puts the token in a URL or
-    // the form.
     let page = get(&rig.app, path, Some(&cookie)).await;
     assert_eq!(page.status(), StatusCode::OK);
     assert_eq!(header_str(page.headers(), "referrer-policy"), "no-referrer");
@@ -364,7 +333,6 @@ async fn reset_link_completes_from_the_cookie_and_only_once() {
         "the form carries the binding, not the token: {html}"
     );
 
-    // The POST carries no token: the cookie supplies it.
     let body = format!(
         "link_binding={}&password={NEW_PASSWORD}&password_confirm={NEW_PASSWORD}",
         binding(&token)
@@ -387,7 +355,6 @@ async fn reset_link_completes_from_the_cookie_and_only_once() {
         "the reset took effect"
     );
 
-    // Single use: replaying the same cookie + binding does nothing.
     let again = post_form(&rig.app, path, Some(&cookie), &body).await;
     let html = body_text(again).await;
     assert!(
@@ -408,7 +375,6 @@ async fn reset_post_with_a_wrong_binding_is_refused_and_keeps_the_link() {
     let path = "/ui/realms/acme/reset-password";
     let cookie = stash(&rig.app, path, &token).await;
 
-    // A cross-site POST that somehow carried the cookie cannot know the binding.
     let forged =
         format!("link_binding=forged&password={NEW_PASSWORD}&password_confirm={NEW_PASSWORD}");
     let refused = post_form(&rig.app, path, Some(&cookie), &forged).await;
@@ -464,24 +430,11 @@ async fn the_old_token_in_the_form_shape_no_longer_resets() {
     );
 }
 
-// ── Redeeming links: GET only confirms, POST spends ─────────────────────────
-//
-// A mail scanner or link preview fetches every URL in a message. A GET that
-// spent the token let it sign the user in, verify the address or join the
-// organization before the user ever clicked. Now the GET (after the stash
-// hop) renders a confirmation page, and only its POST — carrying the link
-// binding and the CSRF double-submit token — spends the token.
-
-/// What a confirmation page hands the browser for its POST.
 struct ConfirmPage {
-    /// `Cookie` header value for the POST: link cookie plus CSRF cookie.
     cookie: String,
-    /// Form body for the POST.
     body: String,
 }
 
-/// GETs a confirmation page and checks it spends nothing and shows nothing
-/// secret; returns what the POST needs.
 async fn confirm_page(
     app: &axum::Router,
     path: &str,
@@ -548,7 +501,6 @@ async fn magic_link_get_confirms_and_post_signs_in_once() {
     let path = "/ui/realms/acme/magic-link";
     let link = stash(&rig.app, path, minted.token()).await;
 
-    // A scanner may fetch it any number of times.
     confirm_page(&rig.app, path, &link, minted.token()).await;
     let page = confirm_page(&rig.app, path, &link, minted.token()).await;
 
@@ -671,7 +623,6 @@ async fn a_redeem_post_without_binding_or_csrf_is_refused_and_keeps_the_link() {
     let link = stash(&rig.app, path, minted.token()).await;
     let page = confirm_page(&rig.app, path, &link, minted.token()).await;
 
-    // Wrong binding, right CSRF.
     let csrf_only = page.body.replace(&binding(minted.token()), "forged");
     let resp = post_form(&rig.app, path, Some(&page.cookie), &csrf_only).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -680,7 +631,6 @@ async fn a_redeem_post_without_binding_or_csrf_is_refused_and_keeps_the_link() {
         "the link is kept"
     );
 
-    // Right binding, CSRF field that does not match the cookie.
     let (binding_part, _) = page.body.split_once("&_csrf=").expect("body shape");
     let resp = post_form(
         &rig.app,
@@ -691,7 +641,6 @@ async fn a_redeem_post_without_binding_or_csrf_is_refused_and_keeps_the_link() {
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // The link is still live for the real user.
     let resp = post_form(&rig.app, path, Some(&page.cookie), &page.body).await;
     assert_eq!(
         resp.status(),
@@ -702,7 +651,6 @@ async fn a_redeem_post_without_binding_or_csrf_is_refused_and_keeps_the_link() {
 
 #[tokio::test]
 async fn setup_and_reset_gets_do_not_spend_their_tokens() {
-    // Reset: two GETs, then the POST still resets.
     let rig = build_rig(true);
     make_active_user(&rig, "twice@acme.test");
     let token = rig
@@ -727,7 +675,6 @@ async fn setup_and_reset_gets_do_not_spend_their_tokens() {
     let done = body_text(post_form(&rig.app, path, Some(&link), &body).await).await;
     assert!(!done.contains("invalid or has expired"), "{done}");
 
-    // Setup: the page can be loaded repeatedly.
     let fresh = build_rig(false);
     let token = hearth::identity::onboarding::ensure_setup_token(
         fresh.identity.as_ref(),
@@ -756,8 +703,6 @@ async fn a_link_route_without_the_cookie_is_an_invalid_link() {
     let resp = get(&rig.app, "/ui/realms/acme/verify-email", None).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
-
-// ── First-run setup ─────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn setup_page_reads_the_stashed_token() {
@@ -803,8 +748,6 @@ async fn setup_page_reads_the_stashed_token() {
         "a setup POST without the binding is refused"
     );
 }
-
-// ── The server-internal flow is gone ───────────────────────────────────────
 
 #[tokio::test]
 async fn the_ra_token_query_pages_are_removed() {

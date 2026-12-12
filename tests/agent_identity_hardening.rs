@@ -1,19 +1,3 @@
-//! Agent-identity hardening regressions from the 2026-09-21 orgs/agents
-//! subsystem audit (`https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/subsystem-audit-orgs-agents-2026-09-21.md`).
-//!
-//! Covers:
-//! - A-2 / task 26.12 — `delete_agent` must order its cascade so every
-//!   dependent row is still addressable when it is removed, must propagate the
-//!   failure of every step, and must leave no live credential behind.
-//! - A-8 / task 26.18 — token exchange must refuse a `Suspended` agent, not
-//!   only a `Revoked` one. `Suspended` is the state the abuse monitor applies
-//!   automatically, so the automatic response to credential abuse used not to
-//!   stop the abused agent from delegating.
-//! - A-10 / task 26.19 — the MCP scope-format rule of openspec/specs/mcp-authorization/spec.md must
-//!   be enforced where a realm declares its MCP scope vocabulary.
-//! - Task 26.28 — `suspend_agent` and `reactivate_agent` must observe the
-//!   archived-realm freeze that `revoke_agent` already observes.
-
 mod common;
 
 use std::collections::BTreeSet;
@@ -34,16 +18,6 @@ use hearth::storage::{
     EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
 };
 
-// ── Fault-injectable storage wrapper ─────────────────────────────────────────
-
-/// Delegates to a real engine, but once `armed` is set every `delete` — and
-/// every `scan` whose start key — begins with `fail_prefix` returns an I/O
-/// error.
-///
-/// Arming is deferred so the engine can be constructed and the fixture seeded
-/// through the same wrapper before the fault appears. `FaultFs` sits under the
-/// filesystem; this sits under the `StorageEngine` trait, which is the layer
-/// `delete_agent`'s cascade actually talks to.
 struct PrefixDeleteFaultEngine {
     inner: Arc<EmbeddedStorageEngine>,
     armed: Arc<AtomicBool>,
@@ -101,7 +75,6 @@ impl StorageEngine for PrefixDeleteFaultEngine {
     }
 }
 
-/// An identity engine wired over a fault-injecting storage wrapper.
 struct FaultFixture {
     identity: Arc<dyn IdentityEngine>,
     armed: Arc<AtomicBool>,
@@ -146,8 +119,6 @@ fn build_fault_fixture(fail_prefix: &'static [u8]) -> FaultFixture {
         _temp: temp,
     }
 }
-
-// ── Shared fixture helpers ───────────────────────────────────────────────────
 
 fn make_realm(identity: &dyn IdentityEngine, tag: &str) -> RealmId {
     identity
@@ -206,8 +177,6 @@ fn archive_realm(identity: &dyn IdentityEngine, realm_id: &RealmId) {
         .expect("archive realm");
 }
 
-/// Issues a real Ed25519-signed access token usable as an RFC 8693 subject
-/// token.
 fn make_subject_token(
     identity: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -236,18 +205,8 @@ fn make_subject_token(
         .to_string()
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// 26.12 / A-2 — delete_agent cascade ordering and failure propagation
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// The primary agent record MUST be the last row removed. If any earlier step
-/// of the cascade fails, the record must still be there — otherwise the
-/// remaining rows are keyed under a UUID nothing can resolve, and the operator
-/// has no handle left to retry the delete with.
 #[tokio::test]
 async fn delete_agent_keeps_agent_addressable_when_owner_index_delete_fails() {
-    // `agt:owner:` is the owner index — the step that used to run *after* the
-    // primary delete, with its `Result` thrown away.
     let fx = build_fault_fixture(b"agt:owner:");
     let identity = fx.identity.as_ref();
     let realm = make_realm(identity, "cascade-order");
@@ -277,14 +236,8 @@ async fn delete_agent_keeps_agent_addressable_when_owner_index_delete_fails() {
     );
 }
 
-/// A failing RBAC purge must fail the call. `purge_user_from_realm`'s `Result`
-/// used to be discarded with `let _ =`, so a failed purge produced a `204 No
-/// Content` over a surviving set of role assignments under a dangling UUID.
 #[tokio::test]
 async fn delete_agent_propagates_rbac_purge_failure() {
-    // `rba:` is the RBAC key family; failing I/O under it makes
-    // `purge_user_from_realm` (which scans `rba:` before deleting) fail
-    // without disturbing the identity half of the cascade.
     let fx = build_fault_fixture(b"rba:");
     let identity = fx.identity.as_ref();
     let realm = make_realm(identity, "cascade-rbac");
@@ -314,9 +267,6 @@ async fn delete_agent_propagates_rbac_purge_failure() {
     );
 }
 
-/// openspec/specs/agent-identity/spec.md: deletion MUST delete all credentials. A SPIFFE mapping
-/// is a live workload credential — the SVID keeps presenting and the mapping
-/// keeps resolving to an agent UUID whose record is gone.
 #[tokio::test]
 async fn delete_agent_removes_the_spiffe_workload_mapping() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -355,10 +305,6 @@ async fn delete_agent_removes_the_spiffe_workload_mapping() {
     );
 }
 
-/// openspec/specs/agent-identity/spec.md: deletion MUST revoke all active tokens. For AATs — the
-/// agent's own token family — that guarantee is carried by the subject
-/// resolution inside AAT validation. Assert it end to end so the sentence in
-/// the spec is a tested property rather than prose.
 #[tokio::test]
 async fn delete_agent_invalidates_outstanding_aats() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -396,10 +342,6 @@ async fn delete_agent_invalidates_outstanding_aats() {
         "expected the AAT to be refused for a dead subject, got {err:?}"
     );
 }
-
-// ──────────────────────────────────────────────────────────────────────────────
-// 26.28 — archived realms freeze suspend / reactivate
-// ──────────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn suspend_agent_is_frozen_on_an_archived_realm() {
@@ -460,13 +402,6 @@ async fn reactivate_agent_is_frozen_on_an_archived_realm() {
     );
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// 26.18 / A-8 — token exchange refuses a Suspended agent, not just a Revoked one
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// Stores a confidential, token-exchange-capable OAuth client under the given
-/// UUID. The API mints client ids itself, so the record of a freshly
-/// registered client is copied to the new key with its id rewritten.
 fn register_exchange_client_at(
     harness: &common::TestHarness,
     realm_id: &RealmId,
@@ -512,11 +447,6 @@ fn register_exchange_client_at(
     assert_eq!(stored.client_id().as_uuid(), &uuid);
 }
 
-/// With no `actor_token`, the exchange's actor subject is the request's
-/// `client_id`. Registering an agent under that same UUID makes the agent the
-/// actor, which is exactly the shape the status gate was written for.
-/// `Suspended` — the state the abuse monitor applies automatically on
-/// credential stuffing — must block the exchange just as `Revoked` does.
 #[tokio::test]
 async fn token_exchange_refuses_a_suspended_agent_actor() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -526,9 +456,6 @@ async fn token_exchange_refuses_a_suspended_agent_actor() {
     let owner = make_user(identity, &realm);
     let agent = make_agent(identity, &realm, &owner);
     let subject = make_user(identity, &realm);
-    // GA audit M8: the exchanging client must be a registered confidential
-    // client holding the token-exchange grant, so the agent's UUID must also
-    // name such a client for the agent to be the actor.
     register_exchange_client_at(&harness, &realm, *agent.as_uuid());
 
     let make_req = || Rfc8693Request {
@@ -545,7 +472,6 @@ async fn token_exchange_refuses_a_suspended_agent_actor() {
         dpop_jti: None,
     };
 
-    // Control: an Active agent may exchange.
     identity
         .rfc8693_token_exchange(&realm, &make_req())
         .expect("an active agent actor must be able to exchange");
@@ -562,7 +488,6 @@ async fn token_exchange_refuses_a_suspended_agent_actor() {
         "expected TokenExchangeRejected for a suspended actor, got {err:?}"
     );
 
-    // Reactivation restores the capability — the state machine is reversible.
     identity
         .reactivate_agent(&realm, &agent, None)
         .expect("reactivate agent");
@@ -571,22 +496,12 @@ async fn token_exchange_refuses_a_suspended_agent_actor() {
         .expect("a reactivated agent must be able to exchange again");
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// 26.19 / A-10 — openspec/specs/mcp-authorization/spec.md MCP scope format is enforced
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// §2.6: "Custom scopes MAY be registered per protected resource. Scope
-/// strings MUST follow the pattern `{namespace}:{category}:{action}`."
-/// Protected-resource registration is where a realm declares that vocabulary,
-/// so it is where the MUST is enforced.
 #[tokio::test]
 async fn protected_resource_scope_vocabulary_enforces_mcp_format() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
     let realm = make_realm(identity, "mcp-scope-format");
 
-    // Non-MCP scopes are untouched: §2.6's rule is about MCP scope strings,
-    // and plain OAuth scopes such as `openid` are one component by design.
     identity
         .register_protected_resource(
             &realm,
@@ -624,8 +539,6 @@ async fn protected_resource_scope_vocabulary_enforces_mcp_format() {
         );
     }
 
-    // The same rule must hold on the update path, or the vocabulary can be
-    // widened after the fact.
     let resource = identity
         .register_protected_resource(
             &realm,

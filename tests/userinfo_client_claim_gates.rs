@@ -1,13 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 2026-09-28 M10 — `userinfo` evaluated claim-release gates as if
-//! every caller were a first-party client.
-//!
-//! It looked the client up from `aud` with a `client_` prefix, but an access
-//! token's `aud` is always the Hearth audience, so the lookup never found a
-//! client and the first-party sentinel stood in. A claim an operator marked
-//! `first_party_only` was therefore released to any third-party client that
-//! called `/userinfo`. The endpoint now evaluates the gates against the client
-//! the token was issued to (its `client_id` claim).
 
 mod common;
 

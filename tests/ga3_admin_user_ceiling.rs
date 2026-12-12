@@ -1,20 +1,3 @@
-//! GA audit round 3 — privilege ceiling on user administration.
-//!
-//! An admin may not modify, re-email, reset, disable or delete a user who
-//! holds an admin-grade permission the admin lacks. `hearth.admin` outranks
-//! every sub-admin; a sub-admin may act on a same-or-lower user only when it
-//! holds every admin permission the target holds.
-//!
-//! Before the fix, `hearth.users.admin` alone could rewrite a superuser's
-//! email over REST or the SCIM admin-JWT fallback, then reset the
-//! password — a sub-admin to `hearth.admin` escalation. One shared rule
-//! (`hearth::protocol::admin_auth::check_user_admin_ceiling`) now guards every
-//! user-administration surface; this file drives each of them.
-//!
-//! The web console is not here: it admits only `hearth.admin`, which clears
-//! the ceiling by construction (pinned by
-//! `web_ui_admin::system_realm_sub_admin_cannot_use_console_user_admin`).
-
 mod common;
 
 use std::sync::Arc;
@@ -27,8 +10,6 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use serde_json::json;
 use tower::ServiceExt as _;
-
-// ── fixture ──────────────────────────────────────────────────────────────────
 
 struct Fixture {
     h: common::TestHarness,
@@ -57,7 +38,6 @@ impl Fixture {
         Self { h, realm, app }
     }
 
-    /// Creates a user holding exactly the named seeded roles.
     fn user(&self, label: &str, roles: &[&str]) -> UserId {
         let email = format!("{label}-{}@ga3.test", uuid::Uuid::new_v4());
         let user_id = self
@@ -113,7 +93,6 @@ impl Fixture {
             .to_string()
     }
 
-    /// A token for a fresh user holding exactly `roles`.
     fn actor(&self, roles: &[&str]) -> String {
         let id = self.user("actor", roles);
         self.token(&id)
@@ -213,10 +192,6 @@ fn scim_patch_email(email: &str) -> serde_json::Value {
     })
 }
 
-// ── REST /admin/users* ───────────────────────────────────────────────────────
-
-/// The escalation itself: a users-admin re-emails a superuser (then resets the
-/// password). Must be 403, and the superuser untouched.
 #[tokio::test]
 async fn rest_users_admin_cannot_reemail_or_delete_superuser() {
     let f = Fixture::new().await;
@@ -239,7 +214,6 @@ async fn rest_users_admin_cannot_reemail_or_delete_superuser() {
     assert_eq!(f.email(&superuser), before, "email must be untouched");
 }
 
-/// Forcing a required action (e.g. `UPDATE_PASSWORD`) is a user modification too.
 #[tokio::test]
 async fn rest_users_admin_cannot_reset_superuser_state() {
     let f = Fixture::new().await;
@@ -271,8 +245,6 @@ async fn rest_users_admin_cannot_reset_superuser_state() {
     );
 }
 
-/// A bulk disable that names an out-ranking user is refused as a whole: no
-/// user in the batch is disabled.
 #[tokio::test]
 async fn rest_bulk_disable_refuses_a_batch_naming_a_superuser() {
     let f = Fixture::new().await;
@@ -301,8 +273,6 @@ async fn rest_bulk_disable_refuses_a_batch_naming_a_superuser() {
     );
 }
 
-/// A sub-admin may not act on a peer holding an admin permission it lacks,
-/// even when they share one.
 #[tokio::test]
 async fn rest_sub_admin_cannot_act_on_peer_with_an_extra_admin_permission() {
     let f = Fixture::new().await;
@@ -323,7 +293,6 @@ async fn rest_sub_admin_cannot_act_on_peer_with_an_extra_admin_permission() {
     assert_eq!(f.email(&peer), before);
 }
 
-/// Same-or-lower targets stay manageable: plain users and same-level peers.
 #[tokio::test]
 async fn rest_users_admin_still_manages_plain_users_and_peers() {
     let f = Fixture::new().await;
@@ -354,7 +323,6 @@ async fn rest_users_admin_still_manages_plain_users_and_peers() {
     assert_eq!(f.email(&peer), "peer-renamed@ga3.test");
 }
 
-/// `hearth.admin` outranks everyone, other superusers included.
 #[tokio::test]
 async fn rest_superuser_manages_another_superuser() {
     let f = Fixture::new().await;
@@ -374,10 +342,6 @@ async fn rest_superuser_manages_another_superuser() {
     assert_eq!(f.email(&other), "root2-renamed@ga3.test");
 }
 
-// ── SCIM /Users (admin-JWT fallback) ─────────────────────────────────────────
-
-/// G-5 narrowed the fallback to `hearth.users.admin`; the ceiling closes the
-/// rest: a users-admin still may not rewrite or delete a superuser over SCIM.
 #[tokio::test]
 async fn scim_users_admin_cannot_modify_or_delete_superuser() {
     let f = Fixture::new().await;

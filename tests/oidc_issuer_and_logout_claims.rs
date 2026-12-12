@@ -1,17 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! GA audit 3 round 6 — what a standard relying party matches.
-//!
-//! * OIDC Core §3.1.3.7 step 2 / Discovery §4.3: an ID token's `iss` equals
-//!   the `issuer` of the discovery document the RP used — for a realm, the
-//!   realm document (`{base}/realms/{name}`), which is also the access
-//!   tokens' issuer. The same identifier is the RFC 9207 `iss` authorization
-//!   response parameter. ID tokens carried the
-//!   bare base URL instead.
-//! * OIDC Back-Channel Logout §2.4 / §2.6: a logout token's `iss`, `sub` and
-//!   `sid` are compared with the ID tokens the RP holds for that session, so
-//!   they must be the same strings. Logout tokens carried other ID forms
-//!   than the ID token, and the base issuer. Both now carry bare UUIDs. Front-Channel Logout §2 has the same rule for the `iss` / `sid`
-//!   query parameters.
 
 mod common;
 
@@ -223,7 +210,6 @@ async fn logout_token_iss_sub_and_sid_match_the_id_token() {
              logout token {logout}, ID token {id}"
         );
     }
-    // Both carry the bare UUIDs (OpenSpec change `bare-entity-ids`).
     assert_eq!(logout["sub"], env.user.as_uuid().to_string(), "{logout}");
     let sid = logout["sid"].as_str().expect("sid");
     assert_eq!(

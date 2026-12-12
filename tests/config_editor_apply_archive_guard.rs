@@ -1,15 +1,3 @@
-//! `POST /ui/admin/settings/editor/visual/apply` must not answer `{"ok":true}`
-//! for a document whose reconcile silently archives live realms
-//! (production-readiness task 21.5, audit §4.23#4).
-//!
-//! The visual editor is a raw JSON→YAML passthrough over the whole config
-//! document. `reconcile_declared_realms` archives every storage realm whose
-//! name is absent from `realms:`. So a browser tab that never loaded the
-//! `realms:` section — or one opened before a realm was created — wipes every
-//! realm the operator did not re-list. The handler returned `ok:true` the
-//! moment the file hit disk, because the archiving happens afterwards in the
-//! hot-reload with no channel back to the caller.
-
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -51,7 +39,7 @@ fn null_email_service() -> Arc<EmailService> {
     )
 }
 
-#[allow(clippy::too_many_lines)] // mirrors the shared admin-UI rig
+#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
@@ -136,7 +124,6 @@ fn build_rig() -> Rig {
         )
         .expect("session");
 
-    // Two live realms the operator's editor tab does not know about.
     for name in ["alpha", "bravo"] {
         identity
             .create_realm(&CreateRealmRequest {
@@ -187,22 +174,12 @@ fn admin_cookie(rig: &Rig) -> String {
     )
 }
 
-/// A config document that passes the *full* production validation pipeline, so
-/// the apply reaches the archive gate rather than stopping at `validate_all()`.
-///
-/// The editor refuses `dev_mode`, so every submitted document is validated as a
-/// production one: it needs a KEK, a TLS story (here, a trusted proxy that
-/// attests HTTPS) and an issuer. Mirrors the in-repo fixture in
-/// `src/config/validate.rs`'s own tests.
 fn document(realms_json: Option<&str>) -> String {
     let realms = match realms_json {
         Some(r) => format!(r#","realms":{r}"#),
         None => String::new(),
     };
     format!(
-        // A real email transport is required: the realms below enable password
-        // authentication, and task 19.21 refuses `transport: log` for such a
-        // realm in production because every reset mail would be discarded.
         r#"{{"oidc":{{"issuer":"https://auth.example.com"}},"server":{{"trust_forwarded_proto":true,"trusted_proxies":["127.0.0.1"]}},"email":{{"transport":"smtp","from":"noreply@example.com","smtp":{{"host":"smtp.example.com","port":587}}}},"security":{{"key_encryption_key":"1111111111111111111111111111111111111111111111111111111111111111"}}{realms}}}"#
     )
 }
@@ -231,8 +208,6 @@ async fn apply(rig: &Rig, query: &str, body: &str) -> (StatusCode, serde_json::V
     (status, json)
 }
 
-/// The defect: a document listing only `alpha` archives `bravo` on reload, but
-/// the endpoint answered `{"ok":true}` and wrote the file anyway.
 #[tokio::test]
 async fn apply_that_would_archive_a_live_realm_is_refused() {
     let rig = build_rig();
@@ -271,7 +246,6 @@ async fn apply_that_would_archive_a_live_realm_is_refused() {
     );
 }
 
-/// A document that drops every realm is the worst case and must be refused too.
 #[tokio::test]
 async fn apply_that_would_archive_every_realm_is_refused() {
     let rig = build_rig();
@@ -285,8 +259,6 @@ async fn apply_that_would_archive_every_realm_is_refused() {
     assert_eq!(doomed, vec!["alpha", "bravo"], "got: {body}");
 }
 
-/// An explicit acknowledgement lets the operator through — and the success
-/// body still names what is about to be archived, instead of a bare `ok:true`.
 #[tokio::test]
 async fn confirmed_apply_succeeds_and_reports_what_it_archives() {
     let rig = build_rig();
@@ -319,8 +291,6 @@ async fn confirmed_apply_succeeds_and_reports_what_it_archives() {
     );
 }
 
-/// A document that omits `realms:` entirely archives nothing — `reconcile_realms`
-/// skips realm reconciliation when the key is absent — so it must NOT be gated.
 #[tokio::test]
 async fn apply_without_a_realms_section_is_not_gated() {
     let rig = build_rig();
@@ -337,7 +307,6 @@ async fn apply_without_a_realms_section_is_not_gated() {
     );
 }
 
-/// A document that re-lists every live realm archives nothing and applies clean.
 #[tokio::test]
 async fn apply_listing_every_realm_is_not_gated() {
     let rig = build_rig();

@@ -1,17 +1,3 @@
-//! Conformance tests for JAR (JWT Authorization Requests) — RFC 9101.
-//!
-//! Exercises `verify_jar` and `push_authorization_request` with a `request=`
-//! field via the public `IdentityEngine` surface. Nine scenarios:
-//! 1. Valid signed JAR accepted
-//! 2. Tampered signature rejected
-//! 3. `alg:none` rejected
-//! 4. Wrong `aud` claim rejected
-//! 5. Expired JAR rejected
-//! 6. Missing `jti` rejected (RFC 9101 §4 requires jti)
-//! 7. Replayed `jti` rejected
-//! 8. `nbf` in the future rejected
-//! 9. `crv != Ed25519` OKP key rejected
-
 use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -28,14 +14,10 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── Constants ────────────────────────────────────────────────────────────────
-
 const EPOCH_MICROS: i64 = 1_700_000_000 * 1_000_000;
 const REDIRECT_URI: &str = "https://example.com/callback";
 const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TEST_KID: &str = "jar-test-key-1";
-
-// ── Test infrastructure ───────────────────────────────────────────────────────
 
 struct TestEnv {
     engine: EmbeddedIdentityEngine,
@@ -73,8 +55,6 @@ fn setup() -> TestEnv {
         .expect("create realm");
     let realm = realm_record.id().clone();
 
-    // The default OidcConfig issuer is "https://hearth.local"; realm_issuer_url
-    // returns "{base}/realms/{name}" when the realm can be loaded.
     let issuer = format!("https://hearth.local/realms/{}", realm_record.name());
 
     TestEnv {
@@ -85,9 +65,6 @@ fn setup() -> TestEnv {
     }
 }
 
-// ── Ed25519 JAR signing helpers ───────────────────────────────────────────────
-
-/// Generates a fresh Ed25519 key pair and returns (pkcs8_bytes, public_key_bytes).
 fn generate_ed25519() -> (Vec<u8>, Vec<u8>) {
     let rng = SystemRandom::new();
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
@@ -96,7 +73,6 @@ fn generate_ed25519() -> (Vec<u8>, Vec<u8>) {
     (pkcs8.as_ref().to_vec(), pub_bytes)
 }
 
-/// Builds a JWKS JSON string with one OKP/Ed25519 key.
 fn jwks_json(pub_bytes: &[u8]) -> String {
     let x = URL_SAFE_NO_PAD.encode(pub_bytes);
     format!(
@@ -104,13 +80,6 @@ fn jwks_json(pub_bytes: &[u8]) -> String {
     )
 }
 
-/// Signs a JAR JWT using the given PKCS#8 key bytes.
-///
-/// - `override_alg` replaces the `alg` header claim (test wrong-alg paths).
-/// - `override_aud` replaces the `aud` claim (test wrong-aud paths).
-/// - `override_exp` replaces the `exp` claim (test expiry paths).
-/// - `jti` — `Some(v)` includes `"jti": v`; `None` omits it entirely (test missing-jti path).
-/// - `nbf` — when `Some(v)`, sets the `nbf` claim.
 fn sign_jar(
     pkcs8_bytes: &[u8],
     client_id: &str,
@@ -134,9 +103,6 @@ fn sign_jar(
     sign_jar_claims(pkcs8_bytes, override_alg.unwrap_or("EdDSA"), &claims)
 }
 
-/// The claims of a valid request object for `client_id`: `aud` is `issuer`,
-/// `exp` is one hour after the fake clock's "now", and there is no `nbf`.
-/// `jti` as in [`sign_jar`].
 fn jar_claims(client_id: &str, issuer: &str, jti: Option<&str>) -> serde_json::Value {
     let exp = EPOCH_MICROS / 1_000_000 + 3600;
     let iat = EPOCH_MICROS / 1_000_000;
@@ -164,8 +130,6 @@ fn jar_claims(client_id: &str, issuer: &str, jti: Option<&str>) -> serde_json::V
     claims
 }
 
-/// Signs `claims` as a request object with the Ed25519 key in `pkcs8_bytes`,
-/// with `alg` in the header.
 fn sign_jar_claims(pkcs8_bytes: &[u8], alg: &str, claims: &serde_json::Value) -> String {
     let header = serde_json::json!({
         "alg": alg,
@@ -203,8 +167,6 @@ fn par_with_jar(client_id: hearth::core::ClientId, jar_jwt: String) -> PushedAut
     PushedAuthorizationRequest {
         organization: None,
         client_id,
-        // These outer params are overridden by the JAR — redirect_uri/scope/state/etc.
-        // come from the JWT. Supply them here anyway to ensure JAR takes precedence.
         redirect_uri: REDIRECT_URI.to_string(),
         scope: "openid".to_string(),
         state: "outer-state-ignored".to_string(),
@@ -219,9 +181,6 @@ fn par_with_jar(client_id: hearth::core::ClientId, jar_jwt: String) -> PushedAut
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// Scenario 1 — valid signed JAR is accepted and state comes from the JWT.
 #[test]
 fn jar_valid_signed_request_object_accepted() {
     let env = setup();
@@ -256,7 +215,6 @@ fn jar_valid_signed_request_object_accepted() {
     assert_eq!(resp.expires_in, 90, "PAR TTL should be 90 s");
 }
 
-/// Scenario 2 — tampered signature is rejected.
 #[test]
 fn jar_tampered_signature_rejected() {
     let env = setup();
@@ -277,7 +235,6 @@ fn jar_tampered_signature_rejected() {
         None,
     );
 
-    // Flip the last byte of the signature part.
     let parts: Vec<&str> = jar.split('.').collect();
     let mut sig = URL_SAFE_NO_PAD.decode(parts[2]).expect("decode sig");
     let last = sig.last_mut().expect("non-empty sig");
@@ -285,7 +242,6 @@ fn jar_tampered_signature_rejected() {
     let bad_sig = URL_SAFE_NO_PAD.encode(&sig);
     let tampered = format!("{}.{}.{}", parts[0], parts[1], bad_sig);
 
-    // Drop the immutable borrow of `parts` so we can drop `jar` safely.
     drop(parts);
 
     let req = par_with_jar(client_id, tampered);
@@ -300,7 +256,6 @@ fn jar_tampered_signature_rejected() {
     );
 }
 
-/// Scenario 3 — `alg:none` is rejected outright.
 #[test]
 fn jar_alg_none_rejected() {
     let env = setup();
@@ -310,7 +265,6 @@ fn jar_alg_none_rejected() {
     let client_id = client.client_id().clone();
     let cid_str = client_id.as_uuid().to_string();
 
-    // Build a "none" JWT: valid-looking header but alg=none, empty signature.
     let jar = sign_jar(
         &pkcs8,
         &cid_str,
@@ -321,7 +275,6 @@ fn jar_alg_none_rejected() {
         Some("jti-none-1"),
         None,
     );
-    // Strip the real signature and replace with empty string (alg:none format).
     let parts: Vec<&str> = jar.split('.').collect();
     let none_jwt = format!("{}.{}.", parts[0], parts[1]);
 
@@ -337,7 +290,6 @@ fn jar_alg_none_rejected() {
     );
 }
 
-/// Scenario 4 — wrong `aud` claim is rejected.
 #[test]
 fn jar_wrong_aud_rejected() {
     let env = setup();
@@ -370,7 +322,6 @@ fn jar_wrong_aud_rejected() {
     );
 }
 
-/// Scenario 5 — expired JAR (`exp` in the past) is rejected.
 #[test]
 fn jar_expired_rejected() {
     let env = setup();
@@ -380,7 +331,6 @@ fn jar_expired_rejected() {
     let client_id = client.client_id().clone();
     let cid_str = client_id.as_uuid().to_string();
 
-    // exp = 1 second before the fake clock's "now"
     let past_exp = EPOCH_MICROS / 1_000_000 - 1;
     let jar = sign_jar(
         &pkcs8,
@@ -405,7 +355,6 @@ fn jar_expired_rejected() {
     );
 }
 
-/// Scenario 6 — JAR without `jti` is rejected (RFC 9101 §4 requires jti).
 #[test]
 fn jar_missing_jti_rejected() {
     let env = setup();
@@ -415,7 +364,6 @@ fn jar_missing_jti_rejected() {
     let client_id = client.client_id().clone();
     let cid_str = client_id.as_uuid().to_string();
 
-    // Pass None to omit jti entirely.
     let jar = sign_jar(&pkcs8, &cid_str, &env.issuer, None, None, None, None, None);
     let req = par_with_jar(client_id, jar);
 
@@ -430,7 +378,6 @@ fn jar_missing_jti_rejected() {
     );
 }
 
-/// Scenario 7 — replaying the same `jti` is rejected.
 #[test]
 fn jar_jti_replay_rejected() {
     let env = setup();
@@ -440,7 +387,6 @@ fn jar_jti_replay_rejected() {
     let client_id = client.client_id().clone();
     let cid_str = client_id.as_uuid().to_string();
 
-    // First use — must succeed.
     let jar1 = sign_jar(
         &pkcs8,
         &cid_str,
@@ -456,7 +402,6 @@ fn jar_jti_replay_rejected() {
         .push_authorization_request(&env.realm, &req1)
         .expect("first JAR with this jti must be accepted");
 
-    // Second use of the same jti — must be rejected.
     let jar2 = sign_jar(
         &pkcs8,
         &cid_str,
@@ -479,9 +424,6 @@ fn jar_jti_replay_rejected() {
     );
 }
 
-/// GA audit L9 — the jti guard was check-then-write, so concurrent requests
-/// carrying the same request object could all pass it. Exactly one of a
-/// burst of simultaneous verifications may succeed.
 #[test]
 fn jar_jti_is_accepted_once_under_concurrency() {
     const RACERS: usize = 8;
@@ -523,7 +465,6 @@ fn jar_jti_is_accepted_once_under_concurrency() {
     }
 }
 
-/// Scenario 8 — `nbf` in the future is rejected.
 #[test]
 fn jar_nbf_in_future_rejected() {
     let env = setup();
@@ -533,7 +474,6 @@ fn jar_nbf_in_future_rejected() {
     let client_id = client.client_id().clone();
     let cid_str = client_id.as_uuid().to_string();
 
-    // nbf = 60 seconds after the fake clock's "now"
     let future_nbf = EPOCH_MICROS / 1_000_000 + 60;
     let jar = sign_jar(
         &pkcs8,
@@ -558,8 +498,6 @@ fn jar_nbf_in_future_rejected() {
     );
 }
 
-/// `nbf` equal to "now" is accepted: the request object is valid from that
-/// second on.
 #[test]
 fn jar_nbf_equal_to_now_accepted() {
     let env = setup();
@@ -583,8 +521,6 @@ fn jar_nbf_equal_to_now_accepted() {
         .expect("JAR with nbf equal to now must be accepted");
 }
 
-/// An `aud` array is accepted when one of its entries is the issuer, and
-/// rejected when none is.
 #[test]
 fn jar_aud_array_must_contain_the_issuer() {
     let env = setup();
@@ -616,15 +552,11 @@ fn jar_aud_array_must_contain_the_issuer() {
     );
 }
 
-/// Scenario 9 — OKP key with `crv != Ed25519` is rejected.
 #[test]
 fn jar_wrong_crv_rejected() {
     let env = setup();
     let (_pkcs8, pub_bytes) = generate_ed25519();
 
-    // A JWKS whose EdDSA key has crv=Ed448 instead of Ed25519 can never verify
-    // a request object, so registration refuses it outright (client JWKS
-    // validation) rather than storing a key every JAR would fail against.
     let x = URL_SAFE_NO_PAD.encode(&pub_bytes);
     let bad_crv_jwks = format!(
         r#"{{"keys":[{{"kty":"OKP","crv":"Ed448","alg":"EdDSA","kid":"{TEST_KID}","x":"{x}"}}]}}"#
@@ -648,11 +580,8 @@ fn jar_wrong_crv_rejected() {
     );
 }
 
-// ── ES256 (ECDSA P-256 SHA-256) JAR helpers ──────────────────────────────────
-
 const ES256_KID: &str = "jar-test-ec-key";
 
-/// Generates a fresh P-256 key pair. Returns `(pkcs8_bytes, x_bytes, y_bytes)`.
 fn generate_es256() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     use ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
     let rng = SystemRandom::new();
@@ -660,7 +589,6 @@ fn generate_es256() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("es256 keygen");
     let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
         .expect("es256 from_pkcs8");
-    // ring emits the uncompressed SEC1 point: 0x04 || x(32) || y(32).
     let pub_bytes = pair.public_key().as_ref().to_vec();
     assert_eq!(pub_bytes.len(), 65, "P-256 public key must be 65 bytes");
     assert_eq!(pub_bytes[0], 0x04, "must be uncompressed point");
@@ -671,7 +599,6 @@ fn generate_es256() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     )
 }
 
-/// Builds a JWKS JSON string with one EC/P-256 key.
 fn jwks_json_es256(x: &[u8], y: &[u8]) -> String {
     let xb64 = URL_SAFE_NO_PAD.encode(x);
     let yb64 = URL_SAFE_NO_PAD.encode(y);
@@ -680,7 +607,6 @@ fn jwks_json_es256(x: &[u8], y: &[u8]) -> String {
     )
 }
 
-/// Signs a JAR JWT using ES256 (ECDSA P-256 SHA-256).
 fn sign_jar_es256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) -> String {
     use ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
     let rng = SystemRandom::new();
@@ -708,8 +634,6 @@ fn sign_jar_es256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
 }
 
-// ── RS256 (RSA PKCS#1-v1.5 SHA-256) JAR helpers ──────────────────────────────
-
 const RS256_KID: &str = "jar-test-rsa-key";
 
 struct Rs256TestKey {
@@ -718,8 +642,6 @@ struct Rs256TestKey {
     e_b64: String,
 }
 
-/// Generates a fresh RSA-2048 key via `rcgen` (aws_lc_rs backend).
-/// Returns PKCS#8 DER plus the base64url-encoded `n` and `e` for the JWKS.
 fn generate_rs256() -> Rs256TestKey {
     let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).expect("rsa keygen");
     let pkcs8 = keypair.serialize_der();
@@ -732,14 +654,12 @@ fn generate_rs256() -> Rs256TestKey {
     }
 }
 
-/// Builds a JWKS JSON string with one RSA key.
 fn jwks_json_rs256(n_b64: &str, e_b64: &str) -> String {
     format!(
         r#"{{"keys":[{{"kty":"RSA","alg":"RS256","kid":"{RS256_KID}","n":"{n_b64}","e":"{e_b64}"}}]}}"#
     )
 }
 
-/// Signs a JAR JWT using RS256 (RSA PKCS#1-v1.5 SHA-256).
 fn sign_jar_rs256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) -> String {
     let rng = SystemRandom::new();
     let exp = EPOCH_MICROS / 1_000_000 + 3600;
@@ -774,9 +694,6 @@ fn sign_jar_rs256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig))
 }
 
-/// Parses a PKCS#1 `RSAPublicKey` DER blob (as emitted by `ring`'s
-/// `RsaKeyPair::public().as_ref()`) and returns `(n_bytes, e_bytes)` with
-/// the ASN.1 leading-zero sign byte stripped.
 fn pkcs1_public_key_components(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
     fn take(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
         let (t, rest) = input.split_first()?;
@@ -817,14 +734,8 @@ fn pkcs1_public_key_components(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (strip(n_raw).to_vec(), strip(e_raw).to_vec())
 }
 
-// ── PS256 (RSA-PSS SHA-256) JAR helpers ──────────────────────────────────────
-
 const PS256_KID: &str = "jar-test-rsa-pss-key";
 
-/// Generates a fresh RSA-2048 key for PS256 signing.
-///
-/// The underlying RSA key structure is identical to RS256; the difference is
-/// padding at signing time (`RSA_PSS_SHA256` vs `RSA_PKCS1_SHA256`).
 fn generate_ps256() -> Rs256TestKey {
     let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).expect("rsa keygen");
     let pkcs8 = keypair.serialize_der();
@@ -837,14 +748,12 @@ fn generate_ps256() -> Rs256TestKey {
     }
 }
 
-/// Builds a JWKS JSON string with one RSA key advertising PS256.
 fn jwks_json_ps256(n_b64: &str, e_b64: &str) -> String {
     format!(
         r#"{{"keys":[{{"kty":"RSA","alg":"PS256","kid":"{PS256_KID}","n":"{n_b64}","e":"{e_b64}"}}]}}"#
     )
 }
 
-/// Signs a JAR JWT using PS256 (RSA-PSS SHA-256).
 fn sign_jar_ps256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) -> String {
     let rng = SystemRandom::new();
     let exp = EPOCH_MICROS / 1_000_000 + 3600;
@@ -879,9 +788,6 @@ fn sign_jar_ps256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig))
 }
 
-// ── Direct-path helpers ───────────────────────────────────────────────────────
-
-/// Creates a test user in the given env.
 fn create_test_user(env: &TestEnv) -> UserId {
     env.engine
         .create_user(
@@ -897,8 +803,6 @@ fn create_test_user(env: &TestEnv) -> UserId {
         .clone()
 }
 
-/// Calls `issue_authorization_code` with `jar_request = Some(jar_jwt)`.
-/// Outer params are intentionally minimal — the JAR claims override them.
 fn authorize_direct_with_jar(
     env: &TestEnv,
     user_id: &UserId,
@@ -921,9 +825,6 @@ fn authorize_direct_with_jar(
     )
 }
 
-// ── Direct-path tests (scenarios 10–16) ──────────────────────────────────────
-
-/// Scenario 10 — direct authorize path: valid EdDSA JAR accepted.
 #[test]
 fn jar_direct_authorize_eddsa_accepted() {
     let env = setup();
@@ -958,7 +859,6 @@ fn jar_direct_authorize_eddsa_accepted() {
     );
 }
 
-/// Scenario 11 — direct authorize path: ES256 JAR accepted.
 #[test]
 fn jar_direct_authorize_es256_accepted() {
     let env = setup();
@@ -984,7 +884,6 @@ fn jar_direct_authorize_es256_accepted() {
     );
 }
 
-/// Scenario 12 — direct authorize path: RS256 JAR accepted.
 #[test]
 fn jar_direct_authorize_rs256_accepted() {
     let env = setup();
@@ -1010,7 +909,6 @@ fn jar_direct_authorize_rs256_accepted() {
     );
 }
 
-/// Scenario 13 — direct authorize path: `alg:none` JAR rejected.
 #[test]
 fn jar_direct_alg_none_rejected() {
     let env = setup();
@@ -1043,7 +941,6 @@ fn jar_direct_alg_none_rejected() {
     );
 }
 
-/// Scenario 14 — direct authorize path: expired JAR rejected.
 #[test]
 fn jar_direct_expired_rejected() {
     let env = setup();
@@ -1074,11 +971,6 @@ fn jar_direct_expired_rejected() {
     );
 }
 
-/// Scenario 15 — direct authorize path: JAR `client_id` claim mismatch rejected.
-///
-/// `iss` equals the outer `client_id` (passes `verify_jar`'s iss check), but
-/// the `client_id` claim inside the JWT is a different value. `authorize()`
-/// must detect the mismatch and reject.
 #[test]
 fn jar_direct_client_id_mismatch_rejected() {
     let env = setup();
@@ -1089,8 +981,6 @@ fn jar_direct_client_id_mismatch_rejected() {
     let outer_cid = client_id.as_uuid().to_string();
     let user_id = create_test_user(&env);
 
-    // Build a JAR where iss == outer client_id (satisfies verify_jar) but
-    // the client_id claim contains a different value (triggers mismatch in authorize).
     let exp = EPOCH_MICROS / 1_000_000 + 3600;
     let iat = EPOCH_MICROS / 1_000_000;
     let pkce_challenge = {
@@ -1128,12 +1018,10 @@ fn jar_direct_client_id_mismatch_rejected() {
     );
 }
 
-/// Scenario 16 — direct authorize path: client without JWKS can't use JAR.
 #[test]
 fn jar_direct_missing_jwks_rejected() {
     let env = setup();
     let (pkcs8, pub_bytes) = generate_ed25519();
-    // Register client without JWKS.
     let client = env
         .engine
         .register_client(
@@ -1153,7 +1041,7 @@ fn jar_direct_missing_jwks_rejected() {
     let cid_str = client_id.as_uuid().to_string();
     let user_id = create_test_user(&env);
 
-    let _ = pub_bytes; // unused — no JWKS registered for this client
+    let _ = pub_bytes;
     let jar = sign_jar(
         &pkcs8,
         &cid_str,
@@ -1173,12 +1061,6 @@ fn jar_direct_missing_jwks_rejected() {
     );
 }
 
-// ── PS256 tests (scenarios 17–19) ────────────────────────────────────────────
-
-/// Scenario 17 — direct authorize path: PS256 JAR accepted.
-///
-/// Exercises the `PS256` branch in `verify_jar` (`RSA_PSS_2048_8192_SHA256`).
-/// A future swap to `RSA_PKCS1_2048_8192_SHA256` would fail here immediately.
 #[test]
 fn jar_direct_authorize_ps256_accepted() {
     let env = setup();
@@ -1204,10 +1086,6 @@ fn jar_direct_authorize_ps256_accepted() {
     );
 }
 
-/// Scenario 18 — PS256 JAR signed with the wrong RSA key is rejected.
-///
-/// Signs with `signing_key` but registers `registered_key` in the client JWKS.
-/// The PS256 verifier must reject the mismatched signature with `InvalidJar`.
 #[test]
 fn jar_ps256_wrong_key_rejected() {
     let env = setup();
@@ -1234,11 +1112,6 @@ fn jar_ps256_wrong_key_rejected() {
     );
 }
 
-/// Scenario 19 — PAR path: PS256 JAR accepted.
-///
-/// Mirrors Scenario 1 (PAR EdDSA) but with a PS256 key. Ensures the PS256
-/// branch is reachable through `push_authorization_request`, not just the
-/// direct authorize path.
 #[test]
 fn jar_par_ps256_accepted() {
     let env = setup();
@@ -1264,9 +1137,6 @@ fn jar_par_ps256_accepted() {
     assert_eq!(resp.expires_in, 90, "PAR TTL should be 90 s");
 }
 
-// ── 22.3 — the authorization response must name the JAR's redirect_uri ───────
-
-/// Signs a JAR whose `redirect_uri` claim is `jar_redirect_uri`.
 fn sign_jar_with_redirect(
     pkcs8_bytes: &[u8],
     client_id: &str,
@@ -1283,7 +1153,6 @@ fn sign_jar_with_redirect(
     )
 }
 
-/// A signed JAR with the standard claims, then `extra` (which wins).
 fn sign_jar_with_claims(
     pkcs8_bytes: &[u8],
     client_id: &str,
@@ -1322,14 +1191,6 @@ fn sign_jar_with_claims(
     format!("{signing_input}.{sig_b64}")
 }
 
-/// 22.3 (audit 2026-08-28 §4.3#5): the response must carry the *effective*,
-/// registration-validated redirect URI.
-///
-/// When a JAR supplies its own `redirect_uri`, the engine validates that one
-/// and never looks at the outer query parameter — yet callers built the 302
-/// from their own outer copy. A client permitted to use JAR could therefore
-/// have `code` and `state` delivered to any URI it liked. The engine now
-/// reports the URI it actually validated, so a caller cannot get this wrong.
 #[test]
 fn authorization_response_reports_the_jar_redirect_uri_not_the_outer_one() {
     let env = setup();
@@ -1358,7 +1219,6 @@ fn authorization_response_reports_the_jar_redirect_uri_not_the_outer_one() {
         REDIRECT_URI,
     );
 
-    // The outer parameter is an attacker-chosen URI that is NOT registered.
     const ATTACKER_URI: &str = "https://evil.example.com/steal";
     let req = AuthorizationRequest {
         organization: None,
@@ -1392,12 +1252,9 @@ fn authorization_response_reports_the_jar_redirect_uri_not_the_outer_one() {
         ATTACKER_URI,
         "the unvalidated outer redirect_uri must never be the delivery target"
     );
-    // JAR values win throughout, so `state` comes from the JWT too.
     assert_eq!(resp.state(), "jar-state");
 }
 
-/// Without a JAR the response simply echoes the (validated) outer URI, so the
-/// new accessor is safe to use unconditionally.
 #[test]
 fn authorization_response_reports_the_outer_redirect_uri_without_a_jar() {
     let env = setup();
@@ -1440,8 +1297,6 @@ fn authorization_response_reports_the_outer_redirect_uri_without_a_jar() {
     assert_eq!(resp.redirect_uri(), REDIRECT_URI);
 }
 
-/// An authorization request whose only `response_mode` is in its JAR, for a
-/// new user of `client`.
 fn jar_only_request(
     env: &TestEnv,
     client: &hearth::identity::OAuthClient,
@@ -1477,8 +1332,6 @@ fn jar_only_request(
     }
 }
 
-/// #628 (RFC 9101 §4): the engine's `authorize()` takes `response_mode` from
-/// the request object, as the browser path does. It used the outer value only.
 #[test]
 fn authorize_uses_the_jar_response_mode() {
     let env = setup();
@@ -1502,8 +1355,6 @@ fn authorize_uses_the_jar_response_mode() {
     );
 }
 
-/// #628: an unsupported `response_mode` in the request object is refused, as
-/// it is in the outer query (`invalid_request`, `unsupported_response_mode`).
 #[test]
 fn authorize_refuses_an_unsupported_jar_response_mode() {
     let env = setup();

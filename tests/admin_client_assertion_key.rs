@@ -1,21 +1,3 @@
-//! §4.22#7 (task 22.15) — an operator surface for `assertion_public_key`.
-//!
-//! `private_key_jwt` client authentication (RFC 7523 §2.2) and the
-//! `urn:ietf:params:oauth:grant-type:jwt-bearer` grant both verify a client's
-//! signed assertion against `OAuthClient::assertion_public_key`. The engine has
-//! read that field since those features shipped, and `UpdateClientRequest` has
-//! carried it all along — but **no protocol surface ever wrote it**. The REST
-//! admin handler, the gRPC converter, the admin UI form and the YAML reconciler
-//! each hard-coded `assertion_public_key: None`, so the only way a key ever got
-//! installed was an in-crate unit test.
-//!
-//! Discovery meanwhile advertised `private_key_jwt` in
-//! `token_endpoint_auth_methods_supported`. It was advertised against a key an
-//! operator had no way to install.
-//!
-//! These tests drive `PATCH /admin/applications/{id}` — the surface that was
-//! added — rather than the engine, because the engine half already worked.
-
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -40,7 +22,6 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-/// Issues a realm-admin access token.
 async fn admin_token(harness: &common::TestHarness, realm: &RealmId, email: &str) -> String {
     let user = harness
         .identity()
@@ -82,7 +63,6 @@ async fn admin_token(harness: &common::TestHarness, realm: &RealmId, email: &str
         .to_string()
 }
 
-/// `PATCH /admin/applications/{id}` with `body`, returning the status.
 async fn patch_client(
     app: axum::Router,
     token: &str,
@@ -101,12 +81,10 @@ async fn patch_client(
     app.oneshot(req).await.unwrap().status()
 }
 
-/// A valid base64url Ed25519 public key (32 bytes).
 fn valid_key() -> String {
     BASE64URL_NOPAD.encode(&[7u8; 32])
 }
 
-/// The headline gap: there was no way to set the key at all.
 #[tokio::test]
 async fn patch_installs_the_assertion_public_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -157,7 +135,6 @@ async fn patch_installs_the_assertion_public_key() {
     );
 }
 
-/// `null` clears the key; omitting the field leaves it alone.
 #[tokio::test]
 async fn patch_clears_and_preserves_the_assertion_public_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -194,7 +171,6 @@ async fn patch_clears_and_preserves_the_assertion_public_key() {
         StatusCode::OK
     );
 
-    // An unrelated PATCH must not disturb it.
     assert_eq!(
         patch_client(
             app.clone(),
@@ -216,7 +192,6 @@ async fn patch_clears_and_preserves_the_assertion_public_key() {
         "omitting the field must leave the key unchanged"
     );
 
-    // `null` clears it.
     assert_eq!(
         patch_client(
             app,
@@ -239,8 +214,6 @@ async fn patch_clears_and_preserves_the_assertion_public_key() {
     );
 }
 
-/// The engine's existing validation is reached through the new surface: the
-/// value must base64url-decode to exactly 32 bytes.
 #[tokio::test]
 async fn patch_rejects_a_malformed_assertion_public_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -266,11 +239,7 @@ async fn patch_rejects_a_malformed_assertion_public_key() {
 
     let too_short = BASE64URL_NOPAD.encode(&[1u8; 16]);
     let too_long = BASE64URL_NOPAD.encode(&[1u8; 64]);
-    for bad in [
-        "not base64url!!",  // not decodable
-        too_short.as_str(), // 16 bytes, not 32
-        too_long.as_str(),  // 64 bytes, not 32
-    ] {
+    for bad in ["not base64url!!", too_short.as_str(), too_long.as_str()] {
         let status = patch_client(
             app.clone(),
             &token,

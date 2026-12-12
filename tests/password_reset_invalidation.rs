@@ -1,14 +1,3 @@
-//! A password-reset token must die when something supersedes it
-//! (audit 2026-08-28 §4.24#1).
-//!
-//! The stored reset record only carried `used` and `created_at_micros`, so a
-//! link stayed live after the account's email changed, after the password was
-//! changed out of band, and after a newer reset link was issued. All three
-//! leave a stale link that still takes over the account.
-//!
-//! The last test guards the opposite direction: a reset the password policy
-//! rejects must NOT burn the token, or one typo strands the user.
-
 mod common;
 
 use hearth::core::{RealmId, UserId};
@@ -65,10 +54,6 @@ fn assert_token_invalid(err: &IdentityError, what: &str) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The account email changes after the reset is requested
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn reset_token_dies_when_the_account_email_changes() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -105,10 +90,6 @@ async fn reset_token_dies_when_the_account_email_changes() {
     assert_token_invalid(&err, "a reset token whose account email changed");
 }
 
-// ---------------------------------------------------------------------------
-// The password changes out of band after the reset is requested
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn reset_token_dies_when_the_password_changes_out_of_band() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -122,7 +103,6 @@ async fn reset_token_dies_when_the_password_changes_out_of_band() {
         .expect("request reset")
         .expect("token issued");
 
-    // Admin sets a new password directly — the reset link is now stale.
     harness
         .identity()
         .set_password(
@@ -142,10 +122,6 @@ async fn reset_token_dies_when_the_password_changes_out_of_band() {
         .expect_err("a reset issued before the password changed must not work");
     assert_token_invalid(&err, "a reset token superseded by a password change");
 }
-
-// ---------------------------------------------------------------------------
-// A newer reset token supersedes the older one
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_newer_reset_token_supersedes_the_older_one() {
@@ -175,7 +151,6 @@ async fn a_newer_reset_token_supersedes_the_older_one() {
         .expect_err("the superseded token must not work");
     assert_token_invalid(&err, "a reset token superseded by a newer one");
 
-    // The newest link is the one that works.
     harness
         .identity()
         .reset_password_with_token(
@@ -185,10 +160,6 @@ async fn a_newer_reset_token_supersedes_the_older_one() {
         )
         .expect("the newest reset token must still work");
 }
-
-// ---------------------------------------------------------------------------
-// A rejected password must not burn the token
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_rejected_password_does_not_consume_the_reset_token() {
@@ -209,7 +180,6 @@ async fn a_rejected_password_does_not_consume_the_reset_token() {
         .expect("request reset")
         .expect("token issued");
 
-    // Too short for the realm policy — the submission fails.
     let err = harness
         .identity()
         .reset_password_with_token(
@@ -223,7 +193,6 @@ async fn a_rejected_password_does_not_consume_the_reset_token() {
         "the failure must be about the password, not the token, got: {err:?}"
     );
 
-    // The same link must still work with a compliant password.
     harness
         .identity()
         .reset_password_with_token(

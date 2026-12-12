@@ -1,27 +1,11 @@
-//! The heap of open SST files does not grow with the data they hold (#445).
-//!
-//! Each open SST file kept its whole block index (one entry per ~4 KiB block)
-//! and its whole Bloom filter (10 bits per row) on the heap. So the heap grew
-//! with every row ever stored: about 21 MiB an hour at 120 sign-in journeys a
-//! second, for as long as the rows are kept. The filters and the block index
-//! are now stored in pieces in the file and load through the block cache. Only
-//! a small top-level index stays on the heap.
-//!
-//! The test flushes about 4 MB of rows, then about 12 MB more, and measures the
-//! live heap after each flush.
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── Live heap of the whole process ───────────────────────────────────────────
-
-/// Live heap bytes allocated through [`LiveAllocator`].
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 
-/// A `System`-backed allocator that tracks the live heap of every thread.
 struct LiveAllocator;
 
 // SAFETY: every method forwards to `System` with the same `Layout`; the only
@@ -67,15 +51,9 @@ unsafe impl GlobalAlloc for LiveAllocator {
 #[global_allocator]
 static ALLOCATOR: LiveAllocator = LiveAllocator;
 
-// ── Workload ─────────────────────────────────────────────────────────────────
-
-/// A small row, as most of Hearth's rows are: about 140 bytes in the SST.
 const VALUE_BYTES: usize = 100;
-/// About 4 MB of rows.
 const FIRST_ROWS: usize = 28_000;
-/// About 12 MB more.
 const SECOND_ROWS: usize = 84_000;
-/// Entries per `put_batch`.
 const BATCH: usize = 1_000;
 
 fn key(i: usize) -> Vec<u8> {
@@ -126,9 +104,6 @@ fn the_heap_of_open_sst_files_does_not_grow_with_their_data() {
         added_bytes > 2 * first_bytes,
         "precondition: the second flush wrote {added_bytes} bytes, the first {first_bytes}"
     );
-    // The second file adds one reader and its top-level index: a few hundred
-    // bytes. A block index and Bloom filter on the heap for the added rows took
-    // about 2.7 % of the added bytes, here about 340 KB.
     let grown = after_second - after_first;
     assert!(
         grown < 64 * 1024,

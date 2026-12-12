@@ -1,23 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! HEA-2025 regression: WebAuthn REST endpoints must pin `rp_id` and `origin`
-//! server-side rather than trusting the request body.
-//!
-//! Before the fix, `webauthn_auth_begin` set `rp_id = body.rp_id` and
-//! `webauthn_auth_complete` set `origin = body.origin`. Both are
-//! attacker-controlled, so the two controls that make WebAuthn
-//! phishing-resistant — the `clientDataJSON.origin` match and the
-//! `authenticatorData.rpIdHash` match — were compared attacker-vs-attacker
-//! (self-referential no-ops, CWE-346).
-//!
-//! The browser path pins both to the configured public origin
-//! (`web/handlers.rs`, L5). These tests assert the REST path now does the same:
-//!
-//! 1. `auth/begin` echoes the server-pinned RP ID, never the client's.
-//! 2. `auth/complete` rejects an otherwise-valid assertion whose
-//!    `clientDataJSON.origin` is not the server's configured origin — even
-//!    when the request body's `origin` field agrees with the forged CDJ.
-//! 3. Positive control: an assertion carrying the server-pinned origin
-//!    succeeds, proving the rejection in (2) is origin-specific.
 
 mod common;
 
@@ -31,8 +12,6 @@ use hearth::protocol::http::{router, AppState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-// The default OIDC issuer in the test config is `https://hearth.local`, so the
-// server-pinned origin/RP ID are these constants.
 const PINNED_ORIGIN: &str = "https://hearth.local";
 const PINNED_RP_ID: &str = "hearth.local";
 
@@ -70,7 +49,6 @@ fn create_user(h: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-// ── minimal mock authenticator (mirrors tests/webauthn.rs) ──────────────────
 mod webauthn_helper {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -146,7 +124,7 @@ mod webauthn_helper {
             data.push(flags);
             data.extend_from_slice(&sign_count.to_be_bytes());
             if include_credential {
-                data.extend_from_slice(&[0u8; 16]); // AAGUID
+                data.extend_from_slice(&[0u8; 16]);
                 data.extend_from_slice(&(self.credential_id.len() as u16).to_be_bytes());
                 data.extend_from_slice(&self.credential_id);
                 data.extend_from_slice(&self.cose_public_key());
@@ -175,7 +153,6 @@ mod webauthn_helper {
             key_pair.sign(&rng, data).expect("sign").as_ref().to_vec()
         }
 
-        /// Builds a registration response with "none" attestation.
         pub fn build_registration_response(
             &self,
             challenge: &[u8],
@@ -203,8 +180,6 @@ mod webauthn_helper {
             (client_data_json, att_bytes)
         }
 
-        /// Builds an authentication response (assertion) for the given origin.
-        /// Returns `(clientDataJSON, authenticatorData, signature)`.
         pub fn build_authentication_response(
             &self,
             challenge: &[u8],
@@ -254,7 +229,6 @@ async fn post_json(
     (status, value)
 }
 
-/// (1) `auth/begin` must return the server-pinned RP ID, ignoring the client's.
 #[tokio::test]
 async fn auth_begin_ignores_client_rp_id() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -279,7 +253,6 @@ async fn auth_begin_ignores_client_rp_id() {
     assert_ne!(body["rp_id"].as_str(), Some("evil.com"));
 }
 
-/// (2) + (3) `auth/complete` rejects a forged origin and accepts the pinned one.
 #[tokio::test]
 async fn auth_complete_pins_origin_server_side() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -287,8 +260,6 @@ async fn auth_complete_pins_origin_server_side() {
     let user = create_user(&harness, &realm);
     let app = build_app(&harness);
 
-    // Register a credential bound to the server-pinned RP ID / origin, directly
-    // through the engine (the registration REST path is covered elsewhere).
     let authenticator = webauthn_helper::TestAuthenticator::new(PINNED_RP_ID);
     let reg_challenge = harness
         .identity()
@@ -319,7 +290,6 @@ async fn auth_complete_pins_origin_server_side() {
     let cred_id_b64 = b64(&authenticator.credential_id);
     let uid = user.id().as_uuid().to_string();
 
-    // ---- (2) Forged origin is rejected ------------------------------------
     let (begin_status, begin_body) = post_json(
         &app,
         "/webauthn/auth/begin",
@@ -330,8 +300,6 @@ async fn auth_complete_pins_origin_server_side() {
     assert_eq!(begin_status, StatusCode::OK, "begin: {begin_body}");
     let challenge = b64_decode(begin_body["challenge"].as_str().expect("challenge"));
 
-    // The attacker forges the origin in BOTH the clientDataJSON and the request
-    // body — pre-fix this passed the (attacker-vs-attacker) origin check.
     let (cdj, auth_data, sig) =
         authenticator.build_authentication_response(&challenge, "https://evil.com", 1);
     let (status, body) = post_json(
@@ -353,7 +321,6 @@ async fn auth_complete_pins_origin_server_side() {
         "forged-origin assertion must be rejected, got 200: {body}"
     );
 
-    // ---- (3) Positive control: the pinned origin succeeds ------------------
     let (begin_status, begin_body) = post_json(
         &app,
         "/webauthn/auth/begin",
@@ -384,8 +351,6 @@ async fn auth_complete_pins_origin_server_side() {
         StatusCode::OK,
         "assertion carrying the server-pinned origin must succeed: {body}"
     );
-    // `user_id` is the `UserId` Display form (`user_<uuid>`); confirm it carries
-    // our user's UUID.
     assert!(
         body["user_id"].as_str().is_some_and(|s| s.contains(&uid)),
         "user_id {:?} should contain {uid}",
@@ -393,15 +358,6 @@ async fn auth_complete_pins_origin_server_side() {
     );
 }
 
-/// Task 26.4 — `auth/begin` must honour the realm's `userVerification` policy.
-///
-/// `webauthn_auth_begin` hard-coded `"preferred"`, ignoring the realm. The
-/// completion path already enforces the realm setting
-/// (`realm_requires_user_verification`), so a realm that requires user
-/// verification did not ask the authenticator for it and then rejected the
-/// assertion at the end. The browser passkey-login path
-/// (`web/handlers.rs`) reads the same setting correctly, which is what makes
-/// this REST path an oversight rather than a design choice.
 #[tokio::test]
 async fn auth_begin_honours_the_realms_user_verification_policy() {
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -410,8 +366,6 @@ async fn auth_begin_honours_the_realms_user_verification_policy() {
     let app = build_app(&harness);
     let body_for = json!({ "user_id": user.id().as_uuid().to_string() });
 
-    // Control: an unconfigured realm still gets the safe default, so the
-    // assertion below cannot pass because the field is always "required".
     let (status, body) = post_json(&app, "/webauthn/auth/begin", &realm, body_for.clone()).await;
     assert_eq!(status, StatusCode::OK, "begin should succeed: {body}");
     assert_eq!(

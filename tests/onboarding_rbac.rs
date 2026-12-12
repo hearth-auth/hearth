@@ -1,9 +1,3 @@
-//! Integration test: first user created via onboarding receives the `realm.admin`
-//! role and therefore the `hearth.admin` permission.
-//!
-//! Exercises the RBAC side through the engine directly; the complete
-//! onboarding HTTP/web flow is covered in `tests/onboarding.rs`.
-
 mod common;
 
 use hearth::identity::CreateUserRequest;
@@ -15,7 +9,6 @@ async fn first_user_gets_realm_admin_and_hearth_admin_permission() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    // Simulate onboarding: create a user and assign `realm.admin`.
     let user = h
         .identity()
         .create_user(

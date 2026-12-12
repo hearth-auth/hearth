@@ -1,20 +1,3 @@
-//! GA sweep 4 — the admin privilege ceiling covers organization and role
-//! changes.
-//!
-//! Round 3 applied `admin_auth::check_user_admin_ceiling` to every operation
-//! that demotes one user or one group's members. Two families still demoted
-//! out-ranking users without it:
-//!
-//! - **Organizations.** Removing a member, or deleting the organization,
-//!   strips every admin permission the member held only in that organization
-//!   (REST `DELETE /admin/organizations/{id}`; SCIM `PUT`/`PATCH`/`DELETE /Groups`).
-//! - **Role definitions.** Removing an admin permission from a role (directly,
-//!   through its parents, or by renaming it away from the org members who hold
-//!   it as an additional role), or deleting the role, demotes every holder
-//!   (REST `PATCH`/`DELETE /admin/roles/{id}`).
-//!
-//! Every such operation now runs the same rule on each affected user.
-
 mod common;
 
 use std::sync::Arc;
@@ -34,8 +17,6 @@ use hearth::rbac::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
-
-// ── fixture ──────────────────────────────────────────────────────────────────
 
 struct Fixture {
     h: common::TestHarness,
@@ -120,7 +101,6 @@ impl Fixture {
             .to_string()
     }
 
-    /// A token for a fresh sub-admin holding exactly the seeded `role`.
     fn sub_admin(&self, role: &str) -> String {
         let id = self.user("sub");
         self.assign(&id, &self.role_id(role));
@@ -152,7 +132,6 @@ impl Fixture {
             .expect("add member");
     }
 
-    /// A plain org member who holds `hearth.admin` only inside `org`.
     fn org_superuser(&self, org: &OrganizationId) -> UserId {
         let id = self.user("org-root");
         self.join(org, &id);
@@ -191,7 +170,6 @@ impl Fixture {
             .is_some()
     }
 
-    /// Whether `user` holds `hearth.admin` at realm level or in `org`.
     fn holds_superuser(&self, user: &UserId, org: Option<&OrganizationId>) -> bool {
         self.h
             .rbac()
@@ -259,7 +237,6 @@ impl Fixture {
             .0
     }
 
-    /// Configures a SCIM provisioning token on the realm; returns it.
     fn scim_token(&self) -> String {
         let token = format!("ga4-scim-{}", uuid::Uuid::new_v4());
         let mut h = Sha256::new();
@@ -308,11 +285,6 @@ fn remove_member_patch(user: &UserId) -> serde_json::Value {
     })
 }
 
-// ── organizations over REST ──────────────────────────────────────────────────
-
-/// `DELETE /admin/organizations/{id}` strips the org-scoped `hearth.admin` of its members:
-/// a realm sub-admin may not delete an organization one of whose members
-/// out-ranks it, but may still delete one whose members do not.
 #[tokio::test]
 async fn realm_sub_admin_cannot_delete_an_org_holding_an_org_scoped_superuser() {
     let f = Fixture::new().await;
@@ -354,11 +326,6 @@ async fn realm_sub_admin_cannot_delete_an_org_holding_an_org_scoped_superuser() 
     assert!(!f.org_exists(&plain_org), "the plain org is gone");
 }
 
-// ── organizations over SCIM ──────────────────────────────────────────────────
-
-/// SCIM `/Groups` with an admin JWT: a realm sub-admin may not drop an
-/// out-ranking member through `PUT` or `PATCH`, nor delete the group; it may
-/// still drop a plain member.
 #[tokio::test]
 async fn scim_realm_sub_admin_cannot_remove_or_delete_an_org_superuser() {
     let f = Fixture::new().await;
@@ -392,9 +359,6 @@ async fn scim_realm_sub_admin_cannot_remove_or_delete_an_org_superuser() {
     assert!(f.is_member(&org, &root));
 }
 
-/// The SCIM provisioning token acts with no admin permission, so it may not
-/// delete even a group it created once an admin principal is a member, nor
-/// drop that member.
 #[tokio::test]
 async fn scim_token_cannot_delete_its_group_once_an_admin_is_a_member() {
     let f = Fixture::new().await;
@@ -437,19 +401,12 @@ async fn scim_token_cannot_delete_its_group_once_an_admin_is_a_member() {
     assert!(f.is_member(&org, &root));
 }
 
-// ── role definitions over REST ───────────────────────────────────────────────
-
-/// A realm sub-admin may not strip `hearth.admin` from the role a superuser
-/// holds (directly, or through a child role that inherits it), nor delete the
-/// role. Edits that remove no admin permission, and deletion of a plain role,
-/// stay allowed; a peer superuser is not limited.
 #[tokio::test]
 async fn rest_realm_sub_admin_cannot_demote_through_a_role_definition() {
     let f = Fixture::new().await;
     let admin_role = f.role_id("realm.admin");
     let root = f.user("root");
     f.assign(&root, &admin_role);
-    // `child` grants hearth.admin only through its parent.
     let child =
         f.h.rbac()
             .create_role(
@@ -538,9 +495,6 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_role_definition() {
     assert_eq!(peer_delete, StatusCode::NO_CONTENT, "a peer superuser");
 }
 
-/// A user who holds `realm.admin` only as an additional role in an
-/// organization is demoted when the role is deleted or renamed (the extra
-/// role is stored by name).
 #[tokio::test]
 async fn rest_realm_sub_admin_cannot_demote_an_additional_role_holder() {
     let f = Fixture::new().await;
@@ -572,11 +526,7 @@ async fn rest_realm_sub_admin_cannot_demote_an_additional_role_holder() {
     assert!(f.holds_superuser(&root, Some(&org)));
 }
 
-// ── round 2: SCIM Groups see the whole membership ────────────────────────────
-
 impl Fixture {
-    /// Adds `n` fresh plain users to `org`, on several threads so the
-    /// storage engine coalesces their durable writes.
     fn fill(&self, org: &OrganizationId, n: usize) {
         const THREADS: usize = 16;
         let identity = self.h.identity_arc();
@@ -634,16 +584,12 @@ impl Fixture {
     }
 }
 
-/// An organization larger than one 1,000-member page. SCIM used to read only
-/// the first page: `GET` showed 1,000 members, the ceiling checked only the
-/// removals it could see, and `PUT` could not remove the members beyond it.
 #[tokio::test]
 async fn scim_groups_handle_every_member_beyond_the_first_page() {
     const MEMBERS: usize = 1_030;
     let f = Fixture::new().await;
     let org = f.org("big");
     f.fill(&org, MEMBERS);
-    // An out-ranking member who is NOT on the first page of the listing.
     let first_page: std::collections::HashSet<UserId> =
         f.h.identity()
             .list_members(&f.realm, &org, None, 1000)
@@ -671,8 +617,6 @@ async fn scim_groups_handle_every_member_beyond_the_first_page() {
             .find(|u| !first_page.contains(*u))
             .expect("a member beyond the first page")
             .clone();
-        // Keep everyone but the hidden member and two members of page one,
-        // so the PUT must remove on both pages (and stays quick).
         let dropped_first: Vec<&UserId> = all
             .iter()
             .filter(|u| first_page.contains(*u))
@@ -705,9 +649,6 @@ async fn scim_groups_handle_every_member_beyond_the_first_page() {
     let root = f.sub_admin("realm.admin");
     let uri = group_uri(&org);
 
-    // The ceiling sees the out-ranking member beyond page one. (Only that
-    // member is dropped: each ceiling check resolves the user's permissions,
-    // so a walk over the whole org would dominate the test's runtime.)
     let others: Vec<&UserId> = all_but_hidden.iter().collect();
     let refused = f
         .scim("PUT", &uri, &sub, Some(&group_body("big", &others)))
@@ -720,7 +661,6 @@ async fn scim_groups_handle_every_member_beyond_the_first_page() {
     assert_eq!(f.member_count(&org), MEMBERS, "nothing was removed");
     assert!(f.is_member(&org, &hidden));
 
-    // GET shows every member.
     let (status, body) = f
         .call("GET", &uri, "application/scim+json", &root, None)
         .await;
@@ -731,7 +671,6 @@ async fn scim_groups_handle_every_member_beyond_the_first_page() {
         "every member is listed"
     );
 
-    // PUT removes members on every page.
     let keep_refs: Vec<&UserId> = keep.iter().collect();
     let put = f
         .scim("PUT", &uri, &root, Some(&group_body("big", &keep_refs)))
@@ -748,8 +687,6 @@ async fn scim_groups_handle_every_member_beyond_the_first_page() {
     );
 }
 
-/// A membership change that names an unknown user is refused before
-/// anything is written — not after the group was renamed.
 #[tokio::test]
 async fn scim_put_with_an_unknown_member_changes_nothing() {
     let f = Fixture::new().await;
@@ -773,10 +710,6 @@ async fn scim_put_with_an_unknown_member_changes_nothing() {
     assert!(f.is_member(&org, &plain), "no member was removed");
 }
 
-// ── round 2: role deletion never leaves dangling references ──────────────────
-
-/// A role with an assignment, a group assignment, a child role and an extra
-/// org-role row.
 struct ReferencedRole {
     role: RoleId,
     child: RoleId,
@@ -855,7 +788,6 @@ impl Fixture {
         }
     }
 
-    /// Asserts nothing refers to the deleted role any more.
     fn assert_no_references(&self, r: &ReferencedRole, name: &str) {
         let rbac = self.h.rbac();
         assert!(!self.role_exists(&r.role), "the role is gone");
@@ -900,9 +832,6 @@ impl Fixture {
     }
 }
 
-/// `DELETE /admin/roles/{id}` refuses a referenced role without `cascade`
-/// (it used to delete the role and leave every reference dangling) and, with
-/// `?cascade=true`, removes every reference with it.
 #[tokio::test]
 async fn rest_role_delete_refuses_references_or_cascades_them() {
     let f = Fixture::new().await;
@@ -923,7 +852,6 @@ async fn rest_role_delete_refuses_references_or_cascades_them() {
     assert_eq!(cascaded, StatusCode::NO_CONTENT);
     f.assert_no_references(&r, "editor");
 
-    // An unreferenced role needs no cascade.
     let lone =
         f.h.rbac()
             .create_role(
@@ -949,8 +877,6 @@ async fn rest_role_delete_refuses_references_or_cascades_them() {
     assert_eq!(plain, StatusCode::NO_CONTENT);
 }
 
-/// The ceiling covers a cascade: a sub-admin may not cascade-delete a role a
-/// superuser holds, though it may cascade-delete a referenced plain role.
 #[tokio::test]
 async fn rest_role_cascade_delete_honours_the_ceiling() {
     let f = Fixture::new().await;
@@ -960,7 +886,6 @@ async fn rest_role_cascade_delete_honours_the_ceiling() {
     let holder = f.user("root");
     f.assign(&holder, &admin_role);
 
-    // The ceiling: the superuser's own role, even with cascade.
     let denied = f
         .rest(
             "DELETE",
@@ -977,7 +902,6 @@ async fn rest_role_cascade_delete_honours_the_ceiling() {
     assert!(f.role_exists(&admin_role));
     assert!(f.holds_superuser(&holder, None));
 
-    // Control: the same caller cascade-deletes a referenced plain role.
     let allowed = f
         .rest(
             "DELETE",
@@ -994,18 +918,10 @@ async fn rest_role_cascade_delete_honours_the_ceiling() {
     f.assert_no_references(&r, "auditor");
 }
 
-// ── round 2: org-scoped authority of non-members ─────────────────────────────
-
-/// An org-scoped grant or group assignment of a user who is NOT a member of
-/// that organization still counts for the ceiling (the ceiling is
-/// conservative), although `GET /v1/me/permissions?org_id=` refuses a
-/// non-member's organization; and an additional org role can no longer be
-/// given to a non-member.
 #[tokio::test]
 async fn non_member_org_scoped_authority_counts_for_the_ceiling() {
     let f = Fixture::new().await;
     let org = f.org("acme");
-    // Direct org-scoped grant, no membership.
     let granted = f.user("granted");
     f.h.rbac()
         .seed_user_permission_unchecked(
@@ -1022,7 +938,6 @@ async fn non_member_org_scoped_authority_counts_for_the_ceiling() {
             },
         )
         .expect("grant");
-    // Org-scoped assignment through a group, no membership.
     let grouped = f.user("grouped");
     let group =
         f.h.rbac()
@@ -1054,7 +969,6 @@ async fn non_member_org_scoped_authority_counts_for_the_ceiling() {
         .expect("org-scoped group assignment");
     assert!(!f.is_member(&org, &granted) && !f.is_member(&org, &grouped));
 
-    // A caller-chosen organization the user is not a member of is refused.
     let (status, body) = f
         .call(
             "GET",
@@ -1079,7 +993,6 @@ async fn non_member_org_scoped_authority_counts_for_the_ceiling() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{}", target.as_uuid());
     }
 
-    // An additional org role belongs to a membership.
     let stranger = f.user("stranger");
     let status = f
         .rest(
@@ -1100,14 +1013,6 @@ async fn non_member_org_scoped_authority_counts_for_the_ceiling() {
     );
 }
 
-// ── round 3: the ceiling's cost does not grow with non-admin members ─────────
-
-/// Deleting a 5,000-member organization runs the ceiling on every member.
-/// Resolving each member's permissions cost ~40 ms in a debug build (minutes
-/// for the org); the check now resolves only the realm's admin-permission
-/// holders, so plain members cost nothing. With one out-ranking member the
-/// delete is refused, without one it succeeds — both well inside the test
-/// timeout.
 #[tokio::test]
 async fn org_delete_ceiling_scales_to_large_orgs() {
     const MEMBERS: usize = 5_000;
@@ -1146,7 +1051,6 @@ async fn org_delete_ceiling_scales_to_large_orgs() {
     assert!(f.org_exists(&guarded) && f.is_member(&guarded, &root));
     assert_eq!(allowed, StatusCode::NO_CONTENT, "an org of plain members");
     assert!(!f.org_exists(&open));
-    // Per-member resolution took minutes here; the holder-set check must not.
     assert!(
         elapsed < std::time::Duration::from_secs(60),
         "two 5,000-member ceiling checks took {elapsed:?}"
@@ -1154,8 +1058,6 @@ async fn org_delete_ceiling_scales_to_large_orgs() {
 }
 
 impl Fixture {
-    /// Puts `user` in a child group nested in a parent group that is
-    /// assigned `role`.
     fn nested_group_holder(&self, user: &UserId, role: &RoleId) {
         let rbac = self.h.rbac();
         let mk_group = |slug: &str| {
@@ -1188,10 +1090,6 @@ impl Fixture {
     }
 }
 
-/// Past its first few users a multi-user check resolves only the realm's
-/// admin holders, so that set must include every way a user can hold an
-/// admin permission. Each out-ranking user below comes last, after 20 plain
-/// users, so it is judged through the holder set.
 #[tokio::test]
 async fn admin_holder_set_covers_every_source_of_admin_permission() {
     use hearth::protocol::admin_auth::{check_users_admin_ceiling, UserCeilingError};
@@ -1203,13 +1101,10 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
     let org = f.org("acme");
     let rbac = f.h.rbac();
 
-    // Realm-level assignment of an admin role.
     let direct = f.user("direct");
     f.assign(&direct, &admin_role);
-    // Through a nested group: child group ⊂ parent group, parent assigned.
     let nested = f.user("nested");
     f.nested_group_holder(&nested, &admin_role);
-    // A role that inherits an admin role.
     let heir = f.user("heir");
     let lead = rbac
         .create_role(
@@ -1225,12 +1120,10 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
         .expect("role")
         .id;
     f.assign(&heir, &lead);
-    // An extra org role.
     let extra = f.user("extra");
     f.join(&org, &extra);
     rbac.add_additional_role(&f.realm, &org, &extra, "realm.admin", None)
         .expect("extra role");
-    // An org-scoped assignment for a non-member.
     let scoped = f.user("scoped");
     rbac.assign_role(
         &f.realm,
@@ -1244,7 +1137,6 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
         },
     )
     .expect("org-scoped assignment");
-    // A direct grant of an admin permission the actor lacks.
     let granted = f.user("granted");
     rbac.seed_user_permission_unchecked(
         &f.realm,
@@ -1280,8 +1172,6 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
     }
 }
 
-/// `POST /scim/v2/Groups` checks every member before creating the
-/// organization: an unknown or malformed member leaves no half-created group.
 #[tokio::test]
 async fn scim_create_group_with_a_bad_member_creates_nothing() {
     let f = Fixture::new().await;

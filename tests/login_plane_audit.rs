@@ -1,20 +1,3 @@
-//! §4.14#7 (audit 2026-08-28), task 19.2: the login plane must audit the two
-//! failures it silently swallowed.
-//!
-//! 1. **A failed login for an unknown address.** `LoginFailed` is emitted by
-//!    `verify_password`, which the browser login handler never reaches when
-//!    `get_user_by_email` returns `None`. A credential-stuffing run against a
-//!    realm's whole address space therefore ticked an in-memory per-IP counter
-//!    and left the audit trail — the one log an operator reads — completely
-//!    empty.
-//!
-//! 2. **A failed second-factor verification.** Covered by unit tests next to
-//!    the engine; this file pins the browser-facing half.
-//!
-//! The audit log is a keyed-HMAC chain, so both tests also assert the chain
-//! still verifies after the new write: an event appended on a conditional path
-//! must not skip or reorder a chain link.
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -92,8 +75,6 @@ fn build_rig() -> Rig {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    // A real account, so the "unknown address" case is distinguishable from
-    // "this realm has no users at all".
     identity
         .create_user(
             &realm_id,
@@ -182,8 +163,6 @@ async fn failed_login_for_an_unknown_address_is_audited() {
         events[0]
     );
 
-    // The audit log is a keyed-HMAC chain; a write on a conditional path must
-    // not skip or reorder a link.
     assert!(
         rig.audit
             .verify_integrity(&rig.realm_id, None, None)
@@ -194,10 +173,6 @@ async fn failed_login_for_an_unknown_address_is_audited() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_audited_address_is_not_echoed_into_the_trail() {
-    // The realm audit log is readable by realm admins. Echoing an arbitrary
-    // attacker-supplied address into it would turn the log into a reflected
-    // store of third-party email addresses, so the submitted address must not
-    // appear anywhere in the event.
     let rig = build_rig();
     let victim = "victim-should-not-appear@example.com";
     post_login(&rig.app, &format!("email={victim}&password=hunter2hunter2")).await;

@@ -1,10 +1,4 @@
 #![allow(clippy::unwrap_used)]
-//! The `organization` parameter at `/authorize` (`scope-consent-integrity`
-//! design §1).
-//!
-//! Scenarios of `rbac-token-claims` "The organization context comes from the
-//! authorization request": "A member signs in to an organization", "A
-//! non-member names an organization" and "Membership ends before a refresh".
 
 mod common;
 
@@ -39,9 +33,7 @@ struct Fixture {
     h: common::TestHarness,
     realm: RealmId,
     user: UserId,
-    /// `acme`: the user is a member and holds `docs.edit` there.
     acme: OrganizationId,
-    /// `globex`: an active organization the user is not a member of.
     globex: OrganizationId,
 }
 
@@ -189,7 +181,6 @@ async fn a_member_signs_in_to_an_organization() {
     let f = setup().await;
     let acme = f.acme.as_uuid().to_string();
 
-    // By slug.
     let tokens = f.exchange(f.authorize(Some("acme")).expect("authorize"));
     assert_eq!(
         oid_of(tokens.access_token()).as_deref(),
@@ -205,14 +196,12 @@ async fn a_member_signs_in_to_an_organization() {
         "the organization-scoped role applies in the organization"
     );
 
-    // By ID.
     let tokens = f.exchange(f.authorize(Some(&acme)).expect("authorize by ID"));
     assert_eq!(
         oid_of(tokens.access_token()).as_deref(),
         Some(acme.as_str())
     );
 
-    // Without the parameter the flow stays in realm context.
     let tokens = f.exchange(f.authorize(None).expect("authorize"));
     assert_eq!(oid_of(tokens.access_token()), None);
     assert!(!has_permission(tokens.access_token(), "docs.edit"));
@@ -232,7 +221,6 @@ async fn a_non_member_names_an_organization() {
         );
     }
 
-    // A member of a suspended organization gets the same answer.
     f.h.identity()
         .update_organization(
             &f.realm,

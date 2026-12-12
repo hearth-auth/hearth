@@ -1,7 +1,3 @@
-//! Integration tests for admin HTTP group CRUD + membership.
-//!
-//! Scenarios: `crud_and_members`, `duplicate_name_rejected`, `cycle_on_nesting_rejected`.
-
 mod common;
 
 use std::sync::Arc;
@@ -110,7 +106,6 @@ async fn send(
 async fn group_crud_and_member_management() {
     let c = ctx().await;
 
-    // Create group A.
     let (status, body) = send(
         &c,
         "POST",
@@ -121,7 +116,6 @@ async fn group_crud_and_member_management() {
     assert_eq!(status, StatusCode::CREATED);
     let gid = body["id"].as_str().expect("id").to_string();
 
-    // Add admin user as a member.
     let (status, _) = send(
         &c,
         "POST",
@@ -131,13 +125,11 @@ async fn group_crud_and_member_management() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    // List members.
     let (status, body) = send(&c, "GET", &format!("/admin/groups/{gid}/members"), None).await;
     assert_eq!(status, StatusCode::OK);
     let items = body["items"].as_array().expect("items");
     assert_eq!(items.len(), 1);
 
-    // Delete group.
     let (status, _) = send(&c, "DELETE", &format!("/admin/groups/{gid}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
@@ -173,7 +165,6 @@ async fn nested_group_cycle_rejected() {
     .await;
     let b_id = b["id"].as_str().expect("id").to_string();
 
-    // b ⊂ a ok.
     let (s, _) = send(
         &c,
         "POST",
@@ -182,7 +173,6 @@ async fn nested_group_cycle_rejected() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED);
-    // a ⊂ b would cycle.
     let (s, body) = send(
         &c,
         "POST",
