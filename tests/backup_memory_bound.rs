@@ -7,6 +7,7 @@ use hearth::backup::{
     BackupArchive, BackupExporter, BackupImporter, BackupManifest, ExportOptions, ImportOptions,
 };
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CleartextPassword, CreateUserRequest};
 use secrecy::SecretString;
 
@@ -124,7 +125,10 @@ fn export_peak(h: &common::TestHarness, realm: &RealmId) -> (i64, u64) {
             .export_realm(realm, &mut writer, &ExportOptions::default(), &dek)
             .expect("export realm");
         writer
-            .finish(BackupManifest::new(vec![realm_manifest.clone()]))
+            .finish(BackupManifest::new(
+                vec![realm_manifest.clone()],
+                SystemClock.now(),
+            ))
             .expect("finish archive");
         realm_manifest
     });
@@ -165,7 +169,7 @@ fn export_for_restore(h: &common::TestHarness, realm: &RealmId) -> tempfile::Nam
         "the archive carries audit events, so the restore imports them"
     );
     let (wrapped, params) = BackupExporter::wrap_dek(&dek, &passphrase()).expect("wrap DEK");
-    let mut manifest = BackupManifest::new(vec![realm_manifest]);
+    let mut manifest = BackupManifest::new(vec![realm_manifest], SystemClock.now());
     manifest.sections_encrypted = true;
     manifest.wrapped_dek_b64 = Some(wrapped);
     manifest.dek_wrapping_params = Some(params);

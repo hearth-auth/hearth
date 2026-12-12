@@ -389,6 +389,7 @@ async fn magic_link_grant_is_accepted_at_the_token_endpoint() {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     )));
 
     let body = serde_json::json!({

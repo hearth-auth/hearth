@@ -71,6 +71,7 @@ pub struct TestHarness {
     rbac_engine: Arc<EmbeddedRbacEngine>,
     identity_engine: Arc<EmbeddedIdentityEngine>,
     audit_engine: Arc<EmbeddedAuditEngine>,
+    clock: Arc<dyn Clock>,
     base_url: Option<String>,
     _server_handle: Option<tokio::task::AbortHandle>,
     _temp_dir: tempfile::TempDir,
@@ -93,11 +94,24 @@ impl TestHarness {
     pub async fn in_process_with_storage(
         configure: impl FnOnce(&mut StorageConfig),
     ) -> Result<Self, TestHarnessError> {
+        Self::in_process_with(configure, Arc::new(SystemClock)).await
+    }
+
+    #[allow(dead_code)]
+    pub async fn in_process_with_clock(clock: Arc<dyn Clock>) -> Result<Self, TestHarnessError> {
+        Self::in_process_with(|_| {}, clock).await
+    }
+
+    #[allow(clippy::unused_async)]
+    async fn in_process_with(
+        configure: impl FnOnce(&mut StorageConfig),
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
         let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
         configure(&mut config);
         let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -128,6 +142,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: None,
             _server_handle: None,
             _temp_dir: temp_dir,
@@ -137,9 +152,10 @@ impl TestHarness {
     #[allow(clippy::unused_async)]
     pub async fn in_process_with_kek(kek: [u8; 32]) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
+        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -171,6 +187,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: None,
             _server_handle: None,
             _temp_dir: temp_dir,
@@ -184,9 +201,10 @@ impl TestHarness {
         >,
     ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
+        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -218,6 +236,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: None,
             _server_handle: None,
             _temp_dir: temp_dir,
@@ -231,9 +250,10 @@ impl TestHarness {
         >,
     ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
+        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -265,6 +285,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: None,
             _server_handle: None,
             _temp_dir: temp_dir,
@@ -273,9 +294,10 @@ impl TestHarness {
 
     pub async fn server() -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
+        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -305,6 +327,7 @@ impl TestHarness {
                 Arc::clone(&identity_engine) as Arc<dyn IdentityEngine>,
                 Arc::clone(&rbac_engine) as Arc<dyn RbacEngine>,
                 Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
+                Arc::clone(&clock),
             )
             .with_webhook(Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
                 Arc::clone(&engine) as Arc<dyn StorageEngine>,
@@ -333,6 +356,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: Some(base_url),
             _server_handle: Some(handle.abort_handle()),
             _temp_dir: temp_dir,
@@ -341,9 +365,10 @@ impl TestHarness {
 
     pub async fn server_with_agent_auth() -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
+        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -373,6 +398,7 @@ impl TestHarness {
                 Arc::clone(&identity_engine) as Arc<dyn IdentityEngine>,
                 Arc::clone(&rbac_engine) as Arc<dyn RbacEngine>,
                 Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
+                Arc::clone(&clock),
             )
             .with_webhook(Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
                 Arc::clone(&engine) as Arc<dyn StorageEngine>,
@@ -401,6 +427,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: Some(base_url),
             _server_handle: Some(handle.abort_handle()),
             _temp_dir: temp_dir,
@@ -409,9 +436,10 @@ impl TestHarness {
 
     pub async fn server_with_agent_approval() -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
+        config.clock = Arc::clone(&clock);
+        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
@@ -441,6 +469,7 @@ impl TestHarness {
                 Arc::clone(&identity_engine) as Arc<dyn IdentityEngine>,
                 Arc::clone(&rbac_engine) as Arc<dyn RbacEngine>,
                 Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
+                Arc::clone(&clock),
             )
             .with_webhook(Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
                 Arc::clone(&engine) as Arc<dyn StorageEngine>,
@@ -470,6 +499,7 @@ impl TestHarness {
             rbac_engine,
             identity_engine,
             audit_engine,
+            clock,
             base_url: Some(base_url),
             _server_handle: Some(handle.abort_handle()),
             _temp_dir: temp_dir,
@@ -520,11 +550,15 @@ impl TestHarness {
         self.audit_engine.clone() as Arc<dyn AuditEngine>
     }
 
+    pub fn clock_arc(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
     #[allow(dead_code)]
     pub fn webhooks_arc(&self) -> Arc<dyn hearth::webhook::WebhookEngine> {
         Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
             self.engine.clone() as Arc<dyn StorageEngine>,
-            Arc::new(SystemClock) as Arc<dyn Clock>,
+            Arc::clone(&self.clock),
         ))
     }
 

@@ -11,7 +11,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::{IdentityEngine, Session};
 
 use super::handlers_common::ForbiddenTemplate;
@@ -143,6 +143,7 @@ pub fn issue_mfa_pending_cookie(
     user_id: &UserId,
     return_to: Option<&str>,
     secure: bool,
+    now: Timestamp,
 ) -> String {
     issue_mfa_pending_cookie_after(
         secret,
@@ -151,6 +152,7 @@ pub fn issue_mfa_pending_cookie(
         return_to,
         FirstFactor::Password,
         secure,
+        now,
     )
 }
 
@@ -162,11 +164,9 @@ pub fn issue_mfa_pending_cookie_after(
     return_to: Option<&str>,
     first_factor: FirstFactor,
     secure: bool,
+    now: Timestamp,
 ) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is before epoch")
-        .as_secs();
+    let now = u64::try_from(now.as_secs()).unwrap_or_default();
     let expires = now + MFA_PENDING_TTL_SECS;
 
     let return_to_b64 = match return_to {
@@ -203,7 +203,11 @@ pub fn issue_mfa_pending_cookie_after(
 }
 
 #[must_use]
-pub fn parse_mfa_pending_cookie(secret: &CookieSecret, value: &str) -> Option<MfaPending> {
+pub fn parse_mfa_pending_cookie(
+    secret: &CookieSecret,
+    value: &str,
+    now: Timestamp,
+) -> Option<MfaPending> {
     let mut parts = value.splitn(7, '.');
     let uid_str = parts.next()?;
     let tid_str = parts.next()?;
@@ -238,10 +242,7 @@ pub fn parse_mfa_pending_cookie(secret: &CookieSecret, value: &str) -> Option<Mf
     }
     let first_factor = FirstFactor::from_wire(first)?;
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is before epoch")
-        .as_secs();
+    let now = u64::try_from(now.as_secs()).unwrap_or_default();
     if now > expires {
         return None;
     }
@@ -1014,6 +1015,7 @@ fn url_encode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Clock, SystemClock};
 
     fn pending_for_otp(nonce: &str) -> MfaPending {
         MfaPending {
@@ -1192,7 +1194,7 @@ mod tests {
         let uid = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false);
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1200,7 +1202,7 @@ mod tests {
             .next()
             .expect("value");
 
-        let parsed = parse_mfa_pending_cookie(&secret, value).expect("valid");
+        let parsed = parse_mfa_pending_cookie(&secret, value, SystemClock.now()).expect("valid");
         assert_eq!(parsed.user_id, uid);
         assert_eq!(parsed.realm_id, tid);
         assert!(parsed.return_to.is_none());
@@ -1213,7 +1215,7 @@ mod tests {
         let other = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false);
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1223,7 +1225,7 @@ mod tests {
 
         let tampered = value.replacen(&uid.as_uuid().to_string(), &other.as_uuid().to_string(), 1);
         assert!(
-            parse_mfa_pending_cookie(&secret, &tampered).is_none(),
+            parse_mfa_pending_cookie(&secret, &tampered, SystemClock.now()).is_none(),
             "tampered user_id should be rejected"
         );
     }
@@ -1235,7 +1237,7 @@ mod tests {
         let tid = RealmId::generate();
         let other_tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false);
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1249,7 +1251,7 @@ mod tests {
             1,
         );
         assert!(
-            parse_mfa_pending_cookie(&secret, &tampered).is_none(),
+            parse_mfa_pending_cookie(&secret, &tampered, SystemClock.now()).is_none(),
             "tampered realm_id should be rejected"
         );
     }
@@ -1260,10 +1262,7 @@ mod tests {
         let uid = UserId::generate();
         let tid = RealmId::generate();
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("epoch")
-            .as_secs();
+        let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
         let expired = now.saturating_sub(10);
         let return_to_b64 = "";
         let nonce = "test-nonce";
@@ -1275,7 +1274,7 @@ mod tests {
         );
 
         assert!(
-            parse_mfa_pending_cookie(&secret, &value).is_none(),
+            parse_mfa_pending_cookie(&secret, &value, SystemClock.now()).is_none(),
             "expired cookie should be rejected"
         );
     }
@@ -1291,12 +1290,21 @@ mod tests {
     fn mfa_pending_cookie_records_an_inbox_first_factor() {
         let secret = CookieSecret::from_bytes([10u8; 32]);
         let (uid, tid) = (UserId::generate(), RealmId::generate());
-        let full =
-            issue_mfa_pending_cookie_after(&secret, &tid, &uid, None, FirstFactor::Inbox, false);
-        let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full)).expect("valid");
+        let full = issue_mfa_pending_cookie_after(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            FirstFactor::Inbox,
+            false,
+            SystemClock.now(),
+        );
+        let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
+            .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Inbox);
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false);
-        let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full)).expect("valid");
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
+            .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Password);
     }
 
@@ -1304,14 +1312,21 @@ mod tests {
     fn mfa_pending_cookie_detects_first_factor_tampering() {
         let secret = CookieSecret::from_bytes([11u8; 32]);
         let (uid, tid) = (UserId::generate(), RealmId::generate());
-        let full =
-            issue_mfa_pending_cookie_after(&secret, &tid, &uid, None, FirstFactor::Inbox, false);
+        let full = issue_mfa_pending_cookie_after(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            FirstFactor::Inbox,
+            false,
+            SystemClock.now(),
+        );
         let value = pending_value(&full);
         let mut parts: Vec<&str> = value.split('.').collect();
         assert_eq!(parts[5], "i");
         parts[5] = "p";
         assert!(
-            parse_mfa_pending_cookie(&secret, &parts.join(".")).is_none(),
+            parse_mfa_pending_cookie(&secret, &parts.join("."), SystemClock.now()).is_none(),
             "an inbox login must not be relabelled as a password login"
         );
     }
@@ -1322,7 +1337,14 @@ mod tests {
         let uid = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, Some("/ui/admin/users"), false);
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            Some("/ui/admin/users"),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1330,7 +1352,7 @@ mod tests {
             .next()
             .expect("value");
 
-        let parsed = parse_mfa_pending_cookie(&secret, value).expect("valid");
+        let parsed = parse_mfa_pending_cookie(&secret, value, SystemClock.now()).expect("valid");
         assert_eq!(parsed.user_id, uid);
         assert_eq!(parsed.realm_id, tid);
         assert_eq!(parsed.return_to.as_deref(), Some("/ui/admin/users"));

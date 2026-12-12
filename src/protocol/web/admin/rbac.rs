@@ -521,7 +521,6 @@ pub async fn admin_org_member_grant_perm(
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<MemberGrantPermForm>,
 ) -> Response {
-    use crate::core::Timestamp;
     let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -552,7 +551,7 @@ pub async fn admin_org_member_grant_perm(
         user_id: user_id.clone(),
         permission,
         scope,
-        granted_at: Timestamp::now(),
+        granted_at: state.clock.now(),
         granted_by: Some(session.user_id.clone()),
     };
     match state.rbac.grant_user_permission(target.id(), &grant) {

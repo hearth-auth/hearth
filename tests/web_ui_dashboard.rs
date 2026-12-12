@@ -38,6 +38,7 @@ struct TestRig {
     identity: Arc<dyn IdentityEngine>,
     authz: Arc<dyn RbacEngine>,
     audit: Arc<dyn hearth::audit::AuditEngine>,
+    clock: Arc<dyn Clock>,
     realm_id: RealmId,
     session_id: SessionId,
 }
@@ -147,6 +148,7 @@ fn build_rig() -> TestRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);
@@ -156,6 +158,7 @@ fn build_rig() -> TestRig {
         identity,
         authz,
         audit,
+        clock,
         realm_id: realm.id().clone(),
         session_id: session.id().clone(),
     }
@@ -490,6 +493,7 @@ async fn dashboard_works_on_merged_router() {
         Arc::clone(&rig.identity),
         Arc::clone(&rig.authz),
         Arc::clone(&rig.audit),
+        Arc::clone(&rig.clock),
     ));
     let merged = hearth_http::router(app_state).merge(rig.app.clone());
 

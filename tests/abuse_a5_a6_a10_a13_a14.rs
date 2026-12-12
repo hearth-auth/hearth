@@ -335,6 +335,7 @@ async fn a6_bootstrap_returns_404_in_production_mode() {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     let app = router(state);
 
@@ -375,6 +376,7 @@ async fn a6_bootstrap_returns_200_in_dev_mode() {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     let app = router(state);
 
@@ -825,6 +827,7 @@ async fn webauthn_bodies_refuse_unknown_fields() {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     )));
 
     let post = |path: &str, body: serde_json::Value| {

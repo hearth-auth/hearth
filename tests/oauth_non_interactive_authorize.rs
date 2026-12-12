@@ -8,6 +8,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
     CreateUserRequest, RegisterClientRequest, SessionContext, TokenExchangeRequest,
@@ -62,10 +63,7 @@ impl DPopKey {
         let header =
             serde_json::json!({"alg": "ES256", "jwk": self.public_jwk_json(), "typ": "dpop+jwt"});
         #[allow(clippy::cast_possible_wrap)]
-        let iat = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
+        let iat = SystemClock.now().as_secs();
         let ath = b64
             .encode(ring::digest::digest(&ring::digest::SHA256, access_token.as_bytes()).as_ref());
         let claims = serde_json::json!({
@@ -163,6 +161,7 @@ impl Fixture {
             self.harness.identity_arc(),
             self.harness.rbac_arc(),
             self.harness.audit_arc(),
+            self.harness.clock_arc(),
         )))
     }
 

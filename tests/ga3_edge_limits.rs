@@ -26,7 +26,7 @@ fn request_from(method: &str, uri: &str, peer: &str, realm_header: Option<&str>)
 async fn state_with(shaper: ShaperConfig) -> Arc<AppState> {
     let h = common::TestHarness::in_process().await.unwrap();
     Arc::new(
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_request_shaper(Arc::new(RequestShaper::with_config(shaper))),
     )
 }

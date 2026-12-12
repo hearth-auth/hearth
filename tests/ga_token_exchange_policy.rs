@@ -218,7 +218,12 @@ async fn public_client_token_exchange_over_http_is_refused() {
         c.as_uuid(),
         subject_token(&h, &realm)
     );
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let resp = router(state)
         .oneshot(
             Request::builder()

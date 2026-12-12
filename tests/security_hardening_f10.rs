@@ -1,6 +1,7 @@
 mod common;
 
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::oidc::RpLogoutRequest;
 use hearth::identity::tokens::decode_claims_unverified;
 use hearth::identity::{
@@ -139,7 +140,8 @@ async fn mfa_pending_cookie_contains_nonce() {
     let realm_id = RealmId::new(uuid::Uuid::new_v4());
     let user_id = UserId::new(uuid::Uuid::new_v4());
 
-    let full_cookie = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false);
+    let full_cookie =
+        issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
 
     let value = full_cookie
         .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
@@ -162,7 +164,8 @@ async fn mfa_pending_cookie_contains_nonce() {
         "nonce must be 22 base64url chars (16 bytes)"
     );
 
-    let pending = parse_mfa_pending_cookie(&secret, value).expect("parse must succeed");
+    let pending =
+        parse_mfa_pending_cookie(&secret, value, SystemClock.now()).expect("parse must succeed");
     assert_eq!(
         pending.nonce, nonce_field,
         "parsed nonce must match cookie nonce"
@@ -191,8 +194,8 @@ async fn mfa_pending_cookie_nonces_are_unique() {
         value.split('.').nth(4).expect("nonce part").to_string()
     };
 
-    let a = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false);
-    let b = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false);
+    let a = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
+    let b = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
     assert_ne!(
         extract_nonce(&a),
         extract_nonce(&b),
@@ -211,7 +214,8 @@ async fn mfa_pending_cookie_rejects_tampered_nonce() {
     let realm_id = RealmId::new(uuid::Uuid::new_v4());
     let user_id = UserId::new(uuid::Uuid::new_v4());
 
-    let full = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false);
+    let full =
+        issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
     let value = full
         .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
         .expect("prefix")
@@ -231,7 +235,7 @@ async fn mfa_pending_cookie_rejects_tampered_nonce() {
     let tampered = parts.join(".");
 
     assert!(
-        parse_mfa_pending_cookie(&secret, &tampered).is_none(),
+        parse_mfa_pending_cookie(&secret, &tampered, SystemClock.now()).is_none(),
         "tampered nonce must cause MAC verification failure"
     );
 }

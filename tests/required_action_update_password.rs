@@ -131,6 +131,7 @@ fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bo
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(dev_mode);
 

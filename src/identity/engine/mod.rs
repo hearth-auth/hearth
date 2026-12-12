@@ -13510,7 +13510,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 &stored.cert,
             )?
         } else {
-            let generated = crate::identity::tokens::RsaSigningKey::generate(issuer_cn, 3650)?;
+            let generated = crate::identity::tokens::RsaSigningKey::generate(
+                issuer_cn,
+                3650,
+                self.clock.now(),
+            )?;
             let stored_struct = Stored {
                 pkcs8: generated.pkcs8_bytes().to_vec(),
                 cert: generated.cert_der().to_vec(),

@@ -123,6 +123,7 @@ fn build_rig_with(dev_mode: bool) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(dev_mode);
     Rig {

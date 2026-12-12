@@ -1853,9 +1853,9 @@ pub fn detect_orphaned_realms(
     engine: &dyn IdentityEngine,
     config: &Config,
     storage: &dyn StorageEngine,
+    now: Timestamp,
 ) -> Vec<OrphanRecord> {
     use std::collections::{HashMap, HashSet};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut resolved_slugs: HashSet<String> = HashSet::new();
     if let Some(yaml_realms) = config.realms.as_ref() {
@@ -1925,11 +1925,9 @@ pub fn detect_orphaned_realms(
                     .get(&slug)
                     .map(|r| r.detected_at.clone())
                     .unwrap_or_else(|| {
-                        let secs = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-                        crate::config::diff::format_unix_secs_as_rfc3339(secs)
+                        crate::config::diff::format_unix_secs_as_rfc3339(
+                            u64::try_from(now.as_secs()).unwrap_or_default(),
+                        )
                     });
 
                 current.insert(

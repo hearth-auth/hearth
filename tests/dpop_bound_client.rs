@@ -3,6 +3,7 @@ mod common;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::oidc::CodeChallengeMethod;
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
@@ -313,13 +314,8 @@ fn realm_issuer(h: &common::TestHarness, realm: &RealmId) -> String {
 }
 
 fn jwt_bearer_assertion(key: &SigningKey, client: &ClientId, audience: &str) -> String {
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_secs(),
-    )
-    .expect("time fits i64");
+    let now = i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default())
+        .expect("time fits i64");
     let id = client.as_uuid().to_string();
     key.issue_assertion_jwt(&JwtAssertionClaims {
         iss: id.clone(),

@@ -50,7 +50,12 @@ async fn fixture() -> Fixture {
         .unwrap();
 
     Fixture {
-        state: Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc())),
+        state: Arc::new(AppState::new(
+            h.identity_arc(),
+            h.rbac_arc(),
+            h.audit_arc(),
+            h.clock_arc(),
+        )),
         realm_id_str: realm.as_uuid().to_string(),
         realm_name,
         client_id: client.client_id().as_uuid().to_string(),

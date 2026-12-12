@@ -84,6 +84,7 @@ fn build_rig(dev_mode: bool) -> axum::Router {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(dev_mode);
     web::router(state)

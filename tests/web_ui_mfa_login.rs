@@ -121,6 +121,7 @@ fn build_rig() -> TestRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);
@@ -168,10 +169,7 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
 }
 
 fn current_unix_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 async fn post_login(

@@ -9,7 +9,7 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{FormSecret, IdpId, RealmId, Timestamp, UserId};
+use crate::core::{FormSecret, IdpId, RealmId, UserId};
 use crate::identity::federation::{
     compute_confirm_ticket_mac, compute_federation_state_mac, verify_confirm_ticket_mac,
     verify_federation_state_mac, FederationOutcome, FederationService,
@@ -101,7 +101,7 @@ async fn begin_impl(
     let return_to_raw = q.return_to.as_deref().unwrap_or("/ui/account");
     let return_to = validate_return_to(return_to_raw, state.allowed_return_to_origins())
         .unwrap_or_else(|| "/ui/account".to_string());
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     match service.begin(&realm_id, &q.idp, &return_to, now) {
         Ok((url, state_token)) => {
             audit_federation_started(&state, &realm_id, &q.idp);
@@ -299,7 +299,7 @@ async fn callback_impl(
             .unwrap_or(crate::identity::federation::LinkMode::Confirm),
         _ => crate::identity::federation::LinkMode::Confirm,
     };
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let (bag, outcome) = match service
         .callback(
             &realm_id,
@@ -780,7 +780,7 @@ fn complete_login(
         }
     }
 
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     if let Some(mut ra) = super::required_action::required_action_check_browser(
         state,
         realm_id,
@@ -868,14 +868,6 @@ fn await_email_verification(
         ),
     );
     response
-}
-
-fn now_micros() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
 }
 
 fn synthetic_federation_email(idp_id: &IdpId, external_sub: &str) -> String {

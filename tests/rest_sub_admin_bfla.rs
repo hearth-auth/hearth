@@ -28,7 +28,8 @@ impl Fixture {
         let realm = h.create_realm();
         h.rbac().seed_realm(&realm).expect("seed realm");
         let app = router(Arc::new(
-            AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_agent_identity(true),
+            AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+                .with_agent_identity(true),
         ));
         Self { h, realm, app }
     }

@@ -3,6 +3,7 @@
 mod common;
 
 use base64::Engine as _;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     ClientCredentialsRequest, ClientTrustLevel, CreateRealmRequest, IdentityError,
     RegisterClientRequest,
@@ -52,10 +53,7 @@ fn make_proof(key: &DPopKey, htu: &str, access_token: &str, jti: &str) -> String
         "jwk": key.public_jwk_json(),
         "typ": "dpop+jwt",
     });
-    let iat = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let iat = SystemClock.now().as_secs();
     let ath = B64.encode(Sha256::digest(access_token.as_bytes()));
     let claims = serde_json::json!({
         "htm": "POST",
@@ -144,10 +142,7 @@ async fn failed_dpop_binding_does_not_consume_the_proof_jti() {
         "a proof whose key does not match cnf.jkt must be rejected"
     );
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now_secs = SystemClock.now().as_secs();
     let first_use = h
         .identity()
         .check_and_record_dpop_jti(&realm, &jti, now_secs);

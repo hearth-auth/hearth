@@ -6,7 +6,8 @@ use std::time::Duration;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, Response, StatusCode};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::core::SystemClock;
+use hearth::core::{Clock, FakeClock, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
@@ -138,7 +139,7 @@ fn rig() -> Rig {
     config.block_cache_bytes = 256 << 10;
     let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("storage"));
 
-    let clock = Arc::new(FakeClock::new(Timestamp::now()));
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
     let dyn_clock = Arc::clone(&clock) as Arc<dyn Clock>;
     let dyn_storage = Arc::clone(&storage) as Arc<dyn StorageEngine>;
     let rbac = Arc::new(EmbeddedRbacEngine::new(
@@ -257,12 +258,14 @@ fn rig() -> Rig {
         onboarding,
         CookieSecret::random(),
         Some(email_service),
+        Arc::clone(&dyn_clock),
     )
     .with_default_realm(Some(realm_name.clone()));
     let app_state = AppState::new(
         Arc::clone(&identity_dyn),
         Arc::clone(&rbac_dyn),
         Arc::clone(&audit_dyn),
+        Arc::clone(&dyn_clock),
     )
     .with_rate_limiters_disabled(true)
     .with_request_shaper(Arc::new(hearth::abuse::shaper::RequestShaper::disabled()));

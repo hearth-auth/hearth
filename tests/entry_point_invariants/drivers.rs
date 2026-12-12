@@ -26,6 +26,7 @@ use super::fixture::{
     CLIENT_SECRET, COOKIE_SECRET, ORG_SLUG, ORIGIN, PASSWORD, PKCE_CHALLENGE, PKCE_VERIFIER, RP_ID,
 };
 use super::webauthn_helper::TestAuthenticator;
+use hearth::core::{Clock, SystemClock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
@@ -708,7 +709,9 @@ const FED_NONCE: &str = "inv-fed-nonce";
 
 fn upstream_key() -> &'static RsaSigningKey {
     static KEY: OnceLock<RsaSigningKey> = OnceLock::new();
-    KEY.get_or_init(|| RsaSigningKey::generate("inv-upstream", 365).expect("RSA key"))
+    KEY.get_or_init(|| {
+        RsaSigningKey::generate("inv-upstream", 365, SystemClock.now()).expect("RSA key")
+    })
 }
 
 fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpId {
@@ -887,12 +890,12 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
             realm_id: fx.realm.clone(),
             idp_id: idp.clone(),
             return_to: Some("/ui/account".to_string()),
-            created_at: Timestamp::now(),
+            created_at: SystemClock.now(),
         })
         .expect("seed SAML state");
     let sp = format!("http://localhost:8420/ui/realms/{}", fx.realm_name);
     let acs = format!("{sp}/federation/saml/acs");
-    let now = Timestamp::now();
+    let now = SystemClock.now();
     let attributes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let xml = build_response_xml(&ResponseBuilder {
         response_id: "_inv_resp",

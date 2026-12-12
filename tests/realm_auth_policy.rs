@@ -1,6 +1,7 @@
 mod common;
 
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     AuthorizationRequest, CleartextPassword, CodeChallengeMethod, CreateRealmRequest,
     CreateUserRequest, IdentityError, MagicLinkResponse, PasswordPolicy, RealmConfig,
@@ -30,10 +31,7 @@ fn enroll_mfa(harness: &common::TestHarness, realm: &RealmId, user_id: &hearth::
         .identity()
         .enroll_totp(realm, user_id)
         .expect("enroll_totp");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     harness
         .identity()
@@ -225,10 +223,7 @@ async fn token_ttl_overrides_applied_at_issuance() {
     let claims =
         hearth::identity::tokens::decode_claims_unverified(tokens.access_token()).expect("decode");
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock")
-        .as_secs() as i64;
+    let now_secs = SystemClock.now().as_secs();
 
     let lifetime_secs = claims.exp - claims.iat;
 

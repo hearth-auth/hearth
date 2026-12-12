@@ -6,4 +6,6 @@ cognitive-complexity-threshold = 25
 disallowed-methods = [
     { path = "crossbeam_skiplist::map::SkipMap::range", reason = "leaks every entry it passes in crossbeam-skiplist 0.1.3 (#445): walk with `lower_bound` and `Entry::next` (see `memtable::entries_from`)" },
     { path = "crossbeam_skiplist::set::SkipSet::range", reason = "leaks every entry it passes in crossbeam-skiplist 0.1.3 (#445): walk with `lower_bound` and `Entry::next`" },
+    { path = "std::time::SystemTime::now", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
+    { path = "time::OffsetDateTime::now_utc", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
 ]

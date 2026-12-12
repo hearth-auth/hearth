@@ -129,7 +129,7 @@ fn context_pretty(ctx: &serde_json::Value) -> String {
     serde_json::to_string_pretty(ctx).unwrap_or_else(|_| ctx.to_string())
 }
 
-fn to_row(req: &ApprovalRequest) -> ApprovalRow {
+fn to_row(req: &ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRow {
     ApprovalRow {
         request_id: req.request_id.clone(),
         agent_id: req.agent_id.to_string(),
@@ -141,14 +141,14 @@ fn to_row(req: &ApprovalRequest) -> ApprovalRow {
         status_badge_class: status_badge_class(&req.status),
         requested_display: format_ts(req.requested_at),
         requested_iso: super::super::format_ts_iso(req.requested_at),
-        requested_ago: format_ts_relative(req.requested_at),
+        requested_ago: format_ts_relative(req.requested_at, now),
         expires_display: format_ts(req.expires_at),
         expires_iso: super::super::format_ts_iso(req.expires_at),
         is_pending: matches!(req.status, ApprovalRequestStatus::Pending),
     }
 }
 
-fn to_detail(req: &ApprovalRequest) -> ApprovalDetail {
+fn to_detail(req: &ApprovalRequest, now: crate::core::Timestamp) -> ApprovalDetail {
     ApprovalDetail {
         request_id: req.request_id.clone(),
         agent_id: req.agent_id.to_string(),
@@ -160,13 +160,13 @@ fn to_detail(req: &ApprovalRequest) -> ApprovalDetail {
         status_badge_class: status_badge_class(&req.status),
         requested_display: format_ts(req.requested_at),
         requested_iso: super::super::format_ts_iso(req.requested_at),
-        requested_ago: format_ts_relative(req.requested_at),
+        requested_ago: format_ts_relative(req.requested_at, now),
         expires_display: format_ts(req.expires_at),
         expires_iso: super::super::format_ts_iso(req.expires_at),
         is_pending: matches!(req.status, ApprovalRequestStatus::Pending),
         resolved_display: req.resolved_at.map(format_ts),
         resolved_iso: req.resolved_at.map(super::super::format_ts_iso),
-        resolved_ago: req.resolved_at.map(format_ts_relative),
+        resolved_ago: req.resolved_at.map(|ts| format_ts_relative(ts, now)),
         denial_reason: req.denial_reason.clone(),
     }
 }
@@ -205,13 +205,14 @@ pub async fn admin_approvals_queue(
     let cursor = params.cursor.clone();
 
     let identity = state.identity.clone();
+    let now = state.clock.now();
     let (rows, next_cursor) = match tokio::task::spawn_blocking(move || {
         identity.list_approval_requests(&realm_id, status_filter, cursor.as_deref(), 25)
     })
     .await
     {
         Ok(Ok(page)) => {
-            let rows: Vec<ApprovalRow> = page.items.iter().map(to_row).collect();
+            let rows: Vec<ApprovalRow> = page.items.iter().map(|req| to_row(req, now)).collect();
             (rows, page.next_cursor)
         }
         _ => (vec![], None),
@@ -246,6 +247,7 @@ pub async fn admin_approval_detail(
     let realm_id = target.id().clone();
 
     let identity = state.identity.clone();
+    let now = state.clock.now();
     let result =
         tokio::task::spawn_blocking(move || identity.get_approval_request(&realm_id, &request_id))
             .await;
@@ -267,7 +269,7 @@ pub async fn admin_approval_detail(
 
     render(&ApprovalDetailTemplate {
         realm_name,
-        req: to_detail(&req),
+        req: to_detail(&req, now),
         flash: None,
         chrome: true,
         active: "approvals",

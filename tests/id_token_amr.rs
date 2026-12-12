@@ -91,6 +91,7 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
+        Arc::clone(&clock),
     );
     Rig {
         ui: web::router(state),
@@ -175,10 +176,7 @@ fn enrol_totp(rig: &Rig) -> (String, u64) {
 }
 
 fn unix_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn totp_code(secret_base32: &str, step: u64) -> String {

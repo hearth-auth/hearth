@@ -2,6 +2,7 @@ mod common;
 
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CleartextPassword, CreateRealmRequest, CreateUserRequest, User};
 
 fn create_realm(harness: &common::TestHarness) -> RealmId {
@@ -101,10 +102,7 @@ async fn mfa_enrollment_full_flow() {
         "MFA should not be enabled before verification"
     );
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
 
     harness
@@ -120,10 +118,7 @@ async fn mfa_enrollment_full_flow() {
         "MFA should be enabled after verification"
     );
 
-    let now_secs2 = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs2 = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code2 = compute_totp_code(&enrollment.secret_base32, now_secs2);
     let verify_result = harness.identity().verify_totp(&realm, user.id(), &code2);
     if verify_result.is_err() {
@@ -168,10 +163,7 @@ async fn mfa_recovery_code_flow() {
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     harness
         .identity()
@@ -235,10 +227,7 @@ async fn mfa_disable_flow() {
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now_secs);
     harness
         .identity()
@@ -311,10 +300,7 @@ async fn audit_mfa_enabled_on_enrollment_confirm() {
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
 
-    let unix_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let unix_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, unix_secs);
 
     harness
@@ -359,10 +345,7 @@ async fn audit_mfa_disabled_on_disable_mfa() {
         .enroll_totp(&realm, user.id())
         .expect("enroll_totp");
 
-    let unix_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs();
+    let unix_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, unix_secs);
 
     harness

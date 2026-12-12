@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::core::Clock;
 use hearth::core::SystemClock;
 use hearth::identity::{CredentialConfig, EmbeddedIdentityEngine, IdentityConfig};
 use hearth::protocol::http::{self, AppState};
@@ -43,6 +44,7 @@ fn test_app_state(temp_dir: &Path) -> Arc<AppState> {
         Arc::new(identity_engine),
         Arc::new(authz_engine),
         audit_engine,
+        Arc::clone(&clock),
     ))
 }
 
@@ -500,7 +502,8 @@ fn write_crl(
     crl_number: u64,
     revoked: &[u64],
 ) {
-    let now = time::OffsetDateTime::now_utc();
+    let now = time::OffsetDateTime::from_unix_timestamp(SystemClock.now().as_secs())
+        .expect("the system clock is in range");
     let params = rcgen::CertificateRevocationListParams {
         this_update: now - time::Duration::minutes(1),
         next_update: now + time::Duration::days(1),

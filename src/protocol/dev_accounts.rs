@@ -1,4 +1,4 @@
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::{IdentityEngine, IdentityError};
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 
@@ -25,11 +25,10 @@ pub(crate) fn enrol_totp(
     identity: &dyn IdentityEngine,
     realm_id: &RealmId,
     user_id: &UserId,
+    now: Timestamp,
 ) -> Result<String, IdentityError> {
     let enrolment = identity.enroll_totp(realm_id, user_id)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let now = u64::try_from(now.as_secs()).unwrap_or_default();
     let code = crate::identity::totp::code_at(&enrolment.secret_base32, now).ok_or_else(|| {
         IdentityError::Internal {
             reason: "dev accounts: TOTP secret did not decode".to_string(),
@@ -68,6 +67,7 @@ fn grant_realm_admin(
 pub(crate) fn seed_system_admin(
     identity: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
+    now: Timestamp,
 ) -> Option<(String, String)> {
     let sys = crate::identity::keys::system_realm_id();
     match identity.get_user_by_email(&sys, SYSTEM_ADMIN_EMAIL) {
@@ -98,7 +98,7 @@ pub(crate) fn seed_system_admin(
             &crate::identity::CleartextPassword::from_string(SYSTEM_ADMIN_PASSWORD.to_string()),
         )?;
         grant_realm_admin(rbac, &sys, admin.id())?;
-        enrol_totp(identity, &sys, admin.id())
+        enrol_totp(identity, &sys, admin.id(), now)
     })();
     match created {
         Ok(secret) => Some((SYSTEM_ADMIN_PASSWORD.to_string(), secret)),
@@ -113,6 +113,7 @@ pub(crate) fn provision_dev_realm_admin(
     identity: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
+    now: Timestamp,
 ) -> Result<(UserId, String), IdentityError> {
     let user = identity.create_user(
         realm_id,
@@ -137,7 +138,7 @@ pub(crate) fn provision_dev_realm_admin(
         &crate::identity::CleartextPassword::from_string(DEV_REALM_ADMIN_PASSWORD.to_string()),
     )?;
     grant_realm_admin(rbac, realm_id, &user_id)?;
-    let secret = enrol_totp(identity, realm_id, &user_id)?;
+    let secret = enrol_totp(identity, realm_id, &user_id, now)?;
     Ok((user_id, secret))
 }
 
@@ -156,9 +157,10 @@ pub(crate) fn create_dev_realm(
 pub(crate) fn ensure(
     identity: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
+    now: Timestamp,
 ) -> Result<DevAccounts, IdentityError> {
     let sys = crate::identity::keys::system_realm_id();
-    seed_system_admin(identity, rbac);
+    seed_system_admin(identity, rbac, now);
     let system_admin = identity
         .get_user_by_email(&sys, SYSTEM_ADMIN_EMAIL)?
         .ok_or_else(|| IdentityError::Internal {
@@ -181,7 +183,7 @@ pub(crate) fn ensure(
     }
     let realm_admin = match identity.get_user_by_email(&realm_id, DEV_REALM_ADMIN_EMAIL)? {
         Some(user) => user.id().clone(),
-        None => provision_dev_realm_admin(identity, rbac, &realm_id)?.0,
+        None => provision_dev_realm_admin(identity, rbac, &realm_id, now)?.0,
     };
     Ok(DevAccounts {
         system_admin: system_admin.id().clone(),

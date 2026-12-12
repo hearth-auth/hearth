@@ -149,7 +149,12 @@ async fn o2_code_exchange_confidential_without_secret_rejected() {
     let client = register_client(&h, realm.id(), Some("o2-secret-abcdefgh!"));
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let (status, _json) = post_token(
         &state,
@@ -186,7 +191,12 @@ async fn o2_code_exchange_confidential_wrong_secret_rejected() {
     let client = register_client(&h, realm.id(), Some("o2-secret-abcdefgh!"));
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let (status, _json) = post_token(
         &state,
@@ -225,7 +235,12 @@ async fn o2_code_exchange_confidential_correct_secret_succeeds() {
     let client = register_client(&h, realm.id(), Some(secret));
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let (status, json) = post_token(
         &state,
@@ -264,7 +279,12 @@ async fn o2_code_exchange_public_client_unaffected() {
     let client = register_client(&h, realm.id(), None);
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let (status, json) = post_token(
         &state,
@@ -334,7 +354,12 @@ async fn o1_refresh_confidential_without_client_auth_rejected() {
     let user = make_user(&h, realm.id());
     let secret = "o1-secret-abcdefgh!";
     let client = register_client(&h, realm.id(), Some(secret));
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client, &user, secret).await;
 
@@ -371,7 +396,12 @@ async fn o1_refresh_token_bound_to_issuing_client() {
     let secret_a = "o1-secret-a-abcdefgh!";
     let client_a = register_client(&h, &realm_id, Some(secret_a));
     let client_b = register_client(&h, &realm_id, Some("o1-secret-b-abcdefgh!"));
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client_a, &user, secret_a).await;
 
@@ -417,7 +447,12 @@ async fn o1_refresh_confidential_engine_requires_authenticated_client() {
     let user = make_user(&h, &realm_id);
     let secret = "o1-secret-abcdefgh!";
     let client = register_client(&h, &realm_id, Some(secret));
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client, &user, secret).await;
 
@@ -483,7 +518,12 @@ async fn reused_authorization_code_is_refused_with_invalid_grant() {
     let client = register_client(&h, realm.id(), Some(secret));
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let exchange = serde_json::json!({
         "grant_type": "authorization_code",
         "client_id": client.client_id().as_uuid().to_string(),
@@ -521,7 +561,12 @@ async fn refresh_token_of_another_client_is_refused_with_invalid_grant() {
     let secret_b = "rfc6749-secret-b-abcdefgh!";
     let client_a = register_client(&h, realm.id(), Some(secret_a));
     let client_b = register_client(&h, realm.id(), Some(secret_b));
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let refresh =
         issue_confidential_refresh(&h, &state, &realm_id_str, &client_a, &user, secret_a).await;
     let realm_token = format!("/realms/{realm_name}/token");
@@ -608,7 +653,12 @@ async fn reused_authorization_code_revokes_the_tokens_of_the_first_exchange() {
     let client = register_client(&h, realm.id(), Some(&secret));
     let (verifier, challenge) = pkce_pair();
     let code = mint_code(&h, realm.id(), &client, &user, &challenge);
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let exchange = serde_json::json!({
         "grant_type": "authorization_code",
         "client_id": client.client_id().as_uuid().to_string(),
@@ -682,7 +732,12 @@ async fn refresh_token_that_is_not_valid_gets_invalid_grant() {
     let realm_id_str = realm.id().as_uuid().to_string();
     let secret = format!("s-{}", uuid::Uuid::new_v4());
     let client = register_client(&h, realm.id(), Some(&secret));
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let realm_token = format!("/realms/{realm_name}/token");
 
     for uri in ["/token", realm_token.as_str()] {

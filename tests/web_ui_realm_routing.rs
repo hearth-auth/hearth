@@ -91,6 +91,7 @@ fn build_rig(realm_names: &[&str], default_realm: Option<&str>) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true)
     .with_default_realm(default_realm.map(str::to_string));

@@ -3,6 +3,7 @@
 mod common;
 
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     tokens::ActClaim, CreateRealmRequest, CreateUserRequest, IdentityEngine, IdentityError,
     RegisterClientRequest, Rfc8693Request, SessionContext, TokenIssuanceContext,
@@ -12,10 +13,7 @@ use serde_json::Value;
 const VECTORS: &str = include_str!("fixtures/rfc8693/conformance_vectors.json");
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock")
-        .as_secs() as i64
+    SystemClock.now().as_secs()
 }
 
 fn make_exchange_client(

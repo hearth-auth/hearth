@@ -8,6 +8,7 @@ use hearth::backup::{
     BackupArchive, BackupExporter, BackupImporter, BackupManifest, ExportOptions, ImportOptions,
 };
 use hearth::core::{ClientId, RealmId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, GeneratedClientSecret, RegisterClientRequest,
     UpdateClientRequest,
@@ -44,13 +45,8 @@ impl ClientKey {
     }
 
     fn assertion(&self, client: &ClientId, aud: &str) -> String {
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        )
-        .unwrap();
+        let now =
+            i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()).unwrap();
         let input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD
@@ -92,7 +88,7 @@ fn export_and_restore(
         .export_realm(realm, &mut writer, &ExportOptions::default(), &dek)
         .expect("export realm");
     let (wrapped, params) = BackupExporter::wrap_dek(&dek, &passphrase()).expect("wrap dek");
-    let mut manifest = BackupManifest::new(vec![realm_manifest]);
+    let mut manifest = BackupManifest::new(vec![realm_manifest], SystemClock.now());
     manifest.sections_encrypted = true;
     manifest.wrapped_dek_b64 = Some(wrapped);
     manifest.dek_wrapping_params = Some(params);

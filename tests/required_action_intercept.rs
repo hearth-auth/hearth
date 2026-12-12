@@ -133,6 +133,7 @@ fn build_rig_with_realm_actions(default_actions: Vec<RequiredAction>) -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
 

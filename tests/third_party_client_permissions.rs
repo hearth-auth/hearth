@@ -348,6 +348,7 @@ async fn get_admin_users(h: &common::TestHarness, realm: &RealmId, token: &str) 
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
     app.oneshot(
         Request::builder()

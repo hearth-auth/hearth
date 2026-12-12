@@ -120,6 +120,7 @@ fn build_login_rig() -> LoginRig {
         onboarding,
         CookieSecret::from_bytes([42u8; 32]),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     debug_assert!(

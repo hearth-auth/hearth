@@ -47,11 +47,12 @@ async fn app_trusting(h: &common::TestHarness, trusted: &[&str]) -> axum::Router
         onboarding,
         CookieSecret::random(),
         None,
+        h.clock_arc(),
     )
     .with_trust_forwarded_proto(true)
     .with_trusted_proxies(trusted.clone());
-    let app_state =
-        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_trusted_proxies(trusted);
+    let app_state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+        .with_trusted_proxies(trusted);
     router_with(Arc::new(app_state), web::router(web_state))
 }
 

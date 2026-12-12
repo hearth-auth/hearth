@@ -54,7 +54,12 @@ async fn rig() -> Rig {
             .unwrap()
             .client_id()
             .clone();
-        let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+        let state = Arc::new(AppState::new(
+            h.identity_arc(),
+            h.rbac_arc(),
+            h.audit_arc(),
+            h.clock_arc(),
+        ));
         Rig {
             _harness: h,
             state,

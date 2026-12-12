@@ -106,6 +106,7 @@ pub(super) fn redirect_to_second_factor(
         return_to,
         first,
         secure,
+        state.clock.now(),
     );
     state.set_current_realm(realm_id.clone());
     tracing::debug!(
@@ -155,7 +156,7 @@ fn pending_from_headers(
     headers: &HeaderMap,
 ) -> Result<MfaPending, Response> {
     cookie_value_from_headers(headers, MFA_PENDING_COOKIE)
-        .and_then(|raw| parse_mfa_pending_cookie(&state.cookie_secret, raw))
+        .and_then(|raw| parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now()))
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Your sign-in has expired."))
 }
 
@@ -204,7 +205,7 @@ pub async fn mfa_passkey_challenge_form(
     headers: HeaderMap,
 ) -> Response {
     let Some(pending) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE)
-        .and_then(|raw| parse_mfa_pending_cookie(&state.cookie_secret, raw))
+        .and_then(|raw| parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now()))
     else {
         return Redirect::to("/ui/login").into_response();
     };
@@ -391,10 +392,8 @@ pub async fn mfa_passkey_challenge_complete(
         return json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.");
     }
 
-    let exp_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    let exp_secs = u64::try_from(state.clock.now().as_secs())
+        .unwrap_or_default()
         .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
     match state
         .identity
@@ -407,13 +406,7 @@ pub async fn mfa_passkey_challenge_complete(
     }
 
     let secure = state.is_secure_request(&headers);
-    let now = crate::core::Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_micros()).ok())
-            .unwrap_or(0),
-    );
+    let now = state.clock.now();
     let session_ctx = SessionContext {
         mfa_proof: if result.user_verified() {
             MfaProof::ProvedWebAuthn

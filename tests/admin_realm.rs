@@ -363,6 +363,7 @@ async fn admin_login_route_renders_form() {
         onboarding,
         hearth::protocol::web::CookieSecret::from_bytes([7u8; 32]),
         None,
+        clock,
     )
     .with_dev_mode(true);
     let app = hearth::protocol::web::router(state);
@@ -488,6 +489,7 @@ async fn admin_setup_verify_login_end_to_end() {
         onboarding,
         hearth::protocol::web::CookieSecret::from_bytes([9u8; 32]),
         Some(email),
+        clock,
     )
     .with_dev_mode(true);
     let app = hearth::protocol::web::router(state);

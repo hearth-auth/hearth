@@ -17,7 +17,6 @@ use crate::protocol::convert::oauth::{
 };
 use crate::protocol::proto::identity::v1 as pb;
 
-use super::now_micros;
 use super::{
     check_anonymous_token_rate_limit, check_token_rate_limit, extract_bearer_token,
     extract_realm_id, identity_error_response, identity_error_to_response, kdf_shed_json_response,
@@ -166,7 +165,7 @@ async fn oidc_discovery(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-    let now_micros = now_micros();
+    let now_micros = state.clock.now().as_micros();
     if !state.jwks_rate_limiter.check(&client_ip, now_micros) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -207,7 +206,7 @@ async fn jwks(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-    let now_micros = now_micros();
+    let now_micros = state.clock.now().as_micros();
     if !state.jwks_rate_limiter.check(&client_ip, now_micros) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -600,6 +599,7 @@ fn check_claimed_client_rate_limit(
                 realm_id,
                 claimed.as_ref(),
                 &client_ip,
+                state.clock.now(),
             )
         }
         (ClientBudget::Token, Some(client_id)) => {
@@ -2106,10 +2106,7 @@ async fn token_exchange(
         apply_cors_to_response(&mut resp, &state, realm_id, client_id, &headers);
     }
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now_secs = state.clock.now().as_secs();
     let nonce = maybe_realm_id
         .as_ref()
         .and_then(|rid| state.identity.get_realm_dpop_nonce_secret(rid).ok())
@@ -2170,10 +2167,7 @@ async fn token_exchange_impl(
         }
     }
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now_secs = state.clock.now().as_secs();
     let dpop_proof: Option<(String, Option<String>)> =
         if let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
             let expected_htu = state.identity.oidc_discovery().token_endpoint.clone();
@@ -3062,7 +3056,7 @@ async fn realm_oidc_discovery(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-    let now_micros = now_micros();
+    let now_micros = state.clock.now().as_micros();
     if !state.jwks_rate_limiter.check(&client_ip, now_micros) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -3088,7 +3082,7 @@ async fn realm_jwks(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-    let now_micros = now_micros();
+    let now_micros = state.clock.now().as_micros();
     if !state.jwks_rate_limiter.check(&client_ip, now_micros) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -3226,10 +3220,7 @@ async fn realm_token_exchange(
         }
     }
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now_secs = state.clock.now().as_secs();
     let dpop_proof: Option<(String, Option<String>)> =
         if let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
             let base_issuer = state.identity.oidc_discovery().issuer;

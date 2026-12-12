@@ -1,10 +1,10 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::core::Timestamp;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::http::{FedHttpRequest, FedHttpResponse, FederationHttpTransport};
 use crate::identity::federation::state::pkce_s256_challenge;
@@ -111,8 +111,20 @@ impl IdpConnector for GenericOidcConnector {
         build_authorize_url(&self.config, &self.redirect_uri, state)
     }
 
-    fn exchange(&self, code: &str, state: &StateBag) -> Result<ExternalIdentity, IdentityError> {
-        exchange_code(&self.config, &*self.http, &self.redirect_uri, code, state)
+    fn exchange(
+        &self,
+        code: &str,
+        state: &StateBag,
+        now: Timestamp,
+    ) -> Result<ExternalIdentity, IdentityError> {
+        exchange_code(
+            &self.config,
+            &*self.http,
+            &self.redirect_uri,
+            code,
+            state,
+            now,
+        )
     }
 }
 
@@ -150,6 +162,7 @@ fn exchange_code(
     redirect_uri: &str,
     code: &str,
     state: &StateBag,
+    now: Timestamp,
 ) -> Result<ExternalIdentity, IdentityError> {
     let body = form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
@@ -210,7 +223,7 @@ fn exchange_code(
     apply_claim_mappings(&mut payload_json, cfg);
     let claims: IdTokenClaims = serde_json::from_value(payload_json)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    verify_id_token_claims(&claims, cfg, state, now_unix())?;
+    verify_id_token_claims(&claims, cfg, state, now.as_secs())?;
 
     Ok(claims_to_identity(&claims, cfg))
 }
@@ -421,17 +434,10 @@ pub fn fuzz_parse_id_token_claims(bytes: &[u8]) -> Result<IdTokenClaims, serde_j
     serde_json::from_slice(bytes)
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{IdpId, RealmId, Timestamp};
+    use crate::core::{Clock, IdpId, RealmId, SystemClock, Timestamp};
     use crate::identity::federation::http::StubFederationTransport;
     use crate::identity::federation::types::FederationSecret;
     use std::collections::BTreeMap;
@@ -803,7 +809,14 @@ mod tests {
         let stub = Arc::new(StubFederationTransport::new());
         stub.stub("POST", cfg.token_endpoint.clone(), 500, "oops");
         let state = sample_state("n", "v");
-        let result = exchange_code(&cfg, &*stub, "https://h/cb", "code-xyz", &state);
+        let result = exchange_code(
+            &cfg,
+            &*stub,
+            "https://h/cb",
+            "code-xyz",
+            &state,
+            SystemClock.now(),
+        );
         assert!(matches!(
             result,
             Err(IdentityError::FederationUpstreamError { .. })
@@ -816,7 +829,14 @@ mod tests {
         let stub = Arc::new(StubFederationTransport::new());
         stub.stub("POST", cfg.token_endpoint.clone(), 200, "not json");
         let state = sample_state("n", "v");
-        let result = exchange_code(&cfg, &*stub, "https://h/cb", "code", &state);
+        let result = exchange_code(
+            &cfg,
+            &*stub,
+            "https://h/cb",
+            "code",
+            &state,
+            SystemClock.now(),
+        );
         assert!(matches!(
             result,
             Err(IdentityError::FederationUpstreamError { .. })
@@ -834,7 +854,14 @@ mod tests {
         stub.stub("POST", cfg.token_endpoint.clone(), 200, body);
         let state = sample_state("n", "v");
         assert!(matches!(
-            exchange_code(&cfg, &*stub, "https://h/cb", "code", &state),
+            exchange_code(
+                &cfg,
+                &*stub,
+                "https://h/cb",
+                "code",
+                &state,
+                SystemClock.now()
+            ),
             Err(IdentityError::FederationTokenVerificationFailed)
         ));
     }
@@ -847,7 +874,14 @@ mod tests {
         stub.stub("POST", cfg.token_endpoint.clone(), 200, body);
         let state = sample_state("n", "v");
         assert!(matches!(
-            exchange_code(&cfg, &*stub, "https://h/cb", "code", &state),
+            exchange_code(
+                &cfg,
+                &*stub,
+                "https://h/cb",
+                "code",
+                &state,
+                SystemClock.now()
+            ),
             Err(IdentityError::FederationTokenVerificationFailed)
         ));
     }

@@ -1301,6 +1301,8 @@ async fn run_serve(
         }
     }
 
+    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+
     let (inner_storage, app_storage_config): (Arc<EmbeddedStorageEngine>, StorageConfig) = if config
         .dev_mode
     {
@@ -1338,6 +1340,7 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
+        storage_config.clock = Arc::clone(&clock);
         let engine = Arc::new(open_node_storage(
             &storage_config,
             config.cluster.is_some(),
@@ -1375,6 +1378,7 @@ async fn run_serve(
         };
         storage_config.block_cache_bytes = config.storage.block_cache_bytes;
         storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
+        storage_config.clock = Arc::clone(&clock);
         let engine = Arc::new(open_node_storage(
             &storage_config,
             config.cluster.is_some(),
@@ -1444,8 +1448,6 @@ async fn run_serve(
             config.storage.max_writes_in_flight,
         ),
     );
-
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
 
     let oidc_config = oidc_config_from(&config);
     let token_config = token_config_from(&config);
@@ -1717,7 +1719,8 @@ async fn run_serve(
             None
         };
 
-    let email_sender: SharedEmailSender = build_email_sender(&config, mailcatcher_state.as_ref())?;
+    let email_sender: SharedEmailSender =
+        build_email_sender(&config, mailcatcher_state.as_ref(), Arc::clone(&clock))?;
     let email_service = Arc::new(build_email_service(email_sender, &config)?);
 
     let data_dir: PathBuf = if config.dev_mode {
@@ -1755,7 +1758,7 @@ async fn run_serve(
     };
 
     let baseline = prev_snapshot.clone().unwrap_or_else(|| {
-        hearth::config::ConfigSnapshot::from_config(&hearth::config::Config::default())
+        hearth::config::ConfigSnapshot::from_config(&hearth::config::Config::default(), clock.now())
     });
     let config_diffs = hearth::config::compute_diff(&baseline, &config);
     if !config_diffs.is_empty() {
@@ -1825,7 +1828,7 @@ async fn run_serve(
         rbac_engine.as_ref(),
     );
 
-    let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config);
+    let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config, clock.now());
     match hearth::identity::reconcile::save_snapshot(storage.as_ref(), &current_snapshot) {
         Ok(()) => {}
         Err(e) => {
@@ -1883,13 +1886,9 @@ async fn run_serve(
                 on_conflict: migrate_cfg.on_conflict,
             };
 
-            let now = {
-                let secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                hearth::identity::reconcile::format_unix_secs_rfc3339(secs)
-            };
+            let now = hearth::identity::reconcile::format_unix_secs_rfc3339(
+                u64::try_from(clock.now().as_secs()).unwrap_or_default(),
+            );
             match hearth::identity::migration::cross_realm::execute_cross_realm_migration(
                 identity_engine.as_ref(),
                 rbac_engine.as_ref(),
@@ -1956,6 +1955,7 @@ async fn run_serve(
         identity_engine.as_ref(),
         &config,
         storage.as_ref(),
+        clock.now(),
     );
 
     for legacy in
@@ -2459,6 +2459,7 @@ async fn run_serve(
             Arc::clone(&identity_engine),
             Arc::clone(&rbac_engine),
             Arc::clone(&audit_engine),
+            Arc::clone(&clock),
         )
         .with_webhook(Arc::clone(&webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
@@ -2483,6 +2484,7 @@ async fn run_serve(
             Arc::clone(&identity_engine),
             Arc::clone(&rbac_engine),
             Arc::clone(&audit_engine),
+            Arc::clone(&clock),
         )
         .with_webhook(Arc::clone(&webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
@@ -2522,6 +2524,7 @@ async fn run_serve(
         Arc::clone(&onboarding_service),
         web::CookieSecret::random(),
         Some(Arc::clone(&email_service)),
+        Arc::clone(&clock),
     )
     .with_config_warnings(config.config_warnings.clone())
     .with_orphaned_realms(orphaned_realms)
@@ -3126,6 +3129,7 @@ fn email_transport_label(t: EmailTransport) -> &'static str {
 fn build_email_sender(
     config: &Config,
     mailcatcher: Option<&Arc<MailcatcherState>>,
+    clock: Arc<dyn Clock>,
 ) -> Result<SharedEmailSender, Box<dyn std::error::Error>> {
     use hearth::identity::email::http::UreqTransport;
 
@@ -3134,7 +3138,7 @@ fn build_email_sender(
             let state = mailcatcher
                 .cloned()
                 .ok_or("MailcatcherState must be pre-built before build_email_sender")?;
-            Arc::new(MailcatcherSender::new(state))
+            Arc::new(MailcatcherSender::new(state, clock))
         }
         EmailTransport::Log if config.dev_mode => Arc::new(LoggingEmailSender::new_dev()),
         EmailTransport::Log => Arc::new(LoggingEmailSender::new()),
@@ -4165,6 +4169,7 @@ fn run_backup_create(
     let signer = sign_key.map(load_backup_signing_key).transpose()?;
     use hearth::core::RealmId;
     use uuid::Uuid;
+    let clock = SystemClock;
 
     if !data_dir.exists() {
         return Err(format!(
@@ -4184,10 +4189,7 @@ fn run_backup_create(
     let out_path = match output {
         Some(p) => p.to_path_buf(),
         None => {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = clock.now().as_secs();
             std::path::PathBuf::from(format!("hearth-backup-{ts}.hearth-backup"))
         }
     };
@@ -4319,7 +4321,7 @@ fn run_backup_create(
             };
         let (wrapped_dek_b64, wrapping_params) =
             BackupExporter::wrap_dek(&dek, &passphrase).map_err(|e| format!("DEK wrap: {e}"))?;
-        let mut manifest = BackupManifest::new(realm_manifests);
+        let mut manifest = BackupManifest::new(realm_manifests, clock.now());
         manifest.sections_encrypted = true;
         manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
         manifest.dek_wrapping_params = Some(wrapping_params);
@@ -4337,7 +4339,7 @@ fn run_backup_create(
     if let Err(e) = hearth::backup::marker::record_success(
         data_dir,
         hearth::backup::marker::BackupSource::Offline,
-        std::time::SystemTime::now(),
+        clock.now(),
     ) {
         warn!(error = %e, "the backup succeeded, but its time was not recorded for /metrics");
     }

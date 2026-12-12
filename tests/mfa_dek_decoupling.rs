@@ -2,6 +2,7 @@
 
 mod common;
 
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest};
 
 fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
@@ -53,10 +54,7 @@ async fn totp_verify_survives_signing_key_rotation() {
     let enrollment = harness.identity().enroll_totp(&realm, user.id()).unwrap();
     let secret = enrollment.secret_base32.clone();
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let enroll_code = compute_totp_code(&secret, now_secs);
     harness
         .identity()
@@ -113,10 +111,7 @@ async fn recovery_code_survives_signing_key_rotation() {
     let secret = enrollment.secret_base32.clone();
     let recovery_code = enrollment.recovery_codes.as_slice()[0].clone();
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     harness
         .identity()
         .verify_totp_enrollment(&realm, user.id(), &compute_totp_code(&secret, now_secs))
@@ -164,10 +159,7 @@ async fn totp_survives_multiple_signing_key_rotations() {
     let enrollment = harness.identity().enroll_totp(&realm, user.id()).unwrap();
     let secret = enrollment.secret_base32.clone();
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     harness
         .identity()
         .verify_totp_enrollment(&realm, user.id(), &compute_totp_code(&secret, now_secs))

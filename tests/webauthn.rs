@@ -1,6 +1,7 @@
 mod common;
 
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, CreateRealmRequest, CreateUserRequest,
     IdentityError, RegistrationOptions, User,
@@ -907,6 +908,7 @@ fn build_web_app(harness: &common::TestHarness) -> axum::Router {
         onboarding,
         CookieSecret::from_bytes([7u8; 32]),
         None,
+        harness.clock_arc(),
     )
     .with_dev_mode(true);
     web::router(state)
@@ -935,10 +937,7 @@ fn enroll_totp(harness: &common::TestHarness, realm: &RealmId, user: &User) {
         .identity()
         .enroll_totp(realm, user.id())
         .expect("enroll_totp");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs();
+    let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let code = compute_totp_code(&enrollment.secret_base32, now);
     harness
         .identity()

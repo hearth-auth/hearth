@@ -289,7 +289,12 @@ async fn archived_client_credentials_over_http_is_401() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = h.create_realm();
     let client = register(&h, &realm, Some(SECRET));
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let form = format!(
         "grant_type=client_credentials&client_id={}&client_secret={SECRET}",
         client.as_uuid()

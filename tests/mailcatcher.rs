@@ -76,7 +76,7 @@ fn extract_set_cookie(response: &axum::response::Response, name: &str) -> Option
 }
 
 fn send_test_email(state: &Arc<MailcatcherState>, subject: &str, to: &str) {
-    MailcatcherSender::new(Arc::clone(state))
+    MailcatcherSender::new(Arc::clone(state), Arc::new(hearth::core::SystemClock))
         .send(&EmailMessage {
             to: to.to_string(),
             subject: subject.to_string(),

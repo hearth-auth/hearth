@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{RealmId, Timestamp};
+use crate::core::RealmId;
 use crate::identity::federation::saml::authn_request::BuildAuthnRequestParams;
 use crate::identity::federation::saml::types::{
     SamlNameIdFormat, SamlStateBag, SAML_ASSERTION_SENTINEL_SKEW_SECS,
@@ -146,12 +146,7 @@ pub async fn sp_acs(
     };
     let sp_entity_id = realm_url.clone();
     let acs_url = format!("{realm_url}/federation/saml/acs");
-    let now = Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_micros() as i64)
-            .unwrap_or(0),
-    );
+    let now = state.clock.now();
 
     let outcome = SamlSpService::complete(
         &saml_idp,
@@ -338,7 +333,7 @@ pub async fn sp_begin(
 
     let req_id = format!("_h{}", uuid::Uuid::new_v4().simple());
     let state_token = crate::core::random_secret_hex();
-    let now = now();
+    let now = state.clock.now();
 
     let authn_xml = build_authn_request_xml(&BuildAuthnRequestParams {
         id: &req_id,
@@ -484,15 +479,6 @@ fn realm_base_url_from_headers(
     realm_name: &str,
 ) -> Option<String> {
     trusted_base_url(state, headers).map(|base| format!("{base}/ui/realms/{realm_name}"))
-}
-
-fn now() -> Timestamp {
-    Timestamp::from_micros(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_micros() as i64)
-            .unwrap_or(0),
-    )
 }
 
 #[cfg(test)]

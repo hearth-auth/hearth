@@ -85,11 +85,11 @@ pub struct BackupManifest {
 }
 
 impl BackupManifest {
-    pub fn new(realms: Vec<RealmManifest>) -> Self {
+    pub fn new(realms: Vec<RealmManifest>, created_at: Timestamp) -> Self {
         Self {
             format_version: MANIFEST_VERSION,
             hearth_version: env!("CARGO_PKG_VERSION").to_string(),
-            created_at: Timestamp::now(),
+            created_at,
             realms,
             checksums: BTreeMap::new(),
             sections_encrypted: false,
@@ -127,6 +127,7 @@ pub enum BackupRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Clock, SystemClock};
 
     #[test]
     fn record_counts_default_is_zero() {
@@ -168,7 +169,7 @@ mod tests {
 
     #[test]
     fn manifest_new_stamps_release_version_not_placeholder() {
-        let manifest = BackupManifest::new(vec![]);
+        let manifest = BackupManifest::new(vec![], SystemClock.now());
         assert_ne!(
             manifest.hearth_version, "1.0.0",
             "hearth_version must not be the stale Cargo.toml placeholder; \
@@ -179,7 +180,7 @@ mod tests {
 
     #[test]
     fn canonical_bytes_strips_signature_field() {
-        let mut manifest = BackupManifest::new(vec![]);
+        let mut manifest = BackupManifest::new(vec![], SystemClock.now());
         manifest.detached_signature_b64 = Some("some_sig".to_string());
         let bytes = manifest.canonical_bytes().expect("canonical_bytes");
         let value: serde_json::Value =
@@ -192,7 +193,7 @@ mod tests {
 
     #[test]
     fn canonical_bytes_survive_a_parse_round_trip() {
-        let mut manifest = BackupManifest::new(vec![]);
+        let mut manifest = BackupManifest::new(vec![], SystemClock.now());
         for i in 0..64 {
             manifest
                 .checksums
@@ -212,7 +213,7 @@ mod tests {
 
     #[test]
     fn manifest_with_signature_serde_roundtrip() {
-        let mut manifest = BackupManifest::new(vec![]);
+        let mut manifest = BackupManifest::new(vec![], SystemClock.now());
         manifest.detached_signature_b64 = Some("AAEC".to_string());
         let json = serde_json::to_string(&manifest).expect("serialize");
         let back: BackupManifest = serde_json::from_str(&json).expect("deserialize");

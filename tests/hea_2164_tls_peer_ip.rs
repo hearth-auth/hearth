@@ -126,6 +126,7 @@ fn build_tls_login_rig(identity_config: IdentityConfig) -> TlsLoginRig {
         onboarding,
         CookieSecret::from_bytes([42u8; 32]),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     debug_assert!(

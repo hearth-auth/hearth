@@ -79,7 +79,12 @@ async fn send(
     realm: &RealmId,
     body: serde_json::Value,
 ) -> StatusCode {
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     router(state)
         .oneshot(
             Request::builder()

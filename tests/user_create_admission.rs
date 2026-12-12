@@ -132,6 +132,7 @@ async fn a_full_user_create_limit_sheds_every_create_route_with_503_and_retry_af
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
 
     let held = hearth::identity::user_create_gate()
@@ -250,6 +251,7 @@ fn registration_rig() -> (axum::Router, tempfile::TempDir) {
             onboarding,
             CookieSecret::from_bytes([7u8; 32]),
             None,
+            Arc::clone(&clock),
         )
         .with_dev_mode(true),
     );

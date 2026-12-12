@@ -3,6 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::TestHarness;
+use hearth::core::{Clock, SystemClock};
 use hearth::core::{IdpId, Timestamp};
 use hearth::identity::federation::saml::{
     build_response_xml, sign_element, verify_signed_element, ResponseBuilder, SamlError,
@@ -36,7 +37,7 @@ async fn sp_happy_path_accepts_well_formed_assertion() {
         })
         .expect("create realm");
 
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cert_pem = cert_der_to_pem(idp_key.cert_der());
 
     let idp_id = IdpId::generate();
@@ -91,7 +92,7 @@ async fn sp_happy_path_accepts_well_formed_assertion() {
 #[tokio::test]
 async fn sp_rejects_tampered_assertion() {
     let _h = TestHarness::in_process().await.expect("harness");
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let cert_pem = cert_der_to_pem(idp_key.cert_der());
 
     let idp_cfg = SamlIdpConfig {
@@ -145,7 +146,7 @@ async fn sp_rejects_tampered_assertion() {
 #[tokio::test]
 async fn sp_rejects_audience_mismatch() {
     let _h = TestHarness::in_process().await.expect("harness");
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let cert_pem = cert_der_to_pem(idp_key.cert_der());
 
     let idp_cfg = SamlIdpConfig {
@@ -293,7 +294,7 @@ fn assertion_for(id: &str, subject: &str, audience: &str, acs_url: &str, now: Ti
 
 #[test]
 fn sp_rejects_wrapped_assertion_signed_elsewhere_in_the_document() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cert_pem = cert_der_to_pem(idp_key.cert_der());
 
     let sp_entity_id = "https://hearth.example/ui/realms/acme";
@@ -464,7 +465,7 @@ fn sp_idp_config(cert_pem: String) -> SamlIdpConfig {
 #[tokio::test]
 async fn sp_accepts_well_bound_subject_confirmation() {
     let _h = TestHarness::in_process().await.expect("harness");
-    let key = RsaSigningKey::generate("test-idp", 365).expect("key");
+    let key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("key");
     let signed = signed_response_with_rewritten_confirmation(&key, &[]);
     let outcome = SamlSpService::complete(
         &sp_idp_config(cert_der_to_pem(key.cert_der())),
@@ -483,7 +484,7 @@ async fn sp_accepts_well_bound_subject_confirmation() {
 #[tokio::test]
 async fn sp_rejects_assertion_minted_for_another_recipient() {
     let _h = TestHarness::in_process().await.expect("harness");
-    let key = RsaSigningKey::generate("test-idp", 365).expect("key");
+    let key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("key");
     let signed = signed_response_with_rewritten_confirmation(
         &key,
         &[(
@@ -518,7 +519,7 @@ async fn sp_rejects_assertion_minted_for_another_recipient() {
 #[tokio::test]
 async fn sp_rejects_closed_bearer_window() {
     let _h = TestHarness::in_process().await.expect("harness");
-    let key = RsaSigningKey::generate("test-idp", 365).expect("key");
+    let key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("key");
     let signed = signed_response_with_closed_bearer_window(&key);
     let outcome = SamlSpService::complete(
         &sp_idp_config(cert_der_to_pem(key.cert_der())),
@@ -547,7 +548,7 @@ async fn sp_rejects_closed_bearer_window() {
 #[tokio::test]
 async fn sp_rejects_signed_in_response_to_mismatch() {
     let _h = TestHarness::in_process().await.expect("harness");
-    let key = RsaSigningKey::generate("test-idp", 365).expect("key");
+    let key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("key");
     let signed = signed_response_with_rewritten_confirmation(
         &key,
         &[(
@@ -601,10 +602,7 @@ async fn put_saml_state_reclaims_expired_bags() {
     let realm_id = realm.id().clone();
     let idp_id = IdpId::generate();
 
-    let now_micros = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_micros() as i64;
+    let now_micros = SystemClock.now().as_micros();
 
     h.identity()
         .put_saml_state(&SamlStateBag {
@@ -717,7 +715,7 @@ fn saml_identity_for(
     email: &str,
     trust_asserted_email: bool,
 ) -> hearth::identity::federation::ExternalIdentity {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cert_pem = cert_der_to_pem(idp_key.cert_der());
     let sp_entity_id = "https://hearth.example/ui/realms/acme";
     let acs_url = "https://hearth.example/ui/realms/acme/federation/saml/acs";
@@ -884,7 +882,7 @@ fn xsw_assert_rejected(idp_cfg: &SamlIdpConfig, xml: &str, case: &str) {
 
 #[test]
 fn sp_rejects_second_signature_carrying_a_forged_name_id() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, _) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     xsw_assert_accepted_as_mallory(&idp_cfg, &response, "control");
@@ -899,7 +897,7 @@ fn sp_rejects_second_signature_carrying_a_forged_name_id() {
 
 #[test]
 fn sp_rejects_second_signature_carrying_a_forged_attribute() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "mail", true);
     let attrs = BTreeMap::from([("mail".to_string(), vec!["mallory@corp.example".to_string()])]);
     let (response, _) = xsw_assertion_signed_for_mallory(&idp_key, &attrs);
@@ -920,7 +918,7 @@ fn sp_rejects_second_signature_carrying_a_forged_attribute() {
 
 #[test]
 fn sp_rejects_second_signature_carrying_extended_conditions() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, _) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     xsw_assert_accepted_as_mallory(&idp_cfg, &response, "control");
@@ -947,7 +945,7 @@ fn sp_rejects_second_signature_carrying_extended_conditions() {
 
 #[test]
 fn sp_rejects_moved_signature_with_elements_after_key_info() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, signed) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     xsw_assert_accepted_as_mallory(&idp_cfg, &response, "control");
@@ -965,7 +963,7 @@ fn sp_rejects_moved_signature_with_elements_after_key_info() {
 
 #[test]
 fn sp_never_reads_saml_elements_hidden_inside_the_verified_signature() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, signed) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
 
@@ -980,7 +978,7 @@ fn sp_never_reads_saml_elements_hidden_inside_the_verified_signature() {
 
 #[test]
 fn sp_rejects_second_signature_on_a_response_level_signature() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", false);
     let unsigned = xsw_response_for_mallory(&BTreeMap::new());
     let signed = sign_element(unsigned.as_bytes(), "_r1", &idp_key).expect("sign response");
@@ -1005,8 +1003,8 @@ const XSW_DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 
 #[test]
 fn sp_accepts_an_assertion_signed_by_any_configured_idp_certificate() {
-    let old_key = RsaSigningKey::generate("idp-old", 365).expect("old key");
-    let new_key = RsaSigningKey::generate("idp-new", 365).expect("new key");
+    let old_key = RsaSigningKey::generate("idp-old", 365, SystemClock.now()).expect("old key");
+    let new_key = RsaSigningKey::generate("idp-new", 365, SystemClock.now()).expect("new key");
     let mut idp_cfg = xsw_idp_config(&old_key, "NameID", true);
     idp_cfg
         .idp_certificates_pem
@@ -1017,7 +1015,7 @@ fn sp_accepts_an_assertion_signed_by_any_configured_idp_certificate() {
     let (by_new, _) = xsw_assertion_signed_for_mallory(&new_key, &BTreeMap::new());
     xsw_assert_accepted_as_mallory(&idp_cfg, &by_new, "signed by the second certificate");
 
-    let stranger = RsaSigningKey::generate("idp-stranger", 365).expect("key");
+    let stranger = RsaSigningKey::generate("idp-stranger", 365, SystemClock.now()).expect("key");
     let (by_stranger, _) = xsw_assertion_signed_for_mallory(&stranger, &BTreeMap::new());
     xsw_assert_rejected(&idp_cfg, &by_stranger, "signed by an unlisted key");
     let wrapped = xsw_insert_before(
@@ -1030,8 +1028,8 @@ fn sp_accepts_an_assertion_signed_by_any_configured_idp_certificate() {
 
 #[test]
 fn sp_accepts_a_response_level_signature_by_the_second_idp_certificate() {
-    let old_key = RsaSigningKey::generate("idp-old", 365).expect("old key");
-    let new_key = RsaSigningKey::generate("idp-new", 365).expect("new key");
+    let old_key = RsaSigningKey::generate("idp-old", 365, SystemClock.now()).expect("old key");
+    let new_key = RsaSigningKey::generate("idp-new", 365, SystemClock.now()).expect("new key");
     let mut idp_cfg = xsw_idp_config(&old_key, "NameID", false);
     idp_cfg
         .idp_certificates_pem
@@ -1130,7 +1128,7 @@ fn sign_with_default_namespace_signature(element: &str, id: &str, key: &RsaSigni
 
 #[test]
 fn verifier_accepts_a_default_namespace_signature() {
-    let idp_key = RsaSigningKey::generate("entra", 365).expect("key");
+    let idp_key = RsaSigningKey::generate("entra", 365, SystemClock.now()).expect("key");
     let signed = sign_with_default_namespace_signature(
         &entra_assertion("_e1", "mallory@corp.example"),
         "_e1",
@@ -1152,7 +1150,7 @@ fn verifier_accepts_a_default_namespace_signature() {
 
 #[test]
 fn sp_accepts_an_entra_style_default_namespace_response() {
-    let idp_key = RsaSigningKey::generate("entra", 365).expect("key");
+    let idp_key = RsaSigningKey::generate("entra", 365, SystemClock.now()).expect("key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let signed = sign_with_default_namespace_signature(
         &entra_assertion("_signed1", "mallory@corp.example"),
@@ -1164,7 +1162,7 @@ fn sp_accepts_an_entra_style_default_namespace_response() {
 
 #[test]
 fn sp_rejects_a_second_default_namespace_signature() {
-    let idp_key = RsaSigningKey::generate("entra", 365).expect("key");
+    let idp_key = RsaSigningKey::generate("entra", 365, SystemClock.now()).expect("key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let signed = sign_with_default_namespace_signature(
         &entra_assertion("_signed1", "mallory@corp.example"),
@@ -1186,7 +1184,7 @@ fn sp_rejects_a_second_default_namespace_signature() {
 
 #[test]
 fn sp_rejects_a_moved_default_namespace_signature_with_content_after_key_info() {
-    let idp_key = RsaSigningKey::generate("entra", 365).expect("key");
+    let idp_key = RsaSigningKey::generate("entra", 365, SystemClock.now()).expect("key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let signed = sign_with_default_namespace_signature(
         &entra_assertion("_signed1", "mallory@corp.example"),
@@ -1212,7 +1210,7 @@ fn sp_rejects_a_moved_default_namespace_signature_with_content_after_key_info() 
 
 #[test]
 fn sp_accepts_an_assertion_whose_prefix_is_declared_on_the_response() {
-    let idp_key = RsaSigningKey::generate("keycloak", 365).expect("key");
+    let idp_key = RsaSigningKey::generate("keycloak", 365, SystemClock.now()).expect("key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let response = xsw_response_for_mallory(&BTreeMap::new());
     let assertion = extract_assertion(&response);
@@ -1252,7 +1250,7 @@ fn assert_refused(idp_cfg: &SamlIdpConfig, xml: &str, case: &str) {
 
 #[test]
 fn strict_profile_rejects_a_doctype_at_the_acs() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, _) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     xsw_assert_accepted_as_mallory(&idp_cfg, &response, "control");
@@ -1265,7 +1263,7 @@ fn strict_profile_rejects_a_doctype_at_the_acs() {
 
 #[test]
 fn strict_profile_rejects_a_second_assertion_in_any_position() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, signed) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     let forged = victim_copy_of(&signed);
@@ -1293,7 +1291,7 @@ fn strict_profile_rejects_a_second_assertion_in_any_position() {
 
 #[test]
 fn strict_profile_rejects_a_signature_outside_its_two_allowed_places() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, _) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     xsw_assert_accepted_as_mallory(&idp_cfg, &response, "control");
@@ -1318,7 +1316,7 @@ fn strict_profile_rejects_a_signature_outside_its_two_allowed_places() {
 
 #[test]
 fn strict_profile_accepts_a_response_and_an_assertion_each_signed_once() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let (response, _) = xsw_assertion_signed_for_mallory(&idp_key, &BTreeMap::new());
     let both = sign_element(response.as_bytes(), "_r1", &idp_key).expect("sign response");
@@ -1337,7 +1335,7 @@ fn response_signed_for_mallory(idp_key: &RsaSigningKey) -> String {
 
 #[test]
 fn strict_profile_refuses_the_eight_published_xsw_variants() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let assertion_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let response_cfg = xsw_idp_config(&idp_key, "NameID", false);
 
@@ -1445,7 +1443,7 @@ fn assert_rejected_with(
 
 #[test]
 fn sp_rejects_assertion_issued_by_another_entity() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
 
     let control = response_with_signed_rewritten_assertion(&idp_key, str::to_string);
@@ -1471,7 +1469,7 @@ fn sp_rejects_assertion_issued_by_another_entity() {
 
 #[test]
 fn sp_rejects_encrypted_subject() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
 
     let xml = response_with_signed_rewritten_assertion(&idp_key, |a| {
@@ -1495,7 +1493,7 @@ const ENCRYPTED_ASSERTION: &str = "<saml:EncryptedAssertion><xenc:EncryptedData 
 
 #[test]
 fn sp_rejects_encrypted_assertion_only() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", false);
     let response = xsw_response_for_mallory(&BTreeMap::new());
     let assertion = extract_assertion(&response);
@@ -1512,7 +1510,7 @@ fn sp_rejects_encrypted_assertion_only() {
 
 #[test]
 fn sp_rejects_encrypted_assertion_beside_a_signed_assertion() {
-    let idp_key = RsaSigningKey::generate("test-idp", 365).expect("idp key");
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
     let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
     let control = response_with_signed_rewritten_assertion(&idp_key, str::to_string);
     xsw_assert_accepted_as_mallory(&idp_cfg, &control, "unchanged assertion");

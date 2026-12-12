@@ -7,6 +7,7 @@ use hearth::config::{
     OrganizationYamlConfig, RealmAuthYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig,
     RoleYamlConfig,
 };
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::reconcile::{apply_diff, load_snapshot, save_snapshot};
 
 fn base_config() -> hearth::config::Config {
@@ -41,7 +42,7 @@ async fn snapshot_round_trip() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config = base_config();
-    let snap = ConfigSnapshot::from_config(&config);
+    let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
     save_snapshot(harness.storage(), &snap).expect("save_snapshot");
 
     let loaded = load_snapshot(harness.storage())
@@ -61,7 +62,7 @@ async fn save_is_idempotent() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config = base_config();
-    let snap = ConfigSnapshot::from_config(&config);
+    let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
 
     save_snapshot(harness.storage(), &snap).expect("first save");
     save_snapshot(harness.storage(), &snap).expect("second save");
@@ -77,7 +78,7 @@ async fn diff_empty_when_config_unchanged() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config = base_config();
-    let snap = ConfigSnapshot::from_config(&config);
+    let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
     save_snapshot(harness.storage(), &snap).expect("save");
 
     let loaded = load_snapshot(harness.storage())
@@ -92,7 +93,7 @@ async fn diff_detects_realm_added_between_restarts() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = base_config();
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save v1");
 
     let mut config_v2 = base_config();
@@ -118,7 +119,7 @@ async fn diff_detects_oidc_issuer_change() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = base_config();
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let mut config_v2 = base_config();
@@ -142,7 +143,7 @@ async fn diff_detects_email_transport_change() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = base_config();
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let mut config_v2 = base_config();
@@ -166,7 +167,7 @@ async fn diff_detects_realm_settings_changed() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig {
@@ -193,7 +194,7 @@ async fn diff_detects_mfa_policy_changed() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig {
@@ -223,7 +224,7 @@ async fn diff_detects_theme_changed() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig {
@@ -253,7 +254,7 @@ async fn diff_detects_token_ttl_changed() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig {
@@ -286,7 +287,7 @@ async fn diff_detects_org_added() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let mut realm_v2 = RealmYamlConfig::default();
@@ -333,7 +334,7 @@ async fn diff_detects_org_removed() {
     );
     realm_v1.organizations = Some(orgs);
     let config_v1 = config_with_realm(realm_v1);
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig::default());
@@ -357,7 +358,7 @@ async fn diff_detects_application_added() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let mut realm_v2 = RealmYamlConfig::default();
@@ -432,7 +433,7 @@ async fn diff_detects_application_removed() {
     );
     realm_v1.applications = Some(apps);
     let config_v1 = config_with_realm(realm_v1);
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig::default());
@@ -456,7 +457,7 @@ async fn diff_detects_role_added() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig {
@@ -499,7 +500,7 @@ async fn diff_detects_role_removed() {
         }]),
         ..Default::default()
     });
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig::default());
@@ -523,7 +524,7 @@ async fn diff_detects_group_added() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = config_with_realm(RealmYamlConfig::default());
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig {
@@ -562,7 +563,7 @@ async fn diff_detects_group_removed() {
         }]),
         ..Default::default()
     });
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let config_v2 = config_with_realm(RealmYamlConfig::default());
@@ -586,7 +587,7 @@ async fn no_within_realm_diffs_for_new_realm() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = base_config();
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let mut orgs = std::collections::HashMap::new();
@@ -638,7 +639,7 @@ async fn apply_diff_config_only_returns_ok() {
     let harness = common::TestHarness::in_process().await.expect("harness");
 
     let config_v1 = base_config();
-    let snap_v1 = ConfigSnapshot::from_config(&config_v1);
+    let snap_v1 = ConfigSnapshot::from_config(&config_v1, SystemClock.now());
     save_snapshot(harness.storage(), &snap_v1).expect("save");
 
     let mut config_v2 = base_config();

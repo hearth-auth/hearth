@@ -2,9 +2,9 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::storage::StorageEngine;
 
 struct PeakAllocator;
@@ -82,10 +82,7 @@ fn is_expired(i: u32) -> bool {
 }
 
 fn now_secs() -> i64 {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after the epoch")
-        .as_secs();
+    let secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     i64::try_from(secs).expect("seconds fit in i64")
 }
 

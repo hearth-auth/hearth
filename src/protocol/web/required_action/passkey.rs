@@ -19,7 +19,7 @@ use super::{
     read_ra_cookie, validated_ra_session, EnrollMfaStatus,
 };
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{Timestamp, UserId};
+use crate::core::UserId;
 use crate::identity::{RegistrationOptions, RequiredAction};
 
 const BEGIN_URL: &str = "/required-action/enroll-mfa/passkey/begin";
@@ -295,7 +295,7 @@ pub async fn passkey_complete(
 
     let secure = state.is_secure_request(&headers);
     claims.record_verified_passkey();
-    let now = Timestamp::from_micros(super::now_micros());
+    let now = state.clock.now();
     let next = advance_flow(
         &state,
         &realm,

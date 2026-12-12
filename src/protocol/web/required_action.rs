@@ -440,7 +440,7 @@ pub fn resume_oidc_flow(
         Gate::Consent,
         params.amr_values(),
         secure,
-        Timestamp::from_micros(now_micros()),
+        state.clock.now(),
     );
     append_cookie(&mut response, &clear_cookie);
     if let Some(IssuedCookies {
@@ -681,7 +681,7 @@ pub async fn verify_email_page(
     };
     let realm = RealmId::new(realm_uuid);
 
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let claims = match state.identity.validate_ra_token(&realm, &token, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
@@ -838,7 +838,7 @@ pub async fn verify_email_confirm_submit(
     };
     let realm = RealmId::new(realm_uuid);
 
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let claims = match state.identity.validate_ra_token(&realm, &ra_cookie, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
@@ -1103,7 +1103,7 @@ pub async fn update_password_submit(
     };
     let realm = RealmId::new(realm_uuid);
 
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let claims = match state.identity.validate_ra_token(&realm, &token, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
@@ -1308,7 +1308,7 @@ fn validated_ra_session(
         ));
     };
     let realm = RealmId::new(realm_uuid);
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     match state.identity.validate_ra_token(&realm, &token, now) {
         Ok(claims) => Ok((realm, claims)),
         Err(ra_token::RaTokenError::Expired) => Err(Redirect::to("/").into_response()),
@@ -1316,13 +1316,6 @@ fn validated_ra_session(
             "Invalid required-action session token",
         )),
     }
-}
-
-fn now_unix_ts() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 const RA_FORM_PURPOSE: &str = "hearth-ra-form";
@@ -1357,14 +1350,6 @@ pub struct RaFormToken {
 
 fn read_ra_cookie(headers: &HeaderMap) -> Option<String> {
     super::auth::cookie_value_from_headers(headers, ra_token::RA_SESSION_COOKIE).map(str::to_string)
-}
-
-fn now_micros() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_micros()).ok())
-        .unwrap_or(0)
 }
 
 fn percent_encode_into(value: &str, out: &mut String) {
@@ -1443,7 +1428,7 @@ pub async fn enroll_email_otp_page(
         return handlers_common::bad_request("Malformed realm in RA session token");
     };
     let realm = RealmId::new(realm_uuid);
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now) else {
         return Redirect::to("/").into_response();
     };
@@ -1490,7 +1475,7 @@ pub async fn enroll_email_otp_send(
         return handlers_common::bad_request("Malformed realm in RA session token");
     };
     let realm = RealmId::new(realm_uuid);
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now) else {
         return Redirect::to("/").into_response();
     };
@@ -1517,7 +1502,7 @@ pub async fn enroll_email_otp_send(
     };
 
     let hmac_key = email_otp_hmac_key_bytes(&state);
-    let now_ts = now_unix_ts();
+    let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
 
     match state
         .identity
@@ -1559,7 +1544,7 @@ pub async fn enroll_email_otp_verify_submit(
         return handlers_common::bad_request("Malformed realm in RA session token");
     };
     let realm = RealmId::new(realm_uuid);
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let claims = match state.identity.validate_ra_token(&realm, &token, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
@@ -1591,7 +1576,7 @@ pub async fn enroll_email_otp_verify_submit(
     }
 
     let hmac_key = email_otp_hmac_key_bytes(&state);
-    let now_ts = now_unix_ts();
+    let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
 
     match state.identity.verify_email_otp(
         &realm,
@@ -1883,7 +1868,7 @@ pub async fn enroll_mfa_page(
     };
     let realm = RealmId::new(realm_uuid);
 
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let claims = match state.identity.validate_ra_token(&realm, &token_str, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
@@ -1994,7 +1979,7 @@ pub async fn enroll_mfa_submit(
     };
     let realm = RealmId::new(realm_uuid);
 
-    let now = Timestamp::from_micros(now_micros());
+    let now = state.clock.now();
     let claims = match state.identity.validate_ra_token(&realm, &token_str, now) {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {

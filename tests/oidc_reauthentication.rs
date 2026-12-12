@@ -91,6 +91,7 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
+        Arc::clone(&clock),
     );
     Rig {
         ui: web::router(state),
@@ -157,13 +158,8 @@ fn seed_realm(identity: &dyn IdentityEngine) -> (RealmId, String, OAuthClient) {
 }
 
 fn unix_secs() -> i64 {
-    i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_secs(),
-    )
-    .expect("seconds fit in i64")
+    i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default())
+        .expect("seconds fit in i64")
 }
 
 async fn sign_in_at(browser: &mut Browser, login_url: &str) -> Response {

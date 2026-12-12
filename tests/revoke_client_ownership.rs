@@ -3,6 +3,7 @@ mod common;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
     AccessTokenAuthorization, ClientCredentialsRequest, ClientTrustLevel, CreateRealmRequest,
@@ -726,13 +727,8 @@ fn register_pkjwt(h: &common::TestHarness, realm: &RealmId) -> (ClientId, Signin
 }
 
 fn assertion(env: &Env, key: &SigningKey, client_id: &ClientId) -> String {
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_secs(),
-    )
-    .expect("secs");
+    let now = i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default())
+        .expect("secs");
     let issuer = env.h.identity().oidc_discovery().issuer;
     key.issue_assertion_jwt(&JwtAssertionClaims {
         iss: client_id.as_uuid().to_string(),

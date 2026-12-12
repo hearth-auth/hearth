@@ -65,9 +65,14 @@ impl Rig {
             )
         });
         router(Arc::new(
-            AppState::new(self.h.identity_arc(), self.h.rbac_arc(), self.h.audit_arc())
-                .with_email(email)
-                .with_public_base_url(BASE_URL),
+            AppState::new(
+                self.h.identity_arc(),
+                self.h.rbac_arc(),
+                self.h.audit_arc(),
+                self.h.clock_arc(),
+            )
+            .with_email(email)
+            .with_public_base_url(BASE_URL),
         ))
     }
 

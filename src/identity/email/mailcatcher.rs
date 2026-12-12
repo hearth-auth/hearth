@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use crate::core::Timestamp;
+use crate::core::{Clock, Timestamp};
 
 use super::{reject_crlf, EmailError, EmailMessage, EmailSender};
 
@@ -74,11 +74,12 @@ impl std::fmt::Debug for MailcatcherState {
 #[derive(Clone, Debug)]
 pub struct MailcatcherSender {
     state: Arc<MailcatcherState>,
+    clock: Arc<dyn Clock>,
 }
 
 impl MailcatcherSender {
-    pub fn new(state: Arc<MailcatcherState>) -> Self {
-        Self { state }
+    pub fn new(state: Arc<MailcatcherState>, clock: Arc<dyn Clock>) -> Self {
+        Self { state, clock }
     }
 
     pub fn state(&self) -> &Arc<MailcatcherState> {
@@ -92,7 +93,7 @@ impl EmailSender for MailcatcherSender {
 
         let email = CapturedEmail {
             id: uuid::Uuid::new_v4(),
-            received_at: Timestamp::now(),
+            received_at: self.clock.now(),
             to: message.to.clone(),
             subject: message.subject.clone(),
             html_body: message.html_body.clone(),
@@ -161,7 +162,7 @@ mod tests {
     #[test]
     fn send_stores_email_in_inbox() {
         let state = Arc::new(MailcatcherState::new("test-password".to_string()));
-        let sender = MailcatcherSender::new(Arc::clone(&state));
+        let sender = MailcatcherSender::new(Arc::clone(&state), Arc::new(crate::core::SystemClock));
 
         sender
             .send(&EmailMessage {
@@ -187,7 +188,7 @@ mod tests {
     #[test]
     fn ring_buffer_evicts_oldest_at_cap() {
         let state = Arc::new(MailcatcherState::new("test-password".to_string()));
-        let sender = MailcatcherSender::new(Arc::clone(&state));
+        let sender = MailcatcherSender::new(Arc::clone(&state), Arc::new(crate::core::SystemClock));
 
         for i in 0..=50u32 {
             sender
@@ -287,7 +288,7 @@ mod tests {
     #[test]
     fn send_rejects_crlf_in_recipient() {
         let state = Arc::new(MailcatcherState::new("pw".to_string()));
-        let sender = MailcatcherSender::new(state);
+        let sender = MailcatcherSender::new(state, Arc::new(crate::core::SystemClock));
         let result = sender.send(&EmailMessage {
             to: "alice@x.com\r\nBcc: evil@x.com".to_string(),
             subject: "Test".to_string(),

@@ -142,6 +142,7 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);
@@ -1504,6 +1505,7 @@ fn build_admin_rig() -> AdminRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);

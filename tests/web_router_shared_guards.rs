@@ -83,6 +83,7 @@ fn app(tune: impl FnOnce(AppState) -> AppState) -> axum::Router {
         onboarding,
         CookieSecret::random(),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
 
@@ -90,6 +91,7 @@ fn app(tune: impl FnOnce(AppState) -> AppState) -> axum::Router {
         Arc::clone(&identity),
         Arc::clone(&rbac),
         Arc::clone(&audit),
+        Arc::clone(&clock),
     ));
 
     router_with(Arc::new(app_state), web::router(web_state))

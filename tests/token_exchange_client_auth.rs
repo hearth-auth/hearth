@@ -100,7 +100,12 @@ async fn m2_01_token_exchange_without_client_auth_is_rejected() {
     let (realm_id, client_id, _secret, user_id) = setup_realm_and_client(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = serde_json::json!({
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -143,7 +148,12 @@ async fn m2_02_token_exchange_with_wrong_secret_is_rejected() {
     let (realm_id, client_id, _correct_secret, user_id) = setup_realm_and_client(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = serde_json::json!({
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -179,7 +189,12 @@ async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
     let (realm_id, client_id, secret, user_id) = setup_realm_and_client(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let body = serde_json::json!({
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -237,7 +252,12 @@ async fn m2_04_token_exchange_via_basic_auth_succeeds() {
     let (realm_id, client_id, secret, user_id) = setup_realm_and_client(&h).await;
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
 
     let credentials = format!("{client_id}:{secret}");
     let basic_auth = format!(

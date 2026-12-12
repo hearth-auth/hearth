@@ -2,6 +2,7 @@ mod common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
     AuthorizationRequest, ClientCredentialsRequest, ClientTrustLevel, CodeChallengeMethod,
@@ -20,10 +21,7 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time")
-        .as_secs() as i64
+    SystemClock.now().as_secs()
 }
 
 fn token_endpoint_aud(harness: &common::TestHarness, realm: &hearth::core::RealmId) -> String {
@@ -783,7 +781,7 @@ mod jwks_only_client {
 
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
-    use hearth::core::{ClientId, RealmId};
+    use hearth::core::{ClientId, Clock, RealmId, SystemClock};
     use hearth::identity::{
         AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
         CreateUserRequest, RegisterClientRequest,
@@ -907,13 +905,8 @@ mod jwks_only_client {
     }
 
     fn now_secs() -> i64 {
-        i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("test setup")
-                .as_secs(),
-        )
-        .expect("test setup")
+        i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default())
+            .expect("test setup")
     }
 
     struct Env {

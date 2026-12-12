@@ -1,6 +1,7 @@
 mod common;
 
 use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     mcp::{intersect_scopes, intersect_three, is_mcp_scope, validate_mcp_scope_string},
     tokens::{decode_claims_unverified, ActClaim},
@@ -299,11 +300,7 @@ async fn token_exchange_requires_access_token_type() {
         &user_id.as_uuid().to_string(),
         "hearth",
         "mcp:tools:invoke",
-        (std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("test setup failed")
-            .as_secs() as i64)
-            + 900,
+        (SystemClock.now().as_secs()) + 900,
         0,
         &realm_id.to_string(),
     );
@@ -347,10 +344,7 @@ async fn token_exchange_rejects_expired_subject_token() {
     let user_id = make_user(identity, &realm_id);
     let client_id = make_exchange_client(identity, &realm_id);
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("test setup failed")
-        .as_secs() as i64;
+    let now = SystemClock.now().as_secs();
     let subject_token = build_mock_jwt(
         &user_id.as_uuid().to_string(),
         "hearth",
@@ -654,10 +648,7 @@ async fn token_exchange_lifetime_bounded_by_subject() {
 
     let subject_token = make_subject_token(identity, &realm_id, &user_id, "mcp:tools:invoke");
     let subject_claims = decode_claims_unverified(&subject_token).expect("decode subject claims");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("test setup failed")
-        .as_secs() as i64;
+    let now_secs = SystemClock.now().as_secs();
     let subject_remaining = subject_claims.exp - now_secs;
 
     let request = Rfc8693Request {
@@ -1000,10 +991,7 @@ async fn token_exchange_rejects_forged_subject_token_bogus_signature() {
     let user_id = make_user(identity, &realm_id);
     let client_id = make_exchange_client(identity, &realm_id);
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("test setup failed")
-        .as_secs() as i64;
+    let now = SystemClock.now().as_secs();
 
     let forged = build_mock_jwt(
         &user_id.as_uuid().to_string(),

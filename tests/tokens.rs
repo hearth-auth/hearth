@@ -704,6 +704,7 @@ mod http_client_auth {
             harness.identity_arc(),
             harness.rbac_arc(),
             harness.audit_arc(),
+            harness.clock_arc(),
         ));
         router(state)
     }

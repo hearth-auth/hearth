@@ -148,6 +148,7 @@ fn build_rig() -> Rig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email_service(Arc::clone(&mail) as _)),
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
 
@@ -258,11 +259,7 @@ fn ra_cookie_value(resp: &axum::response::Response) -> Option<String> {
 
 fn forged_ra_token(realm: &RealmId) -> String {
     let header = BASE64URL_NOPAD.encode(br#"{"alg":"EdDSA","typ":"ra+jwt"}"#);
-    let exp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        + 900;
+    let exp = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default() + 900;
     let claims = serde_json::json!({
         "sub": uuid::Uuid::new_v4().to_string(),
         "realm": realm.as_uuid().to_string(),

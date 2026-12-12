@@ -36,6 +36,7 @@ struct Engines {
     identity: Arc<EmbeddedIdentityEngine>,
     rbac: Arc<EmbeddedRbacEngine>,
     audit: Arc<EmbeddedAuditEngine>,
+    clock: Arc<dyn Clock>,
 }
 
 fn open(data_dir: &Path) -> Engines {
@@ -62,7 +63,7 @@ fn open(data_dir: &Path) -> Engines {
     let identity = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             storage,
-            clock,
+            Arc::clone(&clock),
             IdentityConfig {
                 credential: CredentialConfig::fast_for_testing(),
                 key_encryption_key: Some(kek()),
@@ -77,6 +78,7 @@ fn open(data_dir: &Path) -> Engines {
         identity,
         rbac,
         audit,
+        clock,
     }
 }
 
@@ -156,6 +158,7 @@ fn admin_realms_status(e: &Engines, token: &str) -> StatusCode {
         Arc::clone(&e.identity) as Arc<dyn IdentityEngine>,
         Arc::clone(&e.rbac) as Arc<dyn RbacEngine>,
         Arc::clone(&e.audit) as Arc<dyn AuditEngine>,
+        Arc::clone(&e.clock),
     ));
     let app = hearth::protocol::http::router(state);
     let mut req = Request::builder()

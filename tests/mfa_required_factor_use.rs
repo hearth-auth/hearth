@@ -1,7 +1,6 @@
 mod common;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityError, MfaProof, RealmConfig,
     SessionContext,
@@ -28,10 +27,7 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 async fn mfa_realm_and_user(

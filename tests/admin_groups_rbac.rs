@@ -79,6 +79,7 @@ async fn send(
         c.h.identity_arc(),
         c.h.rbac_arc(),
         c.h.audit_arc(),
+        c.h.clock_arc(),
     )));
     let mut req = Request::builder()
         .method(method)

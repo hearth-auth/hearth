@@ -9,6 +9,7 @@ use hearth::backup::{
     decrypt_archive, encrypt_archive, BackupArchive, BackupExporter, BackupImporter,
     BackupManifest, ExportOptions, ImportOptions, RestoreMode, SnapshotExporter,
 };
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
 
 fn make_exporter(h: &common::TestHarness) -> SnapshotExporter {
@@ -124,7 +125,7 @@ fn export_realm_to_file(
     let passphrase = test_passphrase();
     let (wrapped_dek_b64, wrapping_params) =
         BackupExporter::wrap_dek(&dek, &passphrase).expect("wrap DEK");
-    let mut manifest = BackupManifest::new(vec![realm_manifest]);
+    let mut manifest = BackupManifest::new(vec![realm_manifest], SystemClock.now());
     manifest.sections_encrypted = true;
     manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
     manifest.dek_wrapping_params = Some(wrapping_params);
@@ -1235,7 +1236,7 @@ fn export_realm_keep_dek(
         .expect("export realm");
     let (wrapped_dek_b64, wrapping_params) =
         BackupExporter::wrap_dek(&dek, &test_passphrase()).expect("wrap DEK");
-    let mut manifest = BackupManifest::new(vec![realm_manifest]);
+    let mut manifest = BackupManifest::new(vec![realm_manifest], SystemClock.now());
     manifest.sections_encrypted = true;
     manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
     manifest.dek_wrapping_params = Some(wrapping_params);
@@ -1409,10 +1410,7 @@ async fn restore_carries_totp_factor() {
         .identity()
         .enroll_totp(&realm_a, user_a.id())
         .expect("enroll totp");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
+    let now_secs = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     let enroll_code = compute_totp_code(&enrollment.secret_base32, now_secs);
     src.identity()
         .verify_totp_enrollment(&realm_a, user_a.id(), &enroll_code)
@@ -3399,7 +3397,6 @@ fn mint_update_ra_token(
 
 #[tokio::test]
 async fn restore_keeps_required_action_generations() {
-    use hearth::core::Timestamp;
     use hearth::identity::ra_token::RaTokenError;
 
     let src = common::TestHarness::in_process()
@@ -3413,15 +3410,7 @@ async fn restore_keeps_required_action_generations() {
         .expect("seeded user")
         .id()
         .clone();
-    let now = Timestamp::from_micros(
-        i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_micros(),
-        )
-        .expect("micros"),
-    );
+    let now = SystemClock.now();
     let mint = |h: &common::TestHarness| mint_update_ra_token(h, &realm, &user, now);
     let revoked = mint(&src);
     src.identity()
@@ -3490,15 +3479,7 @@ async fn restore_keeps_ended_required_action_flows() {
         .expect("seeded user")
         .id()
         .clone();
-    let now = Timestamp::from_micros(
-        i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_micros(),
-        )
-        .expect("micros"),
-    );
+    let now = SystemClock.now();
     let ra_expires = Timestamp::from_micros(now.as_micros() + 600 * 1_000_000);
 
     let update_ra_token = mint_update_ra_token(&src, &realm, &user, now);

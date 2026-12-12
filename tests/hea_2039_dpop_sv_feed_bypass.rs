@@ -8,6 +8,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, RealmConfig,
     RegisterClientRequest, SessionVersionConfig, TokenExchangeRequest,
@@ -65,10 +66,7 @@ impl DPopKey {
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     let jwk = key.public_jwk_json();
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});
-    let iat = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let iat = SystemClock.now().as_secs();
     let jti = uuid::Uuid::new_v4().to_string();
     let ath_bytes = ring::digest::digest(&ring::digest::SHA256, access_token.as_bytes());
     let ath = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ath_bytes.as_ref());
@@ -229,6 +227,7 @@ fn app(f: &Fixture) -> axum::Router {
         f.harness.identity_arc(),
         f.harness.rbac_arc(),
         f.harness.audit_arc(),
+        f.harness.clock_arc(),
     )))
 }
 

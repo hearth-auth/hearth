@@ -1,6 +1,7 @@
 #[path = "common/poll.rs"]
 mod poll;
 
+use hearth::core::{Clock, SystemClock};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -540,11 +541,8 @@ async fn cli_app_create_against_running_server() {
 fn write_temp_config(tag: &str, content: &str) -> std::path::PathBuf {
     let mut path = std::env::temp_dir();
     let pid = std::process::id();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    path.push(format!("hearth-cli-{tag}-{pid}-{nanos}.yaml"));
+    let unique = uuid::Uuid::new_v4().simple();
+    path.push(format!("hearth-cli-{tag}-{pid}-{unique}.yaml"));
     std::fs::write(&path, content).expect("write temp config");
     path
 }
@@ -779,7 +777,10 @@ security:
 fn write_empty_archive(path: &std::path::Path) {
     let writer = hearth::backup::BackupArchive::create(path).expect("create archive");
     writer
-        .finish(hearth::backup::BackupManifest::new(vec![]))
+        .finish(hearth::backup::BackupManifest::new(
+            vec![],
+            SystemClock.now(),
+        ))
         .expect("finish archive");
 }
 
@@ -1013,7 +1014,10 @@ fn backup_restore_refuses_skip_verify_when_the_signature_is_checked() {
         .add_file("realms/ghost/users.ndjson", b"{\"id\":\"original\"}\n")
         .expect("add member");
     writer
-        .finish(hearth::backup::BackupManifest::new(vec![]))
+        .finish(hearth::backup::BackupManifest::new(
+            vec![],
+            SystemClock.now(),
+        ))
         .expect("finish archive");
     let (key, _) = hearth::backup::BackupSigningKey::generate().expect("generate");
     hearth::backup::sign_archive(&archive, &archive, &key).expect("sign");

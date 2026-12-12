@@ -1,3 +1,4 @@
+use crate::core::Timestamp;
 use crate::identity::federation::types::{ExternalIdentity, IdpKind, StateBag};
 use crate::identity::IdentityError;
 
@@ -17,7 +18,12 @@ pub trait IdpConnector: Send + Sync {
 
     fn begin(&self, state: &StateBag) -> Result<AuthorizeUrl, IdentityError>;
 
-    fn exchange(&self, code: &str, state: &StateBag) -> Result<ExternalIdentity, IdentityError>;
+    fn exchange(
+        &self,
+        code: &str,
+        state: &StateBag,
+        now: Timestamp,
+    ) -> Result<ExternalIdentity, IdentityError>;
 }
 
 #[cfg(test)]
@@ -48,6 +54,7 @@ mod tests {
                 &self,
                 _code: &str,
                 _state: &StateBag,
+                _now: Timestamp,
             ) -> Result<ExternalIdentity, IdentityError> {
                 unreachable!()
             }

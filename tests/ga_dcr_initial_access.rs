@@ -89,6 +89,7 @@ async fn register(e: &Env, realm_route: bool, bearer: &str) -> StatusCode {
         e.h.identity_arc(),
         e.h.rbac_arc(),
         e.h.audit_arc(),
+        e.h.clock_arc(),
     ));
     let mut builder = Request::builder()
         .method("POST")

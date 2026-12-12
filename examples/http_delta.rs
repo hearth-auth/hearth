@@ -233,6 +233,7 @@ struct Fixture {
     engine: Arc<EmbeddedIdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
     audit: Arc<dyn AuditEngine>,
+    clock: Arc<dyn Clock>,
     realm: RealmId,
     realm_name: String,
     warm_tokens: Vec<String>,
@@ -283,7 +284,7 @@ impl Fixture {
 
         let engine = Arc::new(EmbeddedIdentityEngine::with_rbac(
             storage,
-            clock,
+            Arc::clone(&clock),
             IdentityConfig {
                 credential,
                 ..IdentityConfig::default()
@@ -374,6 +375,7 @@ impl Fixture {
         let fixture = Self {
             engine,
             rbac: rbac_handle,
+            clock,
             audit,
             realm,
             realm_name,
@@ -489,6 +491,7 @@ impl Fixture {
                 Arc::clone(&self.engine) as Arc<dyn IdentityEngine>,
                 Arc::clone(&self.rbac),
                 Arc::clone(&self.audit),
+                Arc::clone(&self.clock),
             )
             .with_request_shaper(Arc::new(hearth::abuse::shaper::RequestShaper::disabled()))
             .with_rate_limiters_disabled(true),
@@ -516,6 +519,7 @@ impl Fixture {
             onboarding,
             CookieSecret::from_bytes([9u8; 32]),
             None,
+            Arc::clone(&self.clock),
         )
         .with_dev_mode(true);
         let web_router = hearth::protocol::web::router(web_state);

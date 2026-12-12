@@ -26,6 +26,7 @@ use tower::ServiceExt as _;
 
 use super::browser::Browser;
 use super::common;
+use hearth::core::{Clock, SystemClock};
 
 pub const PASSWORD: &str = "invariant-registry-password-1";
 pub const CALLBACK: &str = "https://app.example.com/cb";
@@ -278,15 +279,21 @@ pub async fn fixture() -> Fx {
             onboarding,
             CookieSecret::from_bytes(COOKIE_SECRET),
             Some(email),
+            h.clock_arc(),
         )
         .with_dev_mode(false)
         .with_federation_http(Arc::clone(&upstream) as Arc<dyn FederationHttpTransport>),
     );
     let rest = hearth::protocol::http::router(Arc::new(
-        hearth::protocol::http::AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc())
-            .with_agent_identity(true)
-            .with_agent_approval(true)
-            .with_agent_advanced(true),
+        hearth::protocol::http::AppState::new_dev(
+            h.identity_arc(),
+            h.rbac_arc(),
+            h.audit_arc(),
+            h.clock_arc(),
+        )
+        .with_agent_identity(true)
+        .with_agent_approval(true)
+        .with_agent_advanced(true),
     ));
     Fx {
         h,
@@ -618,10 +625,7 @@ pub fn totp(secret_base32: &str, unix_secs: u64) -> String {
 }
 
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 pub fn six_digit_code(text: &str) -> String {

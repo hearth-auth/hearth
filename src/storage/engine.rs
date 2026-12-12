@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use fs2::FileExt as _;
 
-use crate::core::{EpochCell, RealmId};
+use crate::core::{Clock, EpochCell, RealmId, SystemClock};
 use crate::storage::encryption;
 use crate::storage::error::StorageError;
 use crate::storage::fs::{Fs, RealFs};
@@ -63,6 +63,7 @@ pub struct StorageConfig {
     pub compaction: CompactionConfig,
     pub dev_mode: bool,
     pub block_cache_bytes: usize,
+    pub clock: Arc<dyn Clock>,
 }
 
 pub const DEFAULT_BLOCK_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -103,6 +104,7 @@ impl StorageConfig {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: DEFAULT_BLOCK_CACHE_BYTES,
+            clock: Arc::new(SystemClock),
         }
     }
 
@@ -132,6 +134,7 @@ impl StorageConfig {
             compaction: CompactionConfig::default(),
             dev_mode: false,
             block_cache_bytes: DEFAULT_BLOCK_CACHE_BYTES,
+            clock: Arc::new(SystemClock),
         }
     }
 
@@ -175,6 +178,7 @@ impl StorageConfig {
             },
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         }
     }
 }
@@ -198,6 +202,7 @@ pub struct EmbeddedStorageEngine {
     compaction_records_written: Arc<std::sync::atomic::AtomicU64>,
     block_cache: Arc<crate::storage::block_cache::BlockCache>,
     allow_missing_keks: bool,
+    clock: Arc<dyn Clock>,
     #[cfg(feature = "test-hooks")]
     post_ack_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(feature = "test-hooks")]
@@ -510,6 +515,7 @@ impl EmbeddedStorageEngine {
             compaction_records_written: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             block_cache,
             allow_missing_keks: config.allow_missing_keks,
+            clock: config.clock,
             #[cfg(feature = "test-hooks")]
             post_ack_hook: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
@@ -720,6 +726,10 @@ impl EmbeddedStorageEngine {
     }
 
     #[must_use]
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
     }
@@ -861,6 +871,7 @@ impl EmbeddedStorageEngine {
             crate::metrics::CompactionKindLabel::Full,
             result.as_ref().map(|merged| *merged).map_err(|_| ()),
             started.elapsed(),
+            self.clock.now(),
         );
         result
     }
@@ -975,6 +986,7 @@ impl EmbeddedStorageEngine {
             crate::metrics::CompactionKindLabel::Partial,
             result.as_ref().map(|merged| *merged).map_err(|_| ()),
             started.elapsed(),
+            self.clock.now(),
         );
         result
     }
@@ -1241,7 +1253,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .start_timer();
 
         let entry = WalEntry {
-            timestamp: crate::core::Timestamp::now(),
+            timestamp: self.clock.now(),
             realm_id: realm_id.clone(),
             operation: WalOperation::Put,
             key: key.to_vec(),
@@ -1283,7 +1295,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .start_timer();
 
         let entry = WalEntry {
-            timestamp: crate::core::Timestamp::now(),
+            timestamp: self.clock.now(),
             realm_id: realm_id.clone(),
             operation: WalOperation::Delete,
             key: key.to_vec(),
@@ -1342,7 +1354,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .collect();
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
-            timestamp: crate::core::Timestamp::now(),
+            timestamp: self.clock.now(),
             realm_id: realm_id.clone(),
             operation: WalOperation::Batch,
             key: Vec::new(),
@@ -1395,7 +1407,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .collect();
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
-            timestamp: crate::core::Timestamp::now(),
+            timestamp: self.clock.now(),
             realm_id: realm_id.clone(),
             operation: WalOperation::Batch,
             key: Vec::new(),
@@ -1533,7 +1545,7 @@ impl StorageEngine for EmbeddedStorageEngine {
 
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
-            timestamp: crate::core::Timestamp::now(),
+            timestamp: self.clock.now(),
             realm_id: realm_id.clone(),
             operation: WalOperation::Batch,
             key: Vec::new(),
@@ -2648,6 +2660,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
         let engine = EmbeddedStorageEngine::open(config).expect("open");
 
@@ -2701,6 +2714,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
         let engine = std::sync::Arc::new(EmbeddedStorageEngine::open(config).expect("open"));
 
@@ -2848,6 +2862,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
         let engine = Arc::new(EmbeddedStorageEngine::open(config).expect("open"));
         let realm = RealmId::generate();
@@ -3006,6 +3021,7 @@ mod tests {
                 compaction: CompactionConfig::default(),
                 dev_mode: true,
                 block_cache_bytes: 4 * 1024 * 1024,
+                clock: Arc::new(SystemClock),
             };
             let engine = EmbeddedStorageEngine::open(config).expect("open");
 
@@ -3035,6 +3051,7 @@ mod tests {
                 compaction: CompactionConfig::default(),
                 dev_mode: true,
                 block_cache_bytes: 4 * 1024 * 1024,
+                clock: Arc::new(SystemClock),
             };
             let engine = EmbeddedStorageEngine::open(config).expect("reopen");
 
@@ -3119,6 +3136,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
         let engine = EmbeddedStorageEngine::open(config).expect("open");
 
@@ -3195,6 +3213,7 @@ mod tests {
                 compaction: CompactionConfig::default(),
                 dev_mode: true,
                 block_cache_bytes: 4 * 1024 * 1024,
+                clock: Arc::new(SystemClock),
             };
             let engine = EmbeddedStorageEngine::open(config).expect("open");
             for i in 0u32..5 {
@@ -3219,6 +3238,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
         let result = EmbeddedStorageEngine::open(config);
         assert!(
@@ -3252,6 +3272,7 @@ mod tests {
                 compaction: CompactionConfig::default(),
                 dev_mode: true,
                 block_cache_bytes: 4 * 1024 * 1024,
+                clock: Arc::new(SystemClock),
             };
             let engine = EmbeddedStorageEngine::open(config).expect("open");
             for i in 0u32..5 {
@@ -3276,6 +3297,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
         let engine = EmbeddedStorageEngine::open(config).expect("open with allow_missing_keks");
         for i in 0u32..5 {
@@ -4309,6 +4331,7 @@ mod tests {
             compaction: CompactionConfig::default(),
             dev_mode: true,
             block_cache_bytes: 4 * 1024 * 1024,
+            clock: Arc::new(SystemClock),
         };
 
         {

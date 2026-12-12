@@ -35,7 +35,12 @@ async fn open_dcr_realm(h: &common::TestHarness) -> (Realm, RealmId) {
         })
         .unwrap();
     let realm_id = realm.id().clone();
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     (Realm { state, name }, realm_id)
 }
 

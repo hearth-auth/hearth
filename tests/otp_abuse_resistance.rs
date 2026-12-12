@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, EmailBranding, EmailError,
     EmailMessage, EmailSender, EmailService, IdentityError, RealmConfig, RegistrationPolicy,
@@ -69,10 +70,7 @@ fn password() -> String {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn create_realm(h: &common::TestHarness, config: RealmConfig) -> (RealmId, String) {
@@ -142,6 +140,7 @@ fn build_web_app(h: &common::TestHarness, email: Arc<EmailService>) -> axum::Rou
         onboarding,
         CookieSecret::from_bytes([5u8; 32]),
         Some(email),
+        h.clock_arc(),
     )
     .with_dev_mode(true);
     web::router(state)
@@ -335,7 +334,8 @@ async fn otp_failures_across_codes_spend_one_per_user_budget() {
 fn rest_app(h: &common::TestHarness, email: Arc<EmailService>) -> axum::Router {
     use hearth::protocol::http::{router, AppState};
     router(Arc::new(
-        AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc()).with_email(Some(email)),
+        AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_email(Some(email)),
     ))
 }
 

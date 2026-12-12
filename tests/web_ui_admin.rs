@@ -190,6 +190,7 @@ fn build_rig() -> TestRig {
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
         None,
+        Arc::clone(&clock),
     )
     .with_dev_mode(true);
     let app = web::router(state);
@@ -2290,8 +2291,8 @@ async fn get_body(rig: &TestRig, cookie: &str, uri: &str) -> String {
 async fn admin_sessions_list_pages_newest_first_with_a_cursor() {
     let rig = build_rig();
     let cookie = admin_cookie(&rig, "csrf-sessions-847");
-    let start = hearth::core::Timestamp::now();
-    while hearth::core::Timestamp::now() <= start {
+    let start = SystemClock.now();
+    while SystemClock.now() <= start {
         std::hint::spin_loop();
     }
     let mut created = Vec::new();

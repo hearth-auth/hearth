@@ -12,6 +12,7 @@ async fn non_dev_app(harness: &common::TestHarness) -> axum::Router {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     router(state)
 }
@@ -21,6 +22,7 @@ async fn dev_app(harness: &common::TestHarness) -> axum::Router {
         harness.identity_arc(),
         harness.rbac_arc(),
         harness.audit_arc(),
+        harness.clock_arc(),
     ));
     router(state)
 }

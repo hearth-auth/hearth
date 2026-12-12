@@ -10,6 +10,7 @@ use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::RealmId;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityError, MfaProof, RealmConfig,
     RegistrationOptions, SessionContext, UpdateUserRequest, User, UserStatus,
@@ -90,10 +91,7 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("epoch")
-        .as_secs()
+    u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()
 }
 
 fn enrol_totp(h: &common::TestHarness, realm: &RealmId, user: &User) {
@@ -176,6 +174,7 @@ fn build_web_app(h: &common::TestHarness) -> axum::Router {
         onboarding,
         CookieSecret::from_bytes([9u8; 32]),
         Some(email),
+        h.clock_arc(),
     )
     .with_dev_mode(true);
     web::router(state)
@@ -534,6 +533,7 @@ async fn magic_link_grant(
         h.identity_arc(),
         h.rbac_arc(),
         h.audit_arc(),
+        h.clock_arc(),
     )));
     let body = serde_json::json!({
         "grant_type": "urn:hearth:grant-type:magic-link",

@@ -151,11 +151,7 @@ fn extract_bearer_token(headers: &HeaderMap) -> Result<String, ScimError> {
 }
 
 fn check_scim_rate_limit(state: &AppState, realm_id: &RealmId) -> Result<(), ScimError> {
-    #[allow(clippy::cast_possible_truncation)]
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as i64;
+    let now = state.clock.now().as_micros();
 
     let synthetic_actor = UserId::new(*realm_id.as_uuid());
     match state.admin_rate_limiter.check(&synthetic_actor, now) {

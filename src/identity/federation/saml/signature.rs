@@ -569,11 +569,12 @@ fn strip_leading_zero(bytes: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Clock, SystemClock};
     use crate::identity::tokens::RsaSigningKey;
 
     #[test]
     fn sign_and_verify_roundtrip() {
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
 
         let payload = br#"<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="a1">hello</Assertion>"#;
@@ -584,7 +585,7 @@ mod tests {
 
     #[test]
     fn tampered_payload_rejected() {
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
 
         let payload = br#"<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="a1">hello</Assertion>"#;
@@ -613,7 +614,7 @@ mod tests {
     }
 
     fn signed_assertion() -> (Vec<u8>, String) {
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
         let payload =
             br#"<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="a1">hello</Assertion>"#;
@@ -736,7 +737,7 @@ mod tests {
     fn signed_assertion_with_rewritten_signed_info(
         rewrite: &dyn Fn(&str) -> String,
     ) -> (Vec<u8>, String) {
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
         let payload =
             br#"<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion" ID="a1">hello</Assertion>"#;
@@ -831,7 +832,7 @@ mod tests {
     }
 
     fn sign_over(payload: &[u8], id: &str) -> (Vec<u8>, String) {
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
         let canonical = canonicalize(payload, EnvelopedSignature::Keep).expect("canon");
         let digest_b64 = B64.encode(Sha256::digest(&canonical));
@@ -909,7 +910,7 @@ mod tests {
 
     #[test]
     fn pretty_printed_signature_position_still_verifies() {
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let cert_pem = cert_der_to_pem(key.cert_der());
         let payload = b"<Assertion xmlns=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"a1\">\n  <Subject>alice</Subject>\n</Assertion>";
         let signed =
@@ -928,7 +929,7 @@ mod tests {
     #[test]
     fn sign_element_refuses_an_already_signed_element() {
         let (signed, _) = signed_assertion();
-        let key = RsaSigningKey::generate("hearth-test", 365).expect("key");
+        let key = RsaSigningKey::generate("hearth-test", 365, SystemClock.now()).expect("key");
         let err =
             sign_element(&signed, "a1", &key).expect_err("signing a signed element must fail");
         assert!(
@@ -939,8 +940,16 @@ mod tests {
 
     #[test]
     fn split_pem_certificates_separates_a_bundle() {
-        let a = cert_der_to_pem(RsaSigningKey::generate("a", 365).expect("key").cert_der());
-        let b = cert_der_to_pem(RsaSigningKey::generate("b", 365).expect("key").cert_der());
+        let a = cert_der_to_pem(
+            RsaSigningKey::generate("a", 365, SystemClock.now())
+                .expect("key")
+                .cert_der(),
+        );
+        let b = cert_der_to_pem(
+            RsaSigningKey::generate("b", 365, SystemClock.now())
+                .expect("key")
+                .cert_der(),
+        );
         let parts = split_pem_certificates(&format!("{a}\n{b}"));
         assert_eq!(parts.len(), 2, "{parts:?}");
         for part in &parts {
@@ -953,7 +962,11 @@ mod tests {
     #[test]
     fn verify_with_any_certificate() {
         let (signed, cert_pem) = signed_assertion();
-        let other = cert_der_to_pem(RsaSigningKey::generate("x", 365).expect("key").cert_der());
+        let other = cert_der_to_pem(
+            RsaSigningKey::generate("x", 365, SystemClock.now())
+                .expect("key")
+                .cert_der(),
+        );
         let verified =
             verify_signed_element_with_any(&signed, "Assertion", &[other.as_str(), &cert_pem])
                 .expect("the second certificate verifies");

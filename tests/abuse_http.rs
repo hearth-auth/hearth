@@ -316,6 +316,7 @@ async fn sec33_rest_api_responses_include_minimal_security_headers() {
         Arc::new(identity_engine),
         Arc::new(authz_engine),
         audit_engine,
+        Arc::clone(&clock),
     ));
 
     let resp = router(state)

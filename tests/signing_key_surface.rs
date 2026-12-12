@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
 use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
+use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::reconcile::apply_diff;
@@ -155,7 +156,7 @@ async fn config_driven_rotation_emits_an_audit_event() {
     config.realms = Some(realms);
 
     let old_snap = {
-        let mut snap = ConfigSnapshot::from_config(&config);
+        let mut snap = ConfigSnapshot::from_config(&config, SystemClock.now());
         if let Some(realm_snaps) = snap.realms.as_mut() {
             if let Some(rs) = realm_snaps.get_mut("tenant") {
                 rs.rotate_signing_key = false;

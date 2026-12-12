@@ -103,13 +103,14 @@ impl FederationService {
 
         let code_owned = code.to_string();
         let bag_for_exchange = bag.clone();
-        let identity =
-            tokio::task::spawn_blocking(move || connector.exchange(&code_owned, &bag_for_exchange))
-                .await
-                .map_err(|_| IdentityError::FederationUpstreamError {
-                    provider: "transport".to_string(),
-                    reason: "connector task panicked".to_string(),
-                })??;
+        let identity = tokio::task::spawn_blocking(move || {
+            connector.exchange(&code_owned, &bag_for_exchange, now)
+        })
+        .await
+        .map_err(|_| IdentityError::FederationUpstreamError {
+            provider: "transport".to_string(),
+            reason: "connector task panicked".to_string(),
+        })??;
 
         let outcome = self.resolve_identity(realm_id, identity, link_mode, now)?;
         Ok((bag, outcome))

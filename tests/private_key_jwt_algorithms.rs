@@ -5,6 +5,7 @@ mod common;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, CreateUserRequest, RegisterClientRequest,
     RsaIdTokenSigningKey, SessionContext, TokenIssuanceContext,
@@ -61,13 +62,8 @@ impl Signer {
     }
 
     fn assertion(&self, alg: &str, kid: Option<&str>, client: &ClientId, aud: &str) -> String {
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        )
-        .unwrap();
+        let now =
+            i64::try_from(u64::try_from(SystemClock.now().as_secs()).unwrap_or_default()).unwrap();
         let mut header = serde_json::json!({"alg": alg, "typ": "JWT"});
         if let Some(kid) = kid {
             header["kid"] = serde_json::json!(kid);

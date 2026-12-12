@@ -553,7 +553,7 @@ assert!(session.is_expired(&clock));
 
 **MUST NOT** assert on the iteration order of `HashMap` or `HashSet` without sorting the output first — iteration order is not guaranteed.
 
-**MUST NOT** call `SystemTime::now()` or `Utc::now()` directly in test assertions; use the injected clock instead.
+Clippy refuses `SystemTime::now()` and `OffsetDateTime::now_utc()` everywhere (`clippy.toml`). Tests read the injected `FakeClock`, or `SystemClock` when the real time is the point.
 
 ---
 

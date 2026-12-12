@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
+use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest};
 use hearth::protocol::http::{router, AppState};
 use ring::rand::SystemRandom;
@@ -25,10 +26,7 @@ fn token_endpoint_proof(key: &EcdsaKeyPair, htu: &str, nonce: Option<&str>) -> S
     });
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});
     #[allow(clippy::cast_possible_wrap)]
-    let iat = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let iat = SystemClock.now().as_secs();
     let mut claims = serde_json::json!({
         "htm": "POST", "htu": htu, "iat": iat, "jti": uuid::Uuid::new_v4().to_string(),
     });
@@ -71,7 +69,12 @@ async fn magic_link_grant_answers_bearer_for_its_unbound_tokens() {
         .request_magic_link(&realm, "type@magic.test")
         .expect("mint magic link");
 
-    let state = Arc::new(AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc()));
+    let state = Arc::new(AppState::new(
+        h.identity_arc(),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    ));
     let htu = h.identity().oidc_discovery().token_endpoint;
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();

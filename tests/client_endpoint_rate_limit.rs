@@ -27,7 +27,12 @@ struct Env {
 async fn env() -> Env {
     let h = common::TestHarness::in_process().await.expect("harness");
     let identity = h.identity_arc();
-    let mut state = AppState::new_dev(Arc::clone(&identity), h.rbac_arc(), h.audit_arc());
+    let mut state = AppState::new_dev(
+        Arc::clone(&identity),
+        h.rbac_arc(),
+        h.audit_arc(),
+        h.clock_arc(),
+    );
     state.token_rate_limiter = Arc::new(TokenRateLimiter::with_limit(LIMIT));
     state.par_rate_limiter = Arc::new(TokenRateLimiter::with_limit(LIMIT));
     let app = router(Arc::new(state));

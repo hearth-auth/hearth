@@ -252,6 +252,7 @@ fn build_router() -> axum::Router {
         Arc::new(identity_engine),
         Arc::new(authz_engine),
         audit_engine,
+        Arc::clone(&clock),
     ));
     router(state)
 }
