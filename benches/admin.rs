@@ -1,11 +1,3 @@
-//! Criterion benchmark for the Admin API user listing path (Step 31.4).
-//!
-//! Targets (per `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` § Phase 1 cross-cutting):
-//! - Admin user listing: p50 < 5 ms, p99 < 50 ms per page.
-//!
-//! The benchmark pre-populates a realm with 10,000 users and then
-//! repeatedly pages through them using the public `list_users` API.
-
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, Criterion};
@@ -20,7 +12,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 const USER_COUNT: usize = 10_000;
 const PAGE_SIZE: usize = 100;
 
-/// Sets up an engine with a realm and `USER_COUNT` users.
 fn setup_admin() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId) {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -65,13 +56,9 @@ fn setup_admin() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId) {
     (dir, engine, realm_id)
 }
 
-/// Benchmarks a single page of `list_users` at the middle of the dataset.
-///
-/// We measure a single mid-dataset page so criterion reports per-page latency.
 fn bench_admin_list_users_page(c: &mut Criterion) {
     let (_dir, engine, realm_id) = setup_admin();
 
-    // Use a mid-dataset offset to benchmark a steady-state page read.
     let mid_offset = (USER_COUNT / PAGE_SIZE / 2 * PAGE_SIZE) as u64;
 
     c.bench_function("admin_list_users_page_mid", |b| {
@@ -87,9 +74,6 @@ fn bench_admin_list_users_page(c: &mut Criterion) {
     });
 }
 
-/// Benchmarks the full paginated walk through all `USER_COUNT` users.
-///
-/// Exposes amortized per-page cost across the whole dataset.
 fn bench_admin_list_users_full_walk(c: &mut Criterion) {
     let (_dir, engine, realm_id) = setup_admin();
 

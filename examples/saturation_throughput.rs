@@ -1,86 +1,3 @@
-//! HEA-1875 · C7 — Saturation-throughput benches for VISION §7.2.
-//!
-//! Answers the board's throughput questions for the identity hot path by
-//! driving the **real** engine operations in-process — no HTTP server, no axum,
-//! no tokio, no load generator in the loop — swept across 1/2/4/8/16 OS threads
-//! (reads) and 1/4/16/64/128/256 blocking writers (session_create):
-//!
-//!   * `validate_token`  (hot: token-claims-cache hit; miss: full Ed25519 verify)
-//!   * `session_lookup`  (`get_session`; hot-tier hit vs forced miss)
-//!   * `user_lookup`     (`get_user`;    hot-tier hit vs forced miss)
-//!   * `permission_check`(`RbacEngine::resolve_permissions`, HEA-1770 cache)
-//!   * `session_create`  (`create_session`; WAL-`fsync` write path)
-//!
-//! ## Why read and write ladders differ (HEA-1949)
-//!
-//! Read ops are CPU-bound: scaling throughput tells us about lock contention,
-//! cache sharing, and NUMA effects, so we compare against physical core count.
-//!
-//! `session_create` is **I/O-bound**: each call blocks on one or more WAL
-//! `sync_all` calls.  A thread that is blocked on fsync consumes no CPU, so
-//! oversubscription is correct — not a measurement artifact.  The write sweep
-//! therefore uses a **higher concurrency ladder** ([1,4,16,64,128,256]) to
-//! drive group-commit coalescing past the point where CPU cores are the limit.
-//!
-//! The key engine-owned metric is the **coalescing efficiency**: what fraction
-//! of the device's available fsync budget is turned into committed ops.  The
-//! device fsync rate is recorded as a first-class field so runs on different
-//! hosts are comparable.
-//!
-//! ## Why in-process, not through the Goose/HTTP harness
-//!
-//! The HTTP-driven path is **NOT-MEASURABLE** in this environment: HEA-1871 (C3)
-//! bisected the throughput cliff to the server side, and the HEA-1876 (C8) HTTP
-//! sweep could not seed the corpus without the generator/server co-residency
-//! ceiling voiding the run. Per the HEA-1867 grading rules, *nothing is graded
-//! PASS on a run whose ceiling attribution was the generator*. Driving the engine
-//! operations directly removes the generator entirely: the only quantity under
-//! test is the engine's own per-op cost and how it scales with core count. This
-//! is the honest way to isolate the **engine cost** the VISION §7.2 budgets
-//! (engine target + a 1 ms loopback envelope) are far too coarse to validate.
-//!
-//! ## What "hot-hit" and "forced-miss" mean here
-//!
-//! * `user_lookup` / `session_lookup`: **hot** = the record is resident in the
-//!   hot tier (warmed to convergence past the production `promote_sample_rate`);
-//!   **miss** = a random, never-inserted id, so the read falls through the tier
-//!   and returns `None` — the corpus-size-dependent path.
-//! * `validate_token`: **hot** = the raw-JWT SHA-256 is resident in the
-//!   token-claims cache (pinned to `CLAIMS_CACHE_MAX` slots here), so the
-//!   Ed25519 verify + `serde` parse are skipped; **miss** = a first-touch token
-//!   whose hash is *not* resident, so the call pays the full verify. Post
-//!   HEA-1990 the cache **evicts** on insert rather than no-op'ing at capacity,
-//!   so a small disjoint miss pool would quickly become fully resident and the
-//!   "miss" measurement would silently collapse into hits. To keep it honest the
-//!   miss pool is sized to `MISS_TOKENS` ≫ `CLAIMS_CACHE_MAX`, so the working-set
-//!   reuse distance exceeds the cache and the residual hit rate stays a few
-//!   percent — a true cold-verify cost, not a hidden hit. This per-op verify cost
-//!   is an Ed25519 property and does **not** change with HEA-1990; what the fix
-//!   buys is that a bounded working set no longer decays to an all-miss steady
-//!   state once the first `CLAIMS_CACHE_MAX` distinct tokens have been seen.
-//!   Both paths still run every semantic check and the session-validity
-//!   `get_session`.
-//! * `permission_check` / `session_create` have no meaningful tier-miss beyond
-//!   their own internal cache / the WAL, so they are measured once.
-//!
-//! ## Output
-//!
-//! For read ops: aggregate ops/s and **per-core** ops/s at each thread count,
-//! the fitted **scaling exponent** (slope of `log(agg ops/s)` on `log(threads)`;
-//! 1.0 = perfect linear scaling, 0.0 = fully serialized), whether single-thread
-//! per-core throughput clears the **200 k ops/s/core** VISION §7.2 bar, and a
-//! scales-vs-contends verdict from the 1→16-thread efficiency.
-//!
-//! For `session_create`: aggregate ops/s, fsyncs/write, the T×F/W perfect-
-//! coalescing ceiling (F = device fsync rate, W = WAL records/op = fsyncs/write
-//! at T=1), and the coalescing efficiency (fraction of the ceiling the engine
-//! actually achieves). The device fsync rate is measured directly (N sequential
-//! sync_all calls) and emitted as a first-class JSON field.
-//!
-//! Run:  `cargo run --release --example saturation_throughput`
-
-// Measurement binary: casts are for reporting math on small magnitudes, and the
-// setup/print helpers are intentionally verbose for auditability.
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -106,81 +23,32 @@ use hearth::identity::{
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Thread counts swept for CPU-bound read operations (VISION §7.2 ladder).
 const THREADS: &[usize] = &[1, 2, 4, 8, 16];
 
-/// Thread counts swept for I/O-bound session_create.
-///
-/// Blocked-on-fsync threads consume no CPU, so oversubscription is correct.
-/// This ladder drives group-commit coalescing past the CPU-core ceiling.
 const WRITE_THREADS: &[usize] = &[1, 4, 16, 64, 128, 256];
 
-/// Wall-clock measurement window per (operation, thread-count) cell.
 const MEASURE: Duration = Duration::from_secs(2);
 
-/// Ops between deadline checks for read ops — amortizes `Instant::now()` over
-/// sub-µs reads without materially overshooting the measurement window.
 const BATCH: u64 = 64;
 
-/// Number of sequential sync_all calls used to calibrate the device fsync rate.
 const DEVICE_FSYNC_SAMPLES: u64 = 200;
 
-/// Distinct users seeded (user_lookup pool + token subjects).
 const USERS: usize = 1_000;
 
-/// Warm session pool (session_lookup hot + validate-hot token subjects). Sized
-/// to exactly saturate the token-claims cache (`CLAIMS_CACHE_MAX`) with warm
-/// tokens.
 const SESSIONS: usize = 2_048;
 
-/// Token-claims cache capacity for this fixture (HEA-1990). Pinned to the warm
-/// set size so the hot sweep fills it exactly and the miss sweep (whose pool is
-/// `MISS_TOKENS` ≫ this) exercises a genuine cold-verify cost under the new
-/// evicting cache rather than a saturated no-op cache.
 const CLAIMS_CACHE_MAX: usize = SESSIONS;
 
-/// Dedicated sessions backing the validate-**miss** token pool — kept disjoint
-/// from the warm set. Their sessions are warmed into the hot tier so a miss
-/// pays only the extra verify/parse, not a cold session read.
 const MISS_SESSIONS: usize = 512;
 
-/// Distinct **miss** tokens minted across the `MISS_SESSIONS` sessions
-/// (round-robin; each `issue_tokens` call yields a unique `jti`). Sized well
-/// above `CLAIMS_CACHE_MAX` so that, with the evicting cache (HEA-1990), the
-/// reuse distance exceeds the cache and the residual hit rate stays a few
-/// percent — keeping the "miss" number a true cold-verify cost.
 const MISS_TOKENS: usize = 32_768;
 
-/// Warm passes over a hot pool before measuring — drives promotion past the
-/// production `promote_sample_rate` to convergence.
 const WARM_PASSES: usize = 24;
 
-/// Hot-tier capacity: comfortably larger than every warm working set combined
-/// (user records + email indexes + session records + session indexes) so a
-/// warmed pool stays fully resident across its whole thread sweep.
 const HOT_CAPACITY: usize = 40_000;
 
-/// VISION §7.2 per-core throughput bar.
 const VISION_OPS_PER_CORE: f64 = 200_000.0;
 
-/// T4 aggregate throughput target.
-///
-/// # Task 26.52 — this was 50,000 for 54 days after it stopped being true
-///
-/// The board revised T4 down from 50,000 to 30,000 ops/s on 2026-07-29,
-/// describing 50,000 at the time as "a totally arbitrary number", and
-/// `docs/perf/PUBLISHED_FIGURES.md` §2.1 said so until its removal on 2026-10-10
-/// (<https://github.com/hearth-auth/hearth/blob/3981837a75422969959d23b4324c81a61e0efc2f/docs/perf/PUBLISHED_FIGURES.md>).
-/// This harness kept
-/// the old figure, so every verdict it printed — `t4_met`, `t4_ceiling_met`,
-/// the shortfall in ops/s, and the concurrency `required_for_target` derives
-/// from it — was measured against a bar 67% higher than the one that applies.
-///
-/// The number is a measurement threshold, not a constant of nature: if it
-/// moves again, it moves in `openspec/specs/performance-budgets/spec.md`
-/// ("Durable session creation throughput") first and here second.
-/// A harness that silently disagrees with the document it reports into is
-/// worse than one with no target at all.
 const T4_TARGET_OPS_S: f64 = 30_000.0;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -213,35 +81,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// ───────────────────────────── fixture / setup ─────────────────────────────
-
-/// Everything the operations read from, built once up front.
 struct Fixture {
     engine: EmbeddedIdentityEngine,
-    /// Shared handle to the same RBAC engine wired into `engine`, so the
-    /// permission-check bench can call `resolve_permissions` directly.
     rbac: Arc<dyn RbacEngine>,
-    /// Concrete handle to the storage engine for WAL sync-count access.
     storage: Arc<EmbeddedStorageEngine>,
     realm: RealmId,
     users: Vec<UserId>,
-    /// Warm sessions — `session_lookup` hot pool.
     sessions: Vec<SessionId>,
-    /// Warm access tokens whose hashes fill the claims cache (`validate` hot).
     warm_tokens: Vec<String>,
-    /// Access tokens whose hashes are *not* cached (`validate` miss). Sized
-    /// `MISS_TOKENS` ≫ cache capacity so they stay cold under the evicting cache.
     miss_tokens: Vec<String>,
-    /// Sessions backing `miss_tokens`, warmed into the hot tier so a miss pays
-    /// only the extra verify — not a cold session read.
     miss_token_sessions: Vec<SessionId>,
-    /// Random, never-inserted user ids (`user_lookup` miss).
     miss_user_ids: Vec<UserId>,
-    /// Random, never-inserted session ids (`session_lookup` miss).
     miss_session_ids: Vec<SessionId>,
-    /// Device fsync rate measured directly (fsyncs/s) on the same storage path.
     device_fsyncs_s: f64,
-    /// Kept alive for the lifetime of the run so the data dir is not reaped.
     _tmp: tempfile::TempDir,
 }
 
@@ -250,12 +102,10 @@ impl Fixture {
         let tmp = tempfile::tempdir()?;
         let mut config = StorageConfig::production(
             PathBuf::from(tmp.path()),
-            2 * 1024 * 1024 * 1024, // 2 GiB WAL ceiling — the write bench churns sessions.
-            8 * 1024 * 1024,        // 8 MiB memtable flush.
+            2 * 1024 * 1024 * 1024,
+            8 * 1024 * 1024,
             HOT_CAPACITY,
         );
-        // dev_mode only auto-generates the host key for the temp dir; it does not
-        // relax promote_sample_rate, which stays at the production value.
         config.dev_mode = true;
 
         let storage_engine = Arc::new(EmbeddedStorageEngine::open(config)?);
@@ -275,8 +125,6 @@ impl Fixture {
             clock,
             IdentityConfig {
                 credential: CredentialConfig::fast_for_testing(),
-                // HEA-1990: pin the claims-cache capacity so the hot set fills it
-                // exactly and the (larger) miss pool stays a true cold path.
                 token: TokenConfig {
                     claims_cache_max: CLAIMS_CACHE_MAX,
                     ..TokenConfig::default()
@@ -332,13 +180,8 @@ impl Fixture {
             let session = engine.create_session(&realm, uid, &ctx)?;
             miss_token_sessions.push(session.id().clone());
         }
-        // Mint MISS_TOKENS distinct tokens round-robin across the miss sessions.
-        // Each issue_tokens call yields a fresh `jti`, so every token is distinct
-        // even when it shares a session.
         let mut miss_tokens = Vec::with_capacity(MISS_TOKENS);
         for i in 0..MISS_TOKENS {
-            // Bind the token's subject to the session's owner: session `j` was
-            // created for `users[j % USERS]` above.
             let j = i % MISS_SESSIONS;
             let sid = &miss_token_sessions[j];
             let uid = &users[j % USERS];
@@ -346,7 +189,6 @@ impl Fixture {
             miss_tokens.push(pair.access_token().to_string());
         }
 
-        // Random ids that were never written — guaranteed lookup misses.
         let miss_user_ids: Vec<UserId> = (0..4_096).map(|_| UserId::generate()).collect();
         let miss_session_ids: Vec<SessionId> = (0..4_096).map(|_| SessionId::generate()).collect();
 
@@ -375,15 +217,6 @@ impl Fixture {
         Ok(fixture)
     }
 
-    /// Warms the hot pools and fills the token-claims cache with the warm set.
-    ///
-    /// Filling the cache with the warm tokens (== its `CLAIMS_CACHE_MAX` capacity)
-    /// is what makes the `validate` **hot** measurement a pure cache hit. The
-    /// miss measurement stays honest via pool sizing, not saturation: post
-    /// HEA-1990 the cache evicts on insert, so the miss pool is `MISS_TOKENS` ≫
-    /// capacity and is deliberately *not* pre-validated here — its tokens stay
-    /// cold. Their sessions ARE warmed (via `get_session`) so a miss pays only
-    /// the extra verify/parse relative to a hit, not a cold session read on top.
     fn warm(&self) {
         println!("warming hot tier ({WARM_PASSES} passes) + filling claims cache …\n");
         for _ in 0..WARM_PASSES {
@@ -397,18 +230,11 @@ impl Fixture {
                 let _ = self.engine.get_session(&self.realm, s);
             }
         }
-        // Fill the claims cache with the warm tokens (validate hot). The miss
-        // tokens are intentionally left un-validated so they remain a cold path.
         for t in &self.warm_tokens {
             let _ = self.engine.validate_token(&self.realm, t);
         }
     }
 
-    /// Runs every operation's full thread sweep.
-    ///
-    /// Returns (read/check results, session_create write result).  The write
-    /// result carries extra WAL metrics (fsyncs/write, coalescing ceiling and
-    /// efficiency, p99 latency) and is printed separately.
     fn run_all(&self) -> (Vec<OpResult>, WriteResult) {
         let read_results = vec![
             self.sweep_op("validate_token", "hot", |tid, n| {
@@ -453,7 +279,6 @@ impl Fixture {
         (read_results, write_result)
     }
 
-    /// Runs one read/CPU-bound operation across the core-count ladder.
     fn sweep_op<F>(&self, op: &str, state: &str, body: F) -> OpResult
     where
         F: Fn(usize, u64) + Sync + Send + Copy,
@@ -466,14 +291,7 @@ impl Fixture {
         }
     }
 
-    /// session_create sweep: throughput + fsyncs/write + coalescing analysis +
-    /// p99 latency.
-    ///
-    /// Uses WRITE_THREADS (oversubscribed) rather than THREADS, because blocked-
-    /// on-fsync writers consume no CPU and the interesting metric is group-commit
-    /// coalescing efficiency vs. the device fsync ceiling.
     fn sweep_write_op(&self) -> WriteResult {
-        // First pass: raw measurements.
         let raw: Vec<(usize, u64, f64, f64, f64, CommitPhases)> = WRITE_THREADS
             .iter()
             .map(|&threads| {
@@ -513,11 +331,9 @@ impl Fixture {
             })
             .collect();
 
-        // W = WAL syncs/op at T=1 (no coalescing possible with a single writer).
         let w_per_op = raw.first().map_or(1.0, |r| r.3.max(f64::MIN_POSITIVE));
         let f = self.device_fsyncs_s;
 
-        // Second pass: derive ceiling and coalescing efficiency.
         let write_points: Vec<WritePoint> = raw
             .into_iter()
             .map(
@@ -561,13 +377,6 @@ impl Fixture {
     }
 }
 
-// ──────────────────────── device fsync calibration ─────────────────────────
-
-/// Measures the device's sequential fsync throughput by issuing
-/// `DEVICE_FSYNC_SAMPLES` sync_all calls on a scratch file in `dir`.
-///
-/// Uses the same storage device as the engine so the result is directly
-/// comparable to WAL fsync throughput observed during the write bench.
 fn measure_device_fsyncs_per_sec(dir: &Path) -> std::io::Result<f64> {
     let path = dir.join("_fsync_probe");
     let mut f = std::fs::OpenOptions::new()
@@ -575,7 +384,6 @@ fn measure_device_fsyncs_per_sec(dir: &Path) -> std::io::Result<f64> {
         .write(true)
         .truncate(true)
         .open(&path)?;
-    // Initial write + sync to place the file on disk.
     f.write_all(b"x")?;
     f.sync_all()?;
     let t0 = Instant::now();
@@ -588,9 +396,6 @@ fn measure_device_fsyncs_per_sec(dir: &Path) -> std::io::Result<f64> {
     Ok(DEVICE_FSYNC_SAMPLES as f64 / elapsed.as_secs_f64().max(f64::MIN_POSITIVE))
 }
 
-// ───────────────────────────── measurement core ────────────────────────────
-
-/// One (operation, thread-count) measurement.
 struct Point {
     threads: usize,
     ops: u64,
@@ -599,27 +404,15 @@ struct Point {
     per_core_ops_s: f64,
 }
 
-/// Extended point for the WAL write path, adding fsync and coalescing metrics.
 struct WritePoint {
     point: Point,
-    /// fsyncs / write — < 1.0 demonstrates group-commit batching.
     fsyncs_per_write: f64,
-    /// p99 single-op latency in microseconds (sampled from all threads).
     p99_us: f64,
-    /// T × F / W — the perfect-coalescing throughput ceiling at this concurrency.
     ceiling_ops_s: f64,
-    /// measured ops/s ÷ ceiling — fraction of the device fsync budget captured.
     coalescing_efficiency: f64,
-    /// Group-commit cycle decomposed into its phases (HEA-1959).
     phases: CommitPhases,
 }
 
-/// WAL group-commit phase timings for one cell of the thread ladder.
-///
-/// The commit cycle is `fsync` (device-bound, once per batch) plus serial
-/// CPU/syscall work that scales with batch size (`encrypt`, `write`, `signal`).
-/// Only the latter can be optimised away; reporting the split is what turns
-/// "coalescing efficiency decayed" into an actionable mechanism.
 #[derive(Clone, Copy, Default)]
 struct CommitPhases {
     batches: u64,
@@ -645,10 +438,6 @@ impl CommitPhases {
         }
     }
 
-    /// Mean nanoseconds of serial non-fsync work per committed entry.
-    ///
-    /// This is the quantity HEA-1959 must drive toward zero: it multiplies by
-    /// batch size and lands on the commit cycle alongside the fsync.
     fn serial_ns_per_entry(self) -> f64 {
         if self.entries == 0 {
             return 0.0;
@@ -656,7 +445,6 @@ impl CommitPhases {
         (self.encrypt_ns + self.write_ns + self.signal_ns) as f64 / self.entries as f64
     }
 
-    /// Mean nanoseconds of `sync_data` per batch - the device-bound floor.
     fn fsync_ns_per_batch(self) -> f64 {
         if self.batches == 0 {
             return 0.0;
@@ -665,21 +453,17 @@ impl CommitPhases {
     }
 }
 
-/// One read operation's full sweep across the thread ladder.
 struct OpResult {
     op: String,
     state: String,
     points: Vec<Point>,
 }
 
-/// Write-path result carrying extra WAL metrics alongside throughput.
 struct WriteResult {
     op: String,
     state: String,
     write_points: Vec<WritePoint>,
-    /// Device fsync rate measured directly (fsyncs/s).
     device_fsyncs_s: f64,
-    /// WAL syncs per op at T=1 (= W in the T×F/W ceiling formula).
     w_per_op: f64,
 }
 
@@ -692,7 +476,6 @@ impl OpResult {
         self.points.iter().find(|p| p.threads == threads)
     }
 
-    /// Scaling exponent: slope of `log(agg ops/s)` on `log(threads)`.
     fn scaling_exponent(&self) -> (f64, f64) {
         let xs: Vec<f64> = self
             .points
@@ -707,7 +490,6 @@ impl OpResult {
         linreg(&xs, &ys)
     }
 
-    /// Parallel efficiency at the top of the ladder: per-core@max ÷ per-core@1.
     fn efficiency(&self) -> f64 {
         let base = self.points.first().map_or(0.0, |p| p.per_core_ops_s);
         let top = self.points.last().map_or(0.0, |p| p.per_core_ops_s);
@@ -759,26 +541,21 @@ impl WriteResult {
         }
     }
 
-    /// Concurrency required to reach T4_TARGET_OPS_S with perfect coalescing.
     fn t4_required_concurrency(&self) -> f64 {
         T4_TARGET_OPS_S * self.w_per_op / self.device_fsyncs_s.max(f64::MIN_POSITIVE)
     }
 
-    /// Ceiling ops/s at the top of the write ladder (T = WRITE_THREADS.last()).
     fn top_ceiling_ops_s(&self) -> f64 {
         self.write_points.last().map_or(0.0, |wp| wp.ceiling_ops_s)
     }
 }
 
-/// Runs `body` on `threads` threads for [`MEASURE`], returning aggregate and
-/// per-core throughput. Threads start together on a barrier; each counts its own
-/// completed ops until a shared-shaped deadline.
 fn measure_cell<F>(threads: usize, body: F) -> Point
 where
     F: Fn(usize, u64) + Sync + Send + Copy,
 {
     let barrier = Barrier::new(threads);
-    let start = Instant::now(); // placeholder; real start captured post-barrier
+    let start = Instant::now();
     let (total, elapsed) = thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|tid| {
@@ -822,13 +599,6 @@ where
     }
 }
 
-/// Write-path variant of [`measure_cell`] that additionally collects per-op
-/// latencies (in nanoseconds) across all threads.
-///
-/// Each op is timed individually (no `BATCH` amortisation) so the returned
-/// vec can be sorted to compute percentiles.  Memory cost: each entry is 8 B,
-/// and a 2-second window at the expected ~1k–10k ops/s/thread is O(tens of
-/// thousands) of entries per thread — well within bounds even at T=256.
 fn measure_write_cell<F>(threads: usize, body: F) -> (Point, Vec<u64>)
 where
     F: Fn(usize, u64) + Sync + Send + Copy,
@@ -880,16 +650,11 @@ where
     (point, all_latencies)
 }
 
-/// Spreads keys across threads so no two threads pin the same index in lockstep
-/// (which would flatter shared-cache behaviour) while staying deterministic.
 fn mix(tid: usize, n: u64) -> usize {
     (tid.wrapping_mul(0x9E37_79B9) as u64).wrapping_add(n.wrapping_mul(2_654_435_761)) as usize
 }
 
-// ─────────────────────────────── reporting ─────────────────────────────────
-
 fn print_tables(results: &[OpResult], cores: usize) {
-    // Note: session_create is printed separately by print_write_table.
     for r in results {
         println!("── {} ──", r.label());
         println!("threads | aggregate ops/s | per-core ops/s | scaling eff (vs 1T)");
@@ -948,7 +713,6 @@ fn print_write_table(wr: &WriteResult) {
         "--------+-----------+--------------+-------+---------------+----------------+-------"
     );
     for wp in &wr.write_points {
-        // achieved batch = mean ops coalesced per fsync = 1 / fsyncs_per_write
         let batch = if wp.fsyncs_per_write > 0.0 {
             1.0 / wp.fsyncs_per_write
         } else {
@@ -967,7 +731,6 @@ fn print_write_table(wr: &WriteResult) {
     }
     println!();
 
-    // HEA-1959: decompose the commit cycle. `cycle = fsync + serial x batch`.
     println!("Group-commit cycle decomposition (per batch):");
     println!("threads | batch | fsync us | ns/entry enc | wr | sig | serial us | cycle us | share");
     println!("--------+-------+----------+--------------+----+-----+-----------+----------+------");
@@ -1125,7 +888,6 @@ fn print_summary(results: &[OpResult], wr: &WriteResult) {
             scaling_verdict(slope, r.efficiency()),
         );
     }
-    // session_create write row
     let (slope, _) = wr.scaling_exponent();
     let top_write = wr
         .write_points
@@ -1175,7 +937,6 @@ fn print_summary(results: &[OpResult], wr: &WriteResult) {
     );
 }
 
-/// Scales-vs-contends verdict from the fitted exponent and efficiency.
 fn scaling_verdict(slope: f64, efficiency: f64) -> &'static str {
     if slope >= 0.85 && efficiency >= 0.80 {
         "SCALES (near-linear)"
@@ -1186,7 +947,6 @@ fn scaling_verdict(slope: f64, efficiency: f64) -> &'static str {
     }
 }
 
-/// Least-squares slope and R² of `ys` on `xs`.
 fn linreg(xs: &[f64], ys: &[f64]) -> (f64, f64) {
     let m = xs.len() as f64;
     let mean_x = xs.iter().sum::<f64>() / m;
@@ -1238,7 +998,6 @@ fn emit_json(results: &[OpResult], wr: &WriteResult, cores: usize) {
         })
         .collect();
 
-    // Write result with group-commit + coalescing metrics.
     let (wslope, wr2) = wr.scaling_exponent();
     let wpts: Vec<String> = wr
         .write_points

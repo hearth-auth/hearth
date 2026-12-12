@@ -1,15 +1,3 @@
-//! A node killed at any point of a Raft snapshot install restarts from its
-//! data directory with no operator step (#982).
-//!
-//! Each case kills the installing node with [`FaultFs`] (from one change to
-//! the disk on, nothing more reaches it) after a different number of
-//! changes, from the install's first to past its last. It then restarts the node the
-//! way `hearth serve` does in cluster mode
-//! ([`hearth::cluster::state_machine::open_storage`]). The restarted node
-//! must hold either its rows from before the install or exactly the
-//! snapshot's rows, never a mix of the two (HEA-2132), with the applied
-//! state that goes with them.
-
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
@@ -30,16 +18,12 @@ use hearth::storage::{EmbeddedStorageEngine, RealFs, StorageConfig, StorageEngin
 
 use crate::{FaultFs, RESTORE_MARKER};
 
-/// More rows than one restore batch (4,096), so both phases write several
-/// batches in the shared realm.
 const ROWS: u32 = 5_000;
 
-/// The snapshot directory under the data directory.
 const SNAPSHOT_DIR: &str = "raft-snapshots";
 
 type Rows = BTreeSet<(RealmId, Vec<u8>, Vec<u8>)>;
 
-/// The realm both nodes write, so a mix can happen inside one realm.
 fn shared_realm() -> RealmId {
     RealmId::new(Uuid::from_u128(0xA))
 }
@@ -62,8 +46,6 @@ fn batch(index: u64, realm: &RealmId, prefix: &str, rows: u32) -> Entry<HearthRa
     }
 }
 
-/// Every data row of `engine`, without the state machine's own
-/// applied-state rows (`\0raft:sm:*`), which every node writes for itself.
 fn rows(engine: &dyn StorageEngine) -> Rows {
     let mut out = Rows::new();
     for realm in engine.list_realms().unwrap() {
@@ -76,8 +58,6 @@ fn rows(engine: &dyn StorageEngine) -> Rows {
     out
 }
 
-/// The leader: a store with the shared realm and one of its own, and a
-/// snapshot of it at index 11.
 async fn leader(dir: &Path) -> (HearthStateMachine, Rows) {
     let engine =
         Arc::new(EmbeddedStorageEngine::open(StorageConfig::dev(dir.to_path_buf())).unwrap());
@@ -97,8 +77,6 @@ async fn leader(dir: &Path) -> (HearthStateMachine, Rows) {
     (sm, rows(engine.as_ref()))
 }
 
-/// The installing node, on `fs`: other rows in the shared realm, a realm
-/// the snapshot does not hold, applied up to index 2.
 async fn follower(
     dir: &Path,
     fs: &Arc<FaultFs>,
@@ -121,8 +99,6 @@ async fn follower(
     (engine, sm)
 }
 
-/// Sends the leader's current snapshot to `to` the way openraft does: into
-/// the file `to` opens for receiving, then `shutdown`, which checks it.
 async fn transfer(
     from: &mut HearthStateMachine,
     to: &mut HearthStateMachine,
@@ -146,9 +122,6 @@ async fn transfer(
     }
 }
 
-/// Kills the installing node after 0, 1, 2, … changes to the disk by the
-/// install, until the install finishes before the kill. Every restart must succeed, from
-/// the data directory alone, and serve the old rows or the snapshot's.
 #[tokio::test(flavor = "multi_thread")]
 async fn simulation_a_node_killed_at_any_point_of_a_snapshot_install_restarts() {
     let leader_dir = tempfile::tempdir().unwrap();
@@ -172,7 +145,6 @@ async fn simulation_a_node_killed_at_any_point_of_a_snapshot_install_restarts() 
             fs.config.killed(),
             "after {ops} changes: the install fails exactly when the kill lands inside it"
         );
-        // The process is gone: nothing of it may hold the data directory.
         drop(sm);
         drop(engine);
         if data.join(RESTORE_MARKER).exists() {
@@ -220,10 +192,6 @@ async fn simulation_a_node_killed_at_any_point_of_a_snapshot_install_restarts() 
     );
 }
 
-/// When no file holds the marker's snapshot whole, nothing can finish the
-/// install: the node must still refuse to start rather than serve the torn
-/// store. After a `kill -9` the received file is on disk (the test above);
-/// this is a disk that lost or damaged it.
 #[tokio::test(flavor = "multi_thread")]
 async fn simulation_a_torn_install_without_its_snapshot_file_refuses_to_start() {
     let leader_dir = tempfile::tempdir().unwrap();
@@ -235,7 +203,6 @@ async fn simulation_a_torn_install_without_its_snapshot_file_refuses_to_start() 
         let (engine, mut sm) = follower(&data, &fs).await;
         let received = transfer(&mut leader, &mut sm).await;
         let meta = received.meta.clone();
-        // Killed inside Phase 1: the store is torn.
         fs.config.kill_after_marker_ops(2);
         let installed = sm.install_snapshot(&meta, received.snapshot).await;
         assert!(

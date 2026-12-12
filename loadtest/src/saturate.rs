@@ -1,28 +1,3 @@
-//! Open-loop saturation driver (C4, HEA-1872).
-//!
-//! Drives `N` concurrent TCP connections against a single read-only hot-path
-//! journey, **decoupling connection concurrency from the session-token pool
-//! size**: 10 000 connections can cycle through 1 000 tokens because multiple
-//! connections share tokens. Each connection is a Tokio task in a tight
-//! request/response loop — no Goose overhead per task; only reqwest + tokio
-//! machinery.
-//!
-//! The exit criterion (HEA-1872): a ≥10 000-concurrent-client run whose
-//! `ceiling_attribution` is `server`, not `generator_saturated`. The existing
-//! [`crate::report::Ceiling`] logic drives the verdict — a server-bound run
-//! shows latency breach; a generator-bound run shows elevated errors without a
-//! latency breach. An additional generator CPU% sample augments the verdict when
-//! the CPU exceeds 80%.
-//!
-//! ## OS tuning for high connection counts
-//!
-//! ```text
-//! ulimit -n 16384                # raise file-descriptor limit (per shell)
-//! sysctl net.ipv4.tcp_tw_reuse=1 # allow TIME_WAIT reuse (if needed)
-//! ```
-//!
-//! See the README "Driving high concurrency" section for persistent tuning.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,17 +11,6 @@ use crate::load::{LoadError, LoadParams, Mode, SaturateJourney};
 use crate::report::{self, JourneyRow, LoadReport, RunMetadata, SCHEMA_VERSION};
 use crate::scenarios::LoadContext;
 
-/// Runs the open-loop saturation driver against a seed-handle-backed corpus.
-///
-/// Spawns `params.saturate_connections` Tokio tasks, each maintaining one TCP
-/// connection (a private `reqwest::Client` with `pool_max_idle_per_host=1`).
-/// Requests fire in a tight loop for the configured `run_time`; token selection
-/// round-robins the live-token pool independently from the connection index, so
-/// `N` connections can share `K < N` tokens.
-///
-/// # Errors
-/// Returns [`LoadError::Saturate`] if the reqwest client fails to build, or
-/// [`LoadError::Report`] if the JSON report cannot be written.
 pub async fn run_saturate(
     params: &LoadParams,
     host: &str,
@@ -86,10 +50,6 @@ pub async fn run_saturate(
     let total_requests = Arc::new(AtomicU64::new(0));
     let total_errors = Arc::new(AtomicU64::new(0));
 
-    // One shared client with a large idle-connection pool.  Active connections
-    // are never subject to `pool_max_idle_per_host`; the cap only controls
-    // how many idle connections to keep after responses complete.  At 10 k
-    // concurrent tasks all immediately re-sending, the pool stays hot.
     let client = Arc::new(
         Client::builder()
             .pool_max_idle_per_host(connections.min(4_096))
@@ -111,7 +71,6 @@ pub async fn run_saturate(
         let host = Arc::clone(&host_arc);
 
         task_handles.push(tokio::spawn(async move {
-            // Compute once per task (these don't change between requests).
             let realm_id = ctx.realm_id().to_string();
             let cc_id = ctx.cc_client_id().to_string();
             let cc_secret = ctx.cc_client_secret().to_string();
@@ -121,7 +80,6 @@ pub async fn run_saturate(
                     break;
                 }
 
-                // Owned Strings so they don't borrow across the await point.
                 let token = ctx.live_token_cloned();
 
                 let start = Instant::now();
@@ -180,8 +138,6 @@ pub async fn run_saturate(
     let fail_rate = budget::failure_rate(errs_usize, reqs_usize);
     let budget_opt = budget::budget_for(journey_name);
 
-    // µs-resolution pass verdict — more accurate than the whole-ms rounding
-    // used by the Goose-based modes (e.g. 1.4 ms p99 vs a 1.5 ms budget).
     let pass = budget_opt.map(|b| p99_us <= b.http_p99_us && fail_rate <= budget::MAX_FAILURE_RATE);
 
     let row = JourneyRow {
@@ -208,20 +164,6 @@ pub async fn run_saturate(
     let rows = vec![row];
     let mut summary = report::summarize(&rows, connections, achieved_rps);
 
-    // Resolve ceiling with generator CPU evidence.
-    //
-    // `summarize()` returns `Ceiling::Unknown` when it detects a server latency
-    // breach but has no server-side CPU samples to confirm the server was
-    // actually busy (HEA-1880).  In the saturate mode we have a complementary
-    // measurement: generator CPU%.  When gen_cpu is low the generator is
-    // demonstrably idle, which means the generator is NOT the explanation for
-    // the latency breach — the server is.  Concretely:
-    //
-    //   - gen_cpu < 30% AND ceiling == Unknown  →  Server (generator is idle;
-    //     the bottleneck must be server-side processing or accept-queue depth).
-    //   - gen_cpu > 80% AND ceiling != Server   →  GeneratorSaturated (generator
-    //     is CPU-bound; the breach is a generator artefact).
-    //   - Otherwise: leave ceiling as-is.
     if let Some(cpu) = gen_cpu_pct {
         if cpu < 30.0 && summary.ceiling == report::Ceiling::Unknown {
             summary.ceiling = report::Ceiling::Server;
@@ -265,26 +207,6 @@ pub async fn run_saturate(
     })
 }
 
-// ── HTTP request helpers ─────────────────────────────────────────────────────
-
-/// `POST /introspect {token}` as the confidential client ([`validate_request`])
-/// — returns `true` on HTTP 2xx **whose
-/// body reports `active: true`**.
-///
-/// The status check alone is not enough, and the Goose journey says why in as
-/// many words (`scenarios::journey_validate`): "Introspection returns 200 even
-/// for inactive tokens, so a status check is not enough — the body's `active`
-/// flag is what proves we exercised the live validate path rather than the
-/// reject path." The open-loop driver was checking only the status, so a token
-/// pool that had gone stale (revoked, expired, or minted against a realm that
-/// was re-bootstrapped) would have been measured entirely on the cheaper
-/// reject path and reported as hot-path throughput with a 0% failure rate
-/// (audit 2026-09-21, task 23.14).
-///
-/// The body is already read to return the connection to the pool, so the
-/// substring test below costs no extra I/O and — unlike a full `serde_json`
-/// parse — no meaningful generator CPU, which matters in a driver whose whole
-/// purpose is not to be the bottleneck.
 async fn fire_validate(
     client: &Client,
     host: &str,
@@ -300,20 +222,12 @@ async fn fire_validate(
         Err(_) => false,
         Ok(resp) => {
             let ok = resp.status().is_success();
-            // Consume the body so the TCP connection returns to the pool
-            // promptly for the next request on this task.
             let body = resp.bytes().await.unwrap_or_default();
             ok && introspection_reports_active(&body)
         }
     }
 }
 
-/// Whether an introspection body reports `active: true`.
-///
-/// A substring test rather than a parse: the flag is a bare JSON boolean, the
-/// key is fixed by RFC 7662 §2.2, and this runs once per request in the
-/// open-loop driver's hot loop. Tolerates the whitespace a JSON serialiser may
-/// put around the colon.
 fn introspection_reports_active(body: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(body) else {
         return false;
@@ -326,10 +240,6 @@ fn introspection_reports_active(body: &[u8]) -> bool {
         .is_some_and(|v| v.trim_start().starts_with("true"))
 }
 
-/// Builds the `POST /introspect` request, authenticated as the confidential
-/// client with `client_secret_basic`. `/introspect` refuses a public client
-/// (`{token, client_id}` in the body) with `401` since task 26.43, which made
-/// every validate call of the open-loop driver fail.
 fn validate_request(
     client: &Client,
     host: &str,
@@ -345,7 +255,6 @@ fn validate_request(
         .json(&serde_json::json!({ "token": token }))
 }
 
-/// `GET /userinfo` with Bearer token — returns `true` on HTTP 2xx.
 async fn fire_session(client: &Client, host: &str, realm_id: &str, token: &str) -> bool {
     match client
         .get(format!("{host}/userinfo"))
@@ -363,7 +272,6 @@ async fn fire_session(client: &Client, host: &str, realm_id: &str, token: &str) 
     }
 }
 
-/// `GET /admin/users/{user_id}` with Bearer token — returns `true` on HTTP 2xx.
 async fn fire_user(
     client: &Client,
     host: &str,
@@ -387,11 +295,6 @@ async fn fire_user(
     }
 }
 
-// ── Generator CPU measurement ────────────────────────────────────────────────
-
-/// Reads the generator process's cumulative CPU jiffies from `/proc/self/stat`
-/// (fields 14 + 15: utime + stime). Returns `None` on any parse error or if
-/// `/proc/self/stat` is unavailable (non-Linux).
 fn proc_self_jiffies() -> Option<u64> {
     let content = std::fs::read_to_string("/proc/self/stat").ok()?;
     let parts: Vec<&str> = content.split_whitespace().collect();
@@ -400,11 +303,6 @@ fn proc_self_jiffies() -> Option<u64> {
     Some(utime + stime)
 }
 
-/// Computes the generator's CPU utilisation as a percentage of all available
-/// cores over `elapsed`. Returns `None` if either jiffy sample is unavailable.
-///
-/// Linux jiffies tick at `CONFIG_HZ` (typically 100 Hz). `delta / 100` = CPU
-/// seconds used; divided by `elapsed × num_cpus` gives a [0, 1] fraction.
 fn cpu_pct(before: Option<u64>, after: Option<u64>, elapsed: Duration) -> Option<f64> {
     let delta = after?.checked_sub(before?)?;
     let num_cpus = std::thread::available_parallelism()
@@ -415,14 +313,10 @@ fn cpu_pct(before: Option<u64>, after: Option<u64>, elapsed: Duration) -> Option
         return None;
     }
     #[allow(clippy::cast_precision_loss)]
-    let cpu_secs = delta as f64 / 100.0; // 100 Hz jiffy clock
+    let cpu_secs = delta as f64 / 100.0;
     Some((cpu_secs / (elapsed_secs * num_cpus)) * 100.0)
 }
 
-// ── Utilities ────────────────────────────────────────────────────────────────
-
-/// Parses a Goose-style duration string (`"60s"`, `"5m"`, `"1h"`, or a bare
-/// number of seconds). Falls back to 60 s on any parse error.
 pub(crate) fn parse_duration(s: &str) -> Duration {
     if let Some(n) = s.strip_suffix('h').and_then(|n| n.parse::<u64>().ok()) {
         return Duration::from_secs(n * 3_600);
@@ -439,7 +333,6 @@ pub(crate) fn parse_duration(s: &str) -> Duration {
     Duration::from_secs(60)
 }
 
-/// Builds the report metadata header for a saturate run.
 fn saturate_metadata(
     params: &LoadParams,
     host: &str,
@@ -453,7 +346,6 @@ fn saturate_metadata(
         host: host.to_string(),
         seed: handle.seed,
         dataset_shape: handle.dataset_shape.clone(),
-        // `users` maps to connections in saturate mode: the concurrency knob.
         users: connections,
         run_time: params.run_time.clone(),
         hatch_rate: "instantaneous (open-loop)".to_string(),
@@ -466,9 +358,6 @@ mod tests {
 
     #[test]
     fn an_inactive_introspection_body_is_not_a_successful_validate() {
-        // Audit 2026-09-21 (task 23.14). `/introspect` answers 200 for an
-        // inactive token, so the open-loop driver's status-only check counted
-        // the reject path as hot-path throughput.
         assert!(introspection_reports_active(
             br#"{"active":true,"sub":"s"}"#
         ));
@@ -480,13 +369,9 @@ mod tests {
         assert!(!introspection_reports_active(br#"{"sub":"s"}"#));
         assert!(!introspection_reports_active(b""));
         assert!(!introspection_reports_active(b"\xff\xfe not utf8"));
-        // "active" appearing only as a value must not count.
         assert!(!introspection_reports_active(br#"{"status":"active"}"#));
     }
 
-    /// Task 26.43: the open-loop validate driver introspected as the public
-    /// client and got `401` on every call. It must authenticate as the
-    /// confidential client with `client_secret_basic`.
     #[test]
     fn the_validate_request_authenticates_as_the_confidential_client() {
         let req = super::validate_request(
@@ -544,7 +429,6 @@ mod tests {
             .map(|n| n.get() as f64)
             .unwrap_or(1.0);
 
-        // `num_cpus × 100` jiffies in 1 s = 100% across all cores.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let jiffies = (num_cpus * 100.0).round() as u64;
         let pct = cpu_pct(Some(0), Some(jiffies), Duration::from_secs(1));
@@ -553,11 +437,9 @@ mod tests {
             "expected ~100%: {pct:?}"
         );
 
-        // 0 delta → 0%.
         let zero = cpu_pct(Some(50), Some(50), Duration::from_secs(1));
         assert!(zero.unwrap().abs() < 0.1);
 
-        // Missing samples → None.
         assert!(cpu_pct(None, Some(100), Duration::from_secs(1)).is_none());
         assert!(cpu_pct(Some(0), None, Duration::from_secs(1)).is_none());
     }

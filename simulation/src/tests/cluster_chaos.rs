@@ -1,24 +1,3 @@
-//! AC-5 through AC-7: Raft chaos scenarios — leader kill mid-write-sequence,
-//! WAL replay after crash, and concurrent write contention (HEA-1323).
-//!
-//! These tests complement the AC-1–AC-4 failover suite in `cluster_failover.rs`
-//! by targeting the hardest operational scenarios:
-//!
-//! AC-5 — Mid-write chaos: the leader is killed while 50 concurrent writes are
-//!         in-flight. Every write that Raft committed must be readable on all
-//!         surviving nodes after re-election. In-flight writes (neither
-//!         committed nor rejected before the kill) are all-or-nothing:
-//!         either present on all surviving nodes or absent from all.
-//!
-//! AC-6 — WAL replay after node crash: a node crashes, reopens its Raft log
-//!         and storage from disk, and must reach the same `last_applied` index
-//!         as the cluster within 15 s — verifying WAL integrity through crash.
-//!
-//! AC-7 — Write contention under rolling kills: two waves of writes interleaved
-//!         with sequential leader kills. All writes that received a committed
-//!         response must be present on every surviving node afterward. No
-//!         committed write may be silently discarded across a leadership change.
-
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,12 +23,8 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use super::poll;
 
-// ── Shared registry types ──────────────────────────────────────────────────────
-
 type NodeRegistry = Arc<Mutex<HashMap<u64, openraft::Raft<HearthRaftConfig>>>>;
 type PartitionSet = Arc<Mutex<HashSet<(u64, u64)>>>;
-
-// ── In-memory network factory (mirrors cluster_failover.rs) ───────────────────
 
 #[derive(Clone)]
 struct InMemoryNetworkFactory {
@@ -178,15 +153,9 @@ impl RaftNetwork<HearthRaftConfig> for InMemoryPeer {
     }
 }
 
-// ── Test cluster harness ───────────────────────────────────────────────────────
-
 struct NodeHandle {
     id: u64,
-    /// `None` once [`ChaosCluster::crash_node`] has released it to simulate process death.
     raft: Option<openraft::Raft<HearthRaftConfig>>,
-    /// `None` once [`ChaosCluster::crash_node`] has released it. Dropping the last `Arc`
-    /// releases the engine's exclusive `data_dir` lock, which is what lets the same
-    /// directory be reopened afterwards.
     storage: Option<Arc<EmbeddedStorageEngine>>,
     data_dir: std::path::PathBuf,
     log_db_path: std::path::PathBuf,
@@ -194,14 +163,12 @@ struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// The node's Raft handle. Panics if the node has been crashed.
     fn raft(&self) -> &openraft::Raft<HearthRaftConfig> {
         self.raft
             .as_ref()
             .expect("node has been crashed; its Raft handle was released")
     }
 
-    /// The node's storage engine. Panics if the node has been crashed.
     fn storage(&self) -> &Arc<EmbeddedStorageEngine> {
         self.storage
             .as_ref()
@@ -290,7 +257,6 @@ impl ChaosCluster {
             .await
             .expect("initialize");
 
-        // Wait up to 5 s for a leader to emerge.
         poll::eventually(Duration::from_secs(5), async || {
             if nodes
                 .iter()
@@ -330,8 +296,6 @@ impl ChaosCluster {
         })
     }
 
-    /// Attempt a single write through the current leader. Returns the log index
-    /// on commit success, or `None` if the write was rejected/lost.
     async fn try_write(&self, key: &[u8], value: &[u8], exclude: &[u64]) -> Option<u64> {
         let cmd = RaftCommand::Put {
             leader_timestamp: 0,
@@ -348,7 +312,6 @@ impl ChaosCluster {
             .map(|r| r.log_id.index)
     }
 
-    /// Write through the leader, retrying until success or timeout.
     async fn write_with_retry(
         &self,
         key: &[u8],
@@ -379,16 +342,6 @@ impl ChaosCluster {
         self.registry.lock().unwrap().remove(&id);
     }
 
-    /// Simulates process death for node `pos`: shuts the Raft node down, removes it from
-    /// the in-memory network registry, and drops every handle to its storage engine.
-    ///
-    /// Dropping the engine is what releases the exclusive `data_dir` advisory lock — the
-    /// same thing the kernel does when a real process exits. Without it, reopening the
-    /// node's `data_dir` fails with `StorageError::AlreadyLocked`, because a crashed
-    /// process cannot still be holding its own database open.
-    ///
-    /// The node's `TempDir` is deliberately kept alive so the on-disk state survives for
-    /// the reopen/replay path.
     async fn crash_node(&mut self, pos: usize) -> u64 {
         let id = self.nodes[pos].id;
         let raft = self.nodes[pos]
@@ -445,26 +398,12 @@ impl ChaosCluster {
     }
 }
 
-// ── AC-5: Leader kill mid-write-sequence ──────────────────────────────────────
-
-/// AC-5: Given a 3-node cluster, spawn 50 concurrent write tasks (each writing
-/// a distinct key). Kill the leader while all 50 tasks are in-flight. After
-/// re-election, verify:
-///
-/// (a) Every write that received a committed response from Raft is present on
-///     all surviving nodes with the correct value — no committed write is lost.
-///
-/// (b) Every write that was NOT committed before the kill is either present on
-///     ALL surviving nodes or absent from ALL — the all-or-nothing guarantee.
-///     (A write present on some but not all survivors would indicate a split-brain
-///     violation — the most severe possible failure.)
 #[tokio::test]
 async fn simulation_leader_kill_mid_write_sequence() {
     const WRITE_COUNT: u8 = 50;
 
     let cluster = Arc::new(ChaosCluster::new(3).await);
 
-    // Spawn 50 concurrent writer tasks. Each records whether its write committed.
     let committed: Arc<Mutex<HashMap<u8, u64>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut handles = Vec::new();
 
@@ -472,7 +411,6 @@ async fn simulation_leader_kill_mid_write_sequence() {
         let cluster_ref = Arc::clone(&cluster);
         let committed_ref = Arc::clone(&committed);
         handles.push(tokio::spawn(async move {
-            // Each write retries for up to 12 s, covering the election window.
             let result = cluster_ref
                 .write_with_retry(&[i], &[i.wrapping_mul(3)], &[], Duration::from_secs(12))
                 .await;
@@ -482,9 +420,6 @@ async fn simulation_leader_kill_mid_write_sequence() {
         }));
     }
 
-    // Let writes get in-flight, then kill the leader at an unpredictable point.
-    // 30 ms is long enough for some writes to commit but short enough for most
-    // to still be in-flight or queued when the leader dies.
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     let killed_id = cluster
@@ -499,14 +434,12 @@ async fn simulation_leader_kill_mid_write_sequence() {
         .expect("shutdown killed leader");
     cluster.unregister(killed_id);
 
-    // Wait for all writer tasks to complete (they retry until success or timeout).
     for handle in handles {
         let _ = handle.await;
     }
 
     let committed = committed.lock().unwrap().clone();
 
-    // Wait for survivors to apply the highest committed index.
     if let Some(&max_idx) = committed.values().max() {
         let survivor_indices: Vec<usize> = cluster
             .nodes
@@ -531,7 +464,6 @@ async fn simulation_leader_kill_mid_write_sequence() {
         .map(|(i, _)| i)
         .collect();
 
-    // AC-5(a): every committed write must be present on all survivors.
     for (&key, &_idx) in &committed {
         for &sidx in &survivor_indices {
             let got = cluster.read_from(sidx, &[key]);
@@ -545,20 +477,9 @@ async fn simulation_leader_kill_mid_write_sequence() {
         }
     }
 
-    // AC-5(b): for uncommitted writes — either present on ALL survivors or NONE.
-    //
-    // CAVEAT (HEA-1822 systemic finding #1): this branch is only reachable when
-    // the run actually produced uncommitted writes. On a real-thread cluster
-    // with no deterministic scheduler (see the crate-level docs) the long write
-    // retries usually commit every key, so `committed` covers the whole keyspace
-    // and this loop frequently inspects nothing — the split-brain assertion is
-    // then vacuous for that pass. It is retained as an opportunistic guard, not
-    // a guaranteed-exercised invariant; deterministic split-brain coverage would
-    // require a fault-injecting scheduler this harness does not have. The AC-5(a)
-    // committed-write check above is the load-bearing invariant of this test.
     for i in 0..WRITE_COUNT {
         if committed.contains_key(&i) {
-            continue; // already verified above
+            continue;
         }
         let values: Vec<Option<Vec<u8>>> = survivor_indices
             .iter()
@@ -574,17 +495,10 @@ async fn simulation_leader_kill_mid_write_sequence() {
     }
 }
 
-// ── AC-6: WAL replay after node crash ─────────────────────────────────────────
-
-/// AC-6: Given a 3-node cluster that committed N writes, when one node crashes
-/// (process killed), reopen its Raft log and storage from the same on-disk paths,
-/// and verify the restarted node reaches the same `last_applied` index as the
-/// cluster within 15 s — confirming WAL integrity survives a crash.
 #[tokio::test]
 async fn simulation_wal_replay_after_crash() {
     let mut cluster = ChaosCluster::new(3).await;
 
-    // Write 30 tokens and wait for all nodes to apply them.
     let mut last_idx = 0u64;
     for i in 0u8..30 {
         last_idx = cluster
@@ -598,7 +512,6 @@ async fn simulation_wal_replay_after_crash() {
         .wait_applied_on(&all_indices, last_idx, Duration::from_secs(10))
         .await;
 
-    // Pick a non-leader follower to "crash" (shutdown without removing from membership).
     let leader_id = cluster.nodes[cluster.leader_idx().expect("leader")].id;
     let crash_pos = cluster
         .nodes
@@ -606,11 +519,8 @@ async fn simulation_wal_replay_after_crash() {
         .position(|n| n.id != leader_id)
         .unwrap();
 
-    // Releases the node's Raft handle *and* its storage engine, so the exclusive
-    // `data_dir` lock is freed exactly as it would be if the process had been killed.
     let crash_id = cluster.crash_node(crash_pos).await;
 
-    // Simulate more writes while the node is down (log will need replay on rejoin).
     for i in 30u8..40 {
         let logged = cluster
             .write_with_retry(
@@ -624,7 +534,6 @@ async fn simulation_wal_replay_after_crash() {
         last_idx = last_idx.max(logged);
     }
 
-    // Reopen the crashed node from its original on-disk state (WAL replay path).
     let log_store =
         HearthLogStore::open(&cluster.nodes[crash_pos].log_db_path).expect("reopen log store");
     let storage_config = StorageConfig::dev(cluster.nodes[crash_pos].data_dir.clone());
@@ -648,7 +557,6 @@ async fn simulation_wal_replay_after_crash() {
 
     cluster.register(crash_id, restarted.clone());
 
-    // AC-6: the restarted node must reach `last_idx` within 15 s.
     poll::eventually(Duration::from_secs(15), async || {
         let m = restarted.metrics().borrow().clone();
         let applied = m.last_applied.as_ref().map(|id| id.index).unwrap_or(0);
@@ -663,11 +571,6 @@ async fn simulation_wal_replay_after_crash() {
     })
     .await;
 
-    // Read back through the same engine the restarted state machine writes to — `sm` was
-    // constructed from `Arc::clone(&storage)`, so this *is* the post-replay state. (Opening
-    // a second engine on this `data_dir` would now fail with `AlreadyLocked`, and would be
-    // redundant regardless.)
-    // Verify all 40 tokens are present on the replayed node.
     for i in 0u8..40 {
         let got = storage.get(&cluster.realm, &[i]).expect("storage read");
         assert_eq!(
@@ -678,22 +581,6 @@ async fn simulation_wal_replay_after_crash() {
     }
 }
 
-// ── AC-7: Write contention across two leadership changes ──────────────────────
-
-/// AC-7: Given a 5-node cluster, run two rounds of write+kill. After each kill
-/// a new leader is elected. All writes that Raft confirmed as committed must be
-/// present on every surviving node after both leadership transitions. Validates
-/// that committed writes survive two sequential leadership changes — the pattern
-/// most likely to expose incorrect log truncation or index reset bugs.
-///
-/// NOTE: the writes within each round are issued *sequentially*, not
-/// concurrently — the only source of contention is the leadership change
-/// itself. The name reflects that (committed-write survival across leadership
-/// changes), not concurrent write contention.
-///
-/// A 5-node cluster is required: killing 2 leaders still leaves 3 survivors,
-/// which satisfies the ⌊5/2⌋ + 1 = 3 quorum requirement. A 3-node cluster
-/// would lose quorum after the second kill (only 1 node left).
 #[tokio::test]
 async fn simulation_committed_writes_survive_sequential_leadership_changes() {
     let cluster = Arc::new(ChaosCluster::new(5).await);
@@ -708,7 +595,6 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
             .expect("leader at round start");
         let leader_id = cluster.nodes[leader_idx].id;
 
-        // Write 10 keys under the current leader.
         for i in 0u8..10 {
             let key = offset + i;
             let val = key.wrapping_mul(5);
@@ -720,7 +606,6 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
             }
         }
 
-        // Kill the current leader, triggering re-election.
         cluster.nodes[leader_idx]
             .raft()
             .shutdown()
@@ -729,7 +614,6 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
         cluster.unregister(leader_id);
         killed_ids.push(leader_id);
 
-        // Wait for a new leader on the remaining nodes.
         poll::eventually(Duration::from_secs(10), async || {
             cluster
                 .leader_idx_excluding(&killed_ids)
@@ -738,7 +622,6 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
         .await;
     }
 
-    // Wait for all surviving nodes to converge.
     let survivor_indices: Vec<usize> = cluster
         .nodes
         .iter()
@@ -747,7 +630,6 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
         .map(|(i, _)| i)
         .collect();
 
-    // AC-7: every key that received a committed response must be on all survivors.
     poll::eventually(Duration::from_millis(500), async || {
         for (&key, &val) in &committed_keys {
             for &sidx in &survivor_indices {

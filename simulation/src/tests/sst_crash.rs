@@ -1,28 +1,11 @@
-//! SST crash-recovery simulation tests.
-//!
-//! Oracle invariant: after crash during flush or compaction, recovery
-//! from WAL + valid SSTs produces correct state. Corrupt SSTs are
-//! detected and skipped.
-
 use std::io::Write;
 
 use hearth::core::RealmId;
 use hearth::storage::error::StorageError;
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Base (12) + encryption (76) header bytes at the front of every SST file.
-/// Bytes at and beyond this offset are DEK-encrypted ciphertext. Mirrors
-/// `sst::TOTAL_HEADER_SIZE`, which is `pub(crate)` and unreachable here.
 const SST_TOTAL_HEADER_SIZE: usize = 88;
 
-/// Crash during memtable flush: an SST whose KEK is not in the registry is
-/// skipped under `allow_missing_keks` and WAL replay recovers all committed
-/// data.
-///
-/// NOTE: the injected SST carries a garbage `kek_id`, so it is dropped via the
-/// *missing-KEK* branch of `open()` — this test does NOT exercise ciphertext
-/// corruption detection. See `simulation_crash_kek_present_body_corruption_fails`
-/// for the KEK-valid body-corruption path that asserts `open()` → `Err`.
 #[test]
 fn simulation_crash_during_memtable_flush() {
     let seed = 45u64;
@@ -30,7 +13,6 @@ fn simulation_crash_during_memtable_flush() {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = RealmId::generate();
 
-    // Write data through the engine (WAL is the durable copy)
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("open");
@@ -38,23 +20,17 @@ fn simulation_crash_during_memtable_flush() {
         engine.put(&realm, b"flush-key-2", b"val-2").expect("put");
     }
 
-    // Inject a corrupt SST file (new encrypted format: 88-byte header)
     {
         let corrupt_sst_path = dir.path().join("000001.sst");
         let mut file = std::fs::File::create(&corrupt_sst_path).expect("create corrupt sst");
-        // Write a minimum-valid-sized file with garbage data.
-        // Base header: magic + entry_count + crc (12 bytes)
         file.write_all(b"HSST").expect("magic");
         file.write_all(&2u32.to_le_bytes()).expect("count");
         file.write_all(&[0xAA; 4]).expect("crc");
-        // Encryption header: 76 bytes of garbage
         file.write_all(&[0xDE; 76]).expect("enc header");
-        // Corrupt data: not valid ciphertext
         file.write_all(&[0xAD; 16]).expect("bad data");
         file.sync_all().expect("sync");
     }
 
-    // Re-open: engine should skip corrupt SST and recover from WAL
     {
         let mut config = StorageConfig::dev(dir.path().to_path_buf());
         config.allow_missing_keks = true;
@@ -73,12 +49,6 @@ fn simulation_crash_during_memtable_flush() {
     }
 }
 
-/// Crash during compaction: source SSTs remain intact when the
-/// output SST has an unknown KEK.
-///
-/// As with `simulation_crash_during_memtable_flush`, the injected output SST
-/// has a garbage `kek_id` and is dropped via the *missing-KEK* branch, not by
-/// ciphertext-corruption detection.
 #[test]
 fn simulation_crash_during_compaction() {
     let seed = 46u64;
@@ -86,7 +56,6 @@ fn simulation_crash_during_compaction() {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = RealmId::generate();
 
-    // Write data in two phases
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("open");
@@ -101,23 +70,17 @@ fn simulation_crash_during_compaction() {
         engine.put(&realm, b"key-d", b"val-d").expect("put");
     }
 
-    // Simulate crash during compaction: create a corrupt output SST
     {
         let compacted_path = dir.path().join("999999.sst");
         let mut file = std::fs::File::create(&compacted_path).expect("create");
-        // Write a minimum-valid-sized file with garbage data.
-        // Base header: magic + entry_count + crc (12 bytes)
         file.write_all(b"HSST").expect("magic");
         file.write_all(&4u32.to_le_bytes()).expect("count");
         file.write_all(&[0xAA; 4]).expect("crc");
-        // Encryption header: 76 bytes of garbage
         file.write_all(&[0xDE; 76]).expect("enc header");
-        // Corrupt data: not valid ciphertext
         file.write_all(&[0xAD; 16]).expect("bad data");
         file.sync_all().expect("sync");
     }
 
-    // Re-open: engine should skip corrupt SST and recover from WAL
     {
         let mut config = StorageConfig::dev(dir.path().to_path_buf());
         config.allow_missing_keks = true;
@@ -142,8 +105,6 @@ fn simulation_crash_during_compaction() {
     }
 }
 
-/// Power-loss simulation: WAL replay + SST recovery produces correct
-/// state after simulated power loss that corrupts the WAL tail.
 #[test]
 fn simulation_power_loss() {
     let seed = 47u64;
@@ -151,7 +112,6 @@ fn simulation_power_loss() {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = RealmId::generate();
 
-    // Phase 1: Write data
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("open");
@@ -165,7 +125,6 @@ fn simulation_power_loss() {
         }
     }
 
-    // Phase 2: Simulate power loss — corrupt the WAL tail
     {
         let wal_path = dir.path().join("hearth.wal");
         let mut file = std::fs::OpenOptions::new()
@@ -177,10 +136,6 @@ fn simulation_power_loss() {
         file.sync_all().expect("sync");
     }
 
-    // Phase 3: Recovery. Make the torn-tail *discard* load-bearing (it was
-    // previously only implied by survival): after replay the recovered view must
-    // be EXACTLY the 10 committed keys — no more (the garbage tail must not be
-    // decoded into a phantom key) and no fewer.
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("recovery after power loss");
@@ -196,8 +151,6 @@ fn simulation_power_loss() {
             );
         }
 
-        // The garbage tail must not have been decoded as a committed record: a
-        // scan of the whole realm returns exactly the 10 keys, nothing more.
         let recovered = engine
             .scan(&realm, b"", &[0xFFu8; 8])
             .expect("scan after recovery");
@@ -209,10 +162,6 @@ fn simulation_power_loss() {
         );
     }
 
-    // Phase 4: the corruption-then-crash *double fault* (HEA-1853). Write new
-    // data against the recovered engine and drop it. Recovery truncates the
-    // corrupt tail, so this append lands at the end of the valid record region
-    // rather than behind the garbage.
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("reopen after recovery");
@@ -221,8 +170,6 @@ fn simulation_power_loss() {
             .expect("put after recovery");
     }
 
-    // Phase 5: replay again. Before HEA-1853 the post-recovery key was silently
-    // lost here — replay halted at the still-present garbage that preceded it.
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("second recovery");
@@ -236,7 +183,6 @@ fn simulation_power_loss() {
              restart (seed={seed})"
         );
 
-        // The original committed prefix must still be intact alongside it.
         for i in 0u32..10 {
             let key = format!("power-{i:04}");
             let expected = format!("val-{i:04}");
@@ -259,15 +205,6 @@ fn simulation_power_loss() {
     }
 }
 
-/// KEK-present body corruption: an SST whose `kek_id` resolves to a registered
-/// KEK but whose ciphertext body is corrupt must make `open()` fail hard when
-/// `allow_missing_keks` is false — the engine must NOT silently drop it.
-///
-/// This closes the gap left by the two tests above, which route corrupt SSTs
-/// through the missing-KEK skip path and therefore never reach ciphertext
-/// verification. Here the header (`kek_id` + wrapped DEK) is left intact so KEK
-/// lookup and DEK unwrap both succeed; only the encrypted body is flipped, so
-/// the failure can come from nothing but corruption detection.
 #[test]
 fn simulation_crash_kek_present_body_corruption_fails() {
     let seed = 48u64;
@@ -275,17 +212,9 @@ fn simulation_crash_kek_present_body_corruption_fails() {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = RealmId::generate();
 
-    // Phase 1: write enough data through a real engine to flush at least one
-    // SST. A small `memtable_flush_bytes` forces flushes; `dev_mode` lets the
-    // key registry auto-generate a realm KEK (persisted to hearth.keys), so the
-    // flushed SST's kek_id references a KEK that survives a reopen.
     {
-        let mut config = StorageConfig::production(
-            dir.path().to_path_buf(),
-            64 * 1024 * 1024, // wal_max_size_bytes
-            50,               // memtable_flush_bytes: small → forces flushes
-            100,              // hot_tier_capacity
-        );
+        let mut config =
+            StorageConfig::production(dir.path().to_path_buf(), 64 * 1024 * 1024, 50, 100);
         config.compaction = CompactionConfig {
             enabled: false,
             interval_secs: 0,
@@ -306,10 +235,6 @@ fn simulation_crash_kek_present_body_corruption_fails() {
         }
     }
 
-    // Confirm the engine actually produced SST files (the KEK for `realm` is
-    // registered in hearth.keys), then corrupt only the ciphertext body of each
-    // — flipping the final byte lands inside the AES-GCM tag/ciphertext region,
-    // leaving the 88-byte header (kek_id + wrapped DEK) untouched.
     let ssts: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
         .expect("read_dir")
         .flatten()
@@ -327,13 +252,10 @@ fn simulation_crash_kek_present_body_corruption_fails() {
             "SST must have a ciphertext body past the header (seed={seed})"
         );
         let last = bytes.len() - 1;
-        bytes[last] ^= 0xFF; // corrupt inside the encrypted body
+        bytes[last] ^= 0xFF;
         std::fs::write(path, &bytes).expect("write corrupted sst");
     }
 
-    // Reopen with allow_missing_keks = false (the StorageConfig::dev default).
-    // KEK lookup + DEK unwrap succeed on the intact header, so the corrupt body
-    // must surface as an error rather than a silent skip.
     let config = StorageConfig::dev(dir.path().to_path_buf());
     assert!(
         !config.allow_missing_keks,

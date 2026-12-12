@@ -1,86 +1,3 @@
-//! HEA-1957 · C11 — the end-to-end **HTTP delta**.
-//!
-//! Every Hearth number published so far (`PERFORMANCE_REPORT` 1.0 → 2.1) is
-//! **engine-level**: measured by calling `IdentityEngine` methods in-process
-//! with no HTTP server, no axum, no tokio, no sockets. Every competitor number
-//! we compare against (`https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/perf/HEA-1867-COMPETITIVE-COMPARISON.md`) is
-//! **end-to-end HTTP under load**. Comparing the two is not a comparison, and
-//! 2.0/2.1 correctly record the HTTP layer as `NOT-MEASURABLE`
-//! (HEA-1871 / HEA-1876).
-//!
-//! This harness measures the missing quantity: for the same operation, on the
-//! same host, in the **same process and the same run**, how much throughput and
-//! latency does the HTTP surface cost relative to the engine call underneath it?
-//!
-//! The deliverable is the **delta ratio** — `engine ops/s ÷ HTTP ops/s` — per
-//! operation, not the absolute numbers.
-//!
-//! ## Why this run is admissible where HEA-1871/HEA-1876 were not
-//!
-//! The binding grading rule from `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/perf/HEA-1867-PLAN.md` is: *nothing is
-//! graded PASS on a run whose ceiling attribution was the generator.* The Goose
-//! runs failed that rule — the generator and the server shared cores and Goose's
-//! own I/O loop consumed them first, so the measured ceiling was Goose's, not
-//! Hearth's. Two changes make this run gradable:
-//!
-//! 1. **A generator that costs almost nothing.** The client here is a
-//!    hand-rolled, closed-loop HTTP/1.1 driver over a persistent `TcpStream`
-//!    with pre-built request bytes: no TLS, no connection churn, no async
-//!    runtime, no per-request allocation, no response parsing beyond
-//!    `Content-Length`.
-//! 2. **A measured generator ceiling** (`null` op). Before touching Hearth, the
-//!    same generator threads are pointed at a bare TCP echo server in this
-//!    process that replies with a canned, fixed `200 OK`. That number is the
-//!    ceiling this generator can produce on this host at this concurrency. Every
-//!    Hearth op is then reported alongside its **generator headroom** =
-//!    `null_ops_s / op_ops_s`. A result with headroom ≥ 2× is generator-clear by
-//!    construction; anything below that is marked inadmissible in the output
-//!    rather than silently published.
-//!
-//! ## Operation ladder — each HTTP op is paired with its engine counterpart
-//!
-//! | HTTP op | Endpoint | Engine counterpart |
-//! |---|---|---|
-//! | `null` | canned-response TCP server | — (generator calibration) |
-//! | `healthz` | `GET /healthz` | — (axum/tokio/TCP envelope floor, no engine work) |
-//! | `introspect` | `POST /realms/{r}/introspect` | `authenticate_confidential_client` + `introspect_token` |
-//! | `userinfo` | `GET /realms/{r}/userinfo` | `validate_token` + `get_user` |
-//! | `login` | `POST /ui/realms/{r}/login` | `verify_password` + `create_session` |
-//!
-//! `introspect` is the direct comparator for Ory Hydra's published
-//! introspection figure — same operation, same wire shape, both end-to-end.
-//! Introspection is confidential-clients-only, so every `introspect` request
-//! authenticates (`client_secret_post`) as a confidential client the fixture
-//! registers with a Hearth-generated secret — one SHA-256 verification, not an
-//! Argon2id run — and the engine counterpart pays the same client check.
-//! `healthz` is the load-bearing control: it is the *same* HTTP stack with the
-//! engine removed, so `1/healthz_ops_s` is the per-request envelope cost that
-//! every other row pays before its engine call starts.
-//!
-//! `login` is the only Hearth HTTP surface that creates a **durable** session
-//! (`create_session` → WAL `fsync`), and it necessarily performs an Argon2id
-//! verify first — there is no KDF-free session-create endpoint. Its Argon2id
-//! parameters are therefore emitted as first-class fields: competitors publish
-//! login throughput without disclosing their KDF cost, which makes their numbers
-//! unfalsifiable. Ours is stated.
-//!
-//! ## What is *not* included, and must be disclosed with any published number
-//!
-//! * **No TLS.** Loopback plaintext HTTP/1.1. A TLS terminator adds handshake
-//!   cost (amortised by keep-alive) and per-record symmetric crypto.
-//! * **No physical network.** Loopback only — no NIC, no switch, no RTT.
-//! * **Client and server are co-resident** on the same host and share cores.
-//!   The `null` calibration bounds the error this introduces; it does not
-//!   remove it.
-//!
-//! These make the measured HTTP number an **upper bound on Hearth's HTTP
-//! throughput** and hence the delta ratio a **lower bound**. Real deployments
-//! behind TLS on a real network will show a larger delta, never a smaller one.
-//!
-//! Run: `cargo run --release --example http_delta`
-
-// Measurement binary: casts are reporting math on small magnitudes, and the
-// setup/print helpers are intentionally verbose for auditability.
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -115,59 +32,34 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 #[path = "support/hostenv.rs"]
 mod hostenv;
 
-/// Concurrency ladder. Both the engine phase and the HTTP phase are measured at
-/// every rung, so the ratio at each rung compares like with like.
 const LADDER: &[usize] = &[1, 8, 32];
 
-/// Concurrency ladder for the KDF-bearing `login` op. Argon2id verify is
-/// ~10–30 ms of CPU behind a bounded admission gate, so a 32-deep read ladder
-/// would spend the whole window queued. Kept short and shallow deliberately.
 const LOGIN_LADDER: &[usize] = &[1, 8];
 
-/// Measurement window per (op, concurrency) cell.
 const MEASURE: Duration = Duration::from_secs(3);
 
-/// Warm-up window per cell, discarded. Lets the accept loop, the connection
-/// pool and the CPU frequency governor settle before the timed window opens.
 const WARMUP: Duration = Duration::from_millis(400);
 
-/// Seeded users. Small on purpose: this harness measures *per-operation* cost,
-/// not corpus-scale behaviour (that is C5/C8's job).
 const USERS: usize = 256;
 
-/// Warm sessions + access tokens minted against them.
 const SESSIONS: usize = 1_024;
 
-/// Users provisioned with a real Argon2id password credential, one per
-/// `login` generator thread, so concurrent logins do not serialize on a single
-/// user's session index and measure lock contention instead of the login path.
 const LOGIN_USERS: usize = 32;
 
-/// The password every login user shares. Not a secret — this is a throwaway
-/// in-process fixture whose data dir is deleted when the run ends.
 const LOGIN_PASSWORD: &str = "correct-horse-battery-staple-1957";
 
-/// Hot-tier capacity for the fixture's storage engine.
 const HOT_CAPACITY: usize = 40_000;
 
-/// Tokio worker threads for the axum server under test.
 const SERVER_WORKERS: usize = 8;
 
-/// Default number of independent samples of the full measurement.
-///
-/// HEA-1974 AC3: "a figure without a spread is not publishable — that is the
-/// lesson from L5's 236% spread." Three is the floor, not a target.
 const DEFAULT_SAMPLES: usize = 3;
 
-/// One complete pass over all three phases. Repeated `--samples` times so the
-/// artifact carries run-to-run spread rather than a single point.
 struct Sample {
     null: Vec<Cell>,
     engine: Vec<OpResult>,
     http: Vec<OpResult>,
 }
 
-/// Parsed command line.
 struct Args {
     samples: usize,
     allow_contended: bool,
@@ -217,9 +109,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.samples
     );
 
-    // ── Quiescence preflight (HEA-1974 AC1) ──────────────────────────────────
-    // This runs *before* the fixture is built so a doomed run costs seconds, not
-    // the full Argon2id corpus seed.
     let host = hostenv::HostProfile::capture();
     let load_pre = hostenv::LoadSnapshot::capture();
     println!("── preflight: host profile + quiescence gate ──\n");
@@ -291,7 +180,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // ── Measurement ──────────────────────────────────────────────────────────
     let fixture = Fixture::build()?;
     let null_addr = spawn_null_server()?;
     let servers = fixture.spawn_servers()?;
@@ -341,32 +229,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// ── Fixture ───────────────────────────────────────────────────────────────────
-
-/// Engines, corpus and credentials shared by the engine phase and the HTTP
-/// phase. Both phases run against **this** state, in this process, so the ratio
-/// is not confounded by a different build, host, corpus or page cache.
 struct Fixture {
     engine: Arc<EmbeddedIdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
     audit: Arc<dyn AuditEngine>,
     realm: RealmId,
     realm_name: String,
-    /// Warm access tokens whose hashes are resident in the claims cache.
     warm_tokens: Vec<String>,
-    /// Confidential client every `introspect` request authenticates as —
-    /// introspection refuses public (secret-less) callers with `401`.
     introspect_client: ClientId,
-    /// Its Hearth-generated secret (fast SHA-256 verification, not Argon2id,
-    /// so the row measures introspection rather than a KDF).
     introspect_secret: String,
-    /// `warm_tokens[i]`'s subject, so the engine counterpart of `GET /userinfo`
-    /// can do `validate_token` + `get_user` without re-parsing the subject —
-    /// the handler resolves it from the claims, which is not a measurable cost.
     warm_token_users: Vec<UserId>,
-    /// Emails of the Argon2id-credentialed login users.
     login_emails: Vec<String>,
-    /// Argon2id parameters actually in force for `verify_password` / `login`.
     argon2: (u32, u32, u32),
     data_dir: PathBuf,
     _tmp: tempfile::TempDir,
@@ -378,11 +251,11 @@ impl Fixture {
         let data_dir = tmp.path().to_path_buf();
         let mut config = StorageConfig::production(
             data_dir.clone(),
-            2 * 1024 * 1024 * 1024, // 2 GiB WAL ceiling — the login op churns sessions.
-            8 * 1024 * 1024,        // 8 MiB memtable flush.
+            2 * 1024 * 1024 * 1024,
+            8 * 1024 * 1024,
             HOT_CAPACITY,
         );
-        config.dev_mode = true; // only auto-generates the host key for the temp dir
+        config.dev_mode = true;
 
         let storage_engine = Arc::new(EmbeddedStorageEngine::open(config)?);
         let storage = Arc::clone(&storage_engine) as Arc<dyn StorageEngine>;
@@ -397,10 +270,6 @@ impl Fixture {
         )) as Arc<dyn RbacEngine>;
         let rbac_handle = Arc::clone(&rbac);
 
-        // PRODUCTION credential parameters — deliberately *not*
-        // `CredentialConfig::fast_for_testing()` (which C7 uses, because C7
-        // never touches a KDF). The whole point of the `login` row is to publish
-        // a password-login number with its real Argon2id cost disclosed.
         let credential = CredentialConfig::default();
         let argon2 = (
             credential.memory_cost_kib,
@@ -460,10 +329,6 @@ impl Fixture {
             warm_token_users.push(uid.clone());
         }
 
-        // Introspection is confidential-clients-only. A Hearth-generated secret
-        // is stored as a SHA-256 digest, so authenticating the client costs one
-        // hash — a caller-chosen secret would put an Argon2id verify on every
-        // introspect request and turn the row into a KDF benchmark.
         let generated_secret = GeneratedClientSecret::generate();
         let introspect_secret = generated_secret.expose().to_string();
         let introspect_client = engine
@@ -525,9 +390,6 @@ impl Fixture {
         Ok(fixture)
     }
 
-    /// Warms the hot tier and saturates the token-claims cache so the
-    /// `introspect` / `userinfo` rows measure the *hot* path — the same state
-    /// C7 measured its `validate_token` hot number in.
     fn warm(&self, users: &[UserId]) {
         println!("warming hot tier + saturating the claims cache …");
         for _ in 0..8 {
@@ -540,15 +402,11 @@ impl Fixture {
         }
     }
 
-    // ── phase 2: engine-direct ────────────────────────────────────────────────
-
     fn measure_engine(&self) -> Vec<OpResult> {
         let mut out = Vec::new();
 
         out.push(self.sweep_engine("introspect_token", LADDER, |tid, n| {
             let tok = &self.warm_tokens[(tid * 7919 + n as usize) % self.warm_tokens.len()];
-            // Same work as the HTTP handler: authenticate the confidential
-            // caller, then introspect on its behalf.
             let req = TokenIntrospectionRequest {
                 token: tok.clone(),
                 token_type_hint: None,
@@ -625,28 +483,7 @@ impl Fixture {
         }
     }
 
-    // ── phase 3: end-to-end HTTP ──────────────────────────────────────────────
-
-    /// Boots the **real** axum routers on real loopback TCP listeners.
-    ///
-    /// The API router (`protocol::http::router`) and the web router
-    /// (`protocol::web::router`) are served on **separate** listeners rather
-    /// than merged, so a route-path collision between the two cannot silently
-    /// change what is under test.
     fn spawn_servers(&self) -> Result<Servers, Box<dyn std::error::Error>> {
-        // Abuse controls OFF for the measurement, and this is a disclosure, not
-        // a footnote. The shipped defaults are `security.request_shaper.ip_rps
-        // = 100` and `realm_rps = 1000` (`ShaperConfig::default`). Every request
-        // this generator makes originates from 127.0.0.1, so with the shaper on,
-        // the harness measures the 429 rejection path at 100 rps and nothing
-        // else — the first run of this harness did exactly that, and the
-        // admissibility gate caught it (`ok 0.1%`, `429 x 580882`).
-        //
-        // Those limits bound what ONE client IP may draw, not what the server
-        // can serve; a real deployment fields many source IPs. Measuring server
-        // capacity therefore requires them off. Any published throughput number
-        // from this harness MUST carry the note that a single source IP is
-        // capped at 100 rps by default.
         let app_state = Arc::new(
             AppState::new_dev(
                 Arc::clone(&self.engine) as Arc<dyn IdentityEngine>,
@@ -680,10 +517,6 @@ impl Fixture {
             CookieSecret::from_bytes([9u8; 32]),
             None,
         )
-        // Allows the generator to POST the login form without first doing a GET
-        // to pick up the CSRF cookie. This changes only the *pre-auth CSRF
-        // cookie* check; the Argon2id verify and the durable session create —
-        // the two things being measured — are untouched.
         .with_dev_mode(true);
         let web_router = hearth::protocol::web::router(web_state);
 
@@ -707,8 +540,6 @@ impl Fixture {
             let _ = axum::serve(l, web_router).await;
         });
 
-        // Block until both listeners answer, so no measurement window includes
-        // server start-up.
         for addr in [api_addr, web_addr] {
             let deadline = Instant::now() + Duration::from_secs(10);
             while TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err() {
@@ -821,22 +652,17 @@ impl Fixture {
         }
     }
 
-    /// Trivial `GET /` requests aimed at the calibration server.
     fn null_requests(&self, _t: usize) -> Vec<Vec<u8>> {
         vec![b"GET / HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\n".to_vec()]
     }
 }
 
-/// Handles for the running axum servers. Dropping this stops the runtime.
 struct Servers {
     api_addr: SocketAddr,
     web_addr: SocketAddr,
     _rt: tokio::runtime::Runtime,
 }
 
-// ── Measurement primitives ────────────────────────────────────────────────────
-
-/// One (op, concurrency) measurement.
 struct Cell {
     threads: usize,
     ops_s: f64,
@@ -844,7 +670,6 @@ struct Cell {
     p99_us: f64,
     ok: u64,
     total: u64,
-    /// `status -> count`, sorted by status. Empty for engine cells.
     statuses: Vec<(u16, u64)>,
 }
 
@@ -866,7 +691,6 @@ impl Cell {
     }
 }
 
-/// Every concurrency rung for a single operation.
 struct OpResult {
     op: String,
     cells: Vec<Cell>,
@@ -878,8 +702,6 @@ impl OpResult {
     }
 }
 
-/// Runs `body` on `threads` OS threads for [`MEASURE`], after a [`WARMUP`]
-/// window whose samples are discarded.
 fn measure_engine_cell<F>(threads: usize, body: &F) -> Cell
 where
     F: Fn(usize, u64) -> bool + Sync,
@@ -903,7 +725,7 @@ where
                     n += 1;
                 }
 
-                barrier.wait(); // all threads warm → open the timed window
+                barrier.wait();
                 while !stop.load(Ordering::Relaxed) {
                     let t0 = Instant::now();
                     let good = body(tid, n);
@@ -934,8 +756,6 @@ where
     })
 }
 
-/// Drives `threads` closed-loop HTTP clients against `addr`, cycling through
-/// `requests`. One persistent connection per thread, `TCP_NODELAY` set.
 fn drive_http(_op: &str, addr: SocketAddr, threads: usize, requests: &[Vec<u8>]) -> Cell {
     let barrier = Arc::new(Barrier::new(threads + 1));
     let stop = Arc::new(AtomicBool::new(false));
@@ -951,7 +771,6 @@ fn drive_http(_op: &str, addr: SocketAddr, threads: usize, requests: &[Vec<u8>])
                 let mut statuses: Vec<(u16, u64)> = Vec::new();
                 let mut n: u64 = 0;
 
-                // Warm-up: same work, samples discarded.
                 let warm_end = Instant::now() + WARMUP;
                 while Instant::now() < warm_end {
                     let req = &requests[(tid + n as usize) % requests.len()];
@@ -959,7 +778,7 @@ fn drive_http(_op: &str, addr: SocketAddr, threads: usize, requests: &[Vec<u8>])
                     n += 1;
                 }
 
-                barrier.wait(); // all threads warm → open the timed window
+                barrier.wait();
                 while !stop.load(Ordering::Relaxed) {
                     let req = &requests[(tid + n as usize) % requests.len()];
                     let t0 = Instant::now();
@@ -998,7 +817,6 @@ fn drive_http(_op: &str, addr: SocketAddr, threads: usize, requests: &[Vec<u8>])
     })
 }
 
-/// Builds a [`Cell`] from raw latency samples and a status histogram.
 fn finish_cell<P: Fn(u16) -> bool>(
     threads: usize,
     mut lat: Vec<u64>,
@@ -1031,12 +849,6 @@ fn finish_cell<P: Fn(u16) -> bool>(
     }
 }
 
-/// A persistent, closed-loop HTTP/1.1 connection.
-///
-/// Deliberately minimal: no request building at measurement time (the byte
-/// buffers are pre-rendered), no header map, no allocation per round trip. The
-/// only parsing is the status line and `Content-Length`, which is all that is
-/// needed to know when a response has been fully consumed.
 struct HttpConn {
     stream: TcpStream,
     buf: Vec<u8>,
@@ -1053,13 +865,11 @@ impl HttpConn {
         })
     }
 
-    /// Writes `req` and consumes exactly one response. Returns the status code.
     fn round_trip(&mut self, req: &[u8]) -> std::io::Result<u16> {
         self.stream.write_all(req)?;
 
         let mut filled = 0usize;
         let mut header_end = None;
-        // Read until the header terminator is in the buffer.
         while header_end.is_none() {
             let n = self.stream.read(&mut self.buf[filled..])?;
             if n == 0 {
@@ -1090,12 +900,10 @@ impl HttpConn {
     }
 }
 
-/// Index just past the `\r\n\r\n` that ends the response head, if present.
 fn find_header_end(b: &[u8]) -> Option<usize> {
     b.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
-/// Parses the status code out of `HTTP/1.1 NNN ...`.
 fn parse_status(head: &[u8]) -> u16 {
     head.split(|&c| c == b' ')
         .nth(1)
@@ -1104,7 +912,6 @@ fn parse_status(head: &[u8]) -> u16 {
         .unwrap_or(0)
 }
 
-/// Parses `Content-Length` from a response head. Absent header ⇒ 0.
 fn content_length(head: &[u8]) -> usize {
     let text = String::from_utf8_lossy(head).to_ascii_lowercase();
     for line in text.split("\r\n") {
@@ -1115,7 +922,6 @@ fn content_length(head: &[u8]) -> usize {
     0
 }
 
-/// Minimal `application/x-www-form-urlencoded` escaping for the login body.
 fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for b in s.bytes() {
@@ -1129,11 +935,6 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Spawns a bare TCP server that answers every request with a fixed `200 OK`.
-///
-/// This is the generator's calibration target: whatever throughput the driver
-/// reaches against it is the most this driver can produce on this host, so it
-/// bounds how much of any Hearth number is really the generator.
 fn spawn_null_server() -> std::io::Result<SocketAddr> {
     const CANNED: &[u8] =
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n\
@@ -1162,18 +963,12 @@ fn spawn_null_server() -> std::io::Result<SocketAddr> {
     Ok(addr)
 }
 
-// ── Reporting ─────────────────────────────────────────────────────────────────
-
-/// Engine op ↔ HTTP op pairing. The left column is what `measure_engine`
-/// labels its rows; the right is what `measure_http` labels its rows.
 const PAIRS: &[(&str, &str)] = &[
     ("introspect_token", "introspect"),
     ("validate_token+get_user", "userinfo"),
     ("verify_password+create_session", "login"),
 ];
 
-/// A run is only gradable where the generator was demonstrably not the ceiling.
-/// 2× headroom against the measured `null` ceiling is the bar.
 const MIN_GENERATOR_HEADROOM: f64 = 2.0;
 
 fn print_report(f: &Fixture, null_cal: &[Cell], engine: &[OpResult], http: &[OpResult]) {
@@ -1251,7 +1046,6 @@ fn print_report(f: &Fixture, null_cal: &[Cell], engine: &[OpResult], http: &[OpR
     );
 }
 
-/// Grades one HTTP cell against the two admissibility gates.
 fn grade(c: &Cell, headroom: f64) -> &'static str {
     if c.ok_pct() < 99.0 {
         "INADMISSIBLE (errors)"
@@ -1262,14 +1056,10 @@ fn grade(c: &Cell, headroom: f64) -> &'static str {
     }
 }
 
-// ── Run-to-run spread (HEA-1974 AC3) ──────────────────────────────────────────
-
-/// Min / median / max of one metric across samples, plus the relative spread.
 struct Spread {
     min: f64,
     median: f64,
     max: f64,
-    /// `(max - min) / min`, in percent. L5 was withdrawn at 236%.
     pct: f64,
 }
 
@@ -1300,7 +1090,6 @@ impl Spread {
     }
 }
 
-/// Every `(plane, op, threads)` coordinate present in the first sample.
 fn coordinates(samples: &[Sample]) -> Vec<(&'static str, String, usize)> {
     let mut out = Vec::new();
     let Some(first) = samples.first() else {
@@ -1319,7 +1108,6 @@ fn coordinates(samples: &[Sample]) -> Vec<(&'static str, String, usize)> {
     out
 }
 
-/// Pulls one cell's metrics from every sample at a given coordinate.
 fn series(samples: &[Sample], plane: &str, op: &str, threads: usize) -> (Vec<f64>, Vec<f64>) {
     let mut ops = Vec::new();
     let mut p50 = Vec::new();
@@ -1345,9 +1133,6 @@ fn series(samples: &[Sample], plane: &str, op: &str, threads: usize) -> (Vec<f64
     (ops, p50)
 }
 
-/// Prints the run-to-run spread table. A figure without a spread is not
-/// publishable, so this table — not the single-sample report above it — is what
-/// any published number must be sourced from.
 fn print_spread(samples: &[Sample]) {
     println!(
         "\n── run-to-run spread across {} samples ──\n",
@@ -1459,8 +1244,6 @@ fn emit_json(
         })
         .collect();
 
-    // AC3: every coordinate carries its run-to-run spread. A single-sample
-    // figure is not publishable, so this is the block a published number cites.
     let spread_json: Vec<_> = coordinates(samples)
         .into_iter()
         .filter_map(|(plane, op, threads)| {
@@ -1486,7 +1269,6 @@ fn emit_json(
         "samples_requested": args.samples,
         "samples_collected": samples.len(),
 
-        // Provenance first: whether these numbers may be cited at all.
         "publishable": verdict.publishable,
         "quiescence": {
             "verdict": verdict.to_json(),
@@ -1501,8 +1283,6 @@ fn emit_json(
             },
             "allow_contended_host_override": args.allow_contended,
         },
-        // AC4: state co-residency explicitly rather than leaving it to be
-        // inferred from the module docs.
         "load_generator_co_resident_with_server": true,
         "co_residency_note":
             "The request generator and the server under test run as threads of THIS process on \

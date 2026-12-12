@@ -1,18 +1,3 @@
-//! Approval request CAS crash-recovery and concurrency simulation tests.
-//!
-//! Oracle invariants:
-//! - After a crash anywhere inside `create_approval_request`, recovery yields
-//!   either a complete record (primary + list index + pending index + outbox) or
-//!   nothing at all. No partial state leaks — the 4-key `put_batch` is one
-//!   atomic WAL record.
-//! - After a crash between `approve`'s `delete(pending_key)` and
-//!   `put(primary_key, Approved)`, the primary record is still `Pending` and a
-//!   second `approve` call completes successfully (idempotent recovery).
-//! - The webhook outbox key is written atomically with the create batch: if the
-//!   create survives a crash, so does the outbox entry.
-//! - A concurrent approve + deny race returns exactly one success and one
-//!   `ApprovalRequestNotPending` error.
-
 use std::io::Write;
 use std::sync::Arc;
 use std::thread;
@@ -26,9 +11,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── helpers ─────────────────────────────────────────────────────────────────
-
-/// Open (or reopen) an identity engine against a fixed storage directory.
 fn open_engine(dir: &std::path::Path) -> (Arc<EmbeddedStorageEngine>, EmbeddedIdentityEngine) {
     let config = StorageConfig::dev(dir.to_path_buf());
     let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("open storage"));
@@ -51,7 +33,6 @@ fn open_engine(dir: &std::path::Path) -> (Arc<EmbeddedStorageEngine>, EmbeddedId
     (storage, engine)
 }
 
-/// Create a realm and a minimal agent inside it. Returns `(realm_id, agent_id)`.
 fn make_realm_and_agent(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId) {
     let realm = engine
         .create_realm(&CreateRealmRequest {
@@ -95,7 +76,6 @@ fn make_realm_and_agent(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId) {
     (realm, agent)
 }
 
-/// Build a `CreateApprovalRequestInput` for use in tests.
 fn make_request(agent_id: AgentId) -> CreateApprovalRequestInput {
     CreateApprovalRequestInput {
         agent_id,
@@ -107,25 +87,6 @@ fn make_request(agent_id: AgentId) -> CreateApprovalRequestInput {
     }
 }
 
-// ── Test 1: create crash ─────────────────────────────────────────────────────
-
-/// A crash during `create_approval_request` must leave either a fully-intact
-/// record (primary + list + pending + outbox in one atomic WAL batch) or nothing.
-///
-/// Why the orphan-header injection is a faithful proxy: `create_approval_request`
-/// writes all four keys in a SINGLE `put_batch`, i.e. one WAL record. A crash
-/// mid-create therefore produces one torn record, which fails CRC and is
-/// discarded as a unit on replay — exactly the outcome an appended orphan length
-/// header reproduces. There is no intermediate "some keys written, others not"
-/// state to roll back, so trailing-record discard *is* the partial-create
-/// rollback here.
-///
-/// Strategy:
-/// 1. Create two complete approval requests.
-/// 2. Inject an orphan WAL length header — the torn tail of a would-be third
-///    create; WAL replay discards it.
-/// 3. Reopen the engine. Verify exactly two requests exist and both are Pending,
-///    and the pending index matches (no half-written index entries).
 #[test]
 fn simulation_approval_cas_create_crash_discards_partial_record() {
     let seed = 60u64;
@@ -134,7 +95,6 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
     let mut request_ids = Vec::new();
     let realm_id;
 
-    // Phase 1: two successful creates.
     {
         let (_storage, engine) = open_engine(dir.path());
         let (realm, agent) = make_realm_and_agent(&engine);
@@ -148,9 +108,6 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
         }
     }
 
-    // Phase 2: append an orphan length header to the WAL to simulate a crash
-    // mid-write of a third create. The replay will see a record header (4 KiB
-    // claimed) with no following payload — it discards it.
     {
         let wal_path = dir.path().join("hearth.wal");
         let mut file = std::fs::OpenOptions::new()
@@ -162,7 +119,6 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
         file.sync_all().expect("sync");
     }
 
-    // Phase 3: reopen and verify invariant.
     {
         let (_storage, engine) = open_engine(dir.path());
 
@@ -175,7 +131,6 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
             "crashed create must be rolled back entirely — no partial record (seed={seed})"
         );
 
-        // Both survived requests must still be individually readable and Pending.
         for rid in &request_ids {
             let req = engine
                 .get_approval_request(&realm_id, rid)
@@ -187,7 +142,6 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
             );
         }
 
-        // The pending index must also be consistent (no phantom entries).
         let pending_page = engine
             .list_approval_requests(&realm_id, Some(ApprovalRequestStatus::Pending), None, 100)
             .expect("list pending after crash");
@@ -199,28 +153,6 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
     }
 }
 
-// ── Test 2: crash mid-transition leaves idempotent recoverable state ──────────
-
-/// A crash between `approve`'s two writes (delete pending key / put approved
-/// primary) must leave a recoverable state: the primary record still reads
-/// `Pending` and a subsequent `approve` call completes successfully.
-///
-/// The `approve_approval_request_inner` does two separate storage operations:
-///   1. `delete(pending_key)` — WAL record N   (committed before the crash)
-///   2. `put(primary_key, Approved)` — WAL record N+1 (lost to crash)
-///
-/// We simulate this by manually executing only the first write (via the raw
-/// storage layer) and then cleanly reopening the engine — a proxy for a crash
-/// between the two writes rather than an injected fault. This is sound because
-/// the reopen reconstructs the *exact* intermediate durable state a real crash
-/// would leave (primary still Pending, pending-index entry deleted); the
-/// recovery path can't tell the difference. The primary record is still
-/// Pending; the pending index entry is gone.
-///
-/// After reopening, `approve_approval_request` must succeed because:
-/// - It reads the primary (Pending) and passes the CAS check.
-/// - `delete(pending_key)` is idempotent — the WAL tombstone is harmless.
-/// - `put(primary_key, Approved)` completes the transition.
 #[test]
 fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
     let seed = 61u64;
@@ -229,7 +161,6 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
     let realm_id;
     let request_id;
 
-    // Phase 1: create one approval request, then drop engine.
     {
         let (_storage, engine) = open_engine(dir.path());
         let (realm, agent) = make_realm_and_agent(&engine);
@@ -241,12 +172,6 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
         request_id = created.request_id;
     }
 
-    // Phase 2: simulate "crash after delete(pending_key) but before
-    // put(primary_key, Approved)" by opening the raw storage and deleting just
-    // the pending index key — the same first write approve would make — then
-    // closing cleanly.
-    //
-    // The pending key format is `appreq:pending:{request_id}`.
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("reopen storage"));
@@ -254,14 +179,11 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
         storage
             .delete(&realm_id, &pending_key)
             .expect("delete pending key (simulating first half of approve)");
-        // Drop storage — clean shutdown durably commits the delete.
     }
 
-    // Phase 3: reopen the engine and verify the partially-approved state.
     {
         let (_storage, engine) = open_engine(dir.path());
 
-        // Primary record must still say Pending (put(primary, Approved) was lost).
         let req = engine
             .get_approval_request(&realm_id, &request_id)
             .expect("get request after partial approve crash");
@@ -271,7 +193,6 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
             "primary record must remain Pending after crash before put(Approved) (seed={seed})"
         );
 
-        // Pending index is gone — listing pending returns empty.
         let pending_page = engine
             .list_approval_requests(&realm_id, Some(ApprovalRequestStatus::Pending), None, 100)
             .expect("list pending after partial approve");
@@ -281,8 +202,6 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
             "pending index must be empty after the delete half of approve survived crash (seed={seed})"
         );
 
-        // A second approve call must succeed — the per-request advisory lock
-        // is fresh and the primary still reads Pending.
         let response = engine
             .approve_approval_request(&realm_id, &request_id, None)
             .expect("second approve must succeed after crash (idempotent recovery)");
@@ -296,7 +215,6 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
             "approved request must yield a capability token on recovery (seed={seed})"
         );
 
-        // Final state: primary reads Approved.
         let final_req = engine
             .get_approval_request(&realm_id, &request_id)
             .expect("get after recovery approve");
@@ -308,26 +226,6 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
     }
 }
 
-// ── Test 3: webhook outbox WAL durability ─────────────────────────────────────
-
-/// The webhook outbox entry is written in the same `put_batch` as the approval
-/// request primary record. It must survive a crash that occurs before webhook
-/// delivery fires — i.e., a crash-and-reopen without delivery must still find
-/// the outbox entry ready for re-delivery.
-///
-/// Strategy:
-/// 1. Create an approval request (no webhook configured → delivery skipped,
-///    but the outbox key is still written atomically with the create batch).
-/// 2. Drop the engine immediately — simulating a crash or restart before the
-///    background outbox scanner runs.
-/// 3. Append an orphan WAL length header to simulate a crash mid-write of a
-///    second request. Replay must discard that incomplete record and keep the
-///    first request's batch intact.
-/// 4. Reopen the engine and scan for the outbox key.
-///
-/// Invariant: the outbox entry for the first request must still be present —
-/// it was written atomically with the create batch and not yet deleted by a
-/// successful delivery.
 #[test]
 fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
     let seed = 62u64;
@@ -336,7 +234,6 @@ fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
     let realm_id;
     let request_id;
 
-    // Phase 1: create one approval request.
     {
         let (_storage, engine) = open_engine(dir.path());
         let (realm, agent) = make_realm_and_agent(&engine);
@@ -347,11 +244,7 @@ fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
             .expect("create approval request");
         request_id = created.request_id;
     }
-    // Engine dropped here — no webhook was delivered (no webhook configured).
 
-    // Phase 2: inject an orphan WAL length header to simulate a crash mid-write
-    // of a subsequent operation. Replay discards this truncated record but keeps
-    // everything before it.
     {
         let wal_path = dir.path().join("hearth.wal");
         let mut file = std::fs::OpenOptions::new()
@@ -363,11 +256,9 @@ fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
         file.sync_all().expect("sync");
     }
 
-    // Phase 3: reopen and verify the outbox entry survived.
     {
         let (storage, engine) = open_engine(dir.path());
 
-        // The request itself must survive.
         let req = engine
             .get_approval_request(&realm_id, &request_id)
             .expect("get request after crash");
@@ -377,8 +268,6 @@ fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
             "request must survive crash-before-delivery reopen (seed={seed})"
         );
 
-        // The outbox key must also survive — it was in the same WAL batch.
-        // Outbox prefix: `appreq:outbox:` (see keys::APPROVAL_WEBHOOK_OUTBOX_PREFIX).
         let outbox_prefix = b"appreq:outbox:".to_vec();
         let outbox_end = {
             let mut end = outbox_prefix.clone();
@@ -403,15 +292,6 @@ fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
     }
 }
 
-// ── Test 4: concurrent approve + deny race ───────────────────────────────────
-
-/// A concurrent approve and deny racing on the same Pending request must
-/// produce exactly one success and one `ApprovalRequestNotPending` error.
-///
-/// The per-request advisory lock inside `approve_approval_request_inner` /
-/// `deny_approval_request_inner` serializes the two callers. The first to
-/// acquire the lock completes the CAS transition; the second reads the
-/// already-resolved status and returns the error.
 #[test]
 fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
     let seed = 63u64;
@@ -426,7 +306,6 @@ fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
         .expect("create approval request");
     let request_id = created.request_id;
 
-    // Wrap engine in Arc so both threads can hold a reference.
     drop(storage);
     let engine = Arc::new(engine);
 
@@ -453,7 +332,6 @@ fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
     let result_approve = handle_approve.join().expect("approve thread panicked");
     let result_deny = handle_deny.join().expect("deny thread panicked");
 
-    // Exactly one must succeed; the other must fail with NotPending.
     let (winner_status, loser_err) = match (&result_approve, &result_deny) {
         (Ok(r), Err(e)) => (r.status.clone(), e),
         (Err(e), Ok(r)) => (r.status.clone(), e),
@@ -471,7 +349,6 @@ fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
         "winning transition must land in Approved or Denied (seed={seed})"
     );
 
-    // The loser must get ApprovalRequestNotPending.
     assert!(
         matches!(
             loser_err,
@@ -480,7 +357,6 @@ fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
         "losing transition must return ApprovalRequestNotPending, got {loser_err:?} (seed={seed})"
     );
 
-    // Storage must reflect the winner's terminal state.
     let final_req = engine
         .get_approval_request(&realm_id, &request_id)
         .expect("get final state");

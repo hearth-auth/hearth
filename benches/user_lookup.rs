@@ -1,10 +1,3 @@
-//! Criterion benchmarks for the identity engine.
-//!
-//! Covers `https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/TEST_SCENARIOS.md` § Identity Engine — Benchmark:
-//! 1. User lookup by ID: p50 < 20 μs, p99 < 200 μs
-//! 2. User lookup by email: p50 < 20 μs, p99 < 200 μs
-//! 3. User creation with Argon2id: p50 < 50 ms, p99 < 100 ms
-
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
@@ -16,7 +9,6 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-/// Sets up an identity engine with a single user for benchmarking.
 fn setup_user() -> (
     tempfile::TempDir,
     EmbeddedIdentityEngine,
@@ -93,8 +85,6 @@ fn bench_user_creation(c: &mut Criterion) {
         Arc::clone(&storage),
         Arc::clone(&clock),
     )) as Arc<dyn AuditEngine>;
-    // Use default config (full Argon2id parameters, NOT fast_for_testing)
-    // to measure real-world password hashing performance.
     let engine = EmbeddedIdentityEngine::new(
         Arc::clone(&storage),
         Arc::clone(&clock),
@@ -105,7 +95,6 @@ fn bench_user_creation(c: &mut Criterion) {
     let realm = RealmId::generate();
 
     let mut group = c.benchmark_group("identity_user_creation");
-    // Argon2id is intentionally slow (~50ms per op), so reduce sample count.
     group.sample_size(10);
 
     let mut counter = 0u64;

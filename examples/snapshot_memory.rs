@@ -1,31 +1,3 @@
-//! Peak extra memory of a Raft snapshot build and install on a large store
-//! (`cluster-file-snapshots`, requirement "Snapshot memory is bounded").
-//!
-//! Seeds a store with `users` users of about 2 KB each (a user record, its
-//! email index row, a credential and a session), then:
-//!
-//! 1. builds a snapshot of it through the state machine (as a leader does);
-//! 2. sends it to a second, empty node's state machine the way openraft does
-//!    (4 MiB chunks into the file `begin_receiving_snapshot` returns, then
-//!    `shutdown`, which checks it), and installs it;
-//! 3. sends and installs it again, over the store the first install filled,
-//!    so the restore's delete phase removes every key first.
-//!
-//! A sampler thread reads `RssAnon` and `VmRSS` from `/proc/self/status`
-//! every 5 ms. Each phase reports, for both, its start value, its peak and the
-//! difference. The budget (512 MiB per phase at 1,000,000 users) applies to
-//! the `RssAnon` rise, the extra anonymous memory the phase needed; `VmRSS`
-//! also counts mapped file pages. The binary uses jemalloc, as the server does.
-//!
-//! Measured 2026-11-27 (see `docs/perf/snapshot-memory.md`).
-//!
-//! Run (Linux only; release build; needs about 3x the store size on disk):
-//!
-//! ```text
-//! cargo run --release --example snapshot_memory -- [users] [dir]
-//! ```
-//!
-//! Defaults: 1,000,000 users, a temporary directory.
 #![allow(clippy::cast_precision_loss)]
 
 #[cfg(not(target_env = "msvc"))]
@@ -46,14 +18,10 @@ use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine};
 use openraft::SnapshotMeta;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-/// openraft's transfer chunk in Hearth (`cluster::wire::SNAPSHOT_CHUNK_BYTES`).
 const CHUNK: usize = 4 * 1024 * 1024;
-/// Rows per seeding batch.
 const SEED_BATCH: usize = 4_000;
-/// The spec's budget per phase.
 const BUDGET_MIB: f64 = 512.0;
 
-/// `[RssAnon, VmRSS]` of this process in KiB.
 fn rss_kib() -> [u64; 2] {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let field = |name: &str| {
@@ -67,7 +35,6 @@ fn rss_kib() -> [u64; 2] {
     [field("RssAnon:"), field("VmRSS:")]
 }
 
-/// Samples [`rss_kib`] in the background and keeps the peaks.
 struct Sampler {
     peak: Arc<[AtomicU64; 2]>,
     stop: Arc<AtomicBool>,
@@ -95,7 +62,6 @@ impl Sampler {
         }
     }
 
-    /// Stops sampling and returns the peaks in KiB.
     fn finish(mut self) -> [u64; 2] {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
@@ -106,8 +72,6 @@ impl Sampler {
     }
 }
 
-/// Runs `phase`, reports its RSS start, peak and rise, and returns the
-/// `RssAnon` rise in MiB.
 async fn measure<T, F: std::future::Future<Output = T>>(name: &str, phase: F) -> (T, f64) {
     let start = rss_kib();
     let sampler = Sampler::start();
@@ -128,8 +92,6 @@ async fn measure<T, F: std::future::Future<Output = T>>(name: &str, phase: F) ->
     (out, mib(peak[0].saturating_sub(start[0])))
 }
 
-/// A value of `len` bytes that compresses about as well as a JSON record
-/// holding hashes and ids: hex text.
 fn value(seed: u64, len: usize) -> Vec<u8> {
     let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     (0..len)
@@ -241,8 +203,6 @@ async fn main() {
         send_and_install(&mut sent, &mut follower_sm, &meta),
     )
     .await;
-    // Again, over the store the first install filled: the restore first
-    // deletes every key the follower holds.
     let ((), reinstall_mib) = measure(
         "reinstall",
         send_and_install(&mut sent, &mut follower_sm, &meta),
@@ -265,9 +225,6 @@ async fn main() {
     );
 }
 
-/// Sends `sent` to `follower` the way openraft does (4 MiB chunks into the
-/// file `begin_receiving_snapshot` returns, then `shutdown`, which checks
-/// it) and installs it.
 async fn send_and_install(
     sent: &mut SnapshotFile,
     follower: &mut HearthStateMachine,

@@ -1,14 +1,3 @@
-//! Transaction token concurrency simulation tests.
-//!
-//! Oracle invariants:
-//! - Two concurrent `issue_transaction_token` calls with the same `txn_id` must
-//!   produce exactly one success and one `TransactionTokenReplayed` error.
-//! - Two concurrent `consume_transaction_token` calls presenting the same token
-//!   must produce exactly one success and one `TransactionTokenReplayed` error.
-//!
-//! Both invariants rely on the per-txn advisory lock in `txn_advisory_lock()`
-//! that serializes the check+write inside each inner function.
-
 use std::sync::Arc;
 use std::thread;
 
@@ -20,8 +9,6 @@ use hearth::identity::{
     IdentityError,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
-
-// ── helpers ──────────────────────────────────────────────────────────────────
 
 fn open_engine(dir: &std::path::Path) -> (Arc<EmbeddedStorageEngine>, EmbeddedIdentityEngine) {
     let config = StorageConfig::dev(dir.to_path_buf());
@@ -45,7 +32,6 @@ fn open_engine(dir: &std::path::Path) -> (Arc<EmbeddedStorageEngine>, EmbeddedId
     (storage, engine)
 }
 
-/// Create a realm with two agents. Returns `(realm_id, agent_a, agent_b)`.
 fn make_realm_and_agents(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId, AgentId) {
     let realm = engine
         .create_realm(&CreateRealmRequest {
@@ -92,17 +78,8 @@ fn make_realm_and_agents(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId, 
     (realm, agent_a, agent_b)
 }
 
-// ── Test 1: concurrent issuance — exactly one winner ─────────────────────────
-
-/// Two threads race to issue a transaction token with the same `txn_id`.
-/// The per-txn advisory lock in `issue_transaction_token_inner` serializes
-/// the guard read + guard write, so exactly one thread wins and the other
-/// gets `TransactionTokenReplayed`.
 #[test]
 fn simulation_txn_issue_concurrent_exactly_one_wins() {
-    // No `seed` label here: this race is deterministically strong (exactly-one-
-    // winner is enforced by the per-txn advisory lock, not by a schedule), so a
-    // seed constant would only imply a reproducibility that does not exist.
     let dir = tempfile::tempdir().expect("tempdir");
     let (_storage, engine) = open_engine(dir.path());
     let (realm_id, agent_a, agent_b) = make_realm_and_agents(&engine);
@@ -163,22 +140,13 @@ fn simulation_txn_issue_concurrent_exactly_one_wins() {
     );
 }
 
-// ── Test 2: concurrent consumption — exactly one winner ──────────────────────
-
-/// Two threads race to consume the same transaction token.
-/// The per-txn advisory lock in `consume_transaction_token_inner` serializes
-/// the consumed-key check + write, so exactly one thread wins and the other
-/// gets `TransactionTokenReplayed`.
 #[test]
 fn simulation_txn_consume_concurrent_exactly_one_wins() {
-    // No `seed` label — see the issue-race test above; the advisory lock, not a
-    // schedule, guarantees exactly-one-winner, so a seed would be dead decoration.
     let dir = tempfile::tempdir().expect("tempdir");
     let (_storage, engine) = open_engine(dir.path());
     let (realm_id, agent_a, agent_b) = make_realm_and_agents(&engine);
     let txn_id = uuid::Uuid::new_v4().to_string();
 
-    // Issue the token once before the concurrent consume race.
     let resp = engine
         .issue_transaction_token(
             &realm_id,

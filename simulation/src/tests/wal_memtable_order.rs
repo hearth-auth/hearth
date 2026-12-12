@@ -1,18 +1,3 @@
-//! The memtable must apply writes in exactly the order the WAL records them,
-//! and a record the WAL made durable must already be in the memtable
-//! (audit GA 2026-09-28 M1, M2).
-//!
-//! Replay rebuilds the memtable from the WAL in WAL order. If two writers to
-//! one key reach the memtable in one order and the WAL in the other, the node
-//! serves one value until it restarts and the other after — for a session row
-//! that is a revocation undone by a crash (M1).
-//!
-//! `enqueue_batch` used to queue its record for group commit *before* applying
-//! it to the memtable. A looping leader could then make the record durable and
-//! rotate the segment — flushing a memtable that did not yet hold it, then
-//! truncating the only durable copy — before the enqueuing thread applied it.
-//! The batch was acknowledged and lost at the next crash (M2).
-
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +10,6 @@ use hearth::storage::fs::{FileBacking, Fs, FsFile};
 use hearth::storage::wal::{SyncMode, WalConfig};
 use hearth::storage::{EmbeddedStorageEngine, RealFs, StorageConfig, StorageEngine};
 
-/// A one-shot rendezvous: the parked thread signals `parked` and waits for
-/// `release`.
 struct Park {
     armed: AtomicBool,
     parked: Mutex<Option<mpsc::Sender<()>>>,
@@ -46,7 +29,6 @@ impl Park {
         )
     }
 
-    /// Parks the first caller only.
     fn hook(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
         let park = Arc::clone(self);
         Arc::new(move || {
@@ -80,10 +62,6 @@ fn production_like_config(dir: &Path, wal_max: u64) -> StorageConfig {
     config
 }
 
-/// Runs `first` on a thread that parks just before its record enters the WAL,
-/// runs `second` to completion on this thread, releases `first`, then crashes
-/// (drops the engine without a flush) and reopens. Returns the value served
-/// before the crash and the value replay restored.
 fn race_two_writers_to_one_key(
     first: impl FnOnce(&EmbeddedStorageEngine, &RealmId) + Send + 'static,
     second: impl FnOnce(&EmbeddedStorageEngine, &RealmId),
@@ -112,7 +90,6 @@ fn race_two_writers_to_one_key(
         writer.join().expect("first writer");
 
         engine.get(&realm, b"k").expect("get before the crash")
-        // Dropped without a flush: only the WAL carries these writes.
     };
 
     let engine =
@@ -136,7 +113,6 @@ fn concurrent_puts_to_one_key_serve_the_same_value_before_and_after_a_crash() {
 
 #[test]
 fn a_delete_racing_a_put_is_not_undone_by_a_crash() {
-    // The revocation shape: a stale put and a delete of the same row.
     let (live, replayed) = race_two_writers_to_one_key(
         |engine, realm| engine.put(realm, b"k", b"stale").expect("put stale"),
         |engine, realm| engine.delete(realm, b"k").expect("delete"),
@@ -147,10 +123,6 @@ fn a_delete_racing_a_put_is_not_undone_by_a_crash() {
     );
 }
 
-// ── M2: enqueue_batch ─────────────────────────────────────────────────────────
-
-/// Wraps [`RealFs`]; while the gate is closed, the first WAL `sync_data`
-/// blocks (after signalling that it has started) until the gate opens.
 struct GateFs {
     gate: Arc<Gate>,
 }
@@ -247,10 +219,6 @@ impl Fs for GateFs {
     }
 }
 
-/// M2: a follower's `enqueue_batch` record is committed by the looping leader
-/// and a rotation truncates its segment while the follower is between its
-/// enqueue and its memtable apply. The batch is then acknowledged — and must
-/// survive a crash.
 #[test]
 fn an_acknowledged_enqueued_batch_survives_a_rotation_that_overtakes_it() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -275,7 +243,6 @@ fn an_acknowledged_enqueued_batch_survives_a_rotation_that_overtakes_it() {
         let (park, parked) = Park::new();
         engine.set_post_enqueue_hook(park.hook());
 
-        // 1. A leader is inside its fsync, so the next enqueue is a follower.
         let leader = {
             let engine = Arc::clone(&engine);
             let realm = realm.clone();
@@ -285,7 +252,6 @@ fn an_acknowledged_enqueued_batch_survives_a_rotation_that_overtakes_it() {
             .recv_timeout(Duration::from_secs(10))
             .expect("the leader never reached its fsync");
 
-        // 2. The follower enqueues its batch and parks before returning.
         let follower = {
             let engine = Arc::clone(&engine);
             let realm = realm.clone();
@@ -302,12 +268,9 @@ fn an_acknowledged_enqueued_batch_survives_a_rotation_that_overtakes_it() {
             .recv_timeout(Duration::from_secs(10))
             .expect("the follower never enqueued");
 
-        // 3. The looping leader commits the follower's record, then drains.
         gate.open();
         leader.join().expect("leader");
 
-        // 4. Rotate the segment: a flush of the memtable, then a truncation of
-        //    the segment that holds the follower's record.
         for i in 0u32..200 {
             engine
                 .put(&realm, format!("filler-{i:04}").as_bytes(), &[0u8; 64])
@@ -320,10 +283,8 @@ fn an_acknowledged_enqueued_batch_survives_a_rotation_that_overtakes_it() {
             .count();
         assert!(ssts >= 1, "the filler writes must have rotated the WAL");
 
-        // 5. The follower finishes and is acknowledged.
         park.release();
         follower.join().expect("follower");
-        // Crash: no flush.
     }
 
     let engine =

@@ -1,13 +1,3 @@
-//! Criterion benchmarks for agent credential operations (HEA-1405 M1).
-//!
-//! # CI Threshold Gate
-//!
-//! | Gate | Limit |
-//! |------|-------|
-//! | `verify_agent_api_key` (correct key, 1 active credential) | p99 ≤ 1 ms |
-//!
-//! The verify path is called on every agent-authenticated request.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,13 +10,9 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── Threshold ─────────────────────────────────────────────────────────────────
-
 const VERIFY_P99_LIMIT: Duration = Duration::from_millis(1);
 const GATE_SAMPLES: usize = 200;
 const GATE_WARMUP: usize = 20;
-
-// ── Setup helper ──────────────────────────────────────────────────────────────
 
 struct Fixture {
     engine: EmbeddedIdentityEngine,
@@ -114,8 +100,6 @@ fn setup() -> Fixture {
     }
 }
 
-// ── Gate ──────────────────────────────────────────────────────────────────────
-
 fn gate_verify_api_key() {
     let f = setup();
 
@@ -143,8 +127,6 @@ fn gate_verify_api_key() {
         "verify_agent_api_key p99 {p99:?} exceeds {VERIFY_P99_LIMIT:?}"
     );
 }
-
-// ── Criterion benchmarks ──────────────────────────────────────────────────────
 
 fn bench_verify(c: &mut Criterion) {
     let f = setup();

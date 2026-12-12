@@ -1,22 +1,3 @@
-//! A disk-write stall under steady load must not leave the server with
-//! hundreds of extra threads (#596; #581 part 1).
-//!
-//! On a single node, the storage adapter runs a write inside
-//! `tokio::task::block_in_place`, which hands the runtime worker's other tasks
-//! to a blocking-pool thread. A handler that runs in `spawn_blocking` holds a
-//! pool thread for its whole write. While the disk completes no sync, each
-//! write that arrives waits and holds its own thread. After the stall, the
-//! steady load wakes the pool's idle threads in turn, so no idle thread reaches
-//! Tokio's 10 s keep-alive and the pool never shrinks: the steady-state memory
-//! run 40124528097 went from 148 to 523 threads in one 9 s stall and kept them.
-//!
-//! The test runs the production write path (a single-node `ClusterEngine`
-//! behind `ClusterStorageAdapter`, WAL fsync on every write) on `FaultFs`, under
-//! an open-loop load shaped like the server's requests: half the writes on
-//! runtime workers, half in `spawn_blocking`. It makes the syncs slow until
-//! `STALL_WAITERS` writes wait, then counts the process's threads while the
-//! load goes on.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -29,21 +10,13 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use crate::{FaultConfig, FaultFs};
 
-/// Gap between two writes of the open-loop load: 400 writes per second.
 const LOAD_INTERVAL: Duration = Duration::from_micros(2_500);
-/// Length of each slow sync. About 300 writes arrive during the first one.
 const STALL_SYNC_US: u64 = 750_000;
-/// Writes waiting at the same time that end the stall: later syncs are fast.
 const STALL_WAITERS: usize = 200;
-/// A write that took at least this long waited for a slow sync.
 const SLOW_WRITE: Duration = Duration::from_micros(STALL_SYNC_US / 2);
-/// Threads more than the count before the stall that may stay after it.
 const EXTRA_THREADS_ALLOWED: usize = 64;
-/// Time after the stall for the thread count to come down: two of Tokio's
-/// 10 s blocking-pool keep-alive periods.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(20);
 
-/// Counters of the open-loop load.
 #[derive(Default)]
 struct Load {
     completed: AtomicU64,
@@ -53,7 +26,6 @@ struct Load {
     stop: AtomicBool,
 }
 
-/// The storage stack that `serve` builds on a single node, on `fs`.
 fn open_single_node_storage(dir: &Path, fs: Arc<FaultFs>) -> Arc<dyn StorageEngine> {
     let mut config = StorageConfig::dev(dir.to_path_buf());
     config.wal_config.sync_mode = SyncMode::EveryWrite;
@@ -63,7 +35,6 @@ fn open_single_node_storage(dir: &Path, fs: Arc<FaultFs>) -> Arc<dyn StorageEngi
     )))
 }
 
-/// The process's thread count, from `/proc/self/status`.
 fn thread_count() -> usize {
     let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
     status
@@ -73,8 +44,6 @@ fn thread_count() -> usize {
         .expect("a Threads: line in /proc/self/status")
 }
 
-/// Calls `done` until it returns true or `deadline` passes. Returns whether
-/// it returned true.
 fn wait_until(deadline: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + deadline;
     loop {
@@ -88,9 +57,6 @@ fn wait_until(deadline: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Starts one write each `LOAD_INTERVAL` until `load.stop` is set, without
-/// waiting for earlier writes: requests arrive whether or not the disk keeps
-/// up. Even writes run on a runtime worker, odd ones in `spawn_blocking`.
 async fn run_load(storage: Arc<dyn StorageEngine>, realm: RealmId, load: Arc<Load>) {
     let mut ticks = tokio::time::interval(LOAD_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -142,7 +108,6 @@ fn a_write_stall_does_not_leave_hundreds_of_extra_threads() {
         Arc::clone(&load),
     ));
 
-    // Before: the pool has the threads that the steady load needs.
     let warmed_up = wait_until(Duration::from_secs(30), || {
         load.completed.load(Ordering::SeqCst) >= 1_000
     });
@@ -152,7 +117,6 @@ fn a_write_stall_does_not_leave_hundreds_of_extra_threads() {
     );
     let before = thread_count();
 
-    // The stall: syncs are slow until STALL_WAITERS writes wait (or 3 s).
     let mut peak = before;
     faults
         .sync_latency_us
@@ -167,7 +131,6 @@ fn a_write_stall_does_not_leave_hundreds_of_extra_threads() {
         load.in_flight.load(Ordering::SeqCst) < 50
     });
 
-    // After: the load goes on, and the thread count must come back down.
     let mut after = thread_count();
     let settled = wait_until(SETTLE_DEADLINE, || {
         after = thread_count();

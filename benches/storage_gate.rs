@@ -1,28 +1,3 @@
-//! CI threshold gates for storage hot-path latency targets.
-//!
-//! Enforces the p50 and p99 latency targets documented in
-//! `src/storage/tiered.rs` and `openspec/specs/performance-budgets/spec.md`.
-//!
-//! # CI Threshold Gates
-//!
-//! Two percentile gates run at binary startup (before Criterion sampling).
-//! The bench binary exits non-zero if any limit is breached, causing
-//! `make bench-gate` — and therefore `make ci-standard` — to fail.
-//!
-//! | Gate | p50 limit | p99 limit |
-//! |------|-----------|-----------|
-//! | `storage_hot_tier_lookup` | 10 μs | 100 μs |
-//! | `session_lookup_by_id`    | 10 μs | 100 μs |
-//! | `user_lookup_by_id`       | 20 μs | 200 μs |
-//! | `user_lookup_by_email`    | 20 μs | 200 μs |
-//!
-//! Gates collect [`GATE_SAMPLES`] measurements after [`GATE_WARMUP`] discard
-//! iterations, then assert p50 (`samples[len/2]`) and p99
-//! (`samples[len*99/100]`). Panicking here causes non-zero exit.
-//!
-//! Thresholds derive from `docs/dev/ARCHITECTURE.md` § Hot Path Rules and
-//! `openspec/specs/performance-budgets/spec.md`.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,35 +11,19 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-// ── Threshold constants ───────────────────────────────────────────────────────
-
-/// Hard p50 limit for storage hot-tier key lookup.
 const STORAGE_HOT_P50: Duration = Duration::from_micros(10);
-/// Hard p99 limit for storage hot-tier key lookup.
 const STORAGE_HOT_P99: Duration = Duration::from_micros(100);
 
-/// Hard p50 limit for session lookup by ID (the `lookup_session` hot path).
 const SESSION_LOOKUP_P50: Duration = Duration::from_micros(10);
-/// Hard p99 limit for session lookup by ID.
 const SESSION_LOOKUP_P99: Duration = Duration::from_micros(100);
 
-/// Hard p50 limit for user lookup by ID or email index.
 const USER_LOOKUP_P50: Duration = Duration::from_micros(20);
-/// Hard p99 limit for user lookup by ID or email index.
 const USER_LOOKUP_P99: Duration = Duration::from_micros(200);
 
-/// Samples collected per gate for percentile estimation.
 const GATE_SAMPLES: usize = 10_000;
 
-/// Warm-up iterations discarded before gate measurement begins.
 const GATE_WARMUP: usize = 200;
 
-// ── Shared setup ──────────────────────────────────────────────────────────────
-
-/// Creates an identity engine backed by a fresh temporary directory.
-///
-/// Returns the `TempDir` handle so the caller can keep it alive for the
-/// duration of the benchmark.
 fn make_identity_engine() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId) {
     let dir = tempfile::tempdir().expect("tempdir");
     let storage = Arc::new(
@@ -93,9 +52,6 @@ fn make_identity_engine() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId
     (dir, engine, realm)
 }
 
-// ── Gate helper ───────────────────────────────────────────────────────────────
-
-/// Sort `samples`, then panic if p50 or p99 exceeds their respective limits.
 fn assert_percentiles(
     samples: &mut [Duration],
     gate: &str,
@@ -117,19 +73,12 @@ fn assert_percentiles(
     );
 }
 
-// ── Gate functions ────────────────────────────────────────────────────────────
-
-/// Assert `EmbeddedStorageEngine::get()` hot-tier p50 ≤ 10 μs and p99 ≤ 100 μs.
-///
-/// Keys are pre-populated and promoted to the hot tier via a read pass before
-/// measurement begins, matching the steady-state `lookup_session` invariant.
 fn gate_storage_hot_tier() {
     let dir = tempfile::tempdir().expect("tempdir");
     let engine =
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).expect("open");
     let realm = RealmId::generate();
 
-    // Pre-compute keys to avoid allocator noise inside the measurement loop.
     let keys: Vec<Vec<u8>> = (0..1_000_usize)
         .map(|i| format!("sess:{i:08}").into_bytes())
         .collect();
@@ -138,7 +87,6 @@ fn gate_storage_hot_tier() {
         let value = format!("session-data-{i:08}-padding-to-realistic-size-xxxxxxxxxxxxx");
         engine.put(&realm, key, value.as_bytes()).expect("put");
     }
-    // Promote every key to the hot tier before measuring.
     for key in &keys {
         let _ = engine.get(&realm, key);
     }
@@ -168,7 +116,6 @@ fn gate_storage_hot_tier() {
     drop(dir);
 }
 
-/// Assert `get_session` by ID p50 ≤ 10 μs and p99 ≤ 100 μs.
 fn gate_session_lookup() {
     let (_dir, engine, realm) = make_identity_engine();
 
@@ -190,7 +137,6 @@ fn gate_session_lookup() {
         .expect("create session");
     let session_id = session.id().clone();
 
-    // Warm-up also promotes the session to the hot tier.
     for _ in 0..GATE_WARMUP {
         black_box(
             engine
@@ -218,7 +164,6 @@ fn gate_session_lookup() {
     );
 }
 
-/// Assert `get_user` by ID p50 ≤ 20 μs and p99 ≤ 200 μs.
 fn gate_user_lookup_by_id() {
     let (_dir, engine, realm) = make_identity_engine();
 
@@ -255,7 +200,6 @@ fn gate_user_lookup_by_id() {
     );
 }
 
-/// Assert `get_user_by_email` p50 ≤ 20 μs and p99 ≤ 200 μs.
 fn gate_user_lookup_by_email() {
     let (_dir, engine, realm) = make_identity_engine();
 
@@ -300,9 +244,6 @@ fn gate_user_lookup_by_email() {
     );
 }
 
-// ── Criterion benchmarks ──────────────────────────────────────────────────────
-// These generate HTML reports and baseline data complementary to the hard gates.
-
 fn bench_storage_hot_tier(c: &mut Criterion) {
     let dir = tempfile::tempdir().expect("tempdir");
     let engine =
@@ -328,7 +269,6 @@ fn bench_storage_hot_tier(c: &mut Criterion) {
             i += 1;
         });
     });
-    // Keep dir alive until Criterion finishes sampling.
     drop(dir);
 }
 
@@ -350,7 +290,7 @@ fn bench_session_lookup(c: &mut Criterion) {
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("create session");
     let session_id = session.id().clone();
-    let _ = engine.get_session(&realm, &session_id); // promote to hot tier
+    let _ = engine.get_session(&realm, &session_id);
 
     c.bench_function("storage_gate_session_lookup", |b| {
         b.iter(|| {
@@ -416,8 +356,6 @@ criterion_group!(
     bench_user_lookup_by_email,
 );
 
-// Custom main: run hard threshold gates before Criterion sampling.
-// Panicking here causes non-zero exit, which fails `make bench-gate`.
 fn main() {
     gate_storage_hot_tier();
     gate_session_lookup();
