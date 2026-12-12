@@ -28,8 +28,6 @@
 #   src/protocol/http/admin.rs
 #   src/protocol/http/admin/*.rs   (the routes that were gRPC-only until 3.0.0)
 #
-# Suppress a specific line with an inline comment:  // auth-discard-lint-allow
-#
 # Usage: bash scripts/check-auth-discard.sh
 # Exit:  0 if clean, 1 if any violation is found.
 
@@ -51,7 +49,6 @@ while IFS= read -r file; do
     # Any auth binding whose name starts with `_` — Rust silences the
     # unused-variable warning but the value is dropped without being used.
     while IFS= read -r hit; do
-        [[ "$hit" == *"auth-discard-lint-allow"* ]] && continue
         echo "FAIL [let _auth] $file:$hit"
         violations=$((violations + 1))
     done < <(grep -n '\blet _auth\b' "$file" 2>/dev/null || true)
@@ -59,7 +56,6 @@ while IFS= read -r file; do
     # ── Pattern 2: let _ = <auth-call> ───────────────────────────────────────
     # Explicit unit-discard; bypasses #[must_use] in Rust.
     while IFS= read -r hit; do
-        [[ "$hit" == *"auth-discard-lint-allow"* ]] && continue
         echo "FAIL [let _ = auth-call] $file:$hit"
         violations=$((violations + 1))
     done < <(grep -nE 'let _ = (extract_admin_auth|authenticate_admin)\(' "$file" 2>/dev/null || true)
@@ -71,7 +67,6 @@ while IFS= read -r file; do
     #   - use imports:     `use super::auth::authenticate_admin;`
     #   - comment lines:   `//`
     while IFS= read -r hit; do
-        [[ "$hit" == *"auth-discard-lint-allow"* ]] && continue
         # Extract line body (strip leading "lineno:" prefix)
         body="${hit#*:}"
         body_trim="${body#"${body%%[! ]*}"}"  # ltrim whitespace
@@ -101,10 +96,6 @@ if (( violations > 0 )); then
     echo ""
     echo "Discarding the Result silently bypasses authentication and opens cross-realm"
     echo "BOLA vulnerabilities (see HEA-1629 § cross-realm class)."
-    echo ""
-    echo "To suppress a specific line that is legitimately exempt (e.g. a test helper"
-    echo "that intentionally tests the discard path), add an inline comment:"
-    echo "  // auth-discard-lint-allow"
     exit 1
 fi
 

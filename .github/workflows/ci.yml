@@ -303,6 +303,8 @@ jobs:
       # Runs on every PR — pure grep, no Rust build required.
       - name: Auth-discard lint (check-auth-discard.sh)
         run: bash scripts/check-auth-discard.sh
+      - name: Auth-discard lint self-test
+        run: bash scripts/tests/check-auth-discard.test.sh
 
       # HEA-2116: prevent a release from shipping with stale install-instruction
       # version references in README.md. Compares every pinned release URL / tag

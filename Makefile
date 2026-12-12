@@ -359,6 +359,7 @@ abuse-check:
 ## Fails on `let _auth`, `let _ = extract_admin_auth(...)`, or unbound auth calls in
 ## src/protocol/http/admin.rs and src/protocol/http/admin/*.rs.
 auth-discard-check: ## Lint for discarded authentication results (HEA-1657)
+	@bash scripts/tests/check-auth-discard.test.sh
 	@bash scripts/check-auth-discard.sh
 
 ## Guard: the ROPC (RFC 6749 §4.3) password grant must be absent from both the
