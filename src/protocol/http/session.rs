@@ -120,24 +120,7 @@ async fn end_session(
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
 
-    for target in result.backchannel_targets {
-        tokio::spawn(async move {
-            let uri = target.uri.clone();
-            let outcome = tokio::task::spawn_blocking(move || {
-                deliver_backchannel_logout(&target.uri, &target.logout_token)
-            })
-            .await;
-            match outcome {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    tracing::warn!(uri = %uri, error = %e, "backchannel logout delivery failed");
-                }
-                Err(e) => {
-                    tracing::warn!(uri = %uri, error = %e, "backchannel logout spawn_blocking panicked");
-                }
-            }
-        });
-    }
+    state.backchannel_logout.send(result.backchannel_targets);
 
     if !result.frontchannel_targets.is_empty() {
         let sid = result.session_id.to_string();
@@ -198,32 +181,6 @@ async fn end_session(
         return crate::protocol::web::signed_out_page::signed_out_page();
     }
     end_session_redirect(result.post_logout_redirect_uri, result.state)
-}
-
-const BCL_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-const BCL_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), String> {
-    crate::webhook::ssrf::check_webhook_url(uri)
-        .map_err(|e| format!("SSRF guard blocked back-channel logout: {e}"))?;
-
-    let config = ureq::config::Config::builder()
-        .timeout_connect(Some(BCL_CONNECT_TIMEOUT))
-        .timeout_global(Some(BCL_REQUEST_TIMEOUT))
-        .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
-        .build();
-    let agent = crate::webhook::ssrf::ssrf_agent(config);
-
-    let body = form_urlencoded::Serializer::new(String::new())
-        .append_pair("logout_token", logout_token)
-        .finish();
-    agent
-        .post(uri)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .send(body.as_bytes())
-        .map_err(|e| format!("HTTP error: {e}"))?;
-    Ok(())
 }
 
 fn with_state(uri: String, state: Option<String>) -> String {
@@ -475,46 +432,5 @@ async fn oauth_sv_snapshot(
             Json(serde_json::json!({"error": "internal error"})),
         )
             .into_response(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::deliver_backchannel_logout;
-
-    #[test]
-    fn backchannel_delivery_refuses_the_metadata_address() {
-        let err = deliver_backchannel_logout("https://169.254.169.254/logout", "tok")
-            .expect_err("IMDS destination must be refused");
-        assert!(
-            err.contains("SSRF guard"),
-            "expected the SSRF guard to refuse it, got: {err}"
-        );
-    }
-
-    #[test]
-    fn backchannel_delivery_refuses_private_and_loopback_hosts() {
-        for uri in [
-            "https://10.0.0.1/logout",
-            "https://192.168.1.1/logout",
-            "https://127.0.0.1/logout",
-        ] {
-            let err = deliver_backchannel_logout(uri, "tok")
-                .expect_err("private/loopback destination must be refused");
-            assert!(
-                err.contains("SSRF guard"),
-                "expected the SSRF guard to refuse {uri}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn backchannel_delivery_refuses_non_https() {
-        let err = deliver_backchannel_logout("http://example.com/logout", "tok")
-            .expect_err("http:// must be refused");
-        assert!(
-            err.contains("SSRF guard"),
-            "expected the SSRF guard to refuse it, got: {err}"
-        );
     }
 }

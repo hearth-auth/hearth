@@ -202,6 +202,7 @@ All UI code MUST comply with `docs/dev/THEME.md`. Read it before touching anythi
 
 - **Tokio only.** No other async runtime.
 - Blocking operations (file I/O, crypto hashing) use `spawn_blocking`.
+- Tokio tasks start only in the files listed in `structure/spawn.owners` (checked by `make structure-check`).
 - Config is immutable after startup — loaded into `Arc<Config>`.
 
 ## Dependency Policy
