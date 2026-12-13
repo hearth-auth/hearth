@@ -279,8 +279,11 @@ fn parse_realm_id(id: &str) -> Result<RealmId, Response> {
     })
 }
 
-fn require_realm(state: &AppState, realm_id: &RealmId) -> Result<crate::identity::Realm, Response> {
-    match state.identity.get_realm(realm_id) {
+async fn require_realm(
+    state: &AppState,
+    realm_id: &RealmId,
+) -> Result<crate::identity::Realm, Response> {
+    match state.identity.get_realm(realm_id).await {
         Ok(Some(r)) => Ok(r),
         Ok(None) => Err((
             StatusCode::NOT_FOUND,
@@ -337,7 +340,7 @@ fn reject_system_realm_write(auth: &AdminAuth) -> Result<(), Response> {
     Ok(())
 }
 
-fn scoped_realm(
+async fn scoped_realm(
     state: &AppState,
     auth: &AdminAuth,
     path_realm_id: RealmId,
@@ -345,11 +348,13 @@ fn scoped_realm(
     use crate::protocol::admin_auth::{admin_realm_scope, AdminRealmScope};
 
     match admin_realm_scope(
-        state.identity.as_ref(),
+        &state.identity,
         &auth.realm_id,
         &path_realm_id,
         state.clock.now().as_micros(),
-    ) {
+    )
+    .await
+    {
         Ok(AdminRealmScope::Permitted) => Ok(path_realm_id),
         Ok(AdminRealmScope::OtherRealm) => Err((
             StatusCode::FORBIDDEN,
@@ -369,8 +374,8 @@ fn scoped_realm(
     }
 }
 
-fn find_realm_id_by_slug(
-    identity: &Arc<dyn crate::identity::IdentityEngine>,
+async fn find_realm_id_by_slug(
+    identity: &crate::identity::IdentityFacade,
     slug: &str,
 ) -> Result<RealmId, (StatusCode, String)> {
     let batch = crate::core::MAX_PAGE_LIMIT;
@@ -378,6 +383,7 @@ fn find_realm_id_by_slug(
     loop {
         let page = identity
             .list_realms(&crate::core::PageRequest::new(offset, batch))
+            .await
             .map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -397,8 +403,8 @@ fn find_realm_id_by_slug(
     }
 }
 
-fn list_all_realm_ids(
-    identity: &Arc<dyn crate::identity::IdentityEngine>,
+async fn list_all_realm_ids(
+    identity: &crate::identity::IdentityFacade,
 ) -> Result<Vec<RealmId>, (StatusCode, String)> {
     let mut ids = Vec::new();
     let batch = crate::core::MAX_PAGE_LIMIT;
@@ -406,6 +412,7 @@ fn list_all_realm_ids(
     loop {
         let page = identity
             .list_realms(&crate::core::PageRequest::new(offset, batch))
+            .await
             .map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -438,8 +445,8 @@ fn require_restore_superuser(
     require_superuser(auth, "a backup restore")
 }
 
-fn authorize_export_realms(
-    identity: &Arc<dyn crate::identity::IdentityEngine>,
+async fn authorize_export_realms(
+    identity: &crate::identity::IdentityFacade,
     auth_realm: &RealmId,
     requested_slug: Option<&str>,
 ) -> Result<Vec<RealmId>, (StatusCode, String)> {
@@ -447,6 +454,7 @@ fn authorize_export_realms(
         if let Some(slug) = requested_slug {
             let own = identity
                 .get_realm(auth_realm)
+                .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("get_realm: {e}")))?
                 .ok_or_else(|| (StatusCode::FORBIDDEN, "forbidden".to_string()))?;
             if own.name() != slug {
@@ -459,11 +467,12 @@ fn authorize_export_realms(
     let system_id = crate::identity::keys::system_realm_id();
     match requested_slug {
         Some(slug) if slug == crate::identity::keys::SYSTEM_REALM_NAME => Ok(vec![system_id]),
-        Some(slug) => Ok(vec![find_realm_id_by_slug(identity, slug)?]),
+        Some(slug) => Ok(vec![find_realm_id_by_slug(identity, slug).await?]),
         None => {
-            let mut ids = list_all_realm_ids(identity)?;
+            let mut ids = list_all_realm_ids(identity).await?;
             let seeded = identity
                 .get_realm(&system_id)
+                .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("get_realm: {e}")))?
                 .is_some();
             if seeded && !ids.contains(&system_id) {
@@ -479,7 +488,7 @@ async fn admin_list_users(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -495,13 +504,17 @@ async fn admin_list_users(
             )
                 .into_response();
         }
-        return match state.identity.search_users(
-            &auth.realm_id,
-            q,
-            &params.as_page_request(),
-            None,
-            crate::identity::search::SortDir::default(),
-        ) {
+        return match state
+            .identity
+            .search_users(
+                &auth.realm_id,
+                q,
+                &params.as_page_request(),
+                None,
+                crate::identity::search::SortDir::default(),
+            )
+            .await
+        {
             Ok(result) => {
                 let items: Vec<serde_json::Value> = result
                     .items
@@ -540,7 +553,8 @@ async fn admin_list_users(
             &auth.realm_id,
             after.as_ref(),
             params.effective_limit(),
-        );
+        )
+        .await;
     }
 
     let status_filter = if let Some(s) = &params.status {
@@ -627,12 +641,16 @@ async fn admin_list_users(
     let mut cursor = after;
     let mut walked = 0usize;
     let next_cursor: Option<UserId> = loop {
-        let step = match state.identity.walk_users(
-            &auth.realm_id,
-            walk,
-            cursor.as_ref(),
-            crate::core::MAX_PAGE_LIMIT,
-        ) {
+        let step = match state
+            .identity
+            .walk_users(
+                &auth.realm_id,
+                walk,
+                cursor.as_ref(),
+                crate::core::MAX_PAGE_LIMIT,
+            )
+            .await
+        {
             Ok(step) => step,
             Err(e) => return identity_error_to_response(&e).into_response(),
         };
@@ -683,19 +701,23 @@ fn parse_user_cursor(cursor: Option<&str>) -> Result<Option<UserId>, Response> {
         })
 }
 
-fn list_users_page(
+async fn list_users_page(
     state: &AppState,
     realm_id: &RealmId,
     after: Option<&UserId>,
     limit: usize,
 ) -> Response {
     #[allow(clippy::cast_possible_truncation)] // INVARIANT: effective_limit() is at most 100.
-    let step = match state.identity.walk_users(
-        realm_id,
-        crate::identity::search::UserWalk::All,
-        after,
-        limit as u32 + 1,
-    ) {
+    let step = match state
+        .identity
+        .walk_users(
+            realm_id,
+            crate::identity::search::UserWalk::All,
+            after,
+            limit as u32 + 1,
+        )
+        .await
+    {
         Ok(step) => step,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
@@ -776,7 +798,7 @@ async fn admin_import_users(
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -805,11 +827,11 @@ async fn admin_import_users(
             .into_response();
     }
 
-    let identity = Arc::clone(&state.identity);
+    let identity = state.identity.clone();
     let realm_id = auth.realm_id.clone();
     let users = body.users;
     match super::run_user_create_admitted(
-        move || import_users_blocking(identity.as_ref(), &realm_id, &users),
+        async move { import_users_blocking(&identity, &realm_id, &users).await },
         |e| {
             tracing::error!(error = %e, "admin_import_users task failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -821,8 +843,8 @@ async fn admin_import_users(
     }
 }
 
-fn import_users_blocking(
-    identity: &dyn crate::identity::IdentityEngine,
+async fn import_users_blocking(
+    identity: &crate::identity::IdentityFacade,
     realm_id: &RealmId,
     users: &[ImportUserEntry],
 ) -> Response {
@@ -865,7 +887,10 @@ fn import_users_blocking(
         });
     }
 
-    let mut outcomes = identity.import_users(realm_id, &requests).into_iter();
+    let mut outcomes = match identity.import_users(realm_id, &requests).await {
+        Ok(outcomes) => outcomes.into_iter(),
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     let mut imported = 0u32;
     let mut failed = 0u32;
     let mut results = Vec::with_capacity(users.len());
@@ -920,7 +945,7 @@ async fn admin_export_users(
     headers: HeaderMap,
     Query(params): Query<ExportParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -947,12 +972,16 @@ async fn admin_export_users(
     let mut all_users: Vec<crate::identity::User> = Vec::new();
     let mut after: Option<UserId> = None;
     loop {
-        let step = match state.identity.walk_users(
-            &auth.realm_id,
-            crate::identity::search::UserWalk::All,
-            after.as_ref(),
-            crate::core::MAX_PAGE_LIMIT,
-        ) {
+        let step = match state
+            .identity
+            .walk_users(
+                &auth.realm_id,
+                crate::identity::search::UserWalk::All,
+                after.as_ref(),
+                crate::core::MAX_PAGE_LIMIT,
+            )
+            .await
+        {
             Ok(step) => step,
             Err(e) => return identity_error_to_response(&e).into_response(),
         };
@@ -1000,7 +1029,7 @@ async fn admin_create_user(
     headers: HeaderMap,
     Json(body): Json<pb::CreateUserRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1010,16 +1039,18 @@ async fn admin_create_user(
 
     let request = crate::identity::CreateUserRequest::from(body);
 
-    let identity = Arc::clone(&state.identity);
+    let identity = state.identity.clone();
     let realm_id = auth.realm_id.clone();
     let admin_actor = auth.user_id.clone();
     let result = match super::run_user_create_admitted(
-        move || {
+        async move {
             let audit_ctx = AuditContext {
                 actor: Actor::User(admin_actor),
                 metadata: Some(serde_json::json!({"via": "admin_api"})),
             };
-            identity.create_user_attributed(&realm_id, &request, &audit_ctx)
+            identity
+                .create_user_attributed(&realm_id, &request, &audit_ctx)
+                .await
         },
         |e| {
             tracing::error!(error = %e, "admin_create_user task failed");
@@ -1047,7 +1078,7 @@ async fn admin_get_user(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1090,7 +1121,7 @@ async fn admin_update_user(
     Path(id): Path<String>,
     Json(body): Json<pb::UpdateUserRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1121,7 +1152,7 @@ async fn admin_update_user(
 
     let request = crate::identity::UpdateUserRequest::from(body);
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid) {
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
     }
     let audit_ctx = AuditContext {
@@ -1132,6 +1163,7 @@ async fn admin_update_user(
     match state
         .identity
         .update_user_attributed(&auth.realm_id, &uid, &request, &audit_ctx)
+        .await
     {
         Ok(user) => (
             StatusCode::OK,
@@ -1149,7 +1181,7 @@ async fn admin_send_password_email(
 ) -> impl IntoResponse {
     use crate::protocol::password_email::{send_password_email, PasswordEmailError};
 
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1164,7 +1196,7 @@ async fn admin_send_password_email(
             .into_response();
     };
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid) {
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
     }
 
@@ -1172,14 +1204,16 @@ async fn admin_send_password_email(
         (status, Json(serde_json::json!({ "error": error }))).into_response()
     };
     match send_password_email(
-        state.identity.as_ref(),
+        &state.identity,
         state.email.as_deref(),
         &state.abuse_guards,
         state.audit.as_ref(),
         &state.public_base_url,
         &auth.realm_id,
         &uid,
-    ) {
+    )
+    .await
+    {
         Ok(kind) => {
             let kind = match kind {
                 crate::identity::PasswordEmailKind::Setup => pb::PasswordEmailKind::Setup,
@@ -1217,7 +1251,7 @@ async fn admin_delete_user(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1237,7 +1271,7 @@ async fn admin_delete_user(
     };
 
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid) {
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
     }
     let audit_ctx = AuditContext {
@@ -1248,6 +1282,7 @@ async fn admin_delete_user(
     match state
         .identity
         .delete_user_attributed(&auth.realm_id, &uid, &audit_ctx)
+        .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -1270,7 +1305,7 @@ async fn admin_bulk_users(
     headers: HeaderMap,
     Json(body): Json<HttpBulkUsersRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1286,10 +1321,10 @@ async fn admin_bulk_users(
                 .map(crate::identity::CreateUserRequest::from)
                 .collect();
 
-            let identity = Arc::clone(&state.identity);
+            let identity = state.identity.clone();
             let realm_id = auth.realm_id.clone();
             let outcome = match super::run_user_create_admitted(
-                move || identity.bulk_create_users(&realm_id, &requests),
+                async move { identity.bulk_create_users(&realm_id, &requests).await },
                 |e| {
                     tracing::error!(error = %e, "admin_bulk_users create task failed");
                     Err(crate::identity::IdentityError::Storage(Box::new(e)))
@@ -1344,12 +1379,17 @@ async fn admin_bulk_users(
             }
 
             for uid in &user_ids {
-                if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, uid) {
+                if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, uid).await
+                {
                     return e.into_response();
                 }
             }
 
-            match state.identity.bulk_disable_users(&auth.realm_id, &user_ids) {
+            match state
+                .identity
+                .bulk_disable_users(&auth.realm_id, &user_ids)
+                .await
+            {
                 Ok(results) => {
                     crate::protocol::audit_log::record(
                         state.audit.as_ref(),
@@ -1390,7 +1430,7 @@ async fn admin_list_realms(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1399,7 +1439,7 @@ async fn admin_list_realms(
     }
 
     if crate::identity::keys::is_system_realm(&auth.realm_id) {
-        match state.identity.list_realms(&params.as_page_request()) {
+        match state.identity.list_realms(&params.as_page_request()).await {
             Ok(page) => (
                 StatusCode::OK,
                 Json(proto_to_rest_json(&realm_page_to_proto(&page))),
@@ -1408,7 +1448,7 @@ async fn admin_list_realms(
             Err(e) => identity_error_to_response(&e).into_response(),
         }
     } else {
-        match state.identity.get_realm(&auth.realm_id) {
+        match state.identity.get_realm(&auth.realm_id).await {
             Ok(realm) => {
                 let items = realm.as_ref().map(pb::Realm::from).into_iter().collect();
                 (
@@ -1425,8 +1465,8 @@ async fn admin_list_realms(
     }
 }
 
-fn realm_route_disabled(state: &AppState, headers: &HeaderMap) -> Response {
-    let auth = match extract_admin_auth(headers, state) {
+async fn realm_route_disabled(state: &AppState, headers: &HeaderMap) -> Response {
+    let auth = match extract_admin_auth(headers, state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1447,7 +1487,7 @@ async fn admin_create_realm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    realm_route_disabled(&state, &headers)
+    realm_route_disabled(&state, &headers).await
 }
 
 async fn admin_get_realm(
@@ -1455,7 +1495,7 @@ async fn admin_get_realm(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1474,12 +1514,12 @@ async fn admin_get_realm(
         }
     };
 
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)) {
+    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
         Ok(r) => r,
         Err(e) => return e,
     };
 
-    match state.identity.get_realm(&realm_id) {
+    match state.identity.get_realm(&realm_id).await {
         Ok(Some(realm)) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::Realm::from(&realm))),
@@ -1499,7 +1539,7 @@ async fn admin_update_realm(
     headers: HeaderMap,
     Path(_id): Path<String>,
 ) -> impl IntoResponse {
-    realm_route_disabled(&state, &headers)
+    realm_route_disabled(&state, &headers).await
 }
 
 async fn admin_delete_realm(
@@ -1507,7 +1547,7 @@ async fn admin_delete_realm(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1526,13 +1566,13 @@ async fn admin_delete_realm(
         }
     };
 
-    let tid = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)) {
+    let tid = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
         Ok(r) => r,
         Err(e) => return e,
     };
 
-    match state.identity.get_realm(&tid) {
-        Ok(Some(_)) => match state.identity.delete_realm(&tid) {
+    match state.identity.get_realm(&tid).await {
+        Ok(Some(_)) => match state.identity.delete_realm(&tid).await {
             Ok(()) => {
                 crate::protocol::audit_log::record(
                     state.audit.as_ref(),
@@ -1563,7 +1603,7 @@ async fn admin_suspend_realm(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    admin_set_realm_suspended(&state, &headers, &id, true)
+    admin_set_realm_suspended(&state, &headers, &id, true).await
 }
 
 async fn admin_unsuspend_realm(
@@ -1571,16 +1611,16 @@ async fn admin_unsuspend_realm(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    admin_set_realm_suspended(&state, &headers, &id, false)
+    admin_set_realm_suspended(&state, &headers, &id, false).await
 }
 
-fn admin_set_realm_suspended(
+async fn admin_set_realm_suspended(
     state: &AppState,
     headers: &HeaderMap,
     id: &str,
     suspended: bool,
 ) -> Response {
-    let auth = match extract_admin_auth(headers, state) {
+    let auth = match extract_admin_auth(headers, state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1601,7 +1641,7 @@ fn admin_set_realm_suspended(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let target = match scoped_realm(state, &auth, target) {
+    let target = match scoped_realm(state, &auth, target).await {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1615,6 +1655,7 @@ fn admin_set_realm_suspended(
     match state
         .identity
         .set_realm_suspended(&target, suspended, &audit_ctx)
+        .await
     {
         Ok((_, realm)) => (
             StatusCode::OK,
@@ -1644,7 +1685,7 @@ async fn admin_patch_user_required_actions(
     use crate::audit::AuditAction;
     use crate::identity::{RequiredAction, UpdateUserRequest};
 
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1662,7 +1703,7 @@ async fn admin_patch_user_required_actions(
                 .into_response()
         }
     };
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)) {
+    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1678,7 +1719,7 @@ async fn admin_patch_user_required_actions(
         }
     };
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &realm_id, &uid) {
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &realm_id, &uid).await {
         return e.into_response();
     }
 
@@ -1730,14 +1771,18 @@ async fn admin_patch_user_required_actions(
     }
     actions.retain(|a| !remove_actions.contains(a));
 
-    let updated = match state.identity.update_user(
-        &realm_id,
-        &uid,
-        &UpdateUserRequest {
-            required_actions: Some(actions),
-            ..Default::default()
-        },
-    ) {
+    let updated = match state
+        .identity
+        .update_user(
+            &realm_id,
+            &uid,
+            &UpdateUserRequest {
+                required_actions: Some(actions),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         Ok(u) => u,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
@@ -1794,7 +1839,7 @@ async fn admin_patch_realm_config(
 ) -> impl IntoResponse {
     use crate::identity::{RequiredAction, UpdateRealmRequest};
 
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1812,7 +1857,7 @@ async fn admin_patch_realm_config(
                 .into_response()
         }
     };
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)) {
+    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1878,7 +1923,7 @@ async fn admin_patch_realm_config(
         actions = Some(parsed);
     }
 
-    let realm = match state.identity.get_realm(&realm_id) {
+    let realm = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r,
         Ok(None) => {
             return (
@@ -1967,13 +2012,17 @@ async fn admin_patch_realm_config(
         }
     }
 
-    match state.identity.update_realm(
-        &realm_id,
-        &UpdateRealmRequest {
-            config: Some(config),
-            ..Default::default()
-        },
-    ) {
+    match state
+        .identity
+        .update_realm(
+            &realm_id,
+            &UpdateRealmRequest {
+                config: Some(config),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         Ok(updated) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::Realm::from(&updated))),
@@ -2010,7 +2059,7 @@ async fn admin_rotate_realm_signing_key(
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2023,12 +2072,12 @@ async fn admin_rotate_realm_signing_key(
         Err(e) => return e,
     };
 
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
 
-    let _ = match require_realm(&state, &realm_id) {
+    let _ = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2041,6 +2090,7 @@ async fn admin_rotate_realm_signing_key(
     match state
         .identity
         .rotate_realm_signing_key(&realm_id, grace_period_secs)
+        .await
     {
         Ok(()) => {
             crate::protocol::audit_log::record(
@@ -2092,7 +2142,7 @@ async fn admin_get_realm_branding(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2103,11 +2153,11 @@ async fn admin_get_realm_branding(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm = match require_realm(&state, &realm_id) {
+    let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2129,7 +2179,7 @@ async fn admin_patch_realm_branding(
     Path(id): Path<String>,
     Json(body): Json<PatchRealmBrandingRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2140,11 +2190,11 @@ async fn admin_patch_realm_branding(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm = match require_realm(&state, &realm_id) {
+    let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2173,13 +2223,17 @@ async fn admin_patch_realm_branding(
         new_config.email_branding = body.email_branding;
     }
 
-    match state.identity.update_realm(
-        &realm_id,
-        &UpdateRealmRequest {
-            config: Some(new_config),
-            ..UpdateRealmRequest::default()
-        },
-    ) {
+    match state
+        .identity
+        .update_realm(
+            &realm_id,
+            &UpdateRealmRequest {
+                config: Some(new_config),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .await
+    {
         Ok(updated) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -2212,7 +2266,7 @@ async fn admin_list_realm_email_templates(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2223,11 +2277,11 @@ async fn admin_list_realm_email_templates(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm = match require_realm(&state, &realm_id) {
+    let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2239,7 +2293,7 @@ async fn admin_get_realm_email_template(
     headers: HeaderMap,
     Path((id, kind)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2250,11 +2304,11 @@ async fn admin_get_realm_email_template(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm = match require_realm(&state, &realm_id) {
+    let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2274,7 +2328,7 @@ async fn admin_put_realm_email_template(
     Path((id, kind)): Path<(String, String)>,
     Json(body): Json<LocalizedEmailTemplate>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2285,7 +2339,7 @@ async fn admin_put_realm_email_template(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2328,20 +2382,24 @@ async fn admin_put_realm_email_template(
         }
     }
 
-    let realm = match require_realm(&state, &realm_id) {
+    let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
     let mut new_config = realm.config().clone();
     new_config.email_templates.insert(kind.clone(), body);
 
-    match state.identity.update_realm(
-        &realm_id,
-        &UpdateRealmRequest {
-            config: Some(new_config),
-            ..UpdateRealmRequest::default()
-        },
-    ) {
+    match state
+        .identity
+        .update_realm(
+            &realm_id,
+            &UpdateRealmRequest {
+                config: Some(new_config),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .await
+    {
         Ok(updated) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -2370,7 +2428,7 @@ async fn admin_delete_realm_email_template(
     headers: HeaderMap,
     Path((id, kind)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2381,11 +2439,11 @@ async fn admin_delete_realm_email_template(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm_id = match scoped_realm(&state, &auth, realm_id) {
+    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let realm = match require_realm(&state, &realm_id) {
+    let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -2399,13 +2457,17 @@ async fn admin_delete_realm_email_template(
     let mut new_config = realm.config().clone();
     new_config.email_templates.remove(&kind);
 
-    match state.identity.update_realm(
-        &realm_id,
-        &UpdateRealmRequest {
-            config: Some(new_config),
-            ..UpdateRealmRequest::default()
-        },
-    ) {
+    match state
+        .identity
+        .update_realm(
+            &realm_id,
+            &UpdateRealmRequest {
+                config: Some(new_config),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .await
+    {
         Ok(_) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -2431,7 +2493,7 @@ async fn admin_list_clients(
     headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2442,6 +2504,7 @@ async fn admin_list_clients(
     match state
         .identity
         .list_clients(&auth.realm_id, &params.as_page_request())
+        .await
     {
         Ok(page) => (
             StatusCode::OK,
@@ -2457,7 +2520,7 @@ async fn admin_register_client(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2470,7 +2533,11 @@ async fn admin_register_client(
         Err(resp) => return resp,
     };
 
-    match state.identity.register_client(&auth.realm_id, &request) {
+    match state
+        .identity
+        .register_client(&auth.realm_id, &request)
+        .await
+    {
         Ok(client) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -2498,7 +2565,7 @@ async fn admin_regenerate_client_secret(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2513,13 +2580,15 @@ async fn admin_regenerate_client_secret(
             .into_response();
     };
     match crate::protocol::client_admin::regenerate_client_secret(
-        state.identity.as_ref(),
+        &state.identity,
         state.audit.as_ref(),
         &auth.realm_id,
         &auth.user_id,
         &ClientId::new(client_uuid),
         "admin_api",
-    ) {
+    )
+    .await
+    {
         Ok(record) => (StatusCode::OK, Json(proto_to_rest_json(&record))).into_response(),
         Err(e) => super::oauth::admin_client_error(&e),
     }
@@ -2530,7 +2599,7 @@ async fn admin_get_client(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2552,6 +2621,7 @@ async fn admin_get_client(
     match state
         .identity
         .get_client(&auth.realm_id, &ClientId::new(client_uuid))
+        .await
     {
         Ok(Some(client)) => (
             StatusCode::OK,
@@ -2623,7 +2693,7 @@ async fn admin_update_client(
     Path(id): Path<String>,
     Json(body): Json<AdminUpdateClientBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2683,6 +2753,7 @@ async fn admin_update_client(
     match state
         .identity
         .update_client(&auth.realm_id, &ClientId::new(client_uuid), &request)
+        .await
     {
         Ok(client) => {
             crate::protocol::audit_log::record(
@@ -2711,7 +2782,7 @@ async fn admin_delete_client(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2733,6 +2804,7 @@ async fn admin_delete_client(
     match state
         .identity
         .delete_client(&auth.realm_id, &ClientId::new(client_uuid))
+        .await
     {
         Ok(()) => {
             crate::protocol::audit_log::record(
@@ -2766,7 +2838,7 @@ async fn admin_list_audit(
     headers: HeaderMap,
     Query(params): Query<AuditQueryParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2829,7 +2901,7 @@ async fn admin_list_user_consents(
     headers: HeaderMap,
     axum::extract::Path(user_id_str): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2850,6 +2922,7 @@ async fn admin_list_user_consents(
     match state
         .identity
         .list_consents_by_user(&auth.realm_id, &user_id)
+        .await
     {
         Ok(entries) => {
             let body = serde_json::json!({
@@ -2873,7 +2946,7 @@ async fn admin_revoke_user_consent(
     headers: HeaderMap,
     axum::extract::Path((user_id_str, client_id_str)): axum::extract::Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2896,15 +2969,19 @@ async fn admin_revoke_user_consent(
     };
     let user_id = UserId::new(uuid_u);
     let client_id = crate::core::ClientId::new(uuid_c);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id) {
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
         return e.into_response();
     }
-    match state.identity.revoke_consent(
-        &auth.realm_id,
-        &user_id,
-        &client_id,
-        &crate::audit::Actor::User(auth.user_id.clone()),
-    ) {
+    match state
+        .identity
+        .revoke_consent(
+            &auth.realm_id,
+            &user_id,
+            &client_id,
+            &crate::audit::Actor::User(auth.user_id.clone()),
+        )
+        .await
+    {
         Ok(_) => (StatusCode::NO_CONTENT, ()).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
@@ -2923,7 +3000,7 @@ async fn admin_get_user_effective_permissions(
     axum::extract::Path(user_id_str): axum::extract::Path<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -2967,7 +3044,14 @@ async fn admin_get_user_effective_permissions(
         }
         None => None,
     };
-    let org_id = state.identity.active_org_context(&auth.realm_id, org_id);
+    let org_id = match state
+        .identity
+        .active_org_context(&auth.realm_id, org_id)
+        .await
+    {
+        Ok(org_id) => org_id,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     let scope = params.get("scope").cloned();
 
     let resolved = match state.rbac.resolve_permissions(
@@ -3062,11 +3146,15 @@ pub(super) async fn dev_seed_session(
         }
     };
     let user_id = UserId::new(user_uuid);
-    match state.identity.create_session(
-        &realm_id,
-        &user_id,
-        &dev_session_context(crate::identity::MfaProof::Proved),
-    ) {
+    match state
+        .identity
+        .create_session(
+            &realm_id,
+            &user_id,
+            &dev_session_context(crate::identity::MfaProof::Proved),
+        )
+        .await
+    {
         Ok(session) => (
             StatusCode::CREATED,
             Json(serde_json::json!({"session_id": session.id().as_uuid().to_string()})),
@@ -3104,17 +3192,22 @@ pub(super) async fn dev_seed_token(
         }
     };
     let user_id = UserId::new(user_uuid);
-    let session = match state.identity.create_session(
-        &realm_id,
-        &user_id,
-        &dev_session_context(crate::identity::MfaProof::Proved),
-    ) {
+    let session = match state
+        .identity
+        .create_session(
+            &realm_id,
+            &user_id,
+            &dev_session_context(crate::identity::MfaProof::Proved),
+        )
+        .await
+    {
         Ok(s) => s,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
     match state
         .identity
         .issue_tokens(&realm_id, &user_id, session.id())
+        .await
     {
         Ok(tokens) => (
             StatusCode::CREATED,
@@ -3154,7 +3247,11 @@ pub(super) async fn dev_seed_password(
     };
     let user_id = UserId::new(user_uuid);
     let password = crate::identity::CleartextPassword::new(body.password.as_bytes().to_vec());
-    match state.identity.set_password(&realm_id, &user_id, &password) {
+    match state
+        .identity
+        .set_password(&realm_id, &user_id, password)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
@@ -3169,12 +3266,13 @@ pub(super) struct DevSeedPasswordRequest {
 }
 
 #[cfg(feature = "dev-endpoints")]
-fn dev_seed_system_admin(state: &AppState) -> Option<(String, String)> {
+async fn dev_seed_system_admin(state: &AppState) -> Option<(String, String)> {
     crate::protocol::dev_accounts::seed_system_admin(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         state.clock.now(),
     )
+    .await
 }
 
 #[cfg(feature = "dev-endpoints")]
@@ -3186,7 +3284,10 @@ fn dev_session_context(proof: crate::identity::MfaProof) -> crate::identity::Ses
 }
 
 #[cfg(feature = "dev-endpoints")]
-fn dev_system_admin_token(state: &AppState, proof: crate::identity::MfaProof) -> Option<String> {
+async fn dev_system_admin_token(
+    state: &AppState,
+    proof: crate::identity::MfaProof,
+) -> Option<String> {
     let sys = crate::identity::keys::system_realm_id();
     let admin = match state.identity.get_user_by_email(&sys, "admin@hearth.test") {
         Ok(Some(u)) => u,
@@ -3202,6 +3303,7 @@ fn dev_system_admin_token(state: &AppState, proof: crate::identity::MfaProof) ->
     let session = match state
         .identity
         .create_session(&sys, admin.id(), &dev_session_context(proof))
+        .await
     {
         Ok(s) => s,
         Err(e) => {
@@ -3209,7 +3311,11 @@ fn dev_system_admin_token(state: &AppState, proof: crate::identity::MfaProof) ->
             return None;
         }
     };
-    match state.identity.issue_tokens(&sys, admin.id(), session.id()) {
+    match state
+        .identity
+        .issue_tokens(&sys, admin.id(), session.id())
+        .await
+    {
         Ok(tokens) => Some(tokens.access_token().to_string()),
         Err(e) => {
             tracing::warn!(error = %e, "dev bootstrap: system admin token issuance failed");
@@ -3251,7 +3357,7 @@ pub(super) async fn admin_bootstrap(
             .into_response();
     }
 
-    let realm = match crate::protocol::dev_accounts::create_dev_realm(state.identity.as_ref()) {
+    let realm = match crate::protocol::dev_accounts::create_dev_realm(&state.identity).await {
         Ok(t) => t,
         Err(crate::identity::IdentityError::DuplicateRealmName) => {
             let bearer = match super::auth::extract_bearer_token(&headers) {
@@ -3261,6 +3367,7 @@ pub(super) async fn admin_bootstrap(
             let existing = match state
                 .identity
                 .get_realm_by_name(crate::protocol::dev_accounts::DEV_REALM_NAME)
+                .await
             {
                 Ok(Some(r)) => r,
                 Ok(None) => {
@@ -3290,13 +3397,17 @@ pub(super) async fn admin_bootstrap(
             let mut totp_secret = String::new();
 
             if existing.status() != crate::identity::RealmStatus::Active {
-                if let Err(e) = state.identity.update_realm(
-                    &rid,
-                    &crate::identity::UpdateRealmRequest {
-                        status: Some(crate::identity::RealmStatus::Active),
-                        ..Default::default()
-                    },
-                ) {
+                if let Err(e) = state
+                    .identity
+                    .update_realm(
+                        &rid,
+                        &crate::identity::UpdateRealmRequest {
+                            status: Some(crate::identity::RealmStatus::Active),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                {
                     return identity_error_to_response(&e).into_response();
                 }
             }
@@ -3309,11 +3420,13 @@ pub(super) async fn admin_bootstrap(
                 Ok(None) => {
                     let (new_uid, secret) =
                         match crate::protocol::dev_accounts::provision_dev_realm_admin(
-                            state.identity.as_ref(),
+                            &state.identity,
                             state.rbac.as_ref(),
                             &rid,
                             state.clock.now(),
-                        ) {
+                        )
+                        .await
+                        {
                             Ok(created) => created,
                             Err(e) => return identity_error_to_response(&e).into_response(),
                         };
@@ -3332,15 +3445,15 @@ pub(super) async fn admin_bootstrap(
                 Err(e) => return identity_error_to_response(&e).into_response(),
             };
             let uid = admin.id().clone();
-            let session =
-                match state
-                    .identity
-                    .create_session(&rid, &uid, &dev_session_context(proof))
-                {
-                    Ok(s) => s,
-                    Err(e) => return identity_error_to_response(&e).into_response(),
-                };
-            let tokens = match state.identity.issue_tokens(&rid, &uid, session.id()) {
+            let session = match state
+                .identity
+                .create_session(&rid, &uid, &dev_session_context(proof))
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => return identity_error_to_response(&e).into_response(),
+            };
+            let tokens = match state.identity.issue_tokens(&rid, &uid, session.id()).await {
                 Ok(t) => t,
                 Err(e) => return identity_error_to_response(&e).into_response(),
             };
@@ -3348,9 +3461,12 @@ pub(super) async fn admin_bootstrap(
             let at_str = tokens.access_token().to_string();
             let qs = bootstrap_quickstart(&headers, &at_str, &rid_str);
             let admin_totp_secret = dev_seed_system_admin(&state)
+                .await
                 .map(|(_, secret)| secret)
                 .unwrap_or_default();
-            let system_access_token = dev_system_admin_token(&state, proof).unwrap_or_default();
+            let system_access_token = dev_system_admin_token(&state, proof)
+                .await
+                .unwrap_or_default();
             return (
                 StatusCode::OK,
                 Json(pb::BootstrapResponse {
@@ -3376,28 +3492,31 @@ pub(super) async fn admin_bootstrap(
     let realm_id = realm.id().clone();
 
     let (user_id, totp_secret) = match crate::protocol::dev_accounts::provision_dev_realm_admin(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &realm_id,
         state.clock.now(),
-    ) {
+    )
+    .await
+    {
         Ok(created) => created,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
     let proof = crate::identity::MfaProof::Proved;
 
-    let session =
-        match state
-            .identity
-            .create_session(&realm_id, &user_id, &dev_session_context(proof))
-        {
-            Ok(s) => s,
-            Err(e) => return identity_error_to_response(&e).into_response(),
-        };
+    let session = match state
+        .identity
+        .create_session(&realm_id, &user_id, &dev_session_context(proof))
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
 
     let tokens = match state
         .identity
         .issue_tokens(&realm_id, &user_id, session.id())
+        .await
     {
         Ok(t) => t,
         Err(e) => return identity_error_to_response(&e).into_response(),
@@ -3407,8 +3526,11 @@ pub(super) async fn admin_bootstrap(
     let access_token_str = tokens.access_token().to_string();
     let quickstart = bootstrap_quickstart(&headers, &access_token_str, &realm_id_str);
 
-    let (admin_password, admin_totp_secret) = dev_seed_system_admin(&state).unwrap_or_default();
-    let system_access_token = dev_system_admin_token(&state, proof).unwrap_or_default();
+    let (admin_password, admin_totp_secret) =
+        dev_seed_system_admin(&state).await.unwrap_or_default();
+    let system_access_token = dev_system_admin_token(&state, proof)
+        .await
+        .unwrap_or_default();
     (
         StatusCode::OK,
         Json(pb::BootstrapResponse {
@@ -3584,7 +3706,7 @@ async fn admin_list_roles(
     headers: HeaderMap,
     Query(pagination): Query<PaginationParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3613,7 +3735,7 @@ async fn admin_create_role(
     headers: HeaderMap,
     Json(body): Json<CreateRoleBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3659,7 +3781,7 @@ async fn admin_get_role(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3687,7 +3809,7 @@ async fn admin_update_role(
     Path(id): Path<String>,
     Json(body): Json<UpdateRoleBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3736,13 +3858,15 @@ async fn admin_update_role(
         status: None,
     };
     if let Err(e) = crate::protocol::admin_auth::check_role_change_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &role_id,
         crate::protocol::admin_auth::RoleChange::Update(&update),
         &auth.permissions,
-    ) {
+    )
+    .await
+    {
         return ceiling_refusal(e).into_response();
     }
     match state.rbac.update_role(&auth.realm_id, &role_id, &update) {
@@ -3763,7 +3887,7 @@ async fn admin_delete_role(
     Path(id): Path<String>,
     Query(params): Query<DeleteRoleParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3778,13 +3902,15 @@ async fn admin_delete_role(
         Err(e) => return e.into_response(),
     };
     if let Err(e) = crate::protocol::admin_auth::check_role_change_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &role_id,
         crate::protocol::admin_auth::RoleChange::Delete,
         &auth.permissions,
-    ) {
+    )
+    .await
+    {
         return ceiling_refusal(e).into_response();
     }
     match state
@@ -3801,7 +3927,7 @@ async fn admin_list_groups(
     headers: HeaderMap,
     Query(pagination): Query<PaginationParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3838,7 +3964,7 @@ async fn admin_create_group(
     headers: HeaderMap,
     Json(body): Json<CreateGroupBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3866,7 +3992,7 @@ async fn admin_get_group(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3896,7 +4022,7 @@ async fn admin_update_group(
     Path(id): Path<String>,
     Json(body): Json<UpdateGroupBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3929,7 +4055,7 @@ async fn admin_delete_group(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -3944,12 +4070,14 @@ async fn admin_delete_group(
         Err(e) => return e.into_response(),
     };
     if let Err(e) = crate::protocol::admin_auth::check_group_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &group_id,
         &auth.permissions,
-    ) {
+    )
+    .await
+    {
         return ceiling_refusal(e).into_response();
     }
     match state.rbac.delete_group(&auth.realm_id, &group_id) {
@@ -3964,7 +4092,7 @@ async fn admin_list_group_members(
     Path(id): Path<String>,
     Query(pagination): Query<PaginationParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4004,7 +4132,7 @@ async fn admin_add_group_member(
     Path(id): Path<String>,
     Json(body): Json<AddGroupMemberBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4053,7 +4181,7 @@ async fn admin_remove_group_member(
     Path((id, member_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4086,12 +4214,14 @@ async fn admin_remove_group_member(
         }
     };
     if let Err(e) = crate::protocol::admin_auth::check_member_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &member,
         &auth.permissions,
-    ) {
+    )
+    .await
+    {
         return ceiling_refusal(e).into_response();
     }
     match state
@@ -4108,7 +4238,7 @@ async fn admin_list_user_assignments(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4134,7 +4264,7 @@ async fn admin_assign_role(
     Path(id): Path<String>,
     Json(body): Json<AssignRoleBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4155,7 +4285,7 @@ async fn admin_assign_role(
     if let Some(refusal) = role_permission_ceiling_refusal(&state, &auth, &role_id) {
         return refusal;
     }
-    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()) {
+    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -4313,7 +4443,7 @@ fn group_grant_ceiling_refusal(
     None
 }
 
-fn resolve_org_scope(
+async fn resolve_org_scope(
     state: &AppState,
     auth: &AdminAuth,
     org_id: Option<&str>,
@@ -4322,7 +4452,7 @@ fn resolve_org_scope(
         Some(s) => {
             let stripped = s.strip_prefix("org_").unwrap_or(s);
             match uuid::Uuid::parse_str(stripped).map(crate::core::OrganizationId::new) {
-                Ok(oid) => match state.identity.get_organization(&auth.realm_id, &oid) {
+                Ok(oid) => match state.identity.get_organization(&auth.realm_id, &oid).await {
                     Ok(Some(_)) => Ok(Scope::Org { org_id: oid }),
                     Ok(None) => Err((
                         StatusCode::NOT_FOUND,
@@ -4353,7 +4483,7 @@ async fn admin_unassign_role(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4368,12 +4498,14 @@ async fn admin_unassign_role(
         Err(e) => return e.into_response(),
     };
     if let Err(e) = crate::protocol::admin_auth::check_assignment_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &aid,
         &auth.permissions,
-    ) {
+    )
+    .await
+    {
         return ceiling_refusal(e).into_response();
     }
     let assignment = match state.rbac.get_assignment(&auth.realm_id, &aid) {
@@ -4463,7 +4595,7 @@ async fn admin_list_webhooks(
     headers: HeaderMap,
     Query(params): Query<WebhookListParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4502,7 +4634,7 @@ async fn admin_create_webhook(
     headers: HeaderMap,
     Json(body): Json<CreateWebhookBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4528,23 +4660,19 @@ async fn admin_create_webhook(
     };
 
     let url_to_check = req.url.clone();
-    match tokio::task::spawn_blocking(move || {
-        crate::webhook::ssrf::check_webhook_url(&url_to_check)
-    })
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-                .into_response();
-        }
-        Err(_) => {
+    match crate::webhook::off_thread::check_url(url_to_check).await {
+        Ok(()) => {}
+        Err(crate::webhook::WebhookError::Storage { .. }) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "ssrf check failed"})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": e.to_string()})),
             )
                 .into_response();
         }
@@ -4578,7 +4706,7 @@ async fn admin_get_webhook(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4618,7 +4746,7 @@ async fn admin_update_webhook(
     Path(id): Path<String>,
     Json(body): Json<UpdateWebhookBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4651,23 +4779,19 @@ async fn admin_update_webhook(
 
     if let Some(url) = req.url.as_deref() {
         let url_to_check = url.to_string();
-        match tokio::task::spawn_blocking(move || {
-            crate::webhook::ssrf::check_webhook_url(&url_to_check)
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(serde_json::json!({"error": e.to_string()})),
-                )
-                    .into_response();
-            }
-            Err(_) => {
+        match crate::webhook::off_thread::check_url(url_to_check).await {
+            Ok(()) => {}
+            Err(crate::webhook::WebhookError::Storage { .. }) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({"error": "ssrf check failed"})),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({"error": e.to_string()})),
                 )
                     .into_response();
             }
@@ -4707,7 +4831,7 @@ async fn admin_delete_webhook(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4747,7 +4871,7 @@ async fn admin_list_webhook_deliveries(
     Path(id): Path<String>,
     Query(params): Query<DeliveryListParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4839,7 +4963,7 @@ async fn admin_backup_create(
     headers: HeaderMap,
     Query(params): Query<BackupCreateParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -4859,26 +4983,16 @@ async fn admin_backup_create(
         return e.into_response();
     }
 
-    let scope_identity = Arc::clone(&state.identity);
+    let scope_identity = state.identity.clone();
     let scope_realm = auth.realm_id.clone();
     let scope_slug = params.realm.clone();
-    let realms_to_export = match tokio::task::spawn_blocking(move || {
-        authorize_export_realms(&scope_identity, &scope_realm, scope_slug.as_deref())
-    })
-    .await
-    {
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": format!("scope task panicked: {e}")})),
-            )
-                .into_response()
-        }
-        Ok(Err((status, msg))) => {
-            return (status, Json(serde_json::json!({"error": msg}))).into_response()
-        }
-        Ok(Ok(realms)) => realms,
-    };
+    let realms_to_export =
+        match authorize_export_realms(&scope_identity, &scope_realm, scope_slug.as_deref()).await {
+            Err((status, msg)) => {
+                return (status, Json(serde_json::json!({"error": msg}))).into_response()
+            }
+            Ok(realms) => realms,
+        };
 
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
@@ -4890,89 +5004,29 @@ async fn admin_backup_create(
         &export_id,
     );
 
-    let identity = Arc::clone(&state.identity);
-    let audit_engine = Arc::clone(&state.audit);
-    let rbac = Arc::clone(&state.rbac);
-    let include_audit = params.include_audit;
     let auth_realm_id = auth.realm_id.clone();
     let actor = auth.user_id.as_uuid().to_string();
-    let marker_dir = state.backup_marker_dir.clone();
-    let clock = Arc::clone(&state.clock);
 
-    let result = tokio::task::spawn_blocking(move || {
-        use crate::backup::{BackupArchive, BackupExporter, BackupManifest, ExportOptions};
-
-        let tmp = tempfile::NamedTempFile::new().map_err(|e| format!("tempfile: {e}"))?;
-        let tmp_path = tmp.path().to_path_buf();
-
-        let exporter = BackupExporter::new(
-            Arc::clone(&identity),
-            Arc::clone(&audit_engine),
-            Arc::clone(&rbac),
+    let result = state
+        .backup
+        .export(crate::backup::ExportJob {
+            audit: Arc::clone(&state.audit),
+            rbac: Arc::clone(&state.rbac),
             webhooks,
-        )
-        .snapshot()
-        .map_err(|e| format!("snapshot: {e}"))?;
-        let dek = BackupExporter::generate_dek().map_err(|e| format!("generate_dek: {e}"))?;
-        let opts = ExportOptions {
-            include_audit,
-            realm_filter: Some(realms_to_export.clone()),
-        };
-
-        let mut writer =
-            BackupArchive::create(&tmp_path).map_err(|e| format!("create archive: {e}"))?;
-        let mut realm_manifests = Vec::new();
-        for realm_id in &realms_to_export {
-            let rm = exporter
-                .export_realm(realm_id, &mut writer, &opts, &dek)
-                .map_err(|e| format!("export_realm: {e}"))?;
-            realm_manifests.push(rm);
-        }
-
-        let passphrase = crate::backup::passphrase::required_passphrase_from_env()?;
-        let (wrapped_dek_b64, wrapping_params) =
-            crate::backup::BackupExporter::wrap_dek(&dek, &passphrase)
-                .map_err(|e| format!("DEK wrap: {e}"))?;
-        let mut manifest = BackupManifest::new(realm_manifests, clock.now());
-        manifest.sections_encrypted = true;
-        manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
-        manifest.dek_wrapping_params = Some(wrapping_params);
-
-        writer
-            .finish(manifest)
-            .map_err(|e| format!("finish archive: {e}"))?;
-
-        let archive = tmp.reopen().map_err(|e| format!("reopen archive: {e}"))?;
-        let len = archive
-            .metadata()
-            .map_err(|e| format!("archive size: {e}"))?
-            .len();
-        drop(tmp);
-        if let Some(dir) = &marker_dir {
-            if let Err(e) = crate::backup::marker::record_success(
-                dir,
-                crate::backup::marker::BackupSource::Online,
-                clock.now(),
-            ) {
-                tracing::warn!(error = %e, "the backup succeeded, but its time was not recorded for /metrics");
-            }
-        }
-        Ok::<(std::fs::File, u64), String>((archive, len))
-    })
-    .await;
+            clock: Arc::clone(&state.clock),
+            realms: realms_to_export,
+            include_audit: params.include_audit,
+            marker_dir: state.backup_marker_dir.clone(),
+        })
+        .await;
 
     match result {
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("backup task panicked: {e}")})),
-        )
-            .into_response(),
-        Ok(Err(msg)) => (
+        Err(msg) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": msg})),
         )
             .into_response(),
-        Ok(Ok((archive, len))) => {
+        Ok(crate::backup::ExportedArchive { file: archive, len }) => {
             let ts = state.clock.now().as_secs();
             let filename = format!("hearth-backup-{ts}.hearth-backup");
 
@@ -4996,7 +5050,9 @@ async fn admin_backup_create(
                     axum::http::header::CONTENT_DISPOSITION,
                     format!("attachment; filename=\"{filename}\""),
                 )
-                .body(stream_file_body(archive))
+                .body(axum::body::Body::from_stream(
+                    crate::backup::stream_archive(archive),
+                ))
                 .unwrap_or_else(|_| {
                     axum::http::Response::new(axum::body::Body::from(
                         b"internal error building response" as &[u8],
@@ -5006,67 +5062,14 @@ async fn admin_backup_create(
     }
 }
 
-const BACKUP_STREAM_PIECE_LEN: usize = 64 * 1024;
-const BACKUP_STREAM_QUEUE: usize = 4;
-
-fn stream_file_body(mut file: std::fs::File) -> axum::body::Body {
-    let (tx, rx) =
-        tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(BACKUP_STREAM_QUEUE);
-    tokio::task::spawn_blocking(move || {
-        use std::io::Read as _;
-        loop {
-            let mut piece = vec![0u8; BACKUP_STREAM_PIECE_LEN];
-            let item = match file.read(&mut piece) {
-                Ok(0) => return,
-                Ok(n) => {
-                    piece.truncate(n);
-                    Ok(piece)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => Err(e),
-            };
-            let failed = item.is_err();
-            if tx.blocking_send(item).is_err() || failed {
-                return;
-            }
-        }
-    });
-    axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))
-}
-
-struct RestoreRefusal {
-    status: StatusCode,
-    code: Option<&'static str>,
-    message: String,
-    attempted: bool,
-}
-
-impl From<(StatusCode, String)> for RestoreRefusal {
-    fn from((status, message): (StatusCode, String)) -> Self {
-        Self {
-            status,
-            code: None,
-            message,
-            attempted: false,
-        }
-    }
-}
-
-fn restore_error_status(e: &crate::backup::BackupError) -> StatusCode {
-    match e {
-        crate::backup::BackupError::RealmNotPermitted { .. } => StatusCode::FORBIDDEN,
-        crate::backup::BackupError::RealmExists { .. } => StatusCode::CONFLICT,
-        _ => StatusCode::BAD_REQUEST,
-    }
-}
-
-fn restore_signature_error_code(e: &crate::backup::BackupError) -> Option<&'static str> {
-    use crate::backup::BackupError;
-    match e {
-        BackupError::VerifyKeyNotConfigured => Some("backup_verify_key_not_configured"),
-        BackupError::SignatureMissing => Some("missing_manifest_signature"),
-        BackupError::SignatureInvalid(_) => Some("invalid_manifest_signature"),
-        _ => None,
+fn restore_refusal_status(kind: crate::backup::RestoreRefusalKind) -> StatusCode {
+    use crate::backup::RestoreRefusalKind;
+    match kind {
+        RestoreRefusalKind::Forbidden => StatusCode::FORBIDDEN,
+        RestoreRefusalKind::Conflict => StatusCode::CONFLICT,
+        RestoreRefusalKind::NotFound => StatusCode::NOT_FOUND,
+        RestoreRefusalKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        RestoreRefusalKind::BadRequest => StatusCode::BAD_REQUEST,
     }
 }
 
@@ -5077,7 +5080,7 @@ async fn admin_backup_restore(
     Query(params): Query<BackupRestoreParams>,
     mut multipart: axum::extract::Multipart,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5174,125 +5177,34 @@ async fn admin_backup_restore(
         "realm_filter": realm_filter,
     });
 
-    let identity = Arc::clone(&state.identity);
-    let rbac = Arc::clone(&state.rbac);
-    let import_audit = Arc::clone(&state.audit);
-
     let allowed_realm = if auth.realm_id.as_uuid().is_nil() {
         None
     } else {
         Some(auth.realm_id.clone())
     };
 
-    let result = tokio::task::spawn_blocking(move || {
-        use crate::backup::{
-            BackupArchive, BackupImporter, ImportOptions, ImportReport, RestoreMode,
-        };
-
-        let mode = match mode_str.as_str() {
-            "overwrite" => RestoreMode::Overwrite,
-            "merge" => RestoreMode::Merge,
-            "skip" | "" => RestoreMode::Skip,
-            other => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    format!("unknown mode '{other}'; expected skip | overwrite | merge"),
-                )
-                    .into())
-            }
-        };
-
-        let reader = BackupArchive::from_file(tmp)
-            .map_err(|e| (StatusCode::BAD_REQUEST, format!("open archive: {e}")))?;
-
-        match crate::backup::check_restore_signature(
-            &reader.manifest,
-            verify_key_bytes.as_ref(),
-            allow_unsigned,
-        ) {
-            Ok(crate::backup::SignatureCheck::Verified) => {}
-            Ok(_) => tracing::warn!(
-                "dev mode: restoring a backup archive WITHOUT signature verification \
-                 (security.backup.verify_key is not configured)"
-            ),
-            Err(e) => {
-                return Err(RestoreRefusal {
-                    status: StatusCode::BAD_REQUEST,
-                    code: restore_signature_error_code(&e),
-                    message: e.to_string(),
-                    attempted: false,
-                })
-            }
-        }
-
-        reader.verify_checksums().map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                format!("archive failed integrity verification, nothing was restored: {e}"),
-            )
-        })?;
-
-        let importer = BackupImporter::new(identity, rbac, import_audit, webhooks);
-        let dek_passphrase: Option<secrecy::SecretString> = if reader.manifest.sections_encrypted {
-            let passphrase = crate::backup::passphrase::required_passphrase_from_env()
-                .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
-            Some(passphrase)
-        } else {
-            None
-        };
-        let opts = ImportOptions {
-            mode,
+    let result = state
+        .backup
+        .restore(crate::backup::RestoreJob {
+            audit: Arc::clone(&state.audit),
+            rbac: Arc::clone(&state.rbac),
+            webhooks,
+            archive: tmp,
+            mode: mode_str,
+            realm_filter,
             dry_run,
-            realm_target: None,
-            dek_passphrase,
-            allow_missing_signing_key: false,
+            verify_key: verify_key_bytes,
+            allow_unsigned,
             allowed_realm,
-            replace_live_system_signing_key: false,
-        };
-
-        let slugs: Vec<String> = if let Some(slug) = &realm_filter {
-            if reader.realms().iter().any(|r| &r.slug == slug) {
-                vec![slug.clone()]
-            } else {
-                return Err((
-                    StatusCode::NOT_FOUND,
-                    format!("realm '{slug}' not found in archive"),
-                )
-                    .into());
-            }
-        } else {
-            reader.realms().iter().map(|r| r.slug.clone()).collect()
-        };
-
-        importer
-            .authorize_realms(&slugs, &reader, &opts)
-            .map_err(|e| (restore_error_status(&e), format!("{e}")))?;
-
-        let mut reports: std::collections::HashMap<String, ImportReport> =
-            std::collections::HashMap::new();
-        for slug in &slugs {
-            let report =
-                importer
-                    .import_realm(slug, &reader, &opts)
-                    .map_err(|e| RestoreRefusal {
-                        status: restore_error_status(&e),
-                        code: None,
-                        message: format!("import_realm '{slug}': {e}"),
-                        attempted: true,
-                    })?;
-            reports.insert(slug.clone(), report);
-        }
-
-        Ok::<_, RestoreRefusal>(reports)
-    })
-    .await;
+        })
+        .await;
 
     let outcome = match &result {
-        Ok(Ok(_)) => Some("completed"),
-        Ok(Err(RestoreRefusal {
+        Ok(_) => Some("completed"),
+        Err(crate::backup::RestoreRefusal {
             attempted: true, ..
-        })) => Some("failed"),
-        _ => None,
+        }) => Some("failed"),
+        Err(_) => None,
     };
     if let Some(outcome) = outcome {
         let mut metadata = audit_metadata;
@@ -5311,28 +5223,27 @@ async fn admin_backup_restore(
     }
 
     match result {
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("restore task panicked: {e}")})),
-        )
-            .into_response(),
-        Ok(Err(RestoreRefusal {
-            status,
+        Err(crate::backup::RestoreRefusal {
+            kind,
             code: Some(code),
             message,
             ..
-        })) => (
-            status,
+        }) => (
+            restore_refusal_status(kind),
             Json(serde_json::json!({"error": code, "error_description": message})),
         )
             .into_response(),
-        Ok(Err(RestoreRefusal {
-            status,
+        Err(crate::backup::RestoreRefusal {
+            kind,
             code: None,
             message,
             ..
-        })) => (status, Json(serde_json::json!({"error": message}))).into_response(),
-        Ok(Ok(reports)) => {
+        }) => (
+            restore_refusal_status(kind),
+            Json(serde_json::json!({"error": message})),
+        )
+            .into_response(),
+        Ok(reports) => {
             let mut realms_restored = 0u64;
             let mut counts = serde_json::Map::new();
             let mut errors: Vec<serde_json::Value> = Vec::new();
@@ -5388,14 +5299,14 @@ async fn admin_backup_restore(
     }
 }
 
-fn require_session_owner_ceiling(
+async fn require_session_owner_ceiling(
     state: &AppState,
     auth: &AdminAuth,
     session_id: &crate::core::SessionId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     match state.identity.get_session(&auth.realm_id, session_id) {
         Ok(Some(session)) => {
-            require_user_admin_ceiling(state, auth, &auth.realm_id, session.user_id())
+            require_user_admin_ceiling(state, auth, &auth.realm_id, session.user_id()).await
         }
         Ok(None) => Ok(()),
         Err(e) => Err(identity_error_to_response(&e)),
@@ -5407,7 +5318,7 @@ async fn admin_sv_bump_session(
     headers: HeaderMap,
     Path(session_id_str): Path<String>,
 ) -> Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5426,32 +5337,26 @@ async fn admin_sv_bump_session(
         }
     };
     let session_id = crate::core::SessionId::new(uuid);
-    if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id) {
+    if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
         return e.into_response();
     }
 
-    let result = tokio::task::spawn_blocking({
-        let identity = Arc::clone(&state.identity);
+    let result = {
+        let identity = state.identity.clone();
         let realm_id = auth.realm_id.clone();
-        move || identity.sv_bump_session(&realm_id, &session_id)
-    })
-    .await;
+        identity.sv_bump_session(&realm_id, &session_id).await
+    };
 
     match result {
-        Ok(Ok(new_min_sv)) => Json(serde_json::json!({"new_min_sv": new_min_sv})).into_response(),
-        Ok(Err(crate::identity::IdentityError::SessionVersionDisabled)) => (
+        Ok(new_min_sv) => Json(serde_json::json!({"new_min_sv": new_min_sv})).into_response(),
+        Err(crate::identity::IdentityError::SessionVersionDisabled) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "session versioning disabled for realm"})),
         )
             .into_response(),
-        Ok(Err(e)) => (
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "internal error"})),
         )
             .into_response(),
     }
@@ -5462,7 +5367,7 @@ async fn admin_sv_bump_all(
     headers: HeaderMap,
     Path(realm_id_str): Path<String>,
 ) -> Response {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5480,32 +5385,26 @@ async fn admin_sv_bump_all(
                 .into_response()
         }
     };
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(uuid)) {
+    let realm_id = match scoped_realm(&state, &auth, RealmId::new(uuid)).await {
         Ok(r) => r,
         Err(e) => return e,
     };
 
-    let result = tokio::task::spawn_blocking({
-        let identity = Arc::clone(&state.identity);
-        move || identity.sv_bump_all(&realm_id)
-    })
-    .await;
+    let result = {
+        let identity = state.identity.clone();
+        identity.sv_bump_all(&realm_id).await
+    };
 
     match result {
-        Ok(Ok(bumped)) => Json(serde_json::json!({"bumped": bumped})).into_response(),
-        Ok(Err(crate::identity::IdentityError::SessionVersionDisabled)) => (
+        Ok(bumped) => Json(serde_json::json!({"bumped": bumped})).into_response(),
+        Err(crate::identity::IdentityError::SessionVersionDisabled) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "session versioning disabled for realm"})),
         )
             .into_response(),
-        Ok(Err(e)) => (
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "internal error"})),
         )
             .into_response(),
     }
@@ -5517,7 +5416,7 @@ async fn admin_list_user_sessions(
     Path(user_id_str): Path<String>,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5538,6 +5437,7 @@ async fn admin_list_user_sessions(
     match state
         .identity
         .list_sessions_by_user(&auth.realm_id, &user_id, &params.as_page_request())
+        .await
     {
         Ok(page) => {
             let items: Vec<serde_json::Value> = page
@@ -5578,7 +5478,7 @@ async fn admin_revoke_session(
     headers: HeaderMap,
     Path(session_id_str): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5593,10 +5493,14 @@ async fn admin_revoke_session(
             .into_response();
     };
     let session_id = crate::core::SessionId::new(uuid);
-    if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id) {
+    if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
         return e.into_response();
     }
-    match state.identity.revoke_session(&auth.realm_id, &session_id) {
+    match state
+        .identity
+        .revoke_session(&auth.realm_id, &session_id)
+        .await
+    {
         Ok(()) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -5645,7 +5549,7 @@ async fn admin_list_cross_realm_policies(
     headers: HeaderMap,
     Path(realm_id_str): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5656,14 +5560,10 @@ async fn admin_list_cross_realm_policies(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || identity.list_cross_realm_policies(&realm_id)).await {
-        Ok(Ok(policies)) => Json(serde_json::json!({"items": policies})).into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "admin_list_cross_realm_policies panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+    let identity = state.identity.clone();
+    match identity.list_cross_realm_policies(&realm_id).await {
+        Ok(policies) => Json(serde_json::json!({"items": policies})).into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -5673,7 +5573,7 @@ async fn admin_create_cross_realm_policy(
     Path(realm_id_str): Path<String>,
     Json(body): Json<crate::identity::CreateCrossRealmPolicyRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5689,16 +5589,10 @@ async fn admin_create_cross_realm_policy(
     {
         return e;
     }
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || identity.create_cross_realm_policy(&realm_id, &body))
-        .await
-    {
-        Ok(Ok(policy)) => (StatusCode::CREATED, Json(policy)).into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "admin_create_cross_realm_policy panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+    let identity = state.identity.clone();
+    match identity.create_cross_realm_policy(&realm_id, &body).await {
+        Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -5707,7 +5601,7 @@ async fn admin_delete_cross_realm_policy(
     headers: HeaderMap,
     Path((realm_id_str, policy_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -5718,18 +5612,13 @@ async fn admin_delete_cross_realm_policy(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || {
-        identity.delete_cross_realm_policy(&realm_id, &policy_id)
-    })
-    .await
+    let identity = state.identity.clone();
+    match identity
+        .delete_cross_realm_policy(&realm_id, &policy_id)
+        .await
     {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "admin_delete_cross_realm_policy panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 

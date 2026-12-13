@@ -30,6 +30,7 @@ pub async fn admin_apps_list(
     match state
         .identity
         .list_clients(target.id(), &params.as_page_request())
+        .await
     {
         Ok(page) => {
             let base_url = format!("/ui/admin/realms/{realm_name}/applications");
@@ -88,7 +89,7 @@ pub async fn admin_app_detail(
         Err(_) => return super::handlers_common::not_found("Application not found"),
     };
 
-    match state.identity.get_client(target.id(), &client_id) {
+    match state.identity.get_client(target.id(), &client_id).await {
         Ok(Some(app)) => render(&AppDetailTemplate {
             app,
             realm_name: target.0.name().to_string(),
@@ -135,6 +136,7 @@ pub async fn admin_app_regenerate_secret(
     match state
         .identity
         .regenerate_client_secret(target.id(), &client_id)
+        .await
     {
         Ok(new_secret) => {
             audit_app_event(&state, &session, &target.0, &client_id, "update");
@@ -405,7 +407,7 @@ pub async fn admin_app_create_submit(
     let req = parse_app_create_form(&form);
     let realm_name = target.0.name().to_string();
 
-    match state.identity.register_client(target.id(), &req) {
+    match state.identity.register_client(target.id(), &req).await {
         Ok(client) => {
             audit_app_event(&state, &session, &target.0, client.client_id(), "create");
             if let Some(secret) = &req.generated_client_secret {
@@ -565,7 +567,7 @@ pub async fn admin_app_edit_form(
         Ok(u) => ClientId::new(u),
         Err(_) => return super::handlers_common::not_found("Application not found"),
     };
-    match state.identity.get_client(target.id(), &client_id) {
+    match state.identity.get_client(target.id(), &client_id).await {
         Ok(Some(app)) => {
             if app.is_yaml_managed() {
                 return super::templates::redirect_with_flash(
@@ -645,6 +647,7 @@ pub async fn admin_app_edit_submit(
     let existing = state
         .identity
         .get_client(target.id(), &client_id)
+        .await
         .ok()
         .flatten();
     if existing.as_ref().is_some_and(OAuthClient::is_yaml_managed) {
@@ -764,7 +767,11 @@ pub async fn admin_app_edit_submit(
 
     let realm_name = target.0.name().to_string();
 
-    match state.identity.update_client(target.id(), &client_id, &req) {
+    match state
+        .identity
+        .update_client(target.id(), &client_id, &req)
+        .await
+    {
         Ok(_client) => {
             audit_app_event(&state, &session, &target.0, &client_id, "update");
             Redirect::to(&format!(
@@ -778,7 +785,7 @@ pub async fn admin_app_edit_submit(
             super::handlers_common::not_found("Application not found")
         }
         Err(IdentityError::InvalidInput { reason }) => {
-            match state.identity.get_client(target.id(), &client_id) {
+            match state.identity.get_client(target.id(), &client_id).await {
                 Ok(Some(app)) => {
                     let mut tpl = AppEditTemplate::from_client(app, &target.0, &session, &state);
                     tpl.error = Some(reason);
@@ -820,7 +827,7 @@ pub async fn admin_app_delete(
 
     let realm_name = target.0.name().to_string();
 
-    match state.identity.delete_client(target.id(), &client_id) {
+    match state.identity.delete_client(target.id(), &client_id).await {
         Ok(()) => {
             audit_app_event(&state, &session, &target.0, &client_id, "delete");
             Redirect::to(&format!("/ui/admin/realms/{}/applications", realm_name)).into_response()

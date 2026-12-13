@@ -63,13 +63,13 @@ async fn invoke_tool(
 
     if let Some(cnf) = &claims.cnf {
         if let Err(resp) =
-            validate_dpop_if_bound(&state, &headers, &realm_id, &cnf.jkt, raw_token.as_str())
+            validate_dpop_if_bound(&state, &headers, &realm_id, &cnf.jkt, raw_token.as_str()).await
         {
             return resp;
         }
     }
 
-    let tool_groups = match state.identity.get_realm(&realm_id) {
+    let tool_groups = match state.identity.get_realm(&realm_id).await {
         Ok(Some(realm)) => realm.config().tool_groups.clone(),
         Ok(None) => {
             tracing::error!(realm_id = %realm_id, "invoke_tool: realm not found");
@@ -137,7 +137,7 @@ async fn invoke_tool(
     }
 }
 
-fn validate_dpop_if_bound(
+async fn validate_dpop_if_bound(
     state: &AppState,
     headers: &HeaderMap,
     realm_id: &crate::core::RealmId,
@@ -145,7 +145,11 @@ fn validate_dpop_if_bound(
     raw_token: &str,
 ) -> Result<(), axum::response::Response> {
     let now_secs = state.clock.now().as_secs();
-    let nonce_secret = state.identity.get_realm_dpop_nonce_secret(realm_id).ok();
+    let nonce_secret = state
+        .identity
+        .get_realm_dpop_nonce_secret(realm_id)
+        .await
+        .ok();
 
     let proof = match headers.get("DPoP").and_then(|v| v.to_str().ok()) {
         Some(p) => p,
@@ -167,7 +171,10 @@ fn validate_dpop_if_bound(
         }
     };
 
-    let expected_htu = format!("{}/v1/tools/invoke", state.identity.oidc_discovery().issuer);
+    let expected_htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}/v1/tools/invoke"),
+        Err(response) => return Err(response),
+    };
     let validated = crate::identity::dpop::validate_dpop_proof(
         proof,
         "POST",
@@ -200,6 +207,7 @@ fn validate_dpop_if_bound(
     state
         .identity
         .check_and_record_dpop_jti(realm_id, &validated.jti, now_secs)
+        .await
         .map_err(|e| identity_error_to_response(&e).into_response())?;
 
     Ok(())
@@ -228,15 +236,13 @@ async fn check_capability_token(
     let sub = caller_sub.to_string();
     let identity = Arc::clone(state);
     let realm_id_c = realm_id.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        identity
-            .identity
-            .validate_capability_token(&realm_id_c, &cap_token, &tool, &action, &sub)
-    })
-    .await;
+    let result = identity
+        .identity
+        .validate_capability_token(&realm_id_c, &cap_token, &tool, &action, &sub)
+        .await;
 
     match result {
-        Ok(Ok(agent_id)) => (
+        Ok(agent_id) => (
             StatusCode::OK,
             Json(InvokeToolResponse {
                 authorized: true,
@@ -244,10 +250,6 @@ async fn check_capability_token(
             }),
         )
             .into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "invoke_tool spawn_blocking panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

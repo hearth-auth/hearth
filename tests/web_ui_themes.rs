@@ -87,11 +87,12 @@ fn minimal_web_state() -> WebState {
     .with_dev_mode(true)
 }
 
-fn minimal_web_state_with_default_realm() -> (WebState, RealmId) {
+async fn minimal_web_state_with_default_realm() -> (WebState, RealmId) {
     let state = minimal_web_state();
     let realm = state
         .identity
         .get_realm_by_name("default")
+        .await
         .expect("lookup default realm")
         .expect("default realm exists");
     (state, realm.id().clone())
@@ -306,7 +307,7 @@ async fn theme_css_inlined_in_html_page() {
 
 #[tokio::test]
 async fn login_page_uses_realm_branding_overrides() {
-    let (state, realm_id) = minimal_web_state_with_default_realm();
+    let (state, realm_id) = minimal_web_state_with_default_realm().await;
     let realm_key = realm_id.as_uuid().to_string();
 
     let mut themes = HashMap::new();

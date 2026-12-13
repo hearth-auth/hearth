@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use crate::core::{RealmId, UserId};
 use crate::identity::webauthn::CompleteAuthenticationParams;
-use crate::identity::{CleartextPassword, IdentityEngine, IdentityError, KdfGateError};
+use crate::identity::{
+    CleartextPassword, IdentityEngine, IdentityError, IdentityFacade, KdfGateError,
+};
 
 #[derive(Debug)]
 pub struct StepUpAssertion {
@@ -61,27 +63,29 @@ impl std::error::Error for StepUpError {}
 const MIN_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub fn password_retry_after(
-    identity: &dyn IdentityEngine,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     user_id: &UserId,
 ) -> std::time::Duration {
     identity
+        .engine
         .login_lockout_remaining(realm_id, user_id)
         .map_or(MIN_RETRY_AFTER, |d| d.max(MIN_RETRY_AFTER))
 }
 
 pub fn totp_retry_after(
-    identity: &dyn IdentityEngine,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     user_id: &UserId,
 ) -> std::time::Duration {
     identity
+        .engine
         .mfa_lockout_remaining(realm_id, user_id)
         .max(MIN_RETRY_AFTER)
 }
 
 pub async fn verify_step_up(
-    identity: &Arc<dyn IdentityEngine>,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     user_id: &UserId,
     proof: StepUpProof,
@@ -89,7 +93,7 @@ pub async fn verify_step_up(
     match proof {
         StepUpProof::Password(password) => {
             let kdf_gate = crate::identity::gate_for_realm(realm_id);
-            let engine = Arc::clone(identity);
+            let engine = Arc::clone(&identity.engine);
             let realm = realm_id.clone();
             let user = user_id.clone();
             match kdf_gate
@@ -98,7 +102,7 @@ pub async fn verify_step_up(
             {
                 Ok(Ok(true)) => Ok(()),
                 Ok(Err(IdentityError::RateLimited)) => Err(StepUpError::Locked {
-                    retry_after: password_retry_after(identity.as_ref(), realm_id, user_id),
+                    retry_after: password_retry_after(identity, realm_id, user_id),
                 }),
                 Ok(Ok(false) | Err(_)) => Err(StepUpError::Required),
                 Err(KdfGateError::Overloaded { retry_after }) => {
@@ -110,13 +114,15 @@ pub async fn verify_step_up(
                 }
             }
         }
-        StepUpProof::TotpCode(code) => match identity.verify_totp(realm_id, user_id, &code) {
-            Ok(()) => Ok(()),
-            Err(IdentityError::RateLimited) => Err(StepUpError::Locked {
-                retry_after: totp_retry_after(identity.as_ref(), realm_id, user_id),
-            }),
-            Err(_) => Err(StepUpError::Required),
-        },
+        StepUpProof::TotpCode(code) => {
+            match identity.engine.verify_totp(realm_id, user_id, &code) {
+                Ok(()) => Ok(()),
+                Err(IdentityError::RateLimited) => Err(StepUpError::Locked {
+                    retry_after: totp_retry_after(identity, realm_id, user_id),
+                }),
+                Err(_) => Err(StepUpError::Required),
+            }
+        }
         StepUpProof::WebAuthnAssertion(assertion) => {
             let params = CompleteAuthenticationParams {
                 credential_id: &assertion.credential_id,
@@ -126,13 +132,16 @@ pub async fn verify_step_up(
                 user_handle: assertion.user_handle.as_deref(),
                 origin: &assertion.origin,
             };
-            match identity.complete_webauthn_authentication(realm_id, &params) {
+            match identity
+                .engine
+                .complete_webauthn_authentication(realm_id, params)
+            {
                 Ok(result) if result.user_id() == user_id => Ok(()),
                 _ => Err(StepUpError::Required),
             }
         }
         StepUpProof::None => {
-            if has_step_up_credential(identity.as_ref(), realm_id, user_id) {
+            if has_step_up_credential(identity.engine.as_ref(), realm_id, user_id) {
                 Err(StepUpError::Required)
             } else {
                 Ok(())
@@ -159,17 +168,18 @@ impl std::fmt::Debug for SecondFactorProof {
 }
 
 pub async fn verify_operator_step_up(
-    identity: &Arc<dyn IdentityEngine>,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     user_id: &UserId,
     password: Option<CleartextPassword>,
     second: SecondFactorProof,
 ) -> Result<(), StepUpError> {
-    let has_password = identity
+    let engine = identity.engine.as_ref();
+    let has_password = engine
         .has_password_credential(realm_id, user_id)
         .unwrap_or(true);
-    let has_totp = identity.mfa_enabled(realm_id, user_id).unwrap_or(true);
-    let has_passkey = identity
+    let has_totp = engine.mfa_enabled(realm_id, user_id).unwrap_or(true);
+    let has_passkey = engine
         .list_webauthn_credentials(realm_id, user_id)
         .map_or(true, |creds| !creds.is_empty());
     if !has_totp && !has_passkey {
@@ -194,7 +204,10 @@ pub async fn verify_operator_step_up(
                 user_handle: assertion.user_handle.as_deref(),
                 origin: &assertion.origin,
             };
-            match identity.complete_webauthn_authentication(realm_id, &params) {
+            match identity
+                .engine
+                .complete_webauthn_authentication(realm_id, params)
+            {
                 Ok(result) if result.user_id() == user_id && result.user_verified() => Ok(()),
                 _ => Err(StepUpError::Required),
             }

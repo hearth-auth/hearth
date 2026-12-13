@@ -232,11 +232,13 @@ test-quality:
 	@bash scripts/check-test-quality.sh
 
 ## Comment ban, doc comments included (#1017), in the paths listed in structure/comments.paths,
-## and tokio tasks only in the owner files listed in structure/spawn.owners.
+## tokio tasks only in the owner files listed in structure/spawn.owners, and no blocking pool
+## or IdentityEngine in src/protocol/ (the async IdentityFacade owns them).
 structure-check:
 	@status=0; \
 	cargo run -q -p xtask -- comments check || status=1; \
 	cargo run -q -p xtask -- spawns check || status=1; \
+	cargo run -q -p xtask -- blocking check || status=1; \
 	exit $$status
 
 # ── Unsafe code (docs/dev/ARCHITECTURE.md §9.2) ────────────────

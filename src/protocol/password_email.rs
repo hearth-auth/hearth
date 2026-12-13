@@ -4,7 +4,7 @@ use crate::abuse::runtime::AbuseGuards;
 use crate::audit::AuditEngine;
 use crate::core::{RealmId, UserId};
 use crate::identity::email::{EmailError, EmailService};
-use crate::identity::{IdentityEngine, IdentityError, PasswordEmailKind};
+use crate::identity::{IdentityError, IdentityFacade, PasswordEmailKind};
 use crate::protocol::outbound_email::{admit, EmailFlow};
 
 #[derive(Debug)]
@@ -29,8 +29,8 @@ impl fmt::Display for PasswordEmailError {
 
 impl std::error::Error for PasswordEmailError {}
 
-pub fn send_password_email(
-    identity: &dyn IdentityEngine,
+pub async fn send_password_email(
+    identity: &IdentityFacade,
     email: Option<&EmailService>,
     guards: &AbuseGuards,
     audit: &dyn AuditEngine,
@@ -41,6 +41,7 @@ pub fn send_password_email(
     let email = email.ok_or(PasswordEmailError::NoTransport)?;
     let realm = identity
         .get_realm(realm_id)
+        .await
         .map_err(PasswordEmailError::Identity)?
         .ok_or(PasswordEmailError::Identity(IdentityError::RealmNotFound))?;
     let user = identity
@@ -60,6 +61,7 @@ pub fn send_password_email(
 
     let mail = identity
         .request_password_email(realm_id, user_id)
+        .await
         .map_err(PasswordEmailError::Identity)?;
     let url = format!(
         "{}/ui/realms/{}/reset-password?token={}",

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::core::{ClientId, RealmId};
 use crate::identity::oidc::{ClientCredentialsRequest, ClientCredentialsResponse};
-use crate::identity::{IdentityEngine, IdentityError, KdfGateError};
+use crate::identity::{IdentityEngine, IdentityError, IdentityFacade, KdfGateError};
 
 pub const CLIENT_ASSERTION_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -184,31 +184,31 @@ where
 }
 
 pub async fn authenticate_client(
-    engine: &Arc<dyn IdentityEngine>,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     client_id: &ClientId,
     client_secret: Option<&str>,
 ) -> Result<(), IdentityError> {
-    with_client_secret_gate(engine, realm_id, client_id, client_secret, |e| {
+    with_client_secret_gate(&identity.engine, realm_id, client_id, client_secret, |e| {
         e.authenticate_client(realm_id, client_id, client_secret)
     })
     .await
 }
 
 pub async fn authenticate_confidential_client(
-    engine: &Arc<dyn IdentityEngine>,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     client_id: &ClientId,
     client_secret: Option<&str>,
 ) -> Result<(), IdentityError> {
-    with_client_secret_gate(engine, realm_id, client_id, client_secret, |e| {
+    with_client_secret_gate(&identity.engine, realm_id, client_id, client_secret, |e| {
         e.authenticate_confidential_client(realm_id, client_id, client_secret)
     })
     .await
 }
 
 pub async fn client_credentials_token(
-    engine: &Arc<dyn IdentityEngine>,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     request: ClientCredentialsRequest,
 ) -> Result<ClientCredentialsResponse, IdentityError> {
@@ -223,9 +223,13 @@ pub async fn client_credentials_token(
         .client_secret
         .as_deref()
         .filter(|_| !assertion_attempted);
-    with_client_secret_gate(engine, realm_id, &request.client_id, secret, |e| {
-        e.client_credentials_token(realm_id, &request)
-    })
+    with_client_secret_gate(
+        &identity.engine,
+        realm_id,
+        &request.client_id,
+        secret,
+        |e| e.client_credentials_token(realm_id, &request),
+    )
     .await
 }
 

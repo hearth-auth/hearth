@@ -35,12 +35,12 @@ pub enum FederationOutcome {
 
 impl FederationService {
     pub fn new(
-        engine: Arc<dyn IdentityEngine>,
+        identity: &crate::identity::IdentityFacade,
         http: Arc<dyn FederationHttpTransport>,
         redirect_uri: String,
     ) -> Self {
         Self {
-            engine,
+            engine: Arc::clone(&identity.engine),
             http,
             redirect_uri,
         }

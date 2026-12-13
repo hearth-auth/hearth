@@ -397,15 +397,15 @@ struct LoginRig {
     service: Arc<EmailService>,
 }
 
-fn email_otp_rig() -> LoginRig {
-    login_rig(Some(vec!["email_otp".to_string()]), true)
+async fn email_otp_rig() -> LoginRig {
+    login_rig(Some(vec!["email_otp".to_string()]), true).await
 }
 
-fn ungated_rig() -> LoginRig {
-    login_rig(None, false)
+async fn ungated_rig() -> LoginRig {
+    login_rig(None, false).await
 }
 
-fn login_rig(mfa_methods: Option<Vec<String>>, email_otp_enabled: bool) -> LoginRig {
+async fn login_rig(mfa_methods: Option<Vec<String>>, email_otp_enabled: bool) -> LoginRig {
     login_rig_with(
         RealmConfig {
             mfa_methods,
@@ -413,9 +413,10 @@ fn login_rig(mfa_methods: Option<Vec<String>>, email_otp_enabled: bool) -> Login
         },
         email_otp_enabled,
     )
+    .await
 }
 
-fn login_rig_with(config: RealmConfig, email_otp_enabled: bool) -> LoginRig {
+async fn login_rig_with(config: RealmConfig, email_otp_enabled: bool) -> LoginRig {
     let e = engines();
     let realm = e
         .identity
@@ -462,11 +463,11 @@ fn login_rig_with(config: RealmConfig, email_otp_enabled: bool) -> LoginRig {
         mail,
         service,
     };
-    rig.user_id = add_user(&rig, USER_EMAIL, email_otp_enabled);
+    rig.user_id = add_user(&rig, USER_EMAIL, email_otp_enabled).await;
     rig
 }
 
-fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserId {
+async fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserId {
     let user = rig
         .state
         .identity
@@ -480,14 +481,16 @@ fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserId {
                 attributes: Default::default(),
             },
         )
+        .await
         .expect("user");
     rig.state
         .identity
         .set_password(
             &rig.realm_id,
             user.id(),
-            &CleartextPassword::from_string(password()),
+            CleartextPassword::from_string(password()),
         )
+        .await
         .expect("password");
     rig.state
         .identity
@@ -500,6 +503,7 @@ fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserId {
                 ..Default::default()
             },
         )
+        .await
         .expect("activate user");
     user.id().clone()
 }
@@ -511,10 +515,11 @@ fn server_email_otp_key() -> Vec<u8> {
         .to_vec()
 }
 
-fn issue_email_otp(rig: &LoginRig, email: &str, key: &[u8]) -> String {
+async fn issue_email_otp(rig: &LoginRig, email: &str, key: &[u8]) -> String {
     rig.state
         .identity
         .issue_email_otp(&rig.realm_id, email, key, &rig.service, None, now_secs())
+        .await
         .expect("issue an email OTP")
 }
 
@@ -677,8 +682,8 @@ fn clears_cookie(resp: &Response<Body>, name: &str) -> bool {
 
 #[tokio::test]
 async fn login_otp_issued_to_another_user_does_not_pass_the_victims_challenge() {
-    let rig = email_otp_rig();
-    add_user(&rig, OTHER_EMAIL, true);
+    let rig = email_otp_rig().await;
+    add_user(&rig, OTHER_EMAIL, true).await;
 
     let (_own_pending, own_otp) = start_otp_login(&rig, OTHER_EMAIL).await;
     let own_code = rig.mail.last_code();
@@ -701,7 +706,7 @@ async fn login_otp_issued_to_another_user_does_not_pass_the_victims_challenge() 
 
 #[tokio::test]
 async fn login_otp_issued_to_the_user_completes_the_login() {
-    let rig = email_otp_rig();
+    let rig = email_otp_rig().await;
     let (pending, otp) = start_otp_login(&rig, USER_EMAIL).await;
     let code = rig.mail.last_code();
     let resp = submit_login_otp(&rig, &format!("{pending}; {otp}"), &code, "").await;
@@ -714,11 +719,11 @@ async fn login_otp_issued_to_the_user_completes_the_login() {
 
 #[tokio::test]
 async fn login_otp_submit_ignores_a_form_supplied_nonce() {
-    let rig = email_otp_rig();
+    let rig = email_otp_rig().await;
     let (pending, otp) = start_otp_login(&rig, USER_EMAIL).await;
     let challenge_code = rig.mail.last_code();
 
-    let other_nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key());
+    let other_nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key()).await;
     let other_code = rig.mail.last_code();
     let cookies = format!("{pending}; {otp}");
 
@@ -749,7 +754,7 @@ async fn login_otp_submit_ignores_a_form_supplied_nonce() {
 
 #[tokio::test]
 async fn login_otp_submit_ignores_a_form_supplied_factor() {
-    let rig = email_otp_rig();
+    let rig = email_otp_rig().await;
     let (pending, otp) = start_otp_login(&rig, USER_EMAIL).await;
     let code = rig.mail.last_code();
     let resp = submit_login_otp(&rig, &format!("{pending}; {otp}"), &code, "&factor=totp").await;
@@ -761,10 +766,10 @@ async fn login_otp_submit_ignores_a_form_supplied_factor() {
 
 #[tokio::test]
 async fn login_otp_submit_without_the_challenge_cookie_is_refused() {
-    let rig = email_otp_rig();
+    let rig = email_otp_rig().await;
     let victim = post_login_as(&rig, USER_EMAIL).await;
     let pending = cookie_pair(&victim, MFA_PENDING_COOKIE).expect("pending cookie");
-    let nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key());
+    let nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key()).await;
     let code = rig.mail.last_code();
 
     let resp = submit_login_otp(
@@ -781,8 +786,8 @@ const OLD_PUBLIC_EMAIL_KEY: &[u8] = b"hearth-dev-email-otp-key-not-for-productio
 
 #[tokio::test]
 async fn email_otp_login_refuses_a_code_keyed_with_the_old_public_constant() {
-    let rig = email_otp_rig();
-    let nonce = issue_email_otp(&rig, USER_EMAIL, OLD_PUBLIC_EMAIL_KEY);
+    let rig = email_otp_rig().await;
+    let nonce = issue_email_otp(&rig, USER_EMAIL, OLD_PUBLIC_EMAIL_KEY).await;
     let code = rig.mail.last_code();
     let login = post_login(&rig).await;
     let pending = cookie_pair(&login, MFA_PENDING_COOKIE).expect("pending cookie");
@@ -797,8 +802,8 @@ async fn email_otp_login_refuses_a_code_keyed_with_the_old_public_constant() {
 
 #[tokio::test]
 async fn login_otp_forged_challenge_cookie_matches_the_server_format() {
-    let rig = email_otp_rig();
-    let nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key());
+    let rig = email_otp_rig().await;
+    let nonce = issue_email_otp(&rig, USER_EMAIL, &server_email_otp_key()).await;
     let code = rig.mail.last_code();
     let login = post_login(&rig).await;
     let pending = cookie_pair(&login, MFA_PENDING_COOKIE).expect("pending cookie");
@@ -810,7 +815,7 @@ async fn login_otp_forged_challenge_cookie_matches_the_server_format() {
 
 #[tokio::test]
 async fn email_otp_login_works_end_to_end() {
-    let rig = email_otp_rig();
+    let rig = email_otp_rig().await;
     let (pending, otp) = start_otp_login(&rig, USER_EMAIL).await;
     assert!(otp.contains("email_otp."), "the email factor is challenged");
     let code = rig.mail.last_code();
@@ -821,7 +826,7 @@ async fn email_otp_login_works_end_to_end() {
     );
 }
 
-fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
+async fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     let session = rig
@@ -835,6 +840,7 @@ fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
                 ..SessionContext::default()
             },
         )
+        .await
         .expect("session");
     let mut mac = <Hmac<Sha256>>::new_from_slice(&COOKIE_SECRET).expect("key");
     mac.update(session.id().as_uuid().as_bytes());
@@ -849,7 +855,7 @@ fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
     )
 }
 
-fn register_client(rig: &LoginRig) -> hearth::identity::OAuthClient {
+async fn register_client(rig: &LoginRig) -> hearth::identity::OAuthClient {
     rig.state
         .identity
         .register_client(
@@ -863,6 +869,7 @@ fn register_client(rig: &LoginRig) -> hearth::identity::OAuthClient {
                 ..Default::default()
             },
         )
+        .await
         .expect("register client")
 }
 
@@ -874,7 +881,7 @@ fn location(resp: &Response<Body>) -> String {
         .to_string()
 }
 
-fn require_password_update(rig: &LoginRig) {
+async fn require_password_update(rig: &LoginRig) {
     rig.state
         .identity
         .update_user(
@@ -885,6 +892,7 @@ fn require_password_update(rig: &LoginRig) {
                 ..Default::default()
             },
         )
+        .await
         .expect("require a password update");
 }
 
@@ -913,11 +921,11 @@ async fn enroll_post(rig: &LoginRig, ra: &str, path: &str, body: String) -> Resp
 
 const JAR_KID: &str = "mfa-gate-jar-key";
 
-fn jar_authorize_uri(rig: &LoginRig) -> String {
-    jar_authorize_uri_with(rig, &serde_json::json!({})).0
+async fn jar_authorize_uri(rig: &LoginRig) -> String {
+    jar_authorize_uri_with(rig, &serde_json::json!({})).await.0
 }
 
-fn jar_authorize_uri_with(rig: &LoginRig, overrides: &serde_json::Value) -> (String, String) {
+async fn jar_authorize_uri_with(rig: &LoginRig, overrides: &serde_json::Value) -> (String, String) {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
     use ring::signature::KeyPair;
@@ -942,12 +950,14 @@ fn jar_authorize_uri_with(rig: &LoginRig, overrides: &serde_json::Value) -> (Str
                 ..Default::default()
             },
         )
+        .await
         .expect("register JAR client");
     let cid = client.client_id().as_uuid().to_string();
     let realm_name = rig
         .state
         .identity
         .get_realm(&rig.realm_id)
+        .await
         .expect("get_realm")
         .expect("realm")
         .name()
@@ -992,13 +1002,13 @@ fn jar_authorize_uri_with(rig: &LoginRig, overrides: &serde_json::Value) -> (Str
 }
 
 async fn jar_authorize(rig: &LoginRig) -> Response<Body> {
-    let uri = jar_authorize_uri(rig);
+    let uri = jar_authorize_uri(rig).await;
     rig.app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(uri)
-                .header(header::COOKIE, ui_session_cookie(rig, &rig.user_id))
+                .header(header::COOKIE, ui_session_cookie(rig, &rig.user_id).await)
                 .body(Body::empty())
                 .expect("build JAR authorize"),
         )
@@ -1008,8 +1018,8 @@ async fn jar_authorize(rig: &LoginRig) -> Response<Body> {
 
 #[tokio::test]
 async fn jar_authorize_runs_the_required_action_intercept() {
-    let rig = ungated_rig();
-    require_password_update(&rig);
+    let rig = ungated_rig().await;
+    require_password_update(&rig).await;
     let resp = jar_authorize(&rig).await;
     assert!(
         !location(&resp).starts_with(REDIRECT),
@@ -1034,14 +1044,14 @@ async fn jar_authorize_with(
     user: &UserId,
     overrides: &serde_json::Value,
 ) -> (Response<Body>, String) {
-    let (uri, client_id) = jar_authorize_uri_with(rig, overrides);
+    let (uri, client_id) = jar_authorize_uri_with(rig, overrides).await;
     let resp = rig
         .app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(uri)
-                .header(header::COOKIE, ui_session_cookie(rig, user))
+                .header(header::COOKIE, ui_session_cookie(rig, user).await)
                 .body(Body::empty())
                 .expect("build JAR authorize"),
         )
@@ -1067,7 +1077,7 @@ fn jar_key() -> &'static ring::signature::Ed25519KeyPair {
     })
 }
 
-fn jar_client_assertion(rig: &LoginRig, client_id: &str) -> String {
+async fn jar_client_assertion(rig: &LoginRig, client_id: &str) -> String {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
     let cid = uuid::Uuid::parse_str(client_id).expect("uuid").to_string();
@@ -1075,6 +1085,7 @@ fn jar_client_assertion(rig: &LoginRig, client_id: &str) -> String {
         .state
         .identity
         .get_realm(&rig.realm_id)
+        .await
         .expect("get_realm")
         .expect("realm")
         .name()
@@ -1098,7 +1109,7 @@ fn jar_client_assertion(rig: &LoginRig, client_id: &str) -> String {
     )
 }
 
-fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<String> {
+async fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<String> {
     let code = query_param(location, "code")
         .unwrap_or_else(|| panic!("no code in the redirect: {location}"));
     let holds_jwks = rig
@@ -1108,6 +1119,7 @@ fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<St
             &rig.realm_id,
             &hearth::core::ClientId::new(uuid::Uuid::parse_str(client_id).expect("client uuid")),
         )
+        .await
         .expect("get_client")
         .is_some_and(|c| c.jwks().is_some());
     let tokens = rig
@@ -1125,10 +1137,15 @@ fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<St
                 dpop_jkt: None,
                 client_assertion_type: holds_jwks
                     .then(|| "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_string()),
-                client_assertion: holds_jwks.then(|| jar_client_assertion(rig, client_id)),
+                client_assertion: if holds_jwks {
+                    Some(jar_client_assertion(rig, client_id).await)
+                } else {
+                    None
+                },
                 resource: None,
             },
         )
+        .await
         .expect("exchange the code");
     let payload = tokens
         .access_token()
@@ -1153,7 +1170,7 @@ fn exchanged_audience(rig: &LoginRig, client_id: &str, location: &str) -> Vec<St
 
 #[tokio::test]
 async fn jar_authorize_without_gates_issues_a_code_with_the_jar_state() {
-    let rig = ungated_rig();
+    let rig = ungated_rig().await;
     let (resp, _) = jar_authorize_with(&rig, &rig.user_id, &serde_json::json!({})).await;
     let loc = location(&resp);
     assert!(
@@ -1167,14 +1184,14 @@ async fn jar_authorize_without_gates_issues_a_code_with_the_jar_state() {
 
 #[tokio::test]
 async fn jar_resource_reaches_the_access_token_audience() {
-    let rig = ungated_rig();
+    let rig = ungated_rig().await;
     let (resp, client_id) = jar_authorize_with(
         &rig,
         &rig.user_id,
         &serde_json::json!({ "resource": RESOURCE }),
     )
     .await;
-    let aud = exchanged_audience(&rig, &client_id, &location(&resp));
+    let aud = exchanged_audience(&rig, &client_id, &location(&resp)).await;
     assert!(
         aud.iter().any(|a| a == RESOURCE),
         "the JAR resource must reach the token audience; aud = {aud:?}"
@@ -1183,8 +1200,8 @@ async fn jar_resource_reaches_the_access_token_audience() {
 
 #[tokio::test]
 async fn jar_resource_survives_a_required_action() {
-    let rig = ungated_rig();
-    require_password_update(&rig);
+    let rig = ungated_rig().await;
+    require_password_update(&rig).await;
     let (resp, client_id) = jar_authorize_with(
         &rig,
         &rig.user_id,
@@ -1203,7 +1220,7 @@ async fn jar_resource_survives_a_required_action() {
         ),
     )
     .await;
-    let aud = exchanged_audience(&rig, &client_id, &location(&resp));
+    let aud = exchanged_audience(&rig, &client_id, &location(&resp)).await;
     assert!(
         aud.iter().any(|a| a == RESOURCE),
         "the JAR resource must survive the required-action flow; aud = {aud:?}"
@@ -1212,7 +1229,7 @@ async fn jar_resource_survives_a_required_action() {
 
 #[tokio::test]
 async fn jar_with_a_non_code_response_type_is_refused() {
-    let rig = ungated_rig();
+    let rig = ungated_rig().await;
     let (resp, _) = jar_authorize_with(
         &rig,
         &rig.user_id,
@@ -1229,8 +1246,8 @@ async fn jar_with_a_non_code_response_type_is_refused() {
 
 #[tokio::test]
 async fn jar_with_an_unregistered_redirect_uri_is_refused_before_any_interstitial() {
-    let rig = ungated_rig();
-    require_password_update(&rig);
+    let rig = ungated_rig().await;
+    require_password_update(&rig).await;
     let (resp, _) = jar_authorize_with(
         &rig,
         &rig.user_id,
@@ -1250,8 +1267,8 @@ async fn jar_with_an_unregistered_redirect_uri_is_refused_before_any_interstitia
 
 #[tokio::test]
 async fn par_resource_reaches_the_access_token_audience() {
-    let rig = ungated_rig();
-    let client = register_client(&rig);
+    let rig = ungated_rig().await;
+    let client = register_client(&rig).await;
     let pushed = rig
         .state
         .identity
@@ -1273,6 +1290,7 @@ async fn par_resource_reaches_the_access_token_audience() {
                 prompt: None,
             },
         )
+        .await
         .expect("push");
     let uri = format!(
         "/ui/oauth/authorize?client_id={}&request_uri={}",
@@ -1285,7 +1303,7 @@ async fn par_resource_reaches_the_access_token_audience() {
         .oneshot(
             Request::builder()
                 .uri(uri)
-                .header(header::COOKIE, ui_session_cookie(&rig, &rig.user_id))
+                .header(header::COOKIE, ui_session_cookie(&rig, &rig.user_id).await)
                 .body(Body::empty())
                 .expect("build PAR authorize"),
         )
@@ -1295,14 +1313,15 @@ async fn par_resource_reaches_the_access_token_audience() {
         &rig,
         &client.client_id().as_uuid().to_string(),
         &location(&resp),
-    );
+    )
+    .await;
     assert!(
         aud.iter().any(|a| a == RESOURCE),
         "the PAR resource must reach the token audience; aud = {aud:?}"
     );
 }
 
-fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, String) {
+async fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, String) {
     let client = rig
         .state
         .identity
@@ -1317,6 +1336,7 @@ fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, String)
                 ..Default::default()
             },
         )
+        .await
         .expect("register device client");
     let started = rig
         .state
@@ -1328,6 +1348,7 @@ fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, String)
                 scope: Some("openid".to_string()),
             },
         )
+        .await
         .expect("device authorize");
     (
         client.client_id().clone(),
@@ -1354,19 +1375,29 @@ async fn post_device(rig: &LoginRig, cookies: &str, user_code: &str) -> Response
         .expect("device approve")
 }
 
-fn device_approved(rig: &LoginRig, client: &hearth::core::ClientId, device_code: &str) -> bool {
+async fn device_approved(
+    rig: &LoginRig,
+    client: &hearth::core::ClientId,
+    device_code: &str,
+) -> bool {
     rig.state
         .identity
         .poll_device_token(&rig.realm_id, device_code, client, None)
+        .await
         .is_ok()
 }
 
 #[tokio::test]
 async fn device_approval_runs_the_required_action_intercept() {
-    let rig = ungated_rig();
-    require_password_update(&rig);
-    let (client, device_code, user_code) = start_device_flow(&rig);
-    let resp = post_device(&rig, &ui_session_cookie(&rig, &rig.user_id), &user_code).await;
+    let rig = ungated_rig().await;
+    require_password_update(&rig).await;
+    let (client, device_code, user_code) = start_device_flow(&rig).await;
+    let resp = post_device(
+        &rig,
+        &ui_session_cookie(&rig, &rig.user_id).await,
+        &user_code,
+    )
+    .await;
     assert!(
         cookie_pair(&resp, "hearth_ra_session").is_some(),
         "the RA intercept must start; got {} ({})",
@@ -1374,18 +1405,23 @@ async fn device_approval_runs_the_required_action_intercept() {
         resp.status()
     );
     assert!(
-        !device_approved(&rig, &client, &device_code),
+        !device_approved(&rig, &client, &device_code).await,
         "the device must not be approved while required actions are pending"
     );
 }
 
 #[tokio::test]
 async fn device_approval_without_gates_approves_the_device() {
-    let rig = ungated_rig();
-    let (client, device_code, user_code) = start_device_flow(&rig);
-    let resp = post_device(&rig, &ui_session_cookie(&rig, &rig.user_id), &user_code).await;
+    let rig = ungated_rig().await;
+    let (client, device_code, user_code) = start_device_flow(&rig).await;
+    let resp = post_device(
+        &rig,
+        &ui_session_cookie(&rig, &rig.user_id).await,
+        &user_code,
+    )
+    .await;
     assert_eq!(location(&resp), "/ui/device?flash=approved");
-    assert!(device_approved(&rig, &client, &device_code));
+    assert!(device_approved(&rig, &client, &device_code).await);
 }
 
 #[tokio::test]
@@ -1397,7 +1433,8 @@ async fn an_email_otp_does_not_satisfy_a_realm_that_requires_mfa() {
             ..RealmConfig::default()
         },
         true,
-    );
+    )
+    .await;
     let (pending, otp) = start_otp_login(&rig, USER_EMAIL).await;
     let code = rig.mail.last_code();
     let resp = submit_login_otp(&rig, &format!("{pending}; {otp}"), &code, "").await;

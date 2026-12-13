@@ -502,7 +502,7 @@ pub(super) fn otp_factor_for(
     None
 }
 
-fn issue_login_otp(
+async fn issue_login_otp(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     user: &crate::identity::User,
@@ -513,14 +513,10 @@ fn issue_login_otp(
         OtpFactor::Email => {
             let email_service = state.email.as_ref().ok_or(IdentityError::MfaNotEnabled)?;
             let key = super::required_action::email_otp_hmac_key_bytes(state);
-            let nonce = state.identity.issue_email_otp(
-                realm_id,
-                user.email(),
-                &key,
-                email_service,
-                None,
-                now_ts,
-            )?;
+            let nonce = state
+                .identity
+                .issue_email_otp(realm_id, user.email(), &key, email_service, None, now_ts)
+                .await?;
             Ok((
                 nonce,
                 "We sent a 6-digit code to your email address.".to_string(),
@@ -556,7 +552,7 @@ pub async fn mfa_otp_challenge_form(
     };
 
     let (Ok(Some(realm)), Ok(Some(user))) = (
-        state.identity.get_realm(&pending.realm_id),
+        state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
         return Redirect::to("/ui/login").into_response();
@@ -598,13 +594,7 @@ pub async fn mfa_otp_challenge_form(
         let state = Arc::clone(&state);
         let realm_id = pending.realm_id.clone();
         let user = user.clone();
-        tokio::task::spawn_blocking(move || issue_login_otp(&state, &realm_id, &user, factor))
-            .await
-            .unwrap_or_else(|e| {
-                Err(IdentityError::Internal {
-                    reason: format!("OTP issuance task failed: {e}"),
-                })
-            })
+        issue_login_otp(&state, &realm_id, &user, factor).await
     };
     let (nonce, prompt) = match issued {
         Ok(v) => v,
@@ -701,7 +691,7 @@ pub async fn mfa_otp_challenge_submit(
     };
 
     let (Ok(Some(realm)), Ok(Some(user))) = (
-        state.identity.get_realm(&pending.realm_id),
+        state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
@@ -734,6 +724,7 @@ pub async fn mfa_otp_challenge_submit(
     if state
         .identity
         .check_second_factor_budget(&pending.realm_id, &pending.user_id)
+        .await
         .is_err()
     {
         return otp_err(
@@ -751,22 +742,26 @@ pub async fn mfa_otp_challenge_submit(
         &challenge.otp_nonce,
         form.code.trim(),
         now_ts,
-    );
+    )
+    .await;
     if let Err(e) = verified {
         tracing::debug!(error = %e, "mfa-otp-challenge: verification failed");
         state
             .identity
-            .record_second_factor_failure(&pending.realm_id, &pending.user_id);
+            .record_second_factor_failure(&pending.realm_id, &pending.user_id)
+            .await;
         return otp_err("Invalid code. Please try again.", StatusCode::UNAUTHORIZED);
     }
     state
         .identity
-        .clear_second_factor_failures(&pending.realm_id, &pending.user_id);
+        .clear_second_factor_failures(&pending.realm_id, &pending.user_id)
+        .await;
 
     let exp_secs = now_ts.saturating_add(super::auth::MFA_PENDING_TTL_SECS);
     match state
         .identity
         .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)
+        .await
     {
         Ok(true) => {}
         Ok(false) | Err(_) => {
@@ -788,7 +783,9 @@ pub async fn mfa_otp_challenge_submit(
         pending.first_factor,
         &headers,
         now_ra,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(pending.realm_id.clone());
         let mut ra_response = ra_response;
         append_cookie(
@@ -798,10 +795,10 @@ pub async fn mfa_otp_challenge_submit(
         return ra_response;
     }
 
-    finish_otp_login(&state, &headers, &pending, session_ctx)
+    finish_otp_login(&state, &headers, &pending, session_ctx).await
 }
 
-fn verify_login_otp(
+async fn verify_login_otp(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     user: &crate::identity::User,
@@ -811,24 +808,29 @@ fn verify_login_otp(
     now_ts: u64,
 ) -> Result<(), IdentityError> {
     match factor {
-        OtpFactor::Email => state.identity.verify_email_otp(
-            realm_id,
-            otp_nonce,
-            user.email(),
-            code,
-            &super::required_action::email_otp_hmac_key_bytes(state),
-            now_ts,
-        ),
+        OtpFactor::Email => {
+            state
+                .identity
+                .verify_email_otp(
+                    realm_id,
+                    otp_nonce,
+                    user.email(),
+                    code,
+                    &super::required_action::email_otp_hmac_key_bytes(state),
+                    now_ts,
+                )
+                .await
+        }
     }
 }
 
-fn finish_otp_login(
+async fn finish_otp_login(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     pending: &super::auth::MfaPending,
     session_ctx: SessionContext,
 ) -> Response {
-    revoke_prior_session_cookie(state.identity.as_ref(), headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let session_ctx = SessionContext {
         mfa_proof: pending.first_factor.proof_after_email_otp(),
@@ -839,6 +841,7 @@ fn finish_otp_login(
     match state
         .identity
         .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
+        .await
     {
         Ok(session) => {
             let secure = state.is_secure_request(headers);
@@ -860,7 +863,7 @@ fn finish_otp_login(
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(state.identity.as_ref(), &pending.realm_id),
+                    &super::auth::last_realm_value(&state.identity, &pending.realm_id).await,
                     secure,
                 ),
             );
@@ -1099,7 +1102,7 @@ const VERIFY_EMAIL_COPY: LinkConfirmCopy = LinkConfirmCopy {
 };
 
 pub async fn verify_email(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    verify_email_page_impl(&state, &headers, RealmSource::Path(None))
+    verify_email_page_impl(&state, &headers, RealmSource::Path(None)).await
 }
 
 pub async fn verify_email_scoped(
@@ -1107,14 +1110,14 @@ pub async fn verify_email_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    verify_email_page_impl(&state, &headers, RealmSource::Path(Some(realm_name)))
+    verify_email_page_impl(&state, &headers, RealmSource::Path(Some(realm_name))).await
 }
 
 pub async fn admin_verify_email(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    verify_email_page_impl(&state, &headers, RealmSource::Admin)
+    verify_email_page_impl(&state, &headers, RealmSource::Admin).await
 }
 
 pub async fn verify_email_submit(
@@ -1122,7 +1125,7 @@ pub async fn verify_email_submit(
     headers: HeaderMap,
     Form(form): Form<LinkConfirmForm>,
 ) -> Response {
-    verify_email_impl(&state, &headers, &form, RealmSource::Path(None))
+    verify_email_impl(&state, &headers, &form, RealmSource::Path(None)).await
 }
 
 pub async fn verify_email_submit_scoped(
@@ -1131,7 +1134,7 @@ pub async fn verify_email_submit_scoped(
     headers: HeaderMap,
     Form(form): Form<LinkConfirmForm>,
 ) -> Response {
-    verify_email_impl(&state, &headers, &form, RealmSource::Path(Some(realm_name)))
+    verify_email_impl(&state, &headers, &form, RealmSource::Path(Some(realm_name))).await
 }
 
 pub async fn admin_verify_email_submit(
@@ -1139,7 +1142,7 @@ pub async fn admin_verify_email_submit(
     headers: HeaderMap,
     Form(form): Form<LinkConfirmForm>,
 ) -> Response {
-    verify_email_impl(&state, &headers, &form, RealmSource::Admin)
+    verify_email_impl(&state, &headers, &form, RealmSource::Admin).await
 }
 
 fn verify_link_invalid(state: &WebState) -> Response {
@@ -1152,7 +1155,7 @@ fn verify_link_invalid(state: &WebState) -> Response {
     render_status(&tmpl, StatusCode::BAD_REQUEST)
 }
 
-fn verify_email_page_impl(
+async fn verify_email_page_impl(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     source: RealmSource,
@@ -1160,7 +1163,7 @@ fn verify_email_page_impl(
     let Some(token) = link_token::read(headers) else {
         return verify_link_invalid(state);
     };
-    let (realm, action_prefix) = match resolve_for_source(state, source, false) {
+    let (realm, action_prefix) = match resolve_for_source(state, source, false).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -1178,13 +1181,13 @@ fn verify_email_page_impl(
     )
 }
 
-fn verify_email_impl(
+async fn verify_email_impl(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     form: &LinkConfirmForm,
     source: RealmSource,
 ) -> Response {
-    let (realm, action_prefix) = match resolve_for_source(state, source, true) {
+    let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -1204,6 +1207,7 @@ fn verify_email_impl(
         match state
             .identity
             .verify_email_token_from(realm.id(), &token, origin)
+            .await
         {
             Ok(_) => {
                 let login_url = format!("{action_prefix}/login");
@@ -1247,7 +1251,7 @@ pub async fn login_form(
     headers: HeaderMap,
     Query(query): Query<LoginQuery>,
 ) -> Response {
-    login_form_impl(state, headers, query, RealmSource::Path(None), peer_addr)
+    login_form_impl(state, headers, query, RealmSource::Path(None), peer_addr).await
 }
 
 pub async fn login_form_scoped(
@@ -1264,6 +1268,7 @@ pub async fn login_form_scoped(
         RealmSource::Path(Some(realm_name)),
         peer_addr,
     )
+    .await
 }
 
 pub async fn admin_login_form(
@@ -1272,11 +1277,11 @@ pub async fn admin_login_form(
     headers: HeaderMap,
     Query(query): Query<LoginQuery>,
 ) -> Response {
-    login_form_impl(state, headers, query, RealmSource::Admin, peer_addr)
+    login_form_impl(state, headers, query, RealmSource::Admin, peer_addr).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn login_form_impl(
+async fn login_form_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
     query: LoginQuery,
@@ -1290,7 +1295,7 @@ fn login_form_impl(
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|v| v.to_str().ok()),
     );
-    let (realm, action_prefix) = match resolve_for_source(&state, source, false) {
+    let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -1310,7 +1315,7 @@ fn login_form_impl(
     );
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
-    tmpl.federation_buttons = federation_buttons_for(&state, realm.id(), &action_prefix);
+    tmpl.federation_buttons = federation_buttons_for(&state, realm.id(), &action_prefix).await;
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) = match super::auth::csrf_cookie_value_from_headers(&headers) {
@@ -1342,12 +1347,12 @@ fn login_form_impl(
     resp
 }
 
-pub(super) fn federation_buttons_for(
+pub(super) async fn federation_buttons_for(
     state: &WebState,
     realm_id: &crate::core::RealmId,
     action_prefix: &str,
 ) -> Vec<FederationButton> {
-    let idps = match state.identity.list_idps(realm_id) {
+    let idps = match state.identity.list_idps(realm_id).await {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error = %e, "list_idps for login page failed");
@@ -1590,7 +1595,7 @@ async fn login_submit_gated(
     source: RealmSource,
     peer_addr: SocketAddr,
 ) -> Response {
-    let prepared = match login_prepare(&state, &headers, &form, source, peer_addr) {
+    let prepared = match login_prepare(&state, &headers, &form, source, peer_addr).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
@@ -1612,11 +1617,11 @@ async fn login_submit_gated(
     let shed_return_to = form.return_to.clone();
     let shed_state = state.clone();
     let shed_headers = headers.clone();
-    let run = move || login_finish(state, headers, form, prepared);
+    let finish = Box::pin(login_finish(state, headers, form, prepared));
     let gated = if is_admin {
-        admin_gate().run(run).await
+        admin_gate().admitted(finish).await
     } else {
-        gate().run(run).await
+        gate().admitted(finish).await
     };
     let form_action = if is_admin {
         "/ui/admin/login"
@@ -1637,8 +1642,8 @@ async fn login_submit_gated(
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn login_prepare(
+#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+async fn login_prepare(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     form: &LoginForm,
@@ -1656,7 +1661,7 @@ fn login_prepare(
     );
     let session_ctx = build_session_context(headers, peer_addr, &state.trusted_proxies);
 
-    let (realm, action_prefix) = match resolve_for_source(state, source, true) {
+    let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -1708,6 +1713,7 @@ fn login_prepare(
     if state
         .identity
         .check_ip_login_rate_limit(realm.id(), &client_ip)
+        .await
         .is_err()
     {
         tracing::warn!(ip = %client_ip, "login: IP rate limit exceeded");
@@ -1757,7 +1763,7 @@ fn login_prepare(
 }
 
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
-fn login_finish(
+async fn login_finish(
     state: Arc<WebState>,
     headers: HeaderMap,
     form: LoginForm,
@@ -1780,13 +1786,17 @@ fn login_finish(
     };
 
     let Ok(Some(user)) = state.identity.get_user_by_email(realm.id(), &email) else {
-        state.identity.dummy_verify_password_for_realm(
-            realm.id(),
-            &CleartextPassword::new(form.password.as_bytes().to_vec()),
-        );
         state
             .identity
-            .record_ip_login_attempt(realm.id(), &client_ip);
+            .dummy_verify_password_for_realm(
+                realm.id(),
+                CleartextPassword::new(form.password.as_bytes().to_vec()),
+            )
+            .await;
+        state
+            .identity
+            .record_ip_login_attempt(realm.id(), &client_ip)
+            .await;
         crate::protocol::audit_log::record(
             state.audit.as_ref(),
             &crate::audit::CreateAuditEvent {
@@ -1808,13 +1818,15 @@ fn login_finish(
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
     match state
         .identity
-        .verify_password(realm.id(), user.id(), &password)
+        .verify_password(realm.id(), user.id(), password)
+        .await
     {
         Ok(true) => state.abuse_guards.record_login_success(guard_ip),
         Ok(false) => {
             state
                 .identity
-                .record_ip_login_attempt(realm.id(), &client_ip);
+                .record_ip_login_attempt(realm.id(), &client_ip)
+                .await;
             state.abuse_guards.record_login_failure(guard_ip);
             return render_ctx.generic_error(&email);
         }
@@ -1822,7 +1834,8 @@ fn login_finish(
             tracing::warn!(error = %e, "login: password verification failed");
             state
                 .identity
-                .record_ip_login_attempt(realm.id(), &client_ip);
+                .record_ip_login_attempt(realm.id(), &client_ip)
+                .await;
             state.abuse_guards.record_login_failure(guard_ip);
             return render_ctx.generic_error(&email);
         }
@@ -1842,7 +1855,9 @@ fn login_finish(
         &realm,
         &user,
         super::auth::FirstFactor::Password,
-    ) {
+    )
+    .await
+    {
         Ok(step) => step,
         Err(e) => {
             tracing::warn!(error = %e, "login: second-factor lookup failed");
@@ -1916,16 +1931,19 @@ fn login_finish(
         super::auth::FirstFactor::Password,
         &headers,
         now,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(realm.id().clone());
         return ra_response;
     }
 
-    revoke_prior_session_cookie(state.identity.as_ref(), &headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
 
     match state
         .identity
         .create_session(realm.id(), user.id(), &session_ctx)
+        .await
     {
         Ok(session) => {
             let IssuedCookies {
@@ -1942,7 +1960,7 @@ fn login_finish(
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(state.identity.as_ref(), realm.id()),
+                    &super::auth::last_realm_value(&state.identity, realm.id()).await,
                     secure,
                 ),
             );
@@ -1965,7 +1983,7 @@ pub async fn passkey_login_begin(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    passkey_login_begin_impl(state, headers, None)
+    passkey_login_begin_impl(state, headers, None).await
 }
 
 pub async fn passkey_login_begin_scoped(
@@ -1973,39 +1991,39 @@ pub async fn passkey_login_begin_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    passkey_login_begin_impl(state, headers, Some(realm_name))
+    passkey_login_begin_impl(state, headers, Some(realm_name)).await
 }
 
 pub async fn passkey_login_begin_admin(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    let realm = match resolve_admin_realm(&state) {
+    let realm = match resolve_admin_realm(&state).await {
         PreAuthRealm::Ok { realm, .. } => realm,
         PreAuthRealm::Handled(_) => {
             return (StatusCode::BAD_REQUEST, "System realm unavailable").into_response();
         }
     };
-    passkey_login_begin_with_realm(state, headers, realm)
+    passkey_login_begin_with_realm(state, headers, realm).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn passkey_login_begin_impl(
+async fn passkey_login_begin_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
     path_realm: Option<String>,
 ) -> Response {
-    let realm = match resolve_pre_auth_realm(&state, path_realm, false) {
+    let realm = match resolve_pre_auth_realm(&state, path_realm, false).await {
         PreAuthRealm::Ok { realm, .. } => realm,
         PreAuthRealm::Handled(_) => {
             return (StatusCode::BAD_REQUEST, "Realm not resolvable").into_response();
         }
     };
-    passkey_login_begin_with_realm(state, headers, realm)
+    passkey_login_begin_with_realm(state, headers, realm).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn passkey_login_begin_with_realm(
+async fn passkey_login_begin_with_realm(
     state: Arc<WebState>,
     headers: HeaderMap,
     realm: Realm,
@@ -2028,6 +2046,7 @@ fn passkey_login_begin_with_realm(
     let challenge = match state
         .identity
         .start_webauthn_authentication(realm.id(), None, &options)
+        .await
     {
         Ok(c) => base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&c),
         Err(e) => {
@@ -2090,7 +2109,7 @@ pub async fn passkey_login_complete_admin(
     headers: HeaderMap,
     axum::Json(body): axum::Json<PasskeyLoginCompleteBody>,
 ) -> Response {
-    let realm = match resolve_admin_realm(&state) {
+    let realm = match resolve_admin_realm(&state).await {
         PreAuthRealm::Ok { realm, .. } => realm,
         PreAuthRealm::Handled(_) => {
             return (StatusCode::BAD_REQUEST, "System realm unavailable").into_response();
@@ -2114,7 +2133,7 @@ async fn passkey_login_complete_impl(
     path_realm: Option<String>,
     peer_addr: SocketAddr,
 ) -> Response {
-    let realm = match resolve_pre_auth_realm(&state, path_realm, true) {
+    let realm = match resolve_pre_auth_realm(&state, path_realm, true).await {
         PreAuthRealm::Ok { realm, .. } => realm,
         PreAuthRealm::Handled(_) => {
             return (StatusCode::BAD_REQUEST, "Realm not resolvable").into_response();
@@ -2217,9 +2236,10 @@ async fn passkey_login_complete_with_realm(
             .and_then(sanitize_return_to)
             .as_deref(),
     )
+    .await
 }
 
-fn passkey_second_factor_gate(
+async fn passkey_second_factor_gate(
     state: &Arc<WebState>,
     realm: &Realm,
     user_id: &crate::core::UserId,
@@ -2245,6 +2265,7 @@ fn passkey_second_factor_gate(
     let mfa_required = match state
         .identity
         .effective_mfa_requirement(realm.id(), user_id, None)
+        .await
     {
         Ok(required) => required,
         Err(e) => {
@@ -2257,7 +2278,8 @@ fn passkey_second_factor_gate(
     } else {
         super::auth::FirstFactor::Passkey
     };
-    let owed = match super::second_factor::non_passkey_factor_step(state, realm, &user, first) {
+    let owed = match super::second_factor::non_passkey_factor_step(state, realm, &user, first).await
+    {
         Ok(Some(super::second_factor::SecondFactorStep::Otp(_)))
             if !user_verified && mfa_required =>
         {
@@ -2309,7 +2331,7 @@ fn passkey_second_factor_gate(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn passkey_complete_for_user(
+async fn passkey_complete_for_user(
     state: &Arc<WebState>,
     realm: &Realm,
     user_id: &crate::core::UserId,
@@ -2345,7 +2367,8 @@ fn passkey_complete_for_user(
     let guard_ip = guard_ip_of(session_ctx);
     let auth_result = match state
         .identity
-        .complete_webauthn_authentication(realm.id(), &params)
+        .complete_webauthn_authentication(realm.id(), params)
+        .await
     {
         Ok(r) => {
             state.abuse_guards.record_login_success(guard_ip);
@@ -2362,7 +2385,7 @@ fn passkey_complete_for_user(
 
     let user = auth_result.user_id();
     if let Some(response) =
-        passkey_second_factor_gate(state, realm, user, user_verified, secure, return_to)
+        passkey_second_factor_gate(state, realm, user, user_verified, secure, return_to).await
     {
         return response;
     }
@@ -2386,16 +2409,19 @@ fn passkey_complete_for_user(
         super::auth::FirstFactor::Passkey,
         headers,
         now,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(realm.id().clone());
         return super::second_factor::redirect_as_json(&ra);
     }
 
-    revoke_prior_session_cookie(state.identity.as_ref(), headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     match state
         .identity
         .create_session(realm.id(), auth_result.user_id(), &session_ctx)
+        .await
     {
         Ok(session) => {
             let IssuedCookies {
@@ -2414,7 +2440,7 @@ fn passkey_complete_for_user(
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(state.identity.as_ref(), realm.id()),
+                    &super::auth::last_realm_value(&state.identity, realm.id()).await,
                     secure,
                 ),
             );
@@ -2517,13 +2543,14 @@ pub async fn mfa_challenge_submit(
         state
             .identity
             .verify_totp(&pending.realm_id, &pending.user_id, code)
+            .await
     } else {
-        let identity = Arc::clone(&state.identity);
+        let identity = state.identity.clone();
         let realm_id = pending.realm_id.clone();
         let user_id = pending.user_id.clone();
         let candidate = code.to_string();
         match gate()
-            .run(move || identity.verify_recovery_code(&realm_id, &user_id, &candidate))
+            .admitted(identity.verify_recovery_code(&realm_id, &user_id, &candidate))
             .await
         {
             Ok(result) => result,
@@ -2588,6 +2615,7 @@ pub async fn mfa_challenge_submit(
         match state
             .identity
             .redeem_mfa_nonce(&pending.realm_id, nonce, exp_secs)
+            .await
         {
             Ok(true) => {}
             Ok(false) => {
@@ -2614,12 +2642,14 @@ pub async fn mfa_challenge_submit(
         pending.first_factor,
         &headers,
         now_ra,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(pending.realm_id.clone());
         return ra_response;
     }
 
-    revoke_prior_session_cookie(state.identity.as_ref(), &headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
 
     let session_ctx = SessionContext {
         mfa_proof: MfaProof::Proved,
@@ -2630,6 +2660,7 @@ pub async fn mfa_challenge_submit(
     match state
         .identity
         .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
+        .await
     {
         Ok(session) => {
             let secure = state.is_secure_request(&headers);
@@ -2651,7 +2682,7 @@ pub async fn mfa_challenge_submit(
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(state.identity.as_ref(), &pending.realm_id),
+                    &super::auth::last_realm_value(&state.identity, &pending.realm_id).await,
                     secure,
                 ),
             );
@@ -2674,17 +2705,18 @@ fn mfa_expired_response(product_name: String, logo_url: String) -> Response {
     render_status(&tmpl, StatusCode::UNAUTHORIZED)
 }
 
-fn forced_enrolment_refusal(
+async fn forced_enrolment_refusal(
     state: &Arc<WebState>,
     pending: &super::auth::MfaPending,
 ) -> Option<Response> {
     let (Ok(Some(realm)), Ok(Some(user))) = (
-        state.identity.get_realm(&pending.realm_id),
+        state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
         return Some(Redirect::to("/ui/login").into_response());
     };
-    match super::second_factor::second_factor_step(state, &realm, &user, pending.first_factor) {
+    match super::second_factor::second_factor_step(state, &realm, &user, pending.first_factor).await
+    {
         Ok(Some(super::second_factor::SecondFactorStep::EnrolTotp)) => None,
         Ok(Some(step)) => Some(Redirect::to(step.path()).into_response()),
         Ok(None) => Some(Redirect::to("/ui/login").into_response()),
@@ -2706,23 +2738,14 @@ pub async fn mfa_enroll_required_form(
     else {
         return Redirect::to("/ui/login").into_response();
     };
-    if let Some(refusal) = forced_enrolment_refusal(&state, &pending) {
+    if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
         return refusal;
     }
 
     let realm_id = pending.realm_id.clone();
     let user_id = pending.user_id.clone();
     let identity = state.identity.clone();
-    let enroll_result =
-        tokio::task::spawn_blocking(move || identity.enroll_totp(&realm_id, &user_id)).await;
-
-    let enroll_result = match enroll_result {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "forced enroll_totp spawn_blocking panicked");
-            Err(IdentityError::Storage(Box::new(e)))
-        }
-    };
+    let enroll_result = identity.enroll_totp(&realm_id, &user_id).await;
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_csrf_cookie) =
@@ -2817,7 +2840,7 @@ pub async fn mfa_enroll_required_submit(
         return resp;
     }
 
-    if let Some(refusal) = forced_enrolment_refusal(&state, &pending) {
+    if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
         return refusal;
     }
 
@@ -2825,18 +2848,9 @@ pub async fn mfa_enroll_required_submit(
     let user_id = pending.user_id.clone();
     let code = form.code.trim().to_string();
     let identity = state.identity.clone();
-    let verify_result = tokio::task::spawn_blocking(move || {
-        identity.verify_totp_enrollment(&realm_id, &user_id, &code)
-    })
-    .await;
-
-    let verify_result = match verify_result {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "forced verify_totp_enrollment panicked");
-            Err(IdentityError::Storage(Box::new(e)))
-        }
-    };
+    let verify_result = identity
+        .verify_totp_enrollment(&realm_id, &user_id, &code)
+        .await;
 
     let err_status = |msg: &str, status: StatusCode| {
         let tmpl = MfaEnrollRequiredTemplate::new(
@@ -2881,6 +2895,7 @@ pub async fn mfa_enroll_required_submit(
         match state
             .identity
             .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)
+            .await
         {
             Ok(true) => {}
             Ok(false) => {
@@ -2907,12 +2922,14 @@ pub async fn mfa_enroll_required_submit(
         pending.first_factor,
         &headers,
         now_ra,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(pending.realm_id.clone());
         return ra_response;
     }
 
-    revoke_prior_session_cookie(state.identity.as_ref(), &headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
 
     let session_ctx = SessionContext {
         mfa_proof: MfaProof::Proved,
@@ -2923,6 +2940,7 @@ pub async fn mfa_enroll_required_submit(
     match state
         .identity
         .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
+        .await
     {
         Ok(session) => {
             let IssuedCookies {
@@ -2943,7 +2961,7 @@ pub async fn mfa_enroll_required_submit(
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(state.identity.as_ref(), &pending.realm_id),
+                    &super::auth::last_realm_value(&state.identity, &pending.realm_id).await,
                     secure,
                 ),
             );
@@ -2972,6 +2990,7 @@ pub async fn dashboard(
         let realm_count = state
             .identity
             .list_realms(&probe)
+            .await
             .map(|p| p.total as usize)
             .unwrap_or(0);
 
@@ -2983,27 +3002,35 @@ pub async fn dashboard(
         user_count += state
             .identity
             .list_users(&system_id, &probe)
+            .await
             .map(|p| p.total as usize)
             .unwrap_or(0);
 
-        if let Ok(realms_page) = state.identity.list_realms(&crate::core::PageRequest::new(
-            0,
-            crate::core::MAX_PAGE_LIMIT,
-        )) {
+        if let Ok(realms_page) = state
+            .identity
+            .list_realms(&crate::core::PageRequest::new(
+                0,
+                crate::core::MAX_PAGE_LIMIT,
+            ))
+            .await
+        {
             for realm in realms_page.items {
                 user_count += state
                     .identity
                     .list_users(realm.id(), &probe)
+                    .await
                     .map(|p| p.total as usize)
                     .unwrap_or(0);
                 app_count += state
                     .identity
                     .list_clients(realm.id(), &probe)
+                    .await
                     .map(|p| p.total as usize)
                     .unwrap_or(0);
                 org_count += state
                     .identity
                     .list_organizations(realm.id(), &probe)
+                    .await
                     .map(|p| p.total as usize)
                     .unwrap_or(0);
             }
@@ -3094,6 +3121,7 @@ pub async fn logout_submit(
             state
                 .identity
                 .get_realm(&session.realm_id)
+                .await
                 .ok()
                 .flatten()
                 .map(|r| r.name().to_string())
@@ -3102,6 +3130,7 @@ pub async fn logout_submit(
     match state
         .identity
         .revoke_session(&session.realm_id, &session.session_id)
+        .await
     {
         Ok(()) | Err(crate::identity::IdentityError::SessionNotFound) => {}
         Err(e) => {
@@ -3425,23 +3454,23 @@ impl ResetPasswordOkTemplate {
 }
 
 pub async fn forgot_password_form(State(state): State<Arc<WebState>>) -> Response {
-    forgot_password_form_impl(state, RealmSource::Path(None))
+    forgot_password_form_impl(state, RealmSource::Path(None)).await
 }
 
 pub async fn forgot_password_form_scoped(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(realm_name): axum::extract::Path<String>,
 ) -> Response {
-    forgot_password_form_impl(state, RealmSource::Path(Some(realm_name)))
+    forgot_password_form_impl(state, RealmSource::Path(Some(realm_name))).await
 }
 
 pub async fn admin_forgot_password_form(State(state): State<Arc<WebState>>) -> Response {
-    forgot_password_form_impl(state, RealmSource::Admin)
+    forgot_password_form_impl(state, RealmSource::Admin).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn forgot_password_form_impl(state: Arc<WebState>, source: RealmSource) -> Response {
-    let (realm, action_prefix) = match resolve_for_source(&state, source, false) {
+async fn forgot_password_form_impl(state: Arc<WebState>, source: RealmSource) -> Response {
+    let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -3474,7 +3503,7 @@ pub async fn forgot_password_submit(
     Form(form): Form<ForgotPasswordForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    forgot_password_submit_impl(state, headers, form, RealmSource::Path(None), captcha_ok)
+    forgot_password_submit_impl(state, headers, form, RealmSource::Path(None), captcha_ok).await
 }
 
 pub async fn forgot_password_submit_scoped(
@@ -3492,6 +3521,7 @@ pub async fn forgot_password_submit_scoped(
         RealmSource::Path(Some(realm_name)),
         captcha_ok,
     )
+    .await
 }
 
 pub async fn admin_forgot_password_submit(
@@ -3501,23 +3531,11 @@ pub async fn admin_forgot_password_submit(
     Form(form): Form<ForgotPasswordForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    forgot_password_submit_impl(state, headers, form, RealmSource::Admin, captcha_ok)
-}
-
-fn spawn_off_request_path<F>(job: F)
-where
-    F: FnOnce() + Send + 'static,
-{
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn_blocking(job);
-        }
-        Err(_) => job(),
-    }
+    forgot_password_submit_impl(state, headers, form, RealmSource::Admin, captcha_ok).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn forgot_password_submit_impl(
+async fn forgot_password_submit_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
     form: ForgotPasswordForm,
@@ -3525,7 +3543,7 @@ fn forgot_password_submit_impl(
     captcha_ok: bool,
 ) -> Response {
     let email = form.email.trim();
-    let (realm, action_prefix) = match resolve_for_source(&state, source, true) {
+    let (realm, action_prefix) = match resolve_for_source(&state, source, true).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -3548,7 +3566,11 @@ fn forgot_password_submit_impl(
 
     let sent_url = format!("{action_prefix}/forgot-password/sent");
 
-    match state.identity.request_password_reset(realm.id(), email) {
+    match state
+        .identity
+        .request_password_reset(realm.id(), email)
+        .await
+    {
         Ok(Some(token)) => {
             let base = derive_base_url(
                 state
@@ -3570,7 +3592,7 @@ fn forgot_password_submit_impl(
                 let guards = Arc::clone(&state.abuse_guards);
                 let audit = Arc::clone(&state.audit);
                 let realm_id = realm.id().clone();
-                spawn_off_request_path(move || {
+                crate::identity::email::EmailService::deliver_off_request_path(move || {
                     if !crate::protocol::outbound_email::admit(
                         &guards,
                         audit.as_ref(),
@@ -3610,23 +3632,23 @@ fn forgot_password_submit_impl(
 }
 
 pub async fn forgot_password_sent(State(state): State<Arc<WebState>>) -> Response {
-    forgot_password_sent_impl(state, RealmSource::Path(None))
+    forgot_password_sent_impl(state, RealmSource::Path(None)).await
 }
 
 pub async fn forgot_password_sent_scoped(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(realm_name): axum::extract::Path<String>,
 ) -> Response {
-    forgot_password_sent_impl(state, RealmSource::Path(Some(realm_name)))
+    forgot_password_sent_impl(state, RealmSource::Path(Some(realm_name))).await
 }
 
 pub async fn admin_forgot_password_sent(State(state): State<Arc<WebState>>) -> Response {
-    forgot_password_sent_impl(state, RealmSource::Admin)
+    forgot_password_sent_impl(state, RealmSource::Admin).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn forgot_password_sent_impl(state: Arc<WebState>, source: RealmSource) -> Response {
-    let action_prefix = match resolve_for_source(&state, source, false) {
+async fn forgot_password_sent_impl(state: Arc<WebState>, source: RealmSource) -> Response {
+    let action_prefix = match resolve_for_source(&state, source, false).await {
         PreAuthRealm::Ok { action_prefix, .. } => action_prefix,
         PreAuthRealm::Handled(resp) => return resp,
     };
@@ -3642,7 +3664,7 @@ pub async fn reset_password_form(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    reset_password_form_impl(state, &headers, RealmSource::Path(None))
+    reset_password_form_impl(state, &headers, RealmSource::Path(None)).await
 }
 
 pub async fn reset_password_form_scoped(
@@ -3650,23 +3672,23 @@ pub async fn reset_password_form_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    reset_password_form_impl(state, &headers, RealmSource::Path(Some(realm_name)))
+    reset_password_form_impl(state, &headers, RealmSource::Path(Some(realm_name))).await
 }
 
 pub async fn admin_reset_password_form(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    reset_password_form_impl(state, &headers, RealmSource::Admin)
+    reset_password_form_impl(state, &headers, RealmSource::Admin).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn reset_password_form_impl(
+async fn reset_password_form_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
     source: RealmSource,
 ) -> Response {
-    let (realm, action_prefix) = match resolve_for_source(&state, source, false) {
+    let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -3676,14 +3698,9 @@ fn reset_password_form_impl(
     match link_token::read(headers) {
         Some(token) => {
             let binding = link_token::link_binding(&state.cookie_secret, &token);
-            render(&reset_template(
-                &state,
-                &realm,
-                &action_prefix,
-                Some(&token),
-                binding,
-                None,
-            ))
+            render(
+                &reset_template(&state, &realm, &action_prefix, Some(&token), binding, None).await,
+            )
         }
         None => render_status(
             &reset_template(
@@ -3693,13 +3710,14 @@ fn reset_password_form_impl(
                 None,
                 String::new(),
                 Some("Missing or invalid reset link.".to_string()),
-            ),
+            )
+            .await,
             StatusCode::BAD_REQUEST,
         ),
     }
 }
 
-fn reset_template(
+async fn reset_template(
     state: &WebState,
     realm: &Realm,
     action_prefix: &str,
@@ -3714,12 +3732,13 @@ fn reset_template(
         state.product_name.clone(),
         state.logo_url.clone(),
     );
-    tmpl.setup = token.is_some_and(|t| {
-        matches!(
-            state.identity.password_link_kind(realm.id(), t),
+    tmpl.setup = match token {
+        Some(t) => matches!(
+            state.identity.password_link_kind(realm.id(), t).await,
             Ok(Some(crate::identity::PasswordEmailKind::Setup))
-        )
-    });
+        ),
+        None => false,
+    };
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl
@@ -3754,13 +3773,13 @@ struct PreparedReset {
     token: FormSecret,
 }
 
-fn reset_prepare(
+async fn reset_prepare(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     form: &ResetPasswordFormData,
     source: RealmSource,
 ) -> Result<PreparedReset, Response> {
-    let (realm, action_prefix) = match resolve_for_source(state, source, true) {
+    let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -3778,27 +3797,32 @@ fn reset_prepare(
                 None,
                 String::new(),
                 Some(RESET_LINK_INVALID.to_string()),
-            ),
+            )
+            .await,
             StatusCode::BAD_REQUEST,
         ));
     };
-    let reset_err = |msg: String| {
-        render(&reset_template(
-            state,
-            &realm,
-            &action_prefix,
-            Some(&token),
-            form.link_binding.clone(),
-            Some(msg),
-        ))
+    let reset_err = async |msg: String| {
+        render(
+            &reset_template(
+                state,
+                &realm,
+                &action_prefix,
+                Some(&token),
+                form.link_binding.clone(),
+                Some(msg),
+            )
+            .await,
+        )
     };
     if *form.password != *form.password_confirm {
-        return Err(reset_err("Passwords do not match.".to_string()));
+        return Err(reset_err("Passwords do not match.".to_string()).await);
     }
     if form.password.len() < MIN_BROWSER_PASSWORD_LENGTH {
         return Err(reset_err(format!(
             "Password must be at least {MIN_BROWSER_PASSWORD_LENGTH} characters."
-        )));
+        ))
+        .await);
     }
     Ok(PreparedReset {
         realm,
@@ -3838,13 +3862,13 @@ async fn reset_password_submit_gated(
     form: ResetPasswordFormData,
     source: RealmSource,
 ) -> Response {
-    let prepared = match reset_prepare(&state, &headers, &form, source) {
+    let prepared = match reset_prepare(&state, &headers, &form, source).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
     let shed_state = Arc::clone(&state);
     match gate()
-        .run(move || reset_password_submit_impl(state, form, prepared))
+        .admitted(reset_password_submit_impl(state, form, prepared))
         .await
     {
         Ok(resp) => resp,
@@ -3856,7 +3880,7 @@ async fn reset_password_submit_gated(
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn reset_password_submit_impl(
+async fn reset_password_submit_impl(
     state: Arc<WebState>,
     form: ResetPasswordFormData,
     prepared: PreparedReset,
@@ -3866,22 +3890,26 @@ fn reset_password_submit_impl(
         action_prefix,
         token,
     } = prepared;
-    let reset_err = |binding: String, msg: String| {
-        render(&reset_template(
-            &state,
-            &realm,
-            &action_prefix,
-            Some(&token),
-            binding,
-            Some(msg),
-        ))
+    let reset_err = async |binding: String, msg: String| {
+        render(
+            &reset_template(
+                &state,
+                &realm,
+                &action_prefix,
+                Some(&token),
+                binding,
+                Some(msg),
+            )
+            .await,
+        )
     };
 
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
 
     match state
         .identity
-        .reset_password_with_token(realm.id(), &token, &password)
+        .reset_password_with_token(realm.id(), &token, password)
+        .await
     {
         Ok(_user_id) => {
             let login_url = format!("{action_prefix}/login");
@@ -3895,25 +3923,29 @@ fn reset_password_submit_impl(
             link_token::mark_spent(render(&tmpl))
         }
         Err(IdentityError::PasswordResetTokenInvalid) => {
-            link_token::mark_spent(reset_err(String::new(), RESET_LINK_INVALID.to_string()))
+            link_token::mark_spent(reset_err(String::new(), RESET_LINK_INVALID.to_string()).await)
         }
         Err(IdentityError::InvalidInput { ref reason }) => {
             let mut msg = reason.clone();
             if let Some(first) = msg.get_mut(0..1) {
                 first.make_ascii_uppercase();
             }
-            reset_err(form.link_binding.clone(), format!("{msg}."))
+            reset_err(form.link_binding.clone(), format!("{msg}.")).await
         }
-        Err(IdentityError::PasswordReused) => reset_err(
-            form.link_binding.clone(),
-            "That password has been used before. Please choose a different one.".to_string(),
-        ),
+        Err(IdentityError::PasswordReused) => {
+            reset_err(
+                form.link_binding.clone(),
+                "That password has been used before. Please choose a different one.".to_string(),
+            )
+            .await
+        }
         Err(e) => {
             tracing::warn!(error = %e, "reset_password: error resetting password");
             reset_err(
                 form.link_binding.clone(),
                 "Failed to reset password. Please try again.".to_string(),
             )
+            .await
         }
     }
 }
@@ -3925,7 +3957,7 @@ const MAGIC_LINK_COPY: LinkConfirmCopy = LinkConfirmCopy {
 };
 
 pub async fn magic_link_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    magic_link_page_impl(&state, &headers, RealmSource::Path(None))
+    magic_link_page_impl(&state, &headers, RealmSource::Path(None)).await
 }
 
 pub async fn magic_link_page_scoped(
@@ -3933,7 +3965,7 @@ pub async fn magic_link_page_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    magic_link_page_impl(&state, &headers, RealmSource::Path(Some(realm_name)))
+    magic_link_page_impl(&state, &headers, RealmSource::Path(Some(realm_name))).await
 }
 
 pub async fn magic_link_redeem(
@@ -3942,7 +3974,7 @@ pub async fn magic_link_redeem(
     headers: HeaderMap,
     Form(form): Form<LinkConfirmForm>,
 ) -> Response {
-    magic_link_post(state, &headers, peer_addr, &form, RealmSource::Path(None))
+    magic_link_post(state, &headers, peer_addr, &form, RealmSource::Path(None)).await
 }
 
 pub async fn magic_link_redeem_scoped(
@@ -3959,14 +3991,15 @@ pub async fn magic_link_redeem_scoped(
         &form,
         RealmSource::Path(Some(realm_name)),
     )
+    .await
 }
 
-fn magic_link_page_impl(
+async fn magic_link_page_impl(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     source: RealmSource,
 ) -> Response {
-    let (realm, action_prefix) = match resolve_for_source(state, source, false) {
+    let (realm, action_prefix) = match resolve_for_source(state, source, false).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -3987,7 +4020,7 @@ fn magic_link_page_impl(
     }
 }
 
-fn magic_link_post(
+async fn magic_link_post(
     state: Arc<WebState>,
     headers: &HeaderMap,
     peer_addr: SocketAddr,
@@ -3996,7 +4029,7 @@ fn magic_link_post(
 ) -> Response {
     let token = link_token::confirmed_token(&state, headers, &form.link_binding, &form.csrf, true);
     let reached_engine = token.is_some();
-    let resp = magic_link_redeem_impl(state, headers, peer_addr, token, source);
+    let resp = magic_link_redeem_impl(state, headers, peer_addr, token, source).await;
     if reached_engine {
         link_token::mark_spent(resp)
     } else {
@@ -4025,14 +4058,14 @@ fn magic_link_expired(state: &WebState, realm: &Realm, action_prefix: &str) -> R
 }
 
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
-fn magic_link_redeem_impl(
+async fn magic_link_redeem_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
     peer_addr: SocketAddr,
     token: Option<FormSecret>,
     source: RealmSource,
 ) -> Response {
-    let (realm, action_prefix) = match resolve_for_source(&state, source, true) {
+    let (realm, action_prefix) = match resolve_for_source(&state, source, true).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -4046,7 +4079,7 @@ fn magic_link_redeem_impl(
         return expired(&state);
     };
 
-    let user_id = match state.identity.validate_magic_link(realm.id(), &token) {
+    let user_id = match state.identity.validate_magic_link(realm.id(), &token).await {
         Ok(id) => id,
         Err(e) => {
             tracing::info!(error = %e, "magic_link: redemption rejected");
@@ -4065,7 +4098,7 @@ fn magic_link_redeem_impl(
         }
     };
     let first = super::auth::FirstFactor::Inbox;
-    match super::second_factor::second_factor_step(&state, &realm, &user, first) {
+    match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {
             return super::second_factor::redirect_to_second_factor(
                 &state,
@@ -4097,12 +4130,14 @@ fn magic_link_redeem_impl(
         super::auth::FirstFactor::Inbox,
         headers,
         now,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(realm.id().clone());
         return ra_response;
     }
 
-    revoke_prior_session_cookie(state.identity.as_ref(), headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let session_ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Inbox,
@@ -4111,6 +4146,7 @@ fn magic_link_redeem_impl(
     let session = match state
         .identity
         .create_session(realm.id(), &user_id, &session_ctx)
+        .await
     {
         Ok(s) => s,
         Err(e) => {
@@ -4131,7 +4167,7 @@ fn magic_link_redeem_impl(
     append_cookie(
         &mut response,
         &super::auth::last_realm_cookie(
-            &super::auth::last_realm_value(state.identity.as_ref(), realm.id()),
+            &super::auth::last_realm_value(&state.identity, realm.id()).await,
             secure,
         ),
     );
@@ -4287,7 +4323,7 @@ fn registration_enabled(realm: &Realm) -> bool {
 }
 
 pub async fn register_form(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    register_form_impl(state, &headers, None)
+    register_form_impl(state, &headers, None).await
 }
 
 pub async fn register_form_scoped(
@@ -4295,16 +4331,16 @@ pub async fn register_form_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    register_form_impl(state, &headers, Some(realm_name))
+    register_form_impl(state, &headers, Some(realm_name)).await
 }
 
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
-fn register_form_impl(
+async fn register_form_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
     path_realm: Option<String>,
 ) -> Response {
-    let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, false) {
+    let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, false).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -4395,9 +4431,7 @@ async fn captcha_check(
         return true;
     }
     let ip = captcha_client_ip(headers, peer, &state.trusted_proxies);
-    let provider = Arc::clone(&state.captcha_provider);
-    let token = token.to_string();
-    tokio::task::spawn_blocking(move || provider.verify(&token, ip))
+    crate::abuse::challenge::verify_off_thread(&state.captcha_provider, token.to_string(), ip)
         .await
         .unwrap_or(true)
 }
@@ -4407,14 +4441,14 @@ struct PreparedRegister {
     action_prefix: String,
 }
 
-fn register_pre_gate(
+async fn register_pre_gate(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     form: &RegisterForm,
     path_realm: Option<String>,
     captcha_ok: bool,
 ) -> Result<PreparedRegister, Response> {
-    let (realm, action_prefix) = match resolve_pre_auth_realm(state, path_realm, true) {
+    let (realm, action_prefix) = match resolve_pre_auth_realm(state, path_realm, true).await {
         PreAuthRealm::Ok {
             realm,
             action_prefix,
@@ -4480,7 +4514,7 @@ fn register_pre_gate(
     })
 }
 
-fn register_with_create_permit(
+async fn register_with_create_permit(
     state: Arc<WebState>,
     headers: HeaderMap,
     form: RegisterForm,
@@ -4501,7 +4535,7 @@ fn register_with_create_permit(
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    register_submit_impl(state, headers, form, prepared, peer_addr)
+    register_submit_impl(state, headers, form, prepared, peer_addr).await
 }
 
 pub async fn register_submit(
@@ -4511,7 +4545,7 @@ pub async fn register_submit(
     Form(form): Form<RegisterForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    let prepared = match register_pre_gate(&state, &headers, &form, None, captcha_ok) {
+    let prepared = match register_pre_gate(&state, &headers, &form, None, captcha_ok).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -4520,7 +4554,9 @@ pub async fn register_submit(
     let shed_headers = headers.clone();
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
-        .run(move || register_with_create_permit(state, headers, form, prepared, peer_addr))
+        .admitted(register_with_create_permit(
+            state, headers, form, prepared, peer_addr,
+        ))
         .await
     {
         Ok(resp) => resp,
@@ -4544,16 +4580,19 @@ pub async fn register_submit_scoped(
     Form(form): Form<RegisterForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    let prepared = match register_pre_gate(&state, &headers, &form, Some(realm_name), captcha_ok) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    let prepared =
+        match register_pre_gate(&state, &headers, &form, Some(realm_name), captcha_ok).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
     let shed_state = Arc::clone(&state);
     let shed_email = form.email.trim().to_string();
     let shed_headers = headers.clone();
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
-        .run(move || register_with_create_permit(state, headers, form, prepared, peer_addr))
+        .admitted(register_with_create_permit(
+            state, headers, form, prepared, peer_addr,
+        ))
         .await
     {
         Ok(resp) => resp,
@@ -4570,7 +4609,7 @@ pub async fn register_submit_scoped(
 }
 
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
-fn register_submit_impl(
+async fn register_submit_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
     form: RegisterForm,
@@ -4636,7 +4675,7 @@ fn register_submit_impl(
         invitation_token: form.invitation_token.as_deref().map(str::to_string),
     };
 
-    let response = match state.identity.register_user(realm.id(), &request) {
+    let response = match state.identity.register_user(realm.id(), request).await {
         Ok(r) => r,
         Err(e) => {
             if !matches!(
@@ -4693,7 +4732,7 @@ pub(super) fn send_verification_email_off_path(
     let guards = Arc::clone(&state.abuse_guards);
     let audit = Arc::clone(&state.audit);
     let realm_id = realm.id().clone();
-    spawn_off_request_path(move || {
+    crate::identity::email::EmailService::deliver_off_request_path(move || {
         if !crate::protocol::outbound_email::admit(
             &guards,
             audit.as_ref(),
@@ -4719,19 +4758,19 @@ pub(super) fn send_verification_email_off_path(
 }
 
 pub async fn register_sent(State(state): State<Arc<WebState>>) -> Response {
-    register_sent_impl(state, None)
+    register_sent_impl(state, None).await
 }
 
 pub async fn register_sent_scoped(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(realm_name): axum::extract::Path<String>,
 ) -> Response {
-    register_sent_impl(state, Some(realm_name))
+    register_sent_impl(state, Some(realm_name)).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn register_sent_impl(state: Arc<WebState>, path_realm: Option<String>) -> Response {
-    let action_prefix = match resolve_pre_auth_realm(&state, path_realm, false) {
+async fn register_sent_impl(state: Arc<WebState>, path_realm: Option<String>) -> Response {
+    let action_prefix = match resolve_pre_auth_realm(&state, path_realm, false).await {
         PreAuthRealm::Ok { action_prefix, .. } => action_prefix,
         PreAuthRealm::Handled(resp) => return resp,
     };
@@ -4793,14 +4832,16 @@ pub(super) enum RealmSource {
     Admin,
 }
 
-pub(super) fn resolve_for_source(
+pub(super) async fn resolve_for_source(
     state: &WebState,
     source: RealmSource,
     is_mutation: bool,
 ) -> PreAuthRealm {
     match source {
-        RealmSource::Path(path_realm) => resolve_pre_auth_realm(state, path_realm, is_mutation),
-        RealmSource::Admin => resolve_admin_realm(state),
+        RealmSource::Path(path_realm) => {
+            resolve_pre_auth_realm(state, path_realm, is_mutation).await
+        }
+        RealmSource::Admin => resolve_admin_realm(state).await,
     }
 }
 
@@ -4811,13 +4852,13 @@ pub(super) enum PreAuthRealm {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-pub(super) fn resolve_pre_auth_realm(
+pub(super) async fn resolve_pre_auth_realm(
     state: &WebState,
     path_realm: Option<String>,
     is_mutation: bool,
 ) -> PreAuthRealm {
     let path_realm_present = path_realm.is_some();
-    match realm_resolver::resolve(state, path_realm.as_deref()) {
+    match realm_resolver::resolve(state, path_realm.as_deref()).await {
         Resolved::Realm(realm) => {
             let action_prefix = if path_realm_present {
                 format!("/ui/realms/{}", realm.name())
@@ -4838,9 +4879,9 @@ pub(super) fn resolve_pre_auth_realm(
     }
 }
 
-pub(super) fn resolve_admin_realm(state: &WebState) -> PreAuthRealm {
+pub(super) async fn resolve_admin_realm(state: &WebState) -> PreAuthRealm {
     let system = crate::identity::keys::system_realm_id();
-    match state.identity.get_realm(&system) {
+    match state.identity.get_realm(&system).await {
         Ok(Some(realm)) => PreAuthRealm::Ok {
             realm,
             action_prefix: "/ui/admin".to_string(),
@@ -4894,7 +4935,7 @@ pub async fn accept_invitation_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    accept_invitation_impl(state, &headers, None, None)
+    accept_invitation_impl(state, &headers, None, None).await
 }
 
 pub async fn accept_invitation_page_scoped(
@@ -4902,7 +4943,7 @@ pub async fn accept_invitation_page_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    accept_invitation_impl(state, &headers, Some(realm_name), None)
+    accept_invitation_impl(state, &headers, Some(realm_name), None).await
 }
 
 pub async fn accept_invitation_submit(
@@ -4910,7 +4951,7 @@ pub async fn accept_invitation_submit(
     headers: HeaderMap,
     Form(form): Form<LinkConfirmForm>,
 ) -> Response {
-    accept_invitation_impl(state, &headers, None, Some(&form))
+    accept_invitation_impl(state, &headers, None, Some(&form)).await
 }
 
 pub async fn accept_invitation_submit_scoped(
@@ -4919,11 +4960,11 @@ pub async fn accept_invitation_submit_scoped(
     headers: HeaderMap,
     Form(form): Form<LinkConfirmForm>,
 ) -> Response {
-    accept_invitation_impl(state, &headers, Some(realm_name), Some(&form))
+    accept_invitation_impl(state, &headers, Some(realm_name), Some(&form)).await
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn accept_invitation_impl(
+async fn accept_invitation_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
     path_realm: Option<String>,
@@ -4953,13 +4994,14 @@ fn accept_invitation_impl(
         })
     };
 
-    let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, form.is_some()) {
-        PreAuthRealm::Ok {
-            realm,
-            action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
-    };
+    let (realm, action_prefix) =
+        match resolve_pre_auth_realm(&state, path_realm, form.is_some()).await {
+            PreAuthRealm::Ok {
+                realm,
+                action_prefix,
+            } => (realm, action_prefix),
+            PreAuthRealm::Handled(resp) => return resp,
+        };
     let realm_theme = state.realm_theme_url_for(realm.id());
     let login_url = format!("{action_prefix}/login");
 
@@ -5003,24 +5045,27 @@ fn accept_invitation_impl(
         );
     }
 
-    link_token::mark_spent(match state.identity.accept_invitation(realm.id(), &token) {
-        Ok(membership) => {
-            let org_name = state
-                .identity
-                .get_organization(realm.id(), membership.org_id())
-                .ok()
-                .flatten()
-                .map_or_else(|| "the organization".to_string(), |o| o.name().to_string());
-            render_result(true, org_name, String::new(), login_url, realm_theme)
-        }
-        Err(_) => render_result(
-            false,
-            String::new(),
-            "This invitation has expired or is invalid.".to_string(),
-            login_url,
-            realm_theme,
-        ),
-    })
+    link_token::mark_spent(
+        match state.identity.accept_invitation(realm.id(), &token).await {
+            Ok(membership) => {
+                let org_name = state
+                    .identity
+                    .get_organization(realm.id(), membership.org_id())
+                    .await
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| "the organization".to_string(), |o| o.name().to_string());
+                render_result(true, org_name, String::new(), login_url, realm_theme)
+            }
+            Err(_) => render_result(
+                false,
+                String::new(),
+                "This invitation has expired or is invalid.".to_string(),
+                login_url,
+                realm_theme,
+            ),
+        },
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -5144,11 +5189,11 @@ pub async fn device_approve_submit(
 
     match form.decision.as_deref() {
         Some("approve") => {}
-        Some("deny") => return deny_device(&state, &session, &guard_key, &code),
-        _ => return confirm_device(&state, &session, &guard_key, &code),
+        Some("deny") => return deny_device(&state, &session, &guard_key, &code).await,
+        _ => return confirm_device(&state, &session, &guard_key, &code).await,
     }
 
-    if let Some(refusal) = device_mfa_use_gate(&state, &session, &code) {
+    if let Some(refusal) = device_mfa_use_gate(&state, &session, &code).await {
         return refusal;
     }
 
@@ -5166,7 +5211,9 @@ pub async fn device_approve_submit(
         super::auth::FirstFactor::Inbox,
         &headers,
         now,
-    ) {
+    )
+    .await
+    {
         return ra_response;
     }
     finish_device_approval(
@@ -5176,9 +5223,10 @@ pub async fn device_approve_submit(
         &code,
         session.mfa_proof,
     )
+    .await
 }
 
-pub(super) fn finish_device_approval(
+pub(super) async fn finish_device_approval(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &crate::core::UserId,
@@ -5186,12 +5234,13 @@ pub(super) fn finish_device_approval(
     mfa_proof: MfaProof,
 ) -> Response {
     let guard_key = format!("{}:{}", realm.as_uuid(), user_id.as_uuid());
-    if let Err(resp) = record_device_consent(state, realm, user_id, code) {
+    if let Err(resp) = record_device_consent(state, realm, user_id, code).await {
         return resp;
     }
     match state
         .identity
         .approve_device_from_session(realm, code, user_id, mfa_proof)
+        .await
     {
         Ok(()) => {
             state.device_approval_guard.record_success(&guard_key);
@@ -5211,16 +5260,20 @@ pub(super) fn finish_device_approval(
     }
 }
 
-fn record_device_consent(
+async fn record_device_consent(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &crate::core::UserId,
     code: &str,
 ) -> Result<(), Response> {
-    let Ok(Some(pending)) = state.identity.pending_device_authorization(realm, code) else {
+    let Ok(Some(pending)) = state
+        .identity
+        .pending_device_authorization(realm, code)
+        .await
+    else {
         return Ok(());
     };
-    let client = match state.identity.get_client(realm, &pending.client_id) {
+    let client = match state.identity.get_client(realm, &pending.client_id).await {
         Ok(Some(client)) => client,
         Ok(None) => return Ok(()),
         Err(e) => {
@@ -5248,14 +5301,14 @@ fn record_device_consent(
         scopes,
         via: crate::identity::ConsentSurface::Device,
     };
-    if let Err(e) = state.identity.grant_consent(realm, &grant) {
+    if let Err(e) = state.identity.grant_consent(realm, &grant).await {
         tracing::warn!(error = %e, "device_approve: grant_consent failed");
         return Err(super::handlers_common::server_error());
     }
     Ok(())
 }
 
-fn device_mfa_use_gate(
+async fn device_mfa_use_gate(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     code: &str,
@@ -5266,6 +5319,7 @@ fn device_mfa_use_gate(
     let Ok(Some(pending)) = state
         .identity
         .pending_device_authorization(&session.realm_id, code)
+        .await
     else {
         return None;
     };
@@ -5275,7 +5329,9 @@ fn device_mfa_use_gate(
         &session.realm_id,
         &session.user_id,
         Some(&client_id),
-    ) {
+    )
+    .await
+    {
         Ok(false) => return None,
         Ok(true) => {}
         Err(()) => return Some(super::handlers_common::server_error()),
@@ -5283,6 +5339,7 @@ fn device_mfa_use_gate(
     match state
         .identity
         .has_second_factor(&session.realm_id, &session.user_id)
+        .await
     {
         Ok(false) => return None,
         Ok(true) => {}
@@ -5294,6 +5351,7 @@ fn device_mfa_use_gate(
     if let Err(e) = state
         .identity
         .revoke_session(&session.realm_id, &session.session_id)
+        .await
     {
         tracing::warn!(error = %e, "device_approve: revoking an unproved session failed");
         return Some(super::handlers_common::server_error());
@@ -5301,7 +5359,7 @@ fn device_mfa_use_gate(
     Some(Redirect::to("/ui/device").into_response())
 }
 
-fn confirm_device(
+async fn confirm_device(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     guard_key: &str,
@@ -5310,6 +5368,7 @@ fn confirm_device(
     let pending = match state
         .identity
         .pending_device_authorization(&session.realm_id, code)
+        .await
     {
         Ok(Some(pending)) => pending,
         Err(IdentityError::DeviceCodeExpired) => {
@@ -5326,6 +5385,7 @@ fn confirm_device(
     let client = match state
         .identity
         .get_client(&session.realm_id, &pending.client_id)
+        .await
     {
         Ok(Some(client)) => client,
         Ok(None) => return Redirect::to("/ui/device?flash=invalid").into_response(),
@@ -5361,7 +5421,7 @@ fn confirm_device(
     })
 }
 
-fn deny_device(
+async fn deny_device(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     guard_key: &str,
@@ -5370,6 +5430,7 @@ fn deny_device(
     match state
         .identity
         .deny_device(&session.realm_id, code, &session.user_id)
+        .await
     {
         Ok(()) => Redirect::to("/ui/device?flash=denied").into_response(),
         Err(IdentityError::DeviceCodeExpired) => {

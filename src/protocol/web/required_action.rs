@@ -57,7 +57,7 @@ pub struct UpdatePasswordForm {
     pub csrf: String,
 }
 
-pub(super) fn required_action_intercept(
+pub(super) async fn required_action_intercept(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -66,7 +66,8 @@ pub(super) fn required_action_intercept(
     now: Timestamp,
 ) -> Option<Response> {
     let client_id = params.client_id.as_uuid().to_string();
-    let mut actions = match pending_required_actions(state, realm, user_id, Some(&client_id)) {
+    let mut actions = match pending_required_actions(state, realm, user_id, Some(&client_id)).await
+    {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
         Err(resp) => return Some(resp),
@@ -81,21 +82,20 @@ pub(super) fn required_action_intercept(
         params,
         "interaction_required",
         "user interaction required",
-    ) {
+    )
+    .await
+    {
         return Some(refusal);
     }
 
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
-    let token = match state.identity.generate_ra_token(
-        realm,
-        user_id,
-        actions,
-        params.to_oidc_params(),
-        None,
-        now,
-    ) {
+    let token = match state
+        .identity
+        .generate_ra_token(realm, user_id, actions, params.to_oidc_params(), None, now)
+        .await
+    {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(error = %e, "required_action_intercept: generate_ra_token failed");
@@ -110,7 +110,7 @@ pub(super) fn required_action_intercept(
     Some(response)
 }
 
-fn pending_required_actions(
+async fn pending_required_actions(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -128,7 +128,7 @@ fn pending_required_actions(
             return Err(handlers_common::server_error());
         }
     };
-    let realm_config = match state.identity.get_realm(realm) {
+    let realm_config = match state.identity.get_realm(realm).await {
         Ok(r) => r.map(|r| r.config().clone()),
         Err(e) => {
             tracing::warn!(
@@ -148,7 +148,8 @@ fn pending_required_actions(
         &user,
         realm_config.as_ref(),
         &mut actions,
-    );
+    )
+    .await;
     inject_enroll_mfa_if_needed(
         state,
         realm,
@@ -157,12 +158,13 @@ fn pending_required_actions(
         client_id,
         &mut actions,
     )
+    .await
     .map_err(|()| handlers_common::server_error())?;
     Ok(Some(actions))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn required_action_check_browser(
+pub async fn required_action_check_browser(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -173,7 +175,7 @@ pub fn required_action_check_browser(
     now: Timestamp,
 ) -> Option<Response> {
     let inbox_first_factor = !first_factor.allows_email_otp();
-    let mut actions = match pending_required_actions(state, realm, user_id, None) {
+    let mut actions = match pending_required_actions(state, realm, user_id, None).await {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
         Err(resp) => return Some(resp),
@@ -187,6 +189,7 @@ pub fn required_action_check_browser(
     if let Err(e) = state
         .identity
         .check_realm_network_policy(realm, ctx.ip_address.as_deref())
+        .await
     {
         tracing::info!(
             error = %e,
@@ -196,7 +199,7 @@ pub fn required_action_check_browser(
         return Some(forbidden_page());
     }
     let mfa_proof = ctx.mfa_proof;
-    let realm_config = match state.identity.get_realm(realm) {
+    let realm_config = match state.identity.get_realm(realm).await {
         Ok(r) => r.map(|r| r.config().clone()),
         Err(e) => {
             tracing::warn!(error = %e, "required_action_check_browser: realm lookup failed");
@@ -205,7 +208,7 @@ pub fn required_action_check_browser(
     };
     if let Some(config) = realm_config.as_ref() {
         let reachable = best_reachable_proof(mfa_proof, &actions, config);
-        let Ok(mfa_required) = mfa_requirement_for(state, realm, user_id, None) else {
+        let Ok(mfa_required) = mfa_requirement_for(state, realm, user_id, None).await else {
             return Some(handlers_common::server_error());
         };
         if !realm_policy_admits(config, mfa_required, reachable) {
@@ -214,26 +217,28 @@ pub fn required_action_check_browser(
                 "required actions: this login cannot meet the realm's second-factor policy; \
                  not starting the flow"
             );
-            return Some(owed_factor_or_refusal(
-                state, realm, user_id, return_to, secure,
-            ));
+            return Some(owed_factor_or_refusal(state, realm, user_id, return_to, secure).await);
         }
     }
 
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
-    let token = match state.identity.generate_browser_ra_token(
-        realm,
-        user_id,
-        actions,
-        return_to.map(str::to_string),
-        mfa_proof,
-        inbox_first_factor,
-        ctx.sign_in,
-        None,
-        now,
-    ) {
+    let token = match state
+        .identity
+        .generate_browser_ra_token(
+            realm,
+            user_id,
+            actions,
+            return_to.map(str::to_string),
+            mfa_proof,
+            inbox_first_factor,
+            ctx.sign_in,
+            None,
+            now,
+        )
+        .await
+    {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(error = %e, "required_action_check_browser: generate_browser_ra_token failed");
@@ -241,11 +246,7 @@ pub fn required_action_check_browser(
         }
     };
 
-    super::auth::revoke_prior_session_cookie(
-        state.identity.as_ref(),
-        headers,
-        &state.cookie_secret,
-    );
+    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let cookie = ra_token::ra_session_cookie(&token, secure);
     let path = format!("/required-action/{}", first.as_path_segment());
@@ -288,7 +289,7 @@ fn realm_policy_admits(
     mfa_ok && webauthn_ok
 }
 
-fn owed_factor_or_refusal(
+async fn owed_factor_or_refusal(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -296,13 +297,13 @@ fn owed_factor_or_refusal(
     secure: bool,
 ) -> Response {
     let (Ok(Some(realm_record)), Ok(Some(user))) = (
-        state.identity.get_realm(realm),
+        state.identity.get_realm(realm).await,
         state.identity.get_user(realm, user_id),
     ) else {
         return handlers_common::server_error();
     };
     let first = super::auth::FirstFactor::Inbox;
-    match super::second_factor::second_factor_step(state, &realm_record, &user, first) {
+    match super::second_factor::second_factor_step(state, &realm_record, &user, first).await {
         Ok(Some(step @ super::second_factor::SecondFactorStep::Passkey)) => {
             super::second_factor::redirect_to_second_factor(
                 state, realm, user_id, step, first, return_to, secure,
@@ -330,7 +331,7 @@ fn forbidden_page() -> Response {
     super::templates::render_status(&page, StatusCode::FORBIDDEN)
 }
 
-pub fn resume_browser_flow(
+pub async fn resume_browser_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_sub: &str,
@@ -352,11 +353,11 @@ pub fn resume_browser_flow(
         sign_in,
         ..client.clone()
     };
-    let session = match state.identity.create_session(realm, &user_id, &ctx) {
+    let session = match state.identity.create_session(realm, &user_id, &ctx).await {
         Ok(s) => s,
         Err(IdentityError::MfaRequired) => {
             let mut response =
-                owed_factor_or_refusal(state, realm, &user_id, return_to.as_deref(), secure);
+                owed_factor_or_refusal(state, realm, &user_id, return_to.as_deref(), secure).await;
             append_cookie(&mut response, &clear_cookie);
             return response;
         }
@@ -372,7 +373,7 @@ pub fn resume_browser_flow(
     } = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
 
     let last_realm_cookie = super::auth::last_realm_cookie(
-        &super::auth::last_realm_value(state.identity.as_ref(), realm),
+        &super::auth::last_realm_value(&state.identity, realm).await,
         secure,
     );
 
@@ -389,7 +390,7 @@ pub fn resume_browser_flow(
     response
 }
 
-pub fn resume_oidc_flow(
+pub async fn resume_oidc_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_sub: &str,
@@ -414,7 +415,7 @@ pub fn resume_oidc_flow(
             sign_in: oidc_params.sign_in,
             ..client.clone()
         };
-        match state.identity.create_session(realm, &user_id, &ctx) {
+        match state.identity.create_session(realm, &user_id, &ctx).await {
             Ok(session) => Some(issue_auth_cookies(
                 &state.cookie_secret,
                 realm,
@@ -441,7 +442,8 @@ pub fn resume_oidc_flow(
         params.amr_values(),
         secure,
         state.clock.now(),
-    );
+    )
+    .await;
     append_cookie(&mut response, &clear_cookie);
     if let Some(IssuedCookies {
         session_cookie,
@@ -455,7 +457,7 @@ pub fn resume_oidc_flow(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn next_required_action(
+pub async fn next_required_action(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_sub: &str,
@@ -481,6 +483,7 @@ pub fn next_required_action(
         match state
             .identity
             .generate_ra_token(realm, &user_id, remaining, oidc, Some(flow), now)
+            .await
         {
             Ok(t) => t,
             Err(e) => {
@@ -489,17 +492,21 @@ pub fn next_required_action(
             }
         }
     } else {
-        match state.identity.generate_browser_ra_token(
-            realm,
-            &user_id,
-            remaining,
-            browser_return_to,
-            mfa_proof,
-            inbox_first_factor,
-            sign_in,
-            Some(flow),
-            now,
-        ) {
+        match state
+            .identity
+            .generate_browser_ra_token(
+                realm,
+                &user_id,
+                remaining,
+                browser_return_to,
+                mfa_proof,
+                inbox_first_factor,
+                sign_in,
+                Some(flow),
+                now,
+            )
+            .await
+        {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(error = %e, "next_required_action: generate_browser_ra_token failed");
@@ -515,7 +522,7 @@ pub fn next_required_action(
     response
 }
 
-fn inject_enroll_email_otp_if_needed(
+async fn inject_enroll_email_otp_if_needed(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -542,14 +549,18 @@ fn inject_enroll_email_otp_if_needed(
     let mut persisted = user.required_actions().to_vec();
     if !persisted.contains(&RequiredAction::EnrollEmailOtp) {
         persisted.push(RequiredAction::EnrollEmailOtp);
-        if let Err(e) = state.identity.update_user(
-            realm,
-            user_id,
-            &UpdateUserRequest {
-                required_actions: Some(persisted),
-                ..Default::default()
-            },
-        ) {
+        if let Err(e) = state
+            .identity
+            .update_user(
+                realm,
+                user_id,
+                &UpdateUserRequest {
+                    required_actions: Some(persisted),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
             tracing::warn!(
                 error = %e,
                 "inject_enroll_email_otp_if_needed: failed to persist ENROLL_EMAIL_OTP"
@@ -562,7 +573,7 @@ const fn enroll_mfa_needed(realm_requires_passkey: bool, has_passkeys: bool) -> 
     realm_requires_passkey && !has_passkeys
 }
 
-fn inject_enroll_mfa_if_needed(
+async fn inject_enroll_mfa_if_needed(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -585,10 +596,12 @@ fn inject_enroll_mfa_if_needed(
     let has_totp = state
         .identity
         .mfa_enabled(realm, user_id)
+        .await
         .map_err(|e| refuse("totp", &e))?;
     let has_passkeys = !state
         .identity
         .list_webauthn_credentials(realm, user_id)
+        .await
         .map_err(|e| refuse("passkeys", &e))?
         .is_empty();
 
@@ -604,13 +617,13 @@ fn inject_enroll_mfa_if_needed(
         return Ok(());
     }
 
-    if mfa_requirement_for(state, realm, user_id, client_id_str)? {
+    if mfa_requirement_for(state, realm, user_id, client_id_str).await? {
         actions.push(RequiredAction::EnrollMfa);
     }
     Ok(())
 }
 
-pub(super) fn mfa_requirement_for(
+pub(super) async fn mfa_requirement_for(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -622,6 +635,7 @@ pub(super) fn mfa_requirement_for(
     state
         .identity
         .effective_mfa_requirement(realm, user_id, client_id.as_ref())
+        .await
         .map_err(|e| {
             tracing::warn!(
                 error = %e,
@@ -682,7 +696,7 @@ pub async fn verify_email_page(
     let realm = RealmId::new(realm_uuid);
 
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token, now) {
+    let claims = match state.identity.validate_ra_token(&realm, &token, now).await {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
             return Redirect::to("/").into_response();
@@ -703,20 +717,24 @@ pub async fn verify_email_page(
     };
 
     if user.email_verified() {
-        if let Err(e) = state.identity.update_user(
-            &realm,
-            &user_id,
-            &UpdateUserRequest {
-                required_actions: Some(
-                    user.required_actions()
-                        .iter()
-                        .filter(|&&a| a != RequiredAction::VerifyEmail)
-                        .copied()
-                        .collect(),
-                ),
-                ..Default::default()
-            },
-        ) {
+        if let Err(e) = state
+            .identity
+            .update_user(
+                &realm,
+                &user_id,
+                &UpdateUserRequest {
+                    required_actions: Some(
+                        user.required_actions()
+                            .iter()
+                            .filter(|&&a| a != RequiredAction::VerifyEmail)
+                            .copied()
+                            .collect(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
             tracing::warn!(
                 error = %e,
                 "verify_email_page: auto-clear failed to update required_actions"
@@ -745,12 +763,14 @@ pub async fn verify_email_page(
             &client_context(&state, &headers, peer_addr),
             secure,
             now,
-        );
+        )
+        .await;
     }
 
     match state
         .identity
         .issue_email_verification_token(&realm, &user_id)
+        .await
     {
         Ok(verify_token) => {
             if let Some(email_svc) = state.email.as_ref() {
@@ -839,7 +859,11 @@ pub async fn verify_email_confirm_submit(
     let realm = RealmId::new(realm_uuid);
 
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &ra_cookie, now) {
+    let claims = match state
+        .identity
+        .validate_ra_token(&realm, &ra_cookie, now)
+        .await
+    {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
             return Redirect::to("/").into_response();
@@ -862,7 +886,11 @@ pub async fn verify_email_confirm_submit(
     };
 
     super::link_token::mark_spent(
-        match state.identity.verify_email_token(&realm, &verify_token) {
+        match state
+            .identity
+            .verify_email_token(&realm, &verify_token)
+            .await
+        {
             Ok(verified_user_id) => {
                 if verified_user_id != user_id {
                     return handlers_common::bad_request(
@@ -876,14 +904,18 @@ pub async fn verify_email_confirm_submit(
                         .filter(|&&a| a != RequiredAction::VerifyEmail)
                         .copied()
                         .collect();
-                    if let Err(e) = state.identity.update_user(
-                        &realm,
-                        &user_id,
-                        &UpdateUserRequest {
-                            required_actions: Some(updated),
-                            ..Default::default()
-                        },
-                    ) {
+                    if let Err(e) = state
+                        .identity
+                        .update_user(
+                            &realm,
+                            &user_id,
+                            &UpdateUserRequest {
+                                required_actions: Some(updated),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                    {
                         tracing::warn!(
                             error = %e,
                             "verify_email_confirm: failed to clear VERIFY_EMAIL from user record"
@@ -911,6 +943,7 @@ pub async fn verify_email_confirm_submit(
                     secure,
                     now,
                 )
+                .await
             }
             Err(IdentityError::VerificationTokenInvalid) => render_verify_email_expired(&state),
             Err(e) => {
@@ -922,7 +955,7 @@ pub async fn verify_email_confirm_submit(
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn advance_flow(
+async fn advance_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
     claims: ra_token::RaClaims,
@@ -951,9 +984,14 @@ fn advance_flow(
             &claims.flow,
             secure,
             now,
-        );
+        )
+        .await;
     }
-    if let Err(e) = state.identity.consume_required_action_flow(realm, &claims) {
+    if let Err(e) = state
+        .identity
+        .consume_required_action_flow(realm, &claims)
+        .await
+    {
         tracing::info!(error = %e, "required actions: this flow has already ended");
         let mut response = forbidden_page();
         append_cookie(&mut response, &ra_token::clear_ra_session_cookie(secure));
@@ -970,8 +1008,9 @@ fn advance_flow(
             client,
             secure,
         )
+        .await
     } else if let Some(oidc_params) = claims.oidc_params {
-        resume_oidc_flow(state, realm, &claims.sub, oidc_params, client, secure)
+        resume_oidc_flow(state, realm, &claims.sub, oidc_params, client, secure).await
     } else {
         resume_browser_flow(
             state,
@@ -983,10 +1022,11 @@ fn advance_flow(
             client,
             secure,
         )
+        .await
     }
 }
 
-fn clear_persisted_action(
+async fn clear_persisted_action(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -1005,20 +1045,24 @@ fn clear_persisted_action(
         .copied()
         .filter(|a| *a != action)
         .collect();
-    if let Err(e) = state.identity.update_user(
-        realm,
-        user_id,
-        &UpdateUserRequest {
-            required_actions: Some(remaining),
-            ..Default::default()
-        },
-    ) {
+    if let Err(e) = state
+        .identity
+        .update_user(
+            realm,
+            user_id,
+            &UpdateUserRequest {
+                required_actions: Some(remaining),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         tracing::warn!(error = %e, "clear_persisted_action: update_user failed");
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn skip_satisfied_action(
+async fn skip_satisfied_action(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -1029,7 +1073,7 @@ fn skip_satisfied_action(
     secure: bool,
     now: Timestamp,
 ) -> Response {
-    clear_persisted_action(state, realm, user_id, action);
+    clear_persisted_action(state, realm, user_id, action).await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),
@@ -1043,7 +1087,7 @@ fn skip_satisfied_action(
     }) {
         tracing::warn!(error = %e, "skip_satisfied_action: audit append failed");
     }
-    advance_flow(state, realm, claims, action, client, secure, now)
+    advance_flow(state, realm, claims, action, client, secure, now).await
 }
 
 fn render_verify_email_expired(state: &Arc<WebState>) -> Response {
@@ -1104,7 +1148,7 @@ pub async fn update_password_submit(
     let realm = RealmId::new(realm_uuid);
 
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token, now) {
+    let claims = match state.identity.validate_ra_token(&realm, &token, now).await {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
             return Redirect::to("/").into_response();
@@ -1136,16 +1180,14 @@ pub async fn update_password_submit(
     let ra_session_token = token.clone();
     let ra_expires_at = Timestamp::from_micros(claims.exp.saturating_mul(1_000_000));
     let change_result = match crate::identity::gate()
-        .run(move || {
-            identity.complete_required_password_update(
-                &realm_for_kdf,
-                &user_for_kdf,
-                &ra_session_token,
-                ra_expires_at,
-                &current,
-                &new_pw,
-            )
-        })
+        .admitted(identity.complete_required_password_update(
+            &realm_for_kdf,
+            &user_for_kdf,
+            &ra_session_token,
+            ra_expires_at,
+            current,
+            new_pw,
+        ))
         .await
     {
         Ok(r) => r,
@@ -1210,14 +1252,18 @@ pub async fn update_password_submit(
             .filter(|&&a| a != RequiredAction::UpdatePassword)
             .copied()
             .collect();
-        if let Err(e) = state.identity.update_user(
-            &realm,
-            &user_id,
-            &UpdateUserRequest {
-                required_actions: Some(updated_actions),
-                ..Default::default()
-            },
-        ) {
+        if let Err(e) = state
+            .identity
+            .update_user(
+                &realm,
+                &user_id,
+                &UpdateUserRequest {
+                    required_actions: Some(updated_actions),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
             tracing::warn!(
                 error = %e,
                 "update_password_submit: failed to clear UPDATE_PASSWORD from user record"
@@ -1250,6 +1296,7 @@ pub async fn update_password_submit(
         secure,
         now,
     )
+    .await
 }
 
 fn update_password_template(
@@ -1290,7 +1337,7 @@ fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> R
     super::templates::render_status(&tmpl, StatusCode::FORBIDDEN)
 }
 
-fn validated_ra_session(
+async fn validated_ra_session(
     state: &Arc<WebState>,
     headers: &HeaderMap,
 ) -> Result<(RealmId, ra_token::RaClaims), Response> {
@@ -1309,7 +1356,7 @@ fn validated_ra_session(
     };
     let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    match state.identity.validate_ra_token(&realm, &token, now) {
+    match state.identity.validate_ra_token(&realm, &token, now).await {
         Ok(claims) => Ok((realm, claims)),
         Err(ra_token::RaTokenError::Expired) => Err(Redirect::to("/").into_response()),
         Err(_) => Err(handlers_common::bad_request(
@@ -1429,7 +1476,7 @@ pub async fn enroll_email_otp_page(
     };
     let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now) else {
+    let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now).await else {
         return Redirect::to("/").into_response();
     };
     let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
@@ -1452,7 +1499,8 @@ pub async fn enroll_email_otp_page(
             &client_context(&state, &headers, peer_addr),
             secure,
             now,
-        );
+        )
+        .await;
     }
     render_enroll_email_otp_page(&state, &headers, user.email(), None)
 }
@@ -1476,7 +1524,7 @@ pub async fn enroll_email_otp_send(
     };
     let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now) else {
+    let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now).await else {
         return Redirect::to("/").into_response();
     };
     let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
@@ -1507,6 +1555,7 @@ pub async fn enroll_email_otp_send(
     match state
         .identity
         .issue_email_otp(&realm, &email, &hmac_key, email_service, None, now_ts)
+        .await
     {
         Ok(nonce) => render_enroll_email_otp_verify(&state, &headers, &email, Some(&nonce), None),
         Err(e) => {
@@ -1545,7 +1594,7 @@ pub async fn enroll_email_otp_verify_submit(
     };
     let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token, now) {
+    let claims = match state.identity.validate_ra_token(&realm, &token, now).await {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
             return Redirect::to("/").into_response();
@@ -1578,14 +1627,11 @@ pub async fn enroll_email_otp_verify_submit(
     let hmac_key = email_otp_hmac_key_bytes(&state);
     let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
 
-    match state.identity.verify_email_otp(
-        &realm,
-        &form.nonce,
-        &email,
-        &form.code,
-        &hmac_key,
-        now_ts,
-    ) {
+    match state
+        .identity
+        .verify_email_otp(&realm, &form.nonce, &email, &form.code, &hmac_key, now_ts)
+        .await
+    {
         Ok(()) => {}
         Err(_) => {
             return render_enroll_email_otp_verify(
@@ -1605,15 +1651,19 @@ pub async fn enroll_email_otp_verify_submit(
         .copied()
         .collect();
 
-    if let Err(e) = state.identity.update_user(
-        &realm,
-        &user_id,
-        &UpdateUserRequest {
-            email_otp_enabled: Some(true),
-            required_actions: Some(updated_actions.clone()),
-            ..Default::default()
-        },
-    ) {
+    if let Err(e) = state
+        .identity
+        .update_user(
+            &realm,
+            &user_id,
+            &UpdateUserRequest {
+                email_otp_enabled: Some(true),
+                required_actions: Some(updated_actions.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         tracing::warn!(error = %e, "enroll_email_otp_verify_submit: update_user failed");
         return handlers_common::server_error();
     }
@@ -1640,6 +1690,7 @@ pub async fn enroll_email_otp_verify_submit(
         secure,
         now,
     )
+    .await
 }
 
 fn render_enroll_email_otp_page(
@@ -1740,7 +1791,7 @@ enum EnrollMfaStatus {
     NeedsTotp,
 }
 
-fn enroll_mfa_status(
+async fn enroll_mfa_status(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -1751,15 +1802,18 @@ fn enroll_mfa_status(
     let has_totp = state
         .identity
         .mfa_enabled(realm, user_id)
+        .await
         .map_err(|e| log("totp", &e))?;
     let has_passkeys = !state
         .identity
         .list_webauthn_credentials(realm, user_id)
+        .await
         .map_err(|e| log("passkeys", &e))?
         .is_empty();
     let realm_requires_passkey = state
         .identity
         .get_realm(realm)
+        .await
         .map_err(|e| log("realm", &e))?
         .and_then(|r| r.config().webauthn_required)
         .unwrap_or(false);
@@ -1782,8 +1836,8 @@ fn passkey_required_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response
     )
 }
 
-fn realm_offers_passkeys(state: &Arc<WebState>, realm: &RealmId) -> bool {
-    match state.identity.get_realm(realm) {
+async fn realm_offers_passkeys(state: &Arc<WebState>, realm: &RealmId) -> bool {
+    match state.identity.get_realm(realm).await {
         Ok(Some(r)) => r
             .config()
             .mfa_methods
@@ -1820,7 +1874,7 @@ fn enroll_mfa_error_page(
     super::templates::render_status(&tmpl, status)
 }
 
-fn enroll_mfa_gate(
+async fn enroll_mfa_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -1829,20 +1883,23 @@ fn enroll_mfa_gate(
     client: &SessionContext,
     now: Timestamp,
 ) -> Option<Response> {
-    match enroll_mfa_status(state, realm, user_id) {
+    match enroll_mfa_status(state, realm, user_id).await {
         Err(()) => Some(handlers_common::server_error()),
-        Ok(EnrollMfaStatus::Satisfied) => Some(skip_satisfied_action(
-            state,
-            realm,
-            user_id,
-            claims,
-            RequiredAction::EnrollMfa,
-            "mfa_already_enrolled",
-            client,
-            state.is_secure_request(headers),
-            now,
-        )),
-        Ok(EnrollMfaStatus::NeedsPasskey) => Some(if realm_offers_passkeys(state, realm) {
+        Ok(EnrollMfaStatus::Satisfied) => Some(
+            skip_satisfied_action(
+                state,
+                realm,
+                user_id,
+                claims,
+                RequiredAction::EnrollMfa,
+                "mfa_already_enrolled",
+                client,
+                state.is_secure_request(headers),
+                now,
+            )
+            .await,
+        ),
+        Ok(EnrollMfaStatus::NeedsPasskey) => Some(if realm_offers_passkeys(state, realm).await {
             render_enroll_passkey_page(state, headers)
         } else {
             passkey_required_page(state, headers)
@@ -1869,7 +1926,11 @@ pub async fn enroll_mfa_page(
     let realm = RealmId::new(realm_uuid);
 
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token_str, now) {
+    let claims = match state
+        .identity
+        .validate_ra_token(&realm, &token_str, now)
+        .await
+    {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
             return handlers_common::bad_request("Required-action session has expired");
@@ -1893,20 +1954,16 @@ pub async fn enroll_mfa_page(
         &headers,
         &client,
         now,
-    ) {
+    )
+    .await
+    {
         return resp;
     }
 
     let identity = state.identity.clone();
     let enroll_realm = realm.clone();
     let enroll_user = user_id.clone();
-    let enroll_result =
-        tokio::task::spawn_blocking(move || identity.enroll_totp(&enroll_realm, &enroll_user))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "enroll_mfa_page: enroll_totp panicked");
-                Err(IdentityError::Storage(Box::new(e)))
-            });
+    let enroll_result = identity.enroll_totp(&enroll_realm, &enroll_user).await;
 
     match enroll_result {
         Ok(enrollment) => {
@@ -1944,6 +2001,7 @@ pub async fn enroll_mfa_page(
                 secure,
                 now,
             )
+            .await
         }
         Err(e) => {
             tracing::warn!(error = %e, "enroll_mfa_page: enroll_totp failed");
@@ -1980,7 +2038,11 @@ pub async fn enroll_mfa_submit(
     let realm = RealmId::new(realm_uuid);
 
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token_str, now) {
+    let claims = match state
+        .identity
+        .validate_ra_token(&realm, &token_str, now)
+        .await
+    {
         Ok(c) => c,
         Err(ra_token::RaTokenError::Expired) => {
             return handlers_common::bad_request("Required-action session has expired");
@@ -1999,14 +2061,9 @@ pub async fn enroll_mfa_submit(
     let code = form.code.trim().to_string();
     let identity = state.identity.clone();
 
-    let verify_result = tokio::task::spawn_blocking(move || {
-        identity.verify_totp_enrollment(&realm_clone, &user_id_clone, &code)
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "enroll_mfa_submit: verify_totp_enrollment panicked");
-        Err(IdentityError::Storage(Box::new(e)))
-    });
+    let verify_result = identity
+        .verify_totp_enrollment(&realm_clone, &user_id_clone, &code)
+        .await;
 
     let render_error = |msg: &str| {
         let tmpl = EnrollMfaPageTemplate {
@@ -2044,7 +2101,7 @@ pub async fn enroll_mfa_submit(
         Ok(()) => {}
     }
 
-    clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa);
+    clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),
@@ -2067,6 +2124,7 @@ pub async fn enroll_mfa_submit(
         secure,
         now,
     )
+    .await
 }
 
 #[cfg(test)]

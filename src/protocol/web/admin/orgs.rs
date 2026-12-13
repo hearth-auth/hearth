@@ -102,6 +102,7 @@ pub async fn admin_orgs_list(
                 target.id(),
                 &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
             )
+            .await
             .map(|page| {
                 let matcher = SearchQuery::compile(&search_query);
                 let mut filtered: Vec<Organization> = page
@@ -138,6 +139,7 @@ pub async fn admin_orgs_list(
         state
             .identity
             .list_organizations(target.id(), &params.as_page_request())
+            .await
     };
 
     match result {
@@ -332,25 +334,33 @@ pub async fn admin_org_create_submit(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
-    match state.identity.create_organization(
-        target.id(),
-        &CreateOrganizationRequest {
-            name: form.name.clone(),
-            slug: form.slug.clone(),
-            description,
-            config,
-            attributes,
-        },
-    ) {
+    match state
+        .identity
+        .create_organization(
+            target.id(),
+            &CreateOrganizationRequest {
+                name: form.name.clone(),
+                slug: form.slug.clone(),
+                description,
+                config,
+                attributes,
+            },
+        )
+        .await
+    {
         Ok(org) => {
             audit_org_event(&state, &session, &target.0, org.id(), "create");
             if session.realm_id == *target.id() {
-                match state.identity.add_member(
-                    target.id(),
-                    org.id(),
-                    &session.user_id,
-                    OrganizationRole::Owner,
-                ) {
+                match state
+                    .identity
+                    .add_member(
+                        target.id(),
+                        org.id(),
+                        &session.user_id,
+                        OrganizationRole::Owner,
+                    )
+                    .await
+                {
                     Ok(_) => {
                         mirror_org_member_added(
                             &state,
@@ -480,7 +490,7 @@ pub async fn admin_org_detail(
         Err(_) => return super::handlers_common::not_found("Organization not found"),
     };
 
-    let org = match state.identity.get_organization(target.id(), &org_id) {
+    let org = match state.identity.get_organization(target.id(), &org_id).await {
         Ok(Some(o)) => o,
         Ok(None) => return super::handlers_common::not_found("Organization not found"),
         Err(e) => {
@@ -492,6 +502,7 @@ pub async fn admin_org_detail(
     let memberships = state
         .identity
         .list_members(target.id(), &org_id, None, 100)
+        .await
         .map(|p| p.items)
         .unwrap_or_default();
 
@@ -528,6 +539,7 @@ pub async fn admin_org_detail(
     let invitations = state
         .identity
         .list_invitations(target.id(), &org_id, None, 100)
+        .await
         .map(|p| p.items)
         .unwrap_or_default();
 
@@ -624,7 +636,7 @@ pub async fn admin_org_edit_form(
         Err(_) => return super::handlers_common::not_found("Organization not found"),
     };
 
-    match state.identity.get_organization(target.id(), &org_id) {
+    match state.identity.get_organization(target.id(), &org_id).await {
         Ok(Some(org)) => {
             let form_attributes: Vec<(String, String)> = org
                 .attributes()
@@ -776,17 +788,21 @@ pub async fn admin_org_edit_submit(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
-    match state.identity.update_organization(
-        target.id(),
-        &org_id,
-        &UpdateOrganizationRequest {
-            name: Some(form.name.clone()),
-            description,
-            status,
-            config: org_config,
-            attributes: Some(attributes),
-        },
-    ) {
+    match state
+        .identity
+        .update_organization(
+            target.id(),
+            &org_id,
+            &UpdateOrganizationRequest {
+                name: Some(form.name.clone()),
+                description,
+                status,
+                config: org_config,
+                attributes: Some(attributes),
+            },
+        )
+        .await
+    {
         Ok(_) => {
             audit_org_event(&state, &session, &target.0, &org_id, "update");
             Redirect::to(&format!(
@@ -824,7 +840,11 @@ pub async fn admin_org_delete(
 
     let realm_name = target.0.name().to_string();
 
-    match state.identity.delete_organization(target.id(), &org_id) {
+    match state
+        .identity
+        .delete_organization(target.id(), &org_id)
+        .await
+    {
         Ok(()) => {
             audit_org_event(&state, &session, &target.0, &org_id, "delete");
             Redirect::to(&format!("/ui/admin/realms/{realm_name}/organizations")).into_response()
@@ -868,7 +888,11 @@ pub async fn admin_orgs_bulk_delete(
             continue;
         };
         let org_id = OrganizationId::new(uuid);
-        match state.identity.delete_organization(target.id(), &org_id) {
+        match state
+            .identity
+            .delete_organization(target.id(), &org_id)
+            .await
+        {
             Ok(()) => audit_org_event(&state, &session, &target.0, &org_id, "delete"),
             Err(IdentityError::OrganizationNotFound) => {}
             Err(e) => {
@@ -926,6 +950,7 @@ pub async fn admin_org_add_member(
     match state
         .identity
         .add_member(target.id(), &org_id, &user_id, role)
+        .await
     {
         Ok(_) => {
             mirror_org_member_added(&state, &session, target.id(), &org_id, &user_id, role);
@@ -1018,13 +1043,17 @@ pub async fn admin_org_member_picker(
 
     let query = params.q.trim().to_string();
     let (users, next_cursor) = if query.len() >= 2 {
-        match state.identity.search_users(
-            target.id(),
-            &query,
-            &params.as_page_request(20),
-            None,
-            crate::identity::search::SortDir::default(),
-        ) {
+        match state
+            .identity
+            .search_users(
+                target.id(),
+                &query,
+                &params.as_page_request(20),
+                None,
+                crate::identity::search::SortDir::default(),
+            )
+            .await
+        {
             Ok(r) => {
                 let nc = PaginationParams::next_cursor_from(&r);
                 (r.items, nc)
@@ -1038,6 +1067,7 @@ pub async fn admin_org_member_picker(
         match state
             .identity
             .list_users(target.id(), &params.as_page_request(20))
+            .await
         {
             Ok(p) => {
                 let nc = PaginationParams::next_cursor_from(&p);
@@ -1096,11 +1126,16 @@ pub async fn admin_org_remove_member(
     let prior_role = state
         .identity
         .get_membership(target.id(), &org_id, &user_id)
+        .await
         .ok()
         .flatten()
         .map(|m| m.role());
 
-    match state.identity.remove_member(target.id(), &org_id, &user_id) {
+    match state
+        .identity
+        .remove_member(target.id(), &org_id, &user_id)
+        .await
+    {
         Ok(()) => {
             if let Some(role) = prior_role {
                 mirror_org_member_removed(&state, &session, target.id(), &org_id, &user_id, role);
@@ -1124,6 +1159,7 @@ pub async fn admin_org_remove_member(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     return render_member_row_with_toast(
                         &state,
@@ -1134,7 +1170,8 @@ pub async fn admin_org_remove_member(
                         m,
                         &msg,
                         "error",
-                    );
+                    )
+                    .await;
                 }
                 super::templates::htmx_toast_response(&msg, "error")
             } else {
@@ -1151,7 +1188,7 @@ fn is_htmx_request(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| v == "true")
 }
 
-pub(super) fn render_member_row_with_toast(
+pub(super) async fn render_member_row_with_toast(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     realm: &RealmId,
@@ -1170,7 +1207,7 @@ pub(super) fn render_member_row_with_toast(
             || (m.user_id().as_uuid().to_string(), String::from("(unknown)")),
             |u| (u.display_name().to_string(), u.email().to_string()),
         );
-    let owners_left = count_org_owners(state, realm, org_id);
+    let owners_left = count_org_owners(state, realm, org_id).await;
     let is_last_owner = m.role() == OrganizationRole::Owner && owners_left == 1;
     let view = MemberView {
         membership: m,
@@ -1237,6 +1274,7 @@ pub async fn admin_org_update_role(
     let old_role = state
         .identity
         .get_membership(target.id(), &org_id, &user_id)
+        .await
         .ok()
         .flatten()
         .map(|m| m.role());
@@ -1244,6 +1282,7 @@ pub async fn admin_org_update_role(
     match state
         .identity
         .update_member_role(target.id(), &org_id, &user_id, new_role)
+        .await
     {
         Ok(_) => {
             if let Some(old) = old_role {
@@ -1263,6 +1302,7 @@ pub async fn admin_org_update_role(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     render_member_row_with_toast(
                         &state,
@@ -1274,6 +1314,7 @@ pub async fn admin_org_update_role(
                         "Role updated",
                         "success",
                     )
+                    .await
                 } else {
                     super::templates::htmx_toast_response("Role updated", "success")
                 }
@@ -1288,6 +1329,7 @@ pub async fn admin_org_update_role(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     return render_member_row_with_toast(
                         &state,
@@ -1298,7 +1340,8 @@ pub async fn admin_org_update_role(
                         m,
                         &msg,
                         "error",
-                    );
+                    )
+                    .await;
                 }
                 super::templates::htmx_toast_response(&msg, "error")
             } else {
@@ -1338,21 +1381,26 @@ pub async fn admin_org_invite(
 
     let role = parse_org_role(&form.role);
 
-    match state.identity.create_invitation(
-        target.id(),
-        &CreateInvitationRequest {
-            org_id: org_id.clone(),
-            email: form.email.clone(),
-            role,
-            invited_by: session.user_id.clone(),
-        },
-    ) {
+    match state
+        .identity
+        .create_invitation(
+            target.id(),
+            &CreateInvitationRequest {
+                org_id: org_id.clone(),
+                email: form.email.clone(),
+                role,
+                invited_by: session.user_id.clone(),
+            },
+        )
+        .await
+    {
         Ok((_invitation, token)) => {
             let mut delivery = InviteDelivery::NoTransport;
             if let Some(ref email_service) = state.email {
                 let org_name = state
                     .identity
                     .get_organization(target.id(), &org_id)
+                    .await
                     .ok()
                     .flatten()
                     .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
@@ -1367,6 +1415,7 @@ pub async fn admin_org_invite(
                 let realm_branding = state
                     .identity
                     .get_realm(target.id())
+                    .await
                     .ok()
                     .flatten()
                     .and_then(|t| t.config().email_branding.clone());
@@ -1374,6 +1423,7 @@ pub async fn admin_org_invite(
                 let stored_invitation = state
                     .identity
                     .get_realm(target.id())
+                    .await
                     .ok()
                     .flatten()
                     .and_then(|t| t.config().email_templates.get("invitation").cloned());
@@ -1439,6 +1489,7 @@ pub async fn admin_org_revoke_invite(
     match state
         .identity
         .revoke_invitation(target.id(), &invitation_id)
+        .await
     {
         Ok(()) => {}
         Err(e) => {
@@ -1494,17 +1545,21 @@ pub async fn admin_org_status_toggle(
         }
     };
 
-    match state.identity.update_organization(
-        target.id(),
-        &org_id,
-        &UpdateOrganizationRequest {
-            name: None,
-            description: None,
-            status: Some(new_status),
-            config: None,
-            attributes: None,
-        },
-    ) {
+    match state
+        .identity
+        .update_organization(
+            target.id(),
+            &org_id,
+            &UpdateOrganizationRequest {
+                name: None,
+                description: None,
+                status: Some(new_status),
+                config: None,
+                attributes: None,
+            },
+        )
+        .await
+    {
         Ok(_) => {
             audit_org_event_with(
                 &state,
@@ -1564,6 +1619,7 @@ pub async fn admin_org_resend_invite(
     let existing = match state
         .identity
         .list_invitations(target.id(), &org_id, None, 200)
+        .await
     {
         Ok(page) => page
             .items
@@ -1591,25 +1647,31 @@ pub async fn admin_org_resend_invite(
     if let Err(e) = state
         .identity
         .revoke_invitation(target.id(), &invitation_id)
+        .await
     {
         tracing::debug!(error = %e, "revoke_invitation during resend (non-fatal)");
     }
 
-    match state.identity.create_invitation(
-        target.id(),
-        &CreateInvitationRequest {
-            org_id: org_id.clone(),
-            email: email.clone(),
-            role,
-            invited_by: session.user_id.clone(),
-        },
-    ) {
+    match state
+        .identity
+        .create_invitation(
+            target.id(),
+            &CreateInvitationRequest {
+                org_id: org_id.clone(),
+                email: email.clone(),
+                role,
+                invited_by: session.user_id.clone(),
+            },
+        )
+        .await
+    {
         Ok((_invitation, token)) => {
             let mut delivery = InviteDelivery::NoTransport;
             if let Some(ref email_service) = state.email {
                 let org_name = state
                     .identity
                     .get_organization(target.id(), &org_id)
+                    .await
                     .ok()
                     .flatten()
                     .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
@@ -1622,12 +1684,14 @@ pub async fn admin_org_resend_invite(
                 let realm_branding = state
                     .identity
                     .get_realm(target.id())
+                    .await
                     .ok()
                     .flatten()
                     .and_then(|t| t.config().email_branding.clone());
                 let stored_invitation = state
                     .identity
                     .get_realm(target.id())
+                    .await
                     .ok()
                     .flatten()
                     .and_then(|t| t.config().email_templates.get("invitation").cloned());
@@ -1707,6 +1771,7 @@ pub async fn admin_api_user_search(
                 None,
                 crate::identity::search::SortDir::default(),
             )
+            .await
             .map(|r| r.items)
             .unwrap_or_default()
     };
@@ -1748,6 +1813,7 @@ pub async fn admin_api_rbac_user_search(
                 None,
                 crate::identity::search::SortDir::default(),
             )
+            .await
             .map(|r| r.items)
             .unwrap_or_default()
     };
@@ -1767,6 +1833,7 @@ pub async fn admin_api_nav_realms(
         let page = match state
             .identity
             .list_realms(&crate::core::PageRequest::new(offset, batch))
+            .await
         {
             Ok(p) => p,
             Err(e) => {
@@ -2083,10 +2150,15 @@ fn build_member_with_access(
     }
 }
 
-fn count_org_owners(state: &Arc<WebState>, realm_id: &RealmId, org_id: &OrganizationId) -> usize {
+async fn count_org_owners(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    org_id: &OrganizationId,
+) -> usize {
     state
         .identity
         .list_members(realm_id, org_id, None, 1000)
+        .await
         .map(|p| {
             p.items
                 .into_iter()

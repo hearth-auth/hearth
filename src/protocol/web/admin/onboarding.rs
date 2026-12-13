@@ -132,7 +132,9 @@ pub async fn admin_onboarding_realm_post(
         .create_realm(&crate::identity::CreateRealmRequest {
             name: realm_name.clone(),
             config: Some(realm_config),
-        }) {
+        })
+        .await
+    {
         Ok(_realm) => {
             tracing::info!(realm = %realm_name, "onboarding: realm created");
             Redirect::to(&format!(
@@ -273,7 +275,7 @@ pub async fn admin_onboarding_app_post(
         });
     }
 
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Some(id) => id,
         None => return handlers_common::not_found("Realm not found"),
     };
@@ -314,7 +316,7 @@ pub async fn admin_onboarding_app_post(
         require_pkce: true,
     };
 
-    match state.identity.register_client(&realm_id, &req) {
+    match state.identity.register_client(&realm_id, &req).await {
         Ok(client) => {
             let client_id = client.client_id().as_uuid().to_string();
             tracing::info!(
@@ -461,19 +463,23 @@ pub async fn admin_onboarding_invite_post(
         });
     }
 
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Some(id) => id,
         None => return handlers_common::not_found("Realm not found"),
     };
 
-    let user = match state.identity.create_user(
-        &realm_id,
-        &crate::identity::CreateUserRequest {
-            email: email.clone(),
-            display_name: email.clone(),
-            ..Default::default()
-        },
-    ) {
+    let user = match state
+        .identity
+        .create_user(
+            &realm_id,
+            &crate::identity::CreateUserRequest {
+                email: email.clone(),
+                display_name: email.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         Ok(u) => u,
         Err(e) => {
             let msg = friendly_identity_error(&e);
@@ -559,7 +565,11 @@ pub async fn admin_onboarding_invite_post(
         .and_then(|c| c.onboarding.base_url.as_deref())
         .unwrap_or("http://localhost:8420");
 
-    if let Ok(Some(token)) = state.identity.request_password_reset(&realm_id, &email) {
+    if let Ok(Some(token)) = state
+        .identity
+        .request_password_reset(&realm_id, &email)
+        .await
+    {
         let reset_url = format!(
             "{}/ui/realms/{}/reset-password?token={}",
             base_url.trim_end_matches('/'),
@@ -576,6 +586,7 @@ pub async fn admin_onboarding_invite_post(
             let realm_branding = state
                 .identity
                 .get_realm(&realm_id)
+                .await
                 .ok()
                 .flatten()
                 .and_then(|r| r.config().email_branding.clone());
@@ -691,7 +702,6 @@ pub async fn admin_onboarding_email_test_post(
             "Email service is not configured. Add an email transport to hearth.yaml.".to_string(),
         ),
         Some(email_service) => {
-            let svc = Arc::clone(email_service);
             let to = recipient.clone();
             let base_url = state
                 .config
@@ -699,24 +709,19 @@ pub async fn admin_onboarding_email_test_post(
                 .and_then(|c| c.onboarding.base_url.as_deref())
                 .unwrap_or("http://localhost:8420")
                 .to_string();
-            let result = tokio::task::spawn_blocking(move || {
-                svc.send_setup_notification(
-                    &to,
-                    &format!(
-                        "{}/ui/setup?token=test-email-check",
-                        base_url.trim_end_matches('/')
-                    ),
-                )
-            })
-            .await;
-
-            match result {
-                Ok(Ok(())) => (
+            let url = format!(
+                "{}/ui/setup?token=test-email-check",
+                base_url.trim_end_matches('/')
+            );
+            match email_service
+                .send_setup_notification_off_thread(to, url)
+                .await
+            {
+                Ok(()) => (
                     true,
                     format!("Test email sent to {recipient}. Check your inbox."),
                 ),
-                Ok(Err(e)) => (false, format!("Delivery failed: {e}")),
-                Err(_) => (false, "Internal error sending test email.".to_string()),
+                Err(e) => (false, format!("Delivery failed: {e}")),
             }
         }
     };
@@ -793,10 +798,11 @@ pub async fn admin_onboarding_complete_get(
     })
 }
 
-fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> {
+async fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> {
     let page = state
         .identity
         .list_realms(&crate::core::PageRequest::new(0, 50))
+        .await
         .ok()?;
     page.items
         .into_iter()

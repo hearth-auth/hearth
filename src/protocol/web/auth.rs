@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
-use crate::identity::{IdentityEngine, Session};
+use crate::identity::{IdentityFacade, Session};
 
 use super::handlers_common::ForbiddenTemplate;
 use super::templates::render_status;
@@ -459,14 +459,14 @@ pub fn last_realm_cookie(realm_name: &str, secure: bool) -> String {
 }
 
 #[must_use]
-pub fn last_realm_value(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn last_realm_value(
+    identity: &crate::identity::IdentityFacade,
     realm_id: &RealmId,
 ) -> String {
     if realm_id == &crate::identity::keys::system_realm_id() {
         return SYSTEM_REALM_SENTINEL.to_string();
     }
-    match identity.get_realm(realm_id) {
+    match identity.get_realm(realm_id).await {
         Ok(Some(realm)) => realm.name().to_string(),
         _ => SYSTEM_REALM_SENTINEL.to_string(),
     }
@@ -548,14 +548,14 @@ pub fn parse_session_cookie(secret: &CookieSecret, value: &str) -> Option<(Sessi
     }
 }
 
-pub fn revoke_prior_session_cookie(
-    engine: &dyn crate::identity::IdentityEngine,
+pub async fn revoke_prior_session_cookie(
+    engine: &crate::identity::IdentityFacade,
     headers: &axum::http::HeaderMap,
     secret: &CookieSecret,
 ) {
     if let Some(raw) = cookie_value_from_headers(headers, SESSION_COOKIE) {
         if let Some((session_id, realm_id)) = parse_session_cookie(secret, raw) {
-            let _replaced_by_new_session = engine.revoke_session(&realm_id, &session_id);
+            let _replaced_by_new_session = engine.revoke_session(&realm_id, &session_id).await;
         }
     }
 }
@@ -608,7 +608,7 @@ where
 
 #[must_use]
 pub fn resolve_session(
-    identity: &dyn IdentityEngine,
+    identity: &IdentityFacade,
     realm_id: &RealmId,
     session_id: &SessionId,
 ) -> Option<Session> {
@@ -625,8 +625,8 @@ impl TargetRealm {
     }
 
     #[allow(clippy::result_large_err)]
-    pub fn from_name(state: &Arc<WebState>, name: &str) -> Result<Self, Response> {
-        resolve_named_realm(state, name)
+    pub async fn from_name(state: &Arc<WebState>, name: &str) -> Result<Self, Response> {
+        resolve_named_realm(state, name).await
     }
 }
 
@@ -647,7 +647,7 @@ where
         });
         if admin_target.as_deref() == Some("system") {
             let system_id = crate::identity::keys::system_realm_id();
-            match web_state.identity.get_realm(&system_id) {
+            match web_state.identity.get_realm(&system_id).await {
                 Ok(Some(realm)) => return Ok(TargetRealm(realm)),
                 Ok(None) => {
                     tracing::warn!("TargetRealm: system realm not found in storage");
@@ -668,9 +668,9 @@ where
 
         if let Some(name) = path_realm_segment(parts.uri.path()) {
             if name == crate::identity::keys::SYSTEM_REALM_NAME {
-                return resolve_named_realm(&web_state, &name);
+                return resolve_named_realm(&web_state, &name).await;
             }
-            return match web_state.identity.get_realm_by_name(&name) {
+            return match web_state.identity.get_realm_by_name(&name).await {
                 Ok(Some(realm)) => Ok(TargetRealm(realm)),
                 Ok(None) => {
                     let session = UiSession::from_request_parts(parts, state).await.ok();
@@ -728,10 +728,13 @@ fn path_realm_segment(path: &str) -> Option<String> {
 }
 
 #[allow(clippy::result_large_err)]
-fn resolve_named_realm(web_state: &Arc<WebState>, name: &str) -> Result<TargetRealm, Response> {
+async fn resolve_named_realm(
+    web_state: &Arc<WebState>,
+    name: &str,
+) -> Result<TargetRealm, Response> {
     if name == crate::identity::keys::SYSTEM_REALM_NAME {
         let system_id = crate::identity::keys::system_realm_id();
-        return match web_state.identity.get_realm(&system_id) {
+        return match web_state.identity.get_realm(&system_id).await {
             Ok(Some(realm)) => Ok(TargetRealm(realm)),
             Ok(None) => {
                 tracing::warn!("resolve_named_realm: system realm not found in storage");
@@ -749,7 +752,7 @@ fn resolve_named_realm(web_state: &Arc<WebState>, name: &str) -> Result<TargetRe
             }
         };
     }
-    match web_state.identity.get_realm_by_name(name) {
+    match web_state.identity.get_realm_by_name(name).await {
         Ok(Some(realm)) => Ok(TargetRealm(realm)),
         Ok(None) => Err(render_status(
             &super::handlers_common::NotFoundTemplate::new("Realm not found.".to_string()),

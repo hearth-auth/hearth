@@ -46,12 +46,14 @@ pub async fn linked_accounts_index(
     let pairs = state
         .identity
         .list_external_identities_for_user(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or_default();
     let mut rows = Vec::with_capacity(pairs.len());
     for (idp_id, external_sub) in pairs {
         let display = state
             .identity
             .get_idp(&session.realm_id, &idp_id)
+            .await
             .ok()
             .flatten()
             .map(|c| c.display_name)
@@ -101,6 +103,7 @@ pub async fn unlink(
     match state
         .identity
         .unlink_external_identity(&session.realm_id, &session.user_id, &idp_id)
+        .await
     {
         Ok(()) => {
             audit_federation_unlinked(&state, &session.realm_id, &idp_id, &session.user_id, "self");

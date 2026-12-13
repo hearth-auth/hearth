@@ -204,6 +204,7 @@ async fn bootstrap_system_token_can_rotate_other_realm_signing_key() {
             name: "other-realm".to_string(),
             config: None,
         })
+        .await
         .expect("create other realm");
     let other_id = other.id().as_uuid().to_string();
     let rotate_uri = format!("/admin/realms/{other_id}/rotate-signing-key");
@@ -307,6 +308,7 @@ async fn rebootstrap_returns_working_system_token() {
             name: "other-realm".to_string(),
             config: None,
         })
+        .await
         .expect("create other realm");
     let other_id = other.id().as_uuid().to_string();
     let resp = router(Arc::clone(&state))
@@ -373,7 +375,8 @@ async fn bootstrap_returns_admin_password_on_first_call() {
     assert!(
         state
             .identity
-            .verify_password(&sys, admin.id(), &cleartext)
+            .verify_password(&sys, admin.id(), cleartext)
+            .await
             .expect("verify"),
         "returned admin_password must authenticate the system admin user"
     );
@@ -414,7 +417,8 @@ async fn bootstrap_does_not_reset_password_on_second_call() {
     let new_pwd = crate::identity::CleartextPassword::from_string("ChangedPassword!99".to_string());
     state
         .identity
-        .set_password(&sys, admin.id(), &new_pwd)
+        .set_password(&sys, admin.id(), new_pwd)
+        .await
         .expect("set changed password");
 
     let resp = router(Arc::clone(&state))
@@ -445,7 +449,12 @@ async fn bootstrap_does_not_reset_password_on_second_call() {
     assert!(
         state
             .identity
-            .verify_password(&sys, admin.id(), &new_pwd)
+            .verify_password(
+                &sys,
+                admin.id(),
+                crate::identity::CleartextPassword::from_string("ChangedPassword!99".to_string()),
+            )
+            .await
             .expect("verify"),
         "re-bootstrap must NOT reset the admin password"
     );
@@ -463,6 +472,7 @@ async fn dev_seed_password_sets_verifiable_credential() {
             name: "seedpw-realm".to_string(),
             config: None,
         })
+        .await
         .expect("create realm");
     let user = state
         .identity
@@ -474,6 +484,7 @@ async fn dev_seed_password_sets_verifiable_credential() {
                 ..Default::default()
             },
         )
+        .await
         .expect("create user");
 
     let pw = "L0adT3st!KnownPassword";
@@ -503,7 +514,8 @@ async fn dev_seed_password_sets_verifiable_credential() {
     assert!(
         state
             .identity
-            .verify_password(realm.id(), user.id(), &cleartext)
+            .verify_password(realm.id(), user.id(), cleartext)
+            .await
             .expect("verify"),
         "seeded password must authenticate the user (login / KDF plane)"
     );
@@ -521,6 +533,7 @@ async fn dev_probe_user_returns_user_id_for_known_email() {
             name: "probe-realm".to_string(),
             config: None,
         })
+        .await
         .expect("create realm");
     let user = state
         .identity
@@ -532,6 +545,7 @@ async fn dev_probe_user_returns_user_id_for_known_email() {
                 ..Default::default()
             },
         )
+        .await
         .expect("create user");
 
     let resp = router(Arc::clone(&state))
@@ -573,6 +587,7 @@ async fn dev_seed_token_and_session_work_in_a_realm_that_requires_mfa() {
                 ..Default::default()
             }),
         })
+        .await
         .expect("create realm");
     let user = state
         .identity
@@ -584,11 +599,13 @@ async fn dev_seed_token_and_session_work_in_a_realm_that_requires_mfa() {
                 ..Default::default()
             },
         )
+        .await
         .expect("create user");
     assert!(
         state
             .identity
             .effective_mfa_requirement(realm.id(), user.id(), None)
+            .await
             .expect("mfa requirement"),
         "precondition: the default realm policy requires MFA"
     );
@@ -944,6 +961,7 @@ async fn par_accepts_a_signed_request_object() {
             name: format!("par-jar-{}", uuid::Uuid::new_v4()),
             config: None,
         })
+        .await
         .expect("create realm");
 
     let rng = ring::rand::SystemRandom::new();
@@ -972,6 +990,7 @@ async fn par_accepts_a_signed_request_object() {
                 ..Default::default()
             },
         )
+        .await
         .expect("register client");
 
     let now = SystemClock.now().as_secs();
@@ -1064,6 +1083,7 @@ async fn par_endpoint_stores_the_pushed_prompt() {
             name: format!("par-prompt-{}", uuid::Uuid::new_v4()),
             config: None,
         })
+        .await
         .expect("create realm");
     let client = state
         .identity
@@ -1076,6 +1096,7 @@ async fn par_endpoint_stores_the_pushed_prompt() {
                 ..Default::default()
             },
         )
+        .await
         .expect("register client");
 
     let body = format!(
@@ -1106,6 +1127,7 @@ async fn par_endpoint_stores_the_pushed_prompt() {
     let stored = state
         .identity
         .consume_par(realm.id(), request_uri)
+        .await
         .expect("consume the pushed request");
     assert_eq!(stored.prompt.as_deref(), Some("none"));
 }
@@ -1333,6 +1355,7 @@ async fn admin_create_first_party_client_via_api() {
     let stored = state
         .identity
         .get_client(&realm_id_t, &ClientId::new(client_uuid))
+        .await
         .expect("get_client ok")
         .expect("client exists");
     assert_eq!(
@@ -1377,6 +1400,7 @@ async fn dcr_cannot_self_grant_first_party_trust() {
         let stored = state
             .identity
             .get_client(&realm_id_t, &ClientId::new(client_uuid))
+            .await
             .expect("get_client ok")
             .expect("client exists");
         assert_eq!(
@@ -1443,6 +1467,7 @@ async fn patch_client_trust_level_roundtrip() {
     let stored = state
         .identity
         .get_client(&realm_id_t, &ClientId::new(client_uuid))
+        .await
         .expect("get_client ok")
         .expect("client exists");
     assert_eq!(
@@ -1472,6 +1497,7 @@ async fn patch_client_trust_level_roundtrip() {
     let stored = state
         .identity
         .get_client(&realm_id_t, &ClientId::new(client_uuid))
+        .await
         .expect("get_client ok")
         .expect("client exists");
     assert_eq!(
@@ -1519,6 +1545,7 @@ async fn cross_realm_fixture(peer_name: &str) -> CrossRealmFixture {
             name: peer_name.to_string(),
             config: None,
         })
+        .await
         .expect("create peer realm");
     let peer_user = state
         .identity
@@ -1532,6 +1559,7 @@ async fn cross_realm_fixture(peer_name: &str) -> CrossRealmFixture {
                 attributes: std::collections::BTreeMap::new(),
             },
         )
+        .await
         .expect("create peer user");
 
     CrossRealmFixture {
@@ -1748,7 +1776,7 @@ async fn public_rbac_writes_still_serve_a_tenant_realm() {
     );
 }
 
-fn store_cross_realm_policy(
+async fn store_cross_realm_policy(
     state: &Arc<AppState>,
     target_realm: &str,
     source_realm: &str,
@@ -1768,6 +1796,7 @@ fn store_cross_realm_policy(
                 expires_in_secs: None,
             },
         )
+        .await
         .expect("create cross-realm policy");
 }
 
@@ -1782,7 +1811,8 @@ async fn denying_cross_realm_policy_refuses_the_system_operator() {
         &f.peer_realm_id,
         &f.system_realm_id,
         &["agents:read"],
-    );
+    )
+    .await;
 
     let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
     let status =
@@ -1807,7 +1837,8 @@ async fn permitting_cross_realm_policy_allows_the_system_operator() {
         &f.peer_realm_id,
         &f.system_realm_id,
         &["hearth.admin"],
-    );
+    )
+    .await;
 
     let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
     let status =
@@ -1826,7 +1857,7 @@ async fn wildcard_cross_realm_policy_allows_the_system_operator() {
     const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
 
     let f = cross_realm_fixture("xrealm-policy-wildcard").await;
-    store_cross_realm_policy(&f.state, &f.peer_realm_id, &f.system_realm_id, &["*"]);
+    store_cross_realm_policy(&f.state, &f.peer_realm_id, &f.system_realm_id, &["*"]).await;
 
     let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
     let status =
@@ -1850,7 +1881,8 @@ async fn unrelated_cross_realm_policy_leaves_the_default_permissive() {
         &f.peer_realm_id,
         &f.dev_realm_id,
         &["agents:read"],
-    );
+    )
+    .await;
 
     let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
     let status =
@@ -1959,6 +1991,7 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
                 ..Default::default()
             },
         )
+        .await
         .expect("create narrow user");
     let narrow_uid = narrow_user.id().clone();
     state
@@ -1971,6 +2004,7 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
                 ..Default::default()
             },
         )
+        .await
         .expect("activate narrow user");
     state
         .rbac
@@ -1994,10 +2028,12 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
                 ..Default::default()
             },
         )
+        .await
         .expect("narrow session");
     let narrow_tokens = state
         .identity
         .issue_tokens(&realm_id, &narrow_uid, narrow_session.id())
+        .await
         .expect("narrow tokens");
 
     let real_user = state
@@ -2010,6 +2046,7 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
                 ..Default::default()
             },
         )
+        .await
         .expect("create real user");
     let real_group = state
         .rbac
@@ -2048,6 +2085,7 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
             display_name: "Cluster Sub-Admin".to_string(),
             ..Default::default()
         })
+        .await
         .expect("create system-realm sub-admin");
     let sys_uid = sys_user.id().clone();
     state
@@ -2060,6 +2098,7 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
                 ..Default::default()
             },
         )
+        .await
         .expect("activate system-realm sub-admin");
     state
         .rbac
@@ -2080,10 +2119,12 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
             &sys_uid,
             &crate::identity::SessionContext::default(),
         )
+        .await
         .expect("system-realm sub-admin session");
     let sys_tokens = state
         .identity
         .issue_tokens(&system_realm, &sys_uid, sys_session.id())
+        .await
         .expect("system-realm sub-admin tokens");
 
     AdminSurfaceFixture {
@@ -2267,6 +2308,7 @@ async fn xrealm_write_fixture(peer_name: &str) -> XRealmWriteFixture {
             name: peer_name.to_string(),
             config: None,
         })
+        .await
         .expect("create peer realm");
 
     XRealmWriteFixture {
@@ -2380,6 +2422,7 @@ async fn tenant_realm_may_delete_a_legacy_system_source_policy() {
                 expires_in_secs: None,
             },
         )
+        .await
         .expect("legacy policy");
 
     let resp = router(Arc::clone(&f.state))
@@ -2504,7 +2547,8 @@ async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
         &f.peer_realm_id,
         &f.system_realm_id,
         &["agents:read"],
-    );
+    )
+    .await;
 
     let config_uri = format!("/admin/realms/{}/config", f.peer_realm_id);
     let locked = admin_patch_status(
@@ -2850,7 +2894,7 @@ fn hashes_during(f: impl FnOnce()) -> (u64, u64) {
     )
 }
 
-fn client_auth_fixture(
+async fn client_auth_fixture(
     temp_dir: &std::path::Path,
 ) -> (Arc<AppState>, RealmId, ClientId, ClientId, String) {
     use crate::identity::{CreateRealmRequest, GeneratedClientSecret, RegisterClientRequest};
@@ -2862,6 +2906,7 @@ fn client_auth_fixture(
             name: format!("client-auth-timing-{}", uuid::Uuid::new_v4()),
             config: None,
         })
+        .await
         .expect("create realm");
 
     let secret = GeneratedClientSecret::generate();
@@ -2878,6 +2923,7 @@ fn client_auth_fixture(
                 ..Default::default()
             },
         )
+        .await
         .expect("register confidential client");
     let public = state
         .identity
@@ -2892,6 +2938,7 @@ fn client_auth_fixture(
                 ..Default::default()
             },
         )
+        .await
         .expect("register public client");
 
     let realm_id = realm.id().clone();
@@ -2909,7 +2956,8 @@ fn client_auth_fixture(
 #[test]
 fn http_client_auth_hashes_the_same_for_unknown_and_registered_clients() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
-    let (state, realm_id, conf_id, _public, _secret) = client_auth_fixture(temp_dir.path());
+    let (state, realm_id, conf_id, _public, _secret) =
+        block_on(client_auth_fixture(temp_dir.path()));
     let headers = axum::http::HeaderMap::new();
     let unknown = ClientId::generate();
 
@@ -2950,7 +2998,8 @@ fn http_client_auth_hashes_the_same_for_unknown_and_registered_clients() {
 #[test]
 fn http_client_auth_hashes_the_same_for_public_and_confidential_clients() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
-    let (state, realm_id, conf_id, pub_id, _secret) = client_auth_fixture(temp_dir.path());
+    let (state, realm_id, conf_id, pub_id, _secret) =
+        block_on(client_auth_fixture(temp_dir.path()));
     let headers = axum::http::HeaderMap::new();
 
     let public_hashes = hashes_during(|| {
@@ -2984,7 +3033,8 @@ fn http_client_auth_hashes_the_same_for_public_and_confidential_clients() {
 #[test]
 fn http_client_auth_without_a_secret_costs_no_hashing() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
-    let (state, realm_id, conf_id, pub_id, _secret) = client_auth_fixture(temp_dir.path());
+    let (state, realm_id, conf_id, pub_id, _secret) =
+        block_on(client_auth_fixture(temp_dir.path()));
     let headers = axum::http::HeaderMap::new();
     let unknown = ClientId::generate();
 
@@ -3014,7 +3064,7 @@ fn http_client_auth_without_a_secret_costs_no_hashing() {
 #[test]
 fn http_client_auth_still_accepts_the_right_secret_and_refuses_the_wrong_one() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
-    let (state, realm_id, conf_id, pub_id, secret) = client_auth_fixture(temp_dir.path());
+    let (state, realm_id, conf_id, pub_id, secret) = block_on(client_auth_fixture(temp_dir.path()));
     let headers = axum::http::HeaderMap::new();
     let cid = conf_id.as_uuid().to_string();
 
@@ -3116,13 +3166,14 @@ async fn admin_registration_accepts_jwks_and_the_dpop_flag() {
             )
         }
     };
-    let stored = |id: &str| {
+    let stored = async |id: &str| {
         state
             .identity
             .get_client(
                 &realm,
                 &crate::core::ClientId::new(id.parse().expect("client uuid")),
             )
+            .await
             .expect("get client")
             .expect("client exists")
     };
@@ -3146,7 +3197,7 @@ async fn admin_registration_accepts_jwks_and_the_dpop_flag() {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{uri}: {body}");
-        let client = stored(body["client_id"].as_str().expect("client_id"));
+        let client = stored(body["client_id"].as_str().expect("client_id")).await;
         assert!(client.dpop_bound_access_tokens(), "{uri}: DPoP flag stored");
         assert!(
             client.jwks().is_some_and(|j| j.contains("admin-k1")),
@@ -3169,7 +3220,7 @@ async fn admin_registration_accepts_jwks_and_the_dpop_flag() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "patch DPoP flag + jwks: {body}");
-    let client = stored(&id);
+    let client = stored(&id).await;
     assert!(client.dpop_bound_access_tokens());
     assert!(client.jwks().is_some());
 }
@@ -3510,8 +3561,8 @@ async fn a_node_out_of_contact_answers_a_bearer_request_503_not_401() {
     }
 }
 
-#[test]
-fn an_unreadable_client_is_unavailable_not_third_party() {
+#[tokio::test]
+async fn an_unreadable_client_is_unavailable_not_third_party() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(temp_dir.path().to_path_buf());
     let storage = Arc::new(ClusterOutage {
@@ -3554,11 +3605,13 @@ fn an_unreadable_client_is_unavailable_not_third_party() {
     .expect("claims");
     storage.mode.store(3, std::sync::atomic::Ordering::SeqCst);
 
+    let identity = crate::identity::IdentityFacade::from(Arc::new(identity));
     let err = crate::protocol::admin_auth::token_client_may_administer(
         &identity,
         &RealmId::new(uuid::Uuid::new_v4()),
         &claims,
     )
+    .await
     .expect_err("an unreadable client is neither first- nor third-party");
     let (status, axum::Json(body)) = super::auth::identity_error_to_response(&err);
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -3570,7 +3623,7 @@ fn an_unreadable_client_is_unavailable_not_third_party() {
 }
 
 #[cfg(feature = "dev-endpoints")]
-fn member_with_realm_and_org_grants(
+async fn member_with_realm_and_org_grants(
     state: &AppState,
     realm_id: &RealmId,
 ) -> (crate::core::UserId, crate::core::OrganizationId) {
@@ -3589,6 +3642,7 @@ fn member_with_realm_and_org_grants(
                 attributes: Default::default(),
             },
         )
+        .await
         .expect("user")
         .id()
         .clone();
@@ -3604,12 +3658,14 @@ fn member_with_realm_and_org_grants(
                 attributes: Default::default(),
             },
         )
+        .await
         .expect("org")
         .id()
         .clone();
     state
         .identity
         .add_member(realm_id, &org, &user, OrganizationRole::Member)
+        .await
         .expect("member");
     for (perm, scope) in [
         ("docs.read", Scope::Realm),
@@ -3647,7 +3703,7 @@ async fn effective_permissions_drop_a_suspended_orgs_grants() {
     let state = test_state_dev(tmp.path());
     let (realm, token) = bootstrap_dev(&state).await;
     let realm_id = RealmId::new(realm.parse().expect("realm uuid"));
-    let (user, org) = member_with_realm_and_org_grants(&state, &realm_id);
+    let (user, org) = member_with_realm_and_org_grants(&state, &realm_id).await;
     let permissions = |state: Arc<AppState>| {
         let uri = format!(
             "/admin/users/{}/effective-permissions?org_id={}",
@@ -3702,6 +3758,7 @@ async fn effective_permissions_drop_a_suspended_orgs_grants() {
                 ..UpdateOrganizationRequest::default()
             },
         )
+        .await
         .expect("suspend");
     let suspended = permissions(Arc::clone(&state)).await;
     assert!(

@@ -98,26 +98,29 @@ impl KdfGate {
         self.semaphore.available_permits()
     }
 
+    pub async fn admit(&self) -> Result<KdfPermit, KdfGateError> {
+        let permit = self.acquire().await?;
+        Ok(KdfPermit {
+            _in_flight: InFlight::enter(self, permit),
+            compute_start: Instant::now(),
+        })
+    }
+
+    pub async fn admitted<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, KdfGateError> {
+        let _permit = self.admit().await?;
+        Ok(work.await)
+    }
+
     pub async fn run<F, T>(&self, f: F) -> Result<T, KdfGateError>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
         let metrics = crate::metrics::metrics();
-
-        let wait_start = Instant::now();
-        let permit = match tokio::time::timeout(
-            self.max_queue_wait,
-            std::sync::Arc::clone(&self.semaphore).acquire_owned(),
-        )
-        .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) | Err(_) => return Err(self.shed()),
-        };
-        metrics
-            .kdf_queue_wait_seconds
-            .observe(wait_start.elapsed().as_secs_f64());
+        let permit = self.acquire().await?;
 
         let in_flight = InFlight::enter(self, permit);
         let compute_start = Instant::now();
@@ -159,6 +162,23 @@ impl KdfGate {
         Ok(out)
     }
 
+    async fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit, KdfGateError> {
+        let wait_start = Instant::now();
+        let permit = match tokio::time::timeout(
+            self.max_queue_wait,
+            std::sync::Arc::clone(&self.semaphore).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) | Err(_) => return Err(self.shed()),
+        };
+        crate::metrics::metrics()
+            .kdf_queue_wait_seconds
+            .observe(wait_start.elapsed().as_secs_f64());
+        Ok(permit)
+    }
+
     fn shed(&self) -> KdfGateError {
         let metrics = crate::metrics::metrics();
         match self.pool {
@@ -198,6 +218,19 @@ impl InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         self.gauge.dec();
+    }
+}
+
+pub struct KdfPermit {
+    _in_flight: InFlight,
+    compute_start: Instant,
+}
+
+impl Drop for KdfPermit {
+    fn drop(&mut self) {
+        crate::metrics::metrics()
+            .kdf_compute_seconds
+            .observe(self.compute_start.elapsed().as_secs_f64());
     }
 }
 
@@ -262,6 +295,47 @@ pub fn gate_for_realm(realm_id: &crate::core::RealmId) -> &'static KdfGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_admitted_permit_holds_its_slot_until_dropped() {
+        let gate = KdfGate::new(KdfGateConfig {
+            max_in_flight: 1,
+            max_queue_wait: Duration::from_millis(10),
+            retry_after: Duration::from_secs(2),
+        });
+        let permit = gate.admit().await.expect("a free permit is admitted");
+        assert_eq!(gate.available_permits(), 0);
+        match gate.admit().await {
+            Err(KdfGateError::Overloaded { retry_after }) => {
+                assert_eq!(retry_after, Duration::from_secs(2));
+            }
+            Err(other) => panic!("expected a shed, got {other}"),
+            Ok(_) => panic!("a second permit was admitted past the bound"),
+        }
+        drop(permit);
+        assert_eq!(gate.available_permits(), 1);
+        assert!(gate.admit().await.is_ok_and(|_| true));
+    }
+
+    #[tokio::test]
+    async fn admitted_work_runs_under_a_permit_and_is_shed_past_the_bound() {
+        let gate = KdfGate::new(KdfGateConfig {
+            max_in_flight: 1,
+            max_queue_wait: Duration::from_millis(10),
+            retry_after: Duration::from_secs(2),
+        });
+        let held = gate
+            .admitted(async { gate.available_permits() })
+            .await
+            .expect("a free permit is admitted");
+        assert_eq!(held, 0);
+        assert_eq!(gate.available_permits(), 1);
+        let _permit = gate.admit().await.expect("the permit came back");
+        let mut ran = false;
+        let shed = gate.admitted(async { ran = true }).await;
+        assert!(matches!(shed, Err(KdfGateError::Overloaded { .. })));
+        assert!(!ran);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn offered_concurrency_past_bound_is_shed_not_queued() {

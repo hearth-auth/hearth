@@ -95,10 +95,11 @@ fn make_prod_state() -> WebState {
     .with_dev_mode(false)
 }
 
-fn seed_user(state: &WebState) {
+async fn seed_user(state: &WebState) {
     let realm = state
         .identity
         .get_realm_by_name("default")
+        .await
         .expect("get realm")
         .expect("realm exists");
 
@@ -114,6 +115,7 @@ fn seed_user(state: &WebState) {
                 attributes: Default::default(),
             },
         )
+        .await
         .expect("create user");
 
     state
@@ -121,8 +123,9 @@ fn seed_user(state: &WebState) {
         .set_password(
             realm.id(),
             user.id(),
-            &CleartextPassword::from_string(TEST_PASSWORD.to_string()),
+            CleartextPassword::from_string(TEST_PASSWORD.to_string()),
         )
+        .await
         .expect("set password");
 
     state
@@ -135,13 +138,15 @@ fn seed_user(state: &WebState) {
                 ..Default::default()
             },
         )
+        .await
         .expect("activate user");
 }
 
-fn make_session_cookie_header(state: &WebState) -> String {
+async fn make_session_cookie_header(state: &WebState) -> String {
     let realm = state
         .identity
         .get_realm_by_name("default")
+        .await
         .expect("get realm")
         .expect("realm exists");
 
@@ -164,6 +169,7 @@ fn make_session_cookie_header(state: &WebState) -> String {
                 sign_in: hearth::identity::SignInMethod::Unknown,
             },
         )
+        .await
         .expect("create session");
 
     let cookies = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), false);
@@ -194,8 +200,8 @@ fn assert_continue_page(resp: &axum::response::Response, what: &str) {
 #[tokio::test]
 async fn f5_device_approve_without_csrf_token_rejected() {
     let state = make_prod_state();
-    seed_user(&state);
-    let cookie_header = make_session_cookie_header(&state);
+    seed_user(&state).await;
+    let cookie_header = make_session_cookie_header(&state).await;
     let app = web::router(state);
 
     let resp = app
@@ -221,8 +227,8 @@ async fn f5_device_approve_without_csrf_token_rejected() {
 #[tokio::test]
 async fn f5_device_approve_mismatched_csrf_token_rejected() {
     let state = make_prod_state();
-    seed_user(&state);
-    let cookie_header = make_session_cookie_header(&state);
+    seed_user(&state).await;
+    let cookie_header = make_session_cookie_header(&state).await;
     let app = web::router(state);
 
     let resp = app
@@ -248,8 +254,8 @@ async fn f5_device_approve_mismatched_csrf_token_rejected() {
 #[tokio::test]
 async fn f5_device_approve_valid_csrf_token_passes_gate() {
     let state = make_prod_state();
-    seed_user(&state);
-    let cookie_header = make_session_cookie_header(&state);
+    seed_user(&state).await;
+    let cookie_header = make_session_cookie_header(&state).await;
     let app = web::router(state);
 
     let resp = app
@@ -282,7 +288,7 @@ async fn f5_device_approve_valid_csrf_token_passes_gate() {
 #[tokio::test]
 async fn f6_login_no_csrf_cookie_prod_rejected() {
     let state = make_prod_state();
-    seed_user(&state);
+    seed_user(&state).await;
     let app = web::router(state);
 
     let resp = app
@@ -314,7 +320,7 @@ async fn f6_login_no_csrf_cookie_prod_rejected() {
 #[tokio::test]
 async fn f6_login_with_csrf_token_prod_accepted() {
     let state = make_prod_state();
-    seed_user(&state);
+    seed_user(&state).await;
     let app = web::router(state);
 
     let resp = app
@@ -339,7 +345,7 @@ async fn f6_login_with_csrf_token_prod_accepted() {
 #[tokio::test]
 async fn f6_login_no_csrf_cookie_dev_allowed() {
     let state = make_prod_state().with_dev_mode(true);
-    seed_user(&state);
+    seed_user(&state).await;
     let app = web::router(state);
 
     let resp = app

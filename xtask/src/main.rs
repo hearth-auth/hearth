@@ -1,3 +1,4 @@
+mod blocking;
 mod comments;
 mod spawns;
 
@@ -13,7 +14,8 @@ const PRODUCTION_CODE: &str = "src";
 const USAGE: &str = "usage:
   cargo run -q -p xtask -- comments check
   cargo run -q -p xtask -- comments strip <path>...
-  cargo run -q -p xtask -- spawns check";
+  cargo run -q -p xtask -- spawns check
+  cargo run -q -p xtask -- blocking check";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -35,6 +37,18 @@ BackchannelLogoutDispatcher::send, or add a new owner file to the list in a revi
 Not checked: #[cfg(test)] items and test modules, tests/, simulation/, benches/, examples/,
 spawn_blocking and std::thread::spawn.";
 
+const BLOCKING_GUIDANCE: &str =
+    "Protocol code (src/protocol/) never runs work on the blocking pool itself and never touches the
+synchronous IdentityEngine (https://github.com/hearth-auth/hearth/issues/1017).
+Call the identity engine through IdentityFacade (src/identity/facade.rs), the `identity` field of
+AppState and WebState, and .await the call: it runs the engine method on the blocking pool and
+turns a panic into an IdentityError. validate_token, get_session, get_user and get_user_by_email
+stay synchronous there because they are the hot path.
+A helper takes `identity: &IdentityFacade`, never the engine.
+If the facade lacks an engine method, add one line for it to the list in src/identity/facade.rs.
+Other blocking work goes through the async method of its owner, outside src/protocol/.
+Not checked: #[cfg(test)] items and test modules, and files outside src/protocol/.";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -42,6 +56,7 @@ fn main() -> ExitCode {
         ["comments", "check"] => check_comments(),
         ["comments", "strip", paths @ ..] if !paths.is_empty() => strip_comments(paths),
         ["spawns", "check"] => check_spawns(),
+        ["blocking", "check"] => check_blocking(),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -135,6 +150,42 @@ fn check_spawns() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     writeln!(out, "\n{count} problem(s).\n\n{SPAWN_GUIDANCE}").map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn check_blocking() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let mut scans = Vec::new();
+    for file in rust_files(&root, &[PRODUCTION_CODE])? {
+        let scan = blocking::scan(&read(&root, &file)?);
+        scans.push((file, scan));
+    }
+    let test_paths: Vec<String> = scans
+        .iter()
+        .flat_map(|(file, scan)| spawns::test_paths(file, &scan.test_modules))
+        .collect();
+    let test_paths: Vec<&str> = test_paths.iter().map(String::as_str).collect();
+    let mut out = io::stdout().lock();
+    let mut count = 0;
+    for (file, scan) in &scans {
+        if !blocking::checked(file) || spawns::listed(file, &test_paths) {
+            continue;
+        }
+        for finding in &scan.findings {
+            count += 1;
+            writeln!(
+                out,
+                "{file}:{}: {} in protocol code; call the async IdentityFacade \
+                 (src/identity/facade.rs) or the owner of the work instead",
+                finding.line, finding.form
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if count == 0 {
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(out, "\n{count} problem(s).\n\n{BLOCKING_GUIDANCE}").map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 

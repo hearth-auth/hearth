@@ -2,6 +2,7 @@ pub mod dispatcher;
 mod engine;
 mod error;
 mod keys;
+pub mod off_thread;
 pub(crate) mod ssrf;
 mod types;
 

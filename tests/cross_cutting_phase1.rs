@@ -97,7 +97,7 @@ async fn phase1_error_responses_leak_no_internal_state() {
             let signature: [u8; 0] = [];
             err_display(harness.identity().complete_webauthn_authentication(
                 &realm_id,
-                &hearth::identity::CompleteAuthenticationParams {
+                hearth::identity::CompleteAuthenticationParams {
                     credential_id: &credential_id,
                     authenticator_data: &authenticator_data,
                     client_data_json: &client_data_json,

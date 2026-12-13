@@ -81,6 +81,14 @@ pub enum RaTokenError {
     UserMismatch,
     #[error("RA session token was revoked")]
     Revoked,
+    #[error("RA session token could not be checked")]
+    Unchecked,
+}
+
+impl From<crate::identity::IdentityError> for RaTokenError {
+    fn from(_: crate::identity::IdentityError) -> Self {
+        Self::Unchecked
+    }
 }
 
 #[must_use]

@@ -1,6 +1,6 @@
 use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, UserId};
-use crate::identity::{IdentityEngine, IdentityError, OAuthClient, RegisterClientRequest};
+use crate::identity::{IdentityError, IdentityFacade, OAuthClient, RegisterClientRequest};
 use crate::protocol::proto::identity::v1 as pb;
 
 pub(crate) fn created_client_record(
@@ -15,17 +15,20 @@ pub(crate) fn created_client_record(
     record
 }
 
-pub(crate) fn regenerate_client_secret(
-    identity: &dyn IdentityEngine,
+pub(crate) async fn regenerate_client_secret(
+    identity: &IdentityFacade,
     audit: &dyn AuditEngine,
     realm_id: &RealmId,
     actor: &UserId,
     client_id: &ClientId,
     via: &str,
 ) -> Result<pb::OAuthClient, IdentityError> {
-    let secret = identity.regenerate_client_secret(realm_id, client_id)?;
+    let secret = identity
+        .regenerate_client_secret(realm_id, client_id)
+        .await?;
     let client = identity
-        .get_client(realm_id, client_id)?
+        .get_client(realm_id, client_id)
+        .await?
         .ok_or(IdentityError::ClientNotFound)?;
     crate::protocol::audit_log::record(
         audit,

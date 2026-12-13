@@ -122,6 +122,17 @@ impl AbuseGuards {
         ip.map_or(PreAuthVerdict::Allow, |ip| self.a16_challenge(ip))
     }
 
+    pub async fn verify_captcha_off_thread(
+        self: &Arc<Self>,
+        ip: Option<IpAddr>,
+        token: String,
+    ) -> Option<bool> {
+        let guards = Arc::clone(self);
+        tokio::task::spawn_blocking(move || guards.verify_captcha(ip, &token))
+            .await
+            .ok()
+    }
+
     #[must_use]
     pub fn verify_captcha(&self, ip: Option<IpAddr>, token: &str) -> bool {
         let Some(provider) = self.captcha.as_ref() else {

@@ -85,8 +85,9 @@ pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSessio
     let mfa_enabled = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(&state, &session);
+    let passkey_credentials = load_passkey_rows(&state, &session).await;
     let admin = super::handlers::is_admin(&state, &session);
     let mut tmpl = AccountIndexTemplate::new(
         &session,
@@ -141,7 +142,8 @@ pub async fn account_change_password(
             &state,
             &session,
             "New password and confirmation do not match.",
-        );
+        )
+        .await;
     }
 
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
@@ -151,7 +153,7 @@ pub async fn account_change_password(
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let change_result = match crate::identity::gate_for_realm(&session.realm_id)
-        .run(move || identity.change_password(&realm_id, &user_id, &current, &new_pw))
+        .admitted(identity.change_password(&realm_id, &user_id, current, new_pw))
         .await
     {
         Ok(r) => r,
@@ -171,7 +173,8 @@ pub async fn account_change_password(
                 &state,
                 &session,
                 "Unable to change password right now.",
-            );
+            )
+            .await;
         }
     };
 
@@ -180,25 +183,26 @@ pub async fn account_change_password(
             if let Err(e) = audit_password_changed(&state, &session) {
                 tracing::warn!(error = %e, "account password change audit append failed");
             }
-            render_with_flash(&state, &session, Flash::success("Password changed."))
+            render_with_flash(&state, &session, Flash::success("Password changed.")).await
         }
         Err(IdentityError::InvalidCredential { .. }) => {
-            render_with_password_error(&state, &session, "Current password is incorrect.")
+            render_with_password_error(&state, &session, "Current password is incorrect.").await
         }
         Err(IdentityError::RateLimited) => locked_page(
-            render_with_password_error(&state, &session, LOCKED_MESSAGE),
+            render_with_password_error(&state, &session, LOCKED_MESSAGE).await,
             crate::identity::password_retry_after(
-                state.identity.as_ref(),
+                &state.identity,
                 &session.realm_id,
                 &session.user_id,
             ),
         ),
         Err(IdentityError::InvalidInput { reason }) => {
-            render_with_password_error(&state, &session, &reason)
+            render_with_password_error(&state, &session, &reason).await
         }
         Err(e) => {
             tracing::warn!(error = %e, "change_password failed");
             render_with_password_error(&state, &session, "Unable to change password right now.")
+                .await
         }
     }
 }
@@ -208,12 +212,17 @@ fn redirect_to_account() -> Response {
     Redirect::to("/ui/account").into_response()
 }
 
-fn render_with_password_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> Response {
+async fn render_with_password_error(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    msg: &str,
+) -> Response {
     let mfa_enabled = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(state, session);
+    let passkey_credentials = load_passkey_rows(state, session).await;
     let admin = super::handlers::is_admin(state, session);
     let mut tmpl = AccountIndexTemplate::new(
         session,
@@ -230,12 +239,13 @@ fn render_with_password_error(state: &Arc<WebState>, session: &UiSession, msg: &
     render(&tmpl)
 }
 
-fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Flash) -> Response {
+async fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Flash) -> Response {
     let mfa_enabled = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(state, session);
+    let passkey_credentials = load_passkey_rows(state, session).await;
     let admin = super::handlers::is_admin(state, session);
     let mut tmpl = AccountIndexTemplate::new(
         session,
@@ -353,6 +363,7 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
     let enabled = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or(false);
 
     if enabled {
@@ -377,16 +388,7 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
-    let enroll_result =
-        tokio::task::spawn_blocking(move || identity.enroll_totp(&realm_id, &user_id)).await;
-
-    let enroll_result = match enroll_result {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "enroll_totp spawn_blocking panicked");
-            Err(IdentityError::Storage(Box::new(e)))
-        }
-    };
+    let enroll_result = identity.enroll_totp(&realm_id, &user_id).await;
 
     match enroll_result {
         Ok(enrollment) => {
@@ -473,15 +475,15 @@ pub async fn totp_activate(
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
     let pw_result = crate::identity::gate_for_realm(&session.realm_id)
-        .run(move || identity.verify_password(&realm_id, &user_id, &password))
+        .admitted(identity.verify_password(&realm_id, &user_id, password))
         .await;
     match pw_result {
         Ok(Ok(true)) => {}
         Ok(Err(IdentityError::RateLimited)) => {
             return locked_page(
-                render_totp_error(&state, &session, LOCKED_MESSAGE),
+                render_totp_error(&state, &session, LOCKED_MESSAGE).await,
                 crate::identity::password_retry_after(
-                    state.identity.as_ref(),
+                    &state.identity,
                     &session.realm_id,
                     &session.user_id,
                 ),
@@ -492,7 +494,8 @@ pub async fn totp_activate(
                 &state,
                 &session,
                 "Current password is incorrect. Please try again.",
-            );
+            )
+            .await;
         }
         Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
             return super::handlers::kdf_shed_html_response(
@@ -506,7 +509,8 @@ pub async fn totp_activate(
         }
         Err(crate::identity::KdfGateError::Join(e)) => {
             tracing::warn!(error = %e, "verify_password KDF task panicked");
-            return render_totp_error(&state, &session, "Unable to verify password right now.");
+            return render_totp_error(&state, &session, "Unable to verify password right now.")
+                .await;
         }
     }
 
@@ -514,18 +518,9 @@ pub async fn totp_activate(
     let user_id = session.user_id.clone();
     let code = form.code.trim().to_string();
     let identity = state.identity.clone();
-    let verify_result = tokio::task::spawn_blocking(move || {
-        identity.verify_totp_enrollment(&realm_id, &user_id, &code)
-    })
-    .await;
-
-    let verify_result = match verify_result {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "verify_totp_enrollment spawn_blocking panicked");
-            Err(IdentityError::Storage(Box::new(e)))
-        }
-    };
+    let verify_result = identity
+        .verify_totp_enrollment(&realm_id, &user_id, &code)
+        .await;
 
     match verify_result {
         Ok(()) => {
@@ -535,13 +530,13 @@ pub async fn totp_activate(
             Redirect::to("/ui/account").into_response()
         }
         Err(IdentityError::InvalidMfaCode) => {
-            render_totp_error(&state, &session, "Invalid authentication code.")
+            render_totp_error(&state, &session, "Invalid authentication code.").await
         }
         Err(IdentityError::MfaNotEnabled) => Redirect::to("/ui/account/totp").into_response(),
         Err(IdentityError::MfaAlreadyEnabled) => Redirect::to("/ui/account").into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "verify_totp_enrollment failed");
-            render_totp_error(&state, &session, "Unable to activate MFA right now.")
+            render_totp_error(&state, &session, "Unable to activate MFA right now.").await
         }
     }
 }
@@ -567,33 +562,28 @@ pub async fn totp_disable(
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
-    let totp_result =
-        tokio::task::spawn_blocking(move || identity.verify_totp(&realm_id, &user_id, &code)).await;
+    let totp_result = identity.verify_totp(&realm_id, &user_id, &code).await;
     match totp_result {
-        Ok(Ok(())) => {}
-        Ok(Err(IdentityError::RateLimited)) => {
+        Ok(()) => {}
+        Err(IdentityError::RateLimited) => {
             return locked_page(
                 render_disable_error(&state, &session, LOCKED_MESSAGE),
                 crate::identity::totp_retry_after(
-                    state.identity.as_ref(),
+                    &state.identity,
                     &session.realm_id,
                     &session.user_id,
                 ),
             );
         }
-        Ok(Err(IdentityError::InvalidMfaCode)) => {
+        Err(IdentityError::InvalidMfaCode) => {
             return render_disable_error(
                 &state,
                 &session,
                 "Invalid authentication code. Please try again.",
             );
         }
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "verify_totp in disable failed");
-            return render_disable_error(&state, &session, "Unable to verify code right now.");
-        }
         Err(e) => {
-            tracing::warn!(error = %e, "verify_totp spawn_blocking panicked");
+            tracing::warn!(error = %e, "verify_totp in disable failed");
             return render_disable_error(&state, &session, "Unable to verify code right now.");
         }
     }
@@ -601,6 +591,7 @@ pub async fn totp_disable(
     match state
         .identity
         .disable_mfa(&session.realm_id, &session.user_id)
+        .await
     {
         Ok(()) | Err(IdentityError::MfaNotEnabled) => {
             if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable") {
@@ -624,6 +615,7 @@ pub async fn totp_download_recovery_codes(
     let mfa_state = match state
         .identity
         .load_pending_recovery_codes(&session.realm_id, &session.user_id)
+        .await
     {
         Ok(Some(codes)) => codes,
         Ok(None) => return super::handlers_common::not_found("No pending recovery codes"),
@@ -658,34 +650,28 @@ pub async fn totp_regenerate_codes(
     let realm_id_v = session.realm_id.clone();
     let user_id_v = session.user_id.clone();
     let identity_v = state.identity.clone();
-    let totp_result =
-        tokio::task::spawn_blocking(move || identity_v.verify_totp(&realm_id_v, &user_id_v, &code))
-            .await;
+    let totp_result = identity_v.verify_totp(&realm_id_v, &user_id_v, &code).await;
     match totp_result {
-        Ok(Ok(())) => {}
-        Ok(Err(IdentityError::RateLimited)) => {
+        Ok(()) => {}
+        Err(IdentityError::RateLimited) => {
             return locked_page(
                 render_disable_error(&state, &session, LOCKED_MESSAGE),
                 crate::identity::totp_retry_after(
-                    state.identity.as_ref(),
+                    &state.identity,
                     &session.realm_id,
                     &session.user_id,
                 ),
             );
         }
-        Ok(Err(IdentityError::InvalidMfaCode)) => {
+        Err(IdentityError::InvalidMfaCode) => {
             return render_disable_error(
                 &state,
                 &session,
                 "Invalid authentication code. Please try again.",
             );
         }
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "verify_totp in regenerate-codes failed");
-            return render_disable_error(&state, &session, "Unable to verify code right now.");
-        }
         Err(e) => {
-            tracing::warn!(error = %e, "verify_totp spawn_blocking panicked");
+            tracing::warn!(error = %e, "verify_totp in regenerate-codes failed");
             return render_disable_error(&state, &session, "Unable to verify code right now.");
         }
     }
@@ -693,23 +679,19 @@ pub async fn totp_regenerate_codes(
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        identity.regenerate_recovery_codes(&realm_id, &user_id)
-    })
-    .await;
+    let result = identity
+        .regenerate_recovery_codes(&realm_id, &user_id)
+        .await;
 
     let codes = match result {
-        Ok(Ok(c)) => c,
-        Ok(Err(IdentityError::MfaNotEnabled)) => {
+        Ok(c) => c,
+        Err(IdentityError::MfaNotEnabled) => {
             return Redirect::to("/ui/account/totp").into_response();
         }
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "regenerate_recovery_codes failed");
-            return render_totp_error(&state, &session, "Unable to regenerate codes right now.");
-        }
         Err(e) => {
-            tracing::warn!(error = %e, "regenerate_recovery_codes panicked");
-            return render_totp_error(&state, &session, "Unable to regenerate codes right now.");
+            tracing::warn!(error = %e, "regenerate_recovery_codes failed");
+            return render_totp_error(&state, &session, "Unable to regenerate codes right now.")
+                .await;
         }
     };
 
@@ -760,11 +742,12 @@ fn render_disable_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -
     render(&tmpl)
 }
 
-fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> Response {
+async fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> Response {
     let admin = super::handlers::is_admin(state, session);
     let enabled = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or(false);
 
     if enabled {
@@ -774,11 +757,13 @@ fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str) -> R
     let secret_base32 = state
         .identity
         .load_pending_totp_secret(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or_default()
         .unwrap_or_default();
     let recovery_codes = state
         .identity
         .load_pending_recovery_codes(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or_default()
         .unwrap_or_default();
     let provisioning_uri = if !secret_base32.is_empty() {
@@ -830,10 +815,11 @@ fn audit_mfa_event(
     Ok(())
 }
 
-fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<PasskeyRow> {
+async fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<PasskeyRow> {
     state
         .identity
         .list_webauthn_credentials(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or_default()
         .iter()
         .map(|c| {
@@ -897,13 +883,17 @@ pub async fn passkey_step_up_begin(
         .unwrap_or("localhost")
         .to_string();
 
-    let challenge = match state.identity.start_webauthn_authentication(
-        &session.realm_id,
-        Some(&session.user_id),
-        &AuthenticationOptions {
-            rp_id: rp_id.clone(),
-        },
-    ) {
+    let challenge = match state
+        .identity
+        .start_webauthn_authentication(
+            &session.realm_id,
+            Some(&session.user_id),
+            &AuthenticationOptions {
+                rp_id: rp_id.clone(),
+            },
+        )
+        .await
+    {
         Ok(c) => base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&c),
         Err(e) => {
             tracing::warn!(error = %e, "passkey step-up begin failed");
@@ -912,6 +902,7 @@ pub async fn passkey_step_up_begin(
     };
 
     let allow_credentials: Vec<serde_json::Value> = load_passkey_rows(&state, &session)
+        .await
         .into_iter()
         .map(|row| serde_json::json!({ "type": "public-key", "id": row.id_b64url }))
         .collect();
@@ -919,6 +910,7 @@ pub async fn passkey_step_up_begin(
     let user_verification = state
         .identity
         .get_realm(&session.realm_id)
+        .await
         .ok()
         .flatten()
         .and_then(|r| r.config().webauthn_user_verification.clone())
@@ -968,6 +960,7 @@ pub async fn passkey_register_begin(
     let (resident_key, user_verification) = state
         .identity
         .get_realm(&session.realm_id)
+        .await
         .ok()
         .flatten()
         .map(|r| {
@@ -991,6 +984,7 @@ pub async fn passkey_register_begin(
     match state
         .identity
         .start_webauthn_registration(&session.realm_id, &session.user_id, &options)
+        .await
     {
         Ok(challenge) => {
             let challenge_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&challenge);
@@ -1018,7 +1012,8 @@ pub async fn passkey_register_begin(
                 &state,
                 &session.realm_id,
                 &mut body,
-            );
+            )
+            .await;
             Json(body).into_response()
         }
         Err(e) => {
@@ -1065,25 +1060,33 @@ pub async fn passkey_register_complete(
 
     let origin = state.public_origin_str(&headers);
 
-    match state.identity.complete_webauthn_registration(
-        &session.realm_id,
-        &session.user_id,
-        &client_data_json,
-        &attestation_object,
-        &origin,
-        true,
-        &body.client_extension_results,
-    ) {
+    match state
+        .identity
+        .complete_webauthn_registration(
+            &session.realm_id,
+            &session.user_id,
+            &client_data_json,
+            &attestation_object,
+            &origin,
+            true,
+            &body.client_extension_results,
+        )
+        .await
+    {
         Ok(cred) => {
             if let Some(ref name) = body.name {
                 let trimmed = name.trim();
                 if !trimmed.is_empty() {
-                    if let Err(e) = state.identity.rename_webauthn_credential(
-                        &session.realm_id,
-                        &session.user_id,
-                        cred.credential_id(),
-                        trimmed,
-                    ) {
+                    if let Err(e) = state
+                        .identity
+                        .rename_webauthn_credential(
+                            &session.realm_id,
+                            &session.user_id,
+                            cred.credential_id(),
+                            trimmed,
+                        )
+                        .await
+                    {
                         tracing::warn!(error = %e, "passkey rename after registration failed");
                     }
                 }
@@ -1165,11 +1168,11 @@ pub async fn passkey_delete(
         return step_up_error_response(&e);
     }
 
-    match state.identity.revoke_webauthn_credential(
-        &session.realm_id,
-        &session.user_id,
-        &cred_id_bytes,
-    ) {
+    match state
+        .identity
+        .revoke_webauthn_credential(&session.realm_id, &session.user_id, &cred_id_bytes)
+        .await
+    {
         Ok(()) => {
             if let Err(e) = audit_mfa_event(&state, &session, "passkey_revoke") {
                 tracing::warn!(error = %e, "passkey revoke audit append failed");
@@ -1204,12 +1207,16 @@ pub async fn passkey_rename(
         return (StatusCode::BAD_REQUEST, "Invalid credential ID").into_response();
     };
 
-    match state.identity.rename_webauthn_credential(
-        &session.realm_id,
-        &session.user_id,
-        &cred_id_bytes,
-        body.name.trim(),
-    ) {
+    match state
+        .identity
+        .rename_webauthn_credential(
+            &session.realm_id,
+            &session.user_id,
+            &cred_id_bytes,
+            body.name.trim(),
+        )
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "rename_webauthn_credential failed");
@@ -1275,7 +1282,7 @@ impl AccountSessionsTemplate {
 }
 
 pub async fn sessions_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let rows = load_session_rows(&state, &session);
+    let rows = load_session_rows(&state, &session).await;
     let admin = super::handlers::is_admin(&state, &session);
     let mut tmpl = AccountSessionsTemplate::new(
         &session,
@@ -1322,7 +1329,11 @@ pub async fn revoke_session(
 
     let is_current = target_session.id() == &session.session_id;
 
-    match state.identity.revoke_session(&session.realm_id, &target) {
+    match state
+        .identity
+        .revoke_session(&session.realm_id, &target)
+        .await
+    {
         Ok(()) | Err(IdentityError::SessionNotFound) => {
             audit_self_session_revoke(&state, &session, &target, false);
         }
@@ -1356,11 +1367,15 @@ pub async fn revoke_other_sessions(
     let batch = crate::core::MAX_PAGE_LIMIT;
     let mut offset = 0u64;
     loop {
-        let page = match state.identity.list_sessions_by_user(
-            &session.realm_id,
-            &session.user_id,
-            &crate::core::PageRequest::new(offset, batch),
-        ) {
+        let page = match state
+            .identity
+            .list_sessions_by_user(
+                &session.realm_id,
+                &session.user_id,
+                &crate::core::PageRequest::new(offset, batch),
+            )
+            .await
+        {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(error = %e, "revoke_other: list_sessions_by_user failed");
@@ -1373,7 +1388,7 @@ pub async fn revoke_other_sessions(
                 continue;
             }
             let sid = s.id().clone();
-            match state.identity.revoke_session(&session.realm_id, &sid) {
+            match state.identity.revoke_session(&session.realm_id, &sid).await {
                 Ok(()) | Err(IdentityError::SessionNotFound) => {
                     audit_self_session_revoke(&state, &session, &sid, true);
                 }
@@ -1415,16 +1430,20 @@ fn audit_self_session_revoke(
     }
 }
 
-fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<AccountSessionRow> {
+async fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<AccountSessionRow> {
     let mut out = Vec::new();
     let batch = crate::core::MAX_PAGE_LIMIT;
     let mut offset = 0u64;
     loop {
-        let page = match state.identity.list_sessions_by_user(
-            &session.realm_id,
-            &session.user_id,
-            &crate::core::PageRequest::new(offset, batch),
-        ) {
+        let page = match state
+            .identity
+            .list_sessions_by_user(
+                &session.realm_id,
+                &session.user_id,
+                &crate::core::PageRequest::new(offset, batch),
+            )
+            .await
+        {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(error = %e, "list_sessions_by_user failed");

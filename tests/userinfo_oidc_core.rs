@@ -20,7 +20,7 @@ const REDIRECT_URI: &str = "https://rp.example.com/cb";
 const PKCE_VERIFIER: &str = "userinfo-verifier-abcdefghijklmnopqrstuvwxyz-0123456789";
 
 struct Rig {
-    _harness: common::TestHarness,
+    harness: common::TestHarness,
     state: Arc<AppState>,
     realm: RealmId,
     realm_name: String,
@@ -61,7 +61,7 @@ async fn rig() -> Rig {
             h.clock_arc(),
         ));
         Rig {
-            _harness: h,
+            harness: h,
             state,
             realm,
             realm_name,
@@ -88,7 +88,7 @@ fn user_without_names(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::c
 }
 
 fn code_flow(rig: &Rig, scope: &str) -> OidcTokenResponse {
-    let engine = rig.state.identity.as_ref();
+    let engine = rig.harness.identity();
     let user = user_without_names(engine, &rig.realm);
     let digest = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
     let code = engine

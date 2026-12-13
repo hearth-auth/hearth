@@ -18,7 +18,6 @@ mod advanced;
 mod agents;
 mod approval;
 mod auth;
-mod backchannel_logout;
 pub(crate) mod conn_guard;
 mod health;
 pub mod limits;
@@ -32,8 +31,8 @@ mod tests;
 mod tool_invocation;
 mod users;
 
+pub use crate::identity::backchannel_logout::{BackchannelDelivery, BackchannelLogoutDispatcher};
 pub use auth::has_export_capability;
-pub use backchannel_logout::{BackchannelDelivery, BackchannelLogoutDispatcher};
 pub use serve::{
     serve, serve_redirect, serve_router, serve_router_on, serve_tls, serve_tls_router,
 };
@@ -98,15 +97,11 @@ pub(crate) fn kdf_shed_json_response(retry_after: std::time::Duration) -> Respon
     resp
 }
 
-pub(crate) async fn run_user_create_admitted<F, T>(
-    f: F,
+pub(crate) async fn run_user_create_admitted<T>(
+    work: impl std::future::Future<Output = T>,
     on_join: impl FnOnce(crate::identity::UserCreateGateError) -> T,
-) -> Result<T, Response>
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    match crate::identity::user_create_gate().run(f).await {
+) -> Result<T, Response> {
+    match crate::identity::user_create_gate().admitted(work).await {
         Ok(v) => Ok(v),
         Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
             Err(user_create_shed_json_response(retry_after))
@@ -437,7 +432,7 @@ async fn realm_path_header_agreement(
         return next.run(req).await;
     };
 
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(realm_name) else {
+    let Ok(Some(realm)) = state.identity.get_realm_by_name(realm_name).await else {
         return next.run(req).await;
     };
 

@@ -64,12 +64,13 @@ pub async fn begin_scoped(
     Path(realm_name): Path<String>,
     Query(q): Query<BeginQuery>,
 ) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), Some(&realm_name)) {
-        Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-        Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-        Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-        Resolved::Storage => return handlers_common::server_error(),
-    };
+    let (realm_id, realm_name) =
+        match realm_resolver::resolve(state.as_ref(), Some(&realm_name)).await {
+            Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
+            Resolved::NotFound => return handlers_common::not_found("Realm not found"),
+            Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
+            Resolved::Storage => return handlers_common::server_error(),
+        };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
 
@@ -78,7 +79,7 @@ pub async fn begin(
     headers: HeaderMap,
     Query(q): Query<BeginQuery>,
 ) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None) {
+    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
         Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
         Resolved::NotFound => return handlers_common::not_found("Realm not found"),
         Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
@@ -107,7 +108,7 @@ async fn begin_impl(
             audit_federation_started(&state, &realm_id, &q.idp);
             let bind_mac = compute_federation_state_mac(cookie_secret_32(&state), &state_token);
             let secure = state.is_secure_request(headers);
-            let same_site = if uses_form_post_callback(&state, &realm_id, &q.idp) {
+            let same_site = if uses_form_post_callback(&state, &realm_id, &q.idp).await {
                 "None; Secure"
             } else if secure {
                 "Lax; Secure"
@@ -142,12 +143,13 @@ pub async fn callback_scoped(
     Path(realm_name): Path<String>,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), Some(&realm_name)) {
-        Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-        Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-        Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-        Resolved::Storage => return handlers_common::server_error(),
-    };
+    let (realm_id, realm_name) =
+        match realm_resolver::resolve(state.as_ref(), Some(&realm_name)).await {
+            Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
+            Resolved::NotFound => return handlers_common::not_found("Realm not found"),
+            Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
+            Resolved::Storage => return handlers_common::server_error(),
+        };
     callback_impl(
         state,
         headers,
@@ -169,7 +171,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None) {
+    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
         Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
         Resolved::NotFound => return handlers_common::not_found("Realm not found"),
         Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
@@ -197,12 +199,13 @@ pub async fn callback_scoped_post(
     Path(realm_name): Path<String>,
     Form(f): Form<CallbackForm>,
 ) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), Some(&realm_name)) {
-        Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-        Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-        Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-        Resolved::Storage => return handlers_common::server_error(),
-    };
+    let (realm_id, realm_name) =
+        match realm_resolver::resolve(state.as_ref(), Some(&realm_name)).await {
+            Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
+            Resolved::NotFound => return handlers_common::not_found("Realm not found"),
+            Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
+            Resolved::Storage => return handlers_common::server_error(),
+        };
     callback_impl(
         state,
         headers,
@@ -224,7 +227,7 @@ pub async fn callback_post(
     headers: HeaderMap,
     Form(f): Form<CallbackForm>,
 ) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None) {
+    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
         Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
         Resolved::NotFound => return handlers_common::not_found("Realm not found"),
         Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
@@ -292,7 +295,7 @@ async fn callback_impl(
         Some(s) => s,
         None => return handlers_common::server_error(),
     };
-    let link_mode = match state.identity.get_realm(&realm_id) {
+    let link_mode = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r
             .config()
             .federation_link_mode
@@ -330,10 +333,11 @@ async fn callback_impl(
         &bag.return_to,
         secure,
     )
+    .await
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn complete_federation_outcome(
+pub(super) async fn complete_federation_outcome(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     peer_addr: SocketAddr,
@@ -348,6 +352,7 @@ pub(super) fn complete_federation_outcome(
     if let Err(e) = state
         .identity
         .check_realm_network_policy(realm_id, client_ip.as_deref())
+        .await
     {
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
         return Redirect::to("/ui/login?error=fed_link_failed").into_response();
@@ -355,12 +360,12 @@ pub(super) fn complete_federation_outcome(
     match outcome {
         FederationOutcome::ExistingUser(user_id) => {
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to)
+            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
         }
         FederationOutcome::AutoLinked(user_id) => {
             audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto");
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, true);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to)
+            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
         }
         FederationOutcome::JitProvision(identity) => {
             let email_taken = if identity.email.is_empty() {
@@ -400,11 +405,12 @@ pub(super) fn complete_federation_outcome(
                 attributes: Default::default(),
             };
             let created = if synthetic {
-                state.identity.create_user(realm_id, &req)
+                state.identity.create_user(realm_id, &req).await
             } else {
                 state
                     .identity
                     .provision_federated_user(realm_id, &req, identity.email_verified)
+                    .await
             };
             let new_user = match created {
                 Ok(u) => u,
@@ -413,19 +419,24 @@ pub(super) fn complete_federation_outcome(
                     return handlers_common::server_error();
                 }
             };
-            if let Err(e) = state.identity.link_external_identity(
-                realm_id,
-                new_user.id(),
-                &identity.idp_id,
-                &identity.external_sub,
-            ) {
+            if let Err(e) = state
+                .identity
+                .link_external_identity(
+                    realm_id,
+                    new_user.id(),
+                    &identity.idp_id,
+                    &identity.external_sub,
+                )
+                .await
+            {
                 tracing::warn!(error = %e, "JIT link failed");
                 return handlers_common::server_error();
             }
             audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
             audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
             if new_user.status() == UserStatus::PendingVerification {
-                return await_email_verification(state, headers, realm_id, realm_name, &new_user);
+                return await_email_verification(state, headers, realm_id, realm_name, &new_user)
+                    .await;
             }
             audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
             complete_login(
@@ -436,6 +447,7 @@ pub(super) fn complete_federation_outcome(
                 new_user.id(),
                 return_to,
             )
+            .await
         }
         FederationOutcome::ConfirmLinkRequired(ticket) => {
             let tag = compute_confirm_ticket_mac(
@@ -518,11 +530,15 @@ async fn confirm_link_page_impl(
     if ticket.is_empty() || mac.is_empty() {
         return Redirect::to("/ui/login").into_response();
     }
-    let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()) {
+    let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()).await {
         Resolved::Realm(r) => r.id().clone(),
         _ => return Redirect::to("/ui/login").into_response(),
     };
-    let ticket_rec = match state.identity.get_confirm_link_ticket(&realm_id, ticket) {
+    let ticket_rec = match state
+        .identity
+        .get_confirm_link_ticket(&realm_id, ticket)
+        .await
+    {
         Ok(r) => r,
         Err(_) => return Redirect::to("/ui/login").into_response(),
     };
@@ -537,6 +553,7 @@ async fn confirm_link_page_impl(
     let idp = state
         .identity
         .get_idp(&realm_id, &ticket_rec.identity.idp_id)
+        .await
         .ok()
         .flatten();
     let form_action = match realm_name.as_deref() {
@@ -599,7 +616,7 @@ async fn verify_link_password(
     let cleartext = crate::identity::CleartextPassword::new(password.as_bytes().to_vec());
     let (identity, realm, user) = (state.identity.clone(), realm_id.clone(), user_id.clone());
     match crate::identity::gate()
-        .run(move || identity.verify_password(&realm, &user, &cleartext))
+        .admitted(identity.verify_password(&realm, &user, cleartext))
         .await
     {
         Ok(Ok(true)) => Ok(()),
@@ -619,8 +636,7 @@ async fn verify_link_password(
 }
 
 fn locked_account_response(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> Response {
-    let retry_after =
-        crate::identity::password_retry_after(state.identity.as_ref(), realm_id, user_id);
+    let retry_after = crate::identity::password_retry_after(&state.identity, realm_id, user_id);
     let mut resp = handlers_common::too_many_requests(
         state,
         "Too many failed sign-in attempts for this account. Wait a few minutes, then sign in \
@@ -648,13 +664,14 @@ async fn confirm_link_submit_impl(
     let Some(mac) = confirm_cookie_mac_for(cookie_val, &form.ticket) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()) {
+    let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()).await {
         Resolved::Realm(r) => r.id().clone(),
         _ => return Redirect::to("/ui/login").into_response(),
     };
     let ticket_rec = match state
         .identity
         .take_confirm_link_ticket(&realm_id, &form.ticket)
+        .await
     {
         Ok(r) => r,
         Err(_) => return Redirect::to("/ui/login").into_response(),
@@ -671,6 +688,7 @@ async fn confirm_link_submit_impl(
     if state
         .identity
         .check_realm_network_policy(&realm_id, client_ip.as_deref())
+        .await
         .is_err()
     {
         return Redirect::to("/ui/login?error=fed_link_failed").into_response();
@@ -686,12 +704,16 @@ async fn confirm_link_submit_impl(
     {
         return refusal;
     }
-    if let Err(e) = state.identity.link_external_identity(
-        &realm_id,
-        &ticket_rec.user_id,
-        &ticket_rec.identity.idp_id,
-        &ticket_rec.identity.external_sub,
-    ) {
+    if let Err(e) = state
+        .identity
+        .link_external_identity(
+            &realm_id,
+            &ticket_rec.user_id,
+            &ticket_rec.identity.idp_id,
+            &ticket_rec.identity.external_sub,
+        )
+        .await
+    {
         tracing::warn!(error = %e, "link_external_identity failed");
         return handlers_common::server_error();
     }
@@ -717,6 +739,7 @@ async fn confirm_link_submit_impl(
         &ticket_rec.user_id,
         "/ui/account",
     )
+    .await
 }
 
 pub(super) fn build_service(state: &WebState, realm_name: &str) -> Option<FederationService> {
@@ -726,20 +749,20 @@ pub(super) fn build_service(state: &WebState, realm_name: &str) -> Option<Federa
         .unwrap_or_else(|| Arc::new(crate::identity::federation::UreqFederationTransport));
     let redirect_uri = state.federation_callback_url(realm_name);
     Some(FederationService::new(
-        state.identity.clone(),
+        &state.identity.clone(),
         http,
         redirect_uri,
     ))
 }
 
-fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name: &str) -> bool {
+async fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name: &str) -> bool {
     matches!(
-        state.identity.get_idp_by_name(realm_id, idp_name),
+        state.identity.get_idp_by_name(realm_id, idp_name).await,
         Ok(Some(cfg)) if cfg.kind == crate::identity::federation::IdpKind::Apple
     )
 }
 
-fn complete_login(
+async fn complete_login(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     peer_addr: SocketAddr,
@@ -751,7 +774,7 @@ fn complete_login(
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
 
     let (Ok(Some(realm)), Ok(Some(user))) = (
-        state.identity.get_realm(realm_id),
+        state.identity.get_realm(realm_id).await,
         state.identity.get_user(realm_id, user_id),
     ) else {
         tracing::warn!("federation: realm or user lookup failed after the upstream login");
@@ -759,7 +782,7 @@ fn complete_login(
     };
 
     let first = auth::FirstFactor::Federated;
-    match super::second_factor::second_factor_step(state, &realm, &user, first) {
+    match super::second_factor::second_factor_step(state, &realm, &user, first).await {
         Ok(Some(step)) => {
             let mut response = super::second_factor::redirect_to_second_factor(
                 state,
@@ -793,7 +816,9 @@ fn complete_login(
         auth::FirstFactor::Federated,
         headers,
         now,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(realm_id.clone());
         super::handlers::append_cookie(&mut ra, &clear_bind);
         return ra;
@@ -803,8 +828,8 @@ fn complete_login(
         sign_in: crate::identity::SignInMethod::Federated,
         ..build_session_context(headers, peer_addr, &state.trusted_proxies)
     };
-    auth::revoke_prior_session_cookie(state.identity.as_ref(), headers, &state.cookie_secret);
-    let session = match state.identity.create_session(realm_id, user_id, &ctx) {
+    auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
+    let session = match state.identity.create_session(realm_id, user_id, &ctx).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "create_session after federation failed");
@@ -823,7 +848,7 @@ fn complete_login(
     response
 }
 
-fn await_email_verification(
+async fn await_email_verification(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     realm_id: &RealmId,
@@ -831,7 +856,7 @@ fn await_email_verification(
     user: &crate::identity::User,
 ) -> Response {
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
-    let realm = match state.identity.get_realm(realm_id) {
+    let realm = match state.identity.get_realm(realm_id).await {
         Ok(Some(r)) => r,
         Ok(None) | Err(_) => {
             tracing::warn!("federation: realm lookup failed after JIT provisioning");
@@ -841,6 +866,7 @@ fn await_email_verification(
     let token = match state
         .identity
         .issue_email_verification_token(realm_id, user.id())
+        .await
     {
         Ok(t) => t,
         Err(e) => {

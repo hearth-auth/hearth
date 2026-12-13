@@ -63,15 +63,21 @@ fn account_target(accounts: &DevAccounts, key: &str) -> Option<(RealmId, UserId)
     }
 }
 
-fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (String, String) {
+async fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (String, String) {
     let ctx = crate::identity::SessionContext {
         mfa_proof: MfaProof::Proved,
         ..Default::default()
     };
-    state
-        .identity
-        .create_session(realm_id, user_id, &ctx)
-        .and_then(|session| state.identity.issue_tokens(realm_id, user_id, session.id()))
+    let tokens = match state.identity.create_session(realm_id, user_id, &ctx).await {
+        Ok(session) => {
+            state
+                .identity
+                .issue_tokens(realm_id, user_id, session.id())
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    tokens
         .map(|tokens| {
             (
                 tokens.access_token().to_string(),
@@ -84,10 +90,11 @@ fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (String
         })
 }
 
-fn totp_secret(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> String {
+async fn totp_secret(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> String {
     state
         .identity
         .dev_totp_secret(realm_id, user_id)
+        .await
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "dev console: TOTP secret lookup failed");
             None
@@ -95,7 +102,7 @@ fn totp_secret(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> String
         .unwrap_or_default()
 }
 
-fn account_view(
+async fn account_view(
     state: &WebState,
     key: &'static str,
     accounts: &DevAccounts,
@@ -117,7 +124,7 @@ fn account_view(
             format!("/ui/realms/{}/login", dev_accounts::DEV_REALM_NAME),
         )
     };
-    let totp_secret = totp_secret(state, &realm_id, &user_id);
+    let totp_secret = totp_secret(state, &realm_id, &user_id).await;
     let totp_code = crate::identity::totp::code_at(&totp_secret, now).unwrap_or_default();
     let totp_qr_svg = if totp_secret.is_empty() {
         String::new()
@@ -138,35 +145,34 @@ fn account_view(
         totp_secret,
         totp_code,
         totp_qr_svg,
-        access_token: token_pair(state, &realm_id, &user_id).0,
+        access_token: token_pair(state, &realm_id, &user_id).await.0,
     })
 }
 
 async fn console(State(state): State<Arc<WebState>>) -> Response {
     let now = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
-    let (accounts, error) = match dev_accounts::ensure(
-        state.identity.as_ref(),
-        state.rbac.as_ref(),
-        state.clock.now(),
-    ) {
-        Ok(accounts) => (
-            ["console", "realm"]
-                .into_iter()
-                .filter_map(|key| account_view(&state, key, &accounts, now))
-                .collect(),
-            None,
-        ),
-        Err(e) => {
-            tracing::warn!(error = %e, "dev console: account setup failed");
-            (
-                Vec::new(),
-                Some(format!(
-                    "The dev accounts could not be set up: {e}. If this data directory \
+    let (accounts, error) =
+        match dev_accounts::ensure(&state.identity, state.rbac.as_ref(), state.clock.now()).await {
+            Ok(accounts) => {
+                let mut views = Vec::with_capacity(2);
+                for key in ["console", "realm"] {
+                    if let Some(view) = account_view(&state, key, &accounts, now).await {
+                        views.push(view);
+                    }
+                }
+                (views, None)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "dev console: account setup failed");
+                (
+                    Vec::new(),
+                    Some(format!(
+                        "The dev accounts could not be set up: {e}. If this data directory \
                          predates the current code, run `make dev-reset` and reload."
-                )),
-            )
-        }
-    };
+                    )),
+                )
+            }
+        };
     let mut response = render(&ConsoleTemplate {
         accounts,
         seconds_left: seconds_left(now),
@@ -180,22 +186,29 @@ async fn console(State(state): State<Arc<WebState>>) -> Response {
 
 async fn codes(State(state): State<Arc<WebState>>) -> Response {
     let now = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
-    let Ok(accounts) = dev_accounts::ensure(
-        state.identity.as_ref(),
-        state.rbac.as_ref(),
-        state.clock.now(),
-    ) else {
+    let Ok(accounts) =
+        dev_accounts::ensure(&state.identity, state.rbac.as_ref(), state.clock.now()).await
+    else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let code = |key: &str| {
-        account_target(&accounts, key)
-            .and_then(|(realm, user)| state.identity.dev_totp_secret(&realm, &user).ok().flatten())
-            .and_then(|secret| crate::identity::totp::code_at(&secret, now))
-            .unwrap_or_default()
-    };
+    let mut current = [String::new(), String::new()];
+    for (slot, key) in current.iter_mut().zip(["console", "realm"]) {
+        if let Some((realm, user)) = account_target(&accounts, key) {
+            let secret = state
+                .identity
+                .dev_totp_secret(&realm, &user)
+                .await
+                .ok()
+                .flatten();
+            *slot = secret
+                .and_then(|secret| crate::identity::totp::code_at(&secret, now))
+                .unwrap_or_default();
+        }
+    }
+    let [console_code, realm_code] = current;
     let mut response = axum::Json(serde_json::json!({
-        "console": code("console"),
-        "realm": code("realm"),
+        "console": console_code,
+        "realm": realm_code,
         "seconds_left": seconds_left(now),
     }))
     .into_response();
@@ -206,21 +219,18 @@ async fn codes(State(state): State<Arc<WebState>>) -> Response {
 }
 
 async fn credentials(State(state): State<Arc<WebState>>) -> Response {
-    let accounts = match dev_accounts::ensure(
-        state.identity.as_ref(),
-        state.rbac.as_ref(),
-        state.clock.now(),
-    ) {
-        Ok(accounts) => accounts,
-        Err(e) => {
-            tracing::warn!(error = %e, "dev console: account setup failed");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
+    let accounts =
+        match dev_accounts::ensure(&state.identity, state.rbac.as_ref(), state.clock.now()).await {
+            Ok(accounts) => accounts,
+            Err(e) => {
+                tracing::warn!(error = %e, "dev console: account setup failed");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
     let system = crate::identity::keys::system_realm_id();
     let (access_token, refresh_token) =
-        token_pair(&state, &accounts.realm_id, &accounts.realm_admin);
-    let (system_access_token, _) = token_pair(&state, &system, &accounts.system_admin);
+        token_pair(&state, &accounts.realm_id, &accounts.realm_admin).await;
+    let (system_access_token, _) = token_pair(&state, &system, &accounts.system_admin).await;
     let mut response = axum::Json(serde_json::json!({
         "realm_id": accounts.realm_id.as_uuid().to_string(),
         "user_id": accounts.realm_admin.as_uuid().to_string(),
@@ -229,8 +239,8 @@ async fn credentials(State(state): State<Arc<WebState>>) -> Response {
         "admin_password": dev_accounts::SYSTEM_ADMIN_PASSWORD,
         "system_access_token": system_access_token,
         "system_realm_id": system.as_uuid().to_string(),
-        "totp_secret": totp_secret(&state, &accounts.realm_id, &accounts.realm_admin),
-        "admin_totp_secret": totp_secret(&state, &system, &accounts.system_admin),
+        "totp_secret": totp_secret(&state, &accounts.realm_id, &accounts.realm_admin).await,
+        "admin_totp_secret": totp_secret(&state, &system, &accounts.system_admin).await,
     }))
     .into_response();
     response
@@ -258,25 +268,26 @@ async fn sign_in(
     if !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let accounts = match dev_accounts::ensure(
-        state.identity.as_ref(),
-        state.rbac.as_ref(),
-        state.clock.now(),
-    ) {
-        Ok(accounts) => accounts,
-        Err(e) => {
-            tracing::warn!(error = %e, "dev console: account setup failed");
-            return Redirect::to("/dev").into_response();
-        }
-    };
+    let accounts =
+        match dev_accounts::ensure(&state.identity, state.rbac.as_ref(), state.clock.now()).await {
+            Ok(accounts) => accounts,
+            Err(e) => {
+                tracing::warn!(error = %e, "dev console: account setup failed");
+                return Redirect::to("/dev").into_response();
+            }
+        };
     let Some((realm_id, user_id)) = account_target(&accounts, &account) else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
     let mut ctx = build_session_context(&headers, peer, &state.trusted_proxies);
     ctx.mfa_proof = MfaProof::Proved;
-    revoke_prior_session_cookie(state.identity.as_ref(), &headers, &state.cookie_secret);
-    let session = match state.identity.create_session(&realm_id, &user_id, &ctx) {
+    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
+    let session = match state
+        .identity
+        .create_session(&realm_id, &user_id, &ctx)
+        .await
+    {
         Ok(session) => session,
         Err(e) => {
             tracing::warn!(error = %e, "dev console: session creation failed");
@@ -301,7 +312,7 @@ async fn sign_in(
     append_cookie(
         &mut response,
         &super::auth::last_realm_cookie(
-            &super::auth::last_realm_value(state.identity.as_ref(), &realm_id),
+            &super::auth::last_realm_value(&state.identity, &realm_id).await,
             secure,
         ),
     );

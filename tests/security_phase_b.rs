@@ -274,7 +274,7 @@ fn session_cookie_no_secure_flag_when_tls_off() {
     );
 }
 
-fn register_cors_client(state: &AppState, realm_id: &RealmId) -> ClientId {
+async fn register_cors_client(state: &AppState, realm_id: &RealmId) -> ClientId {
     let client = state
         .identity
         .register_client(
@@ -289,6 +289,7 @@ fn register_cors_client(state: &AppState, realm_id: &RealmId) -> ClientId {
                 ..Default::default()
             },
         )
+        .await
         .expect("register CORS test client");
     client.client_id().clone()
 }
@@ -296,7 +297,7 @@ fn register_cors_client(state: &AppState, realm_id: &RealmId) -> ClientId {
 #[tokio::test]
 async fn cors_preflight_allowed_origin_returns_headers() {
     let (state, realm_id) = make_app_state();
-    register_cors_client(&state, &realm_id);
+    register_cors_client(&state, &realm_id).await;
     let app = http_router(Arc::clone(&state));
 
     let resp = app
@@ -332,7 +333,7 @@ async fn cors_preflight_allowed_origin_returns_headers() {
 #[tokio::test]
 async fn cors_preflight_unregistered_origin_no_cors_headers() {
     let (state, realm_id) = make_app_state();
-    let client_id = register_cors_client(&state, &realm_id);
+    let client_id = register_cors_client(&state, &realm_id).await;
     let app = http_router(Arc::clone(&state));
 
     let body = serde_json::json!({
@@ -365,7 +366,7 @@ async fn cors_preflight_unregistered_origin_no_cors_headers() {
 #[tokio::test]
 async fn token_response_includes_cors_header_for_registered_origin() {
     let (state, realm_id) = make_app_state();
-    let client_id = register_cors_client(&state, &realm_id);
+    let client_id = register_cors_client(&state, &realm_id).await;
     let app = http_router(Arc::clone(&state));
 
     let body = serde_json::json!({
@@ -412,6 +413,7 @@ async fn token_rate_limit_returns_429_with_retry_after() {
                 ..Default::default()
             },
         )
+        .await
         .expect("register client");
     let client_id = client.client_id().clone();
 
@@ -456,10 +458,11 @@ async fn token_rate_limit_returns_429_with_retry_after() {
 const CSRF_TEST_EMAIL: &str = "csrf-test@hearth.test";
 const CSRF_TEST_PASSWORD: &str = "CsrfTest123!";
 
-fn seed_login_user(state: &WebState) {
+async fn seed_login_user(state: &WebState) {
     let realm = state
         .identity
         .get_realm_by_name("default")
+        .await
         .expect("get realm")
         .expect("default realm must exist");
 
@@ -475,6 +478,7 @@ fn seed_login_user(state: &WebState) {
                 attributes: Default::default(),
             },
         )
+        .await
         .expect("create test user");
 
     state
@@ -482,8 +486,9 @@ fn seed_login_user(state: &WebState) {
         .set_password(
             realm.id(),
             user.id(),
-            &CleartextPassword::from_string(CSRF_TEST_PASSWORD.to_string()),
+            CleartextPassword::from_string(CSRF_TEST_PASSWORD.to_string()),
         )
+        .await
         .expect("set password");
 
     state
@@ -496,10 +501,11 @@ fn seed_login_user(state: &WebState) {
                 ..Default::default()
             },
         )
+        .await
         .expect("activate user");
 }
 
-fn seed_admin_login_user(state: &WebState) {
+async fn seed_admin_login_user(state: &WebState) {
     let user = state
         .identity
         .create_admin_user(&CreateUserRequest {
@@ -509,6 +515,7 @@ fn seed_admin_login_user(state: &WebState) {
             last_name: "Admin".to_string(),
             attributes: Default::default(),
         })
+        .await
         .expect("create admin user");
 
     let system_realm = RealmId::new(Uuid::nil());
@@ -518,8 +525,9 @@ fn seed_admin_login_user(state: &WebState) {
         .set_password(
             &system_realm,
             user.id(),
-            &CleartextPassword::from_string(CSRF_TEST_PASSWORD.to_string()),
+            CleartextPassword::from_string(CSRF_TEST_PASSWORD.to_string()),
         )
+        .await
         .expect("set admin password");
 
     state
@@ -532,6 +540,7 @@ fn seed_admin_login_user(state: &WebState) {
                 ..Default::default()
             },
         )
+        .await
         .expect("activate admin user");
 }
 
@@ -558,7 +567,7 @@ fn assert_continue_page(resp: &axum::response::Response, what: &str) {
 #[tokio::test]
 async fn login_csrf_cross_origin_rejected() {
     let state = make_web_state();
-    seed_login_user(&state);
+    seed_login_user(&state).await;
     let app = web::router(state);
 
     let body = format!("email={}&password={}", CSRF_TEST_EMAIL, CSRF_TEST_PASSWORD);
@@ -591,7 +600,7 @@ async fn login_csrf_cross_origin_rejected() {
 #[tokio::test]
 async fn login_csrf_same_origin_no_header_accepted() {
     let state = make_web_state();
-    seed_login_user(&state);
+    seed_login_user(&state).await;
     let app = web::router(state);
 
     let body = format!("email={}&password={}", CSRF_TEST_EMAIL, CSRF_TEST_PASSWORD);
@@ -618,7 +627,7 @@ async fn login_csrf_same_origin_no_header_accepted() {
 #[tokio::test]
 async fn admin_login_csrf_cross_origin_rejected() {
     let state = make_web_state();
-    seed_admin_login_user(&state);
+    seed_admin_login_user(&state).await;
     let app = web::router(state);
 
     let body = format!(
@@ -654,7 +663,7 @@ async fn admin_login_csrf_cross_origin_rejected() {
 #[tokio::test]
 async fn admin_login_mismatched_csrf_token_shows_error() {
     let state = make_web_state();
-    seed_admin_login_user(&state);
+    seed_admin_login_user(&state).await;
     let app = web::router(state);
 
     let body = format!(
@@ -707,7 +716,7 @@ async fn admin_login_mismatched_csrf_token_shows_error() {
 #[tokio::test]
 async fn login_matching_csrf_token_accepted() {
     let state = make_web_state();
-    seed_login_user(&state);
+    seed_login_user(&state).await;
     let app = web::router(state);
 
     let shared_token = "shared-csrf-token-abc123";

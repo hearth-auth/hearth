@@ -115,7 +115,7 @@ async fn create_approval_request(
     headers: HeaderMap,
     Json(body): Json<CreateApprovalRequestBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -144,16 +144,10 @@ async fn create_approval_request(
         expires_in_secs: body.expires_in_secs,
     };
 
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || identity.create_approval_request(&realm_id, &input))
-        .await
-    {
-        Ok(Ok(req)) => (StatusCode::CREATED, Json(to_json(&req))).into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "create_approval_request panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+    let identity = state.identity.clone();
+    match identity.create_approval_request(&realm_id, &input).await {
+        Ok(req) => (StatusCode::CREATED, Json(to_json(&req))).into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -162,7 +156,7 @@ async fn list_approval_requests(
     headers: HeaderMap,
     Query(params): Query<ListQuery>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -175,13 +169,12 @@ async fn list_approval_requests(
     let cursor = params.cursor;
     let limit = params.limit.clamp(1, 100);
 
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || {
-        identity.list_approval_requests(&realm_id, status_filter, cursor.as_deref(), limit)
-    })
-    .await
+    let identity = state.identity.clone();
+    match identity
+        .list_approval_requests(&realm_id, status_filter, cursor.as_deref(), limit)
+        .await
     {
-        Ok(Ok(page)) => {
+        Ok(page) => {
             let items: Vec<ApprovalRequestJson> = page.items.iter().map(to_json).collect();
             Json(serde_json::json!({
                 "items": items,
@@ -189,11 +182,7 @@ async fn list_approval_requests(
             }))
             .into_response()
         }
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "list_approval_requests panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -202,7 +191,7 @@ async fn get_approval_request(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -211,15 +200,11 @@ async fn get_approval_request(
         return e.into_response();
     }
 
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || identity.get_approval_request(&realm_id, &id)).await {
-        Ok(Ok(req)) => Json(to_json(&req)).into_response(),
-        Ok(Err(IdentityError::ApprovalRequestNotFound)) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "get_approval_request panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+    let identity = state.identity.clone();
+    match identity.get_approval_request(&realm_id, &id).await {
+        Ok(req) => Json(to_json(&req)).into_response(),
+        Err(IdentityError::ApprovalRequestNotFound) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -229,7 +214,7 @@ async fn approve_approval_request(
     Path(id): Path<String>,
     body: Option<Json<ApproveBody>>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -239,13 +224,9 @@ async fn approve_approval_request(
     }
 
     let ttl = body.and_then(|b| b.capability_ttl_secs);
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || {
-        identity.approve_approval_request(&realm_id, &id, ttl)
-    })
-    .await
-    {
-        Ok(Ok(resp)) => Json(serde_json::json!({
+    let identity = state.identity.clone();
+    match identity.approve_approval_request(&realm_id, &id, ttl).await {
+        Ok(resp) => Json(serde_json::json!({
             "request_id": resp.request_id,
             "status": status_str(&resp.status),
             "capability_token": resp.capability_token.as_ref().map(|t| serde_json::json!({
@@ -254,11 +235,7 @@ async fn approve_approval_request(
             })),
         }))
         .into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "approve_approval_request panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -268,7 +245,7 @@ async fn deny_approval_request(
     Path(id): Path<String>,
     body: Option<Json<DenyBody>>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -278,22 +255,14 @@ async fn deny_approval_request(
     }
 
     let reason = body.and_then(|b| b.0.reason);
-    let identity = Arc::clone(&state.identity);
-    match tokio::task::spawn_blocking(move || {
-        identity.deny_approval_request(&realm_id, &id, reason)
-    })
-    .await
-    {
-        Ok(Ok(resp)) => Json(serde_json::json!({
+    let identity = state.identity.clone();
+    match identity.deny_approval_request(&realm_id, &id, reason).await {
+        Ok(resp) => Json(serde_json::json!({
             "request_id": resp.request_id,
             "status": status_str(&resp.status),
         }))
         .into_response(),
-        Ok(Err(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "deny_approval_request panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 

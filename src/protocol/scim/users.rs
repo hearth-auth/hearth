@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use tracing::Instrument as _;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -137,19 +138,20 @@ fn audit(
     );
 }
 
-fn admin_principal_guard(
+async fn admin_principal_guard(
     state: &AppState,
     auth: &ScimAuth,
     user_id: &UserId,
     refusal: &str,
 ) -> Result<(), Response> {
     check_user_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         user_id,
         &auth.actor_permissions,
     )
+    .await
     .map_err(|e| from_ceiling_error(e, refusal).into_response())
 }
 
@@ -159,12 +161,12 @@ pub async fn create_user(
     base: ScimBase,
     Json(body): Json<ScimUser>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users) {
+    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
     match crate::identity::user_create_gate()
-        .run(move || create_user_admitted(&state, &auth, &base, &body))
+        .admitted(create_user_admitted(&state, &auth, &base, &body))
         .await
     {
         Ok(resp) => resp,
@@ -187,104 +189,111 @@ pub async fn create_user(
     }
 }
 
-fn create_user_admitted(
+async fn create_user_admitted(
     state: &AppState,
     auth: &ScimAuth,
     base: &ScimBase,
     body: &ScimUser,
 ) -> Response {
-    let _span = tracing::info_span!(
+    let span = tracing::info_span!(
         "hearth.scim.users.create",
         "hearth.realm_id" = %auth.realm_id,
         "hearth.scim.resource_type" = "User",
-    )
-    .entered();
-
-    if let Some(ext) = &body.external_id {
-        match state
-            .identity
-            .find_user_by_scim_external_id(&auth.realm_id, ext)
-        {
-            Ok(Some(_)) => {
-                return ScimError::uniqueness("externalId already provisioned").into_response();
+    );
+    async {
+        if let Some(ext) = &body.external_id {
+            match state
+                .identity
+                .find_user_by_scim_external_id(&auth.realm_id, ext)
+                .await
+            {
+                Ok(Some(_)) => {
+                    return ScimError::uniqueness("externalId already provisioned").into_response();
+                }
+                Ok(None) => {}
+                Err(e) => return from_identity_error(&e).into_response(),
             }
-            Ok(None) => {}
+        }
+
+        let email = primary_email(body);
+        let (first_name, last_name) = match require_name(body) {
+            Ok(v) => v,
+            Err(e) => return e.into_response(),
+        };
+        let display_name = body.display_name.clone().unwrap_or_default();
+
+        let req = CreateUserRequest {
+            email,
+            display_name,
+            first_name,
+            last_name,
+            attributes: Default::default(),
+        };
+
+        let user = match state.identity.create_user(&auth.realm_id, &req).await {
+            Ok(u) => u,
             Err(e) => return from_identity_error(&e).into_response(),
+        };
+
+        if !body.active {
+            let _ = state
+                .identity
+                .update_user(
+                    &auth.realm_id,
+                    user.id(),
+                    &UpdateUserRequest {
+                        status: Some(UserStatus::Disabled),
+                        ..Default::default()
+                    },
+                )
+                .await;
         }
-    }
 
-    let email = primary_email(body);
-    let (first_name, last_name) = match require_name(body) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let display_name = body.display_name.clone().unwrap_or_default();
+        if let Some(ext) = &body.external_id {
+            if let Err(e) = state
+                .identity
+                .set_scim_external_id(&auth.realm_id, user.id(), ext)
+                .await
+            {
+                return from_identity_error(&e).into_response();
+            }
+        }
 
-    let req = CreateUserRequest {
-        email,
-        display_name,
-        first_name,
-        last_name,
-        attributes: Default::default(),
-    };
-
-    let user = match state.identity.create_user(&auth.realm_id, &req) {
-        Ok(u) => u,
-        Err(e) => return from_identity_error(&e).into_response(),
-    };
-
-    if !body.active {
-        let _ = state.identity.update_user(
-            &auth.realm_id,
-            user.id(),
-            &UpdateUserRequest {
-                status: Some(UserStatus::Disabled),
-                ..Default::default()
-            },
-        );
-    }
-
-    if let Some(ext) = &body.external_id {
-        if let Err(e) = state
+        let refreshed = state
             .identity
-            .set_scim_external_id(&auth.realm_id, user.id(), ext)
-        {
-            return from_identity_error(&e).into_response();
+            .get_user(&auth.realm_id, user.id())
+            .ok()
+            .flatten()
+            .unwrap_or(user.clone());
+
+        audit(
+            state,
+            &auth.realm_id,
+            &auth.actor,
+            AuditAction::ScimUserCreated,
+            refreshed.id(),
+            body.external_id.as_deref(),
+        );
+
+        let scim = user_to_scim(&refreshed, body.external_id.clone(), base);
+        let mut resp = (StatusCode::CREATED, Json(scim.clone())).into_response();
+        if let Ok(location) = HeaderValue::from_str(&user_location(base, &refreshed)) {
+            resp.headers_mut()
+                .insert(axum::http::header::LOCATION, location);
         }
-    }
-
-    let refreshed = state
-        .identity
-        .get_user(&auth.realm_id, user.id())
-        .ok()
-        .flatten()
-        .unwrap_or(user.clone());
-
-    audit(
-        state,
-        &auth.realm_id,
-        &auth.actor,
-        AuditAction::ScimUserCreated,
-        refreshed.id(),
-        body.external_id.as_deref(),
-    );
-
-    let scim = user_to_scim(&refreshed, body.external_id.clone(), base);
-    let mut resp = (StatusCode::CREATED, Json(scim.clone())).into_response();
-    if let Ok(location) = HeaderValue::from_str(&user_location(base, &refreshed)) {
-        resp.headers_mut()
-            .insert(axum::http::header::LOCATION, location);
-    }
-    if let Some(m) = &scim.meta {
-        if let Ok(v) = HeaderValue::from_str(&m.version) {
-            resp.headers_mut().insert(axum::http::header::ETAG, v);
+        if let Some(m) = &scim.meta {
+            if let Ok(v) = HeaderValue::from_str(&m.version) {
+                resp.headers_mut().insert(axum::http::header::ETAG, v);
+            }
         }
+        resp.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/scim+json"),
+        );
+        resp
     }
-    resp.headers_mut().insert(
-        axum::http::header::CONTENT_TYPE,
-        HeaderValue::from_static("application/scim+json"),
-    );
-    resp
+    .instrument(span)
+    .await
 }
 
 pub async fn get_user(
@@ -293,35 +302,39 @@ pub async fn get_user(
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users) {
+    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    let _span = tracing::info_span!(
+    let span = tracing::info_span!(
         "hearth.scim.users.get",
         "hearth.realm_id" = %auth.realm_id,
         "hearth.scim.resource_type" = "User",
         "enduser.id" = %id,
-    )
-    .entered();
-    let Ok(uuid) = id.parse::<uuid::Uuid>() else {
-        return ScimError::not_found("user not found").into_response();
-    };
-    let user_id = UserId::new(uuid);
-    match state.identity.get_user(&auth.realm_id, &user_id) {
-        Ok(Some(user)) => {
-            let ext = state
-                .identity
-                .get_scim_external_id(&auth.realm_id, &user_id)
-                .ok()
-                .flatten();
-            let version = user_version(&user);
-            let scim = user_to_scim(&user, ext, &base);
-            resource_response(&scim, &version)
+    );
+    async {
+        let Ok(uuid) = id.parse::<uuid::Uuid>() else {
+            return ScimError::not_found("user not found").into_response();
+        };
+        let user_id = UserId::new(uuid);
+        match state.identity.get_user(&auth.realm_id, &user_id) {
+            Ok(Some(user)) => {
+                let ext = state
+                    .identity
+                    .get_scim_external_id(&auth.realm_id, &user_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let version = user_version(&user);
+                let scim = user_to_scim(&user, ext, &base);
+                resource_response(&scim, &version)
+            }
+            Ok(None) => ScimError::not_found("user not found").into_response(),
+            Err(e) => from_identity_error(&e).into_response(),
         }
-        Ok(None) => ScimError::not_found("user not found").into_response(),
-        Err(e) => from_identity_error(&e).into_response(),
     }
+    .instrument(span)
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -340,7 +353,7 @@ pub async fn list_users(
     base: ScimBase,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users) {
+    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -362,20 +375,20 @@ pub async fn list_users(
         let page = match state
             .identity
             .list_users_at_position(&auth.realm_id, position, limit)
+            .await
         {
             Ok(p) => p,
             Err(e) => return from_identity_error(&e).into_response(),
         };
-        let resources: Vec<ScimUser> = page
-            .items
-            .iter()
-            .map(|user| scim_user_with_external_id(&state, &auth.realm_id, user, &base))
-            .collect();
+        let mut resources: Vec<ScimUser> = Vec::with_capacity(page.items.len());
+        for user in &page.items {
+            resources.push(scim_user_with_external_id(&state, &auth.realm_id, user, &base).await);
+        }
         let total = usize::try_from(page.total).unwrap_or(usize::MAX);
         return Json(ListResponse::new(total, start, resources)).into_response();
     };
 
-    let matches = match filtered_users(&state, &auth.realm_id, &expr, &base) {
+    let matches = match filtered_users(&state, &auth.realm_id, &expr, &base).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -384,7 +397,7 @@ pub async fn list_users(
     Json(ListResponse::new(total, start, slice)).into_response()
 }
 
-fn scim_user_with_external_id(
+async fn scim_user_with_external_id(
     state: &AppState,
     realm_id: &RealmId,
     user: &User,
@@ -393,6 +406,7 @@ fn scim_user_with_external_id(
     let ext = state
         .identity
         .get_scim_external_id(realm_id, user.id())
+        .await
         .ok()
         .flatten();
     user_to_scim(user, ext, base)
@@ -419,7 +433,7 @@ fn indexed_eq(expr: &FilterExpr) -> Option<IndexedEq<'_>> {
     }
 }
 
-fn indexed_user(
+async fn indexed_user(
     state: &AppState,
     realm_id: &RealmId,
     eq: &IndexedEq<'_>,
@@ -429,9 +443,12 @@ fn indexed_user(
             Err(crate::identity::IdentityError::InvalidInput { .. }) => Ok(None),
             other => other,
         },
-        IndexedEq::ExternalId(external_id) => state
-            .identity
-            .find_user_by_scim_external_id(realm_id, external_id),
+        IndexedEq::ExternalId(external_id) => {
+            state
+                .identity
+                .find_user_by_scim_external_id(realm_id, external_id)
+                .await
+        }
         IndexedEq::Id(id) => match uuid::Uuid::parse_str(id) {
             Ok(uuid) => state.identity.get_user(realm_id, &UserId::new(uuid)),
             Err(_) => Ok(None),
@@ -439,26 +456,31 @@ fn indexed_user(
     }
 }
 
-fn filtered_users(
+async fn filtered_users(
     state: &AppState,
     realm_id: &RealmId,
     expr: &FilterExpr,
     base: &ScimBase,
 ) -> Result<Vec<ScimUser>, ScimError> {
-    let keep = |user: &User| {
-        let scim = scim_user_with_external_id(state, realm_id, user, base);
-        filter::matches_user(expr, &scim).then_some(scim)
-    };
-
     if let Some(eq) = indexed_eq(expr) {
-        let user = indexed_user(state, realm_id, &eq).map_err(|e| from_identity_error(&e))?;
-        return Ok(user.as_ref().and_then(keep).into_iter().collect());
+        let user = indexed_user(state, realm_id, &eq)
+            .await
+            .map_err(|e| from_identity_error(&e))?;
+        let mut matches = Vec::new();
+        if let Some(user) = user {
+            let scim = scim_user_with_external_id(state, realm_id, &user, base).await;
+            if filter::matches_user(expr, &scim) {
+                matches.push(scim);
+            }
+        }
+        return Ok(matches);
     }
 
     let scan_limit = u64::try_from(SCIM_FILTER_SCAN_LIMIT).unwrap_or(u64::MAX);
     let realm_users = state
         .identity
         .list_users_at_position(realm_id, 0, 0)
+        .await
         .map_err(|e| from_identity_error(&e))?
         .total;
     if realm_users > scan_limit {
@@ -478,12 +500,18 @@ fn filtered_users(
         let page = state
             .identity
             .list_users_at_position(realm_id, position, crate::core::MAX_PAGE_LIMIT)
+            .await
             .map_err(|e| from_identity_error(&e))?;
         if page.items.is_empty() {
             break;
         }
         position = position.saturating_add(page.items.len() as u64);
-        matches.extend(page.items.iter().filter_map(keep));
+        for user in &page.items {
+            let scim = scim_user_with_external_id(state, realm_id, user, base).await;
+            if filter::matches_user(expr, &scim) {
+                matches.push(scim);
+            }
+        }
     }
     Ok(matches)
 }
@@ -495,7 +523,7 @@ pub async fn replace_user(
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     Json(body): Json<ScimUser>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users) {
+    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -519,7 +547,9 @@ pub async fn replace_user(
         &auth,
         &user_id,
         "the caller may not replace a principal holding admin permissions it lacks",
-    ) {
+    )
+    .await
+    {
         return resp;
     }
 
@@ -545,7 +575,11 @@ pub async fn replace_user(
         email_otp_enabled: None,
     };
 
-    let user = match state.identity.update_user(&auth.realm_id, &user_id, &req) {
+    let user = match state
+        .identity
+        .update_user(&auth.realm_id, &user_id, &req)
+        .await
+    {
         Ok(u) => u,
         Err(e) => return from_identity_error(&e).into_response(),
     };
@@ -555,6 +589,7 @@ pub async fn replace_user(
             if let Err(e) = state
                 .identity
                 .set_scim_external_id(&auth.realm_id, &user_id, ext)
+                .await
             {
                 return from_identity_error(&e).into_response();
             }
@@ -562,7 +597,8 @@ pub async fn replace_user(
         _ => {
             let _ = state
                 .identity
-                .clear_scim_external_id(&auth.realm_id, &user_id);
+                .clear_scim_external_id(&auth.realm_id, &user_id)
+                .await;
         }
     }
 
@@ -584,6 +620,7 @@ pub async fn replace_user(
     let ext = state
         .identity
         .get_scim_external_id(&auth.realm_id, &user_id)
+        .await
         .ok()
         .flatten();
     let version = user_version(&refreshed);
@@ -599,7 +636,7 @@ pub async fn patch_user(
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     Json(body): Json<PatchRequest>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users) {
+    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -629,13 +666,16 @@ pub async fn patch_user(
         &auth,
         &user_id,
         "the caller may not patch a principal holding admin permissions it lacks",
-    ) {
+    )
+    .await
+    {
         return resp;
     }
 
     let current_ext = state
         .identity
         .get_scim_external_id(&auth.realm_id, &user_id)
+        .await
         .ok()
         .flatten();
 
@@ -692,7 +732,11 @@ pub async fn patch_user(
         ..req
     };
 
-    if let Err(e) = state.identity.update_user(&auth.realm_id, &user_id, &req) {
+    if let Err(e) = state
+        .identity
+        .update_user(&auth.realm_id, &user_id, &req)
+        .await
+    {
         return from_identity_error(&e).into_response();
     }
 
@@ -702,6 +746,7 @@ pub async fn patch_user(
                 if let Err(e) = state
                     .identity
                     .set_scim_external_id(&auth.realm_id, &user_id, ext)
+                    .await
                 {
                     return from_identity_error(&e).into_response();
                 }
@@ -709,7 +754,8 @@ pub async fn patch_user(
             _ => {
                 let _ = state
                     .identity
-                    .clear_scim_external_id(&auth.realm_id, &user_id);
+                    .clear_scim_external_id(&auth.realm_id, &user_id)
+                    .await;
             }
         }
     }
@@ -732,6 +778,7 @@ pub async fn patch_user(
     let ext = state
         .identity
         .get_scim_external_id(&auth.realm_id, &user_id)
+        .await
         .ok()
         .flatten();
     let version = user_version(&refreshed);
@@ -744,7 +791,7 @@ pub async fn delete_user(
     headers: HeaderMap,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users) {
+    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -770,11 +817,13 @@ pub async fn delete_user(
         &auth,
         &user_id,
         "the caller may not delete a principal holding admin permissions it lacks",
-    ) {
+    )
+    .await
+    {
         return resp;
     }
 
-    match state.identity.delete_user(&auth.realm_id, &user_id) {
+    match state.identity.delete_user(&auth.realm_id, &user_id).await {
         Ok(()) => {
             audit(
                 &state,

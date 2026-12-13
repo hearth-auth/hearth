@@ -118,7 +118,7 @@ fn nothing_to_register() -> Response {
         .into_response()
 }
 
-fn pending_passkey_user(
+async fn pending_passkey_user(
     state: &Arc<WebState>,
     headers: &HeaderMap,
 ) -> Result<
@@ -137,7 +137,7 @@ fn pending_passkey_user(
     if !header_token_ok(state, headers) {
         return Err(forbidden());
     }
-    let (realm, claims) = validated_ra_session(state, headers)?;
+    let (realm, claims) = validated_ra_session(state, headers).await?;
     if !claims.pending_actions.contains(&RequiredAction::EnrollMfa) {
         return Err(nothing_to_register());
     }
@@ -145,7 +145,7 @@ fn pending_passkey_user(
         return Err(handlers_common::server_error());
     };
     let user_id = UserId::new(user_uuid);
-    match enroll_mfa_status(state, &realm, &user_id) {
+    match enroll_mfa_status(state, &realm, &user_id).await {
         Ok(EnrollMfaStatus::NeedsPasskey) => Ok((realm, claims, user_id)),
         Ok(_) => Err(nothing_to_register()),
         Err(()) => Err(handlers_common::server_error()),
@@ -153,7 +153,7 @@ fn pending_passkey_user(
 }
 
 pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    let (realm, _claims, user_id) = match pending_passkey_user(&state, &headers) {
+    let (realm, _claims, user_id) = match pending_passkey_user(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -161,6 +161,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
     let resident_key = state
         .identity
         .get_realm(&realm)
+        .await
         .ok()
         .flatten()
         .and_then(|r| r.config().webauthn_resident_key.clone())
@@ -175,6 +176,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
     let challenge = match state
         .identity
         .start_webauthn_registration(&realm, &user_id, &options)
+        .await
     {
         Ok(c) => c,
         Err(e) => {
@@ -206,7 +208,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
         },
         "attestation": "none",
     });
-    handlers_common::add_registration_extensions(&state, &realm, &mut body);
+    handlers_common::add_registration_extensions(&state, &realm, &mut body).await;
     // INVARIANT: `pending_passkey_user` proved the RA cookie is present.
     let ra_token = read_ra_cookie(&headers).unwrap_or_default();
     let secure = state.is_secure_request(&headers);
@@ -236,7 +238,7 @@ pub async fn passkey_complete(
     headers: HeaderMap,
     Json(body): Json<PasskeyRegistrationBody>,
 ) -> Response {
-    let (realm, mut claims, user_id) = match pending_passkey_user(&state, &headers) {
+    let (realm, mut claims, user_id) = match pending_passkey_user(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -268,20 +270,24 @@ pub async fn passkey_complete(
     }
 
     let (origin, _rp_id) = origin_and_rp_id(&state, &headers);
-    if let Err(e) = state.identity.complete_webauthn_registration_user_verified(
-        &realm,
-        &user_id,
-        &client_data_json,
-        &attestation_object,
-        &origin,
-        true,
-        &body.client_extension_results,
-    ) {
+    if let Err(e) = state
+        .identity
+        .complete_webauthn_registration_user_verified(
+            &realm,
+            &user_id,
+            &client_data_json,
+            &attestation_object,
+            &origin,
+            true,
+            &body.client_extension_results,
+        )
+        .await
+    {
         tracing::warn!(error = %e, "ra passkey_complete: registration refused");
         return (StatusCode::BAD_REQUEST, "Registration failed").into_response();
     }
 
-    clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa);
+    clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),
@@ -304,7 +310,8 @@ pub async fn passkey_complete(
         &client_context(&state, &headers, peer_addr),
         secure,
         now,
-    );
+    )
+    .await;
     as_json_continuation(&next, secure)
 }
 

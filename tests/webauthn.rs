@@ -103,7 +103,7 @@ async fn webauthn_full_lifecycle() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &auth_cdj,
                 authenticator_data: &auth_data,
@@ -174,7 +174,7 @@ async fn webauthn_credential_management() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &auth1.credential_id,
                 client_data_json: &acdj,
                 authenticator_data: &aad,
@@ -254,7 +254,7 @@ async fn webauthn_credential_management() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &auth2.credential_id,
                 client_data_json: &acdj2,
                 authenticator_data: &aad2,
@@ -396,7 +396,7 @@ async fn webauthn_counter_replay_rejected() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &auth_cdj1,
                 authenticator_data: &auth_data1,
@@ -423,7 +423,7 @@ async fn webauthn_counter_replay_rejected() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &auth_cdj2,
                 authenticator_data: &auth_data2,
@@ -497,7 +497,7 @@ async fn webauthn_rp_id_mismatch_rejected() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &cdj,
                 authenticator_data: &evil_auth_data,
@@ -572,7 +572,7 @@ async fn webauthn_tampered_client_data_json_rejected() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &tampered_cdj,
                 authenticator_data: &auth_data,
@@ -700,7 +700,7 @@ async fn webauthn_discoverable_userhandle_spoofing_rejected() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &attacker_authenticator.credential_id,
                 client_data_json: &auth_cdj,
                 authenticator_data: &auth_data,
@@ -805,7 +805,7 @@ async fn realm_requiring_user_verification_refuses_an_unverified_assertion() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &cdj,
                 authenticator_data: &auth_data,
@@ -856,7 +856,7 @@ async fn realm_requiring_user_verification_accepts_a_verified_assertion() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &cdj,
                 authenticator_data: &auth_data,
@@ -1311,7 +1311,7 @@ async fn authentication_challenge_minted_in_realm_a_is_refused_in_realm_b() {
         .identity()
         .complete_webauthn_authentication(
             &realm_b,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &cdj,
                 authenticator_data: &auth_data,
@@ -1385,7 +1385,7 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &auth_cdj,
                 authenticator_data: &auth_data,
@@ -1420,7 +1420,7 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &ok_cdj,
                 authenticator_data: &ok_auth_data,

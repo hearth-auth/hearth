@@ -13,7 +13,7 @@ use crate::audit::AuditEngine;
 use crate::config::{Config, EnvVarWarning};
 use crate::core::RealmId;
 use crate::identity::onboarding::OnboardingService;
-use crate::identity::{EmailService, IdentityEngine};
+use crate::identity::{EmailService, IdentityFacade};
 use crate::rbac::RbacEngine;
 
 pub mod account;
@@ -51,7 +51,7 @@ pub const DEFAULT_LOGO_URL: &str = "/ui/static/img/hearth-wide-web.svg";
 
 #[derive(Clone)]
 pub struct WebState {
-    pub identity: Arc<dyn IdentityEngine>,
+    pub identity: IdentityFacade,
     pub rbac: Arc<dyn RbacEngine>,
     pub audit: Arc<dyn AuditEngine>,
     pub clock: Arc<dyn crate::core::Clock>,
@@ -119,7 +119,7 @@ impl WebState {
 
     #[must_use]
     pub fn new(
-        identity: Arc<dyn IdentityEngine>,
+        identity: impl Into<IdentityFacade>,
         rbac: Arc<dyn RbacEngine>,
         audit: Arc<dyn AuditEngine>,
         onboarding: Arc<OnboardingService>,
@@ -128,7 +128,7 @@ impl WebState {
         clock: Arc<dyn crate::core::Clock>,
     ) -> Self {
         Self {
-            identity,
+            identity: identity.into(),
             rbac,
             audit,
             clock,

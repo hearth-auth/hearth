@@ -111,10 +111,12 @@ pub async fn authorize_get_scoped(
     let session = match session {
         Ok(session) => session,
         Err(to_sign_in) => {
-            return refuse_silent_without_session(&state, &realm_name, &q).unwrap_or(to_sign_in);
+            return refuse_silent_without_session(&state, &realm_name, &q)
+                .await
+                .unwrap_or(to_sign_in);
         }
     };
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name) else {
+    let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
         return handlers_common::not_found("Realm not found");
     };
     if realm.id() != &session.realm_id {
@@ -131,7 +133,7 @@ pub async fn authorize_get_scoped(
     .await
 }
 
-fn refuse_silent_without_session(
+async fn refuse_silent_without_session(
     state: &Arc<WebState>,
     realm_name: &str,
     q: &AuthorizeQuery,
@@ -139,10 +141,10 @@ fn refuse_silent_without_session(
     if q.prompt != "none" || q.request.is_some() || q.request_uri.is_some() {
         return None;
     }
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(realm_name) else {
+    let Ok(Some(realm)) = state.identity.get_realm_by_name(realm_name).await else {
         return None;
     };
-    let params = match authorize_params(state, realm.id(), q) {
+    let params = match authorize_params(state, realm.id(), q).await {
         Ok(params) => params,
         Err(refusal) => return Some(refusal),
     };
@@ -151,13 +153,16 @@ fn refuse_silent_without_session(
         state: &params.state,
         response_mode: params.response_mode.as_ref(),
     };
-    Some(authorization_error_redirect(
-        state,
-        realm.id(),
-        &error_return,
-        "login_required",
-        "the user is not signed in",
-    ))
+    Some(
+        authorization_error_redirect(
+            state,
+            realm.id(),
+            &error_return,
+            "login_required",
+            "the user is not signed in",
+        )
+        .await,
+    )
 }
 
 #[allow(clippy::unused_async)]
@@ -170,7 +175,7 @@ async fn authorize_get_impl(
     headers: &axum::http::HeaderMap,
 ) -> Response {
     let now = state.clock.now();
-    let mut params = match authorize_params(state, realm, q) {
+    let mut params = match authorize_params(state, realm, q).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -184,7 +189,7 @@ async fn authorize_get_impl(
     };
     let Ok(freshness) = super::reauthentication::SignInFreshness::parse(&params.prompt, max_age)
     else {
-        return super::reauthentication::invalid_max_age(state, realm, &params);
+        return super::reauthentication::invalid_max_age(state, realm, &params).await;
     };
     if let Some(resp) = super::reauthentication::reauthentication_gate(
         state,
@@ -194,10 +199,13 @@ async fn authorize_get_impl(
         freshness,
         raw_query.unwrap_or_default(),
         now,
-    ) {
+    )
+    .await
+    {
         return resp;
     }
-    if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params) {
+    if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params).await
+    {
         return refusal;
     }
     run_authorize_gates(
@@ -210,22 +218,23 @@ async fn authorize_get_impl(
         state.is_secure_request(headers),
         now,
     )
+    .await
 }
 
-fn authorize_params(
+async fn authorize_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     q: &AuthorizeQuery,
 ) -> Result<AuthorizeParams, Response> {
     if let Some(ref request_uri) = q.request_uri {
-        return par_params(state, realm, q, request_uri);
+        return par_params(state, realm, q, request_uri).await;
     }
 
     let Ok(client_uuid) = uuid::Uuid::parse_str(&q.client_id) else {
         return Err(handlers_common::bad_request("invalid client_id"));
     };
     let client_id = ClientId::new(client_uuid);
-    let client = match state.identity.get_client(realm, &client_id) {
+    let client = match state.identity.get_client(realm, &client_id).await {
         Ok(Some(c)) => c,
         Ok(None) => return Err(handlers_common::bad_request("unknown client")),
         Err(e) => {
@@ -235,12 +244,12 @@ fn authorize_params(
     };
 
     if let Some(ref request_jwt) = q.request {
-        return jar_params(state, realm, &client, q, request_jwt);
+        return jar_params(state, realm, &client, q, request_jwt).await;
     }
-    plain_params(state, realm, &client, q)
+    plain_params(state, realm, &client, q).await
 }
 
-fn plain_params(
+async fn plain_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     client: &crate::identity::OAuthClient,
@@ -270,7 +279,8 @@ fn plain_params(
             },
             "invalid_request",
             "unsupported_response_mode",
-        ));
+        )
+        .await);
     };
     let error_return = ErrorReturn {
         redirect_uri: &q.redirect_uri,
@@ -285,7 +295,8 @@ fn plain_params(
             &error_return,
             "invalid_request",
             "unsupported code_challenge_method",
-        ));
+        )
+        .await);
     };
 
     if q.code_challenge.is_empty() && (client.pkce_required() || code_challenge_method.is_some()) {
@@ -295,12 +306,13 @@ fn plain_params(
             &error_return,
             "invalid_request",
             "PKCE is required: send code_challenge with code_challenge_method=S256",
-        ));
+        )
+        .await);
     }
 
     let resource = match q.resource.as_deref().filter(|r| !r.is_empty()) {
         None => None,
-        Some(r) => match state.identity.canonical_protected_resource(realm, r) {
+        Some(r) => match state.identity.canonical_protected_resource(realm, r).await {
             Ok(canonical) => Some(canonical),
             Err(IdentityError::InvalidTarget { .. }) => {
                 return Err(authorization_error_redirect(
@@ -309,7 +321,8 @@ fn plain_params(
                     &error_return,
                     "invalid_target",
                     "resource is not a registered protected resource",
-                ));
+                )
+                .await);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "authorize_get: resource lookup failed");
@@ -336,13 +349,13 @@ fn plain_params(
     })
 }
 
-fn par_params(
+async fn par_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     q: &AuthorizeQuery,
     request_uri: &str,
 ) -> Result<AuthorizeParams, Response> {
-    let stored = match state.identity.consume_par(realm, request_uri) {
+    let stored = match state.identity.consume_par(realm, request_uri).await {
         Ok(s) => s,
         Err(IdentityError::InvalidPushedAuthorizationRequest) => {
             return Err(handlers_common::bad_request(
@@ -372,7 +385,7 @@ fn par_params(
 
     let resource = match stored.resource.as_deref() {
         None => None,
-        Some(r) => Some(registered_resource_or_refusal(state, realm, r)?),
+        Some(r) => Some(registered_resource_or_refusal(state, realm, r).await?),
     };
 
     Ok(AuthorizeParams {
@@ -426,7 +439,7 @@ pub async fn consent_page(
         return handlers_common::bad_request("consent ticket invalid");
     };
 
-    let pending = match peek_pending(&state, &session.realm_id, &ticket) {
+    let pending = match peek_pending(&state, &session.realm_id, &ticket).await {
         Ok(p) => p,
         Err(PeekErr::NotFound | PeekErr::Expired) => {
             return handlers_common::bad_request("consent ticket invalid")
@@ -445,6 +458,7 @@ pub async fn consent_page(
     let client = match state
         .identity
         .get_client(&session.realm_id, &pending.client_id)
+        .await
     {
         Ok(Some(c)) => c,
         Ok(None) => return handlers_common::bad_request("unknown client"),
@@ -456,6 +470,7 @@ pub async fn consent_page(
     let existing = state
         .identity
         .get_consent(&session.realm_id, &key)
+        .await
         .ok()
         .flatten();
 
@@ -552,6 +567,7 @@ pub async fn consent_submit(
     let pending = match state
         .identity
         .take_pending_authorization(&session.realm_id, &form.ticket)
+        .await
     {
         Ok(p) => p,
         Err(IdentityError::ConsentTicketNotFound | IdentityError::ConsentTicketExpired) => {
@@ -598,7 +614,8 @@ pub async fn consent_submit(
                     },
                     "invalid_request",
                     "unsupported_response_mode",
-                );
+                )
+                .await;
                 append_cookie(&mut err_response, &clear_cookie);
                 return err_response;
             };
@@ -618,19 +635,28 @@ pub async fn consent_submit(
                 sign_in: session.sign_in,
                 session_id: Some(session.session_id.clone()),
             };
-            if let Some(mut refusal) =
-                super::authorize_gate::mfa_use_gate(&state, &session.realm_id, &session, &params)
-                    .or_else(|| {
-                        super::required_action::required_action_intercept(
-                            &state,
-                            &session.realm_id,
-                            &session.user_id,
-                            &params,
-                            state.is_secure_request(&headers),
-                            state.clock.now(),
-                        )
-                    })
+            let refusal = match super::authorize_gate::mfa_use_gate(
+                &state,
+                &session.realm_id,
+                &session,
+                &params,
+            )
+            .await
             {
+                Some(refusal) => Some(refusal),
+                None => {
+                    super::required_action::required_action_intercept(
+                        &state,
+                        &session.realm_id,
+                        &session.user_id,
+                        &params,
+                        state.is_secure_request(&headers),
+                        state.clock.now(),
+                    )
+                    .await
+                }
+            };
+            if let Some(mut refusal) = refusal {
                 append_cookie(&mut refusal, &clear_cookie);
                 return refusal;
             }
@@ -643,7 +669,11 @@ pub async fn consent_submit(
                 scopes: approved.clone(),
                 via: crate::identity::ConsentSurface::Web,
             };
-            if let Err(e) = state.identity.grant_consent(&session.realm_id, &grant) {
+            if let Err(e) = state
+                .identity
+                .grant_consent(&session.realm_id, &grant)
+                .await
+            {
                 tracing::warn!(error = %e, "grant_consent failed");
                 return handlers_common::server_error();
             }
@@ -655,7 +685,8 @@ pub async fn consent_submit(
                 &params,
                 &params.scope,
                 pending.amr_values.clone(),
-            );
+            )
+            .await;
             append_cookie(&mut response, &clear_cookie);
             response
         }
@@ -680,7 +711,8 @@ pub async fn consent_submit(
                 },
                 "access_denied",
                 "user denied authorization",
-            );
+            )
+            .await;
             append_cookie(&mut response, &clear_cookie);
             response
         }
@@ -747,7 +779,7 @@ enum PeekErr {
     Storage,
 }
 
-fn peek_pending(
+async fn peek_pending(
     state: &Arc<WebState>,
     realm: &RealmId,
     ticket: &str,
@@ -755,6 +787,7 @@ fn peek_pending(
     state
         .identity
         .get_pending_authorization(realm, ticket)
+        .await
         .map_err(|e| match e {
             IdentityError::ConsentTicketNotFound => PeekErr::NotFound,
             IdentityError::ConsentTicketExpired => PeekErr::Expired,
@@ -763,7 +796,7 @@ fn peek_pending(
         .and_then(|opt| opt.ok_or(PeekErr::NotFound))
 }
 
-fn jar_params(
+async fn jar_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     client: &crate::identity::OAuthClient,
@@ -771,7 +804,11 @@ fn jar_params(
     request_jwt: &str,
 ) -> Result<AuthorizeParams, Response> {
     let client_id = client.client_id();
-    let jar = match state.identity.verify_jar(realm, client_id, request_jwt) {
+    let jar = match state
+        .identity
+        .verify_jar(realm, client_id, request_jwt)
+        .await
+    {
         Ok(jar) => jar,
         Err(e) => {
             tracing::warn!(error = %e, "authorize_get(JAR): request object rejected");
@@ -815,7 +852,7 @@ fn jar_params(
     };
     let resource = match jar.resource.as_deref() {
         None => None,
-        Some(r) => Some(registered_resource_or_refusal(state, realm, r)?),
+        Some(r) => Some(registered_resource_or_refusal(state, realm, r).await?),
     };
 
     Ok(AuthorizeParams {
@@ -839,12 +876,16 @@ fn jar_params(
     })
 }
 
-fn registered_resource_or_refusal(
+async fn registered_resource_or_refusal(
     state: &Arc<WebState>,
     realm: &RealmId,
     resource: &str,
 ) -> Result<String, Response> {
-    match state.identity.canonical_protected_resource(realm, resource) {
+    match state
+        .identity
+        .canonical_protected_resource(realm, resource)
+        .await
+    {
         Ok(canonical) => Ok(canonical),
         Err(IdentityError::InvalidTarget { .. }) => Err(handlers_common::bad_request(
             "invalid_target: resource is not a registered protected resource",
@@ -886,7 +927,7 @@ pub(super) struct ErrorReturn<'a> {
     pub response_mode: Option<&'a ResponseMode>,
 }
 
-pub(super) fn authorization_error_redirect(
+pub(super) async fn authorization_error_redirect(
     state: &Arc<WebState>,
     realm: &RealmId,
     to: &ErrorReturn<'_>,
@@ -899,7 +940,7 @@ pub(super) fn authorization_error_redirect(
     } else {
         append_query
     };
-    let iss = match state.identity.realm_oidc_discovery(realm) {
+    let iss = match state.identity.realm_oidc_discovery(realm).await {
         Ok(doc) if doc.authorization_response_iss_parameter_supported => doc.issuer,
         Ok(_) => String::new(),
         Err(e) => {

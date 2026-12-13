@@ -3,6 +3,7 @@ mod error;
 mod export;
 mod import;
 pub mod marker;
+mod online;
 pub mod passphrase;
 mod progress;
 mod signature;
@@ -15,6 +16,10 @@ pub use error::BackupError;
 pub use export::{unwrap_dek, wrap_dek, BackupExporter, ExportOptions, SnapshotExporter};
 pub use import::{
     BackupImporter, Conflict, EntityCounts, ImportOptions, ImportReport, RestoreMode,
+};
+pub use online::{
+    stream_archive, ExportJob, ExportedArchive, OnlineBackup, RestoreJob, RestoreRefusal,
+    RestoreRefusalKind,
 };
 pub use signature::{
     check_restore_signature, sign_archive, verify_manifest_signature, BackupSigningKey,

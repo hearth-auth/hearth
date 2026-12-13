@@ -67,7 +67,7 @@ pub async fn bind_path_realm(
         return ScimError::internal().into_response();
     };
 
-    let realm = match state.identity.get_realm_by_name(realm_name) {
+    let realm = match state.identity.get_realm_by_name(realm_name).await {
         Ok(Some(realm)) => realm,
         Ok(None) => return ScimError::not_found("realm not found").into_response(),
         Err(e) => {

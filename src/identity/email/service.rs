@@ -82,6 +82,30 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
+    pub async fn send_setup_notification_off_thread(
+        self: &std::sync::Arc<Self>,
+        to: String,
+        url: String,
+    ) -> Result<(), EmailError> {
+        let service = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || service.send_setup_notification(&to, &url))
+            .await
+            .unwrap_or_else(|e| {
+                Err(EmailError::Transport {
+                    reason: format!("the email task did not finish: {e}"),
+                })
+            })
+    }
+
+    pub fn deliver_off_request_path(job: impl FnOnce() + Send + 'static) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(job);
+            }
+            Err(_) => job(),
+        }
+    }
+
     pub fn send_setup_notification(&self, to: &str, url: &str) -> Result<(), EmailError> {
         let branding = self.resolve_branding(None);
         let mut msg = templates::render_setup(url, &branding, self.custom_templates.as_ref())

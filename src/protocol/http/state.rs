@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use super::backchannel_logout::BackchannelLogoutDispatcher;
 use crate::abuse::shaper::RequestShaper;
 use crate::audit::AuditEngine;
 use crate::cluster::ClusterEngine;
 use crate::core::Clock;
-use crate::identity::IdentityEngine;
+use crate::identity::backchannel_logout::BackchannelLogoutDispatcher;
+use crate::identity::IdentityFacade;
 use crate::protocol::admin_auth::{
     AdminRateLimiter, ExportRateLimiter, JwksRateLimiter, TokenRateLimiter,
 };
@@ -13,7 +13,8 @@ use crate::rbac::RbacEngine;
 use crate::webhook::WebhookEngine;
 
 pub struct AppState {
-    pub identity: Arc<dyn IdentityEngine>,
+    pub identity: IdentityFacade,
+    pub backup: crate::backup::OnlineBackup,
     pub rbac: Arc<dyn RbacEngine>,
     pub audit: Arc<dyn AuditEngine>,
     pub clock: Arc<dyn Clock>,
@@ -47,14 +48,18 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        identity: Arc<dyn IdentityEngine>,
+    pub fn new<I>(
+        identity: I,
         rbac: Arc<dyn RbacEngine>,
         audit: Arc<dyn AuditEngine>,
         clock: Arc<dyn Clock>,
-    ) -> Self {
+    ) -> Self
+    where
+        I: Into<IdentityFacade> + Into<crate::backup::OnlineBackup> + Clone,
+    {
         Self {
-            identity,
+            backup: identity.clone().into(),
+            identity: identity.into(),
             rbac,
             audit,
             clock,
@@ -84,14 +89,18 @@ impl AppState {
         }
     }
 
-    pub fn new_dev(
-        identity: Arc<dyn IdentityEngine>,
+    pub fn new_dev<I>(
+        identity: I,
         rbac: Arc<dyn RbacEngine>,
         audit: Arc<dyn AuditEngine>,
         clock: Arc<dyn Clock>,
-    ) -> Self {
+    ) -> Self
+    where
+        I: Into<IdentityFacade> + Into<crate::backup::OnlineBackup> + Clone,
+    {
         Self {
-            identity,
+            backup: identity.clone().into(),
+            identity: identity.into(),
             rbac,
             audit,
             clock,

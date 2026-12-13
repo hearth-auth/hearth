@@ -42,7 +42,7 @@ async fn realm_end_session(
     headers: HeaderMap,
     Query(params): Query<EndSessionParams>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -94,7 +94,7 @@ async fn end_session(
         state: params.state.clone(),
     };
 
-    let result = match state.identity.initiate_logout(&realm_id, &request) {
+    let result = match state.identity.initiate_logout(&realm_id, &request).await {
         Ok(r) => r,
         Err(crate::identity::IdentityError::SessionNotFound) => {
             return (
@@ -219,7 +219,7 @@ struct SvDeltaQuery {
     limit: Option<usize>,
 }
 
-fn may_read_sv_feed(
+async fn may_read_sv_feed(
     state: &AppState,
     realm_id: &crate::core::RealmId,
     claims: &crate::identity::TokenClaims,
@@ -229,10 +229,11 @@ fn may_read_sv_feed(
         .iter()
         .any(|p| p == "hearth.sv_feed" || p == "hearth.admin")
         && crate::protocol::admin_auth::token_client_may_administer(
-            state.identity.as_ref(),
+            &state.identity,
             realm_id,
             claims,
-        )?)
+        )
+        .await?)
 }
 
 async fn oauth_sv_delta_feed(
@@ -255,7 +256,10 @@ async fn oauth_sv_delta_feed(
         Err(r) => return r.into_response(),
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let claims = match validate_user_token_with_dpop(
         &headers,
         &state,
@@ -263,12 +267,14 @@ async fn oauth_sv_delta_feed(
         &token,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
 
-    match may_read_sv_feed(&state, &realm_id, &claims) {
+    match may_read_sv_feed(&state, &realm_id, &claims).await {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -282,42 +288,36 @@ async fn oauth_sv_delta_feed(
 
     let limit = params.limit.unwrap_or(1000).min(5000);
 
-    let result = tokio::task::spawn_blocking({
-        let identity = Arc::clone(&state.identity);
+    let result = {
+        let identity = state.identity.clone();
         let realm_id = realm_id.clone();
         let since = params.since;
-        move || identity.sv_list_deltas(&realm_id, since, limit)
-    })
-    .await;
+        identity.sv_list_deltas(&realm_id, since, limit).await
+    };
 
     match result {
-        Ok(Ok(Some(resp))) => {
+        Ok(Some(resp)) => {
             if resp.deltas.is_empty() {
                 StatusCode::NO_CONTENT.into_response()
             } else {
                 Json(resp).into_response()
             }
         }
-        Ok(Ok(None)) => (
+        Ok(None) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "error": "since is older than retention window; fetch snapshot first"
             })),
         )
             .into_response(),
-        Ok(Err(crate::identity::IdentityError::SessionVersionDisabled)) => (
+        Err(crate::identity::IdentityError::SessionVersionDisabled) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "session versioning disabled for realm"})),
         )
             .into_response(),
-        Ok(Err(e)) => (
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "internal error"})),
         )
             .into_response(),
     }
@@ -342,7 +342,10 @@ async fn oauth_sv_snapshot(
         Err(r) => return r.into_response(),
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let claims = match validate_user_token_with_dpop(
         &headers,
         &state,
@@ -350,12 +353,14 @@ async fn oauth_sv_snapshot(
         &token,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
 
-    match may_read_sv_feed(&state, &realm_id, &claims) {
+    match may_read_sv_feed(&state, &realm_id, &claims).await {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -367,15 +372,14 @@ async fn oauth_sv_snapshot(
         Err(e) => return super::auth::identity_error_to_response(&e).into_response(),
     }
 
-    let result = tokio::task::spawn_blocking({
-        let identity = Arc::clone(&state.identity);
+    let result = {
+        let identity = state.identity.clone();
         let realm_id = realm_id.clone();
-        move || identity.sv_snapshot(&realm_id)
-    })
-    .await;
+        identity.sv_snapshot(&realm_id).await
+    };
 
     match result {
-        Ok(Ok(snapshot)) => {
+        Ok(snapshot) => {
             use flate2::write::GzEncoder;
             use flate2::Compression;
             use std::io::Write;
@@ -417,19 +421,14 @@ async fn oauth_sv_snapshot(
                 .body(axum::body::Body::from(compressed))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
-        Ok(Err(crate::identity::IdentityError::SessionVersionDisabled)) => (
+        Err(crate::identity::IdentityError::SessionVersionDisabled) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "session versioning disabled for realm"})),
         )
             .into_response(),
-        Ok(Err(e)) => (
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "internal error"})),
         )
             .into_response(),
     }

@@ -41,7 +41,7 @@ struct ConsentDelegationsTemplate {
 }
 
 pub async fn delegations_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let rows = load_delegations(&state, &session);
+    let rows = load_delegations(&state, &session).await;
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     render(&ConsentDelegationsTemplate {
         delegations: rows,
@@ -72,6 +72,7 @@ pub async fn revoke_delegation(
     match state
         .identity
         .revoke_delegation_grant(&session.realm_id, &delegation_id, &user_sub)
+        .await
     {
         Ok(()) => Redirect::to("/ui/consent/delegations").into_response(),
         Err(IdentityError::DelegationGrantNotFound) => {
@@ -84,11 +85,12 @@ pub async fn revoke_delegation(
     }
 }
 
-fn load_delegations(state: &Arc<WebState>, session: &UiSession) -> Vec<DelegationRow> {
+async fn load_delegations(state: &Arc<WebState>, session: &UiSession) -> Vec<DelegationRow> {
     let user_sub = session.user_id.to_string();
     state
         .identity
         .list_delegation_grants(&session.realm_id, &user_sub)
+        .await
         .unwrap_or_default()
         .into_iter()
         .map(|e| DelegationRow {

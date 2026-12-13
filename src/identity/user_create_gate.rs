@@ -104,6 +104,14 @@ impl UserCreateGate {
         Ok(UserCreatePermit { _permit: permit })
     }
 
+    pub async fn admitted<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, UserCreateGateError> {
+        let _permit = self.admit().await?;
+        Ok(work.await)
+    }
+
     pub async fn run<F, T>(&self, f: F) -> Result<T, UserCreateGateError>
     where
         F: FnOnce() -> T + Send + 'static,
@@ -156,6 +164,21 @@ mod tests {
             max_queue_wait: Duration::from_millis(wait_ms),
             retry_after: Duration::from_secs(retry_secs),
         }))
+    }
+
+    #[tokio::test]
+    async fn admitted_work_holds_a_permit_and_is_shed_when_the_gate_is_full() {
+        let g = gate(1, 10, 4);
+        let held = g
+            .admitted(async { g.available_permits() })
+            .await
+            .expect("a free permit is admitted");
+        assert_eq!(held, 0);
+        let _permit = g.admit().await.expect("the permit came back");
+        let mut ran = false;
+        let shed = g.admitted(async { ran = true }).await;
+        assert!(matches!(shed, Err(UserCreateGateError::Overloaded { .. })));
+        assert!(!ran);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

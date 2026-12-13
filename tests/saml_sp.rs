@@ -674,7 +674,7 @@ async fn saml_confirm_link_is_reachable_only_when_the_asserted_email_is_trusted(
         .expect("create user");
 
     let service = FederationService::new(
-        h.identity_arc(),
+        &hearth::identity::IdentityFacade::new(h.identity_arc()),
         Arc::new(StubFederationTransport::new()),
         "https://hearth.example/federation/callback".to_string(),
     );

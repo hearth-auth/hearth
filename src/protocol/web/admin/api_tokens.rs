@@ -125,7 +125,7 @@ fn parse_ttl(raw: Option<&str>) -> Result<Duration, String> {
     }
 }
 
-fn form_page(
+async fn form_page(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     status: StatusCode,
@@ -135,10 +135,12 @@ fn form_page(
     let has_totp = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or(false);
     let has_passkey = state
         .identity
         .list_webauthn_credentials(&session.realm_id, &session.user_id)
+        .await
         .is_ok_and(|creds| !creds.is_empty());
     super::templates::render_status(
         &ApiTokenFormTemplate {
@@ -175,6 +177,7 @@ pub async fn admin_api_token_form(
         None,
         OPERATOR_TOKEN_DEFAULT_TTL,
     )
+    .await
 }
 
 async fn check_step_up(
@@ -208,7 +211,8 @@ async fn check_step_up(
                 StatusCode::SERVICE_UNAVAILABLE,
                 Some("Verification is busy. Try again in a few seconds.".to_string()),
                 ttl,
-            );
+            )
+            .await;
             if let Ok(v) = HeaderValue::from_str(&retry_after.as_secs().max(1).to_string()) {
                 resp.headers_mut().insert(header::RETRY_AFTER, v);
             }
@@ -225,7 +229,8 @@ async fn check_step_up(
                         .to_string(),
                 ),
                 ttl,
-            );
+            )
+            .await;
             crate::protocol::step_up::set_retry_after(&mut resp, retry_after);
             return Err(resp);
         }
@@ -244,7 +249,8 @@ async fn check_step_up(
         StatusCode::FORBIDDEN,
         Some(msg.to_string()),
         ttl,
-    ))
+    )
+    .await)
 }
 
 fn issued_page(
@@ -300,6 +306,7 @@ pub async fn admin_api_token_issue(
                 Some(msg),
                 OPERATOR_TOKEN_DEFAULT_TTL,
             )
+            .await
         }
     };
     if let Err(resp) = check_step_up(&state, &session, &headers, &mut form, ttl).await {
@@ -312,15 +319,19 @@ pub async fn admin_api_token_issue(
     match state
         .identity
         .issue_operator_token(&session.user_id, ttl, &issuer)
+        .await
     {
         Ok(token) => issued_page(&state, &session, &token, ttl),
-        Err(IdentityError::Unauthorized) => form_page(
-            &state,
-            &session,
-            StatusCode::FORBIDDEN,
-            Some("Your account's token would not carry hearth.admin.".to_string()),
-            ttl,
-        ),
+        Err(IdentityError::Unauthorized) => {
+            form_page(
+                &state,
+                &session,
+                StatusCode::FORBIDDEN,
+                Some("Your account's token would not carry hearth.admin.".to_string()),
+                ttl,
+            )
+            .await
+        }
         Err(e) => {
             tracing::warn!(error = %e, "operator token issuance failed");
             super::handlers_common::server_error()

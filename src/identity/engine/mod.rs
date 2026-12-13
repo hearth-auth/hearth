@@ -8401,7 +8401,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     fn complete_webauthn_authentication(
         &self,
         realm_id: &RealmId,
-        params: &CompleteAuthenticationParams<'_>,
+        params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError> {
         let credential_id = params.credential_id;
         let client_data_json = params.client_data_json;

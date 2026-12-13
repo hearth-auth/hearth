@@ -137,11 +137,11 @@ fn rig_with_proof(mfa_proof: MfaProof) -> Rig {
 }
 
 impl Rig {
-    fn start(&self) -> (ClientId, String, String) {
-        self.start_for(None)
+    async fn start(&self) -> (ClientId, String, String) {
+        self.start_for(None).await
     }
 
-    fn start_for(&self, mfa_required: Option<bool>) -> (ClientId, String, String) {
+    async fn start_for(&self, mfa_required: Option<bool>) -> (ClientId, String, String) {
         let client = self
             .state
             .identity
@@ -159,6 +159,7 @@ impl Rig {
                     ..Default::default()
                 },
             )
+            .await
             .expect("register device client");
         let started = self
             .state
@@ -170,6 +171,7 @@ impl Rig {
                     scope: Some("openid profile".into()),
                 },
             )
+            .await
             .expect("device authorize");
         (
             client.client_id().clone(),
@@ -200,10 +202,11 @@ impl Rig {
         (status, location, String::from_utf8_lossy(&body).to_string())
     }
 
-    fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
+    async fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
         self.state
             .identity
             .poll_device_token(&self.realm, device_code, client, None)
+            .await
             .map(|_| ())
     }
 }
@@ -211,7 +214,7 @@ impl Rig {
 #[tokio::test]
 async fn entering_a_device_code_shows_the_client_and_scopes_and_approves_nothing() {
     let rig = rig();
-    let (client, device_code, user_code) = rig.start();
+    let (client, device_code, user_code) = rig.start().await;
 
     let (status, _, html) = rig.post(&format!("user_code={user_code}")).await;
     assert_eq!(
@@ -233,7 +236,7 @@ async fn entering_a_device_code_shows_the_client_and_scopes_and_approves_nothing
     }
     assert!(
         matches!(
-            rig.poll(&client, &device_code),
+            rig.poll(&client, &device_code).await,
             Err(IdentityError::AuthorizationPending)
         ),
         "the device must not be approved before the user confirms"
@@ -243,7 +246,7 @@ async fn entering_a_device_code_shows_the_client_and_scopes_and_approves_nothing
 #[tokio::test]
 async fn approving_a_device_records_consent_for_a_client_that_requires_it() {
     let rig = rig();
-    let (client, device_code, user_code) = rig.start();
+    let (client, device_code, user_code) = rig.start().await;
 
     let (status, location, _) = rig
         .post(&format!("user_code={user_code}&decision=approve"))
@@ -251,6 +254,7 @@ async fn approving_a_device_records_consent_for_a_client_that_requires_it() {
     assert!(status.is_redirection(), "approve redirects; got {status}");
     assert_eq!(location.as_deref(), Some("/ui/device?flash=approved"));
     rig.poll(&client, &device_code)
+        .await
         .expect("the approved device collects its tokens");
 
     let consent = rig
@@ -265,6 +269,7 @@ async fn approving_a_device_records_consent_for_a_client_that_requires_it() {
                 resource: None,
             },
         )
+        .await
         .expect("consent lookup")
         .expect("approving a consent-requiring client must record the user's consent");
     assert!(
@@ -279,14 +284,14 @@ async fn approving_a_device_records_consent_for_a_client_that_requires_it() {
 #[tokio::test]
 async fn denying_a_device_approves_nothing() {
     let rig = rig();
-    let (client, device_code, user_code) = rig.start();
+    let (client, device_code, user_code) = rig.start().await;
 
     let (status, _, _) = rig
         .post(&format!("user_code={user_code}&decision=deny"))
         .await;
     assert!(status.is_redirection(), "deny redirects; got {status}");
     assert!(
-        rig.poll(&client, &device_code).is_err(),
+        rig.poll(&client, &device_code).await.is_err(),
         "a denied device must not receive tokens"
     );
     assert!(
@@ -301,6 +306,7 @@ async fn denying_a_device_approves_nothing() {
                     resource: None
                 }
             )
+            .await
             .expect("consent lookup")
             .is_none(),
         "deny records no consent"
@@ -324,11 +330,12 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-fn enrol_totp_after_sign_in(rig: &Rig) {
+async fn enrol_totp_after_sign_in(rig: &Rig) {
     let enrollment = rig
         .state
         .identity
         .enroll_totp(&rig.realm, &rig.user)
+        .await
         .expect("enroll_totp");
     let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
     rig.state
@@ -338,14 +345,15 @@ fn enrol_totp_after_sign_in(rig: &Rig) {
             &rig.user,
             &compute_totp_code(&enrollment.secret_base32, now),
         )
+        .await
         .expect("verify_totp_enrollment");
 }
 
 #[tokio::test]
 async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session() {
     let rig = rig_with_proof(MfaProof::None);
-    enrol_totp_after_sign_in(&rig);
-    let (client, device_code, user_code) = rig.start_for(Some(true));
+    enrol_totp_after_sign_in(&rig).await;
+    let (client, device_code, user_code) = rig.start_for(Some(true)).await;
 
     let (status, location, _) = rig
         .post(&format!("user_code={user_code}&decision=approve"))
@@ -357,7 +365,7 @@ async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session(
         "an unproved session must not approve an MFA-required client"
     );
     assert!(
-        rig.poll(&client, &device_code).is_err(),
+        rig.poll(&client, &device_code).await.is_err(),
         "the device must not receive tokens"
     );
 }
@@ -365,14 +373,15 @@ async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session(
 #[tokio::test]
 async fn an_mfa_required_device_client_is_approved_from_a_proved_session() {
     let rig = rig_with_proof(MfaProof::Proved);
-    enrol_totp_after_sign_in(&rig);
-    let (client, device_code, user_code) = rig.start_for(Some(true));
+    enrol_totp_after_sign_in(&rig).await;
+    let (client, device_code, user_code) = rig.start_for(Some(true)).await;
 
     let (_, location, _) = rig
         .post(&format!("user_code={user_code}&decision=approve"))
         .await;
     assert_eq!(location.as_deref(), Some("/ui/device?flash=approved"));
     rig.poll(&client, &device_code)
+        .await
         .expect("a proved session approves the MFA-required client");
 }
 
@@ -391,6 +400,7 @@ impl Rig {
             .state
             .identity
             .poll_device_token(&self.realm, device_code, client, None)
+            .await
             .expect("the device collects its tokens");
         let claims = self
             .state
@@ -413,7 +423,7 @@ impl Rig {
 #[tokio::test]
 async fn a_device_token_session_records_the_approving_sessions_proof() {
     let rig = rig_with_proof(MfaProof::Proved);
-    let (client, device_code, user_code) = rig.start();
+    let (client, device_code, user_code) = rig.start().await;
     assert_eq!(
         rig.approved_device_session_proof(&client, &device_code, &user_code)
             .await,
@@ -424,7 +434,7 @@ async fn a_device_token_session_records_the_approving_sessions_proof() {
 #[tokio::test]
 async fn a_device_approved_from_an_unproved_session_gets_an_unproved_session() {
     let rig = rig();
-    let (client, device_code, user_code) = rig.start();
+    let (client, device_code, user_code) = rig.start().await;
     assert_eq!(
         rig.approved_device_session_proof(&client, &device_code, &user_code)
             .await,
