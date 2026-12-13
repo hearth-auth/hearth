@@ -65,7 +65,7 @@ fn generated(source: &str) -> bool {
         .is_some_and(|first| first.starts_with("//") && first.contains("@generated"))
 }
 
-fn tokens(source: &str) -> impl Iterator<Item = (TokenKind, Range<usize>)> + '_ {
+pub fn tokens(source: &str) -> impl Iterator<Item = (TokenKind, Range<usize>)> + '_ {
     let mut offset = 0;
     tokenize(source, FrontmatterAllowed::No).map(move |token| {
         let span = offset..offset + token.len as usize;

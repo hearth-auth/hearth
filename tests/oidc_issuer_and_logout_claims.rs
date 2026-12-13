@@ -15,7 +15,7 @@ use hearth::identity::{
     OidcTokenResponse, RegisterClientRequest, ResponseMode, TokenExchangeRequest,
     UpdateClientRequest,
 };
-use hearth::protocol::http::{router, AppState};
+use hearth::protocol::http::{router, AppState, BackchannelLogoutDispatcher};
 use tower::ServiceExt as _;
 
 const REDIRECT_URI: &str = "https://rp.example.com/callback";
@@ -266,5 +266,62 @@ async fn frontchannel_logout_iss_and_sid_match_the_id_token() {
         params.get("sid").map(String::as_str),
         id["sid"].as_str(),
         "FCL §2: sid parameter == the ID token's sid; iframe src {src}"
+    );
+}
+
+#[tokio::test]
+async fn end_session_hands_the_backchannel_logout_token_to_the_dispatcher() {
+    let env = env().await;
+    let tokens = env.code_exchange();
+    let id = claims(tokens.id_token());
+
+    let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+    let dispatcher = BackchannelLogoutDispatcher::with_delivery(Arc::new(
+        move |uri: &str, logout_token: &str| {
+            sent.send((uri.to_owned(), logout_token.to_owned()))
+                .map_err(|e| e.to_string())
+        },
+    ));
+    let app = router(Arc::new(
+        AppState::new(
+            env.h.identity_arc(),
+            env.h.rbac_arc(),
+            env.h.audit_arc(),
+            env.h.clock_arc(),
+        )
+        .with_backchannel_logout(dispatcher),
+    ));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("id_token_hint", tokens.id_token())
+        .append_pair("client_id", &env.client.client_id().as_uuid().to_string())
+        .finish();
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/end_session?{query}"))
+                .header("x-realm-id", env.realm.as_uuid().to_string())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (uri, logout_token) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), delivered.recv())
+            .await
+            .expect("the dispatcher delivers within 10 s")
+            .expect("one back-channel delivery");
+    assert_eq!(uri, BCL_URI);
+    let logout = claims(&logout_token);
+    assert_eq!(
+        logout["sid"], id["sid"],
+        "logout token {logout}, ID token {id}"
+    );
+    assert!(
+        logout["events"]
+            .get("http://schemas.openid.net/event/backchannel-logout")
+            .is_some(),
+        "BCL §2.4: the events claim names back-channel logout: {logout}"
     );
 }

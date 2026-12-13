@@ -1,4 +1,5 @@
 mod comments;
+mod spawns;
 
 use std::fs;
 use std::io::{self, Write};
@@ -6,10 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const ENFORCED_PATHS: &str = "structure/comments.paths";
+const SPAWN_OWNERS: &str = "structure/spawn.owners";
+const PRODUCTION_CODE: &str = "src";
 
 const USAGE: &str = "usage:
   cargo run -q -p xtask -- comments check
-  cargo run -q -p xtask -- comments strip <path>...";
+  cargo run -q -p xtask -- comments strip <path>...
+  cargo run -q -p xtask -- spawns check";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -23,12 +27,21 @@ To delete every banned comment under a path:
   cargo run -q -p xtask -- comments strip <path>
 strip does not remove #[doc = ...] attributes. Delete them by hand.";
 
+const SPAWN_GUIDANCE: &str =
+    "Production code starts a tokio task only in a file listed in structure/spawn.owners
+(https://github.com/hearth-auth/hearth/issues/1017). Each kind of background work has one owner.
+Hand the work to its owner through the owner's method, for example
+BackchannelLogoutDispatcher::send, or add a new owner file to the list in a reviewed change.
+Not checked: #[cfg(test)] items and test modules, tests/, simulation/, benches/, examples/,
+spawn_blocking and std::thread::spawn.";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["comments", "check"] => check_comments(),
         ["comments", "strip", paths @ ..] if !paths.is_empty() => strip_comments(paths),
+        ["spawns", "check"] => check_spawns(),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -67,6 +80,61 @@ fn check_comments() -> Result<ExitCode, String> {
         "\n{count} banned comment(s) in the paths listed in {ENFORCED_PATHS}.\n\n{GUIDANCE}"
     )
     .map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn check_spawns() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let owners_file = fs::read_to_string(root.join(SPAWN_OWNERS))
+        .map_err(|error| format!("{SPAWN_OWNERS}: {error}"))?;
+    let owners: Vec<&str> = owners_file
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let files = rust_files(&root, &[PRODUCTION_CODE])?;
+    let mut scans = Vec::new();
+    for file in files {
+        let scan = spawns::scan(&read(&root, &file)?);
+        scans.push((file, scan));
+    }
+    let test_paths: Vec<String> = scans
+        .iter()
+        .flat_map(|(file, scan)| spawns::test_paths(file, &scan.test_modules))
+        .collect();
+    let test_paths: Vec<&str> = test_paths.iter().map(String::as_str).collect();
+    let owner_list = owners.join(", ");
+    let mut out = io::stdout().lock();
+    let mut count = 0;
+    for owner in &owners {
+        if !scans.iter().any(|(file, _)| spawns::listed(file, &[owner])) {
+            count += 1;
+            writeln!(
+                out,
+                "{SPAWN_OWNERS}: {owner} names no file under {PRODUCTION_CODE}/"
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    for (file, scan) in &scans {
+        if spawns::listed(file, &owners) || spawns::listed(file, &test_paths) {
+            continue;
+        }
+        for finding in &scan.findings {
+            count += 1;
+            writeln!(
+                out,
+                "{file}:{}: {} outside a task owner; hand the work to an owner in \
+                 {SPAWN_OWNERS} ({owner_list})",
+                finding.line, finding.form
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if count == 0 {
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(out, "\n{count} problem(s).\n\n{SPAWN_GUIDANCE}").map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 

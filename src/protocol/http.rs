@@ -18,6 +18,7 @@ mod advanced;
 mod agents;
 mod approval;
 mod auth;
+mod backchannel_logout;
 pub(crate) mod conn_guard;
 mod health;
 pub mod limits;
@@ -32,6 +33,7 @@ mod tool_invocation;
 mod users;
 
 pub use auth::has_export_capability;
+pub use backchannel_logout::{BackchannelDelivery, BackchannelLogoutDispatcher};
 pub use serve::{
     serve, serve_redirect, serve_router, serve_router_on, serve_tls, serve_tls_router,
 };
