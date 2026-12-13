@@ -3,9 +3,9 @@ use std::fmt;
 use crate::abuse::runtime::AbuseGuards;
 use crate::audit::AuditEngine;
 use crate::core::{RealmId, UserId};
+use crate::identity::email::outbound::{admit, EmailFlow};
 use crate::identity::email::{EmailError, EmailService};
 use crate::identity::{IdentityError, IdentityFacade, PasswordEmailKind};
-use crate::protocol::outbound_email::{admit, EmailFlow};
 
 #[derive(Debug)]
 #[non_exhaustive]

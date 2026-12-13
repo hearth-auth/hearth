@@ -37,6 +37,7 @@ impl Drop for TracingGuard {
     }
 }
 
+pub(crate) mod log_text;
 pub mod redact;
 
 const WIRE_DUMP_CAPS: &[&str] = &[

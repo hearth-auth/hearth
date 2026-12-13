@@ -3,6 +3,7 @@ mod engine;
 pub mod error;
 pub(crate) mod keys;
 pub mod off_thread;
+pub(crate) mod record;
 mod types;
 
 pub use context::{Actor, AuditContext};

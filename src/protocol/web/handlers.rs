@@ -3588,33 +3588,19 @@ async fn forgot_password_submit_impl(
                     .email_templates
                     .get("password_reset")
                     .cloned();
-                let recipient = email.to_string();
-                let guards = Arc::clone(&state.abuse_guards);
-                let audit = Arc::clone(&state.audit);
-                let realm_id = realm.id().clone();
-                crate::identity::email::EmailService::deliver_off_request_path(move || {
-                    if !crate::protocol::outbound_email::admit(
-                        &guards,
-                        audit.as_ref(),
-                        &realm_id,
-                        &recipient,
-                        crate::protocol::outbound_email::EmailFlow::PasswordReset,
-                    ) {
-                        return;
-                    }
-                    if let Err(e) = email_service.send_password_reset_email(
-                        &recipient,
-                        &reset_url,
-                        realm_branding.as_ref(),
-                        stored.as_ref(),
-                        None,
-                    ) {
-                        tracing::warn!(
-                            error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                            "forgot_password: failed to send email"
-                        );
-                    }
-                });
+                email_service.send_password_reset_off_request_path(
+                    crate::identity::email::OutboundCheck {
+                        guards: Arc::clone(&state.abuse_guards),
+                        audit: Arc::clone(&state.audit),
+                        realm_id: realm.id().clone(),
+                    },
+                    crate::identity::email::LinkEmail {
+                        recipient: email.to_string(),
+                        url: reset_url,
+                        branding: realm_branding,
+                        stored,
+                    },
+                );
             } else {
                 tracing::warn!(
                     reset_url = %crate::protocol::redact::Redact(&reset_url),
@@ -4729,32 +4715,19 @@ pub(super) fn send_verification_email_off_path(
     let verify_url = format!("{base}{action_prefix}/verify-email?token={token}");
     let branding = realm.config().email_branding.clone();
     let stored_verification = realm.config().email_templates.get("verification").cloned();
-    let guards = Arc::clone(&state.abuse_guards);
-    let audit = Arc::clone(&state.audit);
-    let realm_id = realm.id().clone();
-    crate::identity::email::EmailService::deliver_off_request_path(move || {
-        if !crate::protocol::outbound_email::admit(
-            &guards,
-            audit.as_ref(),
-            &realm_id,
-            &recipient,
-            crate::protocol::outbound_email::EmailFlow::Verification,
-        ) {
-            return;
-        }
-        if let Err(e) = email_service.send_verification_email(
-            &recipient,
-            &verify_url,
-            branding.as_ref(),
-            stored_verification.as_ref(),
-            None,
-        ) {
-            tracing::warn!(
-                error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                "verification email: send failed"
-            );
-        }
-    });
+    email_service.send_verification_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm.id().clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient,
+            url: verify_url,
+            branding,
+            stored: stored_verification,
+        },
+    );
 }
 
 pub async fn register_sent(State(state): State<Arc<WebState>>) -> Response {

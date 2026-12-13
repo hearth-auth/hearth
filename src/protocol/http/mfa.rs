@@ -689,34 +689,19 @@ async fn deliver_magic_link(
         form_urlencoded::byte_serialize(realm_name.as_bytes()).collect::<String>(),
         form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>(),
     );
-    let recipient = email.to_string();
-    let guards = Arc::clone(&state.abuse_guards);
-    let audit = Arc::clone(&state.audit);
-    let realm_id = realm_id.clone();
-    let job = move || {
-        if !crate::protocol::outbound_email::admit(
-            &guards,
-            audit.as_ref(),
-            &realm_id,
-            &recipient,
-            crate::protocol::outbound_email::EmailFlow::MagicLink,
-        ) {
-            return;
-        }
-        if let Err(e) = email_service.send_magic_link_email(
-            &recipient,
-            &url,
-            branding.as_ref(),
-            stored.as_ref(),
-            None,
-        ) {
-            tracing::warn!(
-                error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                "magic_link: delivery failed"
-            );
-        }
-    };
-    crate::identity::email::EmailService::deliver_off_request_path(job);
+    email_service.send_magic_link_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm_id.clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient: email.to_string(),
+            url,
+            branding,
+            stored,
+        },
+    );
 }
 
 async fn magic_link_can_sign_in(
