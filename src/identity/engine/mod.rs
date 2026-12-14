@@ -78,7 +78,6 @@ use bulk_import::{IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
 pub use config::{IdentityConfig, RateLimitConfig, SessionConfig, TokenIssuanceContext};
 use encoding::{hex_encode, StackKeyBuf};
 use epochs::REALM_EPOCH_WINDOWS;
-use passkeys::ClientDataChallenge;
 use passwords::classify_phc_algorithm;
 use prompt_none::{StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS};
 use rate_limit::{
