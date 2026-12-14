@@ -1,3 +1,4 @@
+mod api;
 pub mod approval_notifier;
 pub mod audit_prune;
 pub mod backchannel_logout;
@@ -65,6 +66,11 @@ pub mod keys_test_helpers {
 }
 
 pub use crate::storage::kek as key_encryption;
+pub use api::{
+    AccountFlowEngine, AgentEngine, ConsentEngine, CredentialEngine, DelegationEngine,
+    EngineControl, FederationEngine, KeyEngine, MfaEngine, OAuthEngine, OrganizationEngine,
+    RealmEngine, RecordEngine, SessionEngine, TokenEngine, UserEngine,
+};
 pub use credentials::{
     hash_password, validate_argon2_cost, verify_password_with_pepper, CleartextPassword,
     CredentialConfig, PepperConfig, PepperKey, StoredCredential, ARGON2_MAX_MEMORY_KIB,
@@ -165,37 +171,24 @@ use crate::core::{
     RealmId, ResourceServerId, SessionId, Timestamp, UserId, WebhookId,
 };
 
-pub trait IdentityEngine: Send + Sync {
-    fn create_realm(&self, request: &CreateRealmRequest) -> Result<Realm, IdentityError>;
-
-    fn get_realm(&self, realm_id: &RealmId) -> Result<Option<Realm>, IdentityError>;
-
-    fn get_realm_by_name(&self, name: &str) -> Result<Option<Realm>, IdentityError>;
-
-    fn update_realm(
-        &self,
-        realm_id: &RealmId,
-        request: &UpdateRealmRequest,
-    ) -> Result<Realm, IdentityError>;
-
-    fn effective_mfa_requirement(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: Option<&ClientId>,
-    ) -> Result<bool, IdentityError>;
-
-    fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError>;
-
-    fn set_realm_suspended(
-        &self,
-        realm_id: &RealmId,
-        suspended: bool,
-        audit_ctx: &AuditContext,
-    ) -> Result<(RealmStatus, Realm), IdentityError>;
-
-    fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError>;
-
+pub trait IdentityEngine:
+    RealmEngine
+    + UserEngine
+    + CredentialEngine
+    + MfaEngine
+    + SessionEngine
+    + TokenEngine
+    + KeyEngine
+    + AccountFlowEngine
+    + ConsentEngine
+    + OrganizationEngine
+    + FederationEngine
+    + AgentEngine
+    + DelegationEngine
+    + RecordEngine
+    + EngineControl
+    + OAuthEngine
+{
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError>;
 
     fn generate_ra_token(
@@ -678,12 +671,6 @@ pub trait IdentityEngine: Send + Sync {
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId);
 
-    fn check_realm_network_policy(
-        &self,
-        realm_id: &RealmId,
-        client_ip: Option<&str>,
-    ) -> Result<(), IdentityError>;
-
     fn has_passkey_factor(
         &self,
         realm_id: &RealmId,
@@ -905,16 +892,6 @@ pub trait IdentityEngine: Send + Sync {
         sort_field: Option<crate::identity::search::UserSortField>,
         sort_dir: crate::identity::search::SortDir,
     ) -> Result<PagedResult<User>, IdentityError>;
-
-    fn list_realms(&self, page: &PageRequest) -> Result<PagedResult<Realm>, IdentityError>;
-
-    fn search_realms(
-        &self,
-        query: &str,
-        page: &PageRequest,
-        sort_field: Option<crate::identity::search::RealmSortField>,
-        sort_dir: crate::identity::search::SortDir,
-    ) -> Result<PagedResult<Realm>, IdentityError>;
 
     fn list_clients(
         &self,
@@ -1265,13 +1242,6 @@ pub trait IdentityEngine: Send + Sync {
         assertion_id: &str,
         expires_at_secs: i64,
     ) -> Result<(), IdentityError>;
-
-    fn import_realm(
-        &self,
-        request: &CreateRealmRequest,
-        requested_id: Option<RealmId>,
-        signing_key_pkcs8: Option<&[u8]>,
-    ) -> Result<Realm, IdentityError>;
 
     fn import_user(
         &self,
@@ -1919,36 +1889,6 @@ pub trait IdentityEngine: Send + Sync {
     fn block_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError>;
 
     fn unblock_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError>;
-
-    fn create_cross_realm_policy(
-        &self,
-        realm_id: &RealmId,
-        request: &types::CreateCrossRealmPolicyRequest,
-    ) -> Result<types::CrossRealmTrustPolicy, IdentityError>;
-
-    fn get_cross_realm_policy(
-        &self,
-        realm_id: &RealmId,
-        policy_id: &str,
-    ) -> Result<Option<types::CrossRealmTrustPolicy>, IdentityError>;
-
-    fn list_cross_realm_policies(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Vec<types::CrossRealmTrustPolicy>, IdentityError>;
-
-    fn delete_cross_realm_policy(
-        &self,
-        realm_id: &RealmId,
-        policy_id: &str,
-    ) -> Result<(), IdentityError>;
-
-    fn check_cross_realm_policy(
-        &self,
-        target_realm: &RealmId,
-        source_realm: &RealmId,
-        capability: &str,
-    ) -> Result<bool, IdentityError>;
 
     fn register_spiffe_mapping(
         &self,

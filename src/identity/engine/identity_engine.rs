@@ -19,27 +19,27 @@ use crate::identity::oidc::{
     OidcDiscoveryDocument, OidcTokenResponse, RefreshBindContext, RegisterClientRequest,
     RpLogoutRequest, RpLogoutResult, TokenExchangeRequest,
 };
+use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
 use crate::identity::totp::TotpEnrollment;
 use crate::identity::types::{
     Agent, AgentCredential, AgentExport, BulkResult, ConsentExport, ConsentGrant, ConsentKey,
     ConsentListEntry, ConsentRecord, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
-    CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
-    CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest,
-    ImportUserRequest, ListAgentsQuery, Organization, OrganizationInvitation,
-    OrganizationMembership, OrganizationRole, Page, PendingAuthorizationRequest, ProtectedResource,
-    ProtectedResourceReconcileReport, Realm, RealmStatus, RegisterProtectedResourceRequest,
+    CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest,
+    DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest, ImportUserRequest,
+    ListAgentsQuery, Organization, OrganizationInvitation, OrganizationMembership,
+    OrganizationRole, Page, PendingAuthorizationRequest, ProtectedResource,
+    ProtectedResourceReconcileReport, RealmStatus, RegisterProtectedResourceRequest,
     RegisterUserRequest, RegisterUserResponse, RetiringSigningKeyExport, RevocationExport,
     Rfc8693Request, Rfc8693Response, ScimMappingExport, Session, SessionContext,
     UpdateAgentRequest, UpdateOrganizationRequest, UpdateProtectedResourceRequest,
-    UpdateRealmRequest, UpdateUserRequest, User, UserStatus, Webhook,
+    UpdateUserRequest, User, UserStatus, Webhook,
 };
 use crate::identity::validation;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CompleteAuthenticationParams, RegistrationOptions,
     WebAuthnAuthResult, WebAuthnCredentialInfo,
 };
-use crate::identity::IdentityEngine;
 use crate::storage::StorageEngine;
 
 use super::retired_keys::KeyFamily;
@@ -68,53 +68,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             return 0;
         }
         (micros as u64).div_ceil(1_000_000)
-    }
-
-    fn create_realm(&self, request: &CreateRealmRequest) -> Result<Realm, IdentityError> {
-        self.create_realm_inner(request)
-    }
-
-    fn get_realm(&self, realm_id: &RealmId) -> Result<Option<Realm>, IdentityError> {
-        self.get_realm_inner(realm_id)
-    }
-
-    fn get_realm_by_name(&self, name: &str) -> Result<Option<Realm>, IdentityError> {
-        self.get_realm_by_name_inner(name)
-    }
-
-    fn update_realm(
-        &self,
-        realm_id: &RealmId,
-        request: &UpdateRealmRequest,
-    ) -> Result<Realm, IdentityError> {
-        self.update_realm_impl(realm_id, request, "update_realm", None, |_| Ok(()))
-            .map(|(_, realm)| realm)
-    }
-
-    fn effective_mfa_requirement(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: Option<&ClientId>,
-    ) -> Result<bool, IdentityError> {
-        self.effective_mfa_requirement_inner(realm_id, user_id, client_id)
-    }
-
-    fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
-        self.apply_system_realm_mfa_required_inner(required)
-    }
-
-    fn set_realm_suspended(
-        &self,
-        realm_id: &RealmId,
-        suspended: bool,
-        audit_ctx: &AuditContext,
-    ) -> Result<(RealmStatus, Realm), IdentityError> {
-        self.set_realm_suspended_inner(realm_id, suspended, audit_ctx)
-    }
-
-    fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
-        self.delete_realm_inner(realm_id)
     }
 
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError> {
@@ -1020,14 +973,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.clear_mfa_attempts(realm_id, user_id);
     }
 
-    fn check_realm_network_policy(
-        &self,
-        realm_id: &RealmId,
-        client_ip: Option<&str>,
-    ) -> Result<(), IdentityError> {
-        self.check_realm_network_policy_inner(realm_id, client_ip)
-    }
-
     fn burn_mfa_nonce(
         &self,
         realm_id: &RealmId,
@@ -1751,23 +1696,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.search_users_inner(realm_id, query, page, sort_field, sort_dir)
     }
 
-    fn list_realms(
-        &self,
-        page: &crate::core::PageRequest,
-    ) -> Result<crate::core::PagedResult<Realm>, IdentityError> {
-        self.list_realms_inner(page)
-    }
-
-    fn search_realms(
-        &self,
-        query: &str,
-        page: &crate::core::PageRequest,
-        sort_field: Option<crate::identity::search::RealmSortField>,
-        sort_dir: crate::identity::search::SortDir,
-    ) -> Result<crate::core::PagedResult<Realm>, IdentityError> {
-        self.search_realms_inner(query, page, sort_field, sort_dir)
-    }
-
     fn list_clients(
         &self,
         realm_id: &RealmId,
@@ -1979,15 +1907,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             response_mode,
             jar_request,
         )
-    }
-
-    fn import_realm(
-        &self,
-        request: &CreateRealmRequest,
-        requested_id: Option<RealmId>,
-        signing_key_pkcs8: Option<&[u8]>,
-    ) -> Result<Realm, IdentityError> {
-        self.import_realm_inner(request, requested_id, signing_key_pkcs8)
     }
 
     fn import_user(
@@ -3539,48 +3458,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.unblock_dpop_jkt_inner(realm_id, jkt)
     }
 
-    fn create_cross_realm_policy(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::CreateCrossRealmPolicyRequest,
-    ) -> Result<crate::identity::types::CrossRealmTrustPolicy, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.create_cross_realm_policy_inner(realm_id, request)
-    }
-
-    fn get_cross_realm_policy(
-        &self,
-        realm_id: &RealmId,
-        policy_id: &str,
-    ) -> Result<Option<crate::identity::types::CrossRealmTrustPolicy>, IdentityError> {
-        self.get_cross_realm_policy_inner(realm_id, policy_id)
-    }
-
-    fn list_cross_realm_policies(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Vec<crate::identity::types::CrossRealmTrustPolicy>, IdentityError> {
-        self.list_cross_realm_policies_inner(realm_id)
-    }
-
-    fn delete_cross_realm_policy(
-        &self,
-        realm_id: &RealmId,
-        policy_id: &str,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.delete_cross_realm_policy_inner(realm_id, policy_id)
-    }
-
-    fn check_cross_realm_policy(
-        &self,
-        target_realm: &RealmId,
-        source_realm: &RealmId,
-        capability: &str,
-    ) -> Result<bool, IdentityError> {
-        self.check_cross_realm_policy_inner(target_realm, source_realm, capability)
-    }
-
     fn register_spiffe_mapping(
         &self,
         realm_id: &RealmId,
@@ -3615,3 +3492,5 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.validate_spiffe_svid_inner(realm_id, der_cert)
     }
 }
+
+impl OAuthEngine for EmbeddedIdentityEngine {}

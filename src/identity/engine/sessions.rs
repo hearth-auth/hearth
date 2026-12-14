@@ -1009,3 +1009,5 @@ impl EmbeddedIdentityEngine {
         Ok(revoked)
     }
 }
+
+impl SessionEngine for EmbeddedIdentityEngine {}

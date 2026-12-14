@@ -422,3 +422,5 @@ fn consent_row_metadata(key: &ConsentKey) -> AuditMetadata {
         resource_uri: key.resource.as_ref().map(crate::core::Uri::as_str),
     })
 }
+
+impl ConsentEngine for EmbeddedIdentityEngine {}

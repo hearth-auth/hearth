@@ -265,11 +265,8 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn create_realm_inner(
-        &self,
-        request: &CreateRealmRequest,
-    ) -> Result<Realm, IdentityError> {
+impl RealmEngine for EmbeddedIdentityEngine {
+    fn create_realm(&self, request: &CreateRealmRequest) -> Result<Realm, IdentityError> {
         if request.name == keys::SYSTEM_REALM_NAME {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "create_realm",
@@ -379,10 +376,7 @@ impl EmbeddedIdentityEngine {
         Ok(realm)
     }
 
-    pub(super) fn get_realm_inner(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Option<Realm>, IdentityError> {
+    fn get_realm(&self, realm_id: &RealmId) -> Result<Option<Realm>, IdentityError> {
         let sys_realm = keys::system_realm_id();
         let realm_key = keys::encode_realm_id(realm_id);
         let bytes = self
@@ -395,10 +389,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn get_realm_by_name_inner(
-        &self,
-        name: &str,
-    ) -> Result<Option<Realm>, IdentityError> {
+    fn get_realm_by_name(&self, name: &str) -> Result<Option<Realm>, IdentityError> {
         if name == keys::SYSTEM_REALM_NAME {
             return Ok(None);
         }
@@ -425,7 +416,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn effective_mfa_requirement_inner(
+    fn effective_mfa_requirement(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -440,10 +431,7 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    pub(super) fn apply_system_realm_mfa_required_inner(
-        &self,
-        required: bool,
-    ) -> Result<bool, IdentityError> {
+    fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
         let sys_realm = keys::system_realm_id();
         let mut realm = self
@@ -468,7 +456,7 @@ impl EmbeddedIdentityEngine {
         Ok(true)
     }
 
-    pub(super) fn set_realm_suspended_inner(
+    fn set_realm_suspended(
         &self,
         realm_id: &RealmId,
         suspended: bool,
@@ -496,7 +484,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(super) fn delete_realm_inner(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+    fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "delete_realm",
@@ -600,7 +588,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn list_realms_inner(
+    fn list_realms(
         &self,
         page: &crate::core::PageRequest,
     ) -> Result<crate::core::PagedResult<Realm>, IdentityError> {
@@ -638,7 +626,7 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    pub(super) fn search_realms_inner(
+    fn search_realms(
         &self,
         query: &str,
         page: &crate::core::PageRequest,
@@ -709,7 +697,7 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    pub(super) fn check_realm_network_policy_inner(
+    fn check_realm_network_policy(
         &self,
         realm_id: &RealmId,
         client_ip: Option<&str>,
@@ -728,7 +716,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn import_realm_inner(
+    fn import_realm(
         &self,
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
@@ -827,5 +815,56 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(realm)
+    }
+
+    fn update_realm(
+        &self,
+        realm_id: &RealmId,
+        request: &UpdateRealmRequest,
+    ) -> Result<Realm, IdentityError> {
+        self.update_realm_impl(realm_id, request, "update_realm", None, |_| Ok(()))
+            .map(|(_, realm)| realm)
+    }
+
+    fn create_cross_realm_policy(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::types::CreateCrossRealmPolicyRequest,
+    ) -> Result<crate::identity::types::CrossRealmTrustPolicy, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.store_cross_realm_policy(realm_id, request)
+    }
+
+    fn get_cross_realm_policy(
+        &self,
+        realm_id: &RealmId,
+        policy_id: &str,
+    ) -> Result<Option<crate::identity::types::CrossRealmTrustPolicy>, IdentityError> {
+        self.load_cross_realm_policy(realm_id, policy_id)
+    }
+
+    fn list_cross_realm_policies(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<Vec<crate::identity::types::CrossRealmTrustPolicy>, IdentityError> {
+        self.load_cross_realm_policies(realm_id)
+    }
+
+    fn delete_cross_realm_policy(
+        &self,
+        realm_id: &RealmId,
+        policy_id: &str,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.remove_cross_realm_policy(realm_id, policy_id)
+    }
+
+    fn check_cross_realm_policy(
+        &self,
+        target_realm: &RealmId,
+        source_realm: &RealmId,
+        capability: &str,
+    ) -> Result<bool, IdentityError> {
+        self.cross_realm_policy_allows(target_realm, source_realm, capability)
     }
 }

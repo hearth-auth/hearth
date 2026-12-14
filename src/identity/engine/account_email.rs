@@ -1,3 +1,6 @@
+use super::EmbeddedIdentityEngine;
+use crate::identity::prelude::*;
+
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
 pub(super) const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
@@ -23,3 +26,5 @@ pub(super) struct StoredEmailChangeToken {
     pub(super) old_email: String,
     pub(super) created_at_micros: i64,
 }
+
+impl AccountFlowEngine for EmbeddedIdentityEngine {}

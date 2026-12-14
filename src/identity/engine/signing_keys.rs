@@ -465,3 +465,5 @@ impl EmbeddedIdentityEngine {
         Ok(outcome)
     }
 }
+
+impl KeyEngine for EmbeddedIdentityEngine {}

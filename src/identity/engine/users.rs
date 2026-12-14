@@ -823,3 +823,5 @@ impl EmbeddedIdentityEngine {
         ))
     }
 }
+
+impl UserEngine for EmbeddedIdentityEngine {}

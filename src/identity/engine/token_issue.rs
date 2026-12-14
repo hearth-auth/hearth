@@ -343,3 +343,5 @@ impl EmbeddedIdentityEngine {
         }
     }
 }
+
+impl TokenEngine for EmbeddedIdentityEngine {}

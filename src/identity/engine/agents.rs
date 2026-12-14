@@ -851,3 +851,5 @@ impl EmbeddedIdentityEngine {
         Ok(false)
     }
 }
+
+impl AgentEngine for EmbeddedIdentityEngine {}
