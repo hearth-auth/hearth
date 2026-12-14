@@ -67,9 +67,9 @@ pub mod keys_test_helpers {
 
 pub use crate::storage::kek as key_encryption;
 pub use api::{
-    AccountFlowEngine, AgentEngine, ConsentEngine, CredentialEngine, DelegationEngine,
-    EngineControl, FederationEngine, KeyEngine, MfaEngine, OAuthEngine, OrganizationEngine,
-    RealmEngine, RecordEngine, SessionEngine, TokenEngine, UserEngine,
+    AccountFlowEngine, AgentEngine, ClientEngine, ConsentEngine, CredentialEngine,
+    DelegationEngine, EngineControl, FederationEngine, KeyEngine, MfaEngine, OAuthEngine,
+    OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine, UserEngine,
 };
 pub use credentials::{
     hash_password, validate_argon2_cost, verify_password_with_pepper, CleartextPassword,
@@ -188,6 +188,7 @@ pub trait IdentityEngine:
     + RecordEngine
     + EngineControl
     + OAuthEngine
+    + ClientEngine
 {
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError>;
 
@@ -454,12 +455,6 @@ pub trait IdentityEngine:
 
     fn jwks(&self) -> JwksDocument;
 
-    fn register_client(
-        &self,
-        realm_id: &RealmId,
-        request: &RegisterClientRequest,
-    ) -> Result<OAuthClient, IdentityError>;
-
     fn authorize(
         &self,
         realm_id: &RealmId,
@@ -522,13 +517,6 @@ pub trait IdentityEngine:
         realm_id: &RealmId,
         request: &JwtBearerRequest,
     ) -> Result<ClientCredentialsResponse, IdentityError>;
-
-    fn verify_client_assertion(
-        &self,
-        realm_id: &RealmId,
-        client_id: &ClientId,
-        assertion: &str,
-    ) -> Result<(), IdentityError>;
 
     fn verify_jar(
         &self,
@@ -892,58 +880,6 @@ pub trait IdentityEngine:
         sort_field: Option<crate::identity::search::UserSortField>,
         sort_dir: crate::identity::search::SortDir,
     ) -> Result<PagedResult<User>, IdentityError>;
-
-    fn list_clients(
-        &self,
-        realm_id: &RealmId,
-        page: &PageRequest,
-    ) -> Result<PagedResult<OAuthClient>, IdentityError>;
-
-    fn get_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<Option<OAuthClient>, IdentityError>;
-
-    fn authenticate_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        client_secret: Option<&str>,
-    ) -> Result<(), IdentityError>;
-
-    fn authenticate_confidential_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        client_secret: Option<&str>,
-    ) -> Result<(), IdentityError>;
-
-    fn update_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        request: &UpdateClientRequest,
-    ) -> Result<OAuthClient, IdentityError>;
-
-    fn update_client_from_config(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        request: &UpdateClientRequest,
-    ) -> Result<OAuthClient, IdentityError>;
-
-    fn regenerate_client_secret(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<String, IdentityError>;
-
-    fn delete_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<(), IdentityError>;
 
     fn bulk_create_users(
         &self,

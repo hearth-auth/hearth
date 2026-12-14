@@ -1,5 +1,6 @@
 pub use super::{
-    AccountFlowEngine, AgentEngine, ConsentEngine, CredentialEngine, DelegationEngine,
-    EngineControl, FederationEngine, IdentityEngine, KeyEngine, MfaEngine, OAuthEngine,
-    OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine, UserEngine,
+    AccountFlowEngine, AgentEngine, ClientEngine, ConsentEngine, CredentialEngine,
+    DelegationEngine, EngineControl, FederationEngine, IdentityEngine, KeyEngine, MfaEngine,
+    OAuthEngine, OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine,
+    UserEngine,
 };
