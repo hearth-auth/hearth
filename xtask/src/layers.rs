@@ -8,7 +8,6 @@ use syn::{
 };
 
 pub const TABLE: &str = "structure/layers";
-pub const BASELINE: &str = "structure/layers.baseline";
 
 const LIBRARY: &str = "src/lib.rs";
 const BINARY: &str = "src/main.rs";
@@ -47,29 +46,10 @@ pub fn check(
     read: &dyn Fn(&str) -> Option<String>,
     tracked: &[String],
     table: &str,
-    baseline: &str,
 ) -> Result<Vec<String>, String> {
     let analysis = analyse(read, table)?;
-    let (entries, mut baseline_problems) = parse_baseline(baseline);
     let mut problems = analysis.problems;
-    problems.append(&mut baseline_problems);
-    let mut used = vec![false; entries.len()];
-    for finding in &analysis.findings {
-        let listed = entries
-            .iter()
-            .position(|(_, file, module)| *file == finding.file && *module == finding.target);
-        match listed {
-            Some(index) => used[index] = true,
-            None => problems.push(finding.message()),
-        }
-    }
-    for ((number, file, module), used) in entries.iter().zip(used) {
-        if !used {
-            problems.push(format!(
-                "{BASELINE}:{number}: {file} {module} matches no finding; delete the line"
-            ));
-        }
-    }
+    problems.extend(analysis.findings.iter().map(Finding::message));
     for file in tracked {
         let source = file.starts_with(&format!("{SOURCE_ROOT}/"))
             && std::path::Path::new(file)
@@ -170,26 +150,6 @@ impl Finding {
             self.file, self.line, self.module, self.path, self.target, self.module, self.module
         )
     }
-}
-
-fn parse_baseline(text: &str) -> (Vec<(usize, String, String)>, Vec<String>) {
-    let mut entries = Vec::new();
-    let mut problems = Vec::new();
-    for (index, raw) in text.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        match fields.as_slice() {
-            [file, module] => entries.push((index + 1, (*file).to_owned(), (*module).to_owned())),
-            _ => problems.push(format!(
-                "{BASELINE}:{}: expected `<file> <module>`, found `{line}`",
-                index + 1
-            )),
-        }
-    }
-    (entries, problems)
 }
 
 struct Table {
@@ -1137,14 +1097,14 @@ mod tests {
             .collect()
     }
 
-    fn problems_with(files: &[(&str, &str)], table: &str, baseline: &str) -> Vec<String> {
+    fn problems_with(files: &[(&str, &str)], table: &str) -> Vec<String> {
         let map = tree(files);
         let tracked: Vec<String> = map.keys().cloned().collect();
-        check(&|path| map.get(path).cloned(), &tracked, table, baseline).expect("check runs")
+        check(&|path| map.get(path).cloned(), &tracked, table).expect("check runs")
     }
 
     fn problems(files: &[(&str, &str)]) -> Vec<String> {
-        problems_with(files, TABLE, "")
+        problems_with(files, TABLE)
     }
 
     #[test]
@@ -1450,7 +1410,7 @@ mod tests {
                      rbac -> phantom\n\
                      identity => rbac\n";
         assert_eq!(
-            problems_with(&[], table, ""),
+            problems_with(&[], table),
             vec![
                 "structure/layers:5: core is listed twice",
                 "structure/layers:7: identity -> core is a lateral pair across tiers; a lateral \
@@ -1460,29 +1420,6 @@ mod tests {
                  `identity => rbac`",
                 "structure/layers: codec is a module in src/lib.rs but on no line; add it",
                 "structure/layers: ghost is not a module in src/lib.rs",
-            ]
-        );
-    }
-
-    #[test]
-    fn baseline_hides_listed_findings_and_fails_stale_entries() {
-        let files = [(
-            "src/rbac/mod.rs",
-            "use crate::identity::User;\nuse crate::protocol::Wire;\n",
-        )];
-        let baseline = "src/rbac/mod.rs identity\nsrc/audit/mod.rs identity\nsrc/rbac/mod.rs\n";
-        assert_eq!(
-            problems_with(&files, TABLE, baseline),
-            vec![
-                "structure/layers.baseline:3: expected `<file> <module>`, found `src/rbac/mod.rs`"
-                    .to_owned(),
-                "src/rbac/mod.rs:2: rbac uses crate::protocol::Wire; protocol is not below rbac \
-                 in structure/layers (rbac may use abuse, webhook, audit, cluster, storage, \
-                 metrics, telemetry, codec, core)"
-                    .to_owned(),
-                "structure/layers.baseline:2: src/audit/mod.rs identity matches no finding; \
-                 delete the line"
-                    .to_owned(),
             ]
         );
     }

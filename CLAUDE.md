@@ -102,7 +102,6 @@ Every module in `src/lib.rs` sits on one tier of `structure/layers` (the source 
 - A module uses only modules on lower tiers. Not its own tier, not a higher one.
 - One lateral exception: `identity` may use `rbac` during token issuance. Never the reverse.
 - Every module may use `core`. `src/main.rs` wires the modules together and may use any of them. `#[cfg(test)]` code is not checked.
-- `structure/layers.baseline` lists the violations that predate the check. It only shrinks: never add a line.
 - `mod.rs` contains ONLY trait definitions, re-exports, and module declarations. No implementation.
 - Internal types default to private. `pub(crate)` where necessary.
 

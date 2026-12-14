@@ -45,7 +45,6 @@ Every module declared in `src/lib.rs` sits on one tier of [`structure/layers`](.
 - Every module MAY use `core`.
 - `src/main.rs` is the binary entry point. It wires the modules together and starts the server. It MAY use any module.
 - `#[cfg(test)]` items and test modules are not checked. Code behind a wider `cfg`, such as `cfg(any(test, feature = "test-hooks"))`, is.
-- [`structure/layers.baseline`](../../structure/layers.baseline) lists the violations that predate the check. It MUST only shrink.
 
 ### 1.3 Inter-Layer Communication
 
