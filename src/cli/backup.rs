@@ -1,0 +1,699 @@
+use std::sync::Arc;
+
+use tracing::warn;
+
+use hearth::config::Config;
+use hearth::core::{Clock, SystemClock};
+use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+
+use crate::build_all_engines;
+use crate::cli_storage_config;
+use crate::cli_webhook_engine;
+use crate::resolve_cli_kek;
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn run_backup_create(
+    output: Option<&std::path::Path>,
+    realm_filter: Option<&str>,
+    include_audit: bool,
+    encrypt: bool,
+    sign_key: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+    config_path: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hearth::backup::{BackupArchive, BackupExporter, BackupManifest, ExportOptions};
+
+    let signer = sign_key.map(load_backup_signing_key).transpose()?;
+    use hearth::core::RealmId;
+    use uuid::Uuid;
+    let clock = SystemClock;
+
+    if !data_dir.exists() {
+        return Err(format!(
+            "data directory '{}' does not exist. `backup create` reads an existing store; \
+             check the path.",
+            data_dir.display()
+        )
+        .into());
+    }
+    let storage_config = cli_storage_config(data_dir);
+    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let (identity, audit, rbac) = build_all_engines(
+        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        resolve_cli_kek(config_path)?,
+    )?;
+
+    let out_path = match output {
+        Some(p) => p.to_path_buf(),
+        None => {
+            let ts = clock.now().as_secs();
+            std::path::PathBuf::from(format!("hearth-backup-{ts}.hearth-backup"))
+        }
+    };
+
+    let filter_id: Option<RealmId> = realm_filter
+        .map(|s| {
+            if let Ok(uuid) = Uuid::parse_str(s) {
+                return Ok(RealmId::new(uuid));
+            }
+            let batch = hearth::core::MAX_PAGE_LIMIT;
+            let mut offset = 0u64;
+            loop {
+                let page = identity
+                    .list_realms(&hearth::core::PageRequest::new(offset, batch))
+                    .map_err(|e| format!("list_realms: {e}"))?;
+                let n = page.items.len() as u64;
+                for realm in &page.items {
+                    if realm.name() == s {
+                        return Ok(realm.id().clone());
+                    }
+                }
+                if n == 0 || offset + n >= page.total {
+                    break;
+                }
+                offset += n;
+            }
+            Err(format!("realm '{s}' not found"))
+        })
+        .transpose()
+        .map_err(|e: String| e)?;
+
+    let exporter = BackupExporter::new(
+        Arc::clone(&identity),
+        Arc::clone(&audit),
+        Arc::clone(&rbac),
+        cli_webhook_engine(&storage),
+    )
+    .snapshot()?;
+    let dek = BackupExporter::generate_dek()?;
+    let opts = ExportOptions {
+        include_audit,
+        realm_filter: filter_id.as_ref().map(|id| vec![id.clone()]),
+    };
+
+    let build = || -> Result<(), Box<dyn std::error::Error>> {
+        let mut writer = BackupArchive::create(&out_path)?;
+        let mut realm_manifests = Vec::new();
+
+        let realms_to_export: Vec<RealmId> = if let Some(id) = filter_id {
+            vec![id]
+        } else {
+            let mut ids = Vec::new();
+            let batch = hearth::core::MAX_PAGE_LIMIT;
+            let mut offset = 0u64;
+            loop {
+                let page = identity
+                    .list_realms(&hearth::core::PageRequest::new(offset, batch))
+                    .map_err(|e| format!("list_realms: {e}"))?;
+                let n = page.items.len() as u64;
+                for realm in &page.items {
+                    ids.push(realm.id().clone());
+                }
+                if n == 0 || offset + n >= page.total {
+                    break;
+                }
+                offset += n;
+            }
+
+            let system_id = RealmId::new(Uuid::nil());
+            if !ids.is_empty()
+                && !ids.contains(&system_id)
+                && identity
+                    .get_realm(&system_id)
+                    .map_err(|e| format!("get_realm(system): {e}"))?
+                    .is_some()
+            {
+                ids.push(system_id);
+            }
+
+            ids
+        };
+
+        if realms_to_export.is_empty() {
+            return Err(match realm_filter {
+                Some(name) => format!(
+                    "no realm named '{name}' in '{}' — nothing to export",
+                    data_dir.display()
+                ),
+                None => format!(
+                    "no realms found in '{}' — nothing to export. Check --data-dir points at the \
+                 store you meant.",
+                    data_dir.display()
+                ),
+            }
+            .into());
+        }
+
+        for realm_id in &realms_to_export {
+            let realm_manifest = exporter.export_realm(realm_id, &mut writer, &opts, &dek)?;
+            tracing::info!(
+                "  exported '{}': {} users, {} clients",
+                realm_manifest.slug,
+                realm_manifest.record_counts.users,
+                realm_manifest.record_counts.clients,
+            );
+            realm_manifests.push(realm_manifest);
+        }
+
+        let passphrase =
+            if let Some(passphrase) = hearth::backup::passphrase::passphrase_from_env()? {
+                passphrase
+            } else if encrypt {
+                let p = rpassword::prompt_password("Enter backup passphrase: ")?;
+                let c = rpassword::prompt_password("Confirm passphrase: ")?;
+                if p != c {
+                    return Err("passphrases do not match".into());
+                }
+                if p.is_empty() {
+                    return Err("passphrase must not be empty".into());
+                }
+                secrecy::SecretString::from(p)
+            } else {
+                return Err(format!(
+                "backup encryption is mandatory: set {} or use --encrypt (HEARTH_MASTER_KEY is \
+                 not the backup passphrase)",
+                hearth::backup::passphrase::BACKUP_PASSPHRASE_ENV
+            )
+                .into());
+            };
+        let (wrapped_dek_b64, wrapping_params) =
+            BackupExporter::wrap_dek(&dek, &passphrase).map_err(|e| format!("DEK wrap: {e}"))?;
+        let mut manifest = BackupManifest::new(realm_manifests, clock.now());
+        manifest.sections_encrypted = true;
+        manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
+        manifest.dek_wrapping_params = Some(wrapping_params);
+        match &signer {
+            Some(key) => writer.finish_signed(manifest, key)?,
+            None => writer.finish(manifest)?,
+        }
+        Ok(())
+    };
+
+    if let Err(e) = build() {
+        let _ = std::fs::remove_file(&out_path);
+        return Err(e);
+    }
+    if let Err(e) = hearth::backup::marker::record_success(
+        data_dir,
+        hearth::backup::marker::BackupSource::Offline,
+        clock.now(),
+    ) {
+        warn!(error = %e, "the backup succeeded, but its time was not recorded for /metrics");
+    }
+
+    tracing::info!("Backup written to: {}", out_path.display());
+    if let Some(key) = &signer {
+        tracing::info!(
+            "Manifest signed; restore verifies it with verify_key {}",
+            key.verify_key_b64()
+        );
+    } else {
+        tracing::warn!(
+            "This archive is UNSIGNED. Outside dev mode a restore refuses it until it is signed \
+             (`hearth backup sign --input {} --key-file <key.pem>`) — or pass `--sign-key` to \
+             `backup create`. See docs/guides/backup.md § 'Signed archives'.",
+            out_path.display()
+        );
+    }
+    warn_unexported_families("This archive does NOT contain");
+    Ok(())
+}
+
+fn warn_unexported_families(lead: &str) {
+    tracing::warn!("{lead} the following, which a restore will NOT bring back:");
+    for family in hearth::backup::UNEXPORTED_FAMILIES {
+        tracing::warn!("  - {}: {}", family.family, family.consequence);
+    }
+    tracing::warn!(
+        "  See docs/guides/backup.md § 'What a backup does not carry'. Plan recovery of \
+         these families separately; do not treat a restore as a complete recovery."
+    );
+}
+
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct RestoreFlags {
+    pub(crate) dry_run: bool,
+    pub(crate) skip_verify: bool,
+    pub(crate) allow_missing_signing_key: bool,
+    pub(crate) allow_unsigned: bool,
+    pub(crate) replace_system_signing_key: bool,
+}
+
+fn load_backup_signing_key(
+    path: &std::path::Path,
+) -> Result<hearth::backup::BackupSigningKey, Box<dyn std::error::Error>> {
+    let pem = zeroize::Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read signing key '{}': {e}", path.display()))?,
+    );
+    hearth::backup::BackupSigningKey::from_pem(&pem)
+        .map_err(|e| format!("'{}': {e}", path.display()).into())
+}
+
+fn resolve_restore_verify_key(
+    flag: Option<&str>,
+    config_path: Option<&std::path::Path>,
+) -> Result<Option<[u8; 32]>, Box<dyn std::error::Error>> {
+    if let Some(encoded) = flag {
+        let yaml = hearth::config::BackupSecurityYaml {
+            verify_key: Some(encoded.to_string()),
+            ..Default::default()
+        };
+        return Ok(yaml
+            .verify_key_bytes()
+            .map_err(|reason| format!("--verify-key: {reason}"))?);
+    }
+    let Some(path) = config_path else {
+        return Ok(None);
+    };
+    let config = Config::from_file_unchecked(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    Ok(config
+        .security
+        .backup
+        .verify_key_bytes()
+        .map_err(|reason| format!("security.backup.verify_key: {reason}"))?)
+}
+
+fn restore_mode(
+    mode_str: &str,
+    replace_system_signing_key: bool,
+) -> Result<hearth::backup::RestoreMode, Box<dyn std::error::Error>> {
+    use hearth::backup::RestoreMode;
+    let mode = match mode_str {
+        "skip" => RestoreMode::Skip,
+        "overwrite" => RestoreMode::Overwrite,
+        "merge" => RestoreMode::Merge,
+        other => {
+            return Err(format!(
+                "unknown restore mode '{other}': expected skip, overwrite or merge"
+            )
+            .into());
+        }
+    };
+    if replace_system_signing_key && mode != RestoreMode::Overwrite {
+        return Err(
+            "--replace-system-signing-key replaces a live system signing key and applies only \
+             with --mode overwrite"
+                .into(),
+        );
+    }
+    Ok(mode)
+}
+
+fn names_system_realm(realm_id: &str) -> bool {
+    realm_id
+        .parse::<hearth::core::RealmId>()
+        .is_ok_and(|id| id.as_uuid().is_nil())
+}
+
+pub(crate) fn run_backup_restore(
+    input: &std::path::Path,
+    realm_slug: Option<&str>,
+    mode_str: &str,
+    flags: RestoreFlags,
+    verify_key_flag: Option<&str>,
+    data_dir: &std::path::Path,
+    config_path: Option<&std::path::Path>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use hearth::backup::{
+        check_restore_signature, BackupArchive, BackupImporter, ImportOptions, SignatureCheck,
+    };
+
+    let RestoreFlags {
+        dry_run,
+        skip_verify,
+        allow_missing_signing_key,
+        allow_unsigned,
+        replace_system_signing_key,
+    } = flags;
+    let verify_key = resolve_restore_verify_key(verify_key_flag, config_path)?;
+
+    let mode = restore_mode(mode_str, replace_system_signing_key)?;
+
+    if skip_verify && verify_key.is_some() {
+        return Err(
+            "refusing --skip-verify: a backup verify key is configured, and the \
+             archive signature covers only manifest.json — its members are \
+             authenticated only by the checksums --skip-verify would skip. Restore \
+             without --skip-verify; a signed restore always verifies every member."
+                .into(),
+        );
+    }
+
+    let reader = BackupArchive::open_private_copy(input)?;
+
+    match check_restore_signature(&reader.manifest, verify_key.as_ref(), allow_unsigned)? {
+        SignatureCheck::Verified => {
+            tracing::info!("archive signature verified against the backup verify key");
+        }
+        _ => tracing::warn!(
+            "--allow-unsigned: restoring '{}' WITHOUT signature verification — no verify key \
+             is configured, so the archive's origin has not been authenticated.",
+            input.display()
+        ),
+    }
+
+    if skip_verify {
+        tracing::warn!(
+            "--skip-verify: restoring '{}' WITHOUT checking its checksums. A corrupt or \
+             edited archive will be applied without warning.",
+            input.display()
+        );
+    } else {
+        let verified = reader.verify_checksums()?;
+        tracing::info!("integrity OK — {verified} files verified before restore");
+    }
+
+    std::fs::create_dir_all(data_dir)?;
+    let storage_config = cli_storage_config(data_dir);
+    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
+    let (identity, audit, rbac) = build_all_engines(
+        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        resolve_cli_kek(config_path)?,
+    )?;
+
+    let importer = BackupImporter::new(identity, rbac, audit, cli_webhook_engine(&storage));
+    let opts = ImportOptions {
+        mode,
+        dry_run,
+        realm_target: None,
+        dek_passphrase: restore_dek_passphrase(reader.manifest.sections_encrypted)?,
+        allow_missing_signing_key,
+        allowed_realm: None,
+        replace_live_system_signing_key: replace_system_signing_key,
+    };
+
+    let slugs: Vec<String> = if let Some(slug) = realm_slug {
+        vec![slug.to_string()]
+    } else {
+        reader.realms().iter().map(|r| r.slug.clone()).collect()
+    };
+
+    if dry_run {
+        tracing::info!("(dry-run: no data will be written)");
+    }
+
+    let system_slug = reader
+        .realms()
+        .iter()
+        .find(|r| names_system_realm(&r.realm_id))
+        .map(|r| r.slug.clone())
+        .filter(|s| slugs.contains(s));
+
+    let mut had_errors = false;
+    let mut system_report = None;
+    for slug in &slugs {
+        let report = importer.import_realm(slug, &reader, &opts)?;
+        print_import_report(slug, &report);
+        if import_report_had_errors(&report) {
+            had_errors = true;
+        }
+        if system_slug.as_ref() == Some(slug) {
+            system_report = Some(report);
+        }
+    }
+    match compaction.stop() {
+        Ok(merged) => tracing::info!(merged, "SST compaction during the restore"),
+        Err(e) => tracing::warn!(error = %e, "SST compaction during the restore failed"),
+    }
+    report_system_realm_restore(system_report.as_ref(), dry_run);
+    warn_unexported_families("This restore did NOT bring back");
+    Ok(had_errors)
+}
+
+fn restore_dek_passphrase(
+    encrypted: bool,
+) -> Result<Option<secrecy::SecretString>, Box<dyn std::error::Error>> {
+    if !encrypted {
+        return Ok(None);
+    }
+    if let Some(pp) = hearth::backup::passphrase::passphrase_from_env()? {
+        return Ok(Some(pp));
+    }
+    let pp = rpassword::prompt_password("Enter backup passphrase: ")?;
+    Ok(Some(secrecy::SecretString::from(pp)))
+}
+
+fn report_system_realm_restore(report: Option<&hearth::backup::ImportReport>, dry_run: bool) {
+    let Some(report) = report else {
+        tracing::warn!(
+            "This restore does not contain the system realm, so it brought back no \
+             operator-console account. If the target has none, restore the system realm from a \
+             full `hearth backup create` archive (or a `POST /admin/backup` made by a \
+             system-realm caller). See docs/guides/disaster-recovery.md."
+        );
+        return;
+    };
+    let (verb, prefix) = if dry_run {
+        ("would be", "(dry run — nothing written) ")
+    } else {
+        ("", "")
+    };
+    let users = &report.users;
+    let restored = users.created + users.overwritten;
+    let key = system_key_outcome(&report.realms, dry_run);
+    if restored == 0 {
+        tracing::warn!(
+            "{prefix}System realm: this restore did NOT restore operator-console access — no \
+             operator account from the archive {verb}{}restored ({} already present in the target \
+             and kept with their current credentials, {} refused). {key}. See \
+             docs/guides/disaster-recovery.md.",
+            if dry_run { " " } else { "" },
+            users.skipped,
+            users.errored,
+        );
+        return;
+    }
+    let noun = if restored == 1 { "account" } else { "accounts" };
+    tracing::info!(
+        "{prefix}System realm: {restored} operator-console {noun} {verb}{}restored; they sign in \
+         at /ui/admin/login with their original passwords and second factors (sessions are not \
+         restored, so each signs in again). {key}.",
+        if dry_run { " " } else { "" },
+    );
+    if users.skipped > 0 || users.errored > 0 {
+        tracing::warn!(
+            "{prefix}System realm: {} operator account(s) in the archive already existed and were \
+             kept unchanged, and {} were refused and did NOT come back.",
+            users.skipped,
+            users.errored,
+        );
+    }
+    if report.assignments.errored > 0 {
+        tracing::warn!(
+            "{prefix}System realm: {} role assignment(s) were refused — an operator restored \
+             without its realm.admin grant cannot use the console.",
+            report.assignments.errored
+        );
+    }
+}
+
+fn system_key_outcome(realms: &hearth::backup::EntityCounts, dry_run: bool) -> &'static str {
+    match (realms.created, realms.overwritten, realms.errored, dry_run) {
+        (0, 0, 0, false) => {
+            "The target's system signing key was kept (tokens it signed stay valid; tokens signed \
+             by the archived key do not verify)"
+        }
+        (0, 0, 0, true) => "The target's system signing key would be kept",
+        (_, _, e, _) if e > 0 => "The archived system signing key was NOT installed",
+        (c, _, _, false) if c > 0 => "The archived system signing key was installed",
+        (c, _, _, true) if c > 0 => "The archived system signing key would be installed",
+        (_, _, _, false) => "The archived system signing key replaced the live one",
+        (_, _, _, true) => "The archived system signing key would replace the live one",
+    }
+}
+
+fn import_report_had_errors(report: &hearth::backup::ImportReport) -> bool {
+    report.realms.errored > 0
+        || report.users.errored > 0
+        || report.mfa_factors.errored > 0
+        || report.clients.errored > 0
+        || report.roles.errored > 0
+        || report.permissions.errored > 0
+        || report.groups.errored > 0
+        || report.group_memberships.errored > 0
+        || report.assignments.errored > 0
+        || report.scopes.errored > 0
+        || report.organizations.errored > 0
+        || report.organization_memberships.errored > 0
+        || report.consents.errored > 0
+        || report.agents.errored > 0
+        || report.identity_providers.errored > 0
+        || report.federation_links.errored > 0
+        || report.webhook_subscriptions.errored > 0
+        || report.scim_mappings.errored > 0
+        || report.invitations.errored > 0
+        || report.revocations.errored > 0
+        || report.retiring_signing_keys.errored > 0
+        || report.audit_events.errored > 0
+}
+
+pub(crate) fn run_backup_verify(input: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use hearth::backup::BackupArchive;
+
+    let reader = BackupArchive::open(input)?;
+    let verified = reader.verify_checksums()?;
+    if reader.manifest.checksums.is_empty() {
+        return Err(format!(
+            "'{}' contains no files: there is nothing to verify and nothing to restore. \
+             The export that produced it had no realms.",
+            input.display()
+        )
+        .into());
+    }
+    tracing::info!("OK — all checksums match ({verified} files verified)");
+    Ok(())
+}
+
+pub(crate) fn run_backup_sign(
+    input: &std::path::Path,
+    key_file: &std::path::Path,
+    output: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let key = load_backup_signing_key(key_file)?;
+    let output = output.unwrap_or(input);
+    hearth::backup::sign_archive(input, output, &key)?;
+    tracing::info!(
+        "Signed archive written to: {} (verify_key {})",
+        output.display(),
+        key.verify_key_b64()
+    );
+    Ok(())
+}
+
+pub(crate) fn run_backup_keygen(
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+
+    let (key, pem) = hearth::backup::BackupSigningKey::generate()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(output)
+        .map_err(|e| format!("cannot create '{}': {e}", output.display()))?;
+    file.write_all(pem.as_bytes())?;
+    file.sync_all()?;
+    tracing::info!("Private signing key written to: {}", output.display());
+    tracing::info!("verify_key: {}", key.verify_key_b64());
+    tracing::info!(
+        "Set `security.backup.verify_key` to the verify_key above on every instance that \
+         restores, and sign archives with `hearth backup create --sign-key {}` or \
+         `hearth backup sign --key-file {}`.",
+        output.display(),
+        output.display()
+    );
+    Ok(())
+}
+
+pub(crate) fn run_backup_inspect(
+    input: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hearth::backup::BackupArchive;
+
+    let reader = BackupArchive::open(input)?;
+    let m = &reader.manifest;
+    let dek_status = match (&m.wrapped_dek_b64, &m.dek_wrapping_params) {
+        (Some(_), Some(_)) => "present (passphrase-protected)",
+        (Some(_), None) => "present (no wrapping params — malformed)",
+        _ => "absent",
+    };
+    let created_at_display =
+        time::OffsetDateTime::from_unix_timestamp_nanos(m.created_at.as_micros() as i128 * 1000)
+            .ok()
+            .and_then(|dt| {
+                dt.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .unwrap_or_else(|| format!("{}µs (unix)", m.created_at.as_micros()));
+    tracing::info!("Archive:           {}", input.display());
+    tracing::info!("  format version : {}", m.format_version);
+    tracing::info!("  hearth version : {}", m.hearth_version);
+    tracing::info!("  created at     : {created_at_display}");
+    tracing::info!("  signing key DEK: {dek_status}");
+    tracing::info!(
+        "  signature      : {}",
+        if m.detached_signature_b64.is_some() {
+            "present (checked against the verify key on restore)"
+        } else {
+            "absent — unsigned; a production restore refuses it"
+        }
+    );
+    tracing::info!("  checksummed files: {}", m.checksums.len());
+    tracing::info!("  realms ({}):", m.realms.len());
+    for r in &m.realms {
+        let rc = &r.record_counts;
+        tracing::info!("    {slug:<24}  id={id}", slug = r.slug, id = r.realm_id);
+        tracing::info!(
+            "      users={u}  credentials={c}  mfa_factors={m}  clients={cl}  roles={ro}  groups={g}  orgs={o}  audit={a}",
+            u = rc.users,
+            c = rc.credentials,
+            m = rc.mfa_factors,
+            cl = rc.clients,
+            ro = rc.roles,
+            g = rc.groups,
+            o = rc.organizations,
+            a = rc.audit_events,
+        );
+    }
+    Ok(())
+}
+
+fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
+    let buckets: [(&str, &hearth::backup::EntityCounts); 23] = [
+        ("realms", &report.realms),
+        ("users", &report.users),
+        ("mfa", &report.mfa_factors),
+        ("clients", &report.clients),
+        ("roles", &report.roles),
+        ("permissions", &report.permissions),
+        ("groups", &report.groups),
+        ("group members", &report.group_memberships),
+        ("assignments", &report.assignments),
+        ("scopes", &report.scopes),
+        ("orgs", &report.organizations),
+        ("org members", &report.organization_memberships),
+        ("consents", &report.consents),
+        ("agents", &report.agents),
+        ("idps", &report.identity_providers),
+        ("federation links", &report.federation_links),
+        ("webhooks", &report.webhook_subscriptions),
+        ("old webhooks", &report.webhooks),
+        ("scim mappings", &report.scim_mappings),
+        ("invitations", &report.invitations),
+        ("revocations", &report.revocations),
+        ("retiring keys", &report.retiring_signing_keys),
+        ("audit", &report.audit_events),
+    ];
+    tracing::info!("Realm '{slug}':");
+    for (name, counts) in buckets {
+        tracing::info!(
+            "  {name:<12} — created: {}, skipped: {}, overwritten: {}, errored: {}",
+            counts.created,
+            counts.skipped,
+            counts.overwritten,
+            counts.errored
+        );
+    }
+    if !report.conflicts.is_empty() {
+        tracing::info!("  conflicts ({}):", report.conflicts.len());
+        for c in &report.conflicts {
+            tracing::info!(
+                "    [{:?}] {:?} — {}",
+                c.entity_type,
+                c.identifier,
+                c.reason
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

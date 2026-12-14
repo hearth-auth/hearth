@@ -67,7 +67,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     secret(
         "security.backup.verify_key",
-        "src/main.rs (backup manifest verification)",
+        "src/main.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
     ),
     key(
         "security.captcha.challenge_threshold",
