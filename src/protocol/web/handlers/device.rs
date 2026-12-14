@@ -1,0 +1,417 @@
+use std::sync::Arc;
+
+use askama::Template;
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Form;
+use serde::Deserialize;
+
+use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
+use crate::core::RealmId;
+use crate::identity::{IdentityError, MfaProof, SessionContext};
+use crate::protocol::client_info::{build_session_context, PeerAddr};
+
+use super::super::templates::render;
+use super::super::WebState;
+use super::dashboard::is_admin;
+use super::register::captcha_client_ip;
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceApproveParams {
+    pub flash: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "ui/device_approve.html")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct DeviceApproveTemplate {
+    pub chrome: bool,
+    pub active: &'static str,
+    pub user_email: Option<String>,
+    pub is_admin: bool,
+    pub flash: Option<super::templates::Flash>,
+    pub csrf: Option<String>,
+    pub narrow: bool,
+    pub product_name: String,
+    pub logo_url: String,
+    pub realm_theme_url: Option<String>,
+    pub inline_theme_css: Option<String>,
+    pub pending: Option<DevicePendingView>,
+}
+
+pub struct DevicePendingView {
+    pub client_name: String,
+    pub client_logo_url: Option<String>,
+    pub scopes: Vec<String>,
+    pub user_code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceApproveForm {
+    pub user_code: String,
+    #[serde(default)]
+    pub csrf_token: Option<String>,
+    #[serde(default)]
+    pub decision: Option<String>,
+}
+
+pub async fn device_approve_form(
+    State(state): State<Arc<WebState>>,
+    session: super::auth::UiSession,
+    Query(params): Query<DeviceApproveParams>,
+) -> Response {
+    let admin = is_admin(&state, &session);
+    let flash = match params.flash.as_deref() {
+        Some("approved") => Some(super::templates::Flash {
+            kind: "success",
+            message: "Device approved successfully.".to_string(),
+        }),
+        Some("expired") => Some(super::templates::Flash {
+            kind: "error",
+            message: "That device code has expired.".to_string(),
+        }),
+        Some("invalid") => Some(super::templates::Flash {
+            kind: "error",
+            message: "Invalid device code. Please check and try again.".to_string(),
+        }),
+        Some("denied") => Some(super::templates::Flash {
+            kind: "success",
+            message: "Device access denied.".to_string(),
+        }),
+        _ => None,
+    };
+
+    render(&DeviceApproveTemplate {
+        chrome: true,
+        active: "",
+        user_email: Some(session.user_email.clone()),
+        is_admin: admin,
+        flash,
+        csrf: session.csrf.clone(),
+        narrow: true,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+        pending: None,
+    })
+}
+
+pub async fn device_approve_submit(
+    State(state): State<Arc<WebState>>,
+    session: super::auth::UiSession,
+    headers: HeaderMap,
+    PeerAddr(peer_addr): PeerAddr,
+    Form(form): Form<DeviceApproveForm>,
+) -> Response {
+    if let Err(resp) =
+        super::auth::verify_csrf_form_field(&session, form.csrf_token.as_deref().unwrap_or(""))
+    {
+        return resp;
+    }
+
+    let guard_key = format!(
+        "{}:{}",
+        session.realm_id.as_uuid(),
+        session.user_id.as_uuid()
+    );
+    let peer_ip = captcha_client_ip(&headers, peer_addr, &state.trusted_proxies);
+
+    match state
+        .device_approval_guard
+        .check(&guard_key, peer_ip, &session.realm_id)
+    {
+        DeviceApprovalDecision::Allow => {}
+        decision => return device_approval_refusal(decision),
+    }
+
+    let code = form.user_code.trim().to_uppercase();
+
+    if code.is_empty() || code.len() > 8 {
+        let decision = state.device_approval_guard.record_failure(&guard_key);
+        if decision != DeviceApprovalDecision::Allow {
+            return device_approval_refusal(decision);
+        }
+        return Redirect::to("/ui/device?flash=invalid").into_response();
+    }
+
+    match form.decision.as_deref() {
+        Some("approve") => {}
+        Some("deny") => return deny_device(&state, &session, &guard_key, &code).await,
+        _ => return confirm_device(&state, &session, &guard_key, &code).await,
+    }
+
+    if let Some(refusal) = device_mfa_use_gate(&state, &session, &code).await {
+        return refusal;
+    }
+
+    let now = state.clock.now();
+    if let Some(ra_response) = super::required_action::required_action_check_browser(
+        &state,
+        &session.realm_id,
+        &session.user_id,
+        Some("/ui/device"),
+        &SessionContext {
+            mfa_proof: session.mfa_proof,
+            sign_in: session.sign_in,
+            ..build_session_context(&headers, peer_addr, &state.trusted_proxies)
+        },
+        super::auth::FirstFactor::Inbox,
+        &headers,
+        now,
+    )
+    .await
+    {
+        return ra_response;
+    }
+    finish_device_approval(
+        &state,
+        &session.realm_id,
+        &session.user_id,
+        &code,
+        session.mfa_proof,
+    )
+    .await
+}
+
+pub(in crate::protocol::web) async fn finish_device_approval(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &crate::core::UserId,
+    code: &str,
+    mfa_proof: MfaProof,
+) -> Response {
+    let guard_key = format!("{}:{}", realm.as_uuid(), user_id.as_uuid());
+    if let Err(resp) = record_device_consent(state, realm, user_id, code).await {
+        return resp;
+    }
+    match state
+        .identity
+        .approve_device_from_session(realm, code, user_id, mfa_proof)
+        .await
+    {
+        Ok(()) => {
+            state.device_approval_guard.record_success(&guard_key);
+            Redirect::to("/ui/device?flash=approved").into_response()
+        }
+        Err(IdentityError::DeviceCodeExpired) => {
+            Redirect::to("/ui/device?flash=expired").into_response()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "device_approve: approve_device failed");
+            let decision = state.device_approval_guard.record_failure(&guard_key);
+            if decision != DeviceApprovalDecision::Allow {
+                return device_approval_refusal(decision);
+            }
+            Redirect::to("/ui/device?flash=invalid").into_response()
+        }
+    }
+}
+
+async fn record_device_consent(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &crate::core::UserId,
+    code: &str,
+) -> Result<(), Response> {
+    let Ok(Some(pending)) = state
+        .identity
+        .pending_device_authorization(realm, code)
+        .await
+    else {
+        return Ok(());
+    };
+    let client = match state.identity.get_client(realm, &pending.client_id).await {
+        Ok(Some(client)) => client,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            tracing::warn!(error = %e, "device_approve: client lookup failed");
+            return Err(super::handlers_common::server_error());
+        }
+    };
+    if !client.has_consent_step() {
+        return Ok(());
+    }
+    let scopes: Vec<String> = pending
+        .scope
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let grant = crate::identity::ConsentGrant {
+        key: crate::identity::ConsentKey {
+            user_id: user_id.clone(),
+            client_id: pending.client_id.clone(),
+            org_id: None,
+            resource: None,
+        },
+        scopes,
+        via: crate::identity::ConsentSurface::Device,
+    };
+    if let Err(e) = state.identity.grant_consent(realm, &grant).await {
+        tracing::warn!(error = %e, "device_approve: grant_consent failed");
+        return Err(super::handlers_common::server_error());
+    }
+    Ok(())
+}
+
+async fn device_mfa_use_gate(
+    state: &Arc<WebState>,
+    session: &super::auth::UiSession,
+    code: &str,
+) -> Option<Response> {
+    if session.mfa_proof.satisfies_mfa_required() {
+        return None;
+    }
+    let Ok(Some(pending)) = state
+        .identity
+        .pending_device_authorization(&session.realm_id, code)
+        .await
+    else {
+        return None;
+    };
+    let client_id = pending.client_id.as_uuid().to_string();
+    match super::required_action::mfa_requirement_for(
+        state,
+        &session.realm_id,
+        &session.user_id,
+        Some(&client_id),
+    )
+    .await
+    {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(()) => return Some(super::handlers_common::server_error()),
+    }
+    match state
+        .identity
+        .has_second_factor(&session.realm_id, &session.user_id)
+        .await
+    {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "device_approve: factor lookup failed at the MFA-use gate");
+            return Some(super::handlers_common::server_error());
+        }
+    }
+    if let Err(e) = state
+        .identity
+        .revoke_session(&session.realm_id, &session.session_id)
+        .await
+    {
+        tracing::warn!(error = %e, "device_approve: revoking an unproved session failed");
+        return Some(super::handlers_common::server_error());
+    }
+    Some(Redirect::to("/ui/device").into_response())
+}
+
+async fn confirm_device(
+    state: &Arc<WebState>,
+    session: &super::auth::UiSession,
+    guard_key: &str,
+    code: &str,
+) -> Response {
+    let pending = match state
+        .identity
+        .pending_device_authorization(&session.realm_id, code)
+        .await
+    {
+        Ok(Some(pending)) => pending,
+        Err(IdentityError::DeviceCodeExpired) => {
+            return Redirect::to("/ui/device?flash=expired").into_response();
+        }
+        Ok(None) | Err(_) => {
+            let decision = state.device_approval_guard.record_failure(guard_key);
+            if decision != DeviceApprovalDecision::Allow {
+                return device_approval_refusal(decision);
+            }
+            return Redirect::to("/ui/device?flash=invalid").into_response();
+        }
+    };
+    let client = match state
+        .identity
+        .get_client(&session.realm_id, &pending.client_id)
+        .await
+    {
+        Ok(Some(client)) => client,
+        Ok(None) => return Redirect::to("/ui/device?flash=invalid").into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "device_approve: client lookup failed");
+            return super::handlers_common::server_error();
+        }
+    };
+    render(&DeviceApproveTemplate {
+        chrome: true,
+        active: "",
+        user_email: Some(session.user_email.clone()),
+        is_admin: is_admin(state, session),
+        flash: None,
+        csrf: session.csrf.clone(),
+        narrow: true,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+        pending: Some(DevicePendingView {
+            client_name: client.client_name().to_string(),
+            client_logo_url: client.client_logo_url().map(str::to_string),
+            scopes: pending
+                .scope
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+            user_code: code.to_string(),
+        }),
+    })
+}
+
+async fn deny_device(
+    state: &Arc<WebState>,
+    session: &super::auth::UiSession,
+    guard_key: &str,
+    code: &str,
+) -> Response {
+    match state
+        .identity
+        .deny_device(&session.realm_id, code, &session.user_id)
+        .await
+    {
+        Ok(()) => Redirect::to("/ui/device?flash=denied").into_response(),
+        Err(IdentityError::DeviceCodeExpired) => {
+            let decision = state.device_approval_guard.record_failure(guard_key);
+            if decision != DeviceApprovalDecision::Allow {
+                return device_approval_refusal(decision);
+            }
+            Redirect::to("/ui/device?flash=expired").into_response()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "device_approve: deny_device failed");
+            let decision = state.device_approval_guard.record_failure(guard_key);
+            if decision != DeviceApprovalDecision::Allow {
+                return device_approval_refusal(decision);
+            }
+            Redirect::to("/ui/device?flash=invalid").into_response()
+        }
+    }
+}
+
+fn device_approval_refusal(decision: DeviceApprovalDecision) -> Response {
+    let retry_after = match decision {
+        DeviceApprovalDecision::LockedOut { until, .. } => {
+            DeviceApprovalGuard::retry_after_secs(until)
+        }
+        _ => 1,
+    };
+    tracing::warn!(?decision, "device_approve: refused by brute-force guard");
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, retry_after.to_string())],
+        "Too many device approval attempts. Please wait and try again.",
+    )
+        .into_response()
+}

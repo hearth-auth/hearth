@@ -23,7 +23,6 @@ src/protocol/web/account.rs 1517
 src/protocol/web/admin/orgs.rs 2200
 src/protocol/web/admin/realms.rs 2754
 src/protocol/web/admin/users.rs 3390
-src/protocol/web/handlers.rs 5710
 src/protocol/web/mod.rs 1903
 src/protocol/web/required_action.rs 2251
 src/rbac/engine.rs 3399

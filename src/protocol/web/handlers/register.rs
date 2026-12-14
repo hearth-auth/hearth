@@ -1,0 +1,641 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use askama::Template;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Form;
+use serde::Deserialize;
+
+use crate::core::FormSecret;
+use crate::identity::Realm;
+use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
+use crate::protocol::client_info::PeerAddr;
+
+use super::super::templates::{render, render_status, Flash};
+use super::super::WebState;
+use super::dashboard::append_cookie;
+use super::login::kdf_shed_html_response;
+use super::password_reset::MIN_BROWSER_PASSWORD_LENGTH;
+use super::realm_resolution::{resolve_pre_auth_realm, PreAuthRealm};
+use super::setup::derive_base_url;
+
+#[derive(Template)]
+#[template(path = "ui/register.html")]
+#[allow(clippy::struct_excessive_bools)]
+struct RegisterTemplate {
+    disabled: bool,
+    invite_only: bool,
+    email_prefill: String,
+    error: Option<String>,
+    form_action: String,
+    login_url: String,
+    reload_url: Option<String>,
+    chrome: bool,
+    active: &'static str,
+    user_email: Option<String>,
+    is_admin: bool,
+    flash: Option<Flash>,
+    csrf: Option<String>,
+    narrow: bool,
+    product_name: String,
+    logo_url: String,
+    realm_theme_url: Option<String>,
+    inline_theme_css: Option<String>,
+    captcha_widget_html: String,
+}
+
+impl RegisterTemplate {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        disabled: bool,
+        invite_only: bool,
+        email_prefill: String,
+        error: Option<String>,
+        form_action: String,
+        login_url: String,
+        product_name: String,
+        logo_url: String,
+        captcha_widget_html: String,
+    ) -> Self {
+        Self {
+            disabled,
+            invite_only,
+            email_prefill,
+            error,
+            form_action,
+            login_url,
+            reload_url: None,
+            chrome: false,
+            active: "",
+            user_email: None,
+            is_admin: false,
+            flash: None,
+            csrf: None,
+            narrow: true,
+            product_name,
+            logo_url,
+            realm_theme_url: None,
+            inline_theme_css: None,
+            captcha_widget_html,
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "ui/register_sent.html")]
+struct RegisterSentTemplate {
+    login_url: String,
+    chrome: bool,
+    active: &'static str,
+    user_email: Option<String>,
+    is_admin: bool,
+    flash: Option<Flash>,
+    csrf: Option<String>,
+    narrow: bool,
+    product_name: String,
+    logo_url: String,
+    realm_theme_url: Option<String>,
+    inline_theme_css: Option<String>,
+}
+
+impl RegisterSentTemplate {
+    fn new(login_url: String, product_name: String, logo_url: String) -> Self {
+        Self {
+            login_url,
+            chrome: false,
+            active: "",
+            user_email: None,
+            is_admin: false,
+            flash: None,
+            csrf: None,
+            narrow: true,
+            product_name,
+            logo_url,
+            realm_theme_url: None,
+            inline_theme_css: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RegisterForm {
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub first_name: String,
+    #[serde(default)]
+    pub last_name: String,
+    pub password: FormSecret,
+    pub password_confirm: FormSecret,
+    #[serde(default)]
+    pub invitation_token: Option<FormSecret>,
+    #[serde(default)]
+    pub captcha_token: String,
+    #[serde(rename = "_csrf", default)]
+    pub csrf: String,
+}
+
+impl std::fmt::Debug for RegisterForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisterForm")
+            .field("email", &self.email)
+            .field("display_name", &self.display_name)
+            .field("first_name", &self.first_name)
+            .field("last_name", &self.last_name)
+            .field("password", &"<redacted>")
+            .field("password_confirm", &"<redacted>")
+            .field(
+                "invitation_token",
+                &self.invitation_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("captcha_token", &"<redacted>")
+            .field("csrf", &"<redacted>")
+            .finish()
+    }
+}
+
+fn registration_policy_flags(realm: &Realm) -> (bool, bool) {
+    match realm.config().registration_policy.clone() {
+        None | Some(crate::identity::RegistrationPolicy::Disabled) => (true, false),
+        Some(crate::identity::RegistrationPolicy::InviteOnly) => (false, true),
+        Some(_) => (false, false),
+    }
+}
+
+pub(super) fn registration_enabled(realm: &Realm) -> bool {
+    !registration_policy_flags(realm).0
+}
+
+pub async fn register_form(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+    register_form_impl(state, &headers, None).await
+}
+
+pub async fn register_form_scoped(
+    State(state): State<Arc<WebState>>,
+    axum::extract::Path(realm_name): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    register_form_impl(state, &headers, Some(realm_name)).await
+}
+
+#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+async fn register_form_impl(
+    state: Arc<WebState>,
+    headers: &HeaderMap,
+    path_realm: Option<String>,
+) -> Response {
+    let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, false).await {
+        PreAuthRealm::Ok {
+            realm,
+            action_prefix,
+        } => (realm, action_prefix),
+        PreAuthRealm::Handled(resp) => return resp,
+    };
+    let (disabled, invite_only) = registration_policy_flags(&realm);
+    let form_action = format!("{action_prefix}/register");
+    let login_url = format!("{action_prefix}/login");
+    let mut tmpl = RegisterTemplate::new(
+        disabled,
+        invite_only,
+        String::new(),
+        None,
+        form_action,
+        login_url,
+        state.product_name.clone(),
+        state.logo_url.clone(),
+        state.captcha_provider.widget_html().to_string(),
+    );
+    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+    tmpl.inline_theme_css = state.inline_theme_css();
+
+    let secure = state.is_secure_request(headers);
+    let (csrf_value, fresh_cookie) = match super::auth::csrf_cookie_value_from_headers(headers) {
+        Some(existing) => (existing.to_string(), None),
+        None => {
+            let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
+            (val, Some(cookie))
+        }
+    };
+    tmpl.csrf = Some(csrf_value);
+    let mut resp = render(&tmpl);
+    if let Some(cookie) = fresh_cookie {
+        append_cookie(&mut resp, &cookie);
+    }
+    resp
+}
+
+fn register_error_message(err: &IdentityError) -> String {
+    match err {
+        IdentityError::InvalidInput { reason } => reason.clone(),
+        IdentityError::RegistrationDomainNotAllowed { .. } => {
+            "That email domain is not permitted for registration.".to_string()
+        }
+        IdentityError::RegistrationRequiresInvitation => {
+            "A valid invitation is required to register in this realm.".to_string()
+        }
+        IdentityError::RegistrationDisabled => {
+            "Registration is not enabled for this realm.".to_string()
+        }
+        IdentityError::RateLimited => {
+            "Too many registration attempts. Please try again later.".to_string()
+        }
+        _ => "Registration failed. Please try again.".to_string(),
+    }
+}
+
+fn register_client_ip(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trusted_proxies: &crate::core::TrustedProxies,
+) -> Option<String> {
+    Some(crate::protocol::client_info::extract_client_ip(
+        headers,
+        peer,
+        trusted_proxies,
+    ))
+}
+
+pub(super) fn captcha_client_ip(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trusted_proxies: &crate::core::TrustedProxies,
+) -> std::net::IpAddr {
+    crate::protocol::client_info::extract_client_ip(headers, peer, trusted_proxies)
+        .parse()
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+pub(super) async fn captcha_check(
+    state: &Arc<super::WebState>,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    token: &str,
+) -> bool {
+    if state.captcha_provider.widget_html().is_empty() {
+        return true;
+    }
+    let ip = captcha_client_ip(headers, peer, &state.trusted_proxies);
+    crate::abuse::challenge::verify_off_thread(&state.captcha_provider, token.to_string(), ip)
+        .await
+        .unwrap_or(true)
+}
+
+struct PreparedRegister {
+    realm: Realm,
+    action_prefix: String,
+}
+
+async fn register_pre_gate(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    form: &RegisterForm,
+    path_realm: Option<String>,
+    captcha_ok: bool,
+) -> Result<PreparedRegister, Response> {
+    let (realm, action_prefix) = match resolve_pre_auth_realm(state, path_realm, true).await {
+        PreAuthRealm::Ok {
+            realm,
+            action_prefix,
+        } => (realm, action_prefix),
+        PreAuthRealm::Handled(resp) => return Err(resp),
+    };
+    let product_name = state.product_name.clone();
+    let logo_url = state.logo_url.clone();
+    let realm_theme = state.realm_theme_url_for(realm.id());
+    let inline_css = state.inline_theme_css();
+    let (disabled, invite_only) = registration_policy_flags(&realm);
+    let form_action = format!("{action_prefix}/register");
+    let login_url = format!("{action_prefix}/login");
+    let captcha_widget_html = state.captcha_provider.widget_html().to_string();
+
+    let csrf_ok = match super::auth::csrf_cookie_value_from_headers(headers) {
+        Some(cookie_val) => super::auth::csrf_token_eq(cookie_val, &form.csrf),
+        None => state.dev_mode,
+    };
+    if !csrf_ok {
+        let secure = state.is_secure_request(headers);
+        let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
+        let mut tmpl = RegisterTemplate::new(
+            disabled,
+            invite_only,
+            form.email.clone(),
+            Some("Your session has expired. Please reload the page and try again.".to_string()),
+            form_action.clone(),
+            login_url.clone(),
+            product_name.clone(),
+            logo_url.clone(),
+            captcha_widget_html.clone(),
+        );
+        tmpl.reload_url = Some(form_action);
+        tmpl.csrf = Some(csrf_value);
+        tmpl.realm_theme_url.clone_from(&realm_theme);
+        tmpl.inline_theme_css.clone_from(&inline_css);
+        let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
+        append_cookie(&mut resp, &csrf_cookie);
+        return Err(resp);
+    }
+
+    if !captcha_ok {
+        let mut tmpl = RegisterTemplate::new(
+            disabled,
+            invite_only,
+            form.email.clone(),
+            Some("CAPTCHA verification failed. Please try again.".to_string()),
+            form_action,
+            login_url,
+            product_name,
+            logo_url,
+            captcha_widget_html,
+        );
+        tmpl.realm_theme_url.clone_from(&realm_theme);
+        tmpl.inline_theme_css.clone_from(&inline_css);
+        return Err(render_status(&tmpl, StatusCode::BAD_REQUEST));
+    }
+
+    Ok(PreparedRegister {
+        realm,
+        action_prefix,
+    })
+}
+
+async fn register_with_create_permit(
+    state: Arc<WebState>,
+    headers: HeaderMap,
+    form: RegisterForm,
+    prepared: PreparedRegister,
+    peer_addr: SocketAddr,
+) -> Response {
+    let _create_permit = match crate::identity::user_create_gate().try_admit() {
+        Ok(permit) => permit,
+        Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
+            return kdf_shed_html_response(
+                &state,
+                &headers,
+                retry_after,
+                Some(form.email.trim().to_string()),
+                None,
+                Some(format!("{}/register", prepared.action_prefix)),
+            );
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    register_submit_impl(state, headers, form, prepared, peer_addr).await
+}
+
+pub async fn register_submit(
+    State(state): State<Arc<WebState>>,
+    PeerAddr(peer_addr): PeerAddr,
+    headers: HeaderMap,
+    Form(form): Form<RegisterForm>,
+) -> Response {
+    let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
+    let prepared = match register_pre_gate(&state, &headers, &form, None, captcha_ok).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let shed_state = Arc::clone(&state);
+    let shed_email = form.email.trim().to_string();
+    let shed_headers = headers.clone();
+    let shed_action = format!("{}/register", prepared.action_prefix);
+    match gate()
+        .admitted(register_with_create_permit(
+            state, headers, form, prepared, peer_addr,
+        ))
+        .await
+    {
+        Ok(resp) => resp,
+        Err(KdfGateError::Overloaded { retry_after }) => kdf_shed_html_response(
+            &shed_state,
+            &shed_headers,
+            retry_after,
+            Some(shed_email),
+            None,
+            Some(shed_action),
+        ),
+        Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn register_submit_scoped(
+    State(state): State<Arc<WebState>>,
+    PeerAddr(peer_addr): PeerAddr,
+    axum::extract::Path(realm_name): axum::extract::Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RegisterForm>,
+) -> Response {
+    let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
+    let prepared =
+        match register_pre_gate(&state, &headers, &form, Some(realm_name), captcha_ok).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+    let shed_state = Arc::clone(&state);
+    let shed_email = form.email.trim().to_string();
+    let shed_headers = headers.clone();
+    let shed_action = format!("{}/register", prepared.action_prefix);
+    match gate()
+        .admitted(register_with_create_permit(
+            state, headers, form, prepared, peer_addr,
+        ))
+        .await
+    {
+        Ok(resp) => resp,
+        Err(KdfGateError::Overloaded { retry_after }) => kdf_shed_html_response(
+            &shed_state,
+            &shed_headers,
+            retry_after,
+            Some(shed_email),
+            None,
+            Some(shed_action),
+        ),
+        Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+async fn register_submit_impl(
+    state: Arc<WebState>,
+    headers: HeaderMap,
+    form: RegisterForm,
+    prepared: PreparedRegister,
+    peer_addr: SocketAddr,
+) -> Response {
+    let PreparedRegister {
+        realm,
+        action_prefix,
+    } = prepared;
+    let product_name = state.product_name.clone();
+    let logo_url = state.logo_url.clone();
+    let realm_theme = state.realm_theme_url_for(realm.id());
+    let inline_css = state.inline_theme_css();
+    let (disabled, invite_only) = registration_policy_flags(&realm);
+    let form_action = format!("{action_prefix}/register");
+    let login_url = format!("{action_prefix}/login");
+    let sent_url = format!("{action_prefix}/register/sent");
+    let captcha_widget_html = state.captcha_provider.widget_html().to_string();
+
+    let render_err_with_reload = |msg: String, email: String, reload_url: Option<String>| {
+        let mut tmpl = RegisterTemplate::new(
+            disabled,
+            invite_only,
+            email,
+            Some(msg),
+            form_action.clone(),
+            login_url.clone(),
+            product_name.clone(),
+            logo_url.clone(),
+            captcha_widget_html.clone(),
+        );
+        tmpl.reload_url = reload_url;
+        tmpl.realm_theme_url.clone_from(&realm_theme);
+        tmpl.inline_theme_css.clone_from(&inline_css);
+        render_status(&tmpl, StatusCode::BAD_REQUEST)
+    };
+    let render_err = |msg: String, email: String| render_err_with_reload(msg, email, None);
+
+    if disabled {
+        return render_err(
+            "Registration is not enabled for this realm.".to_string(),
+            form.email,
+        );
+    }
+    if *form.password != *form.password_confirm {
+        return render_err("Passwords do not match.".to_string(), form.email);
+    }
+    if form.password.len() < MIN_BROWSER_PASSWORD_LENGTH {
+        return render_err(
+            format!("Password must be at least {MIN_BROWSER_PASSWORD_LENGTH} characters."),
+            form.email,
+        );
+    }
+
+    let request = crate::identity::RegisterUserRequest {
+        email: form.email.clone(),
+        display_name: form.display_name.clone(),
+        first_name: form.first_name.clone(),
+        last_name: form.last_name.clone(),
+        password: CleartextPassword::new(form.password.as_bytes().to_vec()),
+        client_ip: register_client_ip(&headers, peer_addr, &state.trusted_proxies),
+        invitation_token: form.invitation_token.as_deref().map(str::to_string),
+    };
+
+    let response = match state.identity.register_user(realm.id(), request).await {
+        Ok(r) => r,
+        Err(e) => {
+            if !matches!(
+                e,
+                IdentityError::InvalidInput { .. }
+                    | IdentityError::RegistrationDomainNotAllowed { .. }
+                    | IdentityError::RegistrationRequiresInvitation
+                    | IdentityError::RegistrationDisabled
+                    | IdentityError::RateLimited
+            ) {
+                tracing::warn!(error = %e, "register_submit: unexpected engine error");
+            }
+            return render_err(register_error_message(&e), form.email);
+        }
+    };
+
+    send_verification_email_off_path(
+        &state,
+        &realm,
+        form.email.clone(),
+        &response.verification_token,
+        &action_prefix,
+        &headers,
+    );
+
+    Redirect::to(&sent_url).into_response()
+}
+
+pub(in crate::protocol::web) fn send_verification_email_off_path(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    recipient: String,
+    token: &str,
+    action_prefix: &str,
+    headers: &HeaderMap,
+) {
+    let Some(email_service) = state.email.clone() else {
+        tracing::warn!(
+            "verification email: no email transport configured; verification cannot be delivered"
+        );
+        return;
+    };
+    let base = derive_base_url(
+        state
+            .config
+            .as_ref()
+            .and_then(|c| c.onboarding.base_url.as_deref()),
+        &state.fallback_base_url(),
+        headers,
+    );
+    let verify_url = format!("{base}{action_prefix}/verify-email?token={token}");
+    let branding = realm.config().email_branding.clone();
+    let stored_verification = realm.config().email_templates.get("verification").cloned();
+    email_service.send_verification_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm.id().clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient,
+            url: verify_url,
+            branding,
+            stored: stored_verification,
+        },
+    );
+}
+
+pub async fn register_sent(State(state): State<Arc<WebState>>) -> Response {
+    register_sent_impl(state, None).await
+}
+
+pub async fn register_sent_scoped(
+    State(state): State<Arc<WebState>>,
+    axum::extract::Path(realm_name): axum::extract::Path<String>,
+) -> Response {
+    register_sent_impl(state, Some(realm_name)).await
+}
+
+#[allow(clippy::needless_pass_by_value)]
+async fn register_sent_impl(state: Arc<WebState>, path_realm: Option<String>) -> Response {
+    let action_prefix = match resolve_pre_auth_realm(&state, path_realm, false).await {
+        PreAuthRealm::Ok { action_prefix, .. } => action_prefix,
+        PreAuthRealm::Handled(resp) => return resp,
+    };
+    let tmpl = RegisterSentTemplate::new(
+        format!("{action_prefix}/login"),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    render(&tmpl)
+}
+
+#[cfg(test)]
+mod secret_field_tests {
+    use super::*;
+    use crate::core::secrets::assert_zeroize_on_drop;
+
+    fn assert_redacted(dbg: &str) {
+        assert!(!dbg.contains("CANARY"), "Debug leaked a secret: {dbg}");
+    }
+
+    #[test]
+    fn register_form_secrets_are_zeroized_and_redacted() {
+        let form: RegisterForm = serde_urlencoded::from_str(
+            "email=a%40b.test&password=CANARY-pw&password_confirm=CANARY-pc\
+             &invitation_token=CANARY-inv",
+        )
+        .expect("form parses");
+        assert_zeroize_on_drop(&form.password);
+        assert_zeroize_on_drop(&form.password_confirm);
+        assert_zeroize_on_drop(&form.invitation_token);
+        assert_eq!(form.password.expose(), "CANARY-pw");
+        assert_redacted(&format!("{form:?}"));
+    }
+}
