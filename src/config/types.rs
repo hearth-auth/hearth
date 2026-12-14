@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use crate::cluster::ClusterConfig;
 use crate::identity::claims_config::ClaimMapping;
+use crate::identity::email::transport::EmailConfig;
 use crate::identity::email::EmailBranding;
+use crate::identity::migration::MigrateConflictPolicy;
 use crate::identity::{AccessTokenAuthorization, ClientTrustLevel};
 use crate::rbac::{
     Permission, PermissionDefinition, ProtectedResource, Role, RoleId, RoleScopeKind, ScopeBundle,
@@ -323,149 +325,6 @@ impl Default for OperationalConfig {
             user_create: UserCreateAdmissionConfig::default(),
         }
     }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EmailTransport {
-    #[default]
-    Log,
-    Smtp,
-    Sendgrid,
-    Postmark,
-    Mailgun,
-    Mailtrap,
-    Mailcatcher,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SmtpEncryption {
-    None,
-    #[default]
-    Starttls,
-    Tls,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SmtpConfig {
-    pub host: String,
-    pub port: u16,
-    #[serde(default)]
-    pub encryption: SmtpEncryption,
-    #[serde(default)]
-    pub username: Option<String>,
-    #[serde(default)]
-    pub password: Option<String>,
-}
-
-impl std::fmt::Debug for SmtpConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SmtpConfig")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("encryption", &self.encryption)
-            .field("username", &self.username)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .finish()
-    }
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SendgridConfig {
-    pub api_key: String,
-}
-
-impl std::fmt::Debug for SendgridConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SendgridConfig")
-            .field("api_key", &"<redacted>")
-            .finish()
-    }
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PostmarkConfig {
-    pub server_token: String,
-}
-
-impl std::fmt::Debug for PostmarkConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PostmarkConfig")
-            .field("server_token", &"<redacted>")
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MailgunRegion {
-    #[default]
-    Us,
-    Eu,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MailgunConfig {
-    pub api_key: String,
-    pub domain: String,
-    #[serde(default)]
-    pub region: MailgunRegion,
-}
-
-impl std::fmt::Debug for MailgunConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MailgunConfig")
-            .field("api_key", &"<redacted>")
-            .field("domain", &self.domain)
-            .field("region", &self.region)
-            .finish()
-    }
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MailtrapConfig {
-    pub api_key: String,
-    pub inbox_id: Option<u64>,
-}
-
-impl std::fmt::Debug for MailtrapConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MailtrapConfig")
-            .field("api_key", &"<redacted>")
-            .field("inbox_id", &self.inbox_id)
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailConfig {
-    #[serde(default)]
-    pub transport: EmailTransport,
-    #[serde(default)]
-    pub from: Option<String>,
-    #[serde(default)]
-    pub smtp: Option<SmtpConfig>,
-    #[serde(default)]
-    pub sendgrid: Option<SendgridConfig>,
-    #[serde(default)]
-    pub postmark: Option<PostmarkConfig>,
-    #[serde(default)]
-    pub mailgun: Option<MailgunConfig>,
-    #[serde(default)]
-    pub mailtrap: Option<MailtrapConfig>,
-    #[serde(default)]
-    pub branding: Option<EmailBranding>,
-    #[serde(default)]
-    pub templates_dir: Option<String>,
-    #[serde(default)]
-    pub allow_log_transport_in_production: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1502,14 +1361,6 @@ pub struct GroupYamlConfig {
     pub slug: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum MigrateConflictPolicy {
-    #[default]
-    Error,
-    Skip,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2768,13 +2619,6 @@ mod tests {
         assert_eq!(cfg.user_create.max_in_flight, 64);
         assert_eq!(cfg.user_create.max_queue_wait_ms, 250);
         assert_eq!(cfg.user_create.retry_after_secs, 1);
-    }
-
-    #[test]
-    fn email_config_defaults() {
-        let cfg = EmailConfig::default();
-        assert_eq!(cfg.transport, EmailTransport::Log);
-        assert!(cfg.from.is_none());
     }
 
     #[test]

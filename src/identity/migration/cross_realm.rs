@@ -1,12 +1,20 @@
+use serde::Deserialize;
 use tracing::{info, warn};
 
-use crate::config::MigrateConflictPolicy;
 use crate::core::{RealmId, UserId};
 use crate::identity::keys;
 use crate::identity::search::UserWalk;
 use crate::identity::{IdentityEngine, IdentityError};
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 use crate::storage::StorageEngine;
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MigrateConflictPolicy {
+    #[default]
+    Error,
+    Skip,
+}
 
 #[derive(Debug, Clone)]
 pub struct CrossRealmMigrateOptions {
@@ -519,5 +527,29 @@ fn discoverable_credential_id(stored: &[u8]) -> Option<String> {
         stored.credential_id_b64
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MigrateConflictPolicy;
+
+    #[test]
+    fn conflict_policy_names_are_lowercase_and_default_to_error() {
+        assert_eq!(
+            MigrateConflictPolicy::default(),
+            MigrateConflictPolicy::Error
+        );
+        for (name, policy) in [
+            ("error", MigrateConflictPolicy::Error),
+            ("skip", MigrateConflictPolicy::Skip),
+        ] {
+            assert_eq!(
+                serde_norway::from_str::<MigrateConflictPolicy>(name).expect("policy parses"),
+                policy
+            );
+        }
+        assert!(serde_norway::from_str::<MigrateConflictPolicy>("Skip").is_err());
+        assert!(serde_norway::from_str::<MigrateConflictPolicy>("overwrite").is_err());
     }
 }

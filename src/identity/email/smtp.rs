@@ -6,8 +6,7 @@ use lettre::{
     Transport,
 };
 
-use crate::config::{EmailConfig, SmtpEncryption};
-
+use super::transport::{EmailConfig, SmtpEncryption};
 use super::{reject_crlf, EmailError, EmailMessage, EmailSender};
 
 pub struct SmtpEmailSender<T>
@@ -264,7 +263,7 @@ mod tests {
     #[test]
     fn smtp_sender_from_config_requires_smtp_block() {
         let cfg = EmailConfig {
-            transport: crate::config::EmailTransport::Smtp,
+            transport: crate::identity::email::transport::EmailTransport::Smtp,
             from: Some("auth@example.com".to_string()),
             smtp: None,
             ..EmailConfig::default()
@@ -276,9 +275,9 @@ mod tests {
     #[test]
     fn smtp_sender_from_config_builds_with_credentials() {
         let cfg = EmailConfig {
-            transport: crate::config::EmailTransport::Smtp,
+            transport: crate::identity::email::transport::EmailTransport::Smtp,
             from: Some("auth@example.com".to_string()),
-            smtp: Some(crate::config::SmtpConfig {
+            smtp: Some(crate::identity::email::transport::SmtpConfig {
                 host: "mailpit".to_string(),
                 port: 1025,
                 encryption: SmtpEncryption::None,
