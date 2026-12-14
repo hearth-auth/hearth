@@ -1425,7 +1425,7 @@ fn validate_branding_all(branding: &BrandingConfig, issues: &mut Vec<ValidationI
         }
     }
     if let Some(path) = &branding.custom_css {
-        if let Err(e) = crate::protocol::web::themes::load_custom_css(path) {
+        if let Err(e) = super::custom_css::load_custom_css(path) {
             issues.push(ValidationIssue {
                 field: "branding.custom_css".to_string(),
                 reason: format!("{path}: {e}"),
@@ -1455,7 +1455,7 @@ fn validate_realm_web_configs_all(
             }
         }
         if let Some(path) = &web.custom_css {
-            if let Err(e) = crate::protocol::web::themes::load_custom_css(path) {
+            if let Err(e) = super::custom_css::load_custom_css(path) {
                 issues.push(ValidationIssue {
                     field: format!("realms.{name}.web.custom_css"),
                     reason: format!("{path}: {e}"),
