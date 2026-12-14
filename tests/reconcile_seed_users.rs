@@ -4,8 +4,8 @@ mod common;
 
 use std::collections::HashMap;
 
+use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{Config, RealmYamlConfig, SeedUserYamlConfig};
-use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::UserStatus;
 
 fn config_with_seed_users(realm_name: &str, seed_users: Vec<SeedUserYamlConfig>) -> Config {

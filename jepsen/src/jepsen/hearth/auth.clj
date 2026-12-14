@@ -42,7 +42,7 @@
 
 (def ^:private app-namespace
   "hearth's UUID v5 namespace for declared applications
-  (APP_NAMESPACE in src/identity/reconcile.rs)."
+  (APP_NAMESPACE in src/config/reconcile.rs)."
   (byte-array (map unchecked-byte [0x8b 0x07 0x4e 0x8c 0x3e 0x6a 0x5a 0x8e
                                    0x96 0x1d 0x8f 0x2b 0xaa 0xe7 0x1b 0xf4])))
 

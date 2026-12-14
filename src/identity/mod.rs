@@ -25,7 +25,6 @@ pub mod operator_token;
 pub(crate) mod otp;
 pub mod pre_token_webhook;
 pub mod ra_token;
-pub mod reconcile;
 pub mod search;
 pub(crate) mod search_index;
 pub mod session_version;

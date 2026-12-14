@@ -35,7 +35,7 @@ SCENARIOS = os.path.join(REPO_ROOT, "sdks", "conformance", "scenarios.yaml")
 SDKS = ["typescript", "go", "python", "php"]
 
 # The server derives a YAML-declared client's id as UUIDv5 over
-# "<realm>/<app key>" (src/identity/reconcile.rs, APP_NAMESPACE).
+# "<realm>/<app key>" (src/config/reconcile.rs, APP_NAMESPACE).
 APP_NAMESPACE = uuid.UUID(bytes=bytes([
     0x8B, 0x07, 0x4E, 0x8C, 0x3E, 0x6A, 0x5A, 0x8E,
     0x96, 0x1D, 0x8F, 0x2B, 0xAA, 0xE7, 0x1B, 0xF4,

@@ -71,7 +71,7 @@ async fn reconcile_rbac_seeds_repairs_unseeded_realm() {
         "realm.admin should not exist before reconcile"
     );
 
-    hearth::identity::reconcile::reconcile_rbac_seeds(h.identity(), h.rbac());
+    hearth::config::reconcile::reconcile_rbac_seeds(h.identity(), h.rbac());
 
     for name in SEED_ROLE_NAMES {
         let role = h

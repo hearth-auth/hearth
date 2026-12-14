@@ -1749,7 +1749,7 @@ async fn run_serve(
         None
     };
 
-    let prev_snapshot = match hearth::identity::reconcile::load_snapshot(storage.as_ref()) {
+    let prev_snapshot = match hearth::config::reconcile::load_snapshot(storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
             error!(error = %e, "failed to load config snapshot; treating as first startup");
@@ -1768,7 +1768,7 @@ async fn run_serve(
         );
     }
 
-    let _consumed_rotations = match hearth::identity::reconcile::apply_diff(
+    let _consumed_rotations = match hearth::config::reconcile::apply_diff(
         &config_diffs,
         &config,
         identity_engine.as_ref(),
@@ -1782,7 +1782,7 @@ async fn run_serve(
         }
     };
 
-    match hearth::identity::reconcile::reconcile_realms(
+    match hearth::config::reconcile::reconcile_realms(
         identity_engine.as_ref(),
         rbac_engine.as_ref(),
         &config,
@@ -1823,13 +1823,10 @@ async fn run_serve(
         Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
     }
 
-    hearth::identity::reconcile::reconcile_rbac_seeds(
-        identity_engine.as_ref(),
-        rbac_engine.as_ref(),
-    );
+    hearth::config::reconcile::reconcile_rbac_seeds(identity_engine.as_ref(), rbac_engine.as_ref());
 
     let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config, clock.now());
-    match hearth::identity::reconcile::save_snapshot(storage.as_ref(), &current_snapshot) {
+    match hearth::config::reconcile::save_snapshot(storage.as_ref(), &current_snapshot) {
         Ok(()) => {}
         Err(e) => {
             error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
@@ -1840,7 +1837,7 @@ async fn run_serve(
         let ie = Arc::clone(&identity_engine);
         let demo_config = config.clone();
         tokio::task::spawn_blocking(move || {
-            hearth::identity::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
+            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
         });
     }
 
@@ -1886,7 +1883,7 @@ async fn run_serve(
                 on_conflict: migrate_cfg.on_conflict,
             };
 
-            let now = hearth::identity::reconcile::format_unix_secs_rfc3339(
+            let now = hearth::config::reconcile::format_unix_secs_rfc3339(
                 u64::try_from(clock.now().as_secs()).unwrap_or_default(),
             );
             match hearth::identity::migration::cross_realm::execute_cross_realm_migration(
@@ -1908,13 +1905,13 @@ async fn run_serve(
                         "cross-realm migration complete"
                     );
                     let status = if report.skipped > 0 {
-                        hearth::identity::reconcile::MigrationHistoryStatus::CompletedWithSkips
+                        hearth::config::reconcile::MigrationHistoryStatus::CompletedWithSkips
                     } else {
-                        hearth::identity::reconcile::MigrationHistoryStatus::Completed
+                        hearth::config::reconcile::MigrationHistoryStatus::Completed
                     };
-                    hearth::identity::reconcile::write_migration_history(
+                    hearth::config::reconcile::write_migration_history(
                         storage.as_ref(),
-                        &hearth::identity::reconcile::MigrationHistoryRecord {
+                        &hearth::config::reconcile::MigrationHistoryRecord {
                             source_slug: src_slug.to_string(),
                             destination_slug: dst_slug.clone(),
                             move_semantics,
@@ -1929,9 +1926,9 @@ async fn run_serve(
                 }
                 Err(conflict_err) => {
                     error!(error = %conflict_err, "cross-realm migration conflict; refusing to start");
-                    hearth::identity::reconcile::write_migration_history(
+                    hearth::config::reconcile::write_migration_history(
                         storage.as_ref(),
-                        &hearth::identity::reconcile::MigrationHistoryRecord {
+                        &hearth::config::reconcile::MigrationHistoryRecord {
                             source_slug: src_slug.to_string(),
                             destination_slug: dst_slug.clone(),
                             move_semantics,
@@ -1939,7 +1936,7 @@ async fn run_serve(
                             users_skipped: 0,
                             role_assignments_translated: 0,
                             completed_at: now,
-                            status: hearth::identity::reconcile::MigrationHistoryStatus::Failed,
+                            status: hearth::config::reconcile::MigrationHistoryStatus::Failed,
                             conflict_emails: conflict_err.emails.clone(),
                         },
                     );
@@ -1951,7 +1948,7 @@ async fn run_serve(
 
     log_orphaned_references(identity_engine.as_ref(), rbac_engine.as_ref(), &config);
 
-    let orphaned_realms = hearth::identity::reconcile::detect_orphaned_realms(
+    let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
         identity_engine.as_ref(),
         &config,
         storage.as_ref(),
@@ -1974,7 +1971,7 @@ async fn run_serve(
         );
     }
 
-    let migration_records = hearth::identity::reconcile::load_migration_records(storage.as_ref());
+    let migration_records = hearth::config::reconcile::load_migration_records(storage.as_ref());
 
     if verbose {
         log_verbose_startup_diagnostics(&config, identity_engine.as_ref());
@@ -3521,22 +3518,22 @@ fn run_config_reconciliation(
         }
     };
 
-    match hearth::identity::reconcile::reconcile_realms(engine, rbac, &config) {
+    match hearth::config::reconcile::reconcile_realms(engine, rbac, &config) {
         Ok(report) => {
             let app_created = report
                 .applications
                 .iter()
-                .filter(|e| e.action == hearth::identity::reconcile::AppReconcileAction::Created)
+                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Created)
                 .count();
             let app_updated = report
                 .applications
                 .iter()
-                .filter(|e| e.action == hearth::identity::reconcile::AppReconcileAction::Updated)
+                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Updated)
                 .count();
             let app_archived = report
                 .applications
                 .iter()
-                .filter(|e| e.action == hearth::identity::reconcile::AppReconcileAction::Archived)
+                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Archived)
                 .count();
             let app_refused = report
                 .applications
@@ -3544,7 +3541,7 @@ fn run_config_reconciliation(
                 .filter(|e| {
                     matches!(
                         e.action,
-                        hearth::identity::reconcile::AppReconcileAction::Refused { .. }
+                        hearth::config::reconcile::AppReconcileAction::Refused { .. }
                     )
                 })
                 .count();
@@ -6741,7 +6738,7 @@ mod tests {
         ) as Arc<dyn StorageEngine>;
         let (identity, _audit, rbac) =
             build_all_engines(Arc::clone(&storage), None).expect("engines");
-        hearth::identity::reconcile::reconcile_realms(identity.as_ref(), rbac.as_ref(), config)
+        hearth::config::reconcile::reconcile_realms(identity.as_ref(), rbac.as_ref(), config)
             .expect("reconcile");
         let realm = identity
             .get_realm_by_name("tenant")
@@ -6780,12 +6777,8 @@ mod tests {
             ) as Arc<dyn StorageEngine>;
             let (identity, _audit, rbac) =
                 build_all_engines(Arc::clone(&storage), None).expect("engines");
-            hearth::identity::reconcile::reconcile_realms(
-                identity.as_ref(),
-                rbac.as_ref(),
-                &config,
-            )
-            .expect("reconcile");
+            hearth::config::reconcile::reconcile_realms(identity.as_ref(), rbac.as_ref(), &config)
+                .expect("reconcile");
             let realm = identity
                 .get_realm_by_name("tenant")
                 .expect("lookup")

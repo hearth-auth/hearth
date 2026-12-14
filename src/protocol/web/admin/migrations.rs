@@ -1,5 +1,5 @@
 use super::*;
-use crate::identity::reconcile::{MigrationHistoryRecord, OrphanRecord};
+use crate::config::reconcile::{MigrationHistoryRecord, OrphanRecord};
 
 fn format_rfc3339_human(s: &str) -> String {
     match (s.get(..4), s.get(5..7), s.get(8..10), s.get(11..16)) {

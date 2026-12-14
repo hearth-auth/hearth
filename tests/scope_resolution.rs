@@ -2,9 +2,9 @@
 
 mod common;
 
+use hearth::config::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::config::Config;
 use hearth::core::{ClientId, RealmId, UserId};
-use hearth::identity::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::identity::{
     decode_claims_unverified, AuthorizationRequest, ClientCredentialsRequest, CodeChallengeMethod,
     CreateUserRequest, IdentityError, TokenExchangeRequest, TokenIntrospectionRequest,

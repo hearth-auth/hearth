@@ -15,7 +15,7 @@
 
 (deftest the-client-id-is-the-servers-uuid-v5
   ; hearth derives a declared application's client_id as UUID v5 of
-  ; "<realm>/<key>" (src/identity/reconcile.rs); value seen from a server.
+  ; "<realm>/<key>" (src/config/reconcile.rs); value seen from a server.
   (is (= "824c730a-23bf-52ea-ac8d-6a88f90ed59d" (auth/client-id "jepsen" "harness"))))
 
 (deftest cookies-come-from-set-cookie-headers

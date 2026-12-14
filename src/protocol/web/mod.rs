@@ -60,8 +60,8 @@ pub struct WebState {
     pub cookie_secret: CookieSecret,
     pub current_realm: Arc<RwLock<Option<RealmId>>>,
     pub config_warnings: Vec<EnvVarWarning>,
-    pub orphaned_realms: Vec<crate::identity::reconcile::OrphanRecord>,
-    pub migration_records: Vec<crate::identity::reconcile::MigrationHistoryRecord>,
+    pub orphaned_realms: Vec<crate::config::reconcile::OrphanRecord>,
+    pub migration_records: Vec<crate::config::reconcile::MigrationHistoryRecord>,
     pub email_is_log_transport: bool,
     pub product_name: String,
     pub logo_url: String,
@@ -203,7 +203,7 @@ impl WebState {
     #[must_use]
     pub fn with_orphaned_realms(
         mut self,
-        records: Vec<crate::identity::reconcile::OrphanRecord>,
+        records: Vec<crate::config::reconcile::OrphanRecord>,
     ) -> Self {
         self.orphaned_realms = records;
         self
@@ -212,7 +212,7 @@ impl WebState {
     #[must_use]
     pub fn with_migration_records(
         mut self,
-        records: Vec<crate::identity::reconcile::MigrationHistoryRecord>,
+        records: Vec<crate::config::reconcile::MigrationHistoryRecord>,
     ) -> Self {
         self.migration_records = records;
         self

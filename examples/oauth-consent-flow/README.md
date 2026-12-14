@@ -65,8 +65,8 @@ see log lines like:
 
 ```
 INFO hearth: Hearth identity server starting dev_mode=true port=8420
-INFO hearth::identity::reconcile: created application from YAML realm="demo" app="third-party-app"
-INFO hearth::identity::reconcile: created application from YAML realm="demo" app="first-party-sso"
+INFO hearth::config::reconcile: created application from YAML realm="demo" app="third-party-app"
+INFO hearth::config::reconcile: created application from YAML realm="demo" app="first-party-sso"
 INFO hearth: realm reconciliation complete created=1
 INFO hearth::protocol::http: HTTP server listening local_addr=127.0.0.1:8420
 ```

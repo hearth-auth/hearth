@@ -4,8 +4,8 @@ mod common;
 
 use std::collections::HashMap;
 
+use hearth::config::reconcile::{reconcile_realms, seed_demo_realms};
 use hearth::config::{Config, DemoConfig, RealmYamlConfig, SeedingYamlConfig};
-use hearth::identity::reconcile::{reconcile_realms, seed_demo_realms};
 use hearth::identity::{CleartextPassword, IdentityEngine, UserStatus};
 use hearth::rbac::RbacEngine;
 

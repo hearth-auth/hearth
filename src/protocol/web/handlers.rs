@@ -273,7 +273,7 @@ struct DashboardTemplate {
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
     config_warnings: Vec<crate::config::EnvVarWarning>,
-    orphaned_realms: Vec<crate::identity::reconcile::OrphanRecord>,
+    orphaned_realms: Vec<crate::config::reconcile::OrphanRecord>,
     user_count: usize,
     realm_count: usize,
     app_count: usize,

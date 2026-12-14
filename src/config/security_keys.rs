@@ -592,7 +592,7 @@ mod tests {
     fn unwired_key_is_refused_only_when_explicitly_set() {
         let registry = &[
             unwired("security.jwks_rps_limit"),
-            key("security.slug_cooldown_days", "src/identity/reconcile.rs"),
+            key("security.slug_cooldown_days", "src/config/reconcile.rs"),
         ];
 
         let set = "security:\n  jwks_rps_limit: 60\n";
