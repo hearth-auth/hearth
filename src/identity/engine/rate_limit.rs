@@ -447,7 +447,7 @@ impl EmbeddedIdentityEngine {
         0
     }
 
-    pub fn check_ip_login_rate_limit(
+    pub(super) fn enforce_ip_login_limit(
         &self,
         realm_id: &RealmId,
         ip: &str,
@@ -472,7 +472,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {
+    pub(super) fn track_ip_login_failure(&self, realm_id: &RealmId, ip: &str) {
         if ip.is_empty() {
             return;
         }

@@ -43,22 +43,6 @@ use super::{
 };
 
 impl IdentityEngine for EmbeddedIdentityEngine {
-    fn check_ip_login_rate_limit(&self, realm_id: &RealmId, ip: &str) -> Result<(), IdentityError> {
-        self.check_ip_login_rate_limit(realm_id, ip)
-    }
-
-    fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {
-        self.record_ip_login_attempt(realm_id, ip);
-    }
-
-    fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64 {
-        let micros = self.ip_login_retry_after_micros(realm_id, ip);
-        if micros <= 0 {
-            return 0;
-        }
-        (micros as u64).div_ceil(1_000_000)
-    }
-
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError> {
         self.realm_jwks_inner(realm_id)
     }
@@ -279,80 +263,8 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.delete_user_impl(realm_id, user_id, Some(audit_ctx))
     }
 
-    fn set_password(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        password: &CleartextPassword,
-    ) -> Result<(), IdentityError> {
-        let history_depth = self.vet_new_password(realm_id, user_id, password)?;
-        self.store_vetted_password(realm_id, user_id, password, history_depth)
-    }
-
-    fn dummy_verify_password_for_realm(&self, realm_id: &RealmId, password: &CleartextPassword) {
-        self.dummy_verify_for_realm(realm_id, password);
-    }
-
-    fn login_lockout_remaining(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Option<std::time::Duration> {
-        self.login_lockout_remaining_inner(realm_id, user_id)
-    }
-
     fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration {
         self.mfa_lockout_remaining_inner(realm_id, user_id)
-    }
-
-    fn dummy_verify_password(&self, password: &CleartextPassword) {
-        let _ = credentials::verify_hash(password, &self.dummy_hash);
-    }
-
-    fn verify_password(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        password: &CleartextPassword,
-    ) -> Result<bool, IdentityError> {
-        self.verify_password_inner(realm_id, user_id, password)
-    }
-
-    fn has_password_credential(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
-        self.has_password_credential_inner(realm_id, user_id)
-    }
-
-    fn change_password(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        old_password: &CleartextPassword,
-        new_password: &CleartextPassword,
-    ) -> Result<(), IdentityError> {
-        self.change_password_inner(realm_id, user_id, old_password, new_password)
-    }
-
-    fn complete_required_password_update(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        ra_session_token: &str,
-        ra_expires_at: Timestamp,
-        current_password: &CleartextPassword,
-        new_password: &CleartextPassword,
-    ) -> Result<(), IdentityError> {
-        self.complete_required_password_update_inner(
-            realm_id,
-            user_id,
-            ra_session_token,
-            ra_expires_at,
-            current_password,
-            new_password,
-        )
     }
 
     fn create_session(
