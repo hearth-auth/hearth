@@ -8,7 +8,7 @@ use axum::http::{header, HeaderMap, Request, StatusCode};
 use hearth::abuse::challenge::CaptchaProvider;
 use hearth::abuse::runtime::AbuseGuards;
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::config::SecurityYaml;
+use hearth::config::{build_abuse_guards, SecurityYaml};
 use hearth::core::RealmId;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, RealmConfig, UpdateUserRequest,
@@ -72,7 +72,7 @@ impl Rig {
             .await
             .expect("harness");
         let yaml: SecurityYaml = serde_norway::from_str(security).expect("security block");
-        let mut guards = AbuseGuards::from_security(&yaml);
+        let mut guards = build_abuse_guards(&yaml);
         if provider {
             guards = guards.with_captcha_provider(Arc::new(FakeCaptcha));
         }

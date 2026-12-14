@@ -171,7 +171,7 @@ fn a12_single_duration_always_same_lockout() {
 
 fn device_guard_from_yaml(yaml: &str) -> hearth::abuse::device_approval::DeviceApprovalGuard {
     let config = hearth::config::Config::from_yaml_str_unchecked(yaml).expect("config parses");
-    hearth::abuse::runtime::build_device_approval_guard(&config.security)
+    hearth::config::build_device_approval_guard(&config.security)
 }
 
 fn device_lockout_length(

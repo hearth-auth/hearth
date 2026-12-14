@@ -71,11 +71,11 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.captcha.challenge_threshold",
-        "src/abuse/runtime.rs (IpChallengeStore, A-16)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/challenge.rs (IpChallengeStore, A-16)",
     ),
     key(
         "security.captcha.challenge_ttl_secs",
-        "src/abuse/runtime.rs (IpChallengeStore, A-16)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/challenge.rs (IpChallengeStore, A-16)",
     ),
     key(
         "security.captcha.provider",
@@ -83,27 +83,27 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.captcha.window_secs",
-        "src/abuse/runtime.rs (IpChallengeStore, A-16)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/challenge.rs (IpChallengeStore, A-16)",
     ),
     key(
         "security.cross_realm_aggregation_cap.alert_threshold",
-        "src/abuse/runtime.rs (CrossRealmAggregationCap, A-50)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (CrossRealmAggregationCap, A-50)",
     ),
     key(
         "security.cross_realm_aggregation_cap.email_realm_hard_cap",
-        "src/abuse/runtime.rs (CrossRealmAggregationCap, A-50)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (CrossRealmAggregationCap, A-50)",
     ),
     key(
         "security.cross_realm_aggregation_cap.email_realm_soft_cap",
-        "src/abuse/runtime.rs (CrossRealmAggregationCap, A-50)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (CrossRealmAggregationCap, A-50)",
     ),
     key(
         "security.cross_realm_aggregation_cap.enabled",
-        "src/abuse/runtime.rs (CrossRealmAggregationCap, A-50)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (CrossRealmAggregationCap, A-50)",
     ),
     key(
         "security.cross_realm_aggregation_cap.window",
-        "src/abuse/runtime.rs (CrossRealmAggregationCap, A-50)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (CrossRealmAggregationCap, A-50)",
     ),
     key(
         "security.captcha.turnstile.site_key",
@@ -119,19 +119,19 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.distributed_attack_detector.enabled",
-        "src/abuse/runtime.rs (DistributedAttackDetector, A-3)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (DistributedAttackDetector, A-3)",
     ),
     key(
         "security.distributed_attack_detector.ip_per_username_threshold",
-        "src/abuse/runtime.rs (DistributedAttackDetector, A-3)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (DistributedAttackDetector, A-3)",
     ),
     key(
         "security.distributed_attack_detector.username_per_ip_threshold",
-        "src/abuse/runtime.rs (DistributedAttackDetector, A-3)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (DistributedAttackDetector, A-3)",
     ),
     key(
         "security.distributed_attack_detector.window",
-        "src/abuse/runtime.rs (DistributedAttackDetector, A-3)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (DistributedAttackDetector, A-3)",
     ),
     secret(
         "security.dpop_nonce_secret",
@@ -163,19 +163,19 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.outbound_volume_shield.email_hard_cap",
-        "src/abuse/runtime.rs (OutboundVolumeShield, A-4)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (OutboundVolumeShield, A-4)",
     ),
     key(
         "security.outbound_volume_shield.email_soft_cap",
-        "src/abuse/runtime.rs (OutboundVolumeShield, A-4)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (OutboundVolumeShield, A-4)",
     ),
     key(
         "security.outbound_volume_shield.enabled",
-        "src/abuse/runtime.rs (OutboundVolumeShield, A-4)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (OutboundVolumeShield, A-4)",
     ),
     key(
         "security.outbound_volume_shield.window",
-        "src/abuse/runtime.rs (OutboundVolumeShield, A-4)",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (OutboundVolumeShield, A-4)",
     ),
     key(
         "security.password.kdf.admin_max_in_flight",
