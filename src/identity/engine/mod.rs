@@ -68,6 +68,7 @@ pub(super) mod txn;
 mod user_search;
 mod user_walk;
 mod users;
+mod webhooks;
 
 use account_email::{
     StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
