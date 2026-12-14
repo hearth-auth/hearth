@@ -2,12 +2,14 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
+use crate::cluster::ClusterConfig;
 use crate::identity::claims_config::ClaimMapping;
 use crate::identity::email::EmailBranding;
 use crate::identity::{AccessTokenAuthorization, ClientTrustLevel};
 use crate::rbac::{
     Permission, PermissionDefinition, ProtectedResource, Role, RoleId, RoleScopeKind, ScopeBundle,
 };
+use crate::telemetry::ObservabilityConfig;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,82 +204,6 @@ impl Default for MetricsConfig {
         Self {
             enabled: Self::default_enabled(),
             bearer_token: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum OtlpProtocol {
-    #[default]
-    Grpc,
-    Http,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OtlpConfig {
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub protocol: OtlpProtocol,
-    #[serde(default)]
-    pub headers: std::collections::HashMap<String, String>,
-    #[serde(default = "OtlpConfig::default_service_name")]
-    pub service_name: String,
-}
-
-impl OtlpConfig {
-    fn default_service_name() -> String {
-        "hearth".to_string()
-    }
-
-    pub fn effective_endpoint(&self) -> String {
-        if let Some(ep) = &self.endpoint {
-            return ep.clone();
-        }
-        match self.protocol {
-            OtlpProtocol::Grpc => "http://localhost:4317".to_string(),
-            OtlpProtocol::Http => "http://localhost:4318".to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ObservabilityConfig {
-    #[serde(default = "ObservabilityConfig::default_log_level")]
-    pub log_level: String,
-    #[serde(default = "ObservabilityConfig::default_log_format")]
-    pub log_format: String,
-    #[serde(default)]
-    pub otlp: Option<OtlpConfig>,
-    #[serde(skip)]
-    pub dev_mode: bool,
-}
-
-impl ObservabilityConfig {
-    fn default_log_level() -> String {
-        "info".to_string()
-    }
-
-    fn default_log_format() -> String {
-        "text".to_string()
-    }
-
-    pub(crate) const VALID_LOG_LEVELS: &'static [&'static str] =
-        &["trace", "debug", "info", "warn", "error"];
-
-    pub(crate) const VALID_LOG_FORMATS: &'static [&'static str] = &["text", "json"];
-}
-
-impl Default for ObservabilityConfig {
-    fn default() -> Self {
-        Self {
-            log_level: Self::default_log_level(),
-            log_format: Self::default_log_format(),
-            otlp: None,
-            dev_mode: false,
         }
     }
 }
@@ -2569,53 +2495,6 @@ fn make_group_slug(name: &str) -> String {
         out = "group".to_string();
     }
     out
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PeerConfig {
-    pub id: u64,
-    pub address: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClusterConfig {
-    pub node_id: u64,
-    #[serde(default = "ClusterConfig::default_peer_address")]
-    pub peer_address: String,
-    #[serde(default)]
-    pub peers: Vec<PeerConfig>,
-    #[serde(default)]
-    pub join_existing: bool,
-    pub tls_cert_path: PathBuf,
-    pub tls_key_path: PathBuf,
-    pub tls_ca_cert_path: PathBuf,
-    #[serde(default)]
-    pub read_lag_threshold_ms: Option<u64>,
-    #[serde(default)]
-    pub write_timeout_ms: Option<u64>,
-    #[serde(default)]
-    pub experimental_opt_in: bool,
-}
-
-impl ClusterConfig {
-    pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 10_000;
-
-    pub const RAFT_HEARTBEAT_INTERVAL_MS: u64 = 250;
-
-    pub const RAFT_TICK_INTERVAL_MS: u64 = Self::RAFT_HEARTBEAT_INTERVAL_MS * 3 / 2;
-
-    pub const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = Self::MIN_READ_LAG_THRESHOLD_MS;
-
-    pub const READ_LAG_MARGIN_MS: u64 = 125;
-
-    pub const MIN_READ_LAG_THRESHOLD_MS: u64 =
-        3 * Self::RAFT_TICK_INTERVAL_MS + Self::READ_LAG_MARGIN_MS;
-
-    fn default_peer_address() -> String {
-        "127.0.0.1:8421".to_string()
-    }
 }
 
 #[cfg(test)]

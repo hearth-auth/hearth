@@ -1,3 +1,4 @@
+mod config;
 pub mod engine;
 pub(crate) mod error;
 pub mod log_store;
@@ -38,6 +39,7 @@ pub trait MembershipAuditor: Send + Sync {
     fn record(&self, change: &members::MembershipAudit);
 }
 
+pub use config::{ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
