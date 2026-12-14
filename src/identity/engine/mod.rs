@@ -93,7 +93,6 @@ use rate_limit::{
 };
 use realms::StoredSlugReservation;
 use retired_keys::KeyFamily;
-pub(crate) use saml::SamlStoredKey;
 use sessions::SESSION_PAGE_WALK_MAX;
 use sharded_cache::ShardedEpochMap;
 use signing_keys::RetiringSigningKey;
