@@ -63,11 +63,11 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.backup.export_rate_limit",
-        "src/cli/serve.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
+        "src/cli/serve/guards.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
     ),
     secret(
         "security.backup.verify_key",
-        "src/cli/serve.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
+        "src/cli/serve/guards.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
     ),
     key(
         "security.captcha.challenge_threshold",
@@ -79,7 +79,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.captcha.provider",
-        "src/abuse/captcha/mod.rs, src/cli/serve.rs",
+        "src/abuse/captcha/mod.rs, src/cli/serve/guards.rs",
     ),
     key(
         "security.captcha.window_secs",
@@ -135,7 +135,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     secret(
         "security.dpop_nonce_secret",
-        "src/cli/serve.rs (DPoP nonce HMAC key)",
+        "src/cli/serve/guards.rs (DPoP nonce HMAC key)",
     ),
     key(
         "security.http2.max_concurrent_streams",
@@ -147,12 +147,12 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.jwks_rps_limit",
-        "src/protocol/admin_auth.rs (JwksRateLimiter), src/cli/serve.rs",
+        "src/protocol/admin_auth.rs (JwksRateLimiter), src/cli/serve/guards.rs",
     ),
     secret("security.key_encryption_key", "src/storage/kek.rs"),
     key(
         "security.load_test_unthrottled",
-        "src/cli/serve.rs (loopback-gated)",
+        "src/cli/serve/guards.rs (loopback-gated)",
     ),
     key(
         "security.max_act_chain_depth",
@@ -212,7 +212,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.rate_limiting.admin_per_minute",
-        "src/protocol/admin_auth.rs (AdminRateLimiter), src/cli/serve.rs",
+        "src/protocol/admin_auth.rs (AdminRateLimiter), src/cli/serve/guards.rs",
     ),
     key(
         "security.rate_limiting.login_per_account.lockout_seconds",
@@ -232,7 +232,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.rate_limiting.token_per_minute",
-        "src/protocol/admin_auth.rs (TokenRateLimiter), src/cli/serve.rs",
+        "src/protocol/admin_auth.rs (TokenRateLimiter), src/cli/serve/guards.rs",
     ),
     key("security.request_shaper.ip_rps", "src/abuse/shaper.rs"),
     key("security.request_shaper.realm_rps", "src/abuse/shaper.rs"),

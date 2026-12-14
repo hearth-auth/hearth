@@ -11,7 +11,6 @@ use hearth::identity::email::mailcatcher::{generate_password, MailcatcherState};
 use hearth::identity::email::SharedEmailSender;
 use hearth::identity::onboarding;
 use hearth::identity::onboarding::OnboardingService;
-use hearth::protocol::admin_auth::JwksRateLimiter;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
@@ -46,67 +45,17 @@ use crate::cli::tls::RegistrySwap;
 use crate::report_startup_fatal;
 
 mod background;
+mod guards;
 mod identity;
 mod reconcile;
 mod storage;
 
 pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoadtestUnthrottle {
-    Off,
-    Enabled,
-    RefusedNonLoopback,
-    RefusedNotDev,
-}
-
-fn bind_is_loopback(bind: &str) -> bool {
-    if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
-        return addr.ip().is_loopback();
-    }
-    if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
-        return ip.is_loopback();
-    }
-    let host = bind.rsplit_once(':').map_or(bind, |(h, _)| h);
-    host.eq_ignore_ascii_case("localhost")
-}
-
 fn split_bind_override(bind: &str) -> (String, Option<u16>) {
     match bind.parse::<SocketAddr>() {
         Ok(sock) => (sock.ip().to_string(), Some(sock.port())),
         Err(_) => (bind.to_string(), None),
-    }
-}
-
-fn loadtest_unthrottle_decision(enabled: bool, dev: bool, http_bind: &str) -> LoadtestUnthrottle {
-    if !enabled {
-        return LoadtestUnthrottle::Off;
-    }
-    if !dev {
-        return LoadtestUnthrottle::RefusedNotDev;
-    }
-    if bind_is_loopback(http_bind) {
-        LoadtestUnthrottle::Enabled
-    } else {
-        LoadtestUnthrottle::RefusedNonLoopback
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DevBindCheck {
-    NotDev,
-    Ok,
-    RefusedNonLoopback,
-}
-
-fn dev_mode_bind_check(dev: bool, http_bind: &str) -> DevBindCheck {
-    if !dev {
-        return DevBindCheck::NotDev;
-    }
-    if bind_is_loopback(http_bind) {
-        DevBindCheck::Ok
-    } else {
-        DevBindCheck::RefusedNonLoopback
     }
 }
 
@@ -378,192 +327,7 @@ pub(crate) async fn run_serve(
         .with_dev_mode(config.dev_mode),
     );
 
-    let api_trusted_proxies = hearth::core::TrustedProxies::parse(&config.server.trusted_proxies)
-        .map_err(|e| {
-        error!(error = %e, "invalid server.trusted_proxies entry; refusing to start");
-        e
-    })?;
-
-    let dpop_nonce_secret: [u8; 32] = {
-        let raw = config
-            .security
-            .dpop_nonce_secret
-            .as_deref()
-            .unwrap_or("auto");
-        if raw == "auto" {
-            use ring::rand::SecureRandom as _;
-            let rng = ring::rand::SystemRandom::new();
-            let mut bytes = [0u8; 32];
-            rng.fill(&mut bytes)
-                .map_err(|_| "failed to generate dpop_nonce_secret: ring CSPRNG error")?;
-            info!("dpop_nonce_secret: auto-generated (ephemeral; configure security.dpop_nonce_secret for persistence)");
-            bytes
-        } else {
-            if raw.len() != 64 {
-                return Err(format!(
-                    "security.dpop_nonce_secret must be 64 hex chars (32 bytes) or \"auto\", got {} chars",
-                    raw.len()
-                ).into());
-            }
-            let mut bytes = [0u8; 32];
-            for (i, chunk) in raw.as_bytes().chunks(2).enumerate() {
-                let hex = std::str::from_utf8(chunk)
-                    .map_err(|_| "security.dpop_nonce_secret contains non-UTF8 bytes")?;
-                bytes[i] = u8::from_str_radix(hex, 16).map_err(|_| {
-                    format!("security.dpop_nonce_secret: invalid hex byte '{hex}' at position {i}")
-                })?;
-            }
-            bytes
-        }
-    };
-    assert_ne!(
-        dpop_nonce_secret,
-        [0u8; 32],
-        "dpop_nonce_secret must not be the zero key — use \"auto\" or supply a real 32-byte hex secret"
-    );
-
-    let jwks_rate_limiter = if config.dev_mode {
-        Arc::new(JwksRateLimiter::disabled())
-    } else {
-        Arc::new(JwksRateLimiter::with_rps_limit(
-            config.security.jwks_rps_limit,
-        ))
-    };
-
-    let bind = config.server.bind_address.trim();
-    if let DevBindCheck::RefusedNonLoopback = dev_mode_bind_check(config.dev_mode, bind) {
-        error!(
-            bind_address = %bind,
-            "dev mode refused: the bind address must be loopback (HEA-1980). \
-             --dev enables unauthenticated endpoints (/dev/seed-session, /admin/bootstrap) \
-             and weakened Argon2 parameters — exposing them on a routable interface \
-             is a critical security risk. Use --bind 127.0.0.1 or --bind ::1."
-        );
-        return Err("dev mode: refusing to start with non-loopback bind address".into());
-    }
-
-    let load_test_unthrottled = match loadtest_unthrottle_decision(
-        config.security.load_test_unthrottled.unwrap_or(false),
-        config.dev_mode,
-        bind,
-    ) {
-        LoadtestUnthrottle::Off => false,
-        LoadtestUnthrottle::Enabled => {
-            tracing::warn!(
-                bind_address = %bind,
-                "security.load_test_unthrottled=true — ALL request-rate limiters \
-                 (token endpoint, admin API, export, request shaper) are DISABLED. \
-                 Load-test-only mode; never enable on a production bind."
-            );
-            hearth::metrics::metrics().mark_rate_limiters_disabled("load_test");
-            true
-        }
-        LoadtestUnthrottle::RefusedNonLoopback => {
-            tracing::error!(
-                bind_address = %bind,
-                "security.load_test_unthrottled=true refused: the bind address must be \
-                 loopback; rate limiters remain ENABLED. Bind to 127.0.0.1 or ::1 to \
-                 run an unthrottled load test."
-            );
-            false
-        }
-        LoadtestUnthrottle::RefusedNotDev => {
-            tracing::error!(
-                bind_address = %bind,
-                "security.load_test_unthrottled=true refused: only permitted in \
-                 --dev mode; rate limiters remain ENABLED. A loopback bind can \
-                 still be internet-reachable behind a reverse proxy, so unthrottled \
-                 load testing is dev-only."
-            );
-            false
-        }
-    };
-
-    let request_shaper = Arc::new(if load_test_unthrottled {
-        hearth::abuse::shaper::RequestShaper::disabled()
-    } else {
-        match config.security.request_shaper.as_ref() {
-            Some(cfg) => hearth::abuse::shaper::RequestShaper::with_config(
-                hearth::abuse::shaper::ShaperConfig::from_operator(cfg.ip_rps, cfg.realm_rps),
-            ),
-            None => hearth::abuse::shaper::RequestShaper::new(),
-        }
-    });
-
-    let admin_rate_limit = config
-        .security
-        .rate_limiting
-        .as_ref()
-        .and_then(|rl| rl.admin_per_minute);
-    let token_rate_limit = config
-        .security
-        .rate_limiting
-        .as_ref()
-        .and_then(|rl| rl.token_per_minute);
-    let export_rate_limit = config.security.backup.export_rate_limit;
-    for (key, value) in [
-        ("security.rate_limiting.admin_per_minute", admin_rate_limit),
-        ("security.rate_limiting.token_per_minute", token_rate_limit),
-        ("security.backup.export_rate_limit", export_rate_limit),
-    ] {
-        match value {
-            Some(0) => {
-                tracing::warn!(
-                    config_key = key,
-                    "request-rate limiter DISABLED by config (limit 0) — this removes an \
-                     abuse cap. Load-test use only; never set 0 on a production bind."
-                );
-                hearth::metrics::metrics().mark_rate_limiters_disabled("config_zero");
-            }
-            Some(limit) => info!(config_key = key, limit, "request-rate limit overridden"),
-            None => {}
-        }
-    }
-
-    let allowed_hosts = config.effective_allowed_hosts();
-    info!(
-        count = allowed_hosts.len(),
-        configured = !config.security.allowed_hosts.is_empty(),
-        "host allowlist active"
-    );
-
-    let backup_verify_key = match config.security.backup.verify_key_bytes() {
-        Ok(k) => k,
-        Err(reason) => {
-            report_startup_fatal(&format!("security.backup.verify_key: {reason}"));
-            return Err(reason.into());
-        }
-    };
-    if backup_verify_key.is_some() {
-        info!("backup restore signature verification ENABLED (security.backup.verify_key)");
-    }
-
-    let public_base_url = config.onboarding.base_url.clone().unwrap_or_else(|| {
-        let host = match config.server.bind_address.as_str() {
-            "0.0.0.0" | "::" | "[::]" => "localhost",
-            h => h,
-        };
-        let scheme = if config.server.tls_cert_path.is_some() {
-            "https"
-        } else {
-            "http"
-        };
-        format!("{scheme}://{host}:{}", config.server.port)
-    });
-
-    let captcha_provider = build_captcha_provider(&config.security);
-    let mut guards = hearth::config::build_abuse_guards(&config.security);
-    if let Some(provider) = captcha_provider.as_ref() {
-        guards = guards.with_captcha_provider(Arc::clone(provider));
-    }
-    let abuse_guards = Arc::new(guards);
-    info!(
-        distributed_attack_detector = config.security.distributed_attack_detector.enabled,
-        outbound_volume_shield = config.security.outbound_volume_shield.enabled,
-        cross_realm_aggregation_cap = config.security.cross_realm_aggregation_cap.enabled,
-        captcha_provider = captcha_provider.is_some(),
-        "abuse-prevention guards installed"
-    );
+    let guards = guards::build_guards(&config)?;
 
     let app_state = if config.dev_mode {
         AppState::new_dev(
@@ -575,21 +339,25 @@ pub(crate) async fn run_serve(
         .with_webhook(Arc::clone(&audit_chain.webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
         .with_metrics_bearer_token(config.metrics.bearer_token.clone())
-        .with_trusted_proxies(api_trusted_proxies.clone())
-        .with_dpop_nonce_secret(dpop_nonce_secret)
-        .with_jwks_rate_limiter(Arc::clone(&jwks_rate_limiter))
-        .with_allowed_hosts(allowed_hosts.clone())
-        .with_request_shaper(Arc::clone(&request_shaper))
-        .with_rate_limits(admin_rate_limit, token_rate_limit, export_rate_limit)
-        .with_rate_limiters_disabled(load_test_unthrottled)
-        .with_backup_verify_key(backup_verify_key)
+        .with_trusted_proxies(guards.trusted_proxies.clone())
+        .with_dpop_nonce_secret(guards.dpop_nonce_secret)
+        .with_jwks_rate_limiter(Arc::clone(&guards.jwks_rate_limiter))
+        .with_allowed_hosts(guards.allowed_hosts.clone())
+        .with_request_shaper(Arc::clone(&guards.request_shaper))
+        .with_rate_limits(
+            guards.rate_limits.admin,
+            guards.rate_limits.token,
+            guards.rate_limits.export,
+        )
+        .with_rate_limiters_disabled(guards.load_test_unthrottled)
+        .with_backup_verify_key(guards.backup_verify_key)
         .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(true)
         .with_agent_approval(true)
         .with_agent_advanced(true)
         .with_email(Some(Arc::clone(&email_service)))
-        .with_public_base_url(public_base_url.clone())
-        .with_abuse_guards(Arc::clone(&abuse_guards))
+        .with_public_base_url(guards.public_base_url.clone())
+        .with_abuse_guards(Arc::clone(&guards.abuse_guards))
     } else {
         AppState::new(
             Arc::clone(&engines.identity),
@@ -600,21 +368,25 @@ pub(crate) async fn run_serve(
         .with_webhook(Arc::clone(&audit_chain.webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
         .with_metrics_bearer_token(config.metrics.bearer_token.clone())
-        .with_trusted_proxies(api_trusted_proxies.clone())
-        .with_dpop_nonce_secret(dpop_nonce_secret)
-        .with_jwks_rate_limiter(Arc::clone(&jwks_rate_limiter))
-        .with_allowed_hosts(allowed_hosts)
-        .with_request_shaper(Arc::clone(&request_shaper))
-        .with_rate_limits(admin_rate_limit, token_rate_limit, export_rate_limit)
-        .with_rate_limiters_disabled(load_test_unthrottled)
-        .with_backup_verify_key(backup_verify_key)
+        .with_trusted_proxies(guards.trusted_proxies.clone())
+        .with_dpop_nonce_secret(guards.dpop_nonce_secret)
+        .with_jwks_rate_limiter(Arc::clone(&guards.jwks_rate_limiter))
+        .with_allowed_hosts(guards.allowed_hosts)
+        .with_request_shaper(Arc::clone(&guards.request_shaper))
+        .with_rate_limits(
+            guards.rate_limits.admin,
+            guards.rate_limits.token,
+            guards.rate_limits.export,
+        )
+        .with_rate_limiters_disabled(guards.load_test_unthrottled)
+        .with_backup_verify_key(guards.backup_verify_key)
         .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(config.agent_auth.capabilities.identity)
         .with_agent_approval(config.agent_auth.capabilities.approval)
         .with_agent_advanced(config.agent_auth.capabilities.advanced)
         .with_email(Some(Arc::clone(&email_service)))
-        .with_public_base_url(public_base_url.clone())
-        .with_abuse_guards(Arc::clone(&abuse_guards))
+        .with_public_base_url(guards.public_base_url.clone())
+        .with_abuse_guards(Arc::clone(&guards.abuse_guards))
     };
     let app_state = Arc::new(if config.cluster.is_some() {
         app_state.with_cluster(Arc::clone(&node.cluster))
@@ -646,16 +418,19 @@ pub(crate) async fn run_serve(
     .with_default_realm(config.server.default_realm.clone())
     .with_config(Arc::new(config.clone()))
     .with_webhook(Arc::clone(&audit_chain.webhook_engine))
-    .with_abuse_guards(Arc::clone(&abuse_guards))
+    .with_abuse_guards(Arc::clone(&guards.abuse_guards))
     .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
         &config.security,
     )))
     .with_dev_mode(config.dev_mode);
 
-    if !api_trusted_proxies.is_empty() {
-        info!(count = api_trusted_proxies.len(), "loaded trusted_proxies");
+    if !guards.trusted_proxies.is_empty() {
+        info!(
+            count = guards.trusted_proxies.len(),
+            "loaded trusted_proxies"
+        );
     }
-    web_state = web_state.with_trusted_proxies(api_trusted_proxies);
+    web_state = web_state.with_trusted_proxies(guards.trusted_proxies);
 
     if let Some((bytes, content_type)) = custom_logo {
         web_state = web_state.with_custom_logo(bytes, content_type);
@@ -800,7 +575,7 @@ pub(crate) async fn run_serve(
         web_state = web_state.with_config_path(cfg_path.clone());
     }
 
-    if let Some(provider) = captcha_provider {
+    if let Some(provider) = guards.captcha_provider {
         web_state = web_state.with_captcha_provider(provider);
     }
 
@@ -889,7 +664,7 @@ pub(crate) async fn run_serve(
             sst_count,
             data_dir_bytes,
             startup_ms: u64::try_from(serve_start.elapsed().as_millis()).unwrap_or(u64::MAX),
-            rate_limiters_disabled: load_test_unthrottled,
+            rate_limiters_disabled: guards.load_test_unthrottled,
         };
         print_startup_panel(
             addr,
@@ -1017,48 +792,6 @@ pub(crate) async fn run_serve(
 
     info!("Hearth server stopped");
     Ok(())
-}
-
-fn build_captcha_provider(
-    security: &hearth::config::SecurityYaml,
-) -> Option<Arc<dyn hearth::abuse::challenge::CaptchaProvider>> {
-    use hearth::abuse::captcha::{TurnstileCaptchaProvider, TurnstileConfig};
-    use hearth::config::CaptchaProviderKind;
-
-    let captcha_cfg = security.captcha.as_ref()?;
-    match captcha_cfg.provider {
-        CaptchaProviderKind::Turnstile => {
-            let Some(ts) = captcha_cfg.turnstile.as_ref() else {
-                warn!(
-                    "security.captcha.provider = turnstile but no \
-                     security.captcha.turnstile section found — captcha disabled; \
-                     a challenged sign-in is answered with a timed lockout"
-                );
-                return None;
-            };
-            let secret_key = std::env::var("HEARTH_TURNSTILE_SECRET_KEY")
-                .ok()
-                .or_else(|| ts.secret_key.clone())
-                .unwrap_or_default();
-            if secret_key.is_empty() {
-                warn!(
-                    "security.captcha.turnstile: no secret_key configured and \
-                     HEARTH_TURNSTILE_SECRET_KEY is unset — Turnstile will reject all tokens"
-                );
-            }
-            let cfg = if let Some(ref url) = ts.verify_url {
-                TurnstileConfig {
-                    site_key: ts.site_key.clone(),
-                    secret_key,
-                    verify_url: url.clone(),
-                }
-            } else {
-                TurnstileConfig::new(ts.site_key.clone(), secret_key)
-            };
-            info!(site_key = %ts.site_key, "CAPTCHA: Cloudflare Turnstile enabled");
-            Some(Arc::new(TurnstileCaptchaProvider::new(cfg)))
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -1213,144 +946,6 @@ mod tests {
         assert_eq!(endpoint.url, "https://10.0.0.1:8443");
         assert_eq!(endpoint.token_env, "SYSTEM_TOKEN");
         assert_eq!(endpoint.ca_cert, None);
-    }
-
-    #[test]
-    fn unthrottle_off_when_flag_unset() {
-        assert_eq!(
-            loadtest_unthrottle_decision(false, true, "127.0.0.1"),
-            LoadtestUnthrottle::Off
-        );
-    }
-
-    #[test]
-    fn unthrottle_enabled_on_loopback_binds() {
-        for bind in ["127.0.0.1", "127.0.0.53", "::1", "localhost", "LOCALHOST"] {
-            assert_eq!(
-                loadtest_unthrottle_decision(true, true, bind),
-                LoadtestUnthrottle::Enabled,
-                "{bind} must be treated as loopback"
-            );
-        }
-    }
-
-    #[test]
-    fn unthrottle_refused_on_non_loopback_binds() {
-        for bind in ["0.0.0.0", "::", "10.0.0.5", "192.168.1.10", "example.com"] {
-            assert_eq!(
-                loadtest_unthrottle_decision(true, true, bind),
-                LoadtestUnthrottle::RefusedNonLoopback,
-                "{bind} must refuse the unthrottle escape hatch"
-            );
-        }
-    }
-
-    #[test]
-    fn unthrottle_refused_when_not_dev() {
-        assert_eq!(
-            loadtest_unthrottle_decision(true, false, "127.0.0.1"),
-            LoadtestUnthrottle::RefusedNotDev
-        );
-        assert_eq!(
-            loadtest_unthrottle_decision(true, false, "0.0.0.0"),
-            LoadtestUnthrottle::RefusedNotDev
-        );
-    }
-
-    #[test]
-    fn dev_bind_check_not_dev_always_ok() {
-        for bind in ["0.0.0.0", "::", "10.0.0.5", "127.0.0.1"] {
-            assert_eq!(
-                dev_mode_bind_check(false, bind),
-                DevBindCheck::NotDev,
-                "non-dev mode must not be refused for bind {bind}"
-            );
-        }
-    }
-
-    #[test]
-    fn dev_bind_check_dev_loopback_http() {
-        for bind in [
-            "127.0.0.1",
-            "::1",
-            "localhost",
-            "LOCALHOST",
-            "127.0.0.53",
-            "127.0.0.1:8420",
-            "[::1]:8420",
-            "localhost:8420",
-        ] {
-            assert_eq!(
-                dev_mode_bind_check(true, bind),
-                DevBindCheck::Ok,
-                "{bind} is loopback and must be allowed in dev mode"
-            );
-        }
-    }
-
-    #[test]
-    fn dev_bind_check_refused_non_loopback_http() {
-        for bind in [
-            "0.0.0.0",
-            "::",
-            "10.0.0.5",
-            "192.168.1.10",
-            "example.com",
-            "0.0.0.0:8420",
-            "192.168.1.10:8420",
-            "garbage",
-        ] {
-            assert_eq!(
-                dev_mode_bind_check(true, bind),
-                DevBindCheck::RefusedNonLoopback,
-                "dev mode with http bind {bind} must be refused"
-            );
-        }
-    }
-
-    #[test]
-    fn dev_bind_check_refused_cli_override_non_loopback() {
-        assert_eq!(
-            dev_mode_bind_check(true, "0.0.0.0"),
-            DevBindCheck::RefusedNonLoopback,
-            "--dev --bind 0.0.0.0 must be refused at startup"
-        );
-        assert_eq!(
-            dev_mode_bind_check(true, "::"),
-            DevBindCheck::RefusedNonLoopback,
-            "--dev --bind :: must be refused at startup"
-        );
-    }
-
-    #[test]
-    fn bind_is_loopback_covers_host_and_host_port_forms() {
-        for accept in [
-            "127.0.0.1",
-            "::1",
-            "localhost",
-            "LOCALHOST",
-            "127.0.0.53",
-            "127.0.0.1:8420",
-            "[::1]:8420",
-            "localhost:8420",
-            "127.0.0.1:0",
-        ] {
-            assert!(bind_is_loopback(accept), "{accept} must be loopback");
-        }
-        for refuse in [
-            "0.0.0.0",
-            "::",
-            "10.0.0.5",
-            "192.168.1.10",
-            "0.0.0.0:8420",
-            "[::]:8420",
-            "example.com",
-            "example.com:80",
-            "garbage",
-            "",
-        ] {
-            assert!(!bind_is_loopback(refuse), "{refuse} must not be loopback");
-        }
     }
 
     #[test]
