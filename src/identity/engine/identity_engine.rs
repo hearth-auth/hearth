@@ -14,9 +14,8 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
 use crate::identity::oidc::{
-    AuthorizationRequest, AuthorizationResponse, CodeChallengeMethod, OAuthClient,
-    OidcDiscoveryDocument, OidcTokenResponse, RefreshBindContext, RegisterClientRequest,
-    RpLogoutRequest, RpLogoutResult, TokenExchangeRequest,
+    AuthorizationRequest, AuthorizationResponse, CodeChallengeMethod, OidcDiscoveryDocument,
+    OidcTokenResponse, RefreshBindContext, RpLogoutRequest, RpLogoutResult, TokenExchangeRequest,
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
@@ -621,15 +620,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.jwks_inner()
     }
 
-    fn register_client(
-        &self,
-        realm_id: &RealmId,
-        request: &RegisterClientRequest,
-    ) -> Result<OAuthClient, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.register_client_inner(realm_id, request)
-    }
-
     #[allow(clippy::too_many_lines)]
     fn authorize(
         &self,
@@ -745,15 +735,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.jwt_bearer_token_inner(realm_id, request)
-    }
-
-    fn verify_client_assertion(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        assertion: &str,
-    ) -> Result<(), IdentityError> {
-        self.verify_client_assertion_inner(realm_id, client_id, assertion)
     }
 
     fn verify_jar(
@@ -1688,102 +1669,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         sort_dir: crate::identity::search::SortDir,
     ) -> Result<crate::core::PagedResult<User>, IdentityError> {
         self.search_users_inner(realm_id, query, page, sort_field, sort_dir)
-    }
-
-    fn list_clients(
-        &self,
-        realm_id: &RealmId,
-        page: &crate::core::PageRequest,
-    ) -> Result<crate::core::PagedResult<OAuthClient>, IdentityError> {
-        self.list_clients_inner(realm_id, page)
-    }
-
-    fn get_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<Option<OAuthClient>, IdentityError> {
-        self.get_client_inner(realm_id, client_id)
-    }
-
-    fn authenticate_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        client_secret: Option<&str>,
-    ) -> Result<(), IdentityError> {
-        self.authenticate_client_inner(realm_id, client_id, client_secret)
-    }
-
-    fn authenticate_confidential_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        client_secret: Option<&str>,
-    ) -> Result<(), IdentityError> {
-        self.authenticate_confidential_client_inner(realm_id, client_id, client_secret)
-    }
-
-    fn update_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        request: &crate::identity::oidc::UpdateClientRequest,
-    ) -> Result<OAuthClient, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let touches_credentials = request.jwks.is_some()
-            || request.assertion_public_key.is_some()
-            || request.dpop_bound_access_tokens.is_some()
-            || request.require_pkce.is_some();
-        if touches_credentials || request.access_token_authorization.is_some() {
-            if let Some(client) = self.get_client(realm_id, client_id)? {
-                let changes_mode = request
-                    .access_token_authorization
-                    .is_some_and(|mode| mode != client.access_token_authorization());
-                if client.is_yaml_managed() && (touches_credentials || changes_mode) {
-                    return Err(IdentityError::YamlManagedResource {
-                        kind: "application",
-                    });
-                }
-            }
-        }
-        self.update_client_inner(realm_id, client_id, request)
-    }
-
-    fn update_client_from_config(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        request: &crate::identity::oidc::UpdateClientRequest,
-    ) -> Result<OAuthClient, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.update_client_inner(realm_id, client_id, request)
-    }
-
-    fn regenerate_client_secret(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<String, IdentityError> {
-        self.regenerate_client_secret_inner(realm_id, client_id)
-    }
-
-    fn delete_client(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-
-        if let Some(client) = self.get_client(realm_id, client_id)? {
-            if client.is_yaml_managed() {
-                return Err(IdentityError::YamlManagedResource {
-                    kind: "application",
-                });
-            }
-        }
-
-        self.delete_client_inner(realm_id, client_id)
     }
 
     fn bulk_create_users(

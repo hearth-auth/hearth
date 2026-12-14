@@ -16,7 +16,7 @@ use super::CLOCK_SKEW_SECS;
 
 #[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
-    pub(super) fn register_client_inner(
+    pub(super) fn store_new_client(
         &self,
         realm_id: &RealmId,
         request: &RegisterClientRequest,
@@ -161,85 +161,6 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    pub(super) fn verify_client_assertion_inner(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        assertion: &str,
-    ) -> Result<(), IdentityError> {
-        let client_key = keys::encode_oauth_client(client_id);
-        let client_bytes = self
-            .storage
-            .get(realm_id, &client_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::InvalidClient)?;
-        let client: OAuthClient =
-            serde_json::from_slice(&client_bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        Self::refuse_inactive_client(&client)?;
-
-        let claims = Self::verify_client_assertion_signature(&client, assertion)?;
-
-        if claims.iss != issued_client_id(client_id) {
-            return Err(IdentityError::InvalidClientAssertion {
-                reason: "iss claim must equal the client_id".to_string(),
-            });
-        }
-
-        if claims.sub != issued_client_id(client_id) {
-            return Err(IdentityError::InvalidClientAssertion {
-                reason: "sub claim must equal the client_id".to_string(),
-            });
-        }
-
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
-        if now_secs >= claims.exp {
-            return Err(IdentityError::InvalidClientAssertion {
-                reason: "assertion has expired".to_string(),
-            });
-        }
-
-        const MAX_ASSERTION_LIFETIME_SECS: i64 = 300;
-        if claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {
-            return Err(IdentityError::InvalidClientAssertion {
-                reason: "assertion lifetime exceeds 5 minutes".to_string(),
-            });
-        }
-
-        let expected_aud = self.realm_issuer_url(realm_id);
-        let aud_ok = match &claims.aud {
-            crate::identity::tokens::Audience::Single(aud) => *aud == expected_aud,
-            multi @ crate::identity::tokens::Audience::Multi(_) => multi.contains(&expected_aud),
-        };
-        if !aud_ok {
-            return Err(IdentityError::InvalidClientAssertion {
-                reason: "aud claim does not match the token endpoint issuer".to_string(),
-            });
-        }
-
-        let jti = claims
-            .jti
-            .as_ref()
-            .ok_or_else(|| IdentityError::InvalidClientAssertion {
-                reason: "jti claim is required for private_key_jwt assertions".to_string(),
-            })?;
-
-        let jti_key = keys::encode_client_assertion_jti(jti);
-        let marker_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
-        let fresh = self
-            .storage
-            .put_if_absent(realm_id, &jti_key, &marker_expires_at.to_le_bytes())
-            .map_err(Self::storage_err)?;
-        if !fresh {
-            return Err(IdentityError::InvalidClientAssertion {
-                reason: "assertion jti has already been used (replay)".to_string(),
-            });
-        }
-
-        Ok(())
-    }
-
     fn verify_client_assertion_signature(
         client: &OAuthClient,
         assertion: &str,
@@ -345,112 +266,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn list_clients_inner(
-        &self,
-        realm_id: &RealmId,
-        page: &crate::core::PageRequest,
-    ) -> Result<crate::core::PagedResult<OAuthClient>, IdentityError> {
-        let prefix = keys::oauth_client_scan_prefix();
-        let (entries, total) = self
-            .storage
-            .scan_prefix_paged(realm_id, &prefix, page.offset, page.limit, 0)
-            .map_err(Self::storage_err)?;
-
-        let mut items = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            let client: OAuthClient =
-                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            items.push(client);
-        }
-
-        Ok(crate::core::PagedResult::new(
-            items,
-            total,
-            page.offset,
-            page.limit,
-        ))
-    }
-
-    pub(super) fn get_client_inner(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<Option<OAuthClient>, IdentityError> {
-        let key = keys::encode_oauth_client(client_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?;
-
-        match bytes {
-            Some(data) => {
-                let client: OAuthClient =
-                    serde_json::from_slice(&data).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                Ok(Some(client))
-            }
-            None => Ok(None),
-        }
-    }
-
-    pub(super) fn authenticate_client_inner(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        client_secret: Option<&str>,
-    ) -> Result<(), IdentityError> {
-        let client = self.get_client(realm_id, client_id)?;
-
-        let archived = client
-            .as_ref()
-            .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
-
-        let Some(secret) = client_secret else {
-            return match client.as_ref() {
-                Some(c) if c.is_public() && !archived => Ok(()),
-                _ => Err(IdentityError::InvalidClientSecret),
-            };
-        };
-
-        let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
-        let is_public = client.as_ref().is_some_and(OAuthClient::is_public);
-        let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
-        if archived {
-            return Err(IdentityError::InvalidClientSecret);
-        }
-        if is_public {
-            return Ok(());
-        }
-        if !matched {
-            return Err(IdentityError::InvalidClientSecret);
-        }
-        Ok(())
-    }
-
-    pub(super) fn authenticate_confidential_client_inner(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        client_secret: Option<&str>,
-    ) -> Result<(), IdentityError> {
-        let client = self.get_client(realm_id, client_id)?;
-        let Some(secret) = client_secret else {
-            return Err(IdentityError::InvalidClientSecret);
-        };
-        let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
-        let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
-        let archived = client
-            .as_ref()
-            .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
-        if stored_hash.is_none() || !matched || archived {
-            return Err(IdentityError::InvalidClientSecret);
-        }
-        Ok(())
-    }
-
     pub(super) fn check_client_jwks(jwks: &str) -> Result<(), IdentityError> {
         super::client_jwks::validate_client_jwks(jwks).map_err(|reason| {
             IdentityError::InvalidInput {
@@ -484,7 +299,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn update_client_inner(
+    pub(super) fn apply_client_update(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
@@ -634,51 +449,7 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    pub(super) fn regenerate_client_secret_inner(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-    ) -> Result<String, IdentityError> {
-        let key = keys::encode_oauth_client(client_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::ClientNotFound)?;
-
-        let mut client: OAuthClient =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if !client.is_confidential() {
-            return Err(IdentityError::InvalidInput {
-                reason: "cannot regenerate secret for a public client".to_string(),
-            });
-        }
-        let secret = crate::identity::oidc::GeneratedClientSecret::generate();
-        client.set_client_secret_hash(credentials::hash_generated_client_secret(&secret));
-
-        let updated_bytes =
-            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ClientUpdated,
-            "client",
-            &client_id.as_uuid().to_string(),
-        )?;
-
-        Ok(secret.expose().to_string())
-    }
-
-    pub(super) fn delete_client_inner(
+    pub(super) fn remove_client(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
@@ -729,4 +500,298 @@ fn refuse_password_grant(grant_types: &[String]) -> Result<(), IdentityError> {
         });
     }
     Ok(())
+}
+
+impl ClientEngine for EmbeddedIdentityEngine {
+    fn verify_client_assertion(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        assertion: &str,
+    ) -> Result<(), IdentityError> {
+        let client_key = keys::encode_oauth_client(client_id);
+        let client_bytes = self
+            .storage
+            .get(realm_id, &client_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvalidClient)?;
+        let client: OAuthClient =
+            serde_json::from_slice(&client_bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        Self::refuse_inactive_client(&client)?;
+
+        let claims = Self::verify_client_assertion_signature(&client, assertion)?;
+
+        if claims.iss != issued_client_id(client_id) {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "iss claim must equal the client_id".to_string(),
+            });
+        }
+
+        if claims.sub != issued_client_id(client_id) {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "sub claim must equal the client_id".to_string(),
+            });
+        }
+
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        if now_secs >= claims.exp {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "assertion has expired".to_string(),
+            });
+        }
+
+        const MAX_ASSERTION_LIFETIME_SECS: i64 = 300;
+        if claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "assertion lifetime exceeds 5 minutes".to_string(),
+            });
+        }
+
+        let expected_aud = self.realm_issuer_url(realm_id);
+        let aud_ok = match &claims.aud {
+            crate::identity::tokens::Audience::Single(aud) => *aud == expected_aud,
+            multi @ crate::identity::tokens::Audience::Multi(_) => multi.contains(&expected_aud),
+        };
+        if !aud_ok {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "aud claim does not match the token endpoint issuer".to_string(),
+            });
+        }
+
+        let jti = claims
+            .jti
+            .as_ref()
+            .ok_or_else(|| IdentityError::InvalidClientAssertion {
+                reason: "jti claim is required for private_key_jwt assertions".to_string(),
+            })?;
+
+        let jti_key = keys::encode_client_assertion_jti(jti);
+        let marker_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
+        let fresh = self
+            .storage
+            .put_if_absent(realm_id, &jti_key, &marker_expires_at.to_le_bytes())
+            .map_err(Self::storage_err)?;
+        if !fresh {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "assertion jti has already been used (replay)".to_string(),
+            });
+        }
+
+        Ok(())
+    }
+
+    fn list_clients(
+        &self,
+        realm_id: &RealmId,
+        page: &crate::core::PageRequest,
+    ) -> Result<crate::core::PagedResult<OAuthClient>, IdentityError> {
+        let prefix = keys::oauth_client_scan_prefix();
+        let (entries, total) = self
+            .storage
+            .scan_prefix_paged(realm_id, &prefix, page.offset, page.limit, 0)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let client: OAuthClient =
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            items.push(client);
+        }
+
+        Ok(crate::core::PagedResult::new(
+            items,
+            total,
+            page.offset,
+            page.limit,
+        ))
+    }
+
+    fn get_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<Option<OAuthClient>, IdentityError> {
+        let key = keys::encode_oauth_client(client_id);
+        let bytes = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+
+        match bytes {
+            Some(data) => {
+                let client: OAuthClient =
+                    serde_json::from_slice(&data).map_err(|e| IdentityError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                Ok(Some(client))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn authenticate_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        client_secret: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        let client = self.get_client(realm_id, client_id)?;
+
+        let archived = client
+            .as_ref()
+            .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
+
+        let Some(secret) = client_secret else {
+            return match client.as_ref() {
+                Some(c) if c.is_public() && !archived => Ok(()),
+                _ => Err(IdentityError::InvalidClientSecret),
+            };
+        };
+
+        let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
+        let is_public = client.as_ref().is_some_and(OAuthClient::is_public);
+        let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
+        if archived {
+            return Err(IdentityError::InvalidClientSecret);
+        }
+        if is_public {
+            return Ok(());
+        }
+        if !matched {
+            return Err(IdentityError::InvalidClientSecret);
+        }
+        Ok(())
+    }
+
+    fn authenticate_confidential_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        client_secret: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        let client = self.get_client(realm_id, client_id)?;
+        let Some(secret) = client_secret else {
+            return Err(IdentityError::InvalidClientSecret);
+        };
+        let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
+        let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
+        let archived = client
+            .as_ref()
+            .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
+        if stored_hash.is_none() || !matched || archived {
+            return Err(IdentityError::InvalidClientSecret);
+        }
+        Ok(())
+    }
+
+    fn regenerate_client_secret(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<String, IdentityError> {
+        let key = keys::encode_oauth_client(client_id);
+        let bytes = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::ClientNotFound)?;
+
+        let mut client: OAuthClient =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if !client.is_confidential() {
+            return Err(IdentityError::InvalidInput {
+                reason: "cannot regenerate secret for a public client".to_string(),
+            });
+        }
+        let secret = crate::identity::oidc::GeneratedClientSecret::generate();
+        client.set_client_secret_hash(credentials::hash_generated_client_secret(&secret));
+
+        let updated_bytes =
+            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::ClientUpdated,
+            "client",
+            &client_id.as_uuid().to_string(),
+        )?;
+
+        Ok(secret.expose().to_string())
+    }
+
+    fn register_client(
+        &self,
+        realm_id: &RealmId,
+        request: &RegisterClientRequest,
+    ) -> Result<OAuthClient, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.store_new_client(realm_id, request)
+    }
+
+    fn update_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        request: &crate::identity::oidc::UpdateClientRequest,
+    ) -> Result<OAuthClient, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let touches_credentials = request.jwks.is_some()
+            || request.assertion_public_key.is_some()
+            || request.dpop_bound_access_tokens.is_some()
+            || request.require_pkce.is_some();
+        if touches_credentials || request.access_token_authorization.is_some() {
+            if let Some(client) = self.get_client(realm_id, client_id)? {
+                let changes_mode = request
+                    .access_token_authorization
+                    .is_some_and(|mode| mode != client.access_token_authorization());
+                if client.is_yaml_managed() && (touches_credentials || changes_mode) {
+                    return Err(IdentityError::YamlManagedResource {
+                        kind: "application",
+                    });
+                }
+            }
+        }
+        self.apply_client_update(realm_id, client_id, request)
+    }
+
+    fn update_client_from_config(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        request: &crate::identity::oidc::UpdateClientRequest,
+    ) -> Result<OAuthClient, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.apply_client_update(realm_id, client_id, request)
+    }
+
+    fn delete_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+
+        if let Some(client) = self.get_client(realm_id, client_id)? {
+            if client.is_yaml_managed() {
+                return Err(IdentityError::YamlManagedResource {
+                    kind: "application",
+                });
+            }
+        }
+
+        self.remove_client(realm_id, client_id)
+    }
 }
