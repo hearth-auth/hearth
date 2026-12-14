@@ -455,7 +455,7 @@ fn revoking_an_access_token_fails_when_the_session_write_fails() {
         .expect("issue tokens");
 
     engine
-        .revoke_token_inner(
+        .revoke_presented_token(
             &realm_id,
             &TokenRevocationRequest {
                 token: tokens.access_token().to_string(),
@@ -473,7 +473,7 @@ fn revoking_an_access_token_fails_when_the_session_write_fails() {
         .expect("issue tokens");
 
     failing.arm();
-    let result = engine.revoke_token_inner(
+    let result = engine.revoke_presented_token(
         &realm_id,
         &TokenRevocationRequest {
             token: tokens2.access_token().to_string(),

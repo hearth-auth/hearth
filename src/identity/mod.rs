@@ -69,7 +69,7 @@ pub use crate::storage::kek as key_encryption;
 pub use api::{
     AccountFlowEngine, AgentEngine, AuthorizeEngine, ClientEngine, ConsentEngine, CredentialEngine,
     DelegationEngine, DeviceFlowEngine, EngineControl, FederationEngine, KeyEngine, MfaEngine,
-    OAuthEngine, OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine,
+    OidcEndpointEngine, OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine,
     UserEngine,
 };
 pub use credentials::{
@@ -188,10 +188,10 @@ pub trait IdentityEngine:
     + DelegationEngine
     + RecordEngine
     + EngineControl
-    + OAuthEngine
     + ClientEngine
     + AuthorizeEngine
     + DeviceFlowEngine
+    + OidcEndpointEngine
 {
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError>;
 
@@ -458,63 +458,6 @@ pub trait IdentityEngine:
 
     fn jwks(&self) -> JwksDocument;
 
-    fn exchange_authorization_code(
-        &self,
-        realm_id: &RealmId,
-        request: &TokenExchangeRequest,
-    ) -> Result<OidcTokenResponse, IdentityError>;
-
-    fn oidc_discovery(&self) -> OidcDiscoveryDocument;
-
-    fn initiate_logout(
-        &self,
-        realm_id: &RealmId,
-        request: &oidc::RpLogoutRequest,
-    ) -> Result<oidc::RpLogoutResult, IdentityError>;
-
-    fn realm_oidc_discovery(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<OidcDiscoveryDocument, IdentityError>;
-
-    fn client_credentials_token(
-        &self,
-        realm_id: &RealmId,
-        request: &ClientCredentialsRequest,
-    ) -> Result<ClientCredentialsResponse, IdentityError>;
-
-    fn jwt_bearer_token(
-        &self,
-        realm_id: &RealmId,
-        request: &JwtBearerRequest,
-    ) -> Result<ClientCredentialsResponse, IdentityError>;
-
-    fn revoke_token(
-        &self,
-        realm_id: &RealmId,
-        request: &TokenRevocationRequest,
-    ) -> Result<(), IdentityError>;
-
-    fn introspect_token(
-        &self,
-        realm_id: &RealmId,
-        request: &TokenIntrospectionRequest,
-    ) -> Result<IntrospectionResponse, IdentityError>;
-
-    fn decide_token_permission(
-        &self,
-        realm_id: &RealmId,
-        request: &oidc::DecidePermissionRequest,
-    ) -> Result<oidc::DecidePermissionResponse, IdentityError>;
-
-    fn live_token_authority(
-        &self,
-        realm_id: &RealmId,
-        claims: &TokenClaims,
-        org_id: Option<&crate::core::OrganizationId>,
-        narrow_scope: Option<&str>,
-    ) -> Result<oidc::LiveTokenAuthority, IdentityError>;
-
     fn enroll_totp(
         &self,
         realm_id: &RealmId,
@@ -737,12 +680,6 @@ pub trait IdentityEngine:
     ) -> Result<String, IdentityError>;
 
     fn confirm_email_change(&self, realm_id: &RealmId, token: &str) -> Result<User, IdentityError>;
-
-    fn userinfo(
-        &self,
-        realm_id: &RealmId,
-        access_token: &str,
-    ) -> Result<UserInfoResponse, IdentityError>;
 
     fn list_users(
         &self,

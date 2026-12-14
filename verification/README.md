@@ -33,7 +33,7 @@ finds the bug again. The task numbers are those in
 | `RotationClaimsPresentedToken` | `commit_refresh_rotation` (`refresh_commit.rs`) claims the presented token in its conditional batch |
 | `CommitRechecksSession` | `commit_refresh_rotation` reads the session again before it writes |
 | `SessionCascadeLocksFamily` | `revoke_session` (`mod.rs`) takes the family lock for its cascade |
-| `RevokeEndpointLocksFamily` | `revoke_token_inner` (`oauth.rs`) takes the family lock |
+| `RevokeEndpointLocksFamily` | `revoke_presented_token` (`oauth_endpoints.rs`) takes the family lock |
 | `RevocationWritesTombstoneAndClaim` | `mark_grant_family_revoked` (`grant_family_revocation.rs`) |
 | `ConsentRevocationRevokesFamilies` | `revoke_grant_families_for_consent` (`consent.rs`) |
 | `RefreshRequiresConsentRow` | `require_refresh_disclosure` (`consent.rs`), called by `rotate_grant_family` |

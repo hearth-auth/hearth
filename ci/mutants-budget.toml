@@ -66,6 +66,7 @@ re = [
     '^src/identity/engine/oauth_clients\.rs:.*<impl ClientEngine for EmbeddedIdentityEngine>::(list_clients|get_client|authenticate_client|authenticate_confidential_client|regenerate_client_secret|verify_client_assertion)( |$)',
     '^src/identity/engine/oauth_authorize\.rs:.*<impl AuthorizeEngine for EmbeddedIdentityEngine>::(active_org_context|verify_jar|push_authorization_request|consume_par|put_pending_authorization|get_pending_authorization|take_pending_authorization|issue_authorization_code)( |$)',
     '^src/identity/engine/oauth_device\.rs:.*<impl DeviceFlowEngine for EmbeddedIdentityEngine>::(device_authorize|pending_device_authorization|deny_device|poll_device_token)( |$)',
+    '^src/identity/engine/oauth_endpoints\.rs:.*<impl OidcEndpointEngine for EmbeddedIdentityEngine>::(oidc_discovery|realm_oidc_discovery|live_token_authority|userinfo|initiate_logout)( |$)',
     '^src/identity/engine/(identity_engine|token_claims|grant_family|token_validation|token_issue|token_exchange|approval)\.rs:.*[: ](issue_tokens_with_context(_inner)?|refresh_tokens_for_resource(_inner)?|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|exchange_rfc8693_token|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
 ]
 tests = [
