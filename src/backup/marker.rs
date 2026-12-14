@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use prometheus::core::{Collector, Desc};
+use prometheus::proto::MetricFamily;
+use prometheus::{GaugeVec, Opts};
+
 use crate::core::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +60,46 @@ pub fn last_success(data_dir: &Path, source: BackupSource) -> Option<u64> {
         .trim()
         .parse()
         .ok()
+}
+
+pub struct BackupStatusCollector {
+    data_dir: PathBuf,
+    last_success: GaugeVec,
+}
+
+impl BackupStatusCollector {
+    #[must_use]
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            last_success: GaugeVec::new(
+                Opts::new(
+                    "hearth_backup_last_success_timestamp_seconds",
+                    "Unix time of the last successful backup, by source (online: POST \
+                     /admin/backup, offline: hearth backup create); 0 if none",
+                ),
+                &["source"],
+            )
+            .expect("metric descriptor is valid"),
+        }
+    }
+}
+
+impl Collector for BackupStatusCollector {
+    fn desc(&self) -> Vec<&Desc> {
+        self.last_success.desc()
+    }
+
+    fn collect(&self) -> Vec<MetricFamily> {
+        for source in BackupSource::ALL {
+            #[allow(clippy::cast_precision_loss)]
+            let secs = last_success(&self.data_dir, source).map_or(0.0, |s| s as f64);
+            self.last_success
+                .with_label_values(&[source.as_str()])
+                .set(secs);
+        }
+        self.last_success.collect()
+    }
 }
 
 #[cfg(test)]

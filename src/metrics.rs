@@ -983,49 +983,8 @@ impl Metrics {
 }
 
 impl Metrics {
-    pub fn export_backup_status(&self, data_dir: std::path::PathBuf) -> prometheus::Result<()> {
-        self.registry
-            .register(Box::new(BackupStatusCollector::new(data_dir)))
-    }
-}
-
-struct BackupStatusCollector {
-    data_dir: std::path::PathBuf,
-    last_success: GaugeVec,
-}
-
-impl BackupStatusCollector {
-    fn new(data_dir: std::path::PathBuf) -> Self {
-        Self {
-            data_dir,
-            last_success: GaugeVec::new(
-                Opts::new(
-                    "hearth_backup_last_success_timestamp_seconds",
-                    "Unix time of the last successful backup, by source (online: POST \
-                     /admin/backup, offline: hearth backup create); 0 if none",
-                ),
-                &["source"],
-            )
-            .expect("metric descriptor is valid"),
-        }
-    }
-}
-
-impl Collector for BackupStatusCollector {
-    fn desc(&self) -> Vec<&Desc> {
-        self.last_success.desc()
-    }
-
-    fn collect(&self) -> Vec<MetricFamily> {
-        use crate::backup::marker::{last_success, BackupSource};
-        for source in BackupSource::ALL {
-            #[allow(clippy::cast_precision_loss)]
-            let secs = last_success(&self.data_dir, source).map_or(0.0, |s| s as f64);
-            self.last_success
-                .with_label_values(&[source.as_str()])
-                .set(secs);
-        }
-        self.last_success.collect()
+    pub fn register(&self, collector: Box<dyn Collector>) -> prometheus::Result<()> {
+        self.registry.register(collector)
     }
 }
 

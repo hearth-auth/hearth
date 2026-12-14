@@ -8,7 +8,6 @@ src/config/validate.rs protocol
 src/identity/email/smtp.rs config
 src/identity/migration/cross_realm.rs config
 src/identity/reconcile.rs config
-src/metrics.rs backup
 src/rbac/registry.rs identity
 src/rbac/resolve.rs identity
 src/rbac/types.rs identity

@@ -24,17 +24,21 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+const METRIC_SOURCES: &[&str] = &["src/metrics.rs", "src/backup/marker.rs"];
+
 fn defined() -> BTreeSet<String> {
-    let src = std::fs::read_to_string(root().join("src/metrics.rs")).expect("read metrics.rs");
-    let body = src.split("#[cfg(test)]").next().unwrap_or_default();
     let mut names = BTreeSet::new();
-    for piece in body.split('"').skip(1).step_by(2) {
-        if piece.starts_with("hearth_")
-            && piece
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        {
-            names.insert(piece.to_owned());
+    for source in METRIC_SOURCES {
+        let src = std::fs::read_to_string(root().join(source)).expect("read a metric source");
+        let body = src.split("#[cfg(test)]").next().unwrap_or_default();
+        for piece in body.split('"').skip(1).step_by(2) {
+            if piece.starts_with("hearth_")
+                && piece
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                names.insert(piece.to_owned());
+            }
         }
     }
     names
@@ -101,7 +105,7 @@ fn every_metric_the_docs_and_deploy_files_name_exists() {
     let defined = defined();
     assert!(
         defined.len() > 40,
-        "the scan of src/metrics.rs found only {} names; the scan is broken",
+        "the scan of the metric sources found only {} names; the scan is broken",
         defined.len()
     );
 

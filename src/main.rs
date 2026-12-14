@@ -1391,9 +1391,9 @@ async fn run_serve(
     {
         warn!(error = %e, "the data directory's free space is not on /metrics");
     }
-    if let Err(e) =
-        hearth::metrics::metrics().export_backup_status(app_storage_config.data_dir.clone())
-    {
+    if let Err(e) = hearth::metrics::metrics().register(Box::new(
+        hearth::backup::marker::BackupStatusCollector::new(app_storage_config.data_dir.clone()),
+    )) {
         warn!(error = %e, "the last backup time is not on /metrics");
     }
 
