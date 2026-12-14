@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, RealmId};
+use crate::core::{ImportOutcome, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -265,11 +265,8 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn realm_jwks_inner(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<JwksDocument, IdentityError> {
+impl KeyEngine for EmbeddedIdentityEngine {
+    fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError> {
         self.sync_realm_key_epoch(realm_id);
         let active_key = self.get_or_load_realm_signing_key(realm_id)?;
         let mut jwks = active_key.to_jwks();
@@ -287,7 +284,7 @@ impl EmbeddedIdentityEngine {
         Ok(jwks)
     }
 
-    pub(super) fn rotate_realm_signing_key_inner(
+    fn rotate_realm_signing_key(
         &self,
         realm_id: &RealmId,
         grace_period_secs: u64,
@@ -397,7 +394,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn jwks_inner(&self) -> JwksDocument {
+    fn jwks(&self) -> JwksDocument {
         let mut keys = vec![self.signing_key.to_jwk()];
         let sys_realm = keys::system_realm_id();
         match self.realm_jwks(&sys_realm) {
@@ -416,10 +413,8 @@ impl EmbeddedIdentityEngine {
         }
         JwksDocument { keys }
     }
-}
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn import_system_realm_signing_key_inner(
+    fn import_system_realm_signing_key(
         &self,
         pkcs8: &[u8],
         overwrite: bool,
@@ -464,6 +459,120 @@ impl EmbeddedIdentityEngine {
         );
         Ok(outcome)
     }
-}
 
-impl KeyEngine for EmbeddedIdentityEngine {}
+    fn generate_ra_token(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        pending_actions: Vec<crate::identity::types::RequiredAction>,
+        oidc_params: crate::identity::ra_token::OidcParams,
+        flow: Option<&str>,
+        now: Timestamp,
+    ) -> Result<String, IdentityError> {
+        let key = self.get_or_load_realm_signing_key(realm_id)?;
+        let generation = self.ra_generation(realm_id, user_id)?;
+        crate::identity::ra_token::generate(
+            &user_id.as_uuid().to_string(),
+            &realm_id.as_uuid().to_string(),
+            pending_actions,
+            oidc_params,
+            flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
+            generation,
+            &key,
+            now,
+        )
+    }
+
+    fn generate_browser_ra_token(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        pending_actions: Vec<crate::identity::types::RequiredAction>,
+        return_to: Option<String>,
+        mfa_proof: crate::identity::MfaProof,
+        inbox_first_factor: bool,
+        sign_in: crate::identity::SignInMethod,
+        flow: Option<&str>,
+        now: Timestamp,
+    ) -> Result<String, IdentityError> {
+        let key = self.get_or_load_realm_signing_key(realm_id)?;
+        let generation = self.ra_generation(realm_id, user_id)?;
+        crate::identity::ra_token::generate_browser(
+            &user_id.as_uuid().to_string(),
+            &realm_id.as_uuid().to_string(),
+            pending_actions,
+            return_to,
+            mfa_proof,
+            inbox_first_factor,
+            sign_in,
+            flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
+            generation,
+            &key,
+            now,
+        )
+    }
+
+    fn validate_ra_token(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        now: Timestamp,
+    ) -> Result<crate::identity::ra_token::RaClaims, crate::identity::ra_token::RaTokenError> {
+        use crate::identity::ra_token::RaTokenError;
+        let key = self
+            .get_or_load_realm_signing_key(realm_id)
+            .map_err(|_| RaTokenError::InvalidSignature)?;
+        let claims = crate::identity::ra_token::validate(token, key.public_key_bytes(), now)?;
+        let user_id = uuid::Uuid::parse_str(&claims.sub)
+            .map(UserId::new)
+            .map_err(|_| RaTokenError::MalformedClaims)?;
+        match self.ra_generation(realm_id, &user_id) {
+            Ok(current) if current == claims.generation => Ok(claims),
+            _ => Err(RaTokenError::Revoked),
+        }
+    }
+
+    fn consume_required_action_flow(
+        &self,
+        realm_id: &RealmId,
+        claims: &crate::identity::ra_token::RaClaims,
+    ) -> Result<(), IdentityError> {
+        if claims.flow.is_empty() {
+            return Err(IdentityError::InvalidToken);
+        }
+        let marker = keys::encode_consumed_ra_flow(&Self::sha256_hex(claims.flow.as_bytes()));
+        let expires_at = Timestamp::from_micros(claims.exp.saturating_mul(1_000_000));
+        if self.claim_single_use(realm_id, &marker, expires_at)? {
+            Ok(())
+        } else {
+            Err(IdentityError::InvalidToken)
+        }
+    }
+
+    fn preview_system_realm_signing_key(
+        &self,
+        pkcs8: &[u8],
+        overwrite: bool,
+    ) -> Result<ImportOutcome, IdentityError> {
+        let archived = SigningKey::from_pkcs8(pkcs8)?;
+        let current = self.get_or_load_realm_signing_key(&keys::system_realm_id())?;
+        self.plan_system_key_import(&current, &archived, overwrite)
+    }
+
+    fn check_archived_realm_keys(
+        &self,
+        realm_id: &RealmId,
+        signing_key_pkcs8: Option<&[u8]>,
+        id_token_rsa_pkcs8: Option<&[u8]>,
+    ) -> Result<(), IdentityError> {
+        if let Some(pkcs8) = signing_key_pkcs8 {
+            let key = SigningKey::from_pkcs8(pkcs8)?;
+            self.refuse_rotated_away_active_key(realm_id, KeyFamily::Ed25519, key.key_id())?;
+        }
+        if let Some(pkcs8) = id_token_rsa_pkcs8 {
+            let key = tokens::RsaIdTokenSigningKey::from_pkcs8(pkcs8)?;
+            self.refuse_rotated_away_active_key(realm_id, KeyFamily::IdTokenRs256, key.key_id())?;
+        }
+        Ok(())
+    }
+}

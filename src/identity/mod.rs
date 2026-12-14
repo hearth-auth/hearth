@@ -193,51 +193,6 @@ pub trait IdentityEngine:
     + DeviceFlowEngine
     + OidcEndpointEngine
 {
-    fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError>;
-
-    fn generate_ra_token(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        pending_actions: Vec<RequiredAction>,
-        oidc_params: ra_token::OidcParams,
-        flow: Option<&str>,
-        now: Timestamp,
-    ) -> Result<String, IdentityError>;
-
-    #[allow(clippy::too_many_arguments)]
-    fn generate_browser_ra_token(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        pending_actions: Vec<RequiredAction>,
-        return_to: Option<String>,
-        mfa_proof: MfaProof,
-        inbox_first_factor: bool,
-        sign_in: SignInMethod,
-        flow: Option<&str>,
-        now: Timestamp,
-    ) -> Result<String, IdentityError>;
-
-    fn validate_ra_token(
-        &self,
-        realm_id: &RealmId,
-        token: &str,
-        now: Timestamp,
-    ) -> Result<ra_token::RaClaims, ra_token::RaTokenError>;
-
-    fn consume_required_action_flow(
-        &self,
-        realm_id: &RealmId,
-        claims: &ra_token::RaClaims,
-    ) -> Result<(), IdentityError>;
-
-    fn rotate_realm_signing_key(
-        &self,
-        realm_id: &RealmId,
-        grace_period_secs: u64,
-    ) -> Result<(), IdentityError>;
-
     fn create_user(
         &self,
         realm_id: &RealmId,
@@ -392,8 +347,6 @@ pub trait IdentityEngine:
         resource: Option<&str>,
     ) -> Result<TokenPair, IdentityError>;
 
-    fn jwks(&self) -> JwksDocument;
-
     fn list_users(
         &self,
         realm_id: &RealmId,
@@ -444,25 +397,6 @@ pub trait IdentityEngine:
         realm_id: &RealmId,
         user_ids: &[UserId],
     ) -> Result<Vec<BulkResult<()>>, IdentityError>;
-
-    fn import_system_realm_signing_key(
-        &self,
-        pkcs8: &[u8],
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError>;
-
-    fn preview_system_realm_signing_key(
-        &self,
-        pkcs8: &[u8],
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError>;
-
-    fn check_archived_realm_keys(
-        &self,
-        realm_id: &RealmId,
-        signing_key_pkcs8: Option<&[u8]>,
-        id_token_rsa_pkcs8: Option<&[u8]>,
-    ) -> Result<(), IdentityError>;
 
     fn seed_demo_users(
         &self,
