@@ -49,7 +49,7 @@ HEARTH_BIN="$HEARTH_TARGET_DIR/debug/hearth"
 #
 # Audit 2026-08-28 §4.12#13: this used to launch from $REPO_ROOT. `serve --dev`
 # with no `--config` auto-detects a `hearth.yaml` in the working directory
-# (`load_config` in src/main.rs), and CLAUDE.md tells every contributor to run
+# (`load_config` in src/cli/config_cmd.rs), and CLAUDE.md tells every contributor to run
 # `cp hearth.example.yaml hearth.yaml` as a first step. So on any checkout set
 # up as documented, this script booted the contributor's own config instead of
 # the dev preset and the smoke failed — while CI passed, because hearth.yaml is

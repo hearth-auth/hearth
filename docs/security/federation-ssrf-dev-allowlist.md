@@ -122,7 +122,7 @@ when `dev_mode` is true, logging a loud `WARN` at boot.
   2. **`serve --dev` with no `-c` auto-detects `./hearth.yaml`.** Developers
      therefore edit the *production-shaped* file in the working tree rather
      than a separate dev file — so the dev-only key gets added to the file that
-     is shipped. (`effective_config_path` / `load_config` in `src/main.rs`;
+     is shipped. (`effective_config_path` / `load_config` in `src/cli/config_cmd.rs`;
      this trap was already recorded during task 13.14.)
   3. **The admin visual config editor writes `hearth.yaml` on a live
      instance.** It is a raw JSON→YAML passthrough with no key allowlist, and

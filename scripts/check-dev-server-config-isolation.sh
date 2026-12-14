@@ -5,7 +5,7 @@
 # Audit 2026-08-28 finding §4.12#13 (MEDIUM):
 #
 #   `make sdk-smoke-local` booted `hearth serve --dev` with the repository root
-#   as its working directory and no `--config`. `load_config` in src/main.rs
+#   as its working directory and no `--config`. `load_config` in src/cli/config_cmd.rs
 #   auto-detects a `hearth.yaml` in the working directory, and CLAUDE.md's first
 #   instruction to every contributor is `cp hearth.example.yaml hearth.yaml`.
 #
