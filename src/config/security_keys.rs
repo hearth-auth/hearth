@@ -268,7 +268,7 @@ pub(crate) const SECRET_KEYS_OUTSIDE_SECURITY: &[&str] = &[
 const AUTH_KEYS: &[SecurityKey] = &[
     key(
         "auth.session_ttl",
-        "src/config/types.rs -> src/identity/engine/mod.rs (create_session reads \
+        "src/config/types.rs -> src/identity/engine/sessions.rs (create_session reads \
          RealmConfig::session_ttl_micros)",
     ),
     key(
@@ -281,7 +281,7 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.mfa_required",
-        "src/config/types.rs -> src/identity/engine/mod.rs (create_session)",
+        "src/config/types.rs -> src/identity/engine/sessions.rs (create_session)",
     ),
     key(
         "auth.mfa_methods",
@@ -294,11 +294,11 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.session_max_concurrent",
-        "src/config/types.rs -> src/identity/engine/mod.rs (max_concurrent_sessions)",
+        "src/config/types.rs -> src/identity/engine/sessions.rs (max_concurrent_sessions)",
     ),
     key(
         "auth.session_over_limit_policy",
-        "src/config/types.rs -> src/identity/engine/mod.rs (session_over_limit_policy)",
+        "src/config/types.rs -> src/identity/engine/sessions.rs (session_over_limit_policy)",
     ),
     key(
         "auth.session_absolute_timeout_secs",
@@ -310,7 +310,7 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.webauthn_required",
-        "src/config/types.rs -> src/identity/engine/mod.rs (create_session, use-time via \
+        "src/config/types.rs -> src/identity/engine/sessions.rs (create_session, use-time via \
          MfaProof::satisfies_webauthn_required) + src/protocol/web/required_action.rs \
          (inject_enroll_mfa_if_needed, enrolment-time)",
     ),

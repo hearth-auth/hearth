@@ -151,7 +151,7 @@ replace = '''
 # invariant may hide the case that goes red.
 [[mutation]]
 id = "invariant-realm-status"
-file = "src/identity/engine/mod.rs"
+file = "src/identity/engine/realms.rs"
 test = "a_suspended_realm_issues_nothing"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A suspended realm must issue no session, code or token."
@@ -178,7 +178,7 @@ replace = '''
 
 [[mutation]]
 id = "invariant-user-status"
-file = "src/identity/engine/mod.rs"
+file = "src/identity/engine/sessions.rs"
 test = "a_disabled_or_locked_user_gets_nothing"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A disabled user must not get a session."
@@ -228,7 +228,7 @@ replace = '''
 
 [[mutation]]
 id = "invariant-pre-token-webhook"
-file = "src/identity/engine/mod.rs"
+file = "src/identity/engine/token_claims.rs"
 test = "a_failing_fail_closed_webhook_stops_the_token"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A failing pre-token webhook with on_error fail_closed must stop the token."
