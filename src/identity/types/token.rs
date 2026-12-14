@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn a_transaction_token_carries_the_caller_chosen_act_claim_unchanged() {
-        let json = r#"{"jti":"j","iss":"i","sub":"s","aud":"a","exp":2,"iat":1,"txn":"t","act":{"sub":"agent","chain":[1,{"x":null}]}}"#;
+        let json = r#"{"jti":"j","iss":"i","sub":"s","aud":"a","exp":2,"iat":1,"txn":"t","act":{"chain":[1,{"x":null}],"sub":"agent"}}"#;
         let claims: TransactionTokenClaims = serde_json::from_str(json).expect("parse");
         assert_eq!(serde_json::to_string(&claims).expect("serialize"), json);
     }
