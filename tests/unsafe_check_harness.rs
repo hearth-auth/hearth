@@ -14,7 +14,7 @@ const NOT_UNDER_MIRI: &[(&str, &str)] = &[
          cannot call foreign C functions",
     ),
     (
-        "src/main.rs",
+        "src/cli/alloc.rs",
         "allocator FFI only — glibc's `mallopt(M_ARENA_MAX)` at startup, jemalloc's \
          `mallctl` (statistics reads for `/metrics`, and heap-profile dumps in a \
          `heap-profile` build), and `open_memstream` / \
