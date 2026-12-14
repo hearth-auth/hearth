@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use crate::audit::{AuditAction, AuditContext, AuditEngine, AuditMetadata};
 use crate::core::{
-    AgentCredentialId, AgentId, ImportOutcome, InvitationId, OrganizationId, RealmId, SessionId,
-    Timestamp, UserId, WebhookId,
+    AgentCredentialId, AgentId, ImportOutcome, RealmId, SessionId, Timestamp, UserId, WebhookId,
 };
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
@@ -13,10 +12,8 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
 use crate::identity::types::{
     Agent, AgentCredential, BulkResult, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
-    CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest,
-    DemoSeedOutcome, DemoSeedSpec, ListAgentsQuery, Organization, OrganizationInvitation,
-    OrganizationMembership, OrganizationRole, Page, RealmStatus, Session, SessionContext,
-    UpdateAgentRequest, UpdateOrganizationRequest, UpdateUserRequest, User, UserStatus,
+    CreateAgentRequest, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, ListAgentsQuery, Page,
+    RealmStatus, Session, SessionContext, UpdateAgentRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::validation;
 use crate::storage::StorageEngine;
@@ -718,155 +715,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             total: spec.target_count,
             skipped: false,
         })
-    }
-
-    fn create_organization(
-        &self,
-        realm_id: &RealmId,
-        request: &CreateOrganizationRequest,
-    ) -> Result<Organization, IdentityError> {
-        self.create_organization_impl(realm_id, request, false)
-    }
-
-    fn create_scim_organization(
-        &self,
-        realm_id: &RealmId,
-        request: &CreateOrganizationRequest,
-    ) -> Result<Organization, IdentityError> {
-        self.create_organization_impl(realm_id, request, true)
-    }
-
-    fn get_organization(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-    ) -> Result<Option<Organization>, IdentityError> {
-        self.get_organization_inner(realm_id, org_id)
-    }
-
-    fn get_organization_by_slug(
-        &self,
-        realm_id: &RealmId,
-        slug: &str,
-    ) -> Result<Option<Organization>, IdentityError> {
-        self.get_organization_by_slug_inner(realm_id, slug)
-    }
-
-    fn update_organization(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        request: &UpdateOrganizationRequest,
-    ) -> Result<Organization, IdentityError> {
-        self.update_organization_inner(realm_id, org_id, request)
-    }
-
-    fn delete_organization(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-    ) -> Result<(), IdentityError> {
-        self.delete_organization_inner(realm_id, org_id)
-    }
-
-    fn list_organizations(
-        &self,
-        realm_id: &RealmId,
-        page: &crate::core::PageRequest,
-    ) -> Result<crate::core::PagedResult<Organization>, IdentityError> {
-        self.list_organizations_inner(realm_id, page)
-    }
-
-    fn add_member(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        user_id: &UserId,
-        role: OrganizationRole,
-    ) -> Result<OrganizationMembership, IdentityError> {
-        self.add_member_inner(realm_id, org_id, user_id, role)
-    }
-
-    fn remove_member(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        self.remove_member_inner(realm_id, org_id, user_id)
-    }
-
-    fn update_member_role(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        user_id: &UserId,
-        new_role: OrganizationRole,
-    ) -> Result<OrganizationMembership, IdentityError> {
-        self.update_member_role_inner(realm_id, org_id, user_id, new_role)
-    }
-
-    fn get_membership(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        user_id: &UserId,
-    ) -> Result<Option<OrganizationMembership>, IdentityError> {
-        self.get_membership_inner(realm_id, org_id, user_id)
-    }
-
-    fn list_members(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<Page<OrganizationMembership>, IdentityError> {
-        self.list_members_inner(realm_id, org_id, cursor, limit)
-    }
-
-    fn list_user_organizations(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<Page<OrganizationMembership>, IdentityError> {
-        self.list_user_organizations_inner(realm_id, user_id, cursor, limit)
-    }
-
-    fn create_invitation(
-        &self,
-        realm_id: &RealmId,
-        request: &CreateInvitationRequest,
-    ) -> Result<(OrganizationInvitation, String), IdentityError> {
-        self.create_invitation_inner(realm_id, request)
-    }
-
-    fn accept_invitation(
-        &self,
-        realm_id: &RealmId,
-        token: &str,
-    ) -> Result<OrganizationMembership, IdentityError> {
-        self.accept_invitation_inner(realm_id, token)
-    }
-
-    fn revoke_invitation(
-        &self,
-        realm_id: &RealmId,
-        invitation_id: &InvitationId,
-    ) -> Result<(), IdentityError> {
-        self.revoke_invitation_inner(realm_id, invitation_id)
-    }
-
-    fn list_invitations(
-        &self,
-        realm_id: &RealmId,
-        org_id: &OrganizationId,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<Page<OrganizationInvitation>, IdentityError> {
-        self.list_invitations_inner(realm_id, org_id, cursor, limit)
     }
 
     fn create_webhook(
