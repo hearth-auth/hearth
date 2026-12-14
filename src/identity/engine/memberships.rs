@@ -1,0 +1,704 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use ring::rand::SecureRandom;
+
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
+use crate::core::{InvitationId, OrganizationId, RealmId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::types::{
+    CreateInvitationRequest, CreateUserRequest, InvitationStatus, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
+};
+use crate::identity::{keys, validation, IdentityEngine};
+
+use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn add_member_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        role: OrganizationRole,
+    ) -> Result<OrganizationMembership, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let org = self
+            .get_organization(realm_id, org_id)?
+            .ok_or(IdentityError::OrganizationNotFound)?;
+        if org.status() != OrganizationStatus::Active {
+            return Err(IdentityError::OrganizationSuspended);
+        }
+
+        self.get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+
+        let fwd_key = keys::encode_membership_by_org(org_id, user_id);
+        if self
+            .storage
+            .get(realm_id, &fwd_key)
+            .map_err(Self::storage_err)?
+            .is_some()
+        {
+            return Err(IdentityError::AlreadyMember);
+        }
+
+        if let Some(max) = org.config().max_members {
+            let member_prefix = keys::membership_by_org_prefix(org_id);
+            let member_end = keys::prefix_end(&member_prefix);
+            let count = self
+                .storage
+                .scan(realm_id, &member_prefix, &member_end)
+                .map_err(Self::storage_err)?
+                .len();
+            if count >= max as usize {
+                return Err(IdentityError::MemberLimitReached);
+            }
+        }
+
+        let now = self.clock.now();
+        let membership =
+            OrganizationMembership::new(org_id.clone(), user_id.clone(), role, now, None);
+
+        let membership_bytes =
+            serde_json::to_vec(&membership).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        self.storage
+            .put(realm_id, &fwd_key, &membership_bytes)
+            .map_err(Self::storage_err)?;
+
+        let rev_key = keys::encode_membership_by_user(user_id, org_id);
+        self.storage
+            .put(realm_id, &rev_key, &membership_bytes)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::GroupMemberAdded,
+            "org_membership",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(membership)
+    }
+
+    pub(super) fn remove_member_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let fwd_key = keys::encode_membership_by_org(org_id, user_id);
+        let membership_bytes = self
+            .storage
+            .get(realm_id, &fwd_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::NotAMember)?;
+
+        let membership: OrganizationMembership = serde_json::from_slice(&membership_bytes)
+            .map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if membership.role() == OrganizationRole::Owner {
+            let member_prefix = keys::membership_by_org_prefix(org_id);
+            let member_end = keys::prefix_end(&member_prefix);
+            let all_members = self
+                .storage
+                .scan(realm_id, &member_prefix, &member_end)
+                .map_err(Self::storage_err)?;
+
+            let owner_count = all_members
+                .iter()
+                .filter_map(|e| serde_json::from_slice::<OrganizationMembership>(&e.value).ok())
+                .filter(|m| m.role() == OrganizationRole::Owner)
+                .count();
+
+            if owner_count <= 1 {
+                return Err(IdentityError::LastOwner);
+            }
+        }
+
+        self.storage
+            .delete(realm_id, &fwd_key)
+            .map_err(Self::storage_err)?;
+
+        let rev_key = keys::encode_membership_by_user(user_id, org_id);
+        self.storage
+            .delete(realm_id, &rev_key)
+            .map_err(Self::storage_err)?;
+
+        self.rbac
+            .purge_org_roles_for_user(realm_id, org_id, user_id)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("rbac cascade failed during remove_member: {e}"),
+            })?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::GroupMemberRemoved,
+            "org_membership",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(())
+    }
+
+    pub(super) fn update_member_role_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        new_role: OrganizationRole,
+    ) -> Result<OrganizationMembership, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let org = self
+            .get_organization(realm_id, org_id)?
+            .ok_or(IdentityError::OrganizationNotFound)?;
+        if org.status() != OrganizationStatus::Active {
+            return Err(IdentityError::OrganizationSuspended);
+        }
+        let fwd_key = keys::encode_membership_by_org(org_id, user_id);
+        let membership_bytes = self
+            .storage
+            .get(realm_id, &fwd_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::NotAMember)?;
+
+        let mut membership: OrganizationMembership = serde_json::from_slice(&membership_bytes)
+            .map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if membership.role() == OrganizationRole::Owner && new_role != OrganizationRole::Owner {
+            let member_prefix = keys::membership_by_org_prefix(org_id);
+            let member_end = keys::prefix_end(&member_prefix);
+            let all_members = self
+                .storage
+                .scan(realm_id, &member_prefix, &member_end)
+                .map_err(Self::storage_err)?;
+
+            let owner_count = all_members
+                .iter()
+                .filter_map(|e| serde_json::from_slice::<OrganizationMembership>(&e.value).ok())
+                .filter(|m| m.role() == OrganizationRole::Owner)
+                .count();
+
+            if owner_count <= 1 {
+                return Err(IdentityError::LastOwner);
+            }
+        }
+
+        membership.set_role(new_role);
+
+        let updated_bytes =
+            serde_json::to_vec(&membership).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        self.storage
+            .put(realm_id, &fwd_key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+
+        let rev_key = keys::encode_membership_by_user(user_id, org_id);
+        self.storage
+            .put(realm_id, &rev_key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::GroupMemberRoleChanged,
+            "org_membership",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(membership)
+    }
+
+    pub(super) fn get_membership_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<Option<OrganizationMembership>, IdentityError> {
+        let key = keys::encode_membership_by_org(org_id, user_id);
+        match self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+        {
+            Some(bytes) => {
+                let membership: OrganizationMembership =
+                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                Ok(Some(membership))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn list_members_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<OrganizationMembership>, IdentityError> {
+        let prefix = keys::membership_by_org_prefix(org_id);
+        let start = if let Some(cursor_str) = cursor {
+            let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor_str).map_err(|e| {
+                IdentityError::InvalidInput {
+                    reason: format!("invalid cursor: {e}"),
+                }
+            })?)
+            .map_err(|e| IdentityError::InvalidInput {
+                reason: format!("invalid cursor: {e}"),
+            })?;
+            let mut cursor_key =
+                format!("orgm:org:{}:user:{}", org_id.as_uuid(), decoded).into_bytes();
+            cursor_key.push(0xFF);
+            cursor_key
+        } else {
+            prefix.clone()
+        };
+        let end = keys::prefix_end(&prefix);
+
+        let entries = self
+            .storage
+            .scan(realm_id, &start, &end)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::new();
+        for entry in entries.iter().take(limit + 1) {
+            let membership: OrganizationMembership =
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            items.push(membership);
+        }
+
+        let next_cursor = if items.len() > limit {
+            items.pop();
+            let last_kept = items.last().expect("limit >= 1");
+            Some(URL_SAFE_NO_PAD.encode(last_kept.user_id().as_uuid().to_string()))
+        } else {
+            None
+        };
+
+        Ok(Page { items, next_cursor })
+    }
+
+    pub(super) fn list_user_organizations_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<OrganizationMembership>, IdentityError> {
+        let prefix = keys::membership_by_user_prefix(user_id);
+        let start = if let Some(cursor_str) = cursor {
+            let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor_str).map_err(|e| {
+                IdentityError::InvalidInput {
+                    reason: format!("invalid cursor: {e}"),
+                }
+            })?)
+            .map_err(|e| IdentityError::InvalidInput {
+                reason: format!("invalid cursor: {e}"),
+            })?;
+            let mut cursor_key =
+                format!("orgm:user:{}:org:{}", user_id.as_uuid(), decoded).into_bytes();
+            cursor_key.push(0xFF);
+            cursor_key
+        } else {
+            prefix.clone()
+        };
+        let end = keys::prefix_end(&prefix);
+
+        let entries = self
+            .storage
+            .scan(realm_id, &start, &end)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::new();
+        for entry in entries.iter().take(limit + 1) {
+            let membership: OrganizationMembership =
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            items.push(membership);
+        }
+
+        let next_cursor = if items.len() > limit {
+            items.pop();
+            let last_kept = items.last().expect("limit >= 1");
+            Some(URL_SAFE_NO_PAD.encode(last_kept.org_id().as_uuid().to_string()))
+        } else {
+            None
+        };
+
+        Ok(Page { items, next_cursor })
+    }
+
+    pub(super) fn create_invitation_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateInvitationRequest,
+    ) -> Result<(OrganizationInvitation, String), IdentityError> {
+        self.require_active_realm(realm_id)?;
+
+        let org = self
+            .get_organization(realm_id, &request.org_id)?
+            .ok_or(IdentityError::OrganizationNotFound)?;
+        if org.status() != OrganizationStatus::Active {
+            return Err(IdentityError::OrganizationSuspended);
+        }
+
+        let email = validation::validate_email(&request.email)?;
+
+        let dedup_key = keys::encode_invitation_org_email(&request.org_id, &email);
+        if self
+            .storage
+            .get(realm_id, &dedup_key)
+            .map_err(Self::storage_err)?
+            .is_some()
+        {
+            return Err(IdentityError::DuplicateInvitation);
+        }
+
+        if let Some(user) = self.get_user_by_email(realm_id, &email)? {
+            if self
+                .get_membership(realm_id, &request.org_id, user.id())?
+                .is_some()
+            {
+                return Err(IdentityError::AlreadyMember);
+            }
+        }
+
+        let rng = ring::rand::SystemRandom::new();
+        let mut token_bytes = [0u8; 32];
+        rng.fill(&mut token_bytes)
+            .map_err(|_| IdentityError::SigningError {
+                reason: "RNG failure".to_string(),
+            })?;
+        let plaintext_token = URL_SAFE_NO_PAD.encode(token_bytes);
+
+        let token_hash = {
+            use ring::digest;
+            let digest = digest::digest(&digest::SHA256, plaintext_token.as_bytes());
+            hex_encode(digest.as_ref())
+        };
+
+        let now = self.clock.now();
+        let expires_at = now.add_micros(7 * 24 * 60 * 60 * 1_000_000);
+
+        let invitation_id = InvitationId::generate();
+        let invitation = OrganizationInvitation::new(
+            invitation_id.clone(),
+            request.org_id.clone(),
+            email.clone(),
+            request.role,
+            token_hash.clone(),
+            InvitationStatus::Pending,
+            expires_at,
+            request.invited_by.clone(),
+            now,
+        );
+
+        let inv_bytes =
+            serde_json::to_vec(&invitation).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        let id_key = keys::encode_invitation_id(&invitation_id);
+        self.storage
+            .put(realm_id, &id_key, &inv_bytes)
+            .map_err(Self::storage_err)?;
+
+        let token_key = keys::encode_invitation_token(&token_hash);
+        self.storage
+            .put(realm_id, &token_key, invitation_id.as_uuid().as_bytes())
+            .map_err(Self::storage_err)?;
+
+        self.storage
+            .put(realm_id, &dedup_key, invitation_id.as_uuid().as_bytes())
+            .map_err(Self::storage_err)?;
+
+        let list_key = keys::encode_invitation_list(&request.org_id, &invitation_id);
+        self.storage
+            .put(realm_id, &list_key, &[])
+            .map_err(Self::storage_err)?;
+
+        let ctx = AuditContext {
+            actor: Actor::User(request.invited_by.clone()),
+            metadata: Some(AuditMetadata::of(&audit_metadata::InvitationCreated {
+                org_id: request.org_id.as_uuid().to_string(),
+                email: &email,
+                role: format!("{:?}", request.role),
+                expires_at_micros: expires_at.as_micros(),
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::InvitationCreated,
+            "org_invitation",
+            &invitation_id.as_uuid().to_string(),
+        )?;
+
+        Ok((invitation, plaintext_token))
+    }
+
+    pub(super) fn accept_invitation_inner(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<OrganizationMembership, IdentityError> {
+        self.require_active_realm(realm_id)?;
+
+        let _inv_guard = self.org_write_lock.lock().expect("org write lock");
+
+        let token_hash = {
+            use ring::digest;
+            let digest = digest::digest(&digest::SHA256, token.as_bytes());
+            hex_encode(digest.as_ref())
+        };
+
+        let token_key = keys::encode_invitation_token(&token_hash);
+        let inv_id_bytes = self
+            .storage
+            .get(realm_id, &token_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvitationInvalid)?;
+
+        let inv_uuid =
+            uuid::Uuid::from_slice(&inv_id_bytes).map_err(|e| IdentityError::Serialization {
+                reason: format!("invalid invitation UUID: {e}"),
+            })?;
+        let invitation_id = InvitationId::new(inv_uuid);
+
+        let inv_key = keys::encode_invitation_id(&invitation_id);
+        let inv_bytes = self
+            .storage
+            .get(realm_id, &inv_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvitationInvalid)?;
+
+        let mut invitation: OrganizationInvitation =
+            serde_json::from_slice(&inv_bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if invitation.status() != InvitationStatus::Pending {
+            return Err(IdentityError::InvitationInvalid);
+        }
+
+        let now = self.clock.now();
+        if now >= invitation.expires_at() {
+            return Err(IdentityError::InvitationInvalid);
+        }
+
+        let org = self
+            .get_organization(realm_id, invitation.org_id())?
+            .ok_or(IdentityError::OrganizationNotFound)?;
+        if org.status() != OrganizationStatus::Active {
+            return Err(IdentityError::OrganizationSuspended);
+        }
+        if let Some(existing) = self.get_user_by_email(realm_id, invitation.email())? {
+            if self
+                .get_membership(realm_id, invitation.org_id(), existing.id())?
+                .is_some()
+            {
+                return Err(IdentityError::AlreadyMember);
+            }
+        }
+
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_invitation(&invitation_id),
+            invitation.expires_at(),
+        )? {
+            return Err(IdentityError::InvitationInvalid);
+        }
+
+        let existing_user = self.get_user_by_email(realm_id, invitation.email())?;
+        let user_created = existing_user.is_none();
+        let user = if let Some(u) = existing_user {
+            u
+        } else {
+            self.create_user(
+                realm_id,
+                &CreateUserRequest {
+                    email: invitation.email().to_string(),
+                    display_name: invitation.email().to_string(),
+                    ..Default::default()
+                },
+            )?
+        };
+
+        let membership =
+            self.add_member(realm_id, invitation.org_id(), user.id(), invitation.role())?;
+
+        invitation.set_accepted();
+        let updated_bytes =
+            serde_json::to_vec(&invitation).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        let dedup_key = keys::encode_invitation_org_email(invitation.org_id(), invitation.email());
+        self.storage
+            .write_batch(realm_id, &[(inv_key, updated_bytes)], &[dedup_key])
+            .map_err(Self::storage_err)?;
+
+        let ctx = AuditContext {
+            actor: Actor::User(user.id().clone()),
+            metadata: Some(AuditMetadata::of(&audit_metadata::InvitationAccepted {
+                org_id: invitation.org_id().as_uuid().to_string(),
+                role: format!("{:?}", invitation.role()),
+                user_id: user.id().as_uuid().to_string(),
+                user_created,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::InvitationAccepted,
+            "org_invitation",
+            &invitation_id.as_uuid().to_string(),
+        )?;
+
+        Ok(membership)
+    }
+
+    pub(super) fn revoke_invitation_inner(
+        &self,
+        realm_id: &RealmId,
+        invitation_id: &InvitationId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let inv_key = keys::encode_invitation_id(invitation_id);
+        let inv_bytes = self
+            .storage
+            .get(realm_id, &inv_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvitationInvalid)?;
+
+        let mut invitation: OrganizationInvitation =
+            serde_json::from_slice(&inv_bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if invitation.status() != InvitationStatus::Pending {
+            return Err(IdentityError::InvitationInvalid);
+        }
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_invitation(invitation_id),
+            invitation.expires_at(),
+        )? {
+            return Err(IdentityError::InvitationInvalid);
+        }
+
+        invitation.set_revoked();
+        let updated_bytes =
+            serde_json::to_vec(&invitation).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &inv_key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+
+        let dedup_key = keys::encode_invitation_org_email(invitation.org_id(), invitation.email());
+        self.storage
+            .delete(realm_id, &dedup_key)
+            .map_err(Self::storage_err)?;
+
+        let ctx = AuditContext {
+            actor: Actor::System,
+            metadata: Some(AuditMetadata::of(&audit_metadata::InvitationRole {
+                org_id: invitation.org_id().as_uuid().to_string(),
+                role: format!("{:?}", invitation.role()),
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::InvitationRevoked,
+            "org_invitation",
+            &invitation_id.as_uuid().to_string(),
+        )?;
+
+        Ok(())
+    }
+
+    pub(super) fn list_invitations_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<OrganizationInvitation>, IdentityError> {
+        let prefix = keys::invitation_list_prefix(org_id);
+        let start = if let Some(cursor_str) = cursor {
+            let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor_str).map_err(|e| {
+                IdentityError::InvalidInput {
+                    reason: format!("invalid cursor: {e}"),
+                }
+            })?)
+            .map_err(|e| IdentityError::InvalidInput {
+                reason: format!("invalid cursor: {e}"),
+            })?;
+            let mut cursor_key = format!("orgi:list:{}:{}", org_id.as_uuid(), decoded).into_bytes();
+            cursor_key.push(0xFF);
+            cursor_key
+        } else {
+            prefix.clone()
+        };
+        let end = keys::prefix_end(&prefix);
+
+        let entries = self
+            .storage
+            .scan(realm_id, &start, &end)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::new();
+        for entry in entries.iter().take(limit + 1) {
+            let key_str =
+                std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if let Some(inv_uuid_str) = key_str.rsplit(':').next() {
+                if let Ok(uuid) = uuid::Uuid::parse_str(inv_uuid_str) {
+                    let inv_id = InvitationId::new(uuid);
+                    let inv_key = keys::encode_invitation_id(&inv_id);
+                    if let Some(inv_bytes) = self
+                        .storage
+                        .get(realm_id, &inv_key)
+                        .map_err(Self::storage_err)?
+                    {
+                        let invitation: OrganizationInvitation = serde_json::from_slice(&inv_bytes)
+                            .map_err(|e| IdentityError::Serialization {
+                                reason: e.to_string(),
+                            })?;
+                        items.push(invitation);
+                    }
+                }
+            }
+        }
+
+        let next_cursor = if items.len() > limit {
+            items.pop();
+            let last_kept = items.last().expect("limit >= 1");
+            Some(URL_SAFE_NO_PAD.encode(last_kept.id().as_uuid().to_string()))
+        } else {
+            None
+        };
+
+        Ok(Page { items, next_cursor })
+    }
+}

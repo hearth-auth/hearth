@@ -1,10 +1,13 @@
-use crate::audit::AuditAction;
-use crate::core::{OrganizationId, RealmId};
+use crate::audit::{AuditAction, AuditContext, AuditMetadata};
+use crate::core::{AgentId, InvitationId, OrganizationId, RealmId};
 use crate::identity::error::IdentityError;
-use crate::identity::types::{CreateOrganizationRequest, Organization, OrganizationStatus};
+use crate::identity::types::{
+    AgentOwner, CreateOrganizationRequest, Organization, OrganizationInvitation,
+    OrganizationMembership, OrganizationStatus, UpdateOrganizationRequest,
+};
 use crate::identity::{keys, validation, IdentityEngine};
 
-use super::{EmbeddedIdentityEngine, StoredSlugReservation};
+use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn create_organization_impl(
@@ -114,5 +117,314 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(org)
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn get_organization_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<Option<Organization>, IdentityError> {
+        let key = keys::encode_org_id(org_id);
+        match self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+        {
+            Some(bytes) => {
+                let org: Organization =
+                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                Ok(Some(org))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn get_organization_by_slug_inner(
+        &self,
+        realm_id: &RealmId,
+        slug: &str,
+    ) -> Result<Option<Organization>, IdentityError> {
+        let slug_key = keys::encode_org_slug(slug);
+        match self
+            .storage
+            .get(realm_id, &slug_key)
+            .map_err(Self::storage_err)?
+        {
+            Some(bytes) => {
+                let uuid =
+                    uuid::Uuid::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                        reason: format!("invalid org UUID in slug index: {e}"),
+                    })?;
+                let org_id = OrganizationId::new(uuid);
+                self.get_organization(realm_id, &org_id)
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn update_organization_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        request: &UpdateOrganizationRequest,
+    ) -> Result<Organization, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "update_organization",
+            });
+        }
+        let mut org = self
+            .get_organization(realm_id, org_id)?
+            .ok_or(IdentityError::OrganizationNotFound)?;
+
+        if let Some(ref name) = request.name {
+            let validated = validation::validate_display_name(name)?;
+            org.set_name(validated);
+        }
+        if let Some(ref description) = request.description {
+            org.set_description(description.clone());
+        }
+        if let Some(status) = request.status {
+            org.set_status(status);
+        }
+        let previous_mfa = org.config().mfa_required;
+        if let Some(ref config) = request.config {
+            org.set_config(config.clone());
+        }
+        if let Some(ref attrs) = request.attributes {
+            let realm = self
+                .get_realm(realm_id)?
+                .ok_or(IdentityError::RealmNotFound)?;
+            let org_attr_defs = realm
+                .config()
+                .attribute_definitions
+                .as_ref()
+                .map(|d| d.organizations.as_slice());
+            validation::validate_attributes(attrs, org_attr_defs)?;
+            org.set_attributes(attrs.clone());
+        }
+
+        let now = self.clock.now();
+        org.set_updated_at(now);
+
+        let id_key = keys::encode_org_id(org_id);
+        let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        self.storage
+            .put(realm_id, &id_key, &org_bytes)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::OrgUpdated,
+            "org",
+            &org_id.as_uuid().to_string(),
+        )?;
+        let mfa = org.config().mfa_required;
+        if mfa != previous_mfa {
+            let ctx = AuditContext {
+                actor: crate::audit::Actor::System,
+                metadata: Some(AuditMetadata::of(&audit_metadata::Change {
+                    old: previous_mfa,
+                    new: mfa,
+                })),
+            };
+            self.record_audit(
+                realm_id,
+                Some(&ctx),
+                AuditAction::MfaRequirementChanged,
+                "organization",
+                &org_id.as_uuid().to_string(),
+            )?;
+        }
+
+        Ok(org)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn delete_organization_inner(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let org = self
+            .get_organization(realm_id, org_id)?
+            .ok_or(IdentityError::OrganizationNotFound)?;
+
+        let member_prefix = keys::membership_by_org_prefix(org_id);
+        let member_end = keys::prefix_end(&member_prefix);
+        let members = self
+            .storage
+            .scan(realm_id, &member_prefix, &member_end)
+            .map_err(Self::storage_err)?;
+
+        for entry in &members {
+            if let Ok(membership) = serde_json::from_slice::<OrganizationMembership>(&entry.value) {
+                let reverse_key = keys::encode_membership_by_user(membership.user_id(), org_id);
+                self.storage
+                    .delete(realm_id, &reverse_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+
+        let inv_list_prefix = keys::invitation_list_prefix(org_id);
+        let inv_list_end = keys::prefix_end(&inv_list_prefix);
+        let inv_list_entries = self
+            .storage
+            .scan(realm_id, &inv_list_prefix, &inv_list_end)
+            .map_err(Self::storage_err)?;
+
+        for entry in &inv_list_entries {
+            let key_str =
+                std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if let Some(inv_uuid_str) = key_str.rsplit(':').next() {
+                if let Ok(uuid) = uuid::Uuid::parse_str(inv_uuid_str) {
+                    let inv_id = InvitationId::new(uuid);
+                    let inv_key = keys::encode_invitation_id(&inv_id);
+                    if let Some(inv_bytes) = self
+                        .storage
+                        .get(realm_id, &inv_key)
+                        .map_err(Self::storage_err)?
+                    {
+                        if let Ok(invitation) =
+                            serde_json::from_slice::<OrganizationInvitation>(&inv_bytes)
+                        {
+                            let token_key = keys::encode_invitation_token(invitation.token_hash());
+                            self.storage
+                                .delete(realm_id, &token_key)
+                                .map_err(Self::storage_err)?;
+                            let email_key =
+                                keys::encode_invitation_org_email(org_id, invitation.email());
+                            self.storage
+                                .delete(realm_id, &email_key)
+                                .map_err(Self::storage_err)?;
+                        }
+                    }
+                    self.storage
+                        .delete(realm_id, &inv_key)
+                        .map_err(Self::storage_err)?;
+                }
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+
+        let slug_key = keys::encode_org_slug(org.slug());
+        self.storage
+            .delete(realm_id, &slug_key)
+            .map_err(Self::storage_err)?;
+
+        {
+            let now_micros = self.clock.now().as_micros();
+            let cooldown_micros = self.config.slug_cooldown_secs as i64 * 1_000_000;
+            let reservation = StoredSlugReservation {
+                slug: org.slug().to_string(),
+                expires_at_micros: now_micros + cooldown_micros,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&reservation) {
+                let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
+                let _ = self.storage.put(realm_id, &reservation_key, &bytes);
+            }
+        }
+
+        let scim_fwd_key = keys::encode_scim_ext_group_fwd_key(org_id);
+        if let Some(ext_bytes) = self
+            .storage
+            .get(realm_id, &scim_fwd_key)
+            .map_err(Self::storage_err)?
+        {
+            if let Ok(ext_str) = std::str::from_utf8(&ext_bytes) {
+                let reverse_key = keys::encode_scim_ext_group_key(ext_str);
+                self.storage
+                    .delete(realm_id, &reverse_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &scim_fwd_key)
+                .map_err(Self::storage_err)?;
+        }
+
+        {
+            let owner = AgentOwner::Organization(org_id.clone());
+            let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
+            let end = keys::prefix_end(&prefix);
+            if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
+                for entry in &entries {
+                    if let Ok(key_str) = std::str::from_utf8(&entry.key) {
+                        if let Some(uuid_str) = key_str.rsplit(':').next() {
+                            if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
+                                let aid = AgentId::new(uuid);
+                                let _ = <Self as IdentityEngine>::delete_agent(
+                                    self, realm_id, &aid, None,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.rbac
+            .purge_org_roles_for_org(realm_id, org_id)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("rbac cascade failed during delete_organization: {e}"),
+            })?;
+
+        let id_key = keys::encode_org_id(org_id);
+        self.storage
+            .delete(realm_id, &id_key)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::OrgDeleted,
+            "org",
+            &org_id.as_uuid().to_string(),
+        )?;
+
+        Ok(())
+    }
+
+    pub(super) fn list_organizations_inner(
+        &self,
+        realm_id: &RealmId,
+        page: &crate::core::PageRequest,
+    ) -> Result<crate::core::PagedResult<Organization>, IdentityError> {
+        let prefix = keys::org_id_scan_prefix();
+        let (entries, total) = self
+            .storage
+            .scan_prefix_paged(realm_id, &prefix, page.offset, page.limit, 0)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let org: Organization =
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            items.push(org);
+        }
+
+        Ok(crate::core::PagedResult::new(
+            items,
+            total,
+            page.offset,
+            page.limit,
+        ))
     }
 }
