@@ -1,7 +1,13 @@
-use crate::core::RealmId;
+use crate::audit::{Actor, AuditAction, AuditContext};
+use crate::core::{RealmId, UserId};
+use crate::identity::credentials;
 use crate::identity::error::IdentityError;
-use crate::identity::types::RegistrationPolicy;
-use crate::identity::{keys, IdentityEngine};
+use crate::identity::magic_link;
+use crate::identity::types::{
+    CreateUserRequest, InvitationStatus, OrganizationInvitation, RealmStatus, RegisterUserRequest,
+    RegisterUserResponse, RegistrationPolicy, UserStatus,
+};
+use crate::identity::{keys, validation, IdentityEngine};
 
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
@@ -139,5 +145,164 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn register_user_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &RegisterUserRequest,
+    ) -> Result<RegisterUserResponse, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "register_user",
+            });
+        }
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        if realm.status() != RealmStatus::Active {
+            return Err(IdentityError::RealmSuspended);
+        }
+        let policy = realm
+            .config()
+            .registration_policy
+            .clone()
+            .unwrap_or_default();
+
+        let email = validation::validate_email(&request.email)?;
+        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
+        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
+        let display_name = if request.display_name.trim().is_empty() {
+            let synthesized = format!("{first_name} {last_name}").trim().to_string();
+            if synthesized.is_empty() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "Display name or first/last name is required".to_string(),
+                });
+            }
+            validation::validate_display_name(&synthesized)?
+        } else {
+            validation::validate_display_name(&request.display_name)?
+        };
+        validation::validate_password_length(request.password.as_bytes())?;
+        validation::validate_password_floor(request.password.as_bytes())?;
+        if let Some(pw_policy) = realm.config().password_policy.as_ref() {
+            validation::validate_password_against_policy(
+                request.password.as_bytes(),
+                pw_policy,
+                Some(&display_name),
+                Some(&email),
+            )?;
+        }
+
+        match &policy {
+            RegistrationPolicy::Disabled => {
+                return Err(IdentityError::RegistrationDisabled);
+            }
+            RegistrationPolicy::Open => {}
+            RegistrationPolicy::DomainRestricted(allowed) => {
+                let at = email.find('@').ok_or_else(|| IdentityError::InvalidInput {
+                    reason: "email must contain '@'".to_string(),
+                })?;
+                let domain = &email[at + 1..];
+                let ok = allowed.iter().any(|d| d.eq_ignore_ascii_case(domain));
+                if !ok {
+                    return Err(IdentityError::RegistrationDomainNotAllowed {
+                        domain: domain.to_string(),
+                    });
+                }
+            }
+            RegistrationPolicy::InviteOnly => {
+                let Some(token) = request.invitation_token.as_deref() else {
+                    return Err(IdentityError::RegistrationRequiresInvitation);
+                };
+                let token_hash = Self::sha256_hex(token.as_bytes());
+                let key = keys::encode_invitation_token(&token_hash);
+                let bytes = self
+                    .storage
+                    .get(realm_id, &key)
+                    .map_err(Self::storage_err)?
+                    .ok_or(IdentityError::RegistrationRequiresInvitation)?;
+                let invitation: OrganizationInvitation =
+                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                if !invitation.email().eq_ignore_ascii_case(&email)
+                    || invitation.status() != InvitationStatus::Pending
+                {
+                    return Err(IdentityError::RegistrationRequiresInvitation);
+                }
+            }
+        }
+
+        self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
+
+        self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
+
+        self.refuse_breached_password(realm_id, &request.password, "registration")?;
+
+        let email_key = keys::encode_user_email(&email);
+        let existing = self
+            .storage
+            .get(realm_id, &email_key)
+            .map_err(Self::storage_err)?;
+        if existing.is_some() {
+            let discarded = credentials::hash_password(
+                &request.password,
+                &self.config.credential,
+                self.clock.now().as_micros(),
+            );
+            drop(discarded);
+            let fake = magic_link::generate_magic_link_token()?;
+            return Ok(RegisterUserResponse {
+                user_id: UserId::generate(),
+                verification_token: fake.as_str().to_string(),
+            });
+        }
+
+        let user = self.create_user_with_status(
+            realm_id,
+            &CreateUserRequest {
+                email: email.clone(),
+                display_name,
+                first_name,
+                last_name,
+                ..Default::default()
+            },
+            UserStatus::PendingVerification,
+            None,
+        )?;
+
+        if let Err(e) = self.set_password(realm_id, user.id(), &request.password) {
+            if let Err(cleanup) = self.delete_user(realm_id, user.id()) {
+                tracing::warn!(
+                    error = %cleanup,
+                    "register_user: could not remove the account after a refused password"
+                );
+            }
+            return Err(e);
+        }
+
+        let verification_token = self.issue_email_verification_token(realm_id, user.id())?;
+
+        let new_user_id = user.id().clone();
+        self.record_audit(
+            realm_id,
+            Some(&AuditContext {
+                actor: Actor::Anonymous,
+                metadata: None,
+            }),
+            AuditAction::UserCreated,
+            "user",
+            &new_user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(RegisterUserResponse {
+            user_id: new_user_id,
+            verification_token,
+        })
     }
 }

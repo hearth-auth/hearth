@@ -16,9 +16,7 @@ use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 use crate::identity::keys;
-use crate::identity::magic_link::{
-    self, MagicLinkResponse, PasswordLinkPurpose, StoredMagicLink, StoredPasswordReset,
-};
+use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
 use crate::identity::oidc::{
     AuthorizationRequest, AuthorizationResponse, CodeChallengeMethod, OAuthClient,
     OidcDiscoveryDocument, OidcTokenResponse, RefreshBindContext, RegisterClientRequest,
@@ -33,14 +31,14 @@ use crate::identity::types::{
     ConsentListEntry, ConsentRecord, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
     CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
     CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest,
-    ImportUserRequest, InvitationStatus, ListAgentsQuery, Organization, OrganizationInvitation,
+    ImportUserRequest, ListAgentsQuery, Organization, OrganizationInvitation,
     OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
     PendingAuthorizationRequest, ProtectedResource, ProtectedResourceReconcileReport, Realm,
     RealmStatus, RegisterProtectedResourceRequest, RegisterUserRequest, RegisterUserResponse,
-    RegistrationPolicy, RetiringSigningKeyExport, RevocationExport, Rfc8693Request,
-    Rfc8693Response, ScimMappingExport, ScimMappingKind, Session, SessionContext,
-    UpdateAgentRequest, UpdateOrganizationRequest, UpdateProtectedResourceRequest,
-    UpdateRealmRequest, UpdateUserRequest, User, UserStatus, Webhook,
+    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response, ScimMappingExport,
+    ScimMappingKind, Session, SessionContext, UpdateAgentRequest, UpdateOrganizationRequest,
+    UpdateProtectedResourceRequest, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
+    Webhook,
 };
 use crate::identity::validation;
 use crate::identity::webauthn::{
@@ -53,13 +51,12 @@ use crate::storage::StorageEngine;
 use super::retired_keys::KeyFamily;
 use super::{
     audit_metadata, control, failure_count_is_forgotten, forget_failure_counts, parse_blob,
-    prune_rate_tracker, remaining_lockout, scope_grant, user_search, validate_claim_payload,
-    AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure, SamlStoredKey,
-    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
-    StoredPromptNoneTracker, TokenIssuanceContext, CLOCK_SKEW_SECS,
-    EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
-    IMPORT_PIPELINE_DEPTH, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS,
-    RESTORE_PIPELINE_DEPTH, SESSION_PAGE_WALK_MAX,
+    prune_rate_tracker, scope_grant, validate_claim_payload, AttemptTracker,
+    EmbeddedIdentityEngine, RateTrackerLastFailure, SamlStoredKey, StoredEmailChangeToken,
+    StoredEmailReservation, StoredEmailVerification, StoredPromptNoneTracker, TokenIssuanceContext,
+    CLOCK_SKEW_SECS, EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS,
+    EMAIL_VERIFY_EXPIRY_MICROS, IMPORT_PIPELINE_DEPTH, PROMPT_NONE_MAX_PROBES,
+    PROMPT_NONE_WINDOW_MICROS, RESTORE_PIPELINE_DEPTH, SESSION_PAGE_WALK_MAX,
 };
 
 impl IdentityEngine for EmbeddedIdentityEngine {
@@ -358,13 +355,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         request: &CreateUserRequest,
         email_verified: bool,
     ) -> Result<User, IdentityError> {
-        self.check_user_creation(realm_id, "provision_federated_user")?;
-        let status = if email_verified {
-            self.config.default_status
-        } else {
-            UserStatus::PendingVerification
-        };
-        self.create_user_record(realm_id, request, status, email_verified, None)
+        self.provision_federated_user_inner(realm_id, request, email_verified)
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {
@@ -444,26 +435,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         request: &CreateUserRequest,
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "create_user_attributed",
-            });
-        }
-        self.require_active_realm(realm_id)?;
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if let Some(quotas) = &realm.config().quotas {
-                if let Some(max) = quotas.max_users {
-                    let prefix = keys::user_id_scan_prefix();
-                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
-                }
-            }
-        }
-        self.create_user_with_status(
-            realm_id,
-            request,
-            self.config.default_status,
-            Some(audit_ctx),
-        )
+        self.create_user_attributed_inner(realm_id, request, audit_ctx)
     }
 
     fn update_user_attributed(
@@ -506,15 +478,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Option<std::time::Duration> {
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let trackers = self.attempt_trackers.lock().expect("tracker lock");
-        let tracker = trackers.get(&Self::tracker_key(realm_id, user_id))?;
-        remaining_lockout(
-            tracker,
-            max_attempts,
-            lockout_micros,
-            self.clock.now().as_micros(),
-        )
+        self.login_lockout_remaining_inner(realm_id, user_id)
     }
 
     fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration {
@@ -531,76 +495,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         password: &CleartextPassword,
     ) -> Result<bool, IdentityError> {
-        self.check_allowed_auth_method(realm_id, "password")?;
-
-        if let Err(locked) = self.check_rate_limit(realm_id, user_id) {
-            self.dummy_verify_for_realm(realm_id, password);
-            return Err(locked);
-        }
-
-        let user = self.get_user(realm_id, user_id)?;
-        if user.is_none() {
-            self.dummy_verify_for_realm(realm_id, password);
-            let count = self.record_failed_attempt(realm_id, user_id);
-            self.emit_login_failed_audit(realm_id, user_id, count);
-            return Err(IdentityError::InvalidCredential {
-                reason: "verification failed".to_string(),
-            });
-        }
-
-        let cred_key = keys::encode_credential_key(user_id);
-        let cred_bytes = self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?;
-
-        let Some(cred_bytes) = cred_bytes else {
-            self.dummy_verify_for_realm(realm_id, password);
-            let count = self.record_failed_attempt(realm_id, user_id);
-            self.emit_login_failed_audit(realm_id, user_id, count);
-            return Err(IdentityError::InvalidCredential {
-                reason: "verification failed".to_string(),
-            });
-        };
-
-        let cred = Self::deserialize_credential(&cred_bytes)?;
-        let credential_cfg = self.credential_config_for_realm(realm_id)?;
-        let (matches, needs_pepper_rehash) =
-            credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
-
-        if matches {
-            self.clear_attempts(realm_id, user_id);
-
-            let max_age_days = self
-                .password_policy_for_realm(realm_id)?
-                .and_then(|p| p.max_age_days);
-            if let Some(days) = max_age_days {
-                let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
-                let now = self.clock.now().as_micros();
-                if now - cred.created_at > max_age_micros {
-                    return Err(IdentityError::PasswordExpired);
-                }
-            }
-
-            let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
-            let needs_param_rehash = !needs_algo_upgrade
-                && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
-
-            if needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash {
-                let now = self.clock.now().as_micros();
-                let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
-                upgraded.created_at = cred.created_at;
-                let upgraded_bytes = Self::serialize_credential(&upgraded)?;
-                self.storage
-                    .put(realm_id, &cred_key, &upgraded_bytes)
-                    .map_err(Self::storage_err)?;
-            }
-        } else {
-            let count = self.record_failed_attempt(realm_id, user_id);
-            self.emit_login_failed_audit(realm_id, user_id, count);
-        }
-
-        Ok(matches)
+        self.verify_password_inner(realm_id, user_id, password)
     }
 
     fn has_password_credential(
@@ -608,18 +503,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<bool, IdentityError> {
-        if self
-            .check_allowed_auth_method(realm_id, "password")
-            .is_err()
-        {
-            return Ok(false);
-        }
-        let cred_key = keys::encode_credential_key(user_id);
-        Ok(self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .is_some())
+        self.has_password_credential_inner(realm_id, user_id)
     }
 
     fn change_password(
@@ -629,26 +513,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         old_password: &CleartextPassword,
         new_password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        let matches = self.verify_password(realm_id, user_id, old_password)?;
-        if !matches {
-            return Err(IdentityError::InvalidCredential {
-                reason: "old password does not match".to_string(),
-            });
-        }
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::CredentialChanged,
-            "credential",
-            &user_id.as_uuid().to_string(),
-        )?;
-        self.set_password(realm_id, user_id, new_password)?;
-        let retention = self.sv_retention_secs(realm_id);
-        if let Err(e) = self.bump_user_sv_inner(realm_id, user_id, retention) {
-            tracing::warn!(realm=%realm_id, user=%user_id.as_uuid(), error=%e, "sv bump on password change failed");
-        }
-        Ok(())
+        self.change_password_inner(realm_id, user_id, old_password, new_password)
     }
 
     fn complete_required_password_update(
@@ -660,26 +525,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         current_password: &CleartextPassword,
         new_password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        use sha2::Digest as _;
-        let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
-        let marker = keys::encode_consumed_ra_password(&token_hash);
-        let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
-        if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
-            return Err(IdentityError::InvalidToken);
-        }
-        let result = match self.change_password(realm_id, user_id, current_password, new_password) {
-            Err(IdentityError::CredentialNotFound) => {
-                self.set_password(realm_id, user_id, new_password)
-            }
-            other => other,
-        };
-        if result.is_err() {
-            if let Err(e) = self.storage.delete(realm_id, &marker) {
-                tracing::warn!(error = %e, "failed to release a refused UPDATE_PASSWORD claim");
-            }
-        }
-        result
+        self.complete_required_password_update_inner(
+            realm_id,
+            user_id,
+            ra_session_token,
+            ra_expires_at,
+            current_password,
+            new_password,
+        )
     }
 
     fn create_session(
@@ -2080,161 +1933,12 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn register_user(
         &self,
         realm_id: &RealmId,
         request: &RegisterUserRequest,
     ) -> Result<RegisterUserResponse, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "register_user",
-            });
-        }
-        let realm = self
-            .get_realm(realm_id)?
-            .ok_or(IdentityError::RealmNotFound)?;
-        if realm.status() != RealmStatus::Active {
-            return Err(IdentityError::RealmSuspended);
-        }
-        let policy = realm
-            .config()
-            .registration_policy
-            .clone()
-            .unwrap_or_default();
-
-        let email = validation::validate_email(&request.email)?;
-        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
-        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
-        let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{first_name} {last_name}").trim().to_string();
-            if synthesized.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "Display name or first/last name is required".to_string(),
-                });
-            }
-            validation::validate_display_name(&synthesized)?
-        } else {
-            validation::validate_display_name(&request.display_name)?
-        };
-        validation::validate_password_length(request.password.as_bytes())?;
-        validation::validate_password_floor(request.password.as_bytes())?;
-        if let Some(pw_policy) = realm.config().password_policy.as_ref() {
-            validation::validate_password_against_policy(
-                request.password.as_bytes(),
-                pw_policy,
-                Some(&display_name),
-                Some(&email),
-            )?;
-        }
-
-        match &policy {
-            RegistrationPolicy::Disabled => {
-                return Err(IdentityError::RegistrationDisabled);
-            }
-            RegistrationPolicy::Open => {}
-            RegistrationPolicy::DomainRestricted(allowed) => {
-                let at = email.find('@').ok_or_else(|| IdentityError::InvalidInput {
-                    reason: "email must contain '@'".to_string(),
-                })?;
-                let domain = &email[at + 1..];
-                let ok = allowed.iter().any(|d| d.eq_ignore_ascii_case(domain));
-                if !ok {
-                    return Err(IdentityError::RegistrationDomainNotAllowed {
-                        domain: domain.to_string(),
-                    });
-                }
-            }
-            RegistrationPolicy::InviteOnly => {
-                let Some(token) = request.invitation_token.as_deref() else {
-                    return Err(IdentityError::RegistrationRequiresInvitation);
-                };
-                let token_hash = Self::sha256_hex(token.as_bytes());
-                let key = keys::encode_invitation_token(&token_hash);
-                let bytes = self
-                    .storage
-                    .get(realm_id, &key)
-                    .map_err(Self::storage_err)?
-                    .ok_or(IdentityError::RegistrationRequiresInvitation)?;
-                let invitation: OrganizationInvitation =
-                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                if !invitation.email().eq_ignore_ascii_case(&email)
-                    || invitation.status() != InvitationStatus::Pending
-                {
-                    return Err(IdentityError::RegistrationRequiresInvitation);
-                }
-            }
-        }
-
-        self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
-
-        self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
-
-        self.refuse_breached_password(realm_id, &request.password, "registration")?;
-
-        let email_key = keys::encode_user_email(&email);
-        let existing = self
-            .storage
-            .get(realm_id, &email_key)
-            .map_err(Self::storage_err)?;
-        if existing.is_some() {
-            let discarded = credentials::hash_password(
-                &request.password,
-                &self.config.credential,
-                self.clock.now().as_micros(),
-            );
-            drop(discarded);
-            let fake = magic_link::generate_magic_link_token()?;
-            return Ok(RegisterUserResponse {
-                user_id: UserId::generate(),
-                verification_token: fake.as_str().to_string(),
-            });
-        }
-
-        let user = self.create_user_with_status(
-            realm_id,
-            &CreateUserRequest {
-                email: email.clone(),
-                display_name,
-                first_name,
-                last_name,
-                ..Default::default()
-            },
-            UserStatus::PendingVerification,
-            None,
-        )?;
-
-        if let Err(e) = self.set_password(realm_id, user.id(), &request.password) {
-            if let Err(cleanup) = self.delete_user(realm_id, user.id()) {
-                tracing::warn!(
-                    error = %cleanup,
-                    "register_user: could not remove the account after a refused password"
-                );
-            }
-            return Err(e);
-        }
-
-        let verification_token = self.issue_email_verification_token(realm_id, user.id())?;
-
-        let new_user_id = user.id().clone();
-        self.record_audit(
-            realm_id,
-            Some(&AuditContext {
-                actor: Actor::Anonymous,
-                metadata: None,
-            }),
-            AuditAction::UserCreated,
-            "user",
-            &new_user_id.as_uuid().to_string(),
-        )?;
-
-        Ok(RegisterUserResponse {
-            user_id: new_user_id,
-            verification_token,
-        })
+        self.register_user_inner(realm_id, request)
     }
 
     fn request_password_reset(
@@ -2242,20 +1946,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         email: &str,
     ) -> Result<Option<String>, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let normalized = validation::validate_email(email)?;
-
-        self.check_password_reset_rate_limit(realm_id, &normalized)?;
-
-        let Some(user) = self.get_user_by_email(realm_id, &normalized)? else {
-            self.record_password_reset_request(realm_id, &normalized);
-            return Ok(None);
-        };
-
-        let token =
-            self.issue_password_link(realm_id, user.id(), &normalized, PasswordLinkPurpose::Reset)?;
-
-        Ok(Some(token))
+        self.request_password_reset_inner(realm_id, email)
     }
 
     fn request_password_email(
@@ -2263,32 +1954,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<crate::identity::PasswordEmail, IdentityError> {
-        use crate::identity::{PasswordEmail, PasswordEmailKind};
-
-        self.require_active_realm(realm_id)?;
-        let user = self
-            .get_user(realm_id, user_id)?
-            .ok_or(IdentityError::UserNotFound)?;
-        self.check_allowed_auth_method(realm_id, "password")?;
-        let normalized = validation::validate_email(user.email())?;
-        self.check_password_reset_rate_limit(realm_id, &normalized)?;
-
-        let has_password = self
-            .storage
-            .get(realm_id, &keys::encode_credential_key(user_id))
-            .map_err(Self::storage_err)?
-            .is_some();
-        let (kind, purpose) = if has_password {
-            (PasswordEmailKind::Reset, PasswordLinkPurpose::Reset)
-        } else {
-            (PasswordEmailKind::Setup, PasswordLinkPurpose::Setup)
-        };
-        let token = self.issue_password_link(realm_id, user_id, &normalized, purpose)?;
-        Ok(PasswordEmail {
-            kind,
-            email: user.email().to_string(),
-            token,
-        })
+        self.request_password_email_inner(realm_id, user_id)
     }
 
     fn password_link_kind(
@@ -2296,27 +1962,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<Option<crate::identity::PasswordEmailKind>, IdentityError> {
-        use crate::identity::PasswordEmailKind;
-
-        let key = keys::encode_password_reset_token(&Self::sha256_hex(token.as_bytes()));
-        let Some(bytes) = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-        else {
-            return Ok(None);
-        };
-        let stored: StoredPasswordReset =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        if !self.password_link_is_live(realm_id, &stored)? {
-            return Ok(None);
-        }
-        Ok(Some(match stored.purpose {
-            PasswordLinkPurpose::Reset => PasswordEmailKind::Reset,
-            PasswordLinkPurpose::Setup => PasswordEmailKind::Setup,
-        }))
+        self.password_link_kind_inner(realm_id, token)
     }
 
     fn reset_password_with_token(
@@ -2325,110 +1971,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         token: &str,
         new_password: &CleartextPassword,
     ) -> Result<UserId, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let token_hash = Self::sha256_hex(token.as_bytes());
-        let key = keys::encode_password_reset_token(&token_hash);
-
-        let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
-
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::PasswordResetTokenInvalid)?;
-
-        let mut stored: StoredPasswordReset =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if stored.used {
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-
-        let uuid =
-            uuid::Uuid::parse_str(&stored.user_id).map_err(|e| IdentityError::Serialization {
-                reason: format!("invalid stored user_id: {e}"),
-            })?;
-        let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)? {
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-
-        let current_email = self
-            .get_user(realm_id, &user_id)?
-            .ok_or(IdentityError::PasswordResetTokenInvalid)?
-            .email()
-            .to_string();
-        if !current_email.eq_ignore_ascii_case(&stored.email) {
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-
-        let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose);
-        let now = self.clock.now().as_micros();
-        if now - stored.created_at_micros > expiry_micros {
-            self.storage
-                .delete(realm_id, &key)
-                .map_err(Self::storage_err)?;
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-
-        let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
-
-        if !self.claim_single_use(
-            realm_id,
-            &keys::encode_consumed_password_reset(&token_hash),
-            Timestamp::from_micros(stored.created_at_micros.saturating_add(expiry_micros)),
-        )? {
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-        self.store_vetted_password(realm_id, &user_id, new_password, history_depth)?;
-
-        stored.used = true;
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
-        {
-            let mut offset = 0u64;
-            let batch = crate::core::MAX_PAGE_LIMIT;
-            loop {
-                let page = self.list_sessions_by_user(
-                    realm_id,
-                    &user_id,
-                    &crate::core::PageRequest::new(offset, batch),
-                )?;
-                let n = page.items.len() as u64;
-                for session in &page.items {
-                    if let Err(e) = self.revoke_session(realm_id, session.id()) {
-                        tracing::warn!(
-                            session_id = %session.id(),
-                            error = %e,
-                            "reset_password: failed to revoke session"
-                        );
-                    }
-                }
-                if n == 0 || offset + n >= page.total {
-                    break;
-                }
-                offset += n;
-            }
-        }
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::CredentialChanged,
-            "credential",
-            &user_id.as_uuid().to_string(),
-        )?;
-
-        Ok(user_id)
+        self.reset_password_with_token_inner(realm_id, token, new_password)
     }
 
     fn issue_email_verification_token(
@@ -2796,29 +2339,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
     ) -> Result<crate::core::PagedResult<User>, IdentityError> {
-        let prefix = keys::user_id_scan_prefix();
-        let walk_cap = page.offset.saturating_add(u64::from(page.limit)).max(1);
-        let (entries, _) = self
-            .storage
-            .scan_prefix_paged(realm_id, &prefix, page.offset, page.limit, walk_cap)
-            .map_err(Self::storage_err)?;
-        let total = self
-            .storage
-            .count_prefix(realm_id, &prefix, 0)
-            .map_err(Self::storage_err)?;
-
-        let mut items = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            let user: User = Self::deserialize_user(&entry.value)?;
-            items.push(user);
-        }
-
-        Ok(crate::core::PagedResult::new(
-            items,
-            total,
-            page.offset,
-            page.limit,
-        ))
+        self.list_users_inner(realm_id, page)
     }
 
     fn list_users_at_position(
@@ -2859,34 +2380,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         sort_field: Option<crate::identity::search::UserSortField>,
         sort_dir: crate::identity::search::SortDir,
     ) -> Result<crate::core::PagedResult<User>, IdentityError> {
-        use crate::identity::search::{SortDir, UserSortField};
-
-        let (field, dir) = match sort_field {
-            Some(field) => (field, sort_dir),
-            None => (UserSortField::Email, SortDir::Asc),
-        };
-        if let Some(found) = self.search_users_indexed(
-            realm_id,
-            query,
-            page,
-            field,
-            dir,
-            user_search::IN_MEMORY_SORT_MAX,
-        )? {
-            return Ok(found);
-        }
-
-        let items = self.sorted_user_page(realm_id, field, dir, page)?;
-        let total = self
-            .storage
-            .count_prefix(realm_id, &keys::user_id_scan_prefix(), 0)
-            .map_err(Self::storage_err)?;
-        Ok(crate::core::PagedResult::new(
-            items,
-            total,
-            page.offset,
-            page.limit,
-        ))
+        self.search_users_inner(realm_id, query, page, sort_field, sort_dir)
     }
 
     fn list_realms(
