@@ -4,13 +4,14 @@ use super::env;
 use super::error::ConfigError;
 use super::removed::{removed_key_issue, REMOVED_KEYS};
 use super::types::{
-    parse_duration_to_micros, AgentAuthConfig, AuthConfig, BrandingConfig, ClusterConfig,
-    CompactionSection, Config, DemoConfig, EmailConfig, EmailTransport, MetricsConfig,
-    ObservabilityConfig, OidcYamlConfig, OnboardingConfig, OperationalConfig, RealmYamlConfig,
-    RegistrationModeYaml, SecurityYaml, ServerConfig, StorageSection, TokenYamlConfig,
-    ValidationIssue,
+    parse_duration_to_micros, AgentAuthConfig, AuthConfig, BrandingConfig, CompactionSection,
+    Config, DemoConfig, EmailConfig, EmailTransport, MetricsConfig, OidcYamlConfig,
+    OnboardingConfig, OperationalConfig, RealmYamlConfig, RegistrationModeYaml, SecurityYaml,
+    ServerConfig, StorageSection, TokenYamlConfig, ValidationIssue,
 };
+use crate::cluster::ClusterConfig;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
+use crate::telemetry::ObservabilityConfig;
 
 #[derive(serde::Deserialize)]
 struct DevModeYaml {

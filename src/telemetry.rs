@@ -15,8 +15,85 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
-use crate::config::{ObservabilityConfig, OtlpConfig, OtlpProtocol};
+use serde::Deserialize;
+
 use crate::core::{Clock, SystemClock};
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OtlpProtocol {
+    #[default]
+    Grpc,
+    Http,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OtlpConfig {
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub protocol: OtlpProtocol,
+    #[serde(default)]
+    pub headers: std::collections::HashMap<String, String>,
+    #[serde(default = "OtlpConfig::default_service_name")]
+    pub service_name: String,
+}
+
+impl OtlpConfig {
+    fn default_service_name() -> String {
+        "hearth".to_string()
+    }
+
+    pub fn effective_endpoint(&self) -> String {
+        if let Some(ep) = &self.endpoint {
+            return ep.clone();
+        }
+        match self.protocol {
+            OtlpProtocol::Grpc => "http://localhost:4317".to_string(),
+            OtlpProtocol::Http => "http://localhost:4318".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservabilityConfig {
+    #[serde(default = "ObservabilityConfig::default_log_level")]
+    pub log_level: String,
+    #[serde(default = "ObservabilityConfig::default_log_format")]
+    pub log_format: String,
+    #[serde(default)]
+    pub otlp: Option<OtlpConfig>,
+    #[serde(skip)]
+    pub dev_mode: bool,
+}
+
+impl ObservabilityConfig {
+    fn default_log_level() -> String {
+        "info".to_string()
+    }
+
+    fn default_log_format() -> String {
+        "text".to_string()
+    }
+
+    pub(crate) const VALID_LOG_LEVELS: &'static [&'static str] =
+        &["trace", "debug", "info", "warn", "error"];
+
+    pub(crate) const VALID_LOG_FORMATS: &'static [&'static str] = &["text", "json"];
+}
+
+impl Default for ObservabilityConfig {
+    fn default() -> Self {
+        Self {
+            log_level: Self::default_log_level(),
+            log_format: Self::default_log_format(),
+            otlp: None,
+            dev_mode: false,
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -268,8 +345,29 @@ fn tonic_metadata_from_headers(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_exporter, short_target};
-    use crate::config::{OtlpConfig, OtlpProtocol};
+    use super::{build_exporter, short_target, ObservabilityConfig, OtlpConfig, OtlpProtocol};
+
+    #[test]
+    fn an_empty_observability_section_takes_the_defaults() {
+        let cfg: ObservabilityConfig = serde_norway::from_str("{}").expect("empty section parses");
+        assert_eq!(cfg.log_level, "info");
+        assert_eq!(cfg.log_format, "text");
+        assert!(cfg.otlp.is_none());
+        assert!(!cfg.dev_mode);
+        assert!(serde_norway::from_str::<ObservabilityConfig>("dev_mode: true\n").is_err());
+    }
+
+    #[test]
+    fn an_otlp_section_defaults_its_endpoint_by_protocol() {
+        let grpc: OtlpConfig = serde_norway::from_str("{}").expect("empty otlp parses");
+        assert!(matches!(grpc.protocol, OtlpProtocol::Grpc));
+        assert_eq!(grpc.service_name, "hearth");
+        assert_eq!(grpc.effective_endpoint(), "http://localhost:4317");
+        let http: OtlpConfig = serde_norway::from_str("protocol: http\n").expect("http parses");
+        assert_eq!(http.effective_endpoint(), "http://localhost:4318");
+        assert!(serde_norway::from_str::<OtlpConfig>("protocol: HTTP\n").is_err());
+        assert!(serde_norway::from_str::<OtlpConfig>("compression: gzip\n").is_err());
+    }
 
     fn bad_endpoint_cfg(protocol: OtlpProtocol) -> OtlpConfig {
         OtlpConfig {
