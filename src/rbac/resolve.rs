@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
+use crate::core::ClientTrustLevel;
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
-use crate::identity::ClientTrustLevel;
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
 
 use super::error::RbacError;

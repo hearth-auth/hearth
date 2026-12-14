@@ -1,15 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+pub use crate::core::ClientTrustLevel;
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::MfaSetting;
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientTrustLevel {
-    #[default]
-    FirstParty,
-    ThirdParty,
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdTokenSigningAlg {

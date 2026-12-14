@@ -3,8 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::RealmId;
-use crate::identity::claims_config::ClaimProfile;
+use crate::core::{ClaimProfile, RealmId};
 
 use super::types::{PermissionDefinition, ProtectedResource, Role, RoleId, ScopeBundle};
 
