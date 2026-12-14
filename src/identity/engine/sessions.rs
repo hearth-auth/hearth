@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
 use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
 use crate::identity::{keys, IdentityEngine};
 
@@ -758,5 +759,252 @@ impl EmbeddedIdentityEngine {
         }
 
         Ok(session)
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn revoke_session_inner(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let session = {
+            let row_lock = self.session_row_lock(realm_id, session_id);
+            // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
+            let _row = row_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut session = self
+                .load_session_raw(realm_id, session_id)?
+                .ok_or(IdentityError::SessionNotFound)?;
+            session.revoke();
+            self.persist_session(realm_id, &session)?;
+            session
+        };
+        self.bump_ra_generation(realm_id, session.user_id())?;
+
+        let sfam_prefix = keys::encode_session_grant_family_prefix(session_id);
+        let sfam_end = keys::prefix_end(&sfam_prefix);
+        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
+            for entry in &entries {
+                let family_id =
+                    std::str::from_utf8(&entry.key[sfam_prefix.len()..]).unwrap_or_default();
+                if family_id.is_empty() {
+                    continue;
+                }
+                let family_key = keys::encode_grant_family(family_id);
+                let lock = self.grant_family_lock(realm_id, family_id);
+                // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
+                let Ok(_guard) = lock.lock() else {
+                    continue;
+                };
+                if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
+                    if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
+                        if !fam.revoked {
+                            if let Err(e) = self.mark_grant_family_revoked(realm_id, &fam) {
+                                tracing::warn!(
+                                    error = %e,
+                                    "session revoke: grant family tombstone not written"
+                                );
+                            }
+                            fam.revoked = true;
+                            if let Ok(updated) = serde_json::to_vec(&fam) {
+                                let _ = self.storage.put(realm_id, &family_key, &updated);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if realm.config().session_version.enabled {
+                let retention = realm.config().session_version.delta_retention_seconds;
+                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
+                    tracing::warn!(
+                        session = %session_id.as_uuid(),
+                        error = %e,
+                        "sv bump failed on session revoke"
+                    );
+                }
+            }
+        }
+
+        let audit_ctx = AuditContext {
+            actor: Actor::User(session.user_id().clone()),
+            metadata: None,
+        };
+        self.record_audit(
+            realm_id,
+            Some(&audit_ctx),
+            AuditAction::SessionRevoked,
+            "session",
+            &session_id.as_uuid().to_string(),
+        )?;
+
+        self.bump_control_epoch();
+
+        Ok(())
+    }
+
+    pub(super) fn refresh_session_inner(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Session, IdentityError> {
+        let row_lock = self.session_row_lock(realm_id, session_id);
+        // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
+        let row = row_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut session = self.refreshable_session_locked(realm_id, session_id)?;
+
+        session.refresh(self.clock.now(), self.config.session.ttl_micros);
+        self.persist_session(realm_id, &session)?;
+        drop(row);
+
+        Ok(session)
+    }
+
+    pub(super) fn list_sessions_by_user_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        page: &crate::core::PageRequest,
+    ) -> Result<crate::core::PagedResult<Session>, IdentityError> {
+        let prefix = keys::encode_user_sessions_prefix(user_id);
+        let end = keys::prefix_end(&prefix);
+
+        let index_entries = self
+            .storage
+            .scan(realm_id, &prefix, &end)
+            .map_err(Self::storage_err)?;
+
+        let mut all: Vec<Session> = Vec::new();
+        for entry in &index_entries {
+            let key_str = String::from_utf8_lossy(&entry.key);
+            let Some(session_uuid_str) = key_str.rsplit(':').next() else {
+                continue;
+            };
+            let Ok(session_uuid) = session_uuid_str.parse::<uuid::Uuid>() else {
+                continue;
+            };
+            let session_id = SessionId::new(session_uuid);
+            let session_key = keys::encode_session_id(&session_id);
+            if let Some(data) = self
+                .storage
+                .get(realm_id, &session_key)
+                .map_err(Self::storage_err)?
+            {
+                let session: Session = Self::deserialize_session(&data)?;
+                all.push(session);
+            }
+        }
+
+        let total = all.len() as u64;
+        let start = (page.offset as usize).min(all.len());
+        let end_idx = (start + page.limit as usize).min(all.len());
+        let items = all[start..end_idx].to_vec();
+
+        Ok(crate::core::PagedResult::new(
+            items,
+            total,
+            page.offset,
+            page.limit,
+        ))
+    }
+
+    pub(super) fn list_sessions_by_realm_inner(
+        &self,
+        realm_id: &RealmId,
+        page: &crate::core::PageRequest,
+    ) -> Result<crate::core::PagedResult<Session>, IdentityError> {
+        let prefix = keys::live_session_scan_prefix();
+        let walk_cap = page.offset.saturating_add(u64::from(page.limit)).max(1);
+        let (entries, _) = self
+            .storage
+            .scan_prefix_paged(realm_id, &prefix, page.offset, page.limit, walk_cap)
+            .map_err(Self::storage_err)?;
+        let total = self
+            .storage
+            .count_prefix(realm_id, &prefix, 0)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            if let Some(session) = self.live_session_record(realm_id, &entry.key)? {
+                items.push(session);
+            }
+        }
+
+        Ok(crate::core::PagedResult::new(
+            items,
+            total,
+            page.offset,
+            page.limit,
+        ))
+    }
+
+    pub(super) fn revoke_all_user_sessions_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        keep: Option<&SessionId>,
+    ) -> Result<u32, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.bump_ra_generation(realm_id, user_id)?;
+        let mut offset = 0u64;
+        let batch = crate::core::MAX_PAGE_LIMIT;
+        let mut revoked: u32 = 0;
+        let now = self.clock.now();
+
+        loop {
+            let result = self.list_sessions_by_user(
+                realm_id,
+                user_id,
+                &crate::core::PageRequest::new(offset, batch),
+            )?;
+            let n = result.items.len() as u64;
+
+            for session in &result.items {
+                if let Some(keep_id) = keep {
+                    if session.id() == keep_id {
+                        continue;
+                    }
+                }
+                if session.is_valid(now) {
+                    match self.revoke_session(realm_id, session.id()) {
+                        Ok(()) => revoked += 1,
+                        Err(IdentityError::SessionNotFound) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+
+            if n == 0 || offset + n >= result.total {
+                break;
+            }
+            offset += n;
+        }
+
+        if revoked > 0 {
+            let ctx = AuditContext {
+                actor: Actor::User(user_id.clone()),
+                metadata: Some(AuditMetadata::of(&audit_metadata::SessionsRevoked {
+                    user_id: user_id.as_uuid().to_string(),
+                    count: revoked,
+                })),
+            };
+            self.record_audit(
+                realm_id,
+                Some(&ctx),
+                AuditAction::SessionsRevoked,
+                "user",
+                &user_id.as_uuid().to_string(),
+            )?;
+        }
+
+        Ok(revoked)
     }
 }
