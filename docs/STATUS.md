@@ -50,7 +50,7 @@
 | OIDC Core 1.0 | ✅ Shipped | Discovery, UserInfo, ID token with nonce (`src/identity/oidc.rs`) |
 | OAuth 2.0 Authorization Code + PKCE | ✅ Shipped | PKCE S256 enforced for public clients (`src/identity/engine/oauth_authorize.rs`) |
 | OAuth 2.0 Client Credentials | ✅ Shipped | `src/identity/engine/oauth.rs` |
-| OAuth 2.0 Device Authorization Grant | ✅ Shipped | `src/identity/engine/oauth.rs` |
+| OAuth 2.0 Device Authorization Grant | ✅ Shipped | `src/identity/engine/oauth_device.rs` |
 | OAuth 2.0 Token Introspection (RFC 7662) | ✅ Shipped | `src/protocol/http/oauth.rs` |
 | OAuth 2.0 Token Revocation (RFC 7009) | ✅ Shipped | `src/protocol/http/oauth.rs` |
 | Refresh token rotation | ✅ Shipped | Theft detection via family tracking (`src/identity/engine/oauth.rs`) |
