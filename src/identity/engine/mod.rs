@@ -41,6 +41,7 @@ mod passkeys;
 mod password_reset;
 mod passwords;
 mod prompt_none;
+mod protected_resources;
 mod rate_limit;
 mod realm_cascade;
 mod realms;
