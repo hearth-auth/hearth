@@ -596,7 +596,7 @@ async fn unfiltered_groups(
         .await
         .map_err(|e| from_identity_error(&e))?;
     let total = usize::try_from(page.total).unwrap_or(usize::MAX);
-    let mut rows = Vec::with_capacity(count.min(page.items.len()));
+    let mut rows = Vec::with_capacity(page.items.len());
     for org in page.items.into_iter().take(count) {
         let ext = external_id_of(state, realm_id, &org).await;
         rows.push((org, ext));
