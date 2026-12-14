@@ -1,6 +1,6 @@
 src/audit/engine.rs 3783
 src/backup/import.rs 3656
-src/cli/serve.rs 2110
+src/cli/serve.rs 1854
 src/cluster/engine.rs 3905
 src/cluster/network.rs 1704
 src/cluster/state_machine.rs 2679

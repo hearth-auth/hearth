@@ -38,10 +38,8 @@ use crate::cli::email::build_email_sender;
 use crate::cli::email::build_email_service;
 use crate::cli::email::email_transport_label;
 use crate::cli::email::maybe_upgrade_email_transport;
-use crate::cli::rbac::log_orphaned_references;
 use crate::cli::startup_panel::collect_storage_stats;
 use crate::cli::startup_panel::dev_endpoints_missing_notice;
-use crate::cli::startup_panel::log_verbose_startup_diagnostics;
 use crate::cli::startup_panel::print_startup_panel;
 use crate::cli::startup_panel::StartupStats;
 use crate::cli::tls::build_tls_acceptor;
@@ -50,6 +48,7 @@ use crate::cli::tls::RegistrySwap;
 use crate::report_startup_fatal;
 
 mod identity;
+mod reconcile;
 mod storage;
 
 pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
@@ -426,262 +425,7 @@ pub(crate) async fn run_serve(
         None
     };
 
-    let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
-        Ok(snap) => snap,
-        Err(e) => {
-            error!(error = %e, "failed to load config snapshot; treating as first startup");
-            None
-        }
-    };
-
-    let baseline = prev_snapshot.clone().unwrap_or_else(|| {
-        hearth::config::ConfigSnapshot::from_config(
-            &hearth::config::Config::default(),
-            node.clock.now(),
-        )
-    });
-    let config_diffs = hearth::config::compute_diff(&baseline, &config);
-    if !config_diffs.is_empty() {
-        info!(
-            count = config_diffs.len(),
-            "config diff detected on startup"
-        );
-    }
-
-    let _consumed_rotations = match hearth::config::reconcile::apply_diff(
-        &config_diffs,
-        &config,
-        engines.identity.as_ref(),
-        engines.rbac.as_ref(),
-        engines.audit.as_ref(),
-    ) {
-        Ok(rotated) => rotated,
-        Err(e) => {
-            error!(error = %e, "config diff application failed");
-            Vec::new()
-        }
-    };
-
-    match hearth::config::reconcile::reconcile_realms(
-        engines.identity.as_ref(),
-        engines.rbac.as_ref(),
-        &config,
-    ) {
-        Ok(report) => {
-            if !report.created.is_empty()
-                || !report.archived.is_empty()
-                || !report.updated.is_empty()
-                || !report.unarchived.is_empty()
-            {
-                info!(
-                    created = report.created.len(),
-                    updated = report.updated.len(),
-                    archived = report.archived.len(),
-                    unarchived = report.unarchived.len(),
-                    "realm reconciliation complete"
-                );
-            }
-        }
-        Err(e) => {
-            error!(error = %e, "realm reconciliation failed");
-        }
-    }
-
-    engines
-        .window
-        .run(&node.storage, || {
-            engines.identity.apply_system_realm_mfa_required(true)
-        })
-        .await
-        .map_err(|e| format!("could not apply the system realm MFA policy: {e}"))?;
-    match hearth::identity::realms_with_mfa_off(engines.identity.as_ref()) {
-        Ok(off) if !off.is_empty() => warn!(
-            realms = %off.join(", "),
-            "MFA is NOT required in these realms: a stolen password alone signs a user in. \
-             Remove `mfa_required: false` from hearth.yaml to require a second factor."
-        ),
-        Ok(_) => {}
-        Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
-    }
-
-    hearth::config::reconcile::reconcile_rbac_seeds(
-        engines.identity.as_ref(),
-        engines.rbac.as_ref(),
-    );
-
-    let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config, node.clock.now());
-    match hearth::config::reconcile::save_snapshot(node.storage.as_ref(), &current_snapshot) {
-        Ok(()) => {}
-        Err(e) => {
-            error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
-        }
-    }
-
-    if config.demo.enabled {
-        let ie = Arc::clone(&engines.identity);
-        let demo_config = config.clone();
-        tokio::task::spawn_blocking(move || {
-            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
-        });
-    }
-
-    if let Some(realms_cfg) = config.realms.as_ref() {
-        for (dst_slug, realm_cfg) in realms_cfg {
-            let (src_slug, move_semantics) = match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
-                (Some(src), _) => (src.as_str(), true),
-                (None, Some(src)) => (src.as_str(), false),
-                (None, None) => continue,
-            };
-
-            let dst_realm = match engines.identity.get_realm_by_name(dst_slug) {
-                Ok(Some(r)) => r,
-                Ok(None) => {
-                    error!(realm_name = %dst_slug, "cross-realm migration: destination realm not found after reconciliation");
-                    continue;
-                }
-                Err(e) => {
-                    error!(error = %e, "cross-realm migration: destination realm lookup failed");
-                    continue;
-                }
-            };
-            let src_realm = match engines.identity.get_realm_by_name(src_slug) {
-                Ok(Some(r)) => r,
-                Ok(None) => {
-                    warn!(
-                        src_slug,
-                        "cross-realm migration: source realm not found; skipping"
-                    );
-                    continue;
-                }
-                Err(e) => {
-                    error!(error = %e, "cross-realm migration: source realm lookup failed");
-                    continue;
-                }
-            };
-
-            let migrate_cfg = realm_cfg.migrate.clone().unwrap_or_default();
-            let opts = hearth::identity::migration::cross_realm::CrossRealmMigrateOptions {
-                move_semantics,
-                users: migrate_cfg.users,
-                orgs: migrate_cfg.orgs,
-                on_conflict: migrate_cfg.on_conflict,
-            };
-
-            let now = hearth::config::reconcile::format_unix_secs_rfc3339(
-                u64::try_from(node.clock.now().as_secs()).unwrap_or_default(),
-            );
-            match hearth::identity::migration::cross_realm::execute_cross_realm_migration(
-                engines.identity.as_ref(),
-                engines.rbac.as_ref(),
-                node.storage.as_ref(),
-                src_realm.id(),
-                dst_realm.id(),
-                src_slug,
-                &opts,
-            ) {
-                Ok(report) => {
-                    info!(
-                        src_slug,
-                        dst_realm = %dst_slug,
-                        migrated = report.migrated,
-                        skipped = report.skipped,
-                        role_assignments_translated = report.role_assignments_translated,
-                        "cross-realm migration complete"
-                    );
-                    let status = if report.skipped > 0 {
-                        hearth::config::reconcile::MigrationHistoryStatus::CompletedWithSkips
-                    } else {
-                        hearth::config::reconcile::MigrationHistoryStatus::Completed
-                    };
-                    hearth::config::reconcile::write_migration_history(
-                        node.storage.as_ref(),
-                        &hearth::config::reconcile::MigrationHistoryRecord {
-                            source_slug: src_slug.to_string(),
-                            destination_slug: dst_slug.clone(),
-                            move_semantics,
-                            users_migrated: report.migrated,
-                            users_skipped: report.skipped,
-                            role_assignments_translated: report.role_assignments_translated,
-                            completed_at: now,
-                            status,
-                            conflict_emails: Vec::new(),
-                        },
-                    );
-                }
-                Err(conflict_err) => {
-                    error!(error = %conflict_err, "cross-realm migration conflict; refusing to start");
-                    hearth::config::reconcile::write_migration_history(
-                        node.storage.as_ref(),
-                        &hearth::config::reconcile::MigrationHistoryRecord {
-                            source_slug: src_slug.to_string(),
-                            destination_slug: dst_slug.clone(),
-                            move_semantics,
-                            users_migrated: 0,
-                            users_skipped: 0,
-                            role_assignments_translated: 0,
-                            completed_at: now,
-                            status: hearth::config::reconcile::MigrationHistoryStatus::Failed,
-                            conflict_emails: conflict_err.emails.clone(),
-                        },
-                    );
-                    std::process::exit(1);
-                }
-            }
-        }
-    }
-
-    log_orphaned_references(engines.identity.as_ref(), engines.rbac.as_ref(), &config);
-
-    let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
-        engines.identity.as_ref(),
-        &config,
-        node.storage.as_ref(),
-        node.clock.now(),
-    );
-
-    for legacy in
-        hearth::identity::find_system_sourced_cross_realm_policies(engines.identity.as_ref())
-    {
-        tracing::warn!(
-            realm_id = %legacy.target_realm_id.as_uuid(),
-            realm_name = %legacy.target_realm_name,
-            policy_id = %legacy.policy_id,
-            allowed_capabilities = ?legacy.allowed_capabilities,
-            "cross-realm trust policy names the system realm as its source in a \
-             tenant realm. It gates what the platform operator may do inside that \
-             realm and predates the guard that would now refuse to write it. \
-             Review it, and if it was not intended delete it with DELETE \
-             /admin/realms/<realm_id>/cross-realm-policies/<policy_id>."
-        );
-    }
-
-    let migration_records =
-        hearth::config::reconcile::load_migration_records(node.storage.as_ref());
-
-    if verbose {
-        log_verbose_startup_diagnostics(&config, engines.identity.as_ref());
-    }
-
-    if let Some(name) = config.server.default_realm.as_deref() {
-        match engines
-            .window
-            .run(&node.storage, || engines.identity.get_realm_by_name(name))
-            .await
-        {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                error!(
-                    realm_name = %name,
-                    "server.default_realm names a realm that does not exist; refusing to start"
-                );
-                std::process::exit(1);
-            }
-            Err(e) => {
-                error!(error = %e, "server.default_realm lookup failed");
-                std::process::exit(1);
-            }
-        }
-    }
+    let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
 
     if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
         let engine = Arc::clone(&engines.identity);
@@ -1212,8 +956,8 @@ pub(crate) async fn run_serve(
         Arc::clone(&node.clock),
     )
     .with_config_warnings(config.config_warnings.clone())
-    .with_orphaned_realms(orphaned_realms)
-    .with_migration_records(migration_records)
+    .with_orphaned_realms(reconciled.orphaned_realms)
+    .with_migration_records(reconciled.migration_records)
     .with_email_log_transport(config.email.transport == EmailTransport::Log)
     .with_product_name(config.branding.product_name_or_default().to_string())
     .with_logo_url(web_logo_url)
