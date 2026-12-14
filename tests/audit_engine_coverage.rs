@@ -4,9 +4,9 @@ mod common;
 use common::TestHarness;
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::RealmId;
+use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, IdentityEngine,
-    OrganizationRole,
+    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, OrganizationRole,
 };
 
 fn find_event(

@@ -4,12 +4,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{ClientId, Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::RealmConfig;
 use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, CreateRealmRequest, CreateUserRequest,
-    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
-    OAuthClient, PendingAuthorizationRequest, RefreshBindContext, RegisterClientRequest,
-    SessionContext, TokenExchangeRequest, User,
+    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityError, OAuthClient,
+    PendingAuthorizationRequest, RefreshBindContext, RegisterClientRequest, SessionContext,
+    TokenExchangeRequest, User,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, ScopeSpec};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};

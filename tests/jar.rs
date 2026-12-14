@@ -7,10 +7,11 @@ use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{ClientId, Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     AuthorizationRequest, AuthorizationResponse, CodeChallengeMethod, CreateRealmRequest,
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    IdentityError, PushedAuthorizationRequest, RegisterClientRequest, ResponseMode,
+    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
+    PushedAuthorizationRequest, RegisterClientRequest, ResponseMode,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 

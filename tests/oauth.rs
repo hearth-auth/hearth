@@ -3,11 +3,12 @@ mod common;
 use std::sync::Arc;
 
 use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     ApplicationStatus, AuthorizationRequest, ClientCredentialsRequest, CreateRealmRequest,
     CreateUserRequest, CredentialConfig, DeviceAuthorizationRequest, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, IdentityError, RateLimitConfig, RegisterClientRequest,
-    TokenRevocationRequest, UpdateClientRequest, User,
+    IdentityConfig, IdentityError, RateLimitConfig, RegisterClientRequest, TokenRevocationRequest,
+    UpdateClientRequest, User,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 

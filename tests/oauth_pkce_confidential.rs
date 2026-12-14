@@ -37,7 +37,7 @@ fn build_engine() -> (tempfile::TempDir, EmbeddedIdentityEngine) {
 }
 
 fn setup() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId) {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (dir, engine) = build_engine();
     let realm = engine
@@ -51,7 +51,7 @@ fn setup() -> (tempfile::TempDir, EmbeddedIdentityEngine, RealmId) {
 }
 
 fn make_user(engine: &EmbeddedIdentityEngine, realm_id: &RealmId) -> hearth::identity::User {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     engine
         .create_user(
             realm_id,
@@ -70,7 +70,7 @@ fn register_confidential(
     engine: &EmbeddedIdentityEngine,
     realm_id: &RealmId,
 ) -> hearth::identity::OAuthClient {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     let client = engine
         .register_client(
             realm_id,
@@ -93,7 +93,7 @@ fn register_confidential(
 
 #[test]
 fn confidential_client_without_pkce_always_rejected() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (_dir, engine, realm_id) = setup();
     let user = make_user(&engine, &realm_id);
@@ -127,7 +127,7 @@ fn confidential_client_without_pkce_always_rejected() {
 
 #[test]
 fn public_client_without_pkce_always_rejected() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (_dir, engine, realm_id) = setup();
     let user = make_user(&engine, &realm_id);
@@ -219,7 +219,7 @@ fn register_with_pkce_setting(
     secret: Option<&str>,
     require_pkce: bool,
 ) -> Result<hearth::identity::OAuthClient, IdentityError> {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     engine.register_client(
         realm_id,
         &RegisterClientRequest {
@@ -243,7 +243,7 @@ fn require_pkce_defaults_to_true() {
 
 #[test]
 fn confidential_client_without_the_pkce_requirement_gets_and_exchanges_a_code() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (_dir, engine, realm_id) = setup();
     let user = make_user(&engine, &realm_id);
@@ -266,7 +266,7 @@ fn confidential_client_without_the_pkce_requirement_gets_and_exchanges_a_code() 
 
 #[test]
 fn a_code_verifier_for_a_code_without_a_challenge_is_invalid_grant() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (_dir, engine, realm_id) = setup();
     let user = make_user(&engine, &realm_id);
@@ -292,7 +292,7 @@ fn a_code_verifier_for_a_code_without_a_challenge_is_invalid_grant() {
 #[test]
 fn a_sent_challenge_is_checked_also_without_the_pkce_requirement() {
     use base64::Engine as _;
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     use sha2::Digest as _;
 
     let (_dir, engine, realm_id) = setup();
@@ -324,7 +324,7 @@ fn a_sent_challenge_is_checked_also_without_the_pkce_requirement() {
 
 #[test]
 fn a_public_client_cannot_drop_the_pkce_requirement() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (_dir, engine, realm_id) = setup();
     let result = register_with_pkce_setting(&engine, &realm_id, None, false);
@@ -350,7 +350,7 @@ fn a_public_client_cannot_drop_the_pkce_requirement() {
 
 #[test]
 fn an_update_sets_the_pkce_requirement_of_a_confidential_client() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (_dir, engine, realm_id) = setup();
     let user = make_user(&engine, &realm_id);

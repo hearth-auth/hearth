@@ -1,7 +1,8 @@
 mod common;
 
 use hearth::core::{RealmId, SessionId};
-use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityEngine, User};
+use hearth::identity::prelude::*;
+use hearth::identity::{CreateRealmRequest, CreateUserRequest, User};
 
 fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
     harness

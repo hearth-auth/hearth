@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::core::{Clock, RealmId, SystemClock, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, RateLimitConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityError, RateLimitConfig,
 };
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};

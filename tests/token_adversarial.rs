@@ -345,7 +345,7 @@ async fn hs256_forgery_rejected_by_refresh_tokens() {
 
 #[tokio::test]
 async fn expired_refresh_token_rejected() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
@@ -380,7 +380,7 @@ async fn expired_refresh_token_rejected() {
 
 #[tokio::test]
 async fn expired_token_introspects_inactive() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
@@ -634,7 +634,7 @@ async fn revoked_session_token_introspects_inactive() {
 
 #[tokio::test]
 async fn future_iat_rejected_by_validate_token() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
@@ -670,7 +670,7 @@ async fn future_iat_rejected_by_validate_token() {
 
 #[tokio::test]
 async fn future_iat_rejected_by_refresh_tokens() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
@@ -706,7 +706,7 @@ async fn future_iat_rejected_by_refresh_tokens() {
 
 #[tokio::test]
 async fn future_iat_introspects_inactive() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
@@ -751,7 +751,7 @@ async fn future_iat_introspects_inactive() {
 
 #[tokio::test]
 async fn token_within_clock_skew_accepted() {
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);
@@ -830,7 +830,7 @@ fn build_engine_for_aud_test(
 #[tokio::test]
 async fn wrong_aud_rejected_by_validate_token() {
     use hearth::core::{FakeClock, Timestamp};
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -896,7 +896,7 @@ async fn wrong_aud_rejected_by_validate_token() {
 #[tokio::test]
 async fn wrong_aud_rejected_by_refresh_tokens() {
     use hearth::core::{FakeClock, Timestamp};
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -948,7 +948,7 @@ async fn wrong_aud_rejected_by_refresh_tokens() {
 #[tokio::test]
 async fn wrong_aud_introspects_inactive() {
     use hearth::core::{FakeClock, Timestamp};
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
     let tmp = tempfile::tempdir().expect("tempdir");

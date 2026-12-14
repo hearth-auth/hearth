@@ -18,9 +18,10 @@ use hearth::cluster::{
     ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, SessionContext,
+    EmbeddedIdentityEngine, IdentityConfig, RealmConfig, SessionContext,
 };
 use hearth::metrics::ForwardedWriteOutcomeLabel;
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};

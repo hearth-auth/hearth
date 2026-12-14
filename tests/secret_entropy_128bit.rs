@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{ClientId, Clock, FakeClock, RealmId, Timestamp};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OAuthClient,
-    PendingAuthorizationRequest, PushedAuthorizationRequest, RealmConfig, RegisterClientRequest,
-    SessionContext, User,
+    EmbeddedIdentityEngine, IdentityConfig, OAuthClient, PendingAuthorizationRequest,
+    PushedAuthorizationRequest, RealmConfig, RegisterClientRequest, SessionContext, User,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 

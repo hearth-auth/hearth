@@ -6,9 +6,10 @@ use std::sync::Arc;
 use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::core::{Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::key_encryption::StorageKek;
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, SessionContext,
+    EmbeddedIdentityEngine, IdentityConfig, SessionContext,
 };
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject, SvBumper};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};

@@ -8,9 +8,10 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, RealmConfig, RealmStatus, SessionContext, UpdateRealmRequest,
+    IdentityConfig, RealmConfig, RealmStatus, SessionContext, UpdateRealmRequest,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};

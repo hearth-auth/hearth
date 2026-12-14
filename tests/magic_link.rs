@@ -239,9 +239,9 @@ async fn magic_link_enumeration_resistance() {
 #[test]
 fn magic_link_per_ip_rate_limit_blocks_after_threshold() {
     use hearth::core::{Clock, SystemClock};
+    use hearth::identity::prelude::*;
     use hearth::identity::{
-        CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
-        RateLimitConfig,
+        CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityError, RateLimitConfig,
     };
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
     use std::sync::Arc;
@@ -308,8 +308,9 @@ fn magic_link_per_ip_rate_limit_blocks_after_threshold() {
 #[test]
 fn magic_link_retry_after_reports_nonzero_when_blocked() {
     use hearth::core::{Clock, SystemClock};
+    use hearth::identity::prelude::*;
     use hearth::identity::{
-        CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig,
+        CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, RateLimitConfig,
     };
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
     use std::sync::Arc;

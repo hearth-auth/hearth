@@ -11,9 +11,10 @@ use hearth::config::reconcile::{apply_diff, save_snapshot};
 use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
 use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, RealmConfig, RealmStatus, SessionContext, UpdateRealmRequest,
+    IdentityConfig, RealmConfig, RealmStatus, SessionContext, UpdateRealmRequest,
 };
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};

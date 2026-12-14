@@ -4,7 +4,8 @@ mod fixture;
 use std::path::{Path, PathBuf};
 
 use hearth::audit::AuditEngine as _;
-use hearth::identity::{CleartextPassword, IdentityEngine as _};
+use hearth::identity::prelude::*;
+use hearth::identity::CleartextPassword;
 use hearth::storage::format::{FORMAT_FILE, STORE_FORMAT_VERSION};
 
 fn fixture_dir() -> PathBuf {

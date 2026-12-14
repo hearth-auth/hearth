@@ -16,9 +16,9 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode};
 use hearth::config::ClusterConfig;
 use hearth::core::{Clock, SystemClock};
+use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    SessionContext,
+    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, SessionContext,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
