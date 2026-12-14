@@ -56,7 +56,7 @@ use super::{
     prune_rate_tracker, remaining_lockout, scope_grant, user_search, validate_claim_payload,
     AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure, SamlStoredKey,
     StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
-    StoredPromptNoneTracker, StoredSlugReservation, TokenIssuanceContext, CLOCK_SKEW_SECS,
+    StoredPromptNoneTracker, TokenIssuanceContext, CLOCK_SKEW_SECS,
     EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
     IMPORT_PIPELINE_DEPTH, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS,
     RESTORE_PIPELINE_DEPTH, SESSION_PAGE_WALK_MAX,
@@ -80,153 +80,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     fn create_realm(&self, request: &CreateRealmRequest) -> Result<Realm, IdentityError> {
-        if request.name == keys::SYSTEM_REALM_NAME {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "create_realm",
-            });
-        }
-        super::validation::validate_realm_name(&request.name)?;
-
-        let name_lower = request.name.to_ascii_lowercase();
-        if self.config.reserved_slugs.iter().any(|r| r == &name_lower) {
-            return Err(IdentityError::ReservedSlug {
-                slug: request.name.clone(),
-            });
-        }
-
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-
-        if self.get_realm_by_name(&request.name)?.is_some() {
-            return Err(IdentityError::DuplicateRealmName);
-        }
-
-        let sys_realm = keys::system_realm_id();
-        let cooldown_key = keys::encode_realm_slug_reservation(&request.name);
-        if let Some(bytes) = self
-            .storage
-            .get(&sys_realm, &cooldown_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(reservation) = serde_json::from_slice::<StoredSlugReservation>(&bytes) {
-                let now_micros = self.clock.now().as_micros();
-                if now_micros < reservation.expires_at_micros {
-                    return Err(IdentityError::SlugInCooldown {
-                        slug: request.name.clone(),
-                    });
-                }
-                let _ = self.storage.delete(&sys_realm, &cooldown_key);
-            }
-        }
-
-        let now = self.clock.now();
-        let realm_id = RealmId::generate();
-        let config = request.config.clone().unwrap_or_default();
-
-        if let Some(ref wh) = config.pre_token_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
-        if let Some(ref wh) = config.approval_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
-        self.check_realm_argon2_floor(&config)?;
-
-        let realm_signing_key = SigningKey::generate()?;
-
-        let realm = Realm::new(
-            realm_id.clone(),
-            request.name.clone(),
-            RealmStatus::Active,
-            config,
-            now,
-            now,
-        );
-        let realm_bytes = Self::serialize_realm(&realm)?;
-        let realm_key = keys::encode_realm_id(&realm_id);
-        let key_storage_key = keys::encode_realm_signing_key(&realm_id);
-        let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
-
-        let name_key = keys::encode_realm_name(&request.name);
-        let name_value = realm_id.as_uuid().as_bytes().to_vec();
-
-        self.storage
-            .put_batch(
-                &sys_realm,
-                &[
-                    (realm_key, realm_bytes),
-                    (key_storage_key, key_stored),
-                    (name_key, name_value),
-                ],
-            )
-            .map_err(Self::storage_err)?;
-
-        self.realm_signing_keys
-            .insert(realm_id.clone(), Arc::new(realm_signing_key));
-
-        {
-            let id = realm_id.clone();
-            self.publish_control(Some(control::ControlOp::SetRealmStatus(
-                id,
-                RealmStatus::Active,
-            )));
-        }
-
-        self.record_audit(
-            &realm_id,
-            None,
-            AuditAction::RealmCreated,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
-
-        Ok(realm)
+        self.create_realm_inner(request)
     }
 
     fn get_realm(&self, realm_id: &RealmId) -> Result<Option<Realm>, IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(realm_id);
-        let bytes = self
-            .storage
-            .get(&sys_realm, &realm_key)
-            .map_err(Self::storage_err)?;
-        match bytes {
-            Some(b) => Ok(Some(Self::deserialize_realm(&b)?)),
-            None => Ok(None),
-        }
+        self.get_realm_inner(realm_id)
     }
 
     fn get_realm_by_name(&self, name: &str) -> Result<Option<Realm>, IdentityError> {
-        if name == keys::SYSTEM_REALM_NAME {
-            return Ok(None);
-        }
-        let sys_realm = keys::system_realm_id();
-        let name_key = keys::encode_realm_name(name);
-        let id_bytes = self
-            .storage
-            .get(&sys_realm, &name_key)
-            .map_err(Self::storage_err)?;
-        match id_bytes {
-            Some(b) => {
-                if b.len() != 16 {
-                    return Err(IdentityError::Serialization {
-                        reason: "realm name index value has invalid length".to_string(),
-                    });
-                }
-                let uuid =
-                    uuid::Uuid::from_slice(&b).map_err(|e| IdentityError::Serialization {
-                        reason: format!("invalid UUID in realm name index: {e}"),
-                    })?;
-                self.get_realm(&RealmId::new(uuid))
-            }
-            None => Ok(None),
-        }
+        self.get_realm_by_name_inner(name)
     }
 
     fn update_realm(
@@ -244,38 +106,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         client_id: Option<&ClientId>,
     ) -> Result<bool, IdentityError> {
-        crate::identity::mfa_policy::effective_mfa_requirement(
-            self,
-            realm_id,
-            user_id,
-            client_id,
-            |config| self.role_requires_mfa(realm_id, user_id, config),
-        )
+        self.effective_mfa_requirement_inner(realm_id, user_id, client_id)
     }
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-        let sys_realm = keys::system_realm_id();
-        let mut realm = self
-            .get_realm(&sys_realm)?
-            .ok_or(IdentityError::RealmNotFound)?;
-        let setting = crate::identity::MfaSetting::from(Some(required));
-        if realm.config().mfa_required == setting {
-            return Ok(false);
-        }
-        let previous = crate::identity::realm_requires_mfa(realm.config());
-        let mut config = realm.config().clone();
-        config.mfa_required = setting;
-        realm.set_config(config);
-        realm.set_updated_at(self.clock.now());
-        let realm_bytes = Self::serialize_realm(&realm)?;
-        self.storage
-            .put(&sys_realm, &keys::encode_realm_id(&sys_realm), &realm_bytes)
-            .map_err(Self::storage_err)?;
-        if previous != required {
-            self.record_mfa_requirement_changed(&sys_realm, None, previous, required)?;
-        }
-        Ok(true)
+        self.apply_system_realm_mfa_required_inner(required)
     }
 
     fn set_realm_suspended(
@@ -284,130 +119,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         suspended: bool,
         audit_ctx: &AuditContext,
     ) -> Result<(RealmStatus, Realm), IdentityError> {
-        let (status, operation) = if suspended {
-            (RealmStatus::Suspended, "suspend_realm")
-        } else {
-            (RealmStatus::Active, "unsuspend_realm")
-        };
-        let request = UpdateRealmRequest {
-            status: Some(status),
-            ..UpdateRealmRequest::default()
-        };
-        self.update_realm_impl(
-            realm_id,
-            &request,
-            operation,
-            Some(audit_ctx),
-            |realm| match realm.status() {
-                RealmStatus::Active | RealmStatus::Suspended => Ok(()),
-                _ => Err(IdentityError::RealmArchived),
-            },
-        )
+        self.set_realm_suspended_inner(realm_id, suspended, audit_ctx)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "delete_realm",
-            });
-        }
-
-        let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-
-        let existing_realm = self.get_realm(realm_id)?;
-        let realm_exists = existing_realm.is_some();
-
-        if let Some(ref realm) = existing_realm {
-            if !matches!(
-                realm.status(),
-                RealmStatus::Archived | RealmStatus::DeletingInProgress
-            ) {
-                return Err(IdentityError::RealmNotArchived);
-            }
-        }
-
-        let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(realm_id);
-
-        if realm_exists {
-            if let Some(ref t) = existing_realm {
-                let mut in_progress = t.clone();
-                in_progress.set_status(RealmStatus::DeletingInProgress);
-                let in_progress_bytes =
-                    serde_json::to_vec(&in_progress).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                self.storage
-                    .put(&sys_realm, &realm_key, &in_progress_bytes)
-                    .map_err(Self::storage_err)?;
-                let id = realm_id.clone();
-                self.publish_control(Some(control::ControlOp::SetRealmStatus(
-                    id,
-                    RealmStatus::DeletingInProgress,
-                )));
-            }
-        }
-
-        drop(ops_guard);
-
-        self.flush_token_claims_cache();
-
-        self.purge_realm_caches(realm_id);
-
-        let cascade_count = self.estimate_cascade_count(realm_id);
-        let chunk_size = self.config.cascade_chunk_size;
-        let background_threshold = self.config.cascade_background_threshold;
-        let now_micros = self.clock.now().as_micros();
-        let slug_cooldown_secs = self.config.slug_cooldown_secs;
-
-        if cascade_count > background_threshold {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                self.spawn_realm_cascade(
-                    &handle,
-                    realm_id,
-                    existing_realm.as_ref(),
-                    cascade_count,
-                    now_micros,
-                );
-
-                return Ok(());
-            }
-        }
-
-        let cascade_work_done = Self::run_realm_cascade(
-            &self.storage,
-            realm_id,
-            existing_realm.as_ref(),
-            chunk_size,
-            now_micros,
-            slug_cooldown_secs,
-        )?;
-
-        {
-            let id = realm_id.clone();
-            self.realm_signing_keys.remove(&id);
-            self.realm_retiring_keys.remove(&id);
-            self.realm_id_token_rsa_keys.remove(&id);
-            self.realm_id_token_rsa_retiring_keys.remove(&id);
-            self.publish_control(Some(control::ControlOp::ForgetRealmStatus(id)));
-        }
-        self.purge_realm_caches(realm_id);
-        self.audit.forget_realm(realm_id);
-
-        if !realm_exists && !cascade_work_done {
-            return Err(IdentityError::RealmNotFound);
-        }
-
-        self.record_audit(
-            &sys_realm,
-            None,
-            AuditAction::RealmDeleted,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        self.delete_realm_inner(realm_id)
     }
 
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError> {
@@ -2088,18 +1804,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        let Some(ip) = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok()) else {
-            return Ok(());
-        };
-        let Some(realm) = self.get_realm(realm_id)? else {
-            return Ok(());
-        };
-        match realm.config().cidr_policy.as_ref() {
-            Some(policy) if crate::abuse::runtime::cidr_policy_denies(policy, ip) => {
-                Err(IdentityError::Unauthorized)
-            }
-            _ => Ok(()),
-        }
+        self.check_realm_network_policy_inner(realm_id, client_ip)
     }
 
     fn burn_mfa_nonce(
@@ -3188,38 +2893,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         &self,
         page: &crate::core::PageRequest,
     ) -> Result<crate::core::PagedResult<Realm>, IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let prefix = keys::realm_id_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-
-        let entries = self
-            .storage
-            .scan(&sys_realm, &prefix, &end)
-            .map_err(Self::storage_err)?;
-
-        let mut all: Vec<Realm> = Vec::new();
-        for entry in &entries {
-            let realm: Realm =
-                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if keys::is_system_realm(realm.id()) {
-                continue;
-            }
-            all.push(realm);
-        }
-
-        let total = all.len() as u64;
-        let start = (page.offset as usize).min(all.len());
-        let end_idx = (start + page.limit as usize).min(all.len());
-        let items = all[start..end_idx].to_vec();
-
-        Ok(crate::core::PagedResult::new(
-            items,
-            total,
-            page.offset,
-            page.limit,
-        ))
+        self.list_realms_inner(page)
     }
 
     fn search_realms(
@@ -3229,68 +2903,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         sort_field: Option<crate::identity::search::RealmSortField>,
         sort_dir: crate::identity::search::SortDir,
     ) -> Result<crate::core::PagedResult<Realm>, IdentityError> {
-        use crate::identity::search::{RealmSortField, SearchQuery, SortDir};
-
-        let matcher = SearchQuery::compile(query);
-        let sys_realm = keys::system_realm_id();
-        let prefix = keys::realm_id_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(&sys_realm, &prefix, &end)
-            .map_err(Self::storage_err)?;
-
-        let mut all: Vec<Realm> = Vec::new();
-        for entry in &entries {
-            let realm: Realm =
-                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if keys::is_system_realm(realm.id()) {
-                continue;
-            }
-            if matcher.matches(realm.name()) {
-                all.push(realm);
-            }
-        }
-
-        if let Some(field) = sort_field {
-            all.sort_by(|a, b| {
-                let ord = match field {
-                    RealmSortField::Name => a.name().cmp(b.name()),
-                    RealmSortField::Status => {
-                        fn rank(s: crate::identity::types::RealmStatus) -> u8 {
-                            use crate::identity::types::RealmStatus;
-                            match s {
-                                RealmStatus::Active => 0,
-                                RealmStatus::Suspended => 1,
-                                RealmStatus::Archived => 2,
-                                RealmStatus::DeletingInProgress => 3,
-                            }
-                        }
-                        rank(a.status()).cmp(&rank(b.status()))
-                    }
-                    RealmSortField::Created => a.created_at().cmp(&b.created_at()),
-                };
-                if sort_dir == SortDir::Desc {
-                    ord.reverse()
-                } else {
-                    ord
-                }
-            });
-        }
-
-        let total = all.len() as u64;
-        let start = (page.offset as usize).min(all.len());
-        let end_idx = (start + page.limit as usize).min(all.len());
-        let items = all[start..end_idx].to_vec();
-
-        Ok(crate::core::PagedResult::new(
-            items,
-            total,
-            page.offset,
-            page.limit,
-        ))
+        self.search_realms_inner(query, page, sort_field, sort_dir)
     }
 
     fn list_clients(
@@ -3512,99 +3125,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
     ) -> Result<Realm, IdentityError> {
-        if request.name == keys::SYSTEM_REALM_NAME {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "import_realm",
-            });
-        }
-        if let Some(ref id) = requested_id {
-            if keys::is_system_realm(id) {
-                return Err(IdentityError::SystemRealmProtected {
-                    operation: "import_realm",
-                });
-            }
-        }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-
-        let realm_id = requested_id.unwrap_or_else(RealmId::generate);
-
-        let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(&realm_id);
-        if self
-            .storage
-            .get(&sys_realm, &realm_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            return Err(IdentityError::DuplicateRealmName);
-        }
-        if self.get_realm_by_name(&request.name)?.is_some() {
-            return Err(IdentityError::DuplicateRealmName);
-        }
-
-        let now = self.clock.now();
-        let config = request.config.clone().unwrap_or_default();
-        let realm_signing_key = match signing_key_pkcs8 {
-            Some(bytes) => SigningKey::from_pkcs8(bytes)?,
-            None => SigningKey::generate()?,
-        };
-        self.refuse_rotated_away_active_key(
-            &realm_id,
-            KeyFamily::Ed25519,
-            realm_signing_key.key_id(),
-        )?;
-
-        let realm = Realm::new(
-            realm_id.clone(),
-            request.name.clone(),
-            RealmStatus::Active,
-            config,
-            now,
-            now,
-        );
-        let realm_bytes = Self::serialize_realm(&realm)?;
-        let key_storage_key = keys::encode_realm_signing_key(&realm_id);
-        let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
-
-        let name_key = keys::encode_realm_name(&request.name);
-        let name_value = realm_id.as_uuid().as_bytes().to_vec();
-
-        self.storage
-            .put_batch(
-                &sys_realm,
-                &[
-                    (realm_key, realm_bytes),
-                    (key_storage_key, key_stored),
-                    (name_key, name_value),
-                ],
-            )
-            .map_err(Self::storage_err)?;
-
-        {
-            let id = realm_id.clone();
-            self.realm_signing_keys
-                .insert(id.clone(), Arc::new(realm_signing_key));
-            self.publish_control(Some(control::ControlOp::SetRealmStatus(
-                id,
-                RealmStatus::Active,
-            )));
-        }
-
-        self.record_audit(
-            &realm_id,
-            None,
-            AuditAction::RealmCreated,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
-
-        Ok(realm)
+        self.import_realm_inner(request, requested_id, signing_key_pkcs8)
     }
 
     fn import_user(

@@ -238,7 +238,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key("security.request_shaper.realm_rps", "src/abuse/shaper.rs"),
     key(
         "security.reserved_slugs",
-        "src/identity/engine/organizations.rs, src/identity/engine/identity_engine.rs (slug reservation)",
+        "src/identity/engine/organizations.rs, src/identity/engine/realms.rs (slug reservation)",
     ),
     key(
         "security.slug_cooldown_days",
