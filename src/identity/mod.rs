@@ -560,38 +560,6 @@ pub trait IdentityEngine:
         limit: usize,
     ) -> Result<Page<OrganizationInvitation>, IdentityError>;
 
-    fn get_consent(
-        &self,
-        realm_id: &RealmId,
-        key: &ConsentKey,
-    ) -> Result<Option<ConsentRecord>, IdentityError>;
-
-    fn list_consents_by_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<ConsentListEntry>, IdentityError>;
-
-    fn grant_consent(
-        &self,
-        realm_id: &RealmId,
-        grant: &ConsentGrant,
-    ) -> Result<ConsentRecord, IdentityError>;
-
-    fn revoke_consent(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: &crate::core::ClientId,
-        actor: &crate::audit::Actor,
-    ) -> Result<usize, IdentityError>;
-
-    fn revoke_all_consents_for_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<usize, IdentityError>;
-
     fn import_system_realm_signing_key(
         &self,
         pkcs8: &[u8],

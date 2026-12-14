@@ -16,29 +16,13 @@ use crate::identity::types::{
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn get_consent_inner(
-        &self,
-        realm_id: &RealmId,
-        key: &ConsentKey,
-    ) -> Result<Option<ConsentRecord>, IdentityError> {
-        self.storage
-            .get(realm_id, &keys::encode_consent_key(key))
-            .map_err(Self::storage_err)?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })
-            })
-            .transpose()
-    }
-
     fn find_consent(
         &self,
         realm_id: &RealmId,
         client: &OAuthClient,
         key: &ConsentKey,
     ) -> Result<Option<ConsentRecord>, IdentityError> {
-        if let Some(row) = self.get_consent_inner(realm_id, key)? {
+        if let Some(row) = self.get_consent(realm_id, key)? {
             return Ok(Some(row));
         }
         if key.org_id.is_some() && client.consent_spans_orgs() {
@@ -46,7 +30,7 @@ impl EmbeddedIdentityEngine {
                 org_id: None,
                 ..key.clone()
             };
-            return self.get_consent_inner(realm_id, &realm_row);
+            return self.get_consent(realm_id, &realm_row);
         }
         Ok(None)
     }
@@ -132,7 +116,7 @@ impl EmbeddedIdentityEngine {
         if !undefined {
             return Ok(());
         }
-        let row_key = if self.get_consent_inner(realm_id, key)?.is_some() {
+        let row_key = if self.get_consent(realm_id, key)?.is_some() {
             Some(key.clone())
         } else if key.org_id.is_some() && client.consent_spans_orgs() {
             Some(ConsentKey {
@@ -179,113 +163,6 @@ impl EmbeddedIdentityEngine {
             &key.client_id.as_uuid().to_string(),
         )?;
         Err(IdentityError::RefreshConsentRequired)
-    }
-
-    pub(super) fn grant_consent_inner(
-        &self,
-        realm_id: &RealmId,
-        grant: &ConsentGrant,
-    ) -> Result<ConsentRecord, IdentityError> {
-        let key = &grant.key;
-        let client = self
-            .get_client(realm_id, &key.client_id)?
-            .ok_or(IdentityError::ClientNotFound)?;
-        let disclosure =
-            self.consent_disclosure(realm_id, &client, &grant.scopes, key.resource.as_ref())?;
-        let now = self.clock.now();
-        let record = match self.get_consent_inner(realm_id, key)? {
-            Some(mut rec) => {
-                let mut all = rec.granted_scopes.clone();
-                all.extend(grant.scopes.iter().cloned());
-                rec.granted_scopes = canonicalize_scopes(all);
-                rec.disclosure.merge(&disclosure);
-                rec.updated_at = now;
-                rec.granted_by = key.user_id.clone();
-                rec.granted_via = grant.via;
-                rec
-            }
-            None => ConsentRecord {
-                user_id: key.user_id.clone(),
-                client_id: key.client_id.clone(),
-                context_oid: key.org_id.clone(),
-                resource: key.resource.as_ref().map(|r| r.as_str().to_string()),
-                granted_scopes: canonicalize_scopes(grant.scopes.clone()),
-                disclosure,
-                granted_at: now,
-                updated_at: now,
-                granted_by: key.user_id.clone(),
-                granted_via: grant.via,
-            },
-        };
-        let bytes = serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &keys::encode_consent_key(key), &bytes)
-            .map_err(Self::storage_err)?;
-        let metadata = consent_row_metadata(key).with(&audit_metadata::GrantedVia {
-            granted_via: grant.via,
-        });
-        self.record_audit(
-            realm_id,
-            Some(&AuditContext {
-                actor: Actor::User(key.user_id.clone()),
-                metadata: Some(metadata),
-            }),
-            AuditAction::ConsentGranted,
-            "consent",
-            &key.client_id.as_uuid().to_string(),
-        )?;
-        Ok(record)
-    }
-
-    pub(super) fn list_consents_by_user_inner(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<ConsentListEntry>, IdentityError> {
-        let prefix = keys::encode_consent_prefix_for_user(user_id);
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut by_client: BTreeMap<ClientId, ConsentRecord> = BTreeMap::new();
-        for entry in &entries {
-            let rec: ConsentRecord =
-                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            match by_client.remove(&rec.client_id) {
-                None => {
-                    by_client.insert(rec.client_id.clone(), rec);
-                }
-                Some(seen) => {
-                    let (mut newer, older) = if rec.updated_at >= seen.updated_at {
-                        (rec, seen)
-                    } else {
-                        (seen, rec)
-                    };
-                    let mut all = newer.granted_scopes.clone();
-                    all.extend(older.granted_scopes);
-                    newer.granted_scopes = canonicalize_scopes(all);
-                    newer.granted_at = newer.granted_at.min(older.granted_at);
-                    by_client.insert(newer.client_id.clone(), newer);
-                }
-            }
-        }
-        let mut out = Vec::with_capacity(by_client.len());
-        for rec in by_client.into_values() {
-            let Some(client) = self.get_client(realm_id, &rec.client_id)? else {
-                continue;
-            };
-            out.push(ConsentListEntry {
-                client_name: client.client_name().to_string(),
-                client_logo_url: client.client_logo_url().map(str::to_string),
-                record: rec,
-            });
-        }
-        Ok(out)
     }
 
     fn revoke_grant_families_for_consent(
@@ -387,23 +264,7 @@ impl EmbeddedIdentityEngine {
         Ok(entries.len())
     }
 
-    pub(super) fn revoke_consent_inner(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: &ClientId,
-        actor: &Actor,
-    ) -> Result<usize, IdentityError> {
-        let prefix = keys::encode_consent_prefix_for_client(user_id, client_id);
-        let deleted = self.delete_consent_rows(realm_id, &prefix, actor)?;
-        if deleted == 0 {
-            return Err(IdentityError::ConsentNotFound);
-        }
-        self.revoke_grant_families_for_consent(realm_id, user_id, Some(client_id))?;
-        Ok(deleted)
-    }
-
-    pub(super) fn revoke_all_consents_for_user_inner(
+    pub(super) fn delete_user_consents(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -423,4 +284,152 @@ fn consent_row_metadata(key: &ConsentKey) -> AuditMetadata {
     })
 }
 
-impl ConsentEngine for EmbeddedIdentityEngine {}
+impl ConsentEngine for EmbeddedIdentityEngine {
+    fn get_consent(
+        &self,
+        realm_id: &RealmId,
+        key: &ConsentKey,
+    ) -> Result<Option<ConsentRecord>, IdentityError> {
+        self.storage
+            .get(realm_id, &keys::encode_consent_key(key))
+            .map_err(Self::storage_err)?
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })
+            })
+            .transpose()
+    }
+
+    fn grant_consent(
+        &self,
+        realm_id: &RealmId,
+        grant: &ConsentGrant,
+    ) -> Result<ConsentRecord, IdentityError> {
+        let key = &grant.key;
+        let client = self
+            .get_client(realm_id, &key.client_id)?
+            .ok_or(IdentityError::ClientNotFound)?;
+        let disclosure =
+            self.consent_disclosure(realm_id, &client, &grant.scopes, key.resource.as_ref())?;
+        let now = self.clock.now();
+        let record = match self.get_consent(realm_id, key)? {
+            Some(mut rec) => {
+                let mut all = rec.granted_scopes.clone();
+                all.extend(grant.scopes.iter().cloned());
+                rec.granted_scopes = canonicalize_scopes(all);
+                rec.disclosure.merge(&disclosure);
+                rec.updated_at = now;
+                rec.granted_by = key.user_id.clone();
+                rec.granted_via = grant.via;
+                rec
+            }
+            None => ConsentRecord {
+                user_id: key.user_id.clone(),
+                client_id: key.client_id.clone(),
+                context_oid: key.org_id.clone(),
+                resource: key.resource.as_ref().map(|r| r.as_str().to_string()),
+                granted_scopes: canonicalize_scopes(grant.scopes.clone()),
+                disclosure,
+                granted_at: now,
+                updated_at: now,
+                granted_by: key.user_id.clone(),
+                granted_via: grant.via,
+            },
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        self.storage
+            .put(realm_id, &keys::encode_consent_key(key), &bytes)
+            .map_err(Self::storage_err)?;
+        let metadata = consent_row_metadata(key).with(&audit_metadata::GrantedVia {
+            granted_via: grant.via,
+        });
+        self.record_audit(
+            realm_id,
+            Some(&AuditContext {
+                actor: Actor::User(key.user_id.clone()),
+                metadata: Some(metadata),
+            }),
+            AuditAction::ConsentGranted,
+            "consent",
+            &key.client_id.as_uuid().to_string(),
+        )?;
+        Ok(record)
+    }
+
+    fn list_consents_by_user(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<ConsentListEntry>, IdentityError> {
+        let prefix = keys::encode_consent_prefix_for_user(user_id);
+        let end = keys::prefix_end(&prefix);
+        let entries = self
+            .storage
+            .scan(realm_id, &prefix, &end)
+            .map_err(Self::storage_err)?;
+        let mut by_client: BTreeMap<ClientId, ConsentRecord> = BTreeMap::new();
+        for entry in &entries {
+            let rec: ConsentRecord =
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            match by_client.remove(&rec.client_id) {
+                None => {
+                    by_client.insert(rec.client_id.clone(), rec);
+                }
+                Some(seen) => {
+                    let (mut newer, older) = if rec.updated_at >= seen.updated_at {
+                        (rec, seen)
+                    } else {
+                        (seen, rec)
+                    };
+                    let mut all = newer.granted_scopes.clone();
+                    all.extend(older.granted_scopes);
+                    newer.granted_scopes = canonicalize_scopes(all);
+                    newer.granted_at = newer.granted_at.min(older.granted_at);
+                    by_client.insert(newer.client_id.clone(), newer);
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(by_client.len());
+        for rec in by_client.into_values() {
+            let Some(client) = self.get_client(realm_id, &rec.client_id)? else {
+                continue;
+            };
+            out.push(ConsentListEntry {
+                client_name: client.client_name().to_string(),
+                client_logo_url: client.client_logo_url().map(str::to_string),
+                record: rec,
+            });
+        }
+        Ok(out)
+    }
+
+    fn revoke_consent(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_id: &ClientId,
+        actor: &Actor,
+    ) -> Result<usize, IdentityError> {
+        let prefix = keys::encode_consent_prefix_for_client(user_id, client_id);
+        let deleted = self.delete_consent_rows(realm_id, &prefix, actor)?;
+        if deleted == 0 {
+            return Err(IdentityError::ConsentNotFound);
+        }
+        self.revoke_grant_families_for_consent(realm_id, user_id, Some(client_id))?;
+        Ok(deleted)
+    }
+
+    fn revoke_all_consents_for_user(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<usize, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.delete_user_consents(realm_id, user_id)
+    }
+}
