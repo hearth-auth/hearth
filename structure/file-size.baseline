@@ -17,7 +17,6 @@ src/identity/tokens.rs 2241
 src/identity/webauthn.rs 2868
 src/main.rs 7387
 src/protocol/admin_auth.rs 1580
-src/protocol/http/admin.rs 5688
 src/protocol/http/oauth.rs 4276
 src/protocol/http/tests.rs 3772
 src/protocol/web/account.rs 1517
