@@ -12,7 +12,6 @@ use crate::core::{
 };
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
-use crate::identity::federation::saml::SamlError;
 use crate::identity::keys;
 use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
 use crate::identity::oidc::{
@@ -47,7 +46,7 @@ use super::retired_keys::KeyFamily;
 use super::{
     audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
-    SamlStoredKey, StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
+    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
     StoredPromptNoneTracker, TokenIssuanceContext, CLOCK_SKEW_SECS,
     EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
     IMPORT_PIPELINE_DEPTH, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS,
@@ -2341,22 +2340,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let storage_key = keys::encode_realm_saml_key(realm_id);
-        let Some(raw) = self
-            .storage
-            .get(&sys_realm, &storage_key)
-            .map_err(Self::storage_err)?
-        else {
-            return Ok(None);
-        };
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-        Ok(Some(plaintext))
+        self.export_realm_saml_key_inner(realm_id)
     }
 
     fn import_realm_saml_key(
@@ -2364,35 +2348,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         plaintext_json: &[u8],
     ) -> Result<(), IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "import_realm_saml_key",
-            });
-        }
-        let stored: SamlStoredKey =
-            serde_json::from_slice(plaintext_json).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        let _usable = crate::identity::tokens::RsaSigningKey::from_pkcs8_and_cert(
-            &stored.pkcs8,
-            &stored.cert,
-        )?;
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let body = crate::identity::key_encryption::wrap_key(plaintext_json, kek)?;
-        let sys_realm = keys::system_realm_id();
-        let storage_key = keys::encode_realm_saml_key(realm_id);
-        self.storage
-            .put(&sys_realm, &storage_key, &body)
-            .map_err(Self::storage_err)?;
-        self.realm_saml_keys
-            .lock()
-            .expect("saml key cache")
-            .remove(&realm_id.as_uuid().to_string());
-        Ok(())
+        self.import_realm_saml_key_inner(realm_id, plaintext_json)
     }
 
     fn export_all_scim_mappings(
@@ -3089,100 +3045,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         issuer_cn: &str,
     ) -> Result<Arc<crate::identity::tokens::RsaSigningKey>, IdentityError> {
-        let key_str = realm_id.as_uuid().to_string();
-        {
-            let cache = self.realm_saml_keys.lock().expect("saml key cache");
-            if let Some(k) = cache.get(&key_str) {
-                return Ok(k.clone());
-            }
-        }
-        let sys_realm = keys::system_realm_id();
-        let storage_key = keys::encode_realm_saml_key(realm_id);
-
-        use SamlStoredKey as Stored;
-
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let key = if let Some(raw) = self
-            .storage
-            .get(&sys_realm, &storage_key)
-            .map_err(Self::storage_err)?
-        {
-            let json_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-            let stored: Stored =
-                serde_json::from_slice(&json_bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            crate::identity::tokens::RsaSigningKey::from_pkcs8_and_cert(
-                &stored.pkcs8,
-                &stored.cert,
-            )?
-        } else {
-            let generated = crate::identity::tokens::RsaSigningKey::generate(
-                issuer_cn,
-                3650,
-                self.clock.now(),
-            )?;
-            let stored_struct = Stored {
-                pkcs8: generated.pkcs8_bytes().to_vec(),
-                cert: generated.cert_der().to_vec(),
-            };
-            let json_bytes =
-                serde_json::to_vec(&stored_struct).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            let body = crate::identity::key_encryption::wrap_key(&json_bytes, kek)?;
-            self.storage
-                .put(&sys_realm, &storage_key, &body)
-                .map_err(Self::storage_err)?;
-            generated
-        };
-        let arc = Arc::new(key);
-        {
-            let mut cache = self.realm_saml_keys.lock().expect("saml key cache");
-            cache.insert(key_str, arc.clone());
-        }
-        Ok(arc)
+        self.get_or_create_saml_signing_key_inner(realm_id, issuer_cn)
     }
 
     fn put_saml_state(
         &self,
         bag: &crate::identity::federation::saml::SamlStateBag,
     ) -> Result<(), IdentityError> {
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let live = crate::identity::cleanup::sweep_saml_states(
-            &bag.realm_id,
-            self.storage.as_ref(),
-            now_secs,
-        )
-        .map(|_| ())
-        .and_then(|()| {
-            let prefix = keys::saml_state_scan_prefix();
-            let end = keys::prefix_end(&prefix);
-            self.storage
-                .scan(&bag.realm_id, &prefix, &end)
-                .map(|e| e.len())
-        })
-        .map_err(Self::storage_err)?;
-        if live >= crate::identity::federation::saml::SAML_STATE_MAX_PER_REALM {
-            tracing::warn!(
-                realm = %bag.realm_id,
-                live,
-                "SAML request-state capacity reached; refusing new SP-initiated login"
-            );
-            return Err(IdentityError::RateLimited);
-        }
-
-        let key = keys::encode_saml_state_key(&bag.token);
-        let bytes = serde_json::to_vec(bag).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(&bag.realm_id, &key, &bytes)
-            .map_err(Self::storage_err)
+        self.put_saml_state_inner(bag)
     }
 
     fn take_saml_state(
@@ -3190,21 +3060,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<crate::identity::federation::saml::SamlStateBag, IdentityError> {
-        let bag: crate::identity::federation::saml::SamlStateBag = self.take_single_use_row(
-            realm_id,
-            &keys::encode_saml_state_key(token),
-            &keys::encode_consumed_saml_state(&Self::sha256_hex(token.as_bytes())),
-            || IdentityError::FederationInvalidState,
-            |bag: &crate::identity::federation::saml::SamlStateBag| {
-                bag.created_at
-                    .add_micros(crate::identity::federation::saml::SAML_STATE_TTL_SECS * 1_000_000)
-            },
-        )?;
-        let age_secs = (self.clock.now().as_micros() - bag.created_at.as_micros()) / 1_000_000;
-        if age_secs > crate::identity::federation::saml::SAML_STATE_TTL_SECS {
-            return Err(IdentityError::FederationInvalidState);
-        }
-        Ok(bag)
+        self.take_saml_state_inner(realm_id, token)
     }
 
     fn mark_saml_assertion_consumed(
@@ -3214,16 +3070,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         assertion_id: &str,
         expires_at_secs: i64,
     ) -> Result<(), IdentityError> {
-        let key = keys::encode_saml_assertion_id(idp_id, assertion_id);
-        if self
-            .storage
-            .put_if_absent(realm_id, &key, &expires_at_secs.to_le_bytes())
-            .map_err(Self::storage_err)?
-        {
-            Ok(())
-        } else {
-            Err(IdentityError::Saml(SamlError::Replay))
-        }
+        self.mark_saml_assertion_consumed_inner(realm_id, idp_id, assertion_id, expires_at_secs)
     }
 
     fn is_storage_healthy(&self) -> bool {
