@@ -1,3 +1,4 @@
+mod custom_css;
 pub mod diff;
 mod env;
 pub mod error;
@@ -6,6 +7,7 @@ mod security_keys;
 mod types;
 pub mod validate;
 
+pub use custom_css::{load_custom_css, CustomCssError, MAX_CUSTOM_CSS_BYTES};
 pub use diff::{compute_diff, ConfigDiff, ConfigSnapshot};
 pub use env::{EnvVarWarning, EnvVarWarningKind};
 pub use error::ConfigError;

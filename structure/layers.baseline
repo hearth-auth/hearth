@@ -4,7 +4,6 @@ src/audit/engine.rs identity
 src/cluster/engine.rs config
 src/cluster/peers_drift.rs config
 src/cluster/server.rs config
-src/config/validate.rs protocol
 src/identity/email/smtp.rs config
 src/identity/migration/cross_realm.rs config
 src/identity/reconcile.rs config

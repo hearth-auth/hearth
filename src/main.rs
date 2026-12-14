@@ -2587,7 +2587,7 @@ async fn run_serve(
         .custom_css
         .as_deref()
         .map(|path| {
-            web::themes::load_custom_css(path).unwrap_or_else(|e| {
+            hearth::config::load_custom_css(path).unwrap_or_else(|e| {
                 warn!(path = %path, error = %e, "refusing branding.custom_css");
                 String::new()
             })
@@ -2634,7 +2634,7 @@ async fn run_serve(
             .custom_css
             .as_deref()
             .map(|path| {
-                web::themes::load_custom_css(path).unwrap_or_else(|e| {
+                hearth::config::load_custom_css(path).unwrap_or_else(|e| {
                     warn!(path = %path, name = %realm_name, error = %e, "refusing realm custom CSS");
                     String::new()
                 })
