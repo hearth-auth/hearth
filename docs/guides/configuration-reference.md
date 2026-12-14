@@ -640,7 +640,7 @@ agree on every endpoint. Enforcement is unconditional; advertisement is not:
 
 | Endpoint | Echoes the configured preference? |
 |---|---|
-| Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers.rs`) | Yes — reads the realm config |
+| Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers/passkey_login.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/register-begin` (`src/protocol/web/account.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | **No — hard-codes `"preferred"`** |
 | `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | **No — hard-codes `"preferred"`** |
