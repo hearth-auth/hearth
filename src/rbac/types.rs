@@ -297,7 +297,7 @@ pub struct ScopeRequest<'a> {
     pub user_id: Option<&'a crate::core::UserId>,
     pub org_id: Option<&'a crate::core::OrganizationId>,
     pub requested: &'a [String],
-    pub trust_level: crate::identity::ClientTrustLevel,
+    pub trust_level: crate::core::ClientTrustLevel,
     pub declared: &'a [String],
     pub resource: Option<&'a crate::core::Uri>,
     pub mode: ScopeMode,
