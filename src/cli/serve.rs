@@ -7,8 +7,7 @@ use tokio::sync::Notify;
 use tracing::{debug, error, info, warn};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::config::{Config, EmailTransport, StorageSection};
-use hearth::core::{Clock, SystemClock};
+use hearth::config::{Config, EmailTransport};
 use hearth::identity::email::mailcatcher::{generate_password, MailcatcherState};
 use hearth::identity::email::SharedEmailSender;
 use hearth::identity::onboarding::OnboardingService;
@@ -21,7 +20,7 @@ use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
-use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::StorageEngine;
 
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 use crate::cli::alloc::jemalloc_stats;
@@ -57,6 +56,10 @@ use crate::cli::tls::build_tls_acceptor;
 use crate::cli::tls::run_serve_tls;
 use crate::cli::tls::RegistrySwap;
 use crate::report_startup_fatal;
+
+mod storage;
+
+pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoadtestUnthrottle {
@@ -182,62 +185,6 @@ const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect
      (2) CSRF cookie enforcement bypassed on pre-auth forms; \
      (3) the first-run setup URL is logged with its full setup token. \
      DO NOT expose this server on a non-loopback address.";
-
-const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
-
-fn open_node_storage(
-    storage_config: &StorageConfig,
-    clustered: bool,
-) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
-    if clustered {
-        hearth::cluster::state_machine::open_storage(
-            storage_config.clone(),
-            Arc::new(hearth::storage::RealFs),
-        )
-    } else {
-        EmbeddedStorageEngine::open(storage_config.clone())
-    }
-}
-
-fn mark_production_data_dir(data_dir: &std::path::Path) -> Result<(), String> {
-    let marker = data_dir.join(PRODUCTION_DATA_DIR_MARKER);
-    if marker.exists() {
-        return Ok(());
-    }
-    std::fs::write(
-        &marker,
-        "This data directory is used by a production `hearth serve`.\n\
-         `hearth serve --dev` refuses to open it: dev mode writes without fsync and\n\
-         hashes passwords with test-strength Argon2 parameters.\n",
-    )
-    .map_err(|e| format!("failed to write {}: {e}", marker.display()))
-}
-
-fn refuse_production_data_dir_in_dev(data_dir: &std::path::Path) -> Result<(), String> {
-    let marker = data_dir.join(PRODUCTION_DATA_DIR_MARKER);
-    if marker.exists() {
-        return Err(format!(
-            "refusing to start in --dev mode on {}: it holds {PRODUCTION_DATA_DIR_MARKER}, so a \
-             production server uses it, and dev mode writes without fsync and hashes passwords \
-             with test-strength parameters. Point --dev at a different storage.data_dir (or \
-             HEARTH_DEV_DATA_DIR). To debug production data under --dev, copy the directory and \
-             delete {PRODUCTION_DATA_DIR_MARKER} from the copy.",
-            data_dir.display()
-        ));
-    }
-    Ok(())
-}
-
-fn resolve_dev_data_dir(env_override: Option<&str>, config_data_dir: &str) -> Option<PathBuf> {
-    if let Some(dir) = env_override.map(str::trim).filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let config_data_dir = config_data_dir.trim();
-    if !config_data_dir.is_empty() && config_data_dir != StorageSection::DEFAULT_DATA_DIR {
-        return Some(PathBuf::from(config_data_dir));
-    }
-    None
-}
 
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn run_serve(
@@ -379,153 +326,9 @@ pub(crate) async fn run_serve(
         }
     }
 
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-
-    let (inner_storage, app_storage_config): (Arc<EmbeddedStorageEngine>, StorageConfig) = if config
-        .dev_mode
-    {
-        let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
-        let data_path =
-            match resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir) {
-                Some(dir) => {
-                    refuse_production_data_dir_in_dev(&dir)?;
-                    dir
-                }
-                None => {
-                    let temp_dir = tempfile::tempdir()?;
-                    temp_dir.keep()
-                }
-            };
-        info!(path = %data_path.display(), "using data directory (dev mode)");
-        let mut storage_config = StorageConfig::dev(data_path);
-        if config.storage.fsync_enabled(true) {
-            storage_config.wal_config.sync_mode = hearth::storage::wal::SyncMode::EveryWrite;
-            info!("storage.fsync: true honoured in dev mode — WAL uses SyncMode::EveryWrite");
-        }
-        if let Some(cap) = config.storage.hot_tier_capacity {
-            storage_config.set_hot_tier_capacity(cap);
-            info!(
-                capacity = cap,
-                "hot tier capacity overridden from config (dev mode)"
-            );
-        }
-        storage_config.compaction = CompactionConfig {
-            enabled: config.storage.compaction.enabled,
-            interval_secs: config.storage.compaction.interval_secs,
-            min_sst_count: config.storage.compaction.min_sst_count,
-            max_sst_count: config.storage.compaction.max_sst_count,
-            merge_min: config.storage.compaction.merge_min,
-        };
-        storage_config.block_cache_bytes = config.storage.block_cache_bytes;
-        storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        storage_config.clock = Arc::clone(&clock);
-        let engine = Arc::new(open_node_storage(
-            &storage_config,
-            config.cluster.is_some(),
-        )?);
-        (engine, storage_config)
-    } else {
-        let hot_tier_capacity = config.storage.hot_tier_capacity.unwrap_or_else(|| {
-            let cap = hearth::storage::auto_size::auto_size_hot_tier_capacity(
-                config.storage.hot_tier_max_memory,
-            );
-            info!(
-                capacity = cap,
-                memory_budget = ?config.storage.hot_tier_max_memory,
-                "hot tier auto-sized",
-            );
-            cap
-        });
-
-        debug_assert!(
-            config.storage.fsync_enabled(false),
-            "config validation must reject storage.fsync: false outside dev mode"
-        );
-        let mut storage_config = StorageConfig::production(
-            PathBuf::from(&config.storage.data_dir),
-            config.storage.wal_max_size_bytes,
-            config.storage.memtable_flush_bytes,
-            hot_tier_capacity,
-        );
-        storage_config.compaction = CompactionConfig {
-            enabled: config.storage.compaction.enabled,
-            interval_secs: config.storage.compaction.interval_secs,
-            min_sst_count: config.storage.compaction.min_sst_count,
-            max_sst_count: config.storage.compaction.max_sst_count,
-            merge_min: config.storage.compaction.merge_min,
-        };
-        storage_config.block_cache_bytes = config.storage.block_cache_bytes;
-        storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
-        storage_config.clock = Arc::clone(&clock);
-        let engine = Arc::new(open_node_storage(
-            &storage_config,
-            config.cluster.is_some(),
-        )?);
-        mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
-        (engine, storage_config)
-    };
-    if let Err(e) =
-        hearth::metrics::metrics().export_data_dir_space(app_storage_config.data_dir.clone())
-    {
-        warn!(error = %e, "the data directory's free space is not on /metrics");
-    }
-    if let Err(e) = hearth::metrics::metrics().register(Box::new(
-        hearth::backup::marker::BackupStatusCollector::new(app_storage_config.data_dir.clone()),
-    )) {
-        warn!(error = %e, "the last backup time is not on /metrics");
-    }
-
     let (shutdown_signal_tx, shutdown_signal_rx) =
         tokio::sync::watch::channel::<Option<tokio::time::Instant>>(None);
-    let mut raft_server: Option<tokio::task::JoinHandle<()>> = None;
-    let cluster_engine: Arc<hearth::cluster::ClusterEngine> =
-        if let Some(cluster_cfg) = &config.cluster {
-            match hearth::cluster::ClusterEngine::build_clustered(
-                Arc::clone(&inner_storage),
-                cluster_cfg,
-                &app_storage_config,
-            )
-            .await
-            {
-                Ok(engine) => {
-                    let engine = Arc::new(engine);
-                    let rx = shutdown_signal_rx.clone();
-                    let handle = spawn_peer_server(cluster_cfg, Arc::clone(&engine), rx).await?;
-                    raft_server = Some(handle);
-                    warn!(
-                        node_id = cluster_cfg.node_id,
-                        peer_address = %cluster_cfg.peer_address,
-                        "EXPERIMENTAL: Raft cluster mode active. Multi-node clustering is NOT \
-                         production-supported — a node that loses contact with the leader can \
-                         still serve stale reads, and cluster membership cannot be changed \
-                         after bootstrap. The supported production topology is single-node: \
-                         omit the `cluster:` section. See docs/dev/CONSISTENCY.md and \
-                         docs/guides/clustering.md."
-                    );
-                    engine
-                }
-                Err(e) => {
-                    report_startup_fatal(&format!(
-                        "Raft ClusterEngine init failed (cluster section is present — \
-                         single-node fallback is not permitted): {e}"
-                    ));
-                    return Err(e.into());
-                }
-            }
-        } else {
-            Arc::new(hearth::cluster::ClusterEngine::single_node(Arc::clone(
-                &inner_storage,
-            )))
-        };
-
-    let start_up_reads = cluster_engine.start_up_reads();
-
-    let storage: Arc<dyn StorageEngine> = Arc::new(
-        hearth::cluster::ClusterStorageAdapter::with_max_writes_in_flight(
-            Arc::clone(&cluster_engine),
-            config.storage.max_writes_in_flight,
-        ),
-    );
+    let node = storage::open_storage(&config, &shutdown_signal_rx).await?;
 
     let oidc_config = oidc_config_from(&config);
     let token_config = token_config_from(&config);
@@ -565,7 +368,7 @@ pub(crate) async fn run_serve(
 
     let storage_kek: Option<hearth::identity::key_encryption::StorageKek> =
         resolve_storage_kek(config.security.key_encryption_key.as_deref())?;
-    cluster_engine.set_signing_key_probe(Arc::new(
+    node.cluster.set_signing_key_probe(Arc::new(
         hearth::identity::signing_key_probe::GlobalSigningKeyProbe::new(storage_kek.clone()),
     ));
 
@@ -582,7 +385,7 @@ pub(crate) async fn run_serve(
     if let Some(kek) = storage_kek.as_ref() {
         let check_started = std::time::Instant::now();
         hearth::identity::kek_rotation::rotate_key_encryption_key(
-            &storage,
+            &node.storage,
             kek,
             previous_kek.as_ref(),
         )?;
@@ -681,21 +484,21 @@ pub(crate) async fn run_serve(
     let cleanup_interval_secs = identity_config.cleanup.interval_secs;
 
     let raw_rbac_engine = Arc::new(EmbeddedRbacEngine::new(
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
-        Arc::clone(&clock),
+        Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&node.clock),
     ));
     let rbac_engine: Arc<dyn RbacEngine> = Arc::clone(&raw_rbac_engine) as Arc<dyn RbacEngine>;
 
     let audit_engine: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
         EmbeddedAuditEngine::new(
-            Arc::clone(&storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
         )
         .with_kek(audit_kek)
         .with_known_realms_only(),
     );
 
-    let joined = || cluster_engine.joined();
+    let joined = || node.cluster.joined();
     let add_command = config
         .cluster
         .as_ref()
@@ -710,11 +513,11 @@ pub(crate) async fn run_serve(
     let mut identity_started = std::time::Instant::now();
     let raw_identity_engine = Arc::new(
         window
-            .run(&storage, || {
+            .run(&node.storage, || {
                 identity_started = std::time::Instant::now();
                 EmbeddedIdentityEngine::with_rbac(
-                    Arc::clone(&storage) as Arc<dyn StorageEngine>,
-                    Arc::clone(&clock),
+                    Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+                    Arc::clone(&node.clock),
                     identity_config.clone(),
                     Arc::clone(&rbac_engine),
                     Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
@@ -728,7 +531,7 @@ pub(crate) async fn run_serve(
         "identity engine loaded"
     );
     raw_rbac_engine.init_sv_bumper(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>);
-    cluster_engine.set_replicated_write_observer(
+    node.cluster.set_replicated_write_observer(
         Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
     );
     let identity_engine: Arc<dyn IdentityEngine> = raw_identity_engine;
@@ -798,12 +601,12 @@ pub(crate) async fn run_serve(
         };
 
     let email_sender: SharedEmailSender =
-        build_email_sender(&config, mailcatcher_state.as_ref(), Arc::clone(&clock))?;
+        build_email_sender(&config, mailcatcher_state.as_ref(), Arc::clone(&node.clock))?;
     let email_service = Arc::new(build_email_service(email_sender, &config)?);
 
     let data_dir: PathBuf = if config.dev_mode {
         let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
-        resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
+        storage::resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
             .unwrap_or_else(|| std::env::temp_dir().join("hearth-dev-onboarding"))
     } else {
         PathBuf::from(&config.storage.data_dir)
@@ -827,7 +630,7 @@ pub(crate) async fn run_serve(
         None
     };
 
-    let prev_snapshot = match hearth::config::reconcile::load_snapshot(storage.as_ref()) {
+    let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
             error!(error = %e, "failed to load config snapshot; treating as first startup");
@@ -836,7 +639,10 @@ pub(crate) async fn run_serve(
     };
 
     let baseline = prev_snapshot.clone().unwrap_or_else(|| {
-        hearth::config::ConfigSnapshot::from_config(&hearth::config::Config::default(), clock.now())
+        hearth::config::ConfigSnapshot::from_config(
+            &hearth::config::Config::default(),
+            node.clock.now(),
+        )
     });
     let config_diffs = hearth::config::compute_diff(&baseline, &config);
     if !config_diffs.is_empty() {
@@ -886,7 +692,7 @@ pub(crate) async fn run_serve(
     }
 
     window
-        .run(&storage, || {
+        .run(&node.storage, || {
             identity_engine.apply_system_realm_mfa_required(true)
         })
         .await
@@ -903,8 +709,8 @@ pub(crate) async fn run_serve(
 
     hearth::config::reconcile::reconcile_rbac_seeds(identity_engine.as_ref(), rbac_engine.as_ref());
 
-    let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config, clock.now());
-    match hearth::config::reconcile::save_snapshot(storage.as_ref(), &current_snapshot) {
+    let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config, node.clock.now());
+    match hearth::config::reconcile::save_snapshot(node.storage.as_ref(), &current_snapshot) {
         Ok(()) => {}
         Err(e) => {
             error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
@@ -962,12 +768,12 @@ pub(crate) async fn run_serve(
             };
 
             let now = hearth::config::reconcile::format_unix_secs_rfc3339(
-                u64::try_from(clock.now().as_secs()).unwrap_or_default(),
+                u64::try_from(node.clock.now().as_secs()).unwrap_or_default(),
             );
             match hearth::identity::migration::cross_realm::execute_cross_realm_migration(
                 identity_engine.as_ref(),
                 rbac_engine.as_ref(),
-                storage.as_ref(),
+                node.storage.as_ref(),
                 src_realm.id(),
                 dst_realm.id(),
                 src_slug,
@@ -988,7 +794,7 @@ pub(crate) async fn run_serve(
                         hearth::config::reconcile::MigrationHistoryStatus::Completed
                     };
                     hearth::config::reconcile::write_migration_history(
-                        storage.as_ref(),
+                        node.storage.as_ref(),
                         &hearth::config::reconcile::MigrationHistoryRecord {
                             source_slug: src_slug.to_string(),
                             destination_slug: dst_slug.clone(),
@@ -1005,7 +811,7 @@ pub(crate) async fn run_serve(
                 Err(conflict_err) => {
                     error!(error = %conflict_err, "cross-realm migration conflict; refusing to start");
                     hearth::config::reconcile::write_migration_history(
-                        storage.as_ref(),
+                        node.storage.as_ref(),
                         &hearth::config::reconcile::MigrationHistoryRecord {
                             source_slug: src_slug.to_string(),
                             destination_slug: dst_slug.clone(),
@@ -1029,8 +835,8 @@ pub(crate) async fn run_serve(
     let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
         identity_engine.as_ref(),
         &config,
-        storage.as_ref(),
-        clock.now(),
+        node.storage.as_ref(),
+        node.clock.now(),
     );
 
     for legacy in
@@ -1049,7 +855,8 @@ pub(crate) async fn run_serve(
         );
     }
 
-    let migration_records = hearth::config::reconcile::load_migration_records(storage.as_ref());
+    let migration_records =
+        hearth::config::reconcile::load_migration_records(node.storage.as_ref());
 
     if verbose {
         log_verbose_startup_diagnostics(&config, identity_engine.as_ref());
@@ -1057,7 +864,7 @@ pub(crate) async fn run_serve(
 
     if let Some(name) = config.server.default_realm.as_deref() {
         match window
-            .run(&storage, || identity_engine.get_realm_by_name(name))
+            .run(&node.storage, || identity_engine.get_realm_by_name(name))
             .await
         {
             Ok(Some(_)) => {}
@@ -1255,10 +1062,10 @@ pub(crate) async fn run_serve(
     let partial_enabled =
         config.storage.compaction.enabled && config.storage.compaction.max_sst_count > 0;
     if periodic_enabled || partial_enabled {
-        let storage_engine = Arc::clone(&inner_storage);
+        let storage_engine = Arc::clone(&node.inner);
         let interval_secs = config.storage.compaction.interval_secs;
         let min_sst_count = config.storage.compaction.min_sst_count;
-        let compaction_notify = inner_storage.compaction_notify();
+        let compaction_notify = node.inner.compaction_notify();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(if periodic_enabled {
                 interval_secs
@@ -1307,15 +1114,15 @@ pub(crate) async fn run_serve(
 
     let webhook_engine: Arc<dyn hearth::webhook::WebhookEngine> =
         Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
-            Arc::clone(&storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
         ));
     let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
 
     let raw_audit: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
         EmbeddedAuditEngine::new(
-            Arc::clone(&storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
         )
         .with_kek(audit_kek)
         .with_known_realms_only(),
@@ -1327,8 +1134,8 @@ pub(crate) async fn run_serve(
     tokio::spawn(hearth::identity::audit_prune::run_audit_pruner(
         Arc::clone(&raw_audit),
         Arc::clone(&identity_engine),
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
-        Arc::clone(&clock),
+        Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&node.clock),
         hearth::identity::audit_prune::PruneSchedule::default(),
     ));
 
@@ -1534,7 +1341,7 @@ pub(crate) async fn run_serve(
             Arc::clone(&identity_engine),
             Arc::clone(&rbac_engine),
             Arc::clone(&audit_engine),
-            Arc::clone(&clock),
+            Arc::clone(&node.clock),
         )
         .with_webhook(Arc::clone(&webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
@@ -1547,7 +1354,7 @@ pub(crate) async fn run_serve(
         .with_rate_limits(admin_rate_limit, token_rate_limit, export_rate_limit)
         .with_rate_limiters_disabled(load_test_unthrottled)
         .with_backup_verify_key(backup_verify_key)
-        .with_backup_marker_dir(Some(app_storage_config.data_dir.clone()))
+        .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(true)
         .with_agent_approval(true)
         .with_agent_advanced(true)
@@ -1559,7 +1366,7 @@ pub(crate) async fn run_serve(
             Arc::clone(&identity_engine),
             Arc::clone(&rbac_engine),
             Arc::clone(&audit_engine),
-            Arc::clone(&clock),
+            Arc::clone(&node.clock),
         )
         .with_webhook(Arc::clone(&webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
@@ -1572,7 +1379,7 @@ pub(crate) async fn run_serve(
         .with_rate_limits(admin_rate_limit, token_rate_limit, export_rate_limit)
         .with_rate_limiters_disabled(load_test_unthrottled)
         .with_backup_verify_key(backup_verify_key)
-        .with_backup_marker_dir(Some(app_storage_config.data_dir.clone()))
+        .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(config.agent_auth.capabilities.identity)
         .with_agent_approval(config.agent_auth.capabilities.approval)
         .with_agent_advanced(config.agent_auth.capabilities.advanced)
@@ -1581,7 +1388,7 @@ pub(crate) async fn run_serve(
         .with_abuse_guards(Arc::clone(&abuse_guards))
     };
     let app_state = Arc::new(if config.cluster.is_some() {
-        app_state.with_cluster(Arc::clone(&cluster_engine))
+        app_state.with_cluster(Arc::clone(&node.cluster))
     } else {
         app_state
     });
@@ -1599,7 +1406,7 @@ pub(crate) async fn run_serve(
         Arc::clone(&onboarding_service),
         web::CookieSecret::random(),
         Some(Arc::clone(&email_service)),
-        Arc::clone(&clock),
+        Arc::clone(&node.clock),
     )
     .with_config_warnings(config.config_warnings.clone())
     .with_orphaned_realms(orphaned_realms)
@@ -1804,7 +1611,7 @@ pub(crate) async fn run_serve(
     let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
     {
         let wh_engine = Arc::clone(&webhook_engine);
-        let wh_clock = Arc::clone(&clock);
+        let wh_clock = Arc::clone(&node.clock);
         tokio::spawn(async move {
             hearth::webhook::dispatcher::run_dispatcher(
                 wh_engine,
@@ -1864,7 +1671,7 @@ pub(crate) async fn run_serve(
         );
     }
 
-    drop(start_up_reads);
+    drop(node.start_up_reads);
 
     let mut drain_incomplete = false;
 
@@ -1947,7 +1754,7 @@ pub(crate) async fn run_serve(
     }
 
     let deadline = shared_drain_deadline(&shutdown_signal_rx, Duration::from_secs(drain_secs));
-    for (listener, handle) in [("Raft peer", raft_server)] {
+    for (listener, handle) in [("Raft peer", node.raft_server)] {
         let Some(handle) = handle else { continue };
         if tokio::time::timeout_at(deadline, handle).await.is_err() {
             warn!(
@@ -1958,11 +1765,11 @@ pub(crate) async fn run_serve(
             drain_incomplete = true;
         }
     }
-    cluster_engine.shutdown().await;
+    node.cluster.shutdown().await;
 
     let _ = wh_shutdown_tx.send(());
 
-    match storage.flush_memtable() {
+    match node.storage.flush_memtable() {
         Ok(()) => info!("memtable flushed on shutdown"),
         Err(e) => {
             warn!(
@@ -2062,26 +1869,6 @@ fn join_add_command(cluster: &hearth::config::ClusterConfig) -> String {
          --token-env <VAR>",
         cluster.node_id
     )
-}
-
-async fn spawn_peer_server(
-    cluster_cfg: &hearth::config::ClusterConfig,
-    engine: Arc<hearth::cluster::ClusterEngine>,
-    shutdown: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-) -> Result<tokio::task::JoinHandle<()>, Box<dyn std::error::Error>> {
-    let peer_server = match hearth::cluster::PeerServer::bind(cluster_cfg).await {
-        Ok(peer_server) => peer_server,
-        Err(e) => {
-            report_startup_fatal(&format!("Raft peer gRPC server cannot start: {e}"));
-            return Err(e);
-        }
-    };
-    let shutdown = shutdown_requested(shutdown);
-    Ok(tokio::spawn(async move {
-        if let Err(e) = peer_server.serve_with_shutdown(engine, shutdown).await {
-            error!(error = %e, "Raft peer gRPC server terminated");
-        }
-    }))
 }
 
 fn shared_drain_deadline(
@@ -2388,42 +2175,6 @@ mod tests {
         assert_eq!(
             loadtest_unthrottle_decision(true, false, "0.0.0.0"),
             LoadtestUnthrottle::RefusedNotDev
-        );
-    }
-
-    #[test]
-    fn dev_data_dir_env_override_wins() {
-        assert_eq!(
-            resolve_dev_data_dir(Some("/srv/env"), "./data/config"),
-            Some(PathBuf::from("/srv/env"))
-        );
-    }
-
-    #[test]
-    fn dev_data_dir_honors_non_default_config() {
-        assert_eq!(
-            resolve_dev_data_dir(None, "./data/tier-miss"),
-            Some(PathBuf::from("./data/tier-miss"))
-        );
-    }
-
-    #[test]
-    fn dev_data_dir_default_config_is_ephemeral() {
-        assert_eq!(
-            resolve_dev_data_dir(None, StorageSection::DEFAULT_DATA_DIR),
-            None
-        );
-    }
-
-    #[test]
-    fn dev_data_dir_blank_env_falls_through_to_config() {
-        assert_eq!(
-            resolve_dev_data_dir(Some("   "), "./data/tier-miss"),
-            Some(PathBuf::from("./data/tier-miss"))
-        );
-        assert_eq!(
-            resolve_dev_data_dir(Some(""), StorageSection::DEFAULT_DATA_DIR),
-            None
         );
     }
 

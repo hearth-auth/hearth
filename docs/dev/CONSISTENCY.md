@@ -31,8 +31,8 @@ Each promise has an ID (`W1`, `R2`, …). Tests, issues and the Jepsen harness c
 
 ## 1. Scope and terms
 
-Cluster mode is on when `hearth.yaml` has a `cluster:` section (`src/cli/serve.rs:482`). All
-application storage then goes through `ClusterStorageAdapter` (`src/cli/serve.rs:524`) over a
+Cluster mode is on when `hearth.yaml` has a `cluster:` section (`src/cli/serve/storage.rs:69`). All
+application storage then goes through `ClusterStorageAdapter` (`src/cli/serve/storage.rs:104`) over a
 `ClusterEngine` (`src/cluster/engine.rs`), which replicates with `openraft` 0.9.
 
 | Term | Meaning |
@@ -371,7 +371,7 @@ are build steps for finishing cluster mode, not regressions.
 |---|---|---|---|
 | **G3** | Section 7 | The snapshot builder skips only the two applied-state rows (`state_machine.rs:204`). Tracker rows travel to the installing node and replace its own. | Exclude node-local key families from snapshot build and from the install's delete phase. |
 | **G4** | W7 | The audit chain head is read and written under a per-node mutex, then written with a plain `write_batch` (`src/audit/engine.rs:682`, `850`, `1166-1199`). Nothing stops two nodes from chaining from the same head. | Make the head advance a conditional Raft command, or append on the leader only. |
-| **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | Shutdown calls only `raft.shutdown()` (`src/cli/serve.rs:1961` → `engine.rs:546-552`). | Step down before the drain when the node is leader. |
+| **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | Shutdown calls only `raft.shutdown()` (`src/cli/serve.rs:1768` → `engine.rs:546-552`). | Step down before the drain when the node is leader. |
 | **G7** | W8 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
 | **G8** | C3 | `leader_timestamp` is discarded at apply (`state_machine.rs:499-531`). | Apply the leader's timestamp to replicated records, or drop the C3 promise. |
 
