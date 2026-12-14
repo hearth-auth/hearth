@@ -9,9 +9,8 @@ src/config/validate.rs 3636
 src/identity/cleanup.rs 1973
 src/identity/credentials.rs 1768
 src/identity/engine/identity_engine.rs 9022
-src/identity/engine/mod.rs 3183
 src/identity/engine/oauth.rs 4232
-src/identity/engine/tests.rs 10514
+src/identity/engine/tests.rs 10522
 src/identity/keys.rs 2222
 src/identity/mod.rs 1990
 src/identity/oidc.rs 1567

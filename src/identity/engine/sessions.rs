@@ -1,5 +1,14 @@
-use crate::core::SessionId;
-use crate::identity::types::Session;
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
+use crate::core::{RealmId, SessionId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
+use crate::identity::{keys, IdentityEngine};
+
+use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) const SESSION_PAGE_WALK_MAX: usize = 2_000;
 
@@ -12,3 +21,742 @@ pub(super) struct CreatedIndexWalk {
 }
 
 pub(super) const SESSION_CACHE_MAX: usize = 4096;
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn serialize_session(session: &Session) -> Result<Vec<u8>, IdentityError> {
+        crate::codec::encode(&session.to_storage_record())
+            .map_err(|reason| IdentityError::Serialization { reason })
+    }
+
+    pub(super) fn deserialize_session(bytes: &[u8]) -> Result<Session, IdentityError> {
+        crate::identity::types::session::decode_session_record(bytes)
+            .map(Session::from_storage_record)
+            .map_err(|reason| IdentityError::Serialization { reason })
+    }
+
+    pub(super) fn load_session_raw(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        let key = keys::encode_session_id(session_id);
+        let bytes = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        match bytes {
+            Some(data) => Ok(Some(Self::deserialize_session(&data)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn persist_session(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+    ) -> Result<(), IdentityError> {
+        self.persist_session_with(realm_id, session, Vec::new())
+    }
+
+    pub(super) fn session_created_index_puts(session: &Session) -> [(Vec<u8>, Vec<u8>); 2] {
+        keys::session_created_keys(session.id(), session.created_at()).map(|key| (key, Vec::new()))
+    }
+
+    pub(super) fn persist_session_with(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+        extra: Vec<(Vec<u8>, Vec<u8>)>,
+    ) -> Result<(), IdentityError> {
+        let session_bytes = Self::serialize_session(session)?;
+        let id_key = keys::encode_session_id(session.id());
+        let live_key = keys::encode_live_session(session.id());
+        let mut batch = Vec::with_capacity(2 + extra.len());
+        batch.push((id_key, session_bytes));
+        if session.is_revoked() {
+            batch.extend(extra);
+            let [ascending, descending] =
+                keys::session_created_keys(session.id(), session.created_at());
+            self.storage
+                .write_batch(realm_id, &batch, &[live_key, ascending, descending])
+                .map_err(Self::storage_err)?;
+        } else {
+            batch.push((live_key, Vec::new()));
+            batch.extend(extra);
+            self.storage
+                .put_batch(realm_id, &batch)
+                .map_err(Self::storage_err)?;
+        }
+        if session.is_valid(self.clock.now()) {
+            self.session_cache_insert(realm_id, session);
+        } else {
+            self.session_cache_invalidate(realm_id, session.id());
+        }
+        Ok(())
+    }
+
+    pub(super) fn session_cache_insert(&self, realm_id: &RealmId, session: &Session) {
+        let gen_before_read = self.session_cache_gen.load(Ordering::SeqCst);
+        let now = self.clock.now();
+        match self.load_session_raw(realm_id, session.id()) {
+            Ok(Some(stored)) if stored.is_valid(now) && !stored.is_policy_expired(now) => {
+                self.session_cache_fill(realm_id, &Arc::new(stored), gen_before_read);
+            }
+            _ => self.session_cache_invalidate(realm_id, session.id()),
+        }
+    }
+
+    pub(super) fn session_cache_fill(
+        &self,
+        realm_id: &RealmId,
+        session: &Arc<Session>,
+        gen_before_read: u64,
+    ) {
+        if self.session_cache.load().len() >= SESSION_CACHE_MAX {
+            return;
+        }
+        let key = (realm_id.clone(), session.id().clone());
+        self.session_cache.rcu(|map| {
+            let mut m = HashMap::clone(map);
+            if self.session_cache_gen.load(Ordering::SeqCst) == gen_before_read {
+                m.insert(key.clone(), Arc::clone(session));
+            }
+            m
+        });
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if self.session_cache_gen.load(Ordering::SeqCst) != gen_before_read {
+            self.session_cache_evict(realm_id, session.id());
+        }
+    }
+
+    pub(super) fn session_cache_invalidate(&self, realm_id: &RealmId, session_id: &SessionId) {
+        self.session_cache_gen.fetch_add(1, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.session_cache_evict(realm_id, session_id);
+    }
+
+    pub(super) fn get_session_arc(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Arc<Session>>, IdentityError> {
+        let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
+            tracing::debug_span!(
+                "hearth.auth.session_lookup",
+                "hearth.session_id" = %session_id,
+                "hearth.realm_id" = %realm_id,
+            )
+            .entered()
+        });
+
+        self.require_serving_reads()?;
+
+        let now = self.clock.now();
+
+        let cache_key = (realm_id.clone(), session_id.clone());
+        {
+            let cache = self.session_cache.load();
+            if let Some(s) = cache.get(&cache_key) {
+                let arc = Arc::clone(s);
+                drop(cache);
+                return if !arc.is_valid(now) {
+                    self.session_cache_evict(realm_id, session_id);
+                    Ok(None)
+                } else if arc.is_policy_expired(now) {
+                    Ok(None)
+                } else {
+                    Ok(Some(arc))
+                };
+            }
+        }
+
+        let gen_before_read = self.session_cache_gen.load(Ordering::SeqCst);
+        let session = self.load_session_raw(realm_id, session_id)?;
+        match session {
+            Some(s) if s.is_valid(now) && !s.is_policy_expired(now) => {
+                let arc = Arc::new(s);
+                self.session_cache_fill(realm_id, &arc, gen_before_read);
+                Ok(Some(arc))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn session_cache_evict(&self, realm_id: &RealmId, session_id: &SessionId) {
+        let key = (realm_id.clone(), session_id.clone());
+        if !self.session_cache.load().contains_key(&key) {
+            return;
+        }
+        self.session_cache.rcu(|map| {
+            let mut m = HashMap::clone(map);
+            m.remove(&key);
+            m
+        });
+    }
+
+    pub(super) fn evict_session_by_policy(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+        now: crate::core::Timestamp,
+    ) -> Result<(), IdentityError> {
+        let reason = session.policy_expiry_reason(now).unwrap_or("unknown");
+        let mut evicted = session.clone();
+        evicted.revoke();
+        self.persist_session(realm_id, &evicted)?;
+        self.session_cache_invalidate(realm_id, evicted.id());
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if realm.config().session_version.enabled {
+                let retention = realm.config().session_version.delta_retention_seconds;
+                let _ = self.sv_store.bump(realm_id, evicted.id(), retention);
+            }
+        }
+        let ctx = crate::audit::context::AuditContext {
+            actor: crate::audit::context::Actor::System,
+            metadata: Some(AuditMetadata::of(&audit_metadata::SessionPolicyEviction {
+                user_id: evicted.user_id().as_uuid().to_string(),
+                session_id: evicted.id().as_uuid().to_string(),
+                reason,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            crate::audit::AuditAction::SessionEvicted,
+            "session",
+            &evicted.id().as_uuid().to_string(),
+        )?;
+        Ok(())
+    }
+
+    pub fn sweep_expired_sessions(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
+        let (has_idle, has_abs) = if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            (
+                realm.config().idle_timeout_secs.is_some(),
+                realm.config().absolute_timeout_secs.is_some(),
+            )
+        } else {
+            return Ok(0);
+        };
+        if !has_idle && !has_abs {
+            return Ok(0);
+        }
+        let now = self.clock.now();
+        let mut evicted: u64 = 0;
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let live_keys = self.live_session_keys_after(
+                realm_id,
+                after.as_deref(),
+                crate::core::MAX_PAGE_LIMIT as usize,
+            )?;
+            let Some(last) = live_keys.last() else {
+                break;
+            };
+            after = Some(last.clone());
+            for live_key in &live_keys {
+                let Some(session) = self.live_session_record(realm_id, live_key)? else {
+                    continue;
+                };
+                if session.is_valid(now)
+                    && session.is_policy_expired(now)
+                    && self
+                        .evict_session_by_policy(realm_id, &session, now)
+                        .is_ok()
+                {
+                    evicted += 1;
+                }
+            }
+        }
+        Ok(evicted)
+    }
+
+    pub(super) fn bulk_revoke_sessions(&self, realm_id: &RealmId) {
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let Ok(live_keys) = self.live_session_keys_after(
+                realm_id,
+                after.as_deref(),
+                crate::core::MAX_PAGE_LIMIT as usize,
+            ) else {
+                return;
+            };
+            let Some(last) = live_keys.last() else {
+                return;
+            };
+            after = Some(last.clone());
+            for live_key in &live_keys {
+                let Ok(Some(mut session)) = self.live_session_record(realm_id, live_key) else {
+                    continue;
+                };
+                let session_id = session.id().clone();
+                session.revoke();
+                let _ = self.persist_session(realm_id, &session);
+                self.session_cache_invalidate(realm_id, &session_id);
+            }
+        }
+    }
+
+    pub(super) fn live_session_keys_after(
+        &self,
+        realm_id: &RealmId,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>, IdentityError> {
+        self.prefix_keys_after(realm_id, &keys::live_session_scan_prefix(), after, limit)
+    }
+
+    pub(crate) fn session_page_walk(
+        &self,
+        realm_id: &RealmId,
+        dir: crate::identity::search::SortDir,
+        status: crate::identity::search::SessionStatusFilter,
+        cursor: &crate::identity::search::SessionPageCursor,
+        limit: u32,
+        walk_max: usize,
+    ) -> Result<crate::identity::search::SessionCursorPage, IdentityError> {
+        use crate::identity::search::{SessionPageCursor, SortDir};
+
+        let limit = limit.clamp(1, crate::core::MAX_PAGE_LIMIT) as usize;
+        let total = self
+            .storage
+            .count_prefix(realm_id, &keys::live_session_scan_prefix(), 0)
+            .map_err(Self::storage_err)?;
+        let other = match dir {
+            SortDir::Asc => SortDir::Desc,
+            SortDir::Desc => SortDir::Asc,
+        };
+        let (cursor_id, backward) = match cursor {
+            SessionPageCursor::First => (None, false),
+            SessionPageCursor::After(id) => (Some(id), false),
+            SessionPageCursor::Before(id) => (Some(id), true),
+        };
+        let cursor_session = match cursor_id {
+            Some(id) => self.load_session_raw(realm_id, id)?,
+            None => None,
+        };
+        let (walk_dir, backward) = if backward && cursor_session.is_some() {
+            (other, true)
+        } else {
+            (dir, false)
+        };
+        let start_after = cursor_session
+            .as_ref()
+            .map(|s| keys::encode_session_created(s.id(), s.created_at(), walk_dir));
+
+        let mut walk = self.walk_created_index(
+            realm_id,
+            walk_dir,
+            start_after.as_deref(),
+            status,
+            limit,
+            walk_max,
+        )?;
+        let cursor_id = cursor_session.map(|s| s.id().clone());
+        let (prev, next) = if backward {
+            walk.sessions.reverse();
+            let prev = if walk.more { walk.last_walked } else { None };
+            (prev, walk.first_walked.or(cursor_id))
+        } else {
+            let prev = cursor_id.map(|c| walk.first_walked.unwrap_or(c));
+            let next = if walk.more { walk.last_walked } else { None };
+            (prev, next)
+        };
+        Ok(crate::identity::search::SessionCursorPage {
+            sessions: walk.sessions,
+            prev,
+            next,
+            total,
+        })
+    }
+
+    pub(super) fn walk_created_index(
+        &self,
+        realm_id: &RealmId,
+        dir: crate::identity::search::SortDir,
+        after: Option<&[u8]>,
+        status: crate::identity::search::SessionStatusFilter,
+        limit: usize,
+        walk_max: usize,
+    ) -> Result<CreatedIndexWalk, IdentityError> {
+        use crate::identity::search::SessionStatusFilter;
+
+        let now = self.clock.now().as_micros();
+        let prefix = keys::session_created_scan_prefix(dir);
+        let walk_max = walk_max.max(1);
+        let mut walk = CreatedIndexWalk::default();
+        let mut walked = 0usize;
+        let mut after = after.map(<[u8]>::to_vec);
+        'walk: loop {
+            let want = (walk_max - walked).min(crate::core::MAX_PAGE_LIMIT as usize) + 1;
+            let batch = self.prefix_keys_after(realm_id, &prefix, after.as_deref(), want)?;
+            let short = batch.len() < want;
+            for key in batch {
+                if walked >= walk_max || walk.sessions.len() >= limit {
+                    walk.more = true;
+                    break 'walk;
+                }
+                walked += 1;
+                if let Some(id) = keys::session_id_of_created_key(&key, dir) {
+                    if walk.first_walked.is_none() {
+                        walk.first_walked = Some(id.clone());
+                    }
+                    if let Some(session) = self.load_session_raw(realm_id, &id)? {
+                        let active = session.expires_at().as_micros() > now;
+                        let keep = !session.is_revoked()
+                            && match status {
+                                SessionStatusFilter::Active => active,
+                                SessionStatusFilter::Expired => !active,
+                                SessionStatusFilter::All => true,
+                            };
+                        if keep {
+                            walk.sessions.push(session);
+                        }
+                    }
+                    walk.last_walked = Some(id);
+                }
+                after = Some(key);
+            }
+            if short {
+                break;
+            }
+        }
+        Ok(walk)
+    }
+
+    pub(super) fn prefix_keys_after(
+        &self,
+        realm_id: &RealmId,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>, IdentityError> {
+        let end = keys::prefix_end(prefix);
+        let start = after.map_or_else(
+            || prefix.to_vec(),
+            |key| {
+                let mut next = key.to_vec();
+                next.push(0);
+                next
+            },
+        );
+        let mut found = Vec::with_capacity(limit.min(crate::core::MAX_PAGE_LIMIT as usize + 1));
+        self.storage
+            .visit_keys(realm_id, &start, &end, &mut |key| {
+                found.push(key.to_vec());
+                if found.len() >= limit {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+            .map_err(Self::storage_err)?;
+        Ok(found)
+    }
+
+    pub(super) fn live_session_record(
+        &self,
+        realm_id: &RealmId,
+        live_key: &[u8],
+    ) -> Result<Option<Session>, IdentityError> {
+        let Some(record_key) = keys::session_record_key_of_live(live_key) else {
+            return Ok(None);
+        };
+        let Some(bytes) = self
+            .storage
+            .get(realm_id, &record_key)
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(None);
+        };
+        let session = Self::deserialize_session(&bytes)?;
+        Ok((!session.is_revoked()).then_some(session))
+    }
+
+    pub(crate) fn create_derived_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        mfa_proof: crate::identity::MfaProof,
+    ) -> Result<Session, IdentityError> {
+        self.create_session_gated(
+            realm_id,
+            user_id,
+            &SessionContext {
+                mfa_proof,
+                ..SessionContext::default()
+            },
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn create_session_gated(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+        derived: bool,
+    ) -> Result<Session, IdentityError> {
+        self.require_active_realm(realm_id)?;
+
+        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(quotas) = &realm.config().quotas {
+                if let Some(max) = quotas.max_sessions {
+                    let prefix = keys::session_id_scan_prefix();
+                    self.check_resource_quota(realm_id, "sessions", &prefix, max)?;
+                }
+            }
+        }
+
+        if !derived {
+            if !context.mfa_proof.satisfies_mfa_required()
+                && self.effective_mfa_requirement(realm_id, user_id, None)?
+            {
+                return Err(IdentityError::MfaRequired);
+            }
+
+            if !context.mfa_proof.satisfies_webauthn_required() {
+                if let Ok(Some(realm)) = self.get_realm(realm_id) {
+                    if realm.config().webauthn_required.unwrap_or(false) {
+                        return Err(IdentityError::MfaRequired);
+                    }
+                }
+            }
+        }
+
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        match user.status() {
+            UserStatus::Active => {}
+            UserStatus::PendingVerification => return Err(IdentityError::UserNotVerified),
+            UserStatus::Disabled => return Err(IdentityError::Unauthorized),
+        }
+
+        if !derived {
+            match context.mfa_proof {
+                crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
+                crate::identity::MfaProof::None => {
+                    if self.held_second_factors(realm_id, user_id)?.any() {
+                        return Err(IdentityError::MfaRequired);
+                    }
+                }
+                crate::identity::MfaProof::EmailOtp => {
+                    if self
+                        .held_second_factors(realm_id, user_id)?
+                        .any_besides_email_otp()
+                    {
+                        return Err(IdentityError::MfaRequired);
+                    }
+                }
+                crate::identity::MfaProof::PasskeyPossession => {
+                    if self
+                        .held_second_factors(realm_id, user_id)?
+                        .any_besides_webauthn()
+                    {
+                        return Err(IdentityError::MfaRequired);
+                    }
+                }
+            }
+        }
+
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(limit) = realm.config().max_concurrent_sessions {
+                let policy = realm.config().session_over_limit_policy.clone();
+                let lock_key = format!("{}:{}", realm_id.as_uuid(), user_id.as_uuid());
+
+                let user_lock =
+                    advisory_lock::AdvisoryLock::acquire(&self.session_limit_locks, &lock_key);
+                let _guard = user_lock
+                    .lock()
+                    .expect("session_limit_locks user lock poisoned");
+
+                let now = self.clock.now();
+                let page = self.list_sessions_by_user(
+                    realm_id,
+                    user_id,
+                    &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
+                )?;
+                let mut live: Vec<_> = page.items.into_iter().filter(|s| s.is_valid(now)).collect();
+                let active = live.len() as u32;
+
+                if active >= limit {
+                    let (evicted, required) = match &policy {
+                        SessionLimitPolicy::RejectNew => {
+                            let ctx = AuditContext {
+                                actor: Actor::User(user_id.clone()),
+                                metadata: Some(AuditMetadata::of(
+                                    &audit_metadata::SessionLimitReached {
+                                        user_id: user_id.as_uuid().to_string(),
+                                        evicted: 0,
+                                        policy: "reject_new",
+                                        limit,
+                                    },
+                                )),
+                            };
+                            self.record_audit(
+                                realm_id,
+                                Some(&ctx),
+                                AuditAction::SessionLimitEnforced,
+                                "session",
+                                &user_id.as_uuid().to_string(),
+                            )?;
+                            return Err(IdentityError::SessionLimitExceeded { limit, active });
+                        }
+                        SessionLimitPolicy::EvictOldest => {
+                            let to_evict = (active + 1 - limit) as usize;
+                            live.sort_by_key(|s| s.created_at());
+                            let mut evicted = 0u32;
+                            for s in live.iter().take(to_evict) {
+                                match self.revoke_session(realm_id, s.id()) {
+                                    Ok(()) => evicted += 1,
+                                    Err(e) => tracing::error!(
+                                        error = %e,
+                                        session_id = %s.id().as_uuid(),
+                                        user_id = %user_id.as_uuid(),
+                                        "session-limit eviction failed; the new \
+                                         session will be refused rather than \
+                                         admitted over the limit"
+                                    ),
+                                }
+                            }
+                            (evicted, u32::try_from(to_evict).unwrap_or(u32::MAX))
+                        }
+                    };
+
+                    let ctx = AuditContext {
+                        actor: Actor::User(user_id.clone()),
+                        metadata: Some(AuditMetadata::of(&audit_metadata::SessionLimitReached {
+                            user_id: user_id.as_uuid().to_string(),
+                            evicted,
+                            policy: "evict_oldest",
+                            limit,
+                        })),
+                    };
+                    self.record_audit(
+                        realm_id,
+                        Some(&ctx),
+                        AuditAction::SessionLimitEnforced,
+                        "session",
+                        &user_id.as_uuid().to_string(),
+                    )?;
+
+                    if evicted < required {
+                        return Err(IdentityError::SessionLimitExceeded { limit, active });
+                    }
+                }
+            }
+        }
+
+        let (idle_timeout_secs, absolute_timeout_secs, realm_session_ttl_micros) =
+            if let Ok(Some(realm)) = self.get_realm(realm_id) {
+                (
+                    realm.config().idle_timeout_secs,
+                    realm.config().absolute_timeout_secs,
+                    realm.config().session_ttl_micros,
+                )
+            } else {
+                (None, None, None)
+            };
+
+        let session_id = SessionId::new(crate::core::random_secret_uuid());
+        let now = self.clock.now();
+        let ttl_micros = realm_session_ttl_micros
+            .filter(|t| *t > 0)
+            .unwrap_or(self.config.session.ttl_micros);
+        let expires_at = now.add_micros(ttl_micros);
+        let session = Session::new(
+            session_id.clone(),
+            user_id.clone(),
+            now,
+            expires_at,
+            context,
+            idle_timeout_secs,
+            absolute_timeout_secs,
+        );
+
+        let session_bytes = Self::serialize_session(&session)?;
+        let id_key = keys::encode_session_id(session.id());
+        let user_session_key = keys::encode_user_session(user_id, &session_id);
+        let mut session_kvs: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (id_key, session_bytes),
+            (keys::encode_live_session(&session_id), Vec::new()),
+            (user_session_key, Vec::new()),
+        ];
+        session_kvs.extend(Self::session_created_index_puts(&session));
+
+        let session_audit_ctx = AuditContext {
+            actor: Actor::User(user_id.clone()),
+            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+                ip: context.ip_address.as_deref(),
+                ua: context.user_agent_raw.as_deref(),
+            })),
+        };
+        let audit_request = CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: Actor::User(user_id.clone()).label(),
+            action: AuditAction::SessionCreated,
+            resource_type: "session".to_string(),
+            resource_id: session_id.as_uuid().to_string(),
+            metadata: session_audit_ctx.metadata.clone(),
+        };
+
+        let storage_for_enqueue = Arc::clone(&self.storage);
+        let realm_id_for_enqueue = realm_id.clone();
+        let merged = self.audit.with_pending_append(
+            &audit_request,
+            Box::new(move |audit_kvs| {
+                let mut combined = session_kvs;
+                combined.extend_from_slice(audit_kvs);
+                storage_for_enqueue.enqueue_batch(&realm_id_for_enqueue, &combined)
+            }),
+        );
+
+        match merged {
+            Ok(pending) => {
+                let dur = self.storage.await_batch_durable(pending.handle);
+                if dur.is_err() {
+                    (pending.on_failure)();
+                } else {
+                    (pending.on_success)();
+                    if session.is_valid(self.clock.now()) {
+                        self.session_cache_insert(realm_id, &session);
+                    } else {
+                        self.session_cache_invalidate(realm_id, session.id());
+                    }
+                }
+                dur.map_err(Self::storage_err)?;
+            }
+            Err(crate::audit::AuditError::MergedAppendNotSupported) => {
+                let user_session_key = keys::encode_user_session(user_id, &session_id);
+                let mut index = vec![(user_session_key, Vec::new())];
+                index.extend(Self::session_created_index_puts(&session));
+                self.persist_session_with(realm_id, &session, index)?;
+                self.record_audit(
+                    realm_id,
+                    Some(&session_audit_ctx),
+                    AuditAction::SessionCreated,
+                    "session",
+                    &session_id.as_uuid().to_string(),
+                )?;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "audit pre-enqueue failed for SessionCreated (LogOnly); \
+                     falling back to session-only write"
+                );
+                let user_session_key = keys::encode_user_session(user_id, &session_id);
+                let mut index = vec![(user_session_key, Vec::new())];
+                index.extend(Self::session_created_index_puts(&session));
+                self.persist_session_with(realm_id, &session, index)?;
+                let _ = self.audit.append(&audit_request);
+            }
+        }
+
+        Ok(session)
+    }
+}

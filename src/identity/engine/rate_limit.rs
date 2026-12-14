@@ -521,3 +521,19 @@ impl EmbeddedIdentityEngine {
         }
     }
 }
+
+impl EmbeddedIdentityEngine {
+    pub(super) const MFA_MAX_ATTEMPTS: u32 = 5;
+    pub(super) const MFA_LOCKOUT_MICROS: i64 = 5 * 60 * 1_000_000;
+    pub(super) const OTP_LOCK_MAP_PRUNE_THRESHOLD: usize = 1024;
+
+    pub(super) const MAGIC_LINK_MAX_REQUESTS: u32 = 3;
+    pub(super) const MAGIC_LINK_RATE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
+
+    pub(super) const PASSWORD_RESET_MAX_REQUESTS: u32 = 3;
+    pub(super) const PASSWORD_RESET_RATE_WINDOW_MICROS: i64 = 15 * 60 * 1_000_000;
+
+    pub(super) const REGISTRATION_EMAIL_MAX_REQUESTS: u32 = 3;
+    pub(super) const REGISTRATION_IP_MAX_REQUESTS: u32 = 10;
+    pub(super) const REGISTRATION_RATE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
+}

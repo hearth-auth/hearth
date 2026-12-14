@@ -1,3 +1,5 @@
+use super::EmbeddedIdentityEngine;
+
 pub(super) fn hex_encode(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -45,5 +47,12 @@ impl std::fmt::Write for StackKeyBuf {
         self.buf[self.len..end].copy_from_slice(bytes);
         self.len = end;
         Ok(())
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn sha256_hex(data: &[u8]) -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, data);
+        hex_encode(digest.as_ref())
     }
 }

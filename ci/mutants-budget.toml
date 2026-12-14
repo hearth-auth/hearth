@@ -43,13 +43,14 @@
 files = [
     "src/identity/tokens.rs",
     "src/identity/engine/oauth.rs",
-    "src/identity/engine/mod.rs",
     "src/identity/engine/identity_engine.rs",
     "src/identity/engine/token_claims.rs",
+    "src/identity/engine/grant_family.rs",
+    "src/identity/engine/token_validation.rs",
 ]
 re = [
     '^src/identity/(tokens|engine/oauth)\.rs:',
-    '^src/identity/engine/(mod|identity_engine|token_claims)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
+    '^src/identity/engine/(identity_engine|token_claims|grant_family|token_validation)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
 ]
 tests = [
     "tokens",
@@ -84,13 +85,15 @@ files = [
     "src/identity/sessions.rs",
     "src/identity/session_version.rs",
     "src/identity/types/session.rs",
-    "src/identity/engine/mod.rs",
     "src/identity/engine/identity_engine.rs",
     "src/identity/engine/users.rs",
+    "src/identity/engine/sessions.rs",
+    "src/identity/engine/session_versions.rs",
+    "src/identity/engine/token_validation.rs",
 ]
 re = [
     '^src/identity/(sessions|session_version|types/session)\.rs:',
-    '^src/identity/engine/(mod|identity_engine|users)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|get_session_sv|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim|sv_bump_session|bump_user_sessions)( |$)',
+    '^src/identity/engine/(identity_engine|users|sessions|session_versions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|get_session_sv|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim|sv_bump_session|bump_user_sessions)( |$)',
 ]
 tests = [
     "sessions",
