@@ -156,7 +156,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.max_act_chain_depth",
-        "src/identity/engine/mod.rs (act-chain ceiling), src/main.rs",
+        "src/identity/engine/mod.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/main.rs",
     ),
     key(
         "security.outbound_volume_shield.email_hard_cap",
@@ -238,7 +238,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key("security.request_shaper.realm_rps", "src/abuse/shaper.rs"),
     key(
         "security.reserved_slugs",
-        "src/identity/engine/mod.rs (slug reservation)",
+        "src/identity/engine/mod.rs, src/identity/engine/identity_engine.rs (slug reservation)",
     ),
     key(
         "security.slug_cooldown_days",
