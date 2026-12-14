@@ -308,21 +308,10 @@ fn build_user_batch(
     for entry in &webauthn_entries {
         batch.push((entry.key.clone(), entry.value.clone()));
 
-        if let Ok(stored) = serde_json::from_slice::<serde_json::Value>(&entry.value) {
-            let is_discoverable = stored
-                .get("discoverable")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            if is_discoverable {
-                if let Some(cred_id_b64) = stored
-                    .get("credential_id_b64")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    let disc_key = keys::encode_webauthn_discoverable(cred_id_b64);
-                    if let Some(disc_bytes) = storage.get(src_realm_id, &disc_key).unwrap_or(None) {
-                        batch.push((disc_key, disc_bytes));
-                    }
-                }
+        if let Some(cred_id_b64) = discoverable_credential_id(&entry.value) {
+            let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
+            if let Some(disc_bytes) = storage.get(src_realm_id, &disc_key).unwrap_or(None) {
+                batch.push((disc_key, disc_bytes));
             }
         }
     }
@@ -501,29 +490,34 @@ fn delete_source_user(
     let webauthn_end = keys::prefix_end(&webauthn_prefix);
     if let Ok(entries) = storage.scan(src_realm_id, &webauthn_prefix, &webauthn_end) {
         for entry in &entries {
-            if let Ok(stored) = serde_json::from_slice::<serde_json::Value>(&entry.value) {
-                let is_discoverable = stored
-                    .get("discoverable")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                if is_discoverable {
-                    if let Some(cred_id_b64) = stored
-                        .get("credential_id_b64")
-                        .and_then(serde_json::Value::as_str)
-                    {
-                        let disc_key = keys::encode_webauthn_discoverable(cred_id_b64);
-                        if let Err(e) = storage.delete(src_realm_id, &disc_key) {
-                            warn!(
-                                error = %e,
-                                "failed to delete WebAuthn discoverable index entry during move"
-                            );
-                        }
-                    }
+            if let Some(cred_id_b64) = discoverable_credential_id(&entry.value) {
+                let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
+                if let Err(e) = storage.delete(src_realm_id, &disc_key) {
+                    warn!(
+                        error = %e,
+                        "failed to delete WebAuthn discoverable index entry during move"
+                    );
                 }
             }
             if let Err(e) = storage.delete(src_realm_id, &entry.key) {
                 warn!(error = %e, "failed to delete WebAuthn credential during move");
             }
         }
+    }
+}
+#[derive(serde::Deserialize)]
+struct StoredCredentialDiscovery {
+    #[serde(default)]
+    discoverable: bool,
+    #[serde(default)]
+    credential_id_b64: Option<String>,
+}
+
+fn discoverable_credential_id(stored: &[u8]) -> Option<String> {
+    let stored: StoredCredentialDiscovery = serde_json::from_slice(stored).ok()?;
+    if stored.discoverable {
+        stored.credential_id_b64
+    } else {
+        None
     }
 }

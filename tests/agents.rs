@@ -1656,7 +1656,7 @@ async fn agent_revoke_http_kills_a_live_aat() {
                 tools: vec![hearth::identity::AatToolPermission {
                     tool: "send_email".to_string(),
                     actions: vec!["invoke".to_string()],
-                    constraints: serde_json::Value::Null,
+                    constraints: hearth::identity::AatConstraints::Unconstrained,
                 }],
                 scope: vec!["email:send".to_string()],
                 aud: None,

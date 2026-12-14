@@ -1046,7 +1046,9 @@ async fn admin_create_user(
         async move {
             let audit_ctx = AuditContext {
                 actor: Actor::User(admin_actor),
-                metadata: Some(serde_json::json!({"via": "admin_api"})),
+                metadata: Some(crate::audit::AuditMetadata::of(
+                    &serde_json::json!({"via": "admin_api"}),
+                )),
             };
             identity
                 .create_user_attributed(&realm_id, &request, &audit_ctx)
@@ -1157,7 +1159,9 @@ async fn admin_update_user(
     }
     let audit_ctx = AuditContext {
         actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(serde_json::json!({"via": "admin_api"})),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({"via": "admin_api"}),
+        )),
     };
 
     match state
@@ -1276,7 +1280,9 @@ async fn admin_delete_user(
     }
     let audit_ctx = AuditContext {
         actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(serde_json::json!({"via": "admin_api"})),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({"via": "admin_api"}),
+        )),
     };
 
     match state
@@ -1345,7 +1351,9 @@ async fn admin_bulk_users(
                             action: crate::audit::AuditAction::BulkUsersCreated,
                             resource_type: "user".to_string(),
                             resource_id: format!("batch:{}", results.len()),
-                            metadata: Some(serde_json::json!({"via": "admin_api"})),
+                            metadata: Some(crate::audit::AuditMetadata::of(
+                                &serde_json::json!({"via": "admin_api"}),
+                            )),
                         },
                     );
 
@@ -1399,7 +1407,9 @@ async fn admin_bulk_users(
                             action: crate::audit::AuditAction::BulkUsersDisabled,
                             resource_type: "user".to_string(),
                             resource_id: format!("batch:{}", results.len()),
-                            metadata: Some(serde_json::json!({"via": "admin_api"})),
+                            metadata: Some(crate::audit::AuditMetadata::of(
+                                &serde_json::json!({"via": "admin_api"}),
+                            )),
                         },
                     );
 
@@ -1582,7 +1592,9 @@ async fn admin_delete_realm(
                         action: crate::audit::AuditAction::RealmDeleted,
                         resource_type: "realm".to_string(),
                         resource_id: realm_uuid.to_string(),
-                        metadata: Some(serde_json::json!({"via": "admin_api"})),
+                        metadata: Some(crate::audit::AuditMetadata::of(
+                            &serde_json::json!({"via": "admin_api"}),
+                        )),
                     },
                 );
                 StatusCode::NO_CONTENT.into_response()
@@ -1647,10 +1659,10 @@ async fn admin_set_realm_suspended(
     };
     let audit_ctx = AuditContext {
         actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "via": "admin_api",
             "operation": if suspended { "suspend" } else { "unsuspend" },
-        })),
+        }))),
     };
     match state
         .identity
@@ -1797,11 +1809,11 @@ async fn admin_patch_user_required_actions(
                 action: AuditAction::RequiredActionAssigned,
                 resource_type: "user".to_string(),
                 resource_id: uid.as_uuid().to_string(),
-                metadata: Some(serde_json::json!({
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                     "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
                     "admin_id": admin_id,
                     "via": "admin_api",
-                })),
+                }))),
             },
         );
     }
@@ -1814,11 +1826,11 @@ async fn admin_patch_user_required_actions(
                 action: AuditAction::RequiredActionRemoved,
                 resource_type: "user".to_string(),
                 resource_id: uid.as_uuid().to_string(),
-                metadata: Some(serde_json::json!({
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                     "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
                     "admin_id": admin_id,
                     "via": "admin_api",
-                })),
+                }))),
             },
         );
     }
@@ -2101,9 +2113,9 @@ async fn admin_rotate_realm_signing_key(
                     action: crate::audit::AuditAction::RealmUpdated,
                     resource_type: "realm".to_string(),
                     resource_id: realm_id.as_uuid().to_string(),
-                    metadata: Some(
-                        serde_json::json!({"action": "rotate_signing_key", "grace_period_secs": grace_period_secs}),
-                    ),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"action": "rotate_signing_key", "grace_period_secs": grace_period_secs}),
+                    )),
                 },
             );
             (
@@ -2243,7 +2255,9 @@ async fn admin_patch_realm_branding(
                     action: crate::audit::AuditAction::RealmUpdated,
                     resource_type: "realm".to_string(),
                     resource_id: realm_id.as_uuid().to_string(),
-                    metadata: Some(serde_json::json!({"via": "admin_api", "op": "patch_branding"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api", "op": "patch_branding"}),
+                    )),
                 },
             );
             let cfg = updated.config();
@@ -2409,9 +2423,9 @@ async fn admin_put_realm_email_template(
                     action: crate::audit::AuditAction::RealmUpdated,
                     resource_type: "realm".to_string(),
                     resource_id: realm_id.as_uuid().to_string(),
-                    metadata: Some(
-                        serde_json::json!({"via": "admin_api", "op": "put_email_template", "kind": kind}),
-                    ),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api", "op": "put_email_template", "kind": kind}),
+                    )),
                 },
             );
             match updated.config().email_templates.get(&kind) {
@@ -2477,9 +2491,9 @@ async fn admin_delete_realm_email_template(
                     action: crate::audit::AuditAction::RealmUpdated,
                     resource_type: "realm".to_string(),
                     resource_id: realm_id.as_uuid().to_string(),
-                    metadata: Some(
-                        serde_json::json!({"via": "admin_api", "op": "delete_email_template", "kind": kind}),
-                    ),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api", "op": "delete_email_template", "kind": kind}),
+                    )),
                 },
             );
             StatusCode::NO_CONTENT.into_response()
@@ -2547,7 +2561,9 @@ async fn admin_register_client(
                     action: crate::audit::AuditAction::ClientRegistered,
                     resource_type: "client".to_string(),
                     resource_id: client.client_id().as_uuid().to_string(),
-                    metadata: Some(serde_json::json!({"via": "admin_api"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
                 },
             );
             (
@@ -2764,7 +2780,9 @@ async fn admin_update_client(
                     action: crate::audit::AuditAction::ClientUpdated,
                     resource_type: "client".to_string(),
                     resource_id: client_uuid.to_string(),
-                    metadata: Some(serde_json::json!({"via": "admin_api"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
                 },
             );
             (
@@ -2815,7 +2833,9 @@ async fn admin_delete_client(
                     action: crate::audit::AuditAction::ClientDeleted,
                     resource_type: "client".to_string(),
                     resource_id: client_uuid.to_string(),
-                    metadata: Some(serde_json::json!({"via": "admin_api"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
                 },
             );
             StatusCode::NO_CONTENT.into_response()
@@ -4362,7 +4382,7 @@ fn audit_role_change(
         action,
         resource_type: resource_type.to_string(),
         resource_id,
-        metadata: Some(metadata),
+        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
     }) {
         tracing::warn!(error = %e, "role change audit append failed");
     }
@@ -5038,7 +5058,9 @@ async fn admin_backup_create(
                     action: crate::audit::AuditAction::BackupCreated,
                     resource_type: "backup".to_string(),
                     resource_id: filename.clone(),
-                    metadata: params.realm.map(|s| serde_json::json!({"realm_slug": s})),
+                    metadata: params.realm.map(|s| {
+                        crate::audit::AuditMetadata::of(&serde_json::json!({"realm_slug": s}))
+                    }),
                 },
             );
 
@@ -5217,7 +5239,7 @@ async fn admin_backup_restore(
                 action: crate::audit::AuditAction::BackupRestored,
                 resource_type: "backup".to_string(),
                 resource_id: "restore".to_string(),
-                metadata: Some(metadata),
+                metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
             },
         );
     }
@@ -5510,7 +5532,9 @@ async fn admin_revoke_session(
                     action: crate::audit::AuditAction::SessionRevoked,
                     resource_type: "session".to_string(),
                     resource_id: session_id.as_uuid().to_string(),
-                    metadata: Some(serde_json::json!({"via": "admin_api"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
                 },
             );
             (StatusCode::NO_CONTENT, ()).into_response()

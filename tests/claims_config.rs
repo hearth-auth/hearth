@@ -78,9 +78,9 @@ async fn default_profile_emits_roles_for_first_party() {
 
     let claims = resolve_claims_for_target(ClaimTarget::AccessToken, &[], &ctx);
     assert!(
-        claims.contains_key("roles"),
+        claims.contains("roles"),
         "first-party client must get 'roles' claim; got keys: {:?}",
-        claims.keys().collect::<Vec<_>>()
+        claims.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );
 }
 
@@ -148,9 +148,9 @@ async fn default_profile_suppresses_roles_for_third_party() {
 
     let claims = resolve_claims_for_target(ClaimTarget::AccessToken, &[], &ctx);
     assert!(
-        !claims.contains_key("roles"),
+        !claims.contains("roles"),
         "third-party client must NOT get 'roles' claim; got keys: {:?}",
-        claims.keys().collect::<Vec<_>>()
+        claims.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );
 }
 
@@ -235,7 +235,7 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         &ctx_without,
     );
     assert!(
-        !claims_without.contains_key("employee_id"),
+        !claims_without.contains("employee_id"),
         "employee_id must be suppressed without 'admin' in granted_scopes"
     );
 
@@ -252,7 +252,7 @@ async fn required_scopes_gate_uses_granted_not_requested() {
     let const_mapping = ClaimMapping {
         claim: "dept".to_string(),
         source: ClaimSource::Constant {
-            value: serde_json::Value::String("engineering".to_string()),
+            value: hearth::core::ClaimValue::text("engineering"),
         },
         include_in_access_token: true,
         include_in_id_token: false,
@@ -277,7 +277,7 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         &ctx_with2,
     );
     assert!(
-        claims_const_with.contains_key("dept"),
+        claims_const_with.contains("dept"),
         "dept must appear when 'admin' is in granted_scopes"
     );
 
@@ -296,7 +296,7 @@ async fn required_scopes_gate_uses_granted_not_requested() {
         &ctx_const_without,
     );
     assert!(
-        !claims_const_without.contains_key("dept"),
+        !claims_const_without.contains("dept"),
         "dept must be suppressed when 'admin' is absent from granted_scopes"
     );
     let _ = claims_with;
@@ -357,9 +357,7 @@ async fn yaml_override_fallback_to_default_when_gate_fails() {
     let override_mapping = ClaimMapping {
         claim: "groups".to_string(),
         source: ClaimSource::Constant {
-            value: serde_json::Value::Array(vec![serde_json::Value::String(
-                "custom-group".to_string(),
-            )]),
+            value: hearth::core::ClaimValue::texts(["custom-group"]),
         },
         include_in_access_token: true,
         include_in_id_token: false,
@@ -381,8 +379,8 @@ async fn yaml_override_fallback_to_default_when_gate_fails() {
 
     let claims = resolve_claims_for_target(ClaimTarget::AccessToken, &[override_mapping], &ctx);
     let groups_val = claims.get("groups").expect("groups claim must be present");
-    let arr = groups_val.as_array().expect("groups must be array");
-    let group_strings: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+    let group_strings = claims.texts("groups");
+    let group_strings: Vec<&str> = group_strings.iter().map(String::as_str).collect();
     assert!(
         group_strings.contains(&"default-group"),
         "default groups mapping must win when override gate fails; got {groups_val:?}"
@@ -468,8 +466,8 @@ async fn omit_source_suppresses_default_claim() {
 
     let claims = resolve_claims_for_target(ClaimTarget::AccessToken, &[omit_roles], &ctx);
     assert!(
-        !claims.contains_key("roles"),
+        !claims.contains("roles"),
         "Omit override must suppress the default 'roles' claim; got keys: {:?}",
-        claims.keys().collect::<Vec<_>>()
+        claims.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );
 }

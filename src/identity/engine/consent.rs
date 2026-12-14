@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::audit::{Actor, AuditAction, AuditContext};
+use super::audit_metadata;
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::claims_config::released_claim_targets;
 use crate::identity::error::IdentityError;
@@ -222,8 +223,9 @@ impl EmbeddedIdentityEngine {
         self.storage
             .put(realm_id, &keys::encode_consent_key(key), &bytes)
             .map_err(Self::storage_err)?;
-        let mut metadata = consent_row_metadata(key);
-        metadata["granted_via"] = serde_json::json!(grant.via);
+        let metadata = consent_row_metadata(key).with(&audit_metadata::GrantedVia {
+            granted_via: grant.via,
+        });
         self.record_audit(
             realm_id,
             Some(&AuditContext {
@@ -370,11 +372,11 @@ impl EmbeddedIdentityEngine {
                 realm_id,
                 Some(&AuditContext {
                     actor: actor.clone(),
-                    metadata: Some(serde_json::json!({
-                        "client_id": rec.client_id.as_uuid().to_string(),
-                        "target_user": rec.user_id.as_uuid().to_string(),
-                        "context_oid": rec.context_oid.as_ref().map(|o| o.as_uuid().to_string()),
-                        "resource_uri": rec.resource,
+                    metadata: Some(AuditMetadata::of(&audit_metadata::ConsentRevoked {
+                        client_id: rec.client_id.as_uuid().to_string(),
+                        target_user: rec.user_id.as_uuid().to_string(),
+                        context_oid: rec.context_oid.as_ref().map(|o| o.as_uuid().to_string()),
+                        resource_uri: rec.resource.as_deref(),
                     })),
                 }),
                 AuditAction::ClientConsentRevoked,
@@ -413,10 +415,10 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-fn consent_row_metadata(key: &ConsentKey) -> serde_json::Value {
-    serde_json::json!({
-        "client_id": key.client_id.as_uuid().to_string(),
-        "context_oid": key.org_id.as_ref().map(|o| o.as_uuid().to_string()),
-        "resource_uri": key.resource.as_ref().map(crate::core::Uri::as_str),
+fn consent_row_metadata(key: &ConsentKey) -> AuditMetadata {
+    AuditMetadata::of(&audit_metadata::ConsentRow {
+        client_id: key.client_id.as_uuid().to_string(),
+        context_oid: key.org_id.as_ref().map(|o| o.as_uuid().to_string()),
+        resource_uri: key.resource.as_ref().map(crate::core::Uri::as_str),
     })
 }

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use crate::core::{RealmId, Timestamp, UserId};
 
 use super::user::{RequiredAction, UserStatus};
+use crate::identity::totp::StoredMfaState;
+use crate::identity::webauthn::StoredWebAuthnCredential;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CredentialExport {
@@ -17,11 +19,11 @@ pub struct CredentialExport {
 pub enum MfaFactorExport {
     Totp {
         user_id: UserId,
-        state: serde_json::Value,
+        state: StoredMfaState,
     },
     Passkey {
         user_id: UserId,
-        credential: serde_json::Value,
+        credential: StoredWebAuthnCredential,
     },
 }
 

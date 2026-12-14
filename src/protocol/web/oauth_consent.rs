@@ -1023,11 +1023,11 @@ fn audit_consent_event(
         action,
         resource_type: "oauth_client".to_string(),
         resource_id: client_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "via": via,
             "scopes": scopes,
             "client_id": client_id.as_uuid().to_string(),
-        })),
+        }))),
     }) {
         tracing::warn!(error = %e, "consent audit append failed");
     }

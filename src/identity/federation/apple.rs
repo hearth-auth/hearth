@@ -2,12 +2,14 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::core::Timestamp;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::http::{FedHttpRequest, FederationHttpTransport};
-use crate::identity::federation::oidc::{verify_rs256, Jwk, JwksDoc};
+use crate::identity::federation::oidc::{
+    audience_contains, verify_rs256, IdpAudience, Jwk, JwksDoc,
+};
 use crate::identity::federation::types::{
     AppleConfig, ExternalIdentity, IdpConfig, IdpKind, StateBag,
 };
@@ -164,6 +166,21 @@ impl IdpConnector for AppleConnector {
     }
 }
 
+#[derive(Serialize)]
+struct ClientSecretHeader<'a> {
+    alg: &'static str,
+    kid: &'a str,
+}
+
+#[derive(Serialize)]
+struct ClientSecretClaims<'a> {
+    aud: &'static str,
+    exp: i64,
+    iat: i64,
+    iss: &'a str,
+    sub: &'a str,
+}
+
 pub(crate) fn build_client_secret_jwt(
     team_id: &str,
     key_id: &str,
@@ -175,14 +192,17 @@ pub(crate) fn build_client_secret_jwt(
     let key_pair = load_private_key(private_key_pem, &rng)?;
 
     let now = now.as_secs();
-    let header = serde_json::json!({"alg": "ES256", "kid": key_id});
-    let payload = serde_json::json!({
-        "iss": team_id,
-        "iat": now,
-        "exp": now + 300,
-        "aud": "https://appleid.apple.com",
-        "sub": client_id,
-    });
+    let header = ClientSecretHeader {
+        alg: "ES256",
+        kid: key_id,
+    };
+    let payload = ClientSecretClaims {
+        aud: "https://appleid.apple.com",
+        exp: now + 300,
+        iat: now,
+        iss: team_id,
+        sub: client_id,
+    };
     let header_b64 = URL_SAFE_NO_PAD.encode(
         serde_json::to_string(&header)
             .map_err(|_| IdentityError::FederationUpstreamError {
@@ -289,7 +309,7 @@ struct AppleIdTokenClaims {
     iss: String,
     sub: String,
     #[serde(default)]
-    aud: Option<serde_json::Value>,
+    aud: Option<IdpAudience>,
     exp: i64,
     #[serde(default)]
     nbf: Option<i64>,
@@ -303,15 +323,23 @@ struct AppleIdTokenClaims {
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
-    email_verified: Option<serde_json::Value>,
+    email_verified: Option<AppleEmailVerified>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AppleEmailVerified {
+    Flag(bool),
+    Text(String),
+    Other(serde::de::IgnoredAny),
 }
 
 impl AppleIdTokenClaims {
     fn email_verified_as_bool(&self) -> Option<bool> {
         match &self.email_verified {
-            Some(serde_json::Value::Bool(b)) => Some(*b),
-            Some(serde_json::Value::String(s)) => Some(s == "true"),
-            _ => None,
+            Some(AppleEmailVerified::Flag(b)) => Some(*b),
+            Some(AppleEmailVerified::Text(s)) => Some(s == "true"),
+            Some(AppleEmailVerified::Other(_)) | None => None,
         }
     }
 }
@@ -325,11 +353,11 @@ fn verify_apple_claims(
     if claims.iss != cfg.issuer {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
-    if !audience_contains(&claims.aud, &cfg.client_id) {
+    if !audience_contains(claims.aud.as_ref(), &cfg.client_id) {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
     crate::identity::federation::oidc::verify_azp(
-        &claims.aud,
+        claims.aud.as_ref(),
         claims.azp.as_deref(),
         &cfg.client_id,
     )?;
@@ -347,16 +375,6 @@ fn verify_apple_claims(
         _ => return Err(IdentityError::FederationTokenVerificationFailed),
     }
     Ok(())
-}
-
-fn audience_contains(aud: &Option<serde_json::Value>, client_id: &str) -> bool {
-    match aud {
-        Some(serde_json::Value::String(s)) => s == client_id,
-        Some(serde_json::Value::Array(xs)) => xs
-            .iter()
-            .any(|v| v.as_str().map(|s| s == client_id).unwrap_or(false)),
-        _ => false,
-    }
 }
 
 fn extract_name(user_json: Option<&str>) -> (Option<String>, Option<String>) {
@@ -555,6 +573,17 @@ mod tests {
         let exp = payload["exp"].as_i64().expect("exp");
         assert!(exp > iat, "exp must be after iat");
         assert_eq!(exp - iat, 300, "expiry window must be 5 minutes");
+        assert_eq!(
+            String::from_utf8(URL_SAFE_NO_PAD.decode(parts[0]).expect("decode header"))
+                .expect("utf8"),
+            r#"{"alg":"ES256","kid":"KID456"}"#
+        );
+        assert_eq!(
+            String::from_utf8(URL_SAFE_NO_PAD.decode(parts[1]).expect("decode payload"))
+                .expect("utf8"),
+            payload.to_string(),
+            "claims are written in name order, as the json! macro wrote them"
+        );
     }
 
     #[test]
@@ -722,14 +751,14 @@ mod tests {
         AppleIdTokenClaims {
             iss: "https://appleid.apple.com".to_string(),
             sub: "000abc.def123".to_string(),
-            aud: Some(serde_json::Value::String("com.example.app".to_string())),
+            aud: Some(IdpAudience::One("com.example.app".to_string())),
             exp: now + 600,
             nbf: None,
             iat: Some(now),
             azp: None,
             nonce: Some(nonce.to_string()),
             email: Some("alice@privaterelay.appleid.com".to_string()),
-            email_verified: Some(serde_json::Value::Bool(true)),
+            email_verified: Some(AppleEmailVerified::Flag(true)),
         }
     }
 
@@ -761,7 +790,7 @@ mod tests {
         let cfg = sample_apple_config_for_claims();
         let state = sample_state("nnn");
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
-        claims.aud = Some(serde_json::Value::String("other.app".to_string()));
+        claims.aud = Some(IdpAudience::One("other.app".to_string()));
         assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
@@ -803,7 +832,7 @@ mod tests {
             azp: None,
             nonce: None,
             email: None,
-            email_verified: Some(serde_json::Value::String("true".to_string())),
+            email_verified: Some(AppleEmailVerified::Text("true".to_string())),
         };
         assert_eq!(claims.email_verified_as_bool(), Some(true));
     }
@@ -820,7 +849,7 @@ mod tests {
             azp: None,
             nonce: None,
             email: None,
-            email_verified: Some(serde_json::Value::String("false".to_string())),
+            email_verified: Some(AppleEmailVerified::Text("false".to_string())),
         };
         assert_eq!(claims.email_verified_as_bool(), Some(false));
     }

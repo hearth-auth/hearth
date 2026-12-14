@@ -6,7 +6,7 @@ pub mod off_thread;
 pub(crate) mod record;
 mod types;
 
-pub use context::{Actor, AuditContext};
+pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
 pub use error::AuditError;
 pub use types::{

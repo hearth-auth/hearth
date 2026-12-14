@@ -1,3 +1,5 @@
+use serde::Serialize;
+
 use super::http::{HttpRequest, HttpTransport};
 use super::{reject_crlf, ApiKey, EmailError, EmailMessage, EmailSender};
 
@@ -47,17 +49,31 @@ impl<H: HttpTransport> std::fmt::Debug for MailtrapEmailSender<H> {
     }
 }
 
+#[derive(Serialize)]
+struct MailtrapPayload<'a> {
+    from: Address<'a>,
+    html: &'a str,
+    subject: &'a str,
+    text: &'a str,
+    to: [Address<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct Address<'a> {
+    email: &'a str,
+}
+
 impl<H: HttpTransport> EmailSender for MailtrapEmailSender<H> {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         reject_crlf("recipient", &message.to)?;
 
-        let payload = serde_json::json!({
-            "from": { "email": self.from },
-            "to": [{ "email": message.to }],
-            "subject": message.subject,
-            "text": message.text_body,
-            "html": message.html_body,
-        });
+        let payload = MailtrapPayload {
+            from: Address { email: &self.from },
+            html: &message.html_body,
+            subject: &message.subject,
+            text: &message.text_body,
+            to: [Address { email: &message.to }],
+        };
 
         let body = serde_json::to_vec(&payload).map_err(|e| EmailError::InvalidInput {
             reason: format!("failed to serialize Mailtrap payload: {e}"),
@@ -146,6 +162,27 @@ mod tests {
             text_body: "Click here".to_string(),
             html_body: "<p>Click here</p>".to_string(),
         }
+    }
+
+    #[test]
+    fn the_payload_bytes_match_the_provider_json_written_by_hand() {
+        let stub = StubHttpTransport::success();
+        let sender = test_sender(stub);
+        let message = test_message();
+        sender.send(&message).expect("send should succeed");
+
+        let expected = serde_json::json!({
+            "from": { "email": "auth@example.com" },
+            "to": [{ "email": message.to }],
+            "subject": message.subject,
+            "text": message.text_body,
+            "html": message.html_body,
+        });
+        let requests = sender.transport.requests();
+        assert_eq!(
+            String::from_utf8(requests[0].body.clone()).expect("utf8"),
+            expected.to_string()
+        );
     }
 
     #[test]

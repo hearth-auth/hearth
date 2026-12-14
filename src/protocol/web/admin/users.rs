@@ -1928,7 +1928,9 @@ fn audit_session_event(
         action,
         resource_type: "session".to_string(),
         resource_id: target_session_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "via": "ui" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "via": "ui" }),
+        )),
     }) {
         tracing::warn!(error = %e, "session admin audit append failed");
     }
@@ -2411,11 +2413,11 @@ pub async fn admin_user_grant_permission(
                 action: AuditAction::UserPermissionGranted,
                 resource_type: "user".to_string(),
                 resource_id: uid.as_uuid().to_string(),
-                metadata: Some(serde_json::json!({
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                     "via": "ui",
                     "permission": grant.permission.as_str(),
                     "scope": form.scope,
-                })),
+                }))),
             }) {
                 tracing::warn!(error = %e, "permission grant audit append failed");
             }
@@ -2498,11 +2500,11 @@ pub async fn admin_user_revoke_permission(
                 action: AuditAction::UserPermissionRevoked,
                 resource_type: "user".to_string(),
                 resource_id: uid.as_uuid().to_string(),
-                metadata: Some(serde_json::json!({
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                     "via": "ui",
                     "permission": permission.as_str(),
                     "scope": form.scope,
-                })),
+                }))),
             }) {
                 tracing::warn!(error = %e, "permission revoke audit append failed");
             }
@@ -3315,10 +3317,10 @@ pub async fn admin_api_user_required_actions_patch(
             action: AuditAction::RequiredActionAssigned,
             resource_type: "user".to_string(),
             resource_id: uid.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                 "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
                 "admin_id": admin_id,
-            })),
+            }))),
         }) {
             tracing::warn!(error = %e, "required_action_assigned audit append failed");
         }
@@ -3330,10 +3332,10 @@ pub async fn admin_api_user_required_actions_patch(
             action: AuditAction::RequiredActionRemoved,
             resource_type: "user".to_string(),
             resource_id: uid.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                 "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
                 "admin_id": admin_id,
-            })),
+            }))),
         }) {
             tracing::warn!(error = %e, "required_action_removed audit append failed");
         }

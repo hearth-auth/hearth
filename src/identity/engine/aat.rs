@@ -1,8 +1,8 @@
 use crate::audit::AuditAction;
-use crate::core::RealmId;
+use crate::core::{CustomClaims, RealmId};
 use crate::identity::tokens::verify_jwt_typed;
 use crate::identity::types::{
-    AatClaims, AatResponse, AatToolPermission, DeriveAatRequest, IssueAatRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, DeriveAatRequest, IssueAatRequest,
 };
 
 use crate::identity::{keys, IdentityEngine, IdentityError};
@@ -280,8 +280,8 @@ fn require_active_subject_agent(
     }
 }
 
-fn validate_constraint_type(v: &serde_json::Value) -> Result<(), IdentityError> {
-    if !v.is_null() && !v.is_object() {
+fn validate_constraint_type(constraints: &AatConstraints) -> Result<(), IdentityError> {
+    if let AatConstraints::NotAnObject(_) = constraints {
         return Err(IdentityError::AatScopeEscalation);
     }
     Ok(())
@@ -306,26 +306,27 @@ fn validate_tools_subset(
         validate_constraint_type(&child_perm.constraints)?;
         validate_constraint_type(&parent_perm.constraints)?;
 
-        if let serde_json::Value::Object(parent_obj) = &parent_perm.constraints {
-            let no_constraints = serde_json::Map::new();
-            let child_obj = match &child_perm.constraints {
-                serde_json::Value::Object(child_obj) => child_obj,
+        if let AatConstraints::Limits(parent_limits) = &parent_perm.constraints {
+            let no_constraints = CustomClaims::new();
+            let child_limits = match &child_perm.constraints {
+                AatConstraints::Limits(child_limits) => child_limits,
                 _ => &no_constraints,
             };
-            if child_obj.keys().any(|k| !parent_obj.contains_key(k)) {
+            if child_limits
+                .iter()
+                .any(|(name, _)| !parent_limits.contains(name))
+            {
                 return Err(IdentityError::AatScopeEscalation);
             }
-            for (k, parent_val) in parent_obj {
-                let child_val = child_obj.get(k).ok_or(IdentityError::AatScopeEscalation)?;
-                if let (Some(cv), Some(pv)) = (child_val.as_f64(), parent_val.as_f64()) {
-                    if cv > pv {
-                        return Err(IdentityError::AatScopeEscalation);
-                    }
-                } else if child_val != parent_val {
+            for (name, parent_limit) in parent_limits.iter() {
+                let child_limit = child_limits
+                    .get(name)
+                    .ok_or(IdentityError::AatScopeEscalation)?;
+                if !child_limit.is_within(parent_limit) {
                     return Err(IdentityError::AatScopeEscalation);
                 }
             }
-        } else if !child_perm.constraints.is_null() {
+        } else if !child_perm.constraints.is_unconstrained() {
             return Err(IdentityError::AatScopeEscalation);
         }
     }

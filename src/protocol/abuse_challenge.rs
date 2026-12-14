@@ -65,7 +65,7 @@ pub(crate) fn audit_challenge(
             action: AuditAction::AbuseDetected,
             resource_type: "credential".to_string(),
             resource_id: "unknown".to_string(),
-            metadata: Some(metadata),
+            metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
         },
     );
 }

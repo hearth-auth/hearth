@@ -103,7 +103,7 @@ async fn invoke_tool(
                     action: AuditAction::AgentToolInvocation,
                     resource_type: "tool".to_string(),
                     resource_id: format!("{}.{}", body.tool, body.action),
-                    metadata: Some(serde_json::json!({
+                    metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                         "actor": actor,
                         "on_behalf_of": claims.act.as_ref().map(|_| claims.sub.as_str()),
                         "delegation_chain": crate::identity::tokens::delegation_chain(
@@ -113,7 +113,7 @@ async fn invoke_tool(
                         "tool": body.tool,
                         "token_jti": claims.jti,
                         "dpop_jkt": claims.cnf.as_ref().map(|c| c.jkt.as_str()),
-                    })),
+                    }))),
                 },
             );
             (

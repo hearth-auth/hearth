@@ -252,7 +252,7 @@ async fn gates_run_on_granted_scopes_only() {
     let claims = decode_claims_unverified(&access).expect("decode");
     assert_eq!(scope_of(&access), vec!["openid"]);
     assert!(
-        !claims.custom.contains_key("docs_flag"),
+        !claims.custom.contains("docs_flag"),
         "a gate on a scope that was not granted does not pass"
     );
     assert!(

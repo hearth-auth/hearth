@@ -52,7 +52,7 @@ fn tool(name: &str, actions: &[&str]) -> AatToolPermission {
     AatToolPermission {
         tool: name.to_string(),
         actions: actions.iter().copied().map(str::to_string).collect(),
-        constraints: serde_json::Value::Null,
+        constraints: hearth::identity::AatConstraints::Unconstrained,
     }
 }
 
@@ -64,7 +64,7 @@ fn tool_with_constraints(
     AatToolPermission {
         tool: name.to_string(),
         actions: actions.iter().copied().map(str::to_string).collect(),
-        constraints,
+        constraints: serde_json::from_value(constraints).expect("constraints"),
     }
 }
 

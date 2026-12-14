@@ -155,7 +155,9 @@ fn audit(
             action,
             resource_type: "organization".to_string(),
             resource_id: org_id.as_uuid().to_string(),
-            metadata: Some(json!({"via": "scim", "external_id": external_id})),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &json!({"via": "scim", "external_id": external_id}),
+            )),
         },
     );
 }

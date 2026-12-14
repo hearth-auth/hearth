@@ -1,3 +1,5 @@
+use serde::Serialize;
+
 use super::http::{HttpRequest, HttpTransport};
 use super::{reject_crlf, ApiKey, EmailError, EmailMessage, EmailSender};
 
@@ -28,21 +30,52 @@ impl<H: HttpTransport> std::fmt::Debug for SendgridEmailSender<H> {
     }
 }
 
+#[derive(Serialize)]
+struct SendgridPayload<'a> {
+    content: [Content<'a>; 2],
+    from: Address<'a>,
+    personalizations: [Personalization<'a>; 1],
+    subject: &'a str,
+}
+
+#[derive(Serialize)]
+struct Content<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    value: &'a str,
+}
+
+#[derive(Serialize)]
+struct Personalization<'a> {
+    to: [Address<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct Address<'a> {
+    email: &'a str,
+}
+
 impl<H: HttpTransport> EmailSender for SendgridEmailSender<H> {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         reject_crlf("recipient", &message.to)?;
 
-        let payload = serde_json::json!({
-            "personalizations": [{
-                "to": [{ "email": message.to }]
+        let payload = SendgridPayload {
+            content: [
+                Content {
+                    kind: "text/plain",
+                    value: &message.text_body,
+                },
+                Content {
+                    kind: "text/html",
+                    value: &message.html_body,
+                },
+            ],
+            from: Address { email: &self.from },
+            personalizations: [Personalization {
+                to: [Address { email: &message.to }],
             }],
-            "from": { "email": self.from },
-            "subject": message.subject,
-            "content": [
-                { "type": "text/plain", "value": message.text_body },
-                { "type": "text/html", "value": message.html_body }
-            ]
-        });
+            subject: &message.subject,
+        };
 
         let body = serde_json::to_vec(&payload).map_err(|e| EmailError::InvalidInput {
             reason: format!("failed to serialize SendGrid payload: {e}"),
@@ -121,6 +154,29 @@ mod tests {
             text_body: "Click here".to_string(),
             html_body: "<p>Click here</p>".to_string(),
         }
+    }
+
+    #[test]
+    fn the_payload_bytes_match_the_provider_json_written_by_hand() {
+        let stub = StubHttpTransport::success();
+        let sender = test_sender(stub);
+        let message = test_message();
+        sender.send(&message).expect("send should succeed");
+
+        let expected = serde_json::json!({
+            "personalizations": [{ "to": [{ "email": message.to }] }],
+            "from": { "email": "auth@example.com" },
+            "subject": message.subject,
+            "content": [
+                { "type": "text/plain", "value": message.text_body },
+                { "type": "text/html", "value": message.html_body }
+            ]
+        });
+        let requests = sender.transport.requests();
+        assert_eq!(
+            String::from_utf8(requests[0].body.clone()).expect("utf8"),
+            expected.to_string()
+        );
     }
 
     #[test]

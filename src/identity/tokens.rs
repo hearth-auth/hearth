@@ -3,12 +3,12 @@ use base64::Engine as _;
 use ring::rand::SystemRandom;
 use ring::signature::{self, Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
 use crate::core::Timestamp;
 use crate::core::Uri;
+use crate::core::{ClaimValue, CustomClaims};
 use crate::identity::error::IdentityError;
 
 const JWT_ALGORITHM: &str = "EdDSA";
@@ -211,25 +211,20 @@ pub struct TokenClaims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<ActClaim>,
     #[serde(default, flatten)]
-    pub custom: BTreeMap<String, serde_json::Value>,
+    pub custom: CustomClaims,
 }
 
 pub const CLIENT_ID_CLAIM: &str = "client_id";
 
 impl TokenClaims {
     pub fn client_id(&self) -> Option<&str> {
-        self.custom
-            .get(CLIENT_ID_CLAIM)
-            .and_then(serde_json::Value::as_str)
+        self.custom.text(CLIENT_ID_CLAIM)
     }
 
-    pub(crate) fn insert_client_id(
-        custom: &mut BTreeMap<String, serde_json::Value>,
-        client_id: &crate::core::ClientId,
-    ) {
+    pub(crate) fn insert_client_id(custom: &mut CustomClaims, client_id: &crate::core::ClientId) {
         custom.insert(
-            CLIENT_ID_CLAIM.to_string(),
-            serde_json::Value::String(issued_client_id(client_id)),
+            CLIENT_ID_CLAIM,
+            ClaimValue::text(issued_client_id(client_id)),
         );
     }
 }
@@ -597,7 +592,7 @@ impl SigningKey {
             act: None,
             amr: Vec::new(),
             sv: None,
-            custom: BTreeMap::new(),
+            custom: CustomClaims::new(),
         };
 
         let access_token = self.issue_token(&access_claims)?;
@@ -623,7 +618,7 @@ pub struct IssueTokenRequest<'a> {
     pub groups: &'a [String],
     pub org_slug: Option<&'a str>,
     pub permissions: &'a [String],
-    pub custom: BTreeMap<String, serde_json::Value>,
+    pub custom: CustomClaims,
     pub resource: Option<&'a Uri>,
     pub dpop_jkt: Option<String>,
     pub sv: Option<u64>,
@@ -736,8 +731,17 @@ pub struct LogoutTokenClaims {
     pub jti: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
-    pub events: std::collections::BTreeMap<String, serde_json::Value>,
+    pub events: LogoutEvents,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogoutEvents {
+    #[serde(rename = "http://schemas.openid.net/event/backchannel-logout")]
+    pub backchannel_logout: BackchannelLogoutEvent,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackchannelLogoutEvent {}
 
 impl LogoutTokenClaims {
     pub fn new(
@@ -748,11 +752,6 @@ impl LogoutTokenClaims {
         jti: String,
         iat: i64,
     ) -> Self {
-        let mut events = std::collections::BTreeMap::new();
-        events.insert(
-            "http://schemas.openid.net/event/backchannel-logout".to_string(),
-            serde_json::json!({}),
-        );
         Self {
             iss,
             sub: Some(sub),
@@ -760,7 +759,7 @@ impl LogoutTokenClaims {
             iat,
             jti,
             sid: Some(sid),
-            events,
+            events: LogoutEvents::default(),
         }
     }
 }
@@ -1203,6 +1202,36 @@ mod tests {
     use super::*;
     use crate::core::{Clock, SystemClock, Timestamp};
 
+    #[test]
+    fn a_logout_token_carries_the_backchannel_logout_event_as_an_empty_object() {
+        let claims = LogoutTokenClaims::new(
+            "https://issuer".to_string(),
+            "user".to_string(),
+            Audience::Single("client".to_string()),
+            "sid".to_string(),
+            "jti".to_string(),
+            7,
+        );
+        let json = serde_json::to_string(&claims.events).expect("serialize");
+        assert_eq!(
+            json,
+            r#"{"http://schemas.openid.net/event/backchannel-logout":{}}"#
+        );
+    }
+
+    #[test]
+    fn token_claims_keep_unknown_claims_and_read_the_client_id() {
+        let json = r#"{"sub":"u","iss":"i","aud":"hearth","exp":2,"iat":1,"sid":"s","tid":"t","token_type":"access","client_id":"c-1","tier":"gold"}"#;
+        let claims: TokenClaims = serde_json::from_str(json).expect("parse");
+        assert_eq!(claims.client_id(), Some("c-1"));
+        assert_eq!(claims.custom.text("tier"), Some("gold"));
+        let out: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&claims).expect("serialize"))
+                .expect("reparse");
+        assert_eq!(out["tier"], "gold");
+        assert_eq!(out["client_id"], "c-1");
+    }
+
     fn test_signing_key() -> SigningKey {
         SigningKey::generate().expect("key generation should succeed")
     }
@@ -1229,7 +1258,7 @@ mod tests {
             groups: Vec::new(),
             org_groups: Vec::new(),
             permissions: Vec::new(),
-            custom: BTreeMap::new(),
+            custom: CustomClaims::new(),
             act: None,
             amr: Vec::new(),
             sv: None,
@@ -1367,7 +1396,7 @@ mod tests {
                 groups: &[],
                 org_slug: None,
                 permissions: &[],
-                custom: BTreeMap::new(),
+                custom: CustomClaims::new(),
                 resource: None,
                 dpop_jkt: None,
                 sv: None,
@@ -1406,7 +1435,7 @@ mod tests {
                 groups: &[],
                 org_slug: None,
                 permissions: &[],
-                custom: BTreeMap::new(),
+                custom: CustomClaims::new(),
                 resource: None,
                 dpop_jkt: None,
                 sv: None,
@@ -1833,7 +1862,7 @@ mod tests {
                 groups: &[],
                 org_slug: None,
                 permissions: &[],
-                custom: BTreeMap::new(),
+                custom: CustomClaims::new(),
                 resource: None,
                 dpop_jkt: None,
                 sv: None,
@@ -1866,7 +1895,7 @@ mod tests {
                 groups: &[],
                 org_slug: None,
                 permissions: &[],
-                custom: BTreeMap::new(),
+                custom: CustomClaims::new(),
                 resource: None,
                 dpop_jkt: None,
                 sv: None,

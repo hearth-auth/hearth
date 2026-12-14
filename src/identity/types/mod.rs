@@ -1,3 +1,4 @@
+pub mod approval;
 pub mod credential;
 pub mod org;
 pub mod realm;
@@ -6,6 +7,7 @@ pub mod session;
 pub mod token;
 pub mod user;
 
+pub use approval::*;
 pub use credential::*;
 pub use org::*;
 pub use realm::*;

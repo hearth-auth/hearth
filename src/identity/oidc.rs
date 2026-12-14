@@ -1203,14 +1203,14 @@ pub struct UserInfoResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, flatten)]
-    pub custom: std::collections::BTreeMap<String, serde_json::Value>,
+    pub custom: crate::core::CustomClaims,
 }
 
 pub fn fuzz_parse_token_exchange(data: &[u8]) {
     use crate::identity::types::canonicalize_scopes;
     use crate::identity::validation::{validate_redirect_uri, validate_scope_tokens};
 
-    let _ = serde_json::from_slice::<serde_json::Value>(data);
+    let _ = serde_json::from_slice::<serde::de::IgnoredAny>(data);
 
     let input = String::from_utf8_lossy(data);
     let _ = serde_json::from_str::<OidcDiscoveryDocument>(&input);
@@ -1223,16 +1223,25 @@ pub fn fuzz_parse_token_exchange(data: &[u8]) {
 
     let _ = validate_redirect_uri(&input);
 
-    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&input) {
-        if let Some(serde_json::Value::String(s)) = map.get("redirect_uri") {
+    #[derive(Deserialize)]
+    struct TokenExchangeFields {
+        #[serde(default)]
+        redirect_uri: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        code_verifier: Option<String>,
+    }
+    if let Ok(fields) = serde_json::from_str::<TokenExchangeFields>(&input) {
+        if let Some(s) = &fields.redirect_uri {
             let _ = validate_redirect_uri(s);
         }
-        if let Some(serde_json::Value::String(s)) = map.get("scope") {
+        if let Some(s) = &fields.scope {
             let _ = validate_scope_tokens(s);
             let tokens: Vec<String> = s.split_whitespace().map(String::from).collect();
             let _ = canonicalize_scopes(tokens);
         }
-        if let Some(serde_json::Value::String(v)) = map.get("code_verifier") {
+        if let Some(v) = &fields.code_verifier {
             let _ = v.len() > 128;
             let _ = v.len() < 43;
         }

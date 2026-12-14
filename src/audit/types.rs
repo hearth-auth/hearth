@@ -665,7 +665,7 @@ pub struct CreateAuditEvent {
     pub action: AuditAction,
     pub resource_type: String,
     pub resource_id: String,
-    pub metadata: Option<serde_json::Value>,
+    pub metadata: Option<crate::audit::AuditMetadata>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

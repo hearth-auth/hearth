@@ -172,6 +172,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - Hot path MUST NOT log at `info` or above in steady state.
 - MUST NOT log passwords, tokens, keys, or PII.
 - Entity IDs are newtypes: `UserId(Uuid)`, `RealmId(Uuid)`, etc. No `Deref` — use `.as_uuid()`.
+- JSON has a type. In the paths listed in `structure/json-value.paths`, `serde_json::Value`, `Map`, `json!`, `to_value` and `from_value` are refused (`make structure-check`): derive `Serialize`/`Deserialize` for JSON of a known shape, use `CustomClaims`/`ClaimValue` (`src/core/claims.rs`) for claims an operator, webhook or caller chooses, and `AuditMetadata::of(&struct)` (`src/audit/context.rs`) for audit metadata.
 - Sensitive data (passwords, tokens, keys) wraps in `Zeroize`-on-drop types; MUST NOT implement `Debug`/`Display`/`Serialize` revealing contents.
 
 ### Error Handling

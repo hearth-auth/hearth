@@ -273,7 +273,9 @@ fn audit_password_changed(
         action: AuditAction::CredentialChanged,
         resource_type: "user".to_string(),
         resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "via": "ui" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "via": "ui" }),
+        )),
     })?;
     Ok(())
 }
@@ -810,7 +812,9 @@ fn audit_mfa_event(
         action: AuditAction::CredentialChanged,
         resource_type: "user".to_string(),
         resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "via": "ui", "op": op })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "via": "ui", "op": op }),
+        )),
     })?;
     Ok(())
 }
@@ -1424,7 +1428,7 @@ fn audit_self_session_revoke(
         action: AuditAction::SessionRevoked,
         resource_type: "session".to_string(),
         resource_id: target.as_uuid().to_string(),
-        metadata: Some(metadata),
+        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
     }) {
         tracing::warn!(error = %e, "self session revoke audit append failed");
     }

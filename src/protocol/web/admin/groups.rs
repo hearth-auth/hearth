@@ -1154,11 +1154,11 @@ fn audit_group_role_event(
         action,
         resource_type: "group".to_string(),
         resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "via": "ui",
             "subject_type": "group",
             "role": role,
-        })),
+        }))),
     }) {
         tracing::warn!(error = %e, "group role audit append failed");
     }
@@ -1188,7 +1188,7 @@ fn audit_group_event(
         action,
         resource_type: "group".to_string(),
         resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(metadata),
+        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
     }) {
         tracing::warn!(error = %e, "group admin audit append failed");
     }

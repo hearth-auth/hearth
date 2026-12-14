@@ -454,7 +454,7 @@ fn member_audit_event(change: &MembershipAudit) -> CreateAuditEvent {
         action,
         resource_type: "cluster_member".to_string(),
         resource_id: node_id.to_string(),
-        metadata: Some(metadata),
+        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
     }
 }
 
@@ -718,7 +718,10 @@ mod tests {
             assert_eq!(got.action, action);
             assert_eq!(got.resource_type, "cluster_member");
             assert_eq!(got.resource_id, resource_id);
-            assert_eq!(got.metadata, Some(metadata));
+            assert_eq!(
+                got.metadata,
+                Some(crate::audit::AuditMetadata::of(&metadata))
+            );
         }
     }
 
@@ -739,12 +742,12 @@ mod tests {
         assert_eq!(event.resource_id, "2");
         assert_eq!(
             event.metadata,
-            Some(json!({
+            Some(crate::audit::AuditMetadata::of(&json!({
                 "node_id": 2,
                 "new_node_id": 4,
                 "log_index": 21,
                 "voters": [1, 3, 4],
-            }))
+            })))
         );
     }
 

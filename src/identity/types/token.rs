@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::core::{
-    AgentCredentialId, AgentId, ClientId, OrganizationId, RealmId, ResourceServerId, Timestamp,
-    UserId, WebhookId,
+    AgentCredentialId, AgentId, ClaimValue, ClientId, CustomClaims, OrganizationId, RealmId,
+    ResourceServerId, Timestamp, UserId, WebhookId,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -656,31 +656,6 @@ pub enum ApprovalRequestStatus {
 }
 
 #[derive(Clone, Debug)]
-pub struct CreateApprovalRequestInput {
-    pub agent_id: AgentId,
-    pub tool: String,
-    pub action: String,
-    pub context: serde_json::Value,
-    pub delegation_chain: Vec<String>,
-    pub expires_in_secs: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ApprovalRequest {
-    pub request_id: String,
-    pub agent_id: AgentId,
-    pub tool: String,
-    pub action: String,
-    pub context: serde_json::Value,
-    pub delegation_chain: Vec<String>,
-    pub status: ApprovalRequestStatus,
-    pub requested_at: Timestamp,
-    pub expires_at: Timestamp,
-    pub resolved_at: Option<Timestamp>,
-    pub denial_reason: Option<String>,
-}
-
-#[derive(Clone, Debug)]
 pub struct CapabilityTokenInfo {
     pub token: String,
     pub expires_in_secs: i64,
@@ -697,8 +672,24 @@ pub struct ApprovalRequestResponse {
 pub struct AatToolPermission {
     pub tool: String,
     pub actions: Vec<String>,
-    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    pub constraints: serde_json::Value,
+    #[serde(default, skip_serializing_if = "AatConstraints::is_unconstrained")]
+    pub constraints: AatConstraints,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum AatConstraints {
+    #[default]
+    Unconstrained,
+    Limits(CustomClaims),
+    NotAnObject(ClaimValue),
+}
+
+impl AatConstraints {
+    #[must_use]
+    pub fn is_unconstrained(&self) -> bool {
+        matches!(self, Self::Unconstrained)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -756,7 +747,7 @@ pub struct TransactionTokenClaims {
     pub iat: i64,
     pub txn: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub act: Option<serde_json::Value>,
+    pub act: Option<ClaimValue>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -765,7 +756,7 @@ pub struct CreateTransactionTokenRequest {
     pub requesting_agent_id: AgentId,
     pub target_agent_id: AgentId,
     pub txn_id: String,
-    pub delegation_context: Option<serde_json::Value>,
+    pub delegation_context: Option<ClaimValue>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -810,16 +801,65 @@ pub struct RegisterSpiffeIdRequest {
     pub trust_bundle_pem: Option<String>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct ApprovalWebhookPayload {
-    pub delivery_id: String,
-    pub request_id: String,
-    pub agent_id: String,
-    pub tool: String,
-    pub action: String,
-    pub context: serde_json::Value,
-    pub delegation_chain: Vec<String>,
-    pub approve_url: String,
-    pub deny_url: String,
-    pub expires_at_secs: i64,
+#[cfg(test)]
+mod tests {
+    use super::{AatConstraints, AatToolPermission, TransactionTokenClaims};
+
+    fn tool(json: &str) -> AatToolPermission {
+        serde_json::from_str(json).expect("tool permission")
+    }
+
+    #[test]
+    fn a_tool_permission_without_constraints_is_unconstrained_and_writes_none() {
+        for json in [
+            r#"{"tool":"fs","actions":["read"]}"#,
+            r#"{"tool":"fs","actions":["read"],"constraints":null}"#,
+        ] {
+            let permission = tool(json);
+            assert_eq!(permission.constraints, AatConstraints::Unconstrained);
+            assert_eq!(
+                serde_json::to_string(&permission).expect("serialize"),
+                r#"{"tool":"fs","actions":["read"]}"#
+            );
+        }
+    }
+
+    #[test]
+    fn an_object_constraint_is_a_set_of_limits_that_round_trips() {
+        let json = r#"{"tool":"fs","actions":["read"],"constraints":{"folder":"inbox","max_results":100}}"#;
+        let permission = tool(json);
+        let AatConstraints::Limits(limits) = &permission.constraints else {
+            panic!("expected limits, got {:?}", permission.constraints);
+        };
+        assert_eq!(limits.text("folder"), Some("inbox"));
+        assert_eq!(serde_json::to_string(&permission).expect("serialize"), json);
+    }
+
+    #[test]
+    fn an_empty_object_constraint_is_an_empty_set_of_limits() {
+        let json = r#"{"tool":"fs","actions":["read"],"constraints":{}}"#;
+        let permission = tool(json);
+        assert!(matches!(&permission.constraints, AatConstraints::Limits(l) if l.is_empty()));
+        assert_eq!(serde_json::to_string(&permission).expect("serialize"), json);
+    }
+
+    #[test]
+    fn a_constraint_that_is_not_an_object_is_kept_for_the_engine_to_refuse() {
+        for constraint in [r#""basic""#, r#"["read","write"]"#, "5", "true"] {
+            let json = format!(r#"{{"tool":"fs","actions":["read"],"constraints":{constraint}}}"#);
+            let permission = tool(&json);
+            assert!(
+                matches!(permission.constraints, AatConstraints::NotAnObject(_)),
+                "{constraint} must parse as NotAnObject"
+            );
+            assert_eq!(serde_json::to_string(&permission).expect("serialize"), json);
+        }
+    }
+
+    #[test]
+    fn a_transaction_token_carries_the_caller_chosen_act_claim_unchanged() {
+        let json = r#"{"jti":"j","iss":"i","sub":"s","aud":"a","exp":2,"iat":1,"txn":"t","act":{"sub":"agent","chain":[1,{"x":null}]}}"#;
+        let claims: TransactionTokenClaims = serde_json::from_str(json).expect("parse");
+        assert_eq!(serde_json::to_string(&claims).expect("serialize"), json);
+    }
 }

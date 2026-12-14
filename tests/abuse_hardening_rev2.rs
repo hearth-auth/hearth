@@ -90,7 +90,9 @@ fn make_id_token_claims(
     use hearth::identity::federation::IdTokenClaims;
     IdTokenClaims {
         iss: iss.to_string(),
-        aud: Some(serde_json::Value::String(aud.to_string())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            aud.to_string(),
+        )),
         azp: None,
         sub: "u1".to_string(),
         exp,

@@ -747,10 +747,10 @@ pub async fn verify_email_page(
             action: AuditAction::RequiredActionAutoCleared,
             resource_type: "user".to_string(),
             resource_id: user_id.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                 "action_type": "VERIFY_EMAIL",
                 "reason": "email_already_verified"
-            })),
+            }))),
         }) {
             tracing::warn!(error = %e, "verify_email_page: auto-clear audit append failed");
         }
@@ -929,7 +929,9 @@ pub async fn verify_email_confirm_submit(
                     action: AuditAction::RequiredActionCompleted,
                     resource_type: "user".to_string(),
                     resource_id: user_id.as_uuid().to_string(),
-                    metadata: Some(serde_json::json!({ "action_type": "VERIFY_EMAIL" })),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({ "action_type": "VERIFY_EMAIL" }),
+                    )),
                 }) {
                     tracing::warn!(error = %e, "verify_email_confirm: audit append failed");
                 }
@@ -1080,10 +1082,10 @@ async fn skip_satisfied_action(
         action: AuditAction::RequiredActionAutoCleared,
         resource_type: "user".to_string(),
         resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "action_type": crate::protocol::convert::identity::required_action_to_wire(action),
             "reason": reason,
-        })),
+        }))),
     }) {
         tracing::warn!(error = %e, "skip_satisfied_action: audit append failed");
     }
@@ -1277,7 +1279,9 @@ pub async fn update_password_submit(
         action: AuditAction::RequiredActionCompleted,
         resource_type: "user".to_string(),
         resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "action_type": "UPDATE_PASSWORD" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "action_type": "UPDATE_PASSWORD" }),
+        )),
     }) {
         tracing::warn!(error = %e, "update_password_submit: audit append failed");
     }
@@ -1674,7 +1678,9 @@ pub async fn enroll_email_otp_verify_submit(
         action: AuditAction::RequiredActionCompleted,
         resource_type: "user".to_string(),
         resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "action_type": "ENROLL_EMAIL_OTP" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "action_type": "ENROLL_EMAIL_OTP" }),
+        )),
     }) {
         tracing::warn!(error = %e, "enroll_email_otp_verify_submit: audit append failed");
     }
@@ -2108,7 +2114,9 @@ pub async fn enroll_mfa_submit(
         action: AuditAction::RequiredActionCompleted,
         resource_type: "user".to_string(),
         resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "action_type": "ENROLL_MFA" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "action_type": "ENROLL_MFA" }),
+        )),
     }) {
         tracing::warn!(error = %e, "enroll_mfa_submit: audit append failed");
     }

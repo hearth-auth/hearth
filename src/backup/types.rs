@@ -107,23 +107,6 @@ impl BackupManifest {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data")]
-pub enum BackupRecord {
-    Realm(serde_json::Value),
-    User(serde_json::Value),
-    Credential(serde_json::Value),
-    Client(serde_json::Value),
-    Role(serde_json::Value),
-    Permission(serde_json::Value),
-    Group(serde_json::Value),
-    Assignment(serde_json::Value),
-    Organization(serde_json::Value),
-    Scope(serde_json::Value),
-    SigningKey(serde_json::Value),
-    AuditEvent(serde_json::Value),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,13 +205,5 @@ mod tests {
             Some("AAEC"),
             "signature field must survive serde round-trip"
         );
-    }
-
-    #[test]
-    fn backup_record_serde_roundtrip() {
-        let record = BackupRecord::User(serde_json::json!({"id": "user_abc", "email": "a@b.com"}));
-        let json = serde_json::to_string(&record).expect("serialize");
-        let deserialized: BackupRecord = serde_json::from_str(&json).expect("deserialize");
-        assert!(matches!(deserialized, BackupRecord::User(_)));
     }
 }

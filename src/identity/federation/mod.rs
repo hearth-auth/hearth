@@ -18,7 +18,8 @@ pub use http::{
 };
 pub use oidc::{
     fuzz_parse_id_token_claims, verify_id_token_claims, verify_iss_param, verify_rs256,
-    DiscoveryDocument, GenericOidcConnector, IdTokenClaims, Jwk, JwksDoc,
+    AudienceEntry, DiscoveryDocument, GenericOidcConnector, IdTokenClaims, IdpAudience, Jwk,
+    JwksDoc,
 };
 pub use presets::{lookup as preset_lookup, Preset};
 pub use service::{FederationOutcome, FederationService};

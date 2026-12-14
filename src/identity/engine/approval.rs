@@ -1,5 +1,5 @@
 use crate::audit::AuditAction;
-use crate::core::AgentId;
+use crate::core::{AgentId, ClaimValue, CustomClaims};
 use crate::identity::approval_notifier;
 use crate::identity::types::{
     ApprovalRequest, ApprovalRequestResponse, ApprovalRequestStatus, ApprovalWebhookPayload,
@@ -14,6 +14,11 @@ use crate::core::RealmId;
 const DEFAULT_CAPABILITY_TTL_SECS: i64 = 300;
 const MAX_CAPABILITY_TTL_SECS: i64 = 3600;
 const DEFAULT_APPROVAL_EXPIRY_SECS: i64 = 3600;
+
+#[derive(serde::Serialize)]
+struct ApprovalOutboxEntry<'a> {
+    request_id: &'a str,
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn create_approval_request_inner(
@@ -55,8 +60,10 @@ impl EmbeddedIdentityEngine {
             reason: e.to_string(),
         })?;
 
-        let outbox_bytes = serde_json::to_vec(&serde_json::json!({"request_id": request_id}))
-            .unwrap_or_else(|_| b"1".to_vec());
+        let outbox_bytes = serde_json::to_vec(&ApprovalOutboxEntry {
+            request_id: &request_id,
+        })
+        .unwrap_or_else(|_| b"1".to_vec());
 
         self.storage
             .put_batch(
@@ -348,26 +355,16 @@ impl EmbeddedIdentityEngine {
         ttl: i64,
     ) -> Result<String, IdentityError> {
         use crate::identity::tokens::TokenClaims;
-        use std::collections::BTreeMap;
 
         let signing_key = self.get_signing_key_or_default(realm_id);
         let jti = uuid::Uuid::new_v4().to_string();
         let exp = now_secs + ttl;
         let sub = request.agent_id.as_uuid().to_string();
 
-        let mut custom = BTreeMap::new();
-        custom.insert(
-            "approval_id".to_string(),
-            serde_json::Value::String(request.request_id.clone()),
-        );
-        custom.insert(
-            "tool".to_string(),
-            serde_json::Value::String(request.tool.clone()),
-        );
-        custom.insert(
-            "action".to_string(),
-            serde_json::Value::String(request.action.clone()),
-        );
+        let mut custom = CustomClaims::new();
+        custom.insert("approval_id", ClaimValue::text(request.request_id.clone()));
+        custom.insert("tool", ClaimValue::text(request.tool.clone()));
+        custom.insert("action", ClaimValue::text(request.action.clone()));
 
         let claims = TokenClaims {
             sub,
@@ -540,16 +537,8 @@ impl EmbeddedIdentityEngine {
             return Err(deny());
         }
 
-        let token_tool = claims
-            .custom
-            .get("tool")
-            .and_then(|v| v.as_str())
-            .ok_or_else(deny)?;
-        let token_action = claims
-            .custom
-            .get("action")
-            .and_then(|v| v.as_str())
-            .ok_or_else(deny)?;
+        let token_tool = claims.custom.text("tool").ok_or_else(deny)?;
+        let token_action = claims.custom.text("action").ok_or_else(deny)?;
         if token_tool != tool_name || token_action != action {
             return Err(deny());
         }

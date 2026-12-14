@@ -226,8 +226,6 @@ async fn full_roundtrip() {
 
 #[tokio::test]
 async fn test_restore_preserves_signing_keys() {
-    use std::collections::BTreeMap;
-
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hearth::identity::tokens::{verify_token_signature, Audience, SigningKey, TokenClaims};
 
@@ -261,7 +259,7 @@ async fn test_restore_preserves_signing_keys() {
         groups: vec!["operators".to_string()],
         org_groups: vec!["platform".to_string()],
         permissions: Vec::new(),
-        custom: BTreeMap::new(),
+        custom: hearth::core::CustomClaims::new(),
         act: None,
         amr: Vec::new(),
         sv: None,
@@ -1478,7 +1476,7 @@ async fn restore_carries_passkey_factor() {
     let cred_id_b64 = "dGVzdC1jcmVkLWlk";
     let passkey = MfaFactorExport::Passkey {
         user_id: user_a.id().clone(),
-        credential: serde_json::json!({
+        credential: serde_json::from_value(serde_json::json!({
             "credential_id_b64": cred_id_b64,
             "cose_public_key_b64": "pQECAyYgASFYIAab",
             "algorithm": -7,
@@ -1487,7 +1485,8 @@ async fn restore_carries_passkey_factor() {
             "rp_id": "backup-test.example",
             "created_at": 1_700_000_000_000_000i64,
             "name": "Backup Test Key"
-        }),
+        }))
+        .expect("passkey record"),
     };
     src.identity()
         .import_mfa_factor(&realm_a, &passkey, false)
@@ -2314,8 +2313,6 @@ async fn restore_carries_invitations_that_still_redeem() {
 
 #[tokio::test]
 async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window() {
-    use std::collections::BTreeMap;
-
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hearth::identity::tokens::{verify_token_signature, Audience, SigningKey, TokenClaims};
 
@@ -2350,7 +2347,7 @@ async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window()
         groups: vec!["operators".to_string()],
         org_groups: vec!["platform".to_string()],
         permissions: Vec::new(),
-        custom: BTreeMap::new(),
+        custom: hearth::core::CustomClaims::new(),
         act: None,
         amr: Vec::new(),
         sv: None,

@@ -28,9 +28,7 @@ pub use signature::{
 pub use stream::{
     decrypt_member, encrypt_member, DecryptReader, EncryptWriter, CHUNK_LEN as MEMBER_CHUNK_LEN,
 };
-pub use types::{
-    BackupManifest, BackupRecord, DekWrappingParams, RealmManifest, RecordCounts, MANIFEST_VERSION,
-};
+pub use types::{BackupManifest, DekWrappingParams, RealmManifest, RecordCounts, MANIFEST_VERSION};
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom};

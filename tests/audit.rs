@@ -25,7 +25,9 @@ async fn audit_lifecycle_via_embedded_api() {
             action: AuditAction::UserCreated,
             resource_type: "user".to_string(),
             resource_id: "user_001".to_string(),
-            metadata: Some(serde_json::json!({"email": "alice@example.com"})),
+            metadata: Some(hearth::audit::AuditMetadata::of(
+                &serde_json::json!({"email": "alice@example.com"}),
+            )),
         },
         CreateAuditEvent {
             realm_id: realm_id.clone(),

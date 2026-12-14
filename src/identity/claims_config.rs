@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-
-use crate::core::{ClientId, Timestamp};
+use crate::core::{ClaimValue, ClientId, CustomClaims, Timestamp};
 use crate::identity::oidc::{ClientTrustLevel, OAuthClient};
 use crate::identity::User;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,7 +35,7 @@ pub enum ClaimSource {
     CanonicalUserField { field: CanonicalUserField },
     UserAttribute { attribute: String },
     RoleSubset { prefix: String },
-    Constant { value: Value },
+    Constant { value: ClaimValue },
     Omit,
 }
 
@@ -128,46 +126,40 @@ impl ClaimMapping {
         true
     }
 
-    pub fn evaluate(&self, ctx: &ClaimEvaluationContext<'_>) -> Option<Value> {
+    pub fn evaluate(&self, ctx: &ClaimEvaluationContext<'_>) -> Option<ClaimValue> {
         match &self.source {
-            ClaimSource::RolesFromAssignments => Some(Value::Array(
-                ctx.roles.iter().cloned().map(Value::String).collect(),
-            )),
-            ClaimSource::GroupsFromMemberships => Some(Value::Array(
-                ctx.groups.iter().cloned().map(Value::String).collect(),
-            )),
-            ClaimSource::EffectivePermissions => Some(Value::Array(
-                ctx.permissions.iter().cloned().map(Value::String).collect(),
-            )),
-            ClaimSource::OrgContext => ctx.oid.map(|oid| Value::String(oid.to_string())),
+            ClaimSource::RolesFromAssignments => Some(ClaimValue::texts(ctx.roles.iter().cloned())),
+            ClaimSource::GroupsFromMemberships => {
+                Some(ClaimValue::texts(ctx.groups.iter().cloned()))
+            }
+            ClaimSource::EffectivePermissions => {
+                Some(ClaimValue::texts(ctx.permissions.iter().cloned()))
+            }
+            ClaimSource::OrgContext => ctx.oid.map(ClaimValue::text),
             ClaimSource::CanonicalUserField { field } => canonical_field_value(ctx.user, field),
             ClaimSource::UserAttribute { attribute } => ctx
                 .user
                 .attributes()
                 .get(attribute)
                 .cloned()
-                .map(Value::String),
-            ClaimSource::RoleSubset { prefix } => {
-                let roles: Vec<Value> = ctx
-                    .roles
+                .map(ClaimValue::text),
+            ClaimSource::RoleSubset { prefix } => Some(ClaimValue::texts(
+                ctx.roles
                     .iter()
                     .filter(|role| role.starts_with(prefix))
-                    .cloned()
-                    .map(Value::String)
-                    .collect();
-                Some(Value::Array(roles))
-            }
+                    .cloned(),
+            )),
             ClaimSource::Constant { value } => Some(value.clone()),
             ClaimSource::Omit => None,
         }
     }
 }
 
-fn text_claim(value: &str) -> Option<Value> {
-    (!value.is_empty()).then(|| Value::String(value.to_string()))
+fn text_claim(value: &str) -> Option<ClaimValue> {
+    (!value.is_empty()).then(|| ClaimValue::text(value))
 }
 
-fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<Value> {
+fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<ClaimValue> {
     match field {
         CanonicalUserField::Email => text_claim(user.email()),
         CanonicalUserField::DisplayName => text_claim(user.display_name()),
@@ -183,9 +175,9 @@ fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<Valu
         CanonicalUserField::Zoneinfo => None,
         CanonicalUserField::PhoneNumber => None,
         CanonicalUserField::Address => None,
-        CanonicalUserField::UpdatedAt => Some(Value::Number(serde_json::Number::from(
+        CanonicalUserField::UpdatedAt => Some(ClaimValue::number(
             user.updated_at().as_micros() / 1_000_000,
-        ))),
+        )),
     }
 }
 
@@ -345,7 +337,7 @@ pub fn resolve_claims_for_target(
     target: ClaimTarget,
     overrides: &[ClaimMapping],
     ctx: &ClaimEvaluationContext<'_>,
-) -> BTreeMap<String, Value> {
+) -> CustomClaims {
     let mut by_claim: BTreeMap<String, Vec<ClaimMapping>> = BTreeMap::new();
     for mapping in default_claim_profile()
         .into_iter()
@@ -359,7 +351,7 @@ pub fn resolve_claims_for_target(
         }
     }
 
-    let mut out = BTreeMap::new();
+    let mut out = CustomClaims::new();
     for (claim, mappings) in by_claim {
         let winner = mappings
             .iter()
@@ -395,8 +387,4 @@ pub fn released_claim_targets(
         }
     }
     out
-}
-
-pub fn to_json_object(claims: BTreeMap<String, Value>) -> Map<String, Value> {
-    claims.into_iter().collect()
 }

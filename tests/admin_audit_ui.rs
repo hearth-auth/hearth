@@ -651,11 +651,11 @@ async fn audit_list_renders_a_multibyte_name_id_without_crashing() {
             action: AuditAction::UserCreated,
             resource_type: "user".to_string(),
             resource_id: "00000000-0000-0000-0000-000000000009".to_string(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(hearth::audit::AuditMetadata::of(&serde_json::json!({
                 "sp": "acme-sp",
                 "name_id": name_id,
                 "nested": { "name_id": name_id.clone() },
-            })),
+            }))),
         })
         .expect("seed multi-byte audit event");
 

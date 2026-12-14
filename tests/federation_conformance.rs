@@ -56,7 +56,9 @@ fn rejects_mismatched_issuer() {
     let claims = IdTokenClaims {
         iss: "https://wrong.example".to_string(),
         sub: "sub".into(),
-        aud: Some(serde_json::Value::String(cfg.client_id.clone())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            cfg.client_id.clone(),
+        )),
         azp: None,
         nbf: None,
         exp: 2_000_000_000,
@@ -82,7 +84,9 @@ fn accepts_audience_as_string() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::Value::String(cfg.client_id.clone())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            cfg.client_id.clone(),
+        )),
         azp: None,
         nbf: None,
         exp: 2_000_000_000,
@@ -105,11 +109,11 @@ fn accepts_audience_as_array_containing_client() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::json!([
+        aud: Some(audience(serde_json::json!([
             "other",
             cfg.client_id.clone(),
             "still-other"
-        ])),
+        ]))),
         azp: Some(cfg.client_id.clone()),
         nbf: None,
         exp: 2_000_000_000,
@@ -132,7 +136,7 @@ fn rejects_audience_array_without_client() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::json!(["a", "b"])),
+        aud: Some(audience(serde_json::json!(["a", "b"]))),
         azp: None,
         nbf: None,
         exp: 2_000_000_000,
@@ -158,7 +162,9 @@ fn rejects_missing_nonce_when_expected() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::Value::String(cfg.client_id.clone())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            cfg.client_id.clone(),
+        )),
         azp: None,
         nbf: None,
         exp: 2_000_000_000,
@@ -184,7 +190,9 @@ fn rejects_exp_past_skew_tolerance() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::Value::String(cfg.client_id.clone())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            cfg.client_id.clone(),
+        )),
         azp: None,
         nbf: None,
         exp: 2_000_000_000,
@@ -210,7 +218,9 @@ fn accepts_exp_within_skew_tolerance() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::Value::String(cfg.client_id.clone())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            cfg.client_id.clone(),
+        )),
         azp: None,
         nbf: None,
         exp: 2_000_000_000,
@@ -233,7 +243,9 @@ fn rejects_nbf_in_the_future_past_skew() {
     let claims = IdTokenClaims {
         iss: cfg.issuer.clone(),
         sub: "sub".into(),
-        aud: Some(serde_json::Value::String(cfg.client_id.clone())),
+        aud: Some(hearth::identity::federation::IdpAudience::One(
+            cfg.client_id.clone(),
+        )),
         azp: None,
         nbf: Some(2_000_000_120),
         exp: 2_000_000_600,
@@ -348,4 +360,8 @@ fn rs256_rejects_jwk_missing_components() {
         verify_rs256(dummy_jwt, &jwk),
         Err(IdentityError::FederationTokenVerificationFailed)
     ));
+}
+
+fn audience(value: serde_json::Value) -> hearth::identity::federation::IdpAudience {
+    serde_json::from_value(value).expect("audience")
 }

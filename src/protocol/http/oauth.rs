@@ -1451,7 +1451,9 @@ async fn register_client(
                     action: crate::audit::AuditAction::ClientRegistered,
                     resource_type: "client".to_string(),
                     resource_id: client.client_id().as_uuid().to_string(),
-                    metadata: Some(serde_json::json!({"via": "clients_api"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "clients_api"}),
+                    )),
                 },
             );
             (
@@ -1657,7 +1659,9 @@ async fn register_client_dynamic(
                     action: crate::audit::AuditAction::ClientRegistered,
                     resource_type: "client".to_string(),
                     resource_id: client.client_id().as_uuid().to_string(),
-                    metadata: Some(serde_json::json!({"via": "dynamic_registration"})),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "dynamic_registration"}),
+                    )),
                 },
             );
 

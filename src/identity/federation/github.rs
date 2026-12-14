@@ -8,6 +8,36 @@ use crate::identity::federation::state::pkce_s256_challenge;
 use crate::identity::federation::types::{ExternalIdentity, IdpConfig, IdpKind, StateBag};
 use crate::identity::IdentityError;
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GithubUserId {
+    Number(i64),
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct UserResp {
+    id: GithubUserId,
+    login: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    avatar_url: Option<String>,
+}
+
+impl UserResp {
+    fn external_sub(&self) -> String {
+        match &self.id {
+            GithubUserId::Number(n) => n.to_string(),
+            GithubUserId::Text(s) => s.clone(),
+            GithubUserId::Other(_) => self.login.clone(),
+        }
+    }
+}
+
 pub struct GithubConnector {
     config: IdpConfig,
     http: Arc<dyn FederationHttpTransport>,
@@ -129,17 +159,6 @@ impl IdpConnector for GithubConnector {
                 reason: format!("/user returned {}", user_resp.status),
             });
         }
-        #[derive(Deserialize)]
-        struct UserResp {
-            id: serde_json::Value,
-            login: String,
-            #[serde(default)]
-            name: Option<String>,
-            #[serde(default)]
-            email: Option<String>,
-            #[serde(default)]
-            avatar_url: Option<String>,
-        }
         let user: UserResp = serde_json::from_str(&user_resp.body).map_err(|_| {
             IdentityError::FederationUpstreamError {
                 provider: IdpKind::GitHub.label().to_string(),
@@ -152,12 +171,7 @@ impl IdpConnector for GithubConnector {
 
         Ok(ExternalIdentity {
             idp_id: self.config.id.clone(),
-            external_sub: user
-                .id
-                .as_i64()
-                .map(|n| n.to_string())
-                .or_else(|| user.id.as_str().map(str::to_string))
-                .unwrap_or_else(|| user.login.clone()),
+            external_sub: user.external_sub(),
             email,
             email_verified,
             display_name: user.name.unwrap_or(user.login),

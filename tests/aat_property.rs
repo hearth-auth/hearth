@@ -107,7 +107,7 @@ fn root_tool() -> AatToolPermission {
     AatToolPermission {
         tool: "test_tool".to_string(),
         actions: vec!["invoke".to_string()],
-        constraints: serde_json::Value::Null,
+        constraints: hearth::identity::AatConstraints::Unconstrained,
     }
 }
 
