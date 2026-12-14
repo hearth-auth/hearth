@@ -1,15 +1,13 @@
 use std::sync::Arc;
 
 use crate::audit::{AuditAction, AuditContext, AuditEngine, AuditMetadata};
-use crate::core::{
-    AgentCredentialId, AgentId, ImportOutcome, RealmId, SessionId, Timestamp, UserId, WebhookId,
-};
+use crate::core::{AgentCredentialId, AgentId, RealmId, SessionId, UserId, WebhookId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::RefreshBindContext;
 use crate::identity::prelude::*;
-use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
+use crate::identity::tokens::{TokenClaims, TokenPair};
 use crate::identity::types::{
     Agent, AgentCredential, BulkResult, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
     CreateAgentRequest, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, ListAgentsQuery, Page,
@@ -18,7 +16,6 @@ use crate::identity::types::{
 use crate::identity::validation;
 use crate::storage::StorageEngine;
 
-use super::retired_keys::KeyFamily;
 use super::{
     audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
@@ -26,107 +23,6 @@ use super::{
 };
 
 impl IdentityEngine for EmbeddedIdentityEngine {
-    fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError> {
-        self.realm_jwks_inner(realm_id)
-    }
-
-    fn generate_ra_token(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        pending_actions: Vec<crate::identity::types::RequiredAction>,
-        oidc_params: crate::identity::ra_token::OidcParams,
-        flow: Option<&str>,
-        now: Timestamp,
-    ) -> Result<String, IdentityError> {
-        let key = self.get_or_load_realm_signing_key(realm_id)?;
-        let generation = self.ra_generation(realm_id, user_id)?;
-        crate::identity::ra_token::generate(
-            &user_id.as_uuid().to_string(),
-            &realm_id.as_uuid().to_string(),
-            pending_actions,
-            oidc_params,
-            flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
-            generation,
-            &key,
-            now,
-        )
-    }
-
-    fn generate_browser_ra_token(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        pending_actions: Vec<crate::identity::types::RequiredAction>,
-        return_to: Option<String>,
-        mfa_proof: crate::identity::MfaProof,
-        inbox_first_factor: bool,
-        sign_in: crate::identity::SignInMethod,
-        flow: Option<&str>,
-        now: Timestamp,
-    ) -> Result<String, IdentityError> {
-        let key = self.get_or_load_realm_signing_key(realm_id)?;
-        let generation = self.ra_generation(realm_id, user_id)?;
-        crate::identity::ra_token::generate_browser(
-            &user_id.as_uuid().to_string(),
-            &realm_id.as_uuid().to_string(),
-            pending_actions,
-            return_to,
-            mfa_proof,
-            inbox_first_factor,
-            sign_in,
-            flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
-            generation,
-            &key,
-            now,
-        )
-    }
-
-    fn validate_ra_token(
-        &self,
-        realm_id: &RealmId,
-        token: &str,
-        now: Timestamp,
-    ) -> Result<crate::identity::ra_token::RaClaims, crate::identity::ra_token::RaTokenError> {
-        use crate::identity::ra_token::RaTokenError;
-        let key = self
-            .get_or_load_realm_signing_key(realm_id)
-            .map_err(|_| RaTokenError::InvalidSignature)?;
-        let claims = crate::identity::ra_token::validate(token, key.public_key_bytes(), now)?;
-        let user_id = uuid::Uuid::parse_str(&claims.sub)
-            .map(UserId::new)
-            .map_err(|_| RaTokenError::MalformedClaims)?;
-        match self.ra_generation(realm_id, &user_id) {
-            Ok(current) if current == claims.generation => Ok(claims),
-            _ => Err(RaTokenError::Revoked),
-        }
-    }
-
-    fn consume_required_action_flow(
-        &self,
-        realm_id: &RealmId,
-        claims: &crate::identity::ra_token::RaClaims,
-    ) -> Result<(), IdentityError> {
-        if claims.flow.is_empty() {
-            return Err(IdentityError::InvalidToken);
-        }
-        let marker = keys::encode_consumed_ra_flow(&Self::sha256_hex(claims.flow.as_bytes()));
-        let expires_at = Timestamp::from_micros(claims.exp.saturating_mul(1_000_000));
-        if self.claim_single_use(realm_id, &marker, expires_at)? {
-            Ok(())
-        } else {
-            Err(IdentityError::InvalidToken)
-        }
-    }
-
-    fn rotate_realm_signing_key(
-        &self,
-        realm_id: &RealmId,
-        grace_period_secs: u64,
-    ) -> Result<(), IdentityError> {
-        self.rotate_realm_signing_key_inner(realm_id, grace_period_secs)
-    }
-
     fn create_user(
         &self,
         realm_id: &RealmId,
@@ -503,10 +399,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         )
     }
 
-    fn jwks(&self) -> JwksDocument {
-        self.jwks_inner()
-    }
-
     fn list_users(
         &self,
         realm_id: &RealmId,
@@ -572,41 +464,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<Vec<BulkResult<()>>, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.bulk_disable_users_inner(realm_id, user_ids)
-    }
-
-    fn import_system_realm_signing_key(
-        &self,
-        pkcs8: &[u8],
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_system_realm_signing_key_inner(pkcs8, overwrite)
-    }
-
-    fn preview_system_realm_signing_key(
-        &self,
-        pkcs8: &[u8],
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        let archived = SigningKey::from_pkcs8(pkcs8)?;
-        let current = self.get_or_load_realm_signing_key(&keys::system_realm_id())?;
-        self.plan_system_key_import(&current, &archived, overwrite)
-    }
-
-    fn check_archived_realm_keys(
-        &self,
-        realm_id: &RealmId,
-        signing_key_pkcs8: Option<&[u8]>,
-        id_token_rsa_pkcs8: Option<&[u8]>,
-    ) -> Result<(), IdentityError> {
-        if let Some(pkcs8) = signing_key_pkcs8 {
-            let key = SigningKey::from_pkcs8(pkcs8)?;
-            self.refuse_rotated_away_active_key(realm_id, KeyFamily::Ed25519, key.key_id())?;
-        }
-        if let Some(pkcs8) = id_token_rsa_pkcs8 {
-            let key = tokens::RsaIdTokenSigningKey::from_pkcs8(pkcs8)?;
-            self.refuse_rotated_away_active_key(realm_id, KeyFamily::IdTokenRs256, key.key_id())?;
-        }
-        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
