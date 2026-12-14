@@ -3,7 +3,6 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
-use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata};
 use crate::core::{
@@ -23,15 +22,13 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
 use crate::identity::totp::TotpEnrollment;
 use crate::identity::types::{
-    Agent, AgentCredential, AgentExport, BulkResult, ConsentExport, ConsentGrant, ConsentKey,
-    ConsentListEntry, ConsentRecord, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
-    CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest,
-    DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest, ImportUserRequest,
-    ListAgentsQuery, Organization, OrganizationInvitation, OrganizationMembership,
+    Agent, AgentCredential, BulkResult, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
+    CreateAgentApiKeyRequest, CreateAgentApiKeyResponse, CreateAgentRequest,
+    CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest, DemoSeedOutcome,
+    DemoSeedSpec, ListAgentsQuery, Organization, OrganizationInvitation, OrganizationMembership,
     OrganizationRole, Page, PendingAuthorizationRequest, RealmStatus, RegisterUserRequest,
-    RegisterUserResponse, RetiringSigningKeyExport, RevocationExport, ScimMappingExport, Session,
-    SessionContext, UpdateAgentRequest, UpdateOrganizationRequest, UpdateUserRequest, User,
-    UserStatus, Webhook,
+    RegisterUserResponse, Session, SessionContext, UpdateAgentRequest, UpdateOrganizationRequest,
+    UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::validation;
 use crate::identity::webauthn::{
@@ -47,8 +44,7 @@ use super::{
     StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
     StoredPromptNoneTracker, TokenIssuanceContext, CLOCK_SKEW_SECS,
     EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
-    IMPORT_PIPELINE_DEPTH, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS,
-    RESTORE_PIPELINE_DEPTH, SESSION_PAGE_WALK_MAX,
+    PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS, SESSION_PAGE_WALK_MAX,
 };
 
 impl IdentityEngine for EmbeddedIdentityEngine {
@@ -1907,34 +1903,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         )
     }
 
-    fn import_user(
-        &self,
-        realm_id: &RealmId,
-        request: &ImportUserRequest,
-    ) -> Result<User, IdentityError> {
-        self.import_user_inner(realm_id, request)
-    }
-
-    fn import_users(
-        &self,
-        realm_id: &RealmId,
-        requests: &[ImportUserRequest],
-    ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, IMPORT_PIPELINE_DEPTH)
-    }
-
-    fn restore_users(
-        &self,
-        realm_id: &RealmId,
-        requests: &[ImportUserRequest],
-    ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, RESTORE_PIPELINE_DEPTH)
-    }
-
-    fn import_admin_user(&self, request: &ImportUserRequest) -> Result<User, IdentityError> {
-        self.import_user_record(&keys::system_realm_id(), request)
-    }
-
     fn import_system_realm_signing_key(
         &self,
         pkcs8: &[u8],
@@ -2078,22 +2046,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         })
     }
 
-    fn validate_import_client(
-        &self,
-        realm_id: &RealmId,
-        request: &ImportClientRequest,
-    ) -> Result<(), IdentityError> {
-        self.validate_import_client_inner(realm_id, request)
-    }
-
-    fn import_client(
-        &self,
-        realm_id: &RealmId,
-        request: &ImportClientRequest,
-    ) -> Result<OAuthClient, IdentityError> {
-        self.import_client_inner(realm_id, request)
-    }
-
     fn create_organization(
         &self,
         realm_id: &RealmId,
@@ -2149,190 +2101,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         page: &crate::core::PageRequest,
     ) -> Result<crate::core::PagedResult<Organization>, IdentityError> {
         self.list_organizations_inner(realm_id, page)
-    }
-
-    fn import_organization(
-        &self,
-        realm_id: &RealmId,
-        org: &Organization,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_organization_inner(realm_id, org, overwrite)
-    }
-
-    fn export_all_organization_memberships(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, OrganizationMembership>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_organization_memberships_inner(realm_id, visit)
-    }
-
-    fn import_organization_membership(
-        &self,
-        realm_id: &RealmId,
-        membership: &OrganizationMembership,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_organization_membership_inner(realm_id, membership, overwrite)
-    }
-
-    fn export_all_consents(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, ConsentExport>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_consents_inner(realm_id, visit)
-    }
-
-    fn import_consent(
-        &self,
-        realm_id: &RealmId,
-        consent: &ConsentExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_consent_inner(realm_id, consent, overwrite)
-    }
-
-    fn export_all_agents(&self, realm_id: &RealmId) -> Result<Vec<AgentExport>, IdentityError> {
-        self.export_all_agents_inner(realm_id)
-    }
-
-    fn import_agent(
-        &self,
-        realm_id: &RealmId,
-        export: &AgentExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_agent_inner(realm_id, export, overwrite)
-    }
-
-    fn export_all_identity_providers(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Vec<crate::identity::federation::IdpConfig>, IdentityError> {
-        self.export_all_identity_providers_inner(realm_id)
-    }
-
-    fn import_identity_provider(
-        &self,
-        realm_id: &RealmId,
-        idp: &crate::identity::federation::IdpConfig,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_identity_provider_inner(realm_id, idp, overwrite)
-    }
-
-    fn export_all_federation_links(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, FederationLinkExport>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_federation_links_inner(realm_id, visit)
-    }
-
-    fn import_federation_link(
-        &self,
-        realm_id: &RealmId,
-        link: &FederationLinkExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_federation_link_inner(realm_id, link, overwrite)
-    }
-
-    fn export_all_webhooks(&self, realm_id: &RealmId) -> Result<Vec<Webhook>, IdentityError> {
-        self.export_all_webhooks_inner(realm_id)
-    }
-
-    fn import_webhook(
-        &self,
-        realm_id: &RealmId,
-        webhook: &Webhook,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_webhook_inner(realm_id, webhook, overwrite)
-    }
-
-    fn export_realm_saml_key(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Option<Zeroizing<Vec<u8>>>, IdentityError> {
-        self.export_realm_saml_key_inner(realm_id)
-    }
-
-    fn import_realm_saml_key(
-        &self,
-        realm_id: &RealmId,
-        plaintext_json: &[u8],
-    ) -> Result<(), IdentityError> {
-        self.import_realm_saml_key_inner(realm_id, plaintext_json)
-    }
-
-    fn export_all_scim_mappings(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, ScimMappingExport>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_scim_mappings_inner(realm_id, visit)
-    }
-
-    fn import_scim_mapping(
-        &self,
-        realm_id: &RealmId,
-        mapping: &ScimMappingExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_scim_mapping_inner(realm_id, mapping, overwrite)
-    }
-
-    fn export_all_invitations(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, OrganizationInvitation>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_invitations_inner(realm_id, visit)
-    }
-
-    fn import_invitation(
-        &self,
-        realm_id: &RealmId,
-        invitation: &OrganizationInvitation,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_invitation_inner(realm_id, invitation, overwrite)
-    }
-
-    fn export_revocations(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, RevocationExport>,
-    ) -> Result<(), IdentityError> {
-        self.export_revocations_inner(realm_id, visit)
-    }
-
-    fn import_revocation(
-        &self,
-        realm_id: &RealmId,
-        revocation: &RevocationExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_revocation_inner(realm_id, revocation, overwrite)
-    }
-
-    fn export_retiring_signing_keys(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Vec<RetiringSigningKeyExport>, IdentityError> {
-        self.export_retiring_signing_keys_inner(realm_id)
-    }
-
-    fn import_retiring_signing_key(
-        &self,
-        realm_id: &RealmId,
-        key: &RetiringSigningKeyExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_retiring_signing_key_inner(realm_id, key, overwrite)
     }
 
     fn add_member(
@@ -2782,85 +2550,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
     fn is_write_fenced(&self) -> bool {
         self.storage.is_write_fenced()
-    }
-
-    fn export_all_users(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, User>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_users_inner(realm_id, visit)
-    }
-
-    fn export_all_credentials(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, crate::identity::CredentialExport>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_credentials_inner(realm_id, visit)
-    }
-
-    fn export_all_mfa_factors(
-        &self,
-        realm_id: &RealmId,
-        visit: &mut crate::core::ExportVisitor<'_, crate::identity::MfaFactorExport>,
-    ) -> Result<(), IdentityError> {
-        self.export_all_mfa_factors_inner(realm_id, visit)
-    }
-
-    fn import_mfa_factor(
-        &self,
-        realm_id: &RealmId,
-        factor: &crate::identity::MfaFactorExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_mfa_factor_inner(realm_id, factor, overwrite)
-    }
-
-    fn import_records(
-        &self,
-        realm_id: &RealmId,
-        records: crate::identity::ImportRecords<'_>,
-        overwrite: bool,
-    ) -> Vec<Result<ImportOutcome, IdentityError>> {
-        self.import_records_batch(realm_id, records, overwrite)
-    }
-
-    fn export_realm_signing_key_pkcs8(&self, realm_id: &RealmId) -> Result<Vec<u8>, IdentityError> {
-        let key = self.get_or_load_realm_signing_key(realm_id)?;
-        Ok(key.pkcs8_bytes().to_vec())
-    }
-
-    fn export_realm_id_token_rsa_key(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Option<Zeroizing<Vec<u8>>>, IdentityError> {
-        self.export_realm_id_token_rsa_key_inner(realm_id)
-    }
-
-    fn import_realm_id_token_rsa_key(
-        &self,
-        realm_id: &RealmId,
-        pkcs8: &[u8],
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_realm_id_token_rsa_key_inner(realm_id, pkcs8, overwrite)
-    }
-
-    fn export_retiring_id_token_rsa_keys(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Vec<RetiringSigningKeyExport>, IdentityError> {
-        self.export_retiring_id_token_rsa_keys_inner(realm_id)
-    }
-
-    fn import_retiring_id_token_rsa_key(
-        &self,
-        realm_id: &RealmId,
-        key: &RetiringSigningKeyExport,
-        overwrite: bool,
-    ) -> Result<ImportOutcome, IdentityError> {
-        self.import_retiring_id_token_rsa_key_inner(realm_id, key, overwrite)
     }
 
     fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, IdentityError> {

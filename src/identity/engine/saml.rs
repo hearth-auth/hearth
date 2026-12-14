@@ -16,7 +16,7 @@ pub(crate) struct SamlStoredKey {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn export_realm_saml_key_inner(
+    pub(super) fn load_realm_saml_key_plaintext(
         &self,
         realm_id: &RealmId,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, IdentityError> {
@@ -38,7 +38,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(plaintext))
     }
 
-    pub(super) fn import_realm_saml_key_inner(
+    pub(super) fn store_realm_saml_key_plaintext(
         &self,
         realm_id: &RealmId,
         plaintext_json: &[u8],

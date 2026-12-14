@@ -381,7 +381,7 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn import_user_inner(
+    pub(super) fn import_user_into_realm(
         &self,
         realm_id: &RealmId,
         request: &ImportUserRequest,
@@ -394,7 +394,7 @@ impl EmbeddedIdentityEngine {
         self.import_user_record(realm_id, request)
     }
 
-    pub(super) fn validate_import_client_inner(
+    pub(super) fn check_import_client(
         &self,
         realm_id: &RealmId,
         request: &ImportClientRequest,
@@ -412,7 +412,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn import_client_inner(
+    pub(super) fn import_client_record(
         &self,
         realm_id: &RealmId,
         request: &ImportClientRequest,
