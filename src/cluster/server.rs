@@ -25,7 +25,7 @@ use crate::cluster::rpc::{
     VoteResponse,
 };
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
-use crate::config::ClusterConfig;
+use crate::cluster::ClusterConfig;
 
 pub trait IncomingRpcDispatch: Send + Sync + 'static {
     fn cluster_id(&self) -> Option<ClusterId>;

@@ -7,7 +7,7 @@ use openraft::Membership;
 use tracing::warn;
 
 use crate::cluster::types::{HearthNode, HearthRaftConfig};
-use crate::config::ClusterConfig;
+use crate::cluster::ClusterConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {

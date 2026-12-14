@@ -24,8 +24,8 @@ use crate::cluster::types::{
     HearthRaftConfig, RaftCommand,
 };
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES, SNAPSHOT_CHUNK_BYTES};
+use crate::cluster::ClusterConfig;
 use crate::cluster::ReplicatedWriteObserver;
-use crate::config::ClusterConfig;
 use crate::core::{Clock, RealmId};
 use crate::metrics::ForwardedWriteOutcomeLabel;
 use crate::storage::{
@@ -3550,7 +3550,7 @@ mod tests {
         peers: &[u64],
         join_existing: bool,
     ) -> ClusterEngine {
-        use crate::config::PeerConfig;
+        use crate::cluster::PeerConfig;
 
         let leaf = ca.leaf_for_node(node_id);
         let ca_path = dir.join("ca.pem");
