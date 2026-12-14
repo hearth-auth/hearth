@@ -66,8 +66,6 @@ To fix a finding:
   - when lower code must call upper code, define a trait in the lower module, implement it in
     the upper module, and wire the two together in src/main.rs;
   - move code that assembles several modules up into config.
-Do not add a line to structure/layers.baseline. It lists the violations that predate the check
-and only shrinks: delete its line when you fix one.
 Not checked: #[cfg(test)] items and test modules, src/main.rs and the modules it declares,
 tests/, simulation/, benches/, examples/.";
 const JSON_GUIDANCE: &str =
@@ -231,11 +229,9 @@ fn check_layers() -> Result<ExitCode, String> {
     let root = repo_root()?;
     let table = fs::read_to_string(root.join(layers::TABLE))
         .map_err(|error| format!("{}: {error}", layers::TABLE))?;
-    let baseline = fs::read_to_string(root.join(layers::BASELINE))
-        .map_err(|error| format!("{}: {error}", layers::BASELINE))?;
     let tracked = rust_files(&root, &[PRODUCTION_CODE])?;
     let read = |file: &str| fs::read_to_string(root.join(file)).ok();
-    let problems = layers::check(&read, &tracked, &table, &baseline)?;
+    let problems = layers::check(&read, &tracked, &table)?;
     if problems.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
