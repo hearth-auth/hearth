@@ -69,14 +69,17 @@ pub async fn admin_realms_list(
     let has_sort = sort_field.is_some();
 
     let result = if has_search || has_sort {
-        state.identity.search_realms(
-            &search_query,
-            &params.as_page_request(),
-            sort_field,
-            sort_dir,
-        )
+        state
+            .identity
+            .search_realms(
+                &search_query,
+                &params.as_page_request(),
+                sort_field,
+                sort_dir,
+            )
+            .await
     } else {
-        state.identity.list_realms(&params.as_page_request())
+        state.identity.list_realms(&params.as_page_request()).await
     };
 
     match result {
@@ -154,7 +157,7 @@ pub async fn admin_realm_detail(
 ) -> Response {
     let realm_id = target.id().clone();
 
-    match state.identity.get_realm(&realm_id) {
+    match state.identity.get_realm(&realm_id).await {
         Ok(Some(realm)) => {
             let cfg = realm.config();
             let access_token_ttl_display = cfg.access_token_ttl_micros.map(format_micros_human);
@@ -214,8 +217,8 @@ pub async fn admin_realm_delete(
 
     let realm_id = target.id().clone();
 
-    match state.identity.get_realm(&realm_id) {
-        Ok(Some(_)) => match state.identity.delete_realm(&realm_id) {
+    match state.identity.get_realm(&realm_id).await {
+        Ok(Some(_)) => match state.identity.delete_realm(&realm_id).await {
             Ok(()) => {
                 audit_realm_event(&state, &session, &realm_id, "delete");
                 Redirect::to("/ui/admin/realms").into_response()
@@ -693,7 +696,7 @@ fn resolve_audit_actor(
     resolved
 }
 
-fn resolve_audit_resource(
+async fn resolve_audit_resource(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     realm_name: &str,
@@ -720,22 +723,25 @@ fn resolve_audit_resource(
                     (user.email().to_string(), Some(url))
                 })
         }),
-        "realm" => uuid::Uuid::parse_str(resource_id).ok().and_then(|u| {
-            state
+        "realm" => match uuid::Uuid::parse_str(resource_id).ok() {
+            Some(u) => state
                 .identity
                 .get_realm(&RealmId::new(u))
+                .await
                 .ok()
                 .flatten()
                 .map(|r| {
                     let name = r.name().to_string();
                     let url = format!("/ui/admin/realms/{name}");
                     (name, Some(url))
-                })
-        }),
-        "org" | "organization" => uuid::Uuid::parse_str(resource_id).ok().and_then(|u| {
-            state
+                }),
+            None => None,
+        },
+        "org" | "organization" => match uuid::Uuid::parse_str(resource_id).ok() {
+            Some(u) => state
                 .identity
                 .get_organization(realm_id, &crate::core::OrganizationId::new(u))
+                .await
                 .ok()
                 .flatten()
                 .map(|o| {
@@ -744,12 +750,14 @@ fn resolve_audit_resource(
                         o.id().as_uuid()
                     );
                     (o.name().to_string(), Some(url))
-                })
-        }),
-        "client" | "application" => uuid::Uuid::parse_str(resource_id).ok().and_then(|u| {
-            state
+                }),
+            None => None,
+        },
+        "client" | "application" => match uuid::Uuid::parse_str(resource_id).ok() {
+            Some(u) => state
                 .identity
                 .get_client(realm_id, &crate::core::ClientId::new(u))
+                .await
                 .ok()
                 .flatten()
                 .map(|c| {
@@ -758,8 +766,9 @@ fn resolve_audit_resource(
                         c.client_id().as_uuid()
                     );
                     (c.client_name().to_string(), Some(url))
-                })
-        }),
+                }),
+            None => None,
+        },
         "group" => uuid::Uuid::parse_str(resource_id).ok().and_then(|u| {
             state
                 .rbac
@@ -915,10 +924,9 @@ pub async fn admin_audit_list(
             let mut prev_hash = String::new();
             let realm_name = target.0.name().to_string();
             let now = state.clock.now();
-            let mut rows: Vec<AuditRow> = events
-                .into_iter()
-                .rev()
-                .map(|e| {
+            let mut rows: Vec<AuditRow> = Vec::with_capacity(events.len());
+            for e in events.into_iter().rev() {
+                rows.push({
                     let (actor_display, actor_url) = resolve_audit_actor(
                         &state,
                         target.id(),
@@ -933,7 +941,8 @@ pub async fn admin_audit_list(
                         &e.resource_type,
                         &e.resource_id,
                         &mut resource_cache,
-                    );
+                    )
+                    .await;
                     let metadata_json = e
                         .metadata
                         .as_ref()
@@ -966,8 +975,8 @@ pub async fn admin_audit_list(
                         chain_valid: None,
                         event: e,
                     }
-                })
-                .collect();
+                });
+            }
             rows.reverse();
             if htmx.0 {
                 render(&AuditRowsTemplate { events: rows })
@@ -1413,6 +1422,7 @@ pub async fn admin_test_email(
             let realm_branding = state
                 .identity
                 .get_realm(target.id())
+                .await
                 .ok()
                 .flatten()
                 .and_then(|t| t.config().email_branding.clone());
@@ -1898,7 +1908,7 @@ fn editor_document_to_config(json: &serde_json::Value) -> Result<(String, Config
     Ok((new_yaml, config))
 }
 
-fn realms_archived_by(state: &Arc<WebState>, config: &Config) -> Vec<String> {
+async fn realms_archived_by(state: &Arc<WebState>, config: &Config) -> Vec<String> {
     let Some(declared) = config.realms.as_ref() else {
         return Vec::new();
     };
@@ -1909,6 +1919,7 @@ fn realms_archived_by(state: &Arc<WebState>, config: &Config) -> Vec<String> {
         let Ok(page) = state
             .identity
             .list_realms(&crate::core::PageRequest::new(offset, batch))
+            .await
         else {
             return doomed;
         };
@@ -1941,7 +1952,7 @@ pub async fn admin_config_editor_visual_apply(
         Err(resp) => return resp,
     };
 
-    let would_archive = realms_archived_by(&state, &config);
+    let would_archive = realms_archived_by(&state, &config).await;
     if !would_archive.is_empty() && !q.confirm_archive {
         let count = would_archive.len();
         tracing::warn!(
@@ -2358,13 +2369,17 @@ pub async fn admin_api_realm_config_patch(
         config.email_otp_max_attempts = Some(v);
     }
 
-    match state.identity.update_realm(
-        target.id(),
-        &UpdateRealmRequest {
-            config: Some(config),
-            ..Default::default()
-        },
-    ) {
+    match state
+        .identity
+        .update_realm(
+            target.id(),
+            &UpdateRealmRequest {
+                config: Some(config),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         Ok(realm) => axum::Json(realm).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "update_realm failed in realm_config_patch");

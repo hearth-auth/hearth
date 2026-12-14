@@ -41,36 +41,42 @@ impl SecondFactorStep {
     }
 }
 
-pub(super) fn non_passkey_factor_step(
+pub(super) async fn non_passkey_factor_step(
     state: &Arc<WebState>,
     realm: &Realm,
     user: &User,
     first: FirstFactor,
 ) -> Result<Option<SecondFactorStep>, IdentityError> {
-    if state.identity.mfa_enabled(realm.id(), user.id())? {
+    if state.identity.mfa_enabled(realm.id(), user.id()).await? {
         return Ok(Some(SecondFactorStep::Totp));
     }
     Ok(otp_factor_for(state, realm, user, first).map(SecondFactorStep::Otp))
 }
 
-pub(super) fn second_factor_step(
+pub(super) async fn second_factor_step(
     state: &Arc<WebState>,
     realm: &Realm,
     user: &User,
     first: FirstFactor,
 ) -> Result<Option<SecondFactorStep>, IdentityError> {
-    let holds_passkey = state.identity.has_passkey_factor(realm.id(), user.id())?;
+    let holds_passkey = state
+        .identity
+        .has_passkey_factor(realm.id(), user.id())
+        .await?;
     if holds_passkey && realm.config().webauthn_required.unwrap_or(false) {
         return Ok(Some(SecondFactorStep::Passkey));
     }
-    let realm_requires_mfa =
-        state
-            .identity
-            .effective_mfa_requirement(realm.id(), user.id(), None)?;
-    if realm_requires_mfa && holds_passkey && !state.identity.mfa_enabled(realm.id(), user.id())? {
+    let realm_requires_mfa = state
+        .identity
+        .effective_mfa_requirement(realm.id(), user.id(), None)
+        .await?;
+    if realm_requires_mfa
+        && holds_passkey
+        && !state.identity.mfa_enabled(realm.id(), user.id()).await?
+    {
         return Ok(Some(SecondFactorStep::Passkey));
     }
-    if let Some(step) = non_passkey_factor_step(state, realm, user, first)? {
+    if let Some(step) = non_passkey_factor_step(state, realm, user, first).await? {
         return Ok(Some(step));
     }
     if holds_passkey {
@@ -83,7 +89,10 @@ pub(super) fn second_factor_step(
         .is_none_or(|m| m.iter().any(|x| x == "totp"));
     if realm_requires_mfa
         && realm_offers_totp
-        && !state.identity.has_second_factor(realm.id(), user.id())?
+        && !state
+            .identity
+            .has_second_factor(realm.id(), user.id())
+            .await?
     {
         return Ok(Some(SecondFactorStep::EnrolTotp));
     }
@@ -118,12 +127,12 @@ pub(super) fn redirect_to_second_factor(
     response
 }
 
-fn pending_passkey_login(
+async fn pending_passkey_login(
     state: &Arc<WebState>,
     pending: &MfaPending,
 ) -> Result<(Realm, User), Response> {
     let (Ok(Some(realm)), Ok(Some(user))) = (
-        state.identity.get_realm(&pending.realm_id),
+        state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
         return Err(json_error(
@@ -131,7 +140,7 @@ fn pending_passkey_login(
             "Your sign-in has expired.",
         ));
     };
-    match second_factor_step(state, &realm, &user, pending.first_factor) {
+    match second_factor_step(state, &realm, &user, pending.first_factor).await {
         Ok(Some(SecondFactorStep::Passkey)) => Ok((realm, user)),
         Ok(_) => Err(json_error(
             StatusCode::FORBIDDEN,
@@ -253,19 +262,23 @@ pub async fn mfa_passkey_challenge_begin(
     if !csrf_ok(&state, &headers) {
         return json_error(StatusCode::FORBIDDEN, "Reload the page and try again.");
     }
-    let (realm, user) = match pending_passkey_login(&state, &pending) {
+    let (realm, user) = match pending_passkey_login(&state, &pending).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
 
     let rp_id = rp_id_for(&state.public_origin_str(&headers));
-    let challenge = match state.identity.start_webauthn_authentication(
-        realm.id(),
-        Some(user.id()),
-        &AuthenticationOptions {
-            rp_id: rp_id.clone(),
-        },
-    ) {
+    let challenge = match state
+        .identity
+        .start_webauthn_authentication(
+            realm.id(),
+            Some(user.id()),
+            &AuthenticationOptions {
+                rp_id: rp_id.clone(),
+            },
+        )
+        .await
+    {
         Ok(c) => base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&c),
         Err(e) => {
             tracing::warn!(error = %e, "mfa-passkey-challenge: begin failed");
@@ -278,6 +291,7 @@ pub async fn mfa_passkey_challenge_begin(
     let allow_credentials: Vec<serde_json::Value> = match state
         .identity
         .list_webauthn_credentials(realm.id(), user.id())
+        .await
     {
         Ok(creds) => creds
             .iter()
@@ -353,7 +367,7 @@ pub async fn mfa_passkey_challenge_complete(
     if !csrf_ok(&state, &headers) {
         return json_error(StatusCode::FORBIDDEN, "Reload the page and try again.");
     }
-    let (realm, user) = match pending_passkey_login(&state, &pending) {
+    let (realm, user) = match pending_passkey_login(&state, &pending).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -379,7 +393,8 @@ pub async fn mfa_passkey_challenge_complete(
     };
     let result = match state
         .identity
-        .complete_webauthn_authentication(realm.id(), &params)
+        .complete_webauthn_authentication(realm.id(), params)
+        .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -398,6 +413,7 @@ pub async fn mfa_passkey_challenge_complete(
     match state
         .identity
         .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)
+        .await
     {
         Ok(true) => {}
         Ok(false) | Err(_) => {
@@ -425,7 +441,9 @@ pub async fn mfa_passkey_challenge_complete(
         pending.first_factor,
         &headers,
         now,
-    ) {
+    )
+    .await
+    {
         state.set_current_realm(realm.id().clone());
         let mut response = redirect_as_json(&ra);
         if !sets_cookie(&ra, MFA_PENDING_COOKIE) {
@@ -434,10 +452,11 @@ pub async fn mfa_passkey_challenge_complete(
         return response;
     }
 
-    revoke_prior_session_cookie(state.identity.as_ref(), &headers, &state.cookie_secret);
+    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
     match state
         .identity
         .create_session(realm.id(), user.id(), &session_ctx)
+        .await
     {
         Ok(session) => {
             let IssuedCookies {
@@ -453,7 +472,7 @@ pub async fn mfa_passkey_challenge_complete(
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(state.identity.as_ref(), realm.id()),
+                    &super::auth::last_realm_value(&state.identity, realm.id()).await,
                     secure,
                 ),
             );

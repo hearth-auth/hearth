@@ -64,6 +64,21 @@ pub fn scan(source: &str) -> Scan {
     }
 }
 
+pub fn scan_names(source: &str, names: &[&str]) -> Scan {
+    let code = Code::new(source);
+    let (whole_file, tests) = code.test_items();
+    let test_modules = code.test_modules(whole_file, &tests);
+    let findings = if whole_file {
+        Vec::new()
+    } else {
+        code.names(&tests, names)
+    };
+    Scan {
+        findings,
+        test_modules,
+    }
+}
+
 pub fn listed(path: &str, entries: &[&str]) -> bool {
     entries.iter().any(|entry| {
         let entry = entry.trim_end_matches('/');
@@ -301,6 +316,49 @@ impl<'a> Code<'a> {
             index = next;
         }
         findings
+    }
+
+    fn names(&self, tests: &[Range<usize>], names: &[&str]) -> Vec<Finding> {
+        let mut findings: Vec<Finding> = Vec::new();
+        let mut index = 0;
+        while index < self.tokens.len() {
+            if let Some(item) = tests.iter().find(|item| item.contains(&index)) {
+                index = item.end;
+                continue;
+            }
+            if self.tokens[index].ident_in(names) {
+                let line = self.line(index);
+                if findings.last().is_none_or(|last| last.line != line) {
+                    findings.push(Finding {
+                        line,
+                        form: self.path_to(index),
+                    });
+                }
+            }
+            index += 1;
+        }
+        findings
+    }
+
+    fn path_to(&self, index: usize) -> String {
+        let colons = |i: usize| {
+            i >= 2
+                && self.tokens[i - 1].is(TokenKind::Colon)
+                && self.tokens[i - 2].is(TokenKind::Colon)
+        };
+        let mut start = index;
+        while colons(start) {
+            if start >= 3 && self.tokens[start - 3].is(TokenKind::Ident) {
+                start -= 3;
+            } else {
+                start -= 2;
+                break;
+            }
+        }
+        if start == index && index > 0 && self.tokens[index - 1].is(TokenKind::Dot) {
+            start -= 1;
+        }
+        self.tokens[start..=index].iter().map(|t| t.text).collect()
     }
 
     fn spawning_use(&self, start: usize, end: usize) -> Option<String> {

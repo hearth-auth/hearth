@@ -1152,11 +1152,12 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
     )
     .expect("grant");
 
-    let check = |last: Option<&UserId>| {
+    let identity = hearth::identity::IdentityFacade::new(f.h.identity_arc());
+    let check = async |last: Option<&UserId>| {
         let users: Vec<&UserId> = plain.iter().chain(last).collect();
-        check_users_admin_ceiling(f.h.identity(), rbac, &f.realm, users, &actor)
+        check_users_admin_ceiling(&identity, rbac, &f.realm, users, &actor).await
     };
-    assert_eq!(check(None), Ok(()), "plain users only");
+    assert_eq!(check(None).await, Ok(()), "plain users only");
     for (source, user) in [
         ("realm assignment", &direct),
         ("nested group", &nested),
@@ -1166,7 +1167,7 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
         ("direct grant", &granted),
     ] {
         assert_eq!(
-            check(Some(user)),
+            check(Some(user)).await,
             Err(UserCeilingError::Exceeded),
             "{source}"
         );

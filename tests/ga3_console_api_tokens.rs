@@ -818,7 +818,7 @@ async fn wrong_step_up_passwords_lock_the_account_until_the_window_passes() {
     ));
     assert!(matches!(
         verify_step_up(
-            &rig.identity,
+            &hearth::identity::IdentityFacade::new(Arc::clone(&rig.identity)),
             &sys,
             &op.id,
             StepUpProof::Password(CleartextPassword::from_string(PASSWORD.to_string())),

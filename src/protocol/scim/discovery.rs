@@ -13,7 +13,7 @@ pub async fn service_provider_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authenticate(&headers, &state) {
+    if let Err(err) = authenticate(&headers, &state).await {
         return err.into_response();
     }
     Json(json!({
@@ -38,7 +38,7 @@ pub async fn service_provider_config(
 }
 
 pub async fn resource_types(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(err) = authenticate(&headers, &state) {
+    if let Err(err) = authenticate(&headers, &state).await {
         return err.into_response();
     }
 
@@ -64,7 +64,7 @@ pub async fn resource_types(State(state): State<Arc<AppState>>, headers: HeaderM
 }
 
 pub async fn schemas(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(err) = authenticate(&headers, &state) {
+    if let Err(err) = authenticate(&headers, &state).await {
         return err.into_response();
     }
 

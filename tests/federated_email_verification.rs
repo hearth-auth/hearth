@@ -157,9 +157,13 @@ fn send(app: &axum::Router, req: Request<Body>) -> axum::http::Response<Body> {
         .enable_all()
         .build()
         .unwrap();
-    let resp = rt
-        .block_on(app.clone().oneshot(req))
-        .expect("router response");
+    let resp = rt.block_on(async {
+        let resp = app.clone().oneshot(req).await.expect("router response");
+        tokio::task::spawn_blocking(|| ())
+            .await
+            .expect("blocking pool drained");
+        resp
+    });
     drop(rt);
     resp
 }

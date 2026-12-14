@@ -1,0 +1,309 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::audit::AuditEngine;
+use crate::core::{Clock, RealmId};
+use crate::identity::IdentityEngine;
+use crate::rbac::RbacEngine;
+use crate::webhook::WebhookEngine;
+
+use super::{
+    BackupArchive, BackupError, BackupExporter, BackupImporter, BackupManifest, ExportOptions,
+    ImportOptions, ImportReport, RestoreMode,
+};
+
+const STREAM_PIECE_LEN: usize = 64 * 1024;
+const STREAM_QUEUE: usize = 4;
+
+#[derive(Clone)]
+pub struct OnlineBackup {
+    identity: Arc<dyn IdentityEngine>,
+}
+
+impl From<Arc<dyn IdentityEngine>> for OnlineBackup {
+    fn from(identity: Arc<dyn IdentityEngine>) -> Self {
+        Self { identity }
+    }
+}
+
+impl<E: IdentityEngine + 'static> From<Arc<E>> for OnlineBackup {
+    fn from(identity: Arc<E>) -> Self {
+        Self { identity }
+    }
+}
+
+pub struct ExportJob {
+    pub audit: Arc<dyn AuditEngine>,
+    pub rbac: Arc<dyn RbacEngine>,
+    pub webhooks: Arc<dyn WebhookEngine>,
+    pub clock: Arc<dyn Clock>,
+    pub realms: Vec<RealmId>,
+    pub include_audit: bool,
+    pub marker_dir: Option<PathBuf>,
+}
+
+pub struct ExportedArchive {
+    pub file: std::fs::File,
+    pub len: u64,
+}
+
+pub struct RestoreJob {
+    pub audit: Arc<dyn AuditEngine>,
+    pub rbac: Arc<dyn RbacEngine>,
+    pub webhooks: Arc<dyn WebhookEngine>,
+    pub archive: std::fs::File,
+    pub mode: String,
+    pub realm_filter: Option<String>,
+    pub dry_run: bool,
+    pub verify_key: Option<[u8; 32]>,
+    pub allow_unsigned: bool,
+    pub allowed_realm: Option<RealmId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreRefusalKind {
+    BadRequest,
+    Forbidden,
+    NotFound,
+    Conflict,
+    Internal,
+}
+
+#[derive(Debug)]
+pub struct RestoreRefusal {
+    pub kind: RestoreRefusalKind,
+    pub code: Option<&'static str>,
+    pub message: String,
+    pub attempted: bool,
+}
+
+impl RestoreRefusal {
+    fn before_import(kind: RestoreRefusalKind, message: String) -> Self {
+        Self {
+            kind,
+            code: None,
+            message,
+            attempted: false,
+        }
+    }
+}
+
+impl OnlineBackup {
+    pub async fn export(&self, job: ExportJob) -> Result<ExportedArchive, String> {
+        let identity = Arc::clone(&self.identity);
+        tokio::task::spawn_blocking(move || export_archive(identity, job))
+            .await
+            .unwrap_or_else(|e| Err(format!("backup task panicked: {e}")))
+    }
+
+    pub async fn restore(
+        &self,
+        job: RestoreJob,
+    ) -> Result<HashMap<String, ImportReport>, RestoreRefusal> {
+        let identity = Arc::clone(&self.identity);
+        tokio::task::spawn_blocking(move || restore_archive(identity, job))
+            .await
+            .unwrap_or_else(|e| {
+                Err(RestoreRefusal::before_import(
+                    RestoreRefusalKind::Internal,
+                    format!("restore task panicked: {e}"),
+                ))
+            })
+    }
+}
+
+pub fn stream_archive(
+    mut file: std::fs::File,
+) -> tokio_stream::wrappers::ReceiverStream<Result<Vec<u8>, std::io::Error>> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(STREAM_QUEUE);
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read as _;
+        loop {
+            let mut piece = vec![0u8; STREAM_PIECE_LEN];
+            let item = match file.read(&mut piece) {
+                Ok(0) => return,
+                Ok(n) => {
+                    piece.truncate(n);
+                    Ok(piece)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => Err(e),
+            };
+            let failed = item.is_err();
+            if tx.blocking_send(item).is_err() || failed {
+                return;
+            }
+        }
+    });
+    tokio_stream::wrappers::ReceiverStream::new(rx)
+}
+
+fn export_archive(
+    identity: Arc<dyn IdentityEngine>,
+    job: ExportJob,
+) -> Result<ExportedArchive, String> {
+    let tmp = tempfile::NamedTempFile::new().map_err(|e| format!("tempfile: {e}"))?;
+    let tmp_path = tmp.path().to_path_buf();
+
+    let exporter = BackupExporter::new(identity, job.audit, job.rbac, job.webhooks)
+        .snapshot()
+        .map_err(|e| format!("snapshot: {e}"))?;
+    let dek = BackupExporter::generate_dek().map_err(|e| format!("generate_dek: {e}"))?;
+    let opts = ExportOptions {
+        include_audit: job.include_audit,
+        realm_filter: Some(job.realms.clone()),
+    };
+
+    let mut writer =
+        BackupArchive::create(&tmp_path).map_err(|e| format!("create archive: {e}"))?;
+    let mut realm_manifests = Vec::new();
+    for realm_id in &job.realms {
+        let rm = exporter
+            .export_realm(realm_id, &mut writer, &opts, &dek)
+            .map_err(|e| format!("export_realm: {e}"))?;
+        realm_manifests.push(rm);
+    }
+
+    let passphrase = super::passphrase::required_passphrase_from_env()?;
+    let (wrapped_dek_b64, wrapping_params) =
+        BackupExporter::wrap_dek(&dek, &passphrase).map_err(|e| format!("DEK wrap: {e}"))?;
+    let mut manifest = BackupManifest::new(realm_manifests, job.clock.now());
+    manifest.sections_encrypted = true;
+    manifest.wrapped_dek_b64 = Some(wrapped_dek_b64);
+    manifest.dek_wrapping_params = Some(wrapping_params);
+
+    writer
+        .finish(manifest)
+        .map_err(|e| format!("finish archive: {e}"))?;
+
+    let file = tmp.reopen().map_err(|e| format!("reopen archive: {e}"))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("archive size: {e}"))?
+        .len();
+    drop(tmp);
+    if let Some(dir) = &job.marker_dir {
+        if let Err(e) =
+            super::marker::record_success(dir, super::marker::BackupSource::Online, job.clock.now())
+        {
+            tracing::warn!(error = %e, "the backup succeeded, but its time was not recorded for /metrics");
+        }
+    }
+    Ok(ExportedArchive { file, len })
+}
+
+fn restore_archive(
+    identity: Arc<dyn IdentityEngine>,
+    job: RestoreJob,
+) -> Result<HashMap<String, ImportReport>, RestoreRefusal> {
+    let refused = RestoreRefusal::before_import;
+    let mode = match job.mode.as_str() {
+        "overwrite" => RestoreMode::Overwrite,
+        "merge" => RestoreMode::Merge,
+        "skip" | "" => RestoreMode::Skip,
+        other => {
+            return Err(refused(
+                RestoreRefusalKind::BadRequest,
+                format!("unknown mode '{other}'; expected skip | overwrite | merge"),
+            ))
+        }
+    };
+
+    let reader = BackupArchive::from_file(job.archive)
+        .map_err(|e| refused(RestoreRefusalKind::BadRequest, format!("open archive: {e}")))?;
+
+    match super::check_restore_signature(
+        &reader.manifest,
+        job.verify_key.as_ref(),
+        job.allow_unsigned,
+    ) {
+        Ok(super::SignatureCheck::Verified) => {}
+        Ok(_) => tracing::warn!(
+            "dev mode: restoring a backup archive WITHOUT signature verification \
+             (security.backup.verify_key is not configured)"
+        ),
+        Err(e) => {
+            return Err(RestoreRefusal {
+                kind: RestoreRefusalKind::BadRequest,
+                code: signature_error_code(&e),
+                message: e.to_string(),
+                attempted: false,
+            })
+        }
+    }
+
+    reader.verify_checksums().map_err(|e| {
+        refused(
+            RestoreRefusalKind::BadRequest,
+            format!("archive failed integrity verification, nothing was restored: {e}"),
+        )
+    })?;
+
+    let importer = BackupImporter::new(identity, job.rbac, job.audit, job.webhooks);
+    let dek_passphrase: Option<secrecy::SecretString> = if reader.manifest.sections_encrypted {
+        let passphrase = super::passphrase::required_passphrase_from_env()
+            .map_err(|msg| refused(RestoreRefusalKind::BadRequest, msg))?;
+        Some(passphrase)
+    } else {
+        None
+    };
+    let opts = ImportOptions {
+        mode,
+        dry_run: job.dry_run,
+        realm_target: None,
+        dek_passphrase,
+        allow_missing_signing_key: false,
+        allowed_realm: job.allowed_realm,
+        replace_live_system_signing_key: false,
+    };
+
+    let slugs: Vec<String> = if let Some(slug) = &job.realm_filter {
+        if reader.realms().iter().any(|r| &r.slug == slug) {
+            vec![slug.clone()]
+        } else {
+            return Err(refused(
+                RestoreRefusalKind::NotFound,
+                format!("realm '{slug}' not found in archive"),
+            ));
+        }
+    } else {
+        reader.realms().iter().map(|r| r.slug.clone()).collect()
+    };
+
+    importer
+        .authorize_realms(&slugs, &reader, &opts)
+        .map_err(|e| refused(error_kind(&e), format!("{e}")))?;
+
+    let mut reports: HashMap<String, ImportReport> = HashMap::new();
+    for slug in &slugs {
+        let report = importer
+            .import_realm(slug, &reader, &opts)
+            .map_err(|e| RestoreRefusal {
+                kind: error_kind(&e),
+                code: None,
+                message: format!("import_realm '{slug}': {e}"),
+                attempted: true,
+            })?;
+        reports.insert(slug.clone(), report);
+    }
+
+    Ok(reports)
+}
+
+fn error_kind(e: &BackupError) -> RestoreRefusalKind {
+    match e {
+        BackupError::RealmNotPermitted { .. } => RestoreRefusalKind::Forbidden,
+        BackupError::RealmExists { .. } => RestoreRefusalKind::Conflict,
+        _ => RestoreRefusalKind::BadRequest,
+    }
+}
+
+fn signature_error_code(e: &BackupError) -> Option<&'static str> {
+    match e {
+        BackupError::VerifyKeyNotConfigured => Some("backup_verify_key_not_configured"),
+        BackupError::SignatureMissing => Some("missing_manifest_signature"),
+        BackupError::SignatureInvalid(_) => Some("invalid_manifest_signature"),
+        _ => None,
+    }
+}

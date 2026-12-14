@@ -357,8 +357,8 @@ fn ceiling_too_large(realm_id: &RealmId, what: &str) -> UserCeilingError {
     UserCeilingError::Unresolved
 }
 
-pub fn check_user_admin_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_user_admin_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     target: &UserId,
@@ -376,21 +376,22 @@ pub fn check_user_admin_ceiling(
         actor_permissions,
         &mut budget,
     )
+    .await
 }
 
 fn is_superuser(actor_permissions: &[String]) -> bool {
     actor_permissions.iter().any(|p| p == SUPERUSER_PERMISSION)
 }
 
-fn user_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+async fn user_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     target: &UserId,
     actor_permissions: &[String],
     budget: &mut usize,
 ) -> Result<(), UserCeilingError> {
-    let held = target_admin_permissions(identity, rbac, realm_id, target, budget)?;
+    let held = target_admin_permissions(identity, rbac, realm_id, target, budget).await?;
     match admin_ceiling_gap(actor_permissions, held.iter().map(String::as_str)) {
         None => Ok(()),
         Some(missing) => {
@@ -404,8 +405,8 @@ fn user_ceiling(
     }
 }
 
-fn target_admin_permissions(
-    identity: &dyn crate::identity::IdentityEngine,
+async fn target_admin_permissions(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     target: &UserId,
@@ -444,6 +445,7 @@ fn target_admin_permissions(
     loop {
         let page = identity
             .list_user_organizations(realm_id, target, cursor.as_deref(), CEILING_PAGE)
+            .await
             .map_err(|e| ceiling_unresolved(realm_id, "the target's organizations", &e))?;
         for membership in &page.items {
             add(membership.org_id().clone())?;
@@ -466,7 +468,7 @@ fn target_admin_permissions(
 }
 
 struct CeilingWalk<'a> {
-    identity: &'a dyn crate::identity::IdentityEngine,
+    identity: &'a crate::identity::IdentityFacade,
     rbac: &'a dyn crate::rbac::RbacEngine,
     realm_id: &'a RealmId,
     actor: &'a [String],
@@ -478,7 +480,7 @@ struct CeilingWalk<'a> {
 
 impl<'a> CeilingWalk<'a> {
     fn new(
-        identity: &'a dyn crate::identity::IdentityEngine,
+        identity: &'a crate::identity::IdentityFacade,
         rbac: &'a dyn crate::rbac::RbacEngine,
         realm_id: &'a RealmId,
         actor: &'a [String],
@@ -495,7 +497,7 @@ impl<'a> CeilingWalk<'a> {
         }
     }
 
-    fn user(&mut self, user: &UserId) -> Result<(), UserCeilingError> {
+    async fn user(&mut self, user: &UserId) -> Result<(), UserCeilingError> {
         if !self.users.insert(user.clone()) {
             return Ok(());
         }
@@ -518,9 +520,10 @@ impl<'a> CeilingWalk<'a> {
             self.actor,
             &mut self.budget,
         )
+        .await
     }
 
-    fn group(&mut self, group: &crate::rbac::GroupId) -> Result<(), UserCeilingError> {
+    async fn group(&mut self, group: &crate::rbac::GroupId) -> Result<(), UserCeilingError> {
         use crate::rbac::GroupMember;
 
         let mut queue = vec![group.clone()];
@@ -536,7 +539,7 @@ impl<'a> CeilingWalk<'a> {
                     .map_err(|e| ceiling_unresolved(self.realm_id, "the group's members", &e))?;
                 for member in page.items {
                     match member {
-                        GroupMember::User(user) => self.user(&user)?,
+                        GroupMember::User(user) => self.user(&user).await?,
                         GroupMember::Group(child) => queue.push(child),
                     }
                 }
@@ -550,8 +553,8 @@ impl<'a> CeilingWalk<'a> {
     }
 }
 
-pub fn check_group_admin_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_group_admin_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     group: &crate::rbac::GroupId,
@@ -560,11 +563,13 @@ pub fn check_group_admin_ceiling(
     if is_superuser(actor_permissions) {
         return Ok(());
     }
-    CeilingWalk::new(identity, rbac, realm_id, actor_permissions).group(group)
+    CeilingWalk::new(identity, rbac, realm_id, actor_permissions)
+        .group(group)
+        .await
 }
 
-pub fn check_users_admin_ceiling<'u>(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_users_admin_ceiling<'u>(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     users: impl IntoIterator<Item = &'u UserId>,
@@ -575,13 +580,13 @@ pub fn check_users_admin_ceiling<'u>(
     }
     let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions);
     for user in users {
-        walk.user(user)?;
+        walk.user(user).await?;
     }
     Ok(())
 }
 
-pub fn check_org_admin_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_org_admin_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     org: &crate::core::OrganizationId,
@@ -595,9 +600,10 @@ pub fn check_org_admin_ceiling(
     loop {
         let page = identity
             .list_members(realm_id, org, cursor.as_deref(), CEILING_PAGE)
+            .await
             .map_err(|e| ceiling_unresolved(realm_id, "the organization's members", &e))?;
         for membership in &page.items {
-            walk.user(membership.user_id())?;
+            walk.user(membership.user_id()).await?;
         }
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -613,8 +619,8 @@ pub enum RoleChange<'a> {
     Update(&'a crate::rbac::UpdateRoleRequest),
 }
 
-pub fn check_role_change_admin_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_role_change_admin_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     role_id: &crate::rbac::RoleId,
@@ -650,8 +656,8 @@ pub fn check_role_change_admin_ceiling(
                 .map_err(|e| ceiling_unresolved(realm_id, "the role's holders", &e))?;
             for subject in page.items {
                 match subject {
-                    RoleSubject::User(user) => walk.user(&user)?,
-                    RoleSubject::Group(group) => walk.group(&group)?,
+                    RoleSubject::User(user) => walk.user(&user).await?,
+                    RoleSubject::Group(group) => walk.group(&group).await?,
                 }
             }
             match page.next_cursor {
@@ -667,7 +673,7 @@ pub fn check_role_change_admin_ceiling(
             )
             .map_err(|e| ceiling_unresolved(realm_id, "the role's org holders", &e))?;
         for user in &extra {
-            walk.user(user)?;
+            walk.user(user).await?;
         }
     }
     Ok(())
@@ -848,8 +854,8 @@ fn admin_holders(
     Ok(holders)
 }
 
-pub fn check_member_admin_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_member_admin_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     member: &crate::rbac::GroupMember,
@@ -857,16 +863,16 @@ pub fn check_member_admin_ceiling(
 ) -> Result<(), UserCeilingError> {
     match member {
         crate::rbac::GroupMember::User(user) => {
-            check_user_admin_ceiling(identity, rbac, realm_id, user, actor_permissions)
+            check_user_admin_ceiling(identity, rbac, realm_id, user, actor_permissions).await
         }
         crate::rbac::GroupMember::Group(group) => {
-            check_group_admin_ceiling(identity, rbac, realm_id, group, actor_permissions)
+            check_group_admin_ceiling(identity, rbac, realm_id, group, actor_permissions).await
         }
     }
 }
 
-pub fn check_assignment_admin_ceiling(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn check_assignment_admin_ceiling(
+    identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
     assignment: &crate::rbac::AssignmentId,
@@ -888,10 +894,10 @@ pub fn check_assignment_admin_ceiling(
     match found.map(|a| a.subject) {
         None => Ok(()),
         Some(Subject::User(user)) => {
-            check_user_admin_ceiling(identity, rbac, realm_id, &user, actor_permissions)
+            check_user_admin_ceiling(identity, rbac, realm_id, &user, actor_permissions).await
         }
         Some(Subject::Group(group)) => {
-            check_group_admin_ceiling(identity, rbac, realm_id, &group, actor_permissions)
+            check_group_admin_ceiling(identity, rbac, realm_id, &group, actor_permissions).await
         }
     }
 }
@@ -905,8 +911,8 @@ pub enum AdminRealmScope {
     PolicyDenied,
 }
 
-pub fn admin_realm_scope(
-    identity: &dyn crate::identity::IdentityEngine,
+pub async fn admin_realm_scope(
+    identity: &crate::identity::IdentityFacade,
     caller_realm: &RealmId,
     target_realm: &RealmId,
     now_micros: i64,
@@ -917,16 +923,16 @@ pub fn admin_realm_scope(
     if !caller_realm.as_uuid().is_nil() {
         return Ok(AdminRealmScope::OtherRealm);
     }
-    if identity.check_cross_realm_policy(
-        target_realm,
-        caller_realm,
-        CROSS_REALM_ADMIN_CAPABILITY,
-    )? {
+    if identity
+        .check_cross_realm_policy(target_realm, caller_realm, CROSS_REALM_ADMIN_CAPABILITY)
+        .await?
+    {
         return Ok(AdminRealmScope::Permitted);
     }
     let now = crate::core::Timestamp::from_micros(now_micros);
     let governed = identity
-        .list_cross_realm_policies(target_realm)?
+        .list_cross_realm_policies(target_realm)
+        .await?
         .iter()
         .any(|p| &p.source_realm_id == caller_realm && p.expires_at.is_none_or(|exp| now < exp));
     if governed {
@@ -948,8 +954,8 @@ pub fn admin_realm_scope(
     Ok(AdminRealmScope::Permitted)
 }
 
-pub(crate) fn token_client_may_administer(
-    identity: &dyn crate::identity::IdentityEngine,
+pub(crate) async fn token_client_may_administer(
+    identity: &crate::identity::IdentityFacade,
     realm_id: &RealmId,
     claims: &crate::identity::TokenClaims,
 ) -> Result<bool, crate::identity::IdentityError> {
@@ -960,7 +966,8 @@ pub(crate) fn token_client_may_administer(
         return Ok(false);
     };
     Ok(identity
-        .get_client(realm_id, &client_id)?
+        .get_client(realm_id, &client_id)
+        .await?
         .is_some_and(|client| {
             client.trust_level() == crate::identity::ClientTrustLevel::FirstParty
         }))

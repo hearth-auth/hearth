@@ -358,7 +358,7 @@ async fn passkey_only_authentication() {
         .identity()
         .complete_webauthn_authentication(
             &realm,
-            &CompleteAuthenticationParams {
+            CompleteAuthenticationParams {
                 credential_id: &authenticator.credential_id,
                 client_data_json: &auth_cdj,
                 authenticator_data: &auth_data,

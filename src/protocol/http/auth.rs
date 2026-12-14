@@ -19,7 +19,7 @@ pub struct AdminAuth {
 }
 
 #[must_use = "discarding this Result bypasses authentication; bind the return value"]
-pub(crate) fn extract_admin_auth(
+pub(crate) async fn extract_admin_auth(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<AdminAuth, (StatusCode, Json<serde_json::Value>)> {
@@ -75,10 +75,11 @@ pub(crate) fn extract_admin_auth(
         .any(|p| crate::protocol::admin_auth::is_admin_permission(p));
     if !is_admin
         || !crate::protocol::admin_auth::token_client_may_administer(
-            state.identity.as_ref(),
+            &state.identity,
             &realm_id,
             &claims,
         )
+        .await
         .map_err(|e| identity_error_to_response(&e))?
     {
         return Err((
@@ -107,7 +108,7 @@ pub(crate) async fn enforce_admin_dpop(
         .map_or_else(|| req.uri().path().to_string(), |o| o.0.path().to_string());
     let method = req.method().as_str().to_string();
 
-    let outcome = {
+    let bound = {
         let headers = req.headers();
         let token = headers
             .get("authorization")
@@ -121,11 +122,35 @@ pub(crate) async fn enforce_admin_dpop(
                 .ok()
                 .and_then(|claims| claims.cnf.as_ref().map(|cnf| cnf.jkt.clone()))
                 .map(|jkt| {
-                    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, path);
-                    enforce_dpop_binding(headers, &state, &realm_id, &token, &jkt, &method, &htu)
+                    let proof = headers
+                        .get("dpop")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    (token, realm_id, jkt, proof)
                 }),
             _ => None,
         }
+    };
+    let outcome = match bound {
+        Some((token, realm_id, jkt, proof)) => {
+            let htu = match issuer(&state.identity).await {
+                Ok(issuer) => format!("{issuer}{path}"),
+                Err(response) => return response,
+            };
+            Some(
+                enforce_dpop_binding(
+                    proof.as_deref(),
+                    &state,
+                    &realm_id,
+                    &token,
+                    &jkt,
+                    &method,
+                    &htu,
+                )
+                .await,
+            )
+        }
+        None => None,
     };
 
     match outcome {
@@ -134,11 +159,11 @@ pub(crate) async fn enforce_admin_dpop(
     }
 }
 
-pub(crate) fn extract_cluster_admin_auth(
+pub(crate) async fn extract_cluster_admin_auth(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<AdminAuth, (StatusCode, Json<serde_json::Value>)> {
-    let auth = extract_admin_auth(headers, state)?;
+    let auth = extract_admin_auth(headers, state).await?;
     if !auth.realm_id.as_uuid().is_nil() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -245,19 +270,20 @@ pub(crate) fn require_admin_permission(
     Ok(())
 }
 
-pub(crate) fn require_user_admin_ceiling(
+pub(crate) async fn require_user_admin_ceiling(
     state: &AppState,
     auth: &AdminAuth,
     realm_id: &RealmId,
     target: &UserId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     crate::protocol::admin_auth::check_user_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         realm_id,
         target,
         &auth.permissions,
     )
+    .await
     .map_err(ceiling_refusal)
 }
 
@@ -444,6 +470,13 @@ pub(crate) fn extract_realm_id(
 
     Ok(RealmId::new(uuid))
 }
+pub(crate) async fn issuer(identity: &crate::identity::IdentityFacade) -> Result<String, Response> {
+    match identity.oidc_discovery().await {
+        Ok(discovery) => Ok(discovery.issuer),
+        Err(e) => Err(identity_error_to_response(&e).into_response()),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn identity_error_to_response(
     err: &crate::identity::IdentityError,
@@ -870,8 +903,8 @@ fn coerce_string_ints(v: serde_json::Value) -> serde_json::Value {
         other => other,
     }
 }
-fn enforce_dpop_binding(
-    headers: &HeaderMap,
+async fn enforce_dpop_binding(
+    proof: Option<&str>,
     state: &AppState,
     realm_id: &RealmId,
     token: &str,
@@ -879,18 +912,15 @@ fn enforce_dpop_binding(
     htm: &str,
     htu: &str,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let proof = headers
-        .get("dpop")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({
-                    "error": "invalid_token",
-                    "error_description": "DPoP proof required for cnf-bound access token"
-                })),
-            )
-        })?;
+    let proof = proof.ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "invalid_token",
+                "error_description": "DPoP proof required for cnf-bound access token"
+            })),
+        )
+    })?;
 
     let now_secs = state.clock.now().as_secs();
 
@@ -911,12 +941,13 @@ fn enforce_dpop_binding(
     state
         .identity
         .check_and_record_dpop_jti(realm_id, &validated.jti, now_secs)
+        .await
         .map_err(|e| identity_error_to_response(&e))?;
 
     Ok(())
 }
 
-pub(crate) fn extract_user_auth_claims(
+pub(crate) async fn extract_user_auth_claims(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
@@ -926,23 +957,20 @@ pub(crate) fn extract_user_auth_claims(
     (UserId, std::sync::Arc<crate::identity::TokenClaims>),
     (StatusCode, Json<serde_json::Value>),
 > {
-    user_auth_claims(headers, state, realm_id, htm, htu)
+    user_auth_claims(headers, state, realm_id, htm, htu).await
 }
 
-pub(crate) fn extract_first_party_user_auth(
+pub(crate) async fn extract_first_party_user_auth(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
     htm: &str,
     htu: &str,
 ) -> Result<UserId, (StatusCode, Json<serde_json::Value>)> {
-    let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu)?;
-    if !crate::protocol::admin_auth::token_client_may_administer(
-        state.identity.as_ref(),
-        realm_id,
-        &claims,
-    )
-    .map_err(|e| identity_error_to_response(&e))?
+    let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
+    if !crate::protocol::admin_auth::token_client_may_administer(&state.identity, realm_id, &claims)
+        .await
+        .map_err(|e| identity_error_to_response(&e))?
     {
         return Err(third_party_token_forbidden());
     }
@@ -959,7 +987,7 @@ pub(crate) fn third_party_token_forbidden() -> (StatusCode, Json<serde_json::Val
     )
 }
 
-pub(crate) fn extract_user_session_auth(
+pub(crate) async fn extract_user_session_auth(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
@@ -969,7 +997,7 @@ pub(crate) fn extract_user_session_auth(
     (UserId, std::sync::Arc<crate::identity::TokenClaims>),
     (StatusCode, Json<serde_json::Value>),
 > {
-    let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu)?;
+    let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
     if claims.sid.parse::<crate::core::SessionId>().is_err() {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -979,7 +1007,7 @@ pub(crate) fn extract_user_session_auth(
     Ok((user_id, claims))
 }
 
-fn user_auth_claims(
+async fn user_auth_claims(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
@@ -1000,7 +1028,7 @@ fn user_auth_claims(
         ));
     };
 
-    let claims = validate_user_token_with_dpop(headers, state, realm_id, token, htm, htu)?;
+    let claims = validate_user_token_with_dpop(headers, state, realm_id, token, htm, htu).await?;
 
     let sub_str = claims.sub.strip_prefix("user_").unwrap_or(&claims.sub);
     let user_id = uuid::Uuid::parse_str(sub_str)
@@ -1014,7 +1042,7 @@ fn user_auth_claims(
     Ok((user_id, claims))
 }
 
-pub(crate) fn validate_user_token_with_dpop(
+pub(crate) async fn validate_user_token_with_dpop(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
@@ -1035,7 +1063,8 @@ pub(crate) fn validate_user_token_with_dpop(
         })?;
 
     if let Some(ref cnf) = claims.cnf {
-        enforce_dpop_binding(headers, state, realm_id, token, &cnf.jkt, htm, htu)?;
+        let proof = headers.get("dpop").and_then(|v| v.to_str().ok());
+        enforce_dpop_binding(proof, state, realm_id, token, &cnf.jkt, htm, htu).await?;
     }
 
     Ok(claims)
@@ -1069,11 +1098,11 @@ pub(crate) fn extract_bearer_token(
         })
 }
 
-pub(crate) fn resolve_realm_by_name(
+pub(crate) async fn resolve_realm_by_name(
     state: &AppState,
     name: &str,
 ) -> Result<RealmId, axum::response::Response> {
-    match state.identity.get_realm_by_name(name) {
+    match state.identity.get_realm_by_name(name).await {
         Ok(Some(realm)) => Ok(realm.id().clone()),
         Ok(None) => Err((
             StatusCode::NOT_FOUND,

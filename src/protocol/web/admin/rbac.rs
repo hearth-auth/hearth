@@ -255,6 +255,7 @@ pub async fn admin_rbac_scopes(
     let realm_name = state
         .identity
         .get_realm(target.id())
+        .await
         .ok()
         .flatten()
         .map(|r| r.name().to_string());
@@ -340,6 +341,7 @@ pub async fn admin_realm_admin_picker(
                 None,
                 crate::identity::search::SortDir::default(),
             )
+            .await
             .map(|r| r.items)
             .unwrap_or_default()
     } else {
@@ -433,6 +435,7 @@ pub async fn admin_org_member_assign_role(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     render_member_row_with_toast(
                         &state,
@@ -444,6 +447,7 @@ pub async fn admin_org_member_assign_role(
                         "Role assigned",
                         "success",
                     )
+                    .await
                 } else {
                     super::templates::htmx_toast_response("Role assigned", "success")
                 }
@@ -488,6 +492,7 @@ pub async fn admin_org_member_unassign_role(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     render_member_row_with_toast(
                         &state,
@@ -499,6 +504,7 @@ pub async fn admin_org_member_unassign_role(
                         "Role removed",
                         "success",
                     )
+                    .await
                 } else {
                     super::templates::htmx_toast_response("Role removed", "success")
                 }
@@ -560,6 +566,7 @@ pub async fn admin_org_member_grant_perm(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     render_member_row_with_toast(
                         &state,
@@ -571,6 +578,7 @@ pub async fn admin_org_member_grant_perm(
                         "Permission granted",
                         "success",
                     )
+                    .await
                 } else {
                     super::templates::htmx_toast_response("Permission granted", "success")
                 }
@@ -633,6 +641,7 @@ pub async fn admin_org_member_revoke_perm(
                 if let Ok(Some(m)) = state
                     .identity
                     .get_membership(target.id(), &org_id, &user_id)
+                    .await
                 {
                     render_member_row_with_toast(
                         &state,
@@ -644,6 +653,7 @@ pub async fn admin_org_member_revoke_perm(
                         "Permission revoked",
                         "success",
                     )
+                    .await
                 } else {
                     super::templates::htmx_toast_response("Permission revoked", "success")
                 }
@@ -699,6 +709,7 @@ pub async fn admin_rbac_permissions(
     let realm_name = state
         .identity
         .get_realm(target.id())
+        .await
         .ok()
         .flatten()
         .map(|r| r.name().to_string());
@@ -1384,7 +1395,7 @@ pub async fn admin_realm_claims(
 ) -> Response {
     let realm_id = target.id().clone();
 
-    let realm = match state.identity.get_realm(&realm_id) {
+    let realm = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r,
         _ => return super::handlers_common::not_found_authed(&state, &session, "Realm not found."),
     };

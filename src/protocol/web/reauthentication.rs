@@ -47,7 +47,7 @@ impl SignInFreshness {
     }
 }
 
-pub(super) fn reauthentication_gate(
+pub(super) async fn reauthentication_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
     session: &UiSession,
@@ -61,7 +61,7 @@ pub(super) fn reauthentication_gate(
     }
     let (binding, marker) = split_marker(raw_query);
     if let Some(marker) = marker {
-        match admit_marker(state, realm, session, &binding, &marker, now) {
+        match admit_marker(state, realm, session, &binding, &marker, now).await {
             Ok(true) => return None,
             Ok(false) => {}
             Err(()) => return Some(handlers_common::server_error()),
@@ -74,10 +74,12 @@ pub(super) fn reauthentication_gate(
         params,
         "login_required",
         "the request needs a new sign-in",
-    ) {
+    )
+    .await
+    {
         return Some(refusal);
     }
-    Some(sign_in_redirect(state, realm, &binding, now))
+    Some(sign_in_redirect(state, realm, &binding, now).await)
 }
 
 fn split_marker(raw_query: &str) -> (String, Option<String>) {
@@ -124,7 +126,7 @@ fn issue_marker(
     Some(format!("{nonce}.{issued}.{mac}"))
 }
 
-fn admit_marker(
+async fn admit_marker(
     state: &Arc<WebState>,
     realm: &RealmId,
     session: &UiSession,
@@ -157,6 +159,7 @@ fn admit_marker(
     match state
         .identity
         .redeem_mfa_nonce(realm, &format!("{BURN_PREFIX}{nonce}"), expires_secs)
+        .await
     {
         Ok(first_use) => Ok(first_use),
         Err(e) => {
@@ -166,13 +169,13 @@ fn admit_marker(
     }
 }
 
-fn sign_in_redirect(
+async fn sign_in_redirect(
     state: &Arc<WebState>,
     realm: &RealmId,
     binding: &str,
     now: Timestamp,
 ) -> Response {
-    let realm_name = match state.identity.get_realm(realm) {
+    let realm_name = match state.identity.get_realm(realm).await {
         Ok(Some(r)) => r.name().to_string(),
         Ok(None) => return handlers_common::not_found("Realm not found"),
         Err(e) => {
@@ -210,7 +213,7 @@ fn sign_in_redirect(
         .into_response()
 }
 
-pub(super) fn invalid_max_age(
+pub(super) async fn invalid_max_age(
     state: &Arc<WebState>,
     realm: &RealmId,
     params: &AuthorizeParams,
@@ -226,6 +229,7 @@ pub(super) fn invalid_max_age(
         "invalid_request",
         "max_age must be a non-negative integer",
     )
+    .await
 }
 
 #[cfg(test)]

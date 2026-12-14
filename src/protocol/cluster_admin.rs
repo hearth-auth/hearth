@@ -21,7 +21,7 @@ pub(crate) async fn admin_cluster_bootstrap(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = extract_cluster_admin_auth(&headers, &state) {
+    if let Err(e) = extract_cluster_admin_auth(&headers, &state).await {
         return e.into_response();
     }
 
@@ -82,7 +82,7 @@ pub(crate) async fn admin_cluster_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = extract_cluster_admin_auth(&headers, &state) {
+    if let Err(e) = extract_cluster_admin_auth(&headers, &state).await {
         return e.into_response();
     }
 
@@ -159,7 +159,7 @@ pub(crate) async fn admin_cluster_transfer_leadership(
     headers: HeaderMap,
     raw: axum::body::Bytes,
 ) -> Response {
-    if let Err(e) = extract_cluster_admin_auth(&headers, &state) {
+    if let Err(e) = extract_cluster_admin_auth(&headers, &state).await {
         return e.into_response();
     }
 
@@ -232,7 +232,7 @@ pub(crate) async fn admin_cluster_members(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let (_, cluster) = match members_cluster(&state, &headers) {
+    let (_, cluster) = match members_cluster(&state, &headers).await {
         Ok(checked) => checked,
         Err(resp) => return resp,
     };
@@ -247,7 +247,7 @@ pub(crate) async fn admin_cluster_add_member(
     headers: HeaderMap,
     raw: axum::body::Bytes,
 ) -> Response {
-    let (caller, cluster) = match members_cluster(&state, &headers) {
+    let (caller, cluster) = match members_cluster(&state, &headers).await {
         Ok(checked) => checked,
         Err(resp) => return resp,
     };
@@ -326,7 +326,7 @@ async fn member_change(
     node_id: &str,
     request: impl FnOnce(u64) -> Result<MembershipRequest, Response>,
 ) -> Response {
-    let (caller, cluster) = match members_cluster(state, headers) {
+    let (caller, cluster) = match members_cluster(state, headers).await {
         Ok(checked) => checked,
         Err(resp) => return resp,
     };
@@ -343,11 +343,13 @@ async fn member_change(
     }
 }
 
-fn members_cluster<'a>(
+async fn members_cluster<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
 ) -> Result<(String, &'a Arc<ClusterEngine>), Response> {
-    let auth = extract_cluster_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
+    let auth = extract_cluster_admin_auth(headers, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
     let cluster = state.cluster.as_ref().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,

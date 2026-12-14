@@ -173,6 +173,17 @@ pub trait CaptchaProvider: Send + Sync {
     }
 }
 
+pub async fn verify_off_thread(
+    provider: &std::sync::Arc<dyn CaptchaProvider>,
+    token: String,
+    ip: IpAddr,
+) -> Option<bool> {
+    let provider = std::sync::Arc::clone(provider);
+    tokio::task::spawn_blocking(move || provider.verify(&token, ip))
+        .await
+        .ok()
+}
+
 pub struct NoopCaptchaProvider;
 
 impl CaptchaProvider for NoopCaptchaProvider {

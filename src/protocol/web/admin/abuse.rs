@@ -73,27 +73,22 @@ pub async fn admin_abuse_dashboard(
         .now()
         .sub_micros(WINDOW_HOURS as i64 * 3_600 * 1_000_000);
 
-    let all_events: Vec<crate::audit::AuditEvent> = tokio::task::spawn_blocking(move || {
-        let mut merged = Vec::new();
-        for action in SECURITY_ACTIONS {
-            let q = AuditQuery {
-                realm_id: realm_id.clone(),
-                start_time: Some(window_start),
-                end_time: None,
-                actor: None,
-                action: Some(action.clone()),
-                limit: Some(MAX_EVENTS),
-                agent_id: None,
-                tool: None,
-            };
-            if let Ok(events) = audit.query(&q) {
-                merged.extend(events);
-            }
+    let mut all_events: Vec<crate::audit::AuditEvent> = Vec::new();
+    for action in SECURITY_ACTIONS {
+        let q = AuditQuery {
+            realm_id: realm_id.clone(),
+            start_time: Some(window_start),
+            end_time: None,
+            actor: None,
+            action: Some(action.clone()),
+            limit: Some(MAX_EVENTS),
+            agent_id: None,
+            tool: None,
+        };
+        if let Ok(events) = crate::audit::off_thread::query(&audit, q).await {
+            all_events.extend(events);
         }
-        merged
-    })
-    .await
-    .unwrap_or_default();
+    }
 
     let mut counters = SecurityCounters {
         login_failures: 0,

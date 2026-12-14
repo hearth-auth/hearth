@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -87,8 +87,8 @@ fn step_up_error_response(error: &StepUpError) -> impl IntoResponse {
     }
 }
 
-fn pinned_origin_and_rp_id(state: &AppState) -> (String, String) {
-    let issuer = state.identity.oidc_discovery().issuer;
+async fn pinned_origin_and_rp_id(state: &AppState) -> Result<(String, String), Response> {
+    let issuer = super::auth::issuer(&state.identity).await?;
     let origin = match issuer.find("://") {
         Some(sep) => {
             let after_scheme = sep + 3;
@@ -106,7 +106,7 @@ fn pinned_origin_and_rp_id(state: &AppState) -> (String, String) {
         .next()
         .unwrap_or("localhost")
         .to_string();
-    (origin, rp_id)
+    Ok((origin, rp_id))
 }
 
 #[derive(Deserialize)]
@@ -234,18 +234,26 @@ async fn webauthn_register_begin(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    let (origin, rp_id) = pinned_origin_and_rp_id(&state);
+    let (origin, rp_id) = match pinned_origin_and_rp_id(&state).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
+    };
     let discoverable = body.discoverable.unwrap_or(true);
     if let Err(e) = verify_step_up(
         &state.identity,
@@ -264,6 +272,7 @@ async fn webauthn_register_begin(
     match state
         .identity
         .start_webauthn_registration(&realm_id, &user_id, &options)
+        .await
     {
         Ok(challenge) => (
             StatusCode::OK,
@@ -280,6 +289,7 @@ async fn webauthn_register_begin(
                     state
                         .identity
                         .get_realm(&realm_id)
+                        .await
                         .ok()
                         .flatten()
                         .and_then(|r| r.config().webauthn_attestation.clone())
@@ -303,14 +313,19 @@ async fn webauthn_register_complete(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
@@ -322,16 +337,23 @@ async fn webauthn_register_complete(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let (origin, _rp_id) = pinned_origin_and_rp_id(&state);
-    match state.identity.complete_webauthn_registration(
-        &realm_id,
-        &user_id,
-        &client_data_json,
-        &attestation_object,
-        &origin,
-        body.discoverable.unwrap_or(false),
-        &body.client_extension_results,
-    ) {
+    let (origin, _rp_id) = match pinned_origin_and_rp_id(&state).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
+    };
+    match state
+        .identity
+        .complete_webauthn_registration(
+            &realm_id,
+            &user_id,
+            &client_data_json,
+            &attestation_object,
+            &origin,
+            body.discoverable.unwrap_or(false),
+            &body.client_extension_results,
+        )
+        .await
+    {
         Ok(info) => (
             StatusCode::OK,
             Json(WbrCompleteRes {
@@ -365,15 +387,23 @@ async fn webauthn_auth_begin(
         }
         None => None,
     };
-    let (_origin, rp_id) = pinned_origin_and_rp_id(&state);
+    let (_origin, rp_id) = match pinned_origin_and_rp_id(&state).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
+    };
     let options = crate::identity::webauthn::AuthenticationOptions { rp_id };
     match state
         .identity
         .start_webauthn_authentication(&realm_id, user_id.as_ref(), &options)
+        .await
     {
         Ok(challenge) => {
             let allow_credentials = match user_id.as_ref() {
-                Some(uid) => match state.identity.list_webauthn_credentials(&realm_id, uid) {
+                Some(uid) => match state
+                    .identity
+                    .list_webauthn_credentials(&realm_id, uid)
+                    .await
+                {
                     Ok(creds) => creds
                         .into_iter()
                         .map(|c| WbaAllowCred {
@@ -388,6 +418,7 @@ async fn webauthn_auth_begin(
             let user_verification = state
                 .identity
                 .get_realm(&realm_id)
+                .await
                 .ok()
                 .flatten()
                 .and_then(|r| r.config().webauthn_user_verification.clone())
@@ -466,7 +497,10 @@ async fn webauthn_auth_complete(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let (origin, _rp_id) = pinned_origin_and_rp_id(&state);
+    let (origin, _rp_id) = match pinned_origin_and_rp_id(&state).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
+    };
     let params = crate::identity::webauthn::CompleteAuthenticationParams {
         credential_id: &credential_id,
         client_data_json: &client_data_json,
@@ -477,7 +511,8 @@ async fn webauthn_auth_complete(
     };
     match state
         .identity
-        .complete_webauthn_authentication(&realm_id, &params)
+        .complete_webauthn_authentication(&realm_id, params)
+        .await
     {
         Ok(result) => {
             state.abuse_guards.record_login_success(guard_ip);
@@ -508,20 +543,26 @@ async fn webauthn_list_credentials(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
     match state
         .identity
         .list_webauthn_credentials(&realm_id, &user_id)
+        .await
     {
         Ok(creds) => (
             StatusCode::OK,
@@ -553,14 +594,19 @@ async fn webauthn_delete_credential(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
@@ -585,7 +631,10 @@ async fn webauthn_delete_credential(
             }
         }
     };
-    let (origin, _) = pinned_origin_and_rp_id(&state);
+    let (origin, _) = match pinned_origin_and_rp_id(&state).await {
+        Ok(pinned) => pinned,
+        Err(response) => return response,
+    };
     if let Err(e) = verify_step_up(
         &state.identity,
         &realm_id,
@@ -599,6 +648,7 @@ async fn webauthn_delete_credential(
     match state
         .identity
         .revoke_webauthn_credential(&realm_id, &user_id, &credential_id)
+        .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -613,7 +663,7 @@ struct MagicLinkRequestBody {
     captcha_token: Option<String>,
 }
 
-fn deliver_magic_link(
+async fn deliver_magic_link(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
     realm_name: &str,
@@ -625,7 +675,7 @@ fn deliver_magic_link(
         return;
     };
 
-    let realm = state.identity.get_realm(realm_id).ok().flatten();
+    let realm = state.identity.get_realm(realm_id).await.ok().flatten();
     let branding = realm
         .as_ref()
         .and_then(|r| r.config().email_branding.clone());
@@ -639,42 +689,22 @@ fn deliver_magic_link(
         form_urlencoded::byte_serialize(realm_name.as_bytes()).collect::<String>(),
         form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>(),
     );
-    let recipient = email.to_string();
-    let guards = Arc::clone(&state.abuse_guards);
-    let audit = Arc::clone(&state.audit);
-    let realm_id = realm_id.clone();
-    let job = move || {
-        if !crate::protocol::outbound_email::admit(
-            &guards,
-            audit.as_ref(),
-            &realm_id,
-            &recipient,
-            crate::protocol::outbound_email::EmailFlow::MagicLink,
-        ) {
-            return;
-        }
-        if let Err(e) = email_service.send_magic_link_email(
-            &recipient,
-            &url,
-            branding.as_ref(),
-            stored.as_ref(),
-            None,
-        ) {
-            tracing::warn!(
-                error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                "magic_link: delivery failed"
-            );
-        }
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn_blocking(job);
-        }
-        Err(_) => job(),
-    }
+    email_service.send_magic_link_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm_id.clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient: email.to_string(),
+            url,
+            branding,
+            stored,
+        },
+    );
 }
 
-fn magic_link_can_sign_in(
+async fn magic_link_can_sign_in(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
     email: &str,
@@ -687,7 +717,7 @@ fn magic_link_can_sign_in(
             return false;
         }
     }
-    let Ok(Some(realm)) = state.identity.get_realm(realm_id) else {
+    let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
         return false;
     };
     match realm
@@ -711,7 +741,7 @@ async fn magic_link_request(
     headers: HeaderMap,
     Json(body): Json<MagicLinkRequestBody>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -724,17 +754,23 @@ async fn magic_link_request(
     if state
         .identity
         .check_ip_login_rate_limit(&realm_id, &client_ip)
+        .await
         .is_err()
     {
-        let retry_after = state
+        return match state
             .identity
-            .ip_login_retry_after_secs(&realm_id, &client_ip);
-        return make_ip_rate_limit_response(retry_after as u32);
+            .ip_login_retry_after_secs(&realm_id, &client_ip)
+            .await
+        {
+            Ok(retry_after) => make_ip_rate_limit_response(retry_after as u32),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        };
     }
 
     state
         .identity
-        .record_ip_login_attempt(&realm_id, &client_ip);
+        .record_ip_login_attempt(&realm_id, &client_ip)
+        .await;
 
     let guard_ip = client_ip.parse::<std::net::IpAddr>().ok();
     if let Err(response) = gate_api_sign_in(
@@ -756,7 +792,7 @@ async fn magic_link_request(
         return response;
     }
 
-    if !magic_link_can_sign_in(&state, &realm_id, &body.email) {
+    if !magic_link_can_sign_in(&state, &realm_id, &body.email).await {
         return (
             StatusCode::ACCEPTED,
             Json(serde_json::json!({
@@ -766,14 +802,19 @@ async fn magic_link_request(
             .into_response();
     }
 
-    if let Ok(response) = state.identity.request_magic_link(&realm_id, &body.email) {
+    if let Ok(response) = state
+        .identity
+        .request_magic_link(&realm_id, &body.email)
+        .await
+    {
         deliver_magic_link(
             &state,
             &realm_id,
             &realm_name,
             &body.email,
             response.token(),
-        );
+        )
+        .await;
     }
 
     (

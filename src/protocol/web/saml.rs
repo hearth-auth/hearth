@@ -3,6 +3,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use std::sync::Arc;
+use tracing::Instrument as _;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::RealmId;
@@ -32,12 +33,12 @@ pub async fn sp_metadata(
     headers: axum::http::HeaderMap,
     Query(q): Query<SpMetadataQuery>,
 ) -> Response {
-    let realm = match resolve_realm(&state, &realm_name) {
+    let realm = match resolve_realm(&state, &realm_name).await {
         Some(r) => r,
         None => return saml_endpoint_error(&IdentityError::RealmNotFound),
     };
 
-    let Ok(Some(idp)) = state.identity.get_idp_by_name(&realm, &q.idp) else {
+    let Ok(Some(idp)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
         return saml_refusal(SamlError::UnknownIdp);
     };
     if idp.kind != IdpKind::Saml {
@@ -53,6 +54,7 @@ pub async fn sp_metadata(
     let signing_key = state
         .identity
         .get_or_create_saml_signing_key(&realm, &sp_entity_id)
+        .await
         .ok();
     let cert_der = signing_key.as_ref().map(|k| k.cert_der().to_vec());
 
@@ -91,127 +93,94 @@ pub async fn sp_acs(
     headers: axum::http::HeaderMap,
     Form(form): Form<AcsForm>,
 ) -> Response {
-    let realm = match resolve_realm(&state, &realm_name) {
+    let realm = match resolve_realm(&state, &realm_name).await {
         Some(r) => r,
         None => return saml_endpoint_error(&IdentityError::RealmNotFound),
     };
 
-    let _span = tracing::info_span!(
+    let span = tracing::info_span!(
         "hearth.saml.sp_acs",
         "hearth.realm_id" = %realm,
         "hearth.saml.role" = "sp",
-    )
-    .entered();
-
-    let xml = match parse_post_form_saml(&form.saml_response) {
-        Ok(b) => b,
-        Err(e) => return saml_endpoint_error(&e),
-    };
-
-    let Some(relay) = form.relay_state.as_deref() else {
-        return saml_refusal(SamlError::InvalidAuthnRequest {
-            reason: "missing RelayState".to_string(),
-        });
-    };
-    let Ok(bag) = state.identity.take_saml_state(&realm, relay) else {
-        return saml_refusal(SamlError::InvalidAuthnRequest {
-            reason: "unknown RelayState".to_string(),
-        });
-    };
-
-    let Ok(Some(idp_cfg)) = state.identity.get_idp(&realm, &bag.idp_id) else {
-        return saml_refusal(SamlError::UnknownIdp);
-    };
-    if idp_cfg.kind != IdpKind::Saml {
-        return saml_refusal(SamlError::UnknownIdp);
-    }
-
-    let saml_idp = crate::identity::federation::saml::SamlIdpConfig {
-        idp_id: idp_cfg.id.clone(),
-        name: idp_cfg.name.clone(),
-        entity_id: idp_cfg.issuer.clone(),
-        sso_url: idp_cfg.authorization_endpoint.clone(),
-        slo_url: idp_cfg.userinfo_endpoint.clone(),
-        idp_certificates_pem: crate::identity::federation::saml::split_pem_certificates(
-            idp_cfg.client_secret.expose_secret(),
-        ),
-        sign_authn_requests: false,
-        want_assertions_signed: idp_cfg.want_assertions_signed,
-        trust_asserted_email: idp_cfg.trust_asserted_email,
-        attribute_map: idp_cfg.claim_mappings.clone(),
-    };
-
-    let Some(realm_url) = realm_base_url_from_headers(&state, &headers, &realm_name) else {
-        return saml_origin_unconfigured();
-    };
-    let sp_entity_id = realm_url.clone();
-    let acs_url = format!("{realm_url}/federation/saml/acs");
-    let now = state.clock.now();
-
-    let outcome = SamlSpService::complete(
-        &saml_idp,
-        &sp_entity_id,
-        &acs_url,
-        Some(&bag.request_id),
-        now,
-        &xml,
     );
+    async {
+        let xml = match parse_post_form_saml(&form.saml_response) {
+            Ok(b) => b,
+            Err(e) => return saml_endpoint_error(&e),
+        };
 
-    match outcome {
-        SamlSpOutcome::Accepted {
-            identity,
-            assertion,
-            ..
-        } => {
-            let sentinel_expiry_secs = assertion
-                .not_on_or_after
-                .map_or_else(
-                    || now.as_micros() / 1_000_000,
-                    |noa| noa.as_micros() / 1_000_000,
-                )
-                .saturating_add(SAML_ASSERTION_SENTINEL_SKEW_SECS);
-            if let Err(_e) = state.identity.mark_saml_assertion_consumed(
-                &realm,
-                &bag.idp_id,
-                &assertion.id,
-                sentinel_expiry_secs,
-            ) {
-                crate::protocol::audit_log::record(
-                    state.audit.as_ref(),
-                    &CreateAuditEvent {
-                        realm_id: realm.clone(),
-                        actor: "system".to_string(),
-                        action: AuditAction::SamlLoginFailed,
-                        resource_type: "saml".to_string(),
-                        resource_id: assertion.id.clone(),
-                        metadata: Some(serde_json::json!({ "reason": "replay" })),
-                    },
-                );
-                return saml_refusal(SamlError::Replay);
-            }
+        let Some(relay) = form.relay_state.as_deref() else {
+            return saml_refusal(SamlError::InvalidAuthnRequest {
+                reason: "missing RelayState".to_string(),
+            });
+        };
+        let Ok(bag) = state.identity.take_saml_state(&realm, relay).await else {
+            return saml_refusal(SamlError::InvalidAuthnRequest {
+                reason: "unknown RelayState".to_string(),
+            });
+        };
 
-            let return_to = bag
-                .return_to
-                .as_deref()
-                .and_then(|u| validate_return_to(u, state.allowed_return_to_origins()))
-                .unwrap_or_else(|| "/ui/account".to_string());
+        let Ok(Some(idp_cfg)) = state.identity.get_idp(&realm, &bag.idp_id).await else {
+            return saml_refusal(SamlError::UnknownIdp);
+        };
+        if idp_cfg.kind != IdpKind::Saml {
+            return saml_refusal(SamlError::UnknownIdp);
+        }
 
-            let Some(service) = super::federation::build_service(&state, &realm_name) else {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "federation unavailable")
-                    .into_response();
-            };
-            let link_mode = match state.identity.get_realm(&realm) {
-                Ok(Some(r)) => r
-                    .config()
-                    .federation_link_mode
-                    .unwrap_or(crate::identity::federation::LinkMode::Confirm),
-                _ => crate::identity::federation::LinkMode::Confirm,
-            };
-            let external_sub = identity.external_sub.clone();
-            let fed_outcome = match service.resolve_identity(&realm, identity, link_mode, now) {
-                Ok(o) => o,
-                Err(e) => {
-                    tracing::warn!(error = %e, "SAML identity resolution failed");
+        let saml_idp = crate::identity::federation::saml::SamlIdpConfig {
+            idp_id: idp_cfg.id.clone(),
+            name: idp_cfg.name.clone(),
+            entity_id: idp_cfg.issuer.clone(),
+            sso_url: idp_cfg.authorization_endpoint.clone(),
+            slo_url: idp_cfg.userinfo_endpoint.clone(),
+            idp_certificates_pem: crate::identity::federation::saml::split_pem_certificates(
+                idp_cfg.client_secret.expose_secret(),
+            ),
+            sign_authn_requests: false,
+            want_assertions_signed: idp_cfg.want_assertions_signed,
+            trust_asserted_email: idp_cfg.trust_asserted_email,
+            attribute_map: idp_cfg.claim_mappings.clone(),
+        };
+
+        let Some(realm_url) = realm_base_url_from_headers(&state, &headers, &realm_name) else {
+            return saml_origin_unconfigured();
+        };
+        let sp_entity_id = realm_url.clone();
+        let acs_url = format!("{realm_url}/federation/saml/acs");
+        let now = state.clock.now();
+
+        let outcome = SamlSpService::complete(
+            &saml_idp,
+            &sp_entity_id,
+            &acs_url,
+            Some(&bag.request_id),
+            now,
+            &xml,
+        );
+
+        match outcome {
+            SamlSpOutcome::Accepted {
+                identity,
+                assertion,
+                ..
+            } => {
+                let sentinel_expiry_secs = assertion
+                    .not_on_or_after
+                    .map_or_else(
+                        || now.as_micros() / 1_000_000,
+                        |noa| noa.as_micros() / 1_000_000,
+                    )
+                    .saturating_add(SAML_ASSERTION_SENTINEL_SKEW_SECS);
+                if let Err(_e) = state
+                    .identity
+                    .mark_saml_assertion_consumed(
+                        &realm,
+                        &bag.idp_id,
+                        &assertion.id,
+                        sentinel_expiry_secs,
+                    )
+                    .await
+                {
                     crate::protocol::audit_log::record(
                         state.audit.as_ref(),
                         &CreateAuditEvent {
@@ -220,45 +189,102 @@ pub async fn sp_acs(
                             action: AuditAction::SamlLoginFailed,
                             resource_type: "saml".to_string(),
                             resource_id: assertion.id.clone(),
-                            metadata: Some(serde_json::json!({ "reason": "link" })),
+                            metadata: Some(serde_json::json!({ "reason": "replay" })),
                         },
                     );
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "SAML login failed")
-                        .into_response();
+                    return saml_refusal(SamlError::Replay);
                 }
-            };
 
-            let secure = state.is_secure_request(&headers);
-            let response = super::federation::complete_federation_outcome(
-                &state,
-                &headers,
-                peer_addr,
-                &realm,
-                &realm_name,
-                &bag.idp_id,
-                fed_outcome,
-                &return_to,
-                secure,
-            );
+                let return_to = bag
+                    .return_to
+                    .as_deref()
+                    .and_then(|u| validate_return_to(u, state.allowed_return_to_origins()))
+                    .unwrap_or_else(|| "/ui/account".to_string());
 
-            if issued_session_cookie(&response) {
-                crate::protocol::audit_log::record(
-                    state.audit.as_ref(),
-                    &CreateAuditEvent {
-                        realm_id: realm.clone(),
-                        actor: external_sub,
-                        action: AuditAction::SamlLoginCompleted,
-                        resource_type: "saml".to_string(),
-                        resource_id: assertion.id.clone(),
-                        metadata: Some(serde_json::json!({ "idp": idp_cfg.name })),
-                    },
-                );
-            } else if response.status().is_redirection() {
-                tracing::info!(
-                    assertion_id = %assertion.id,
-                    "SAML assertion accepted; login pending a further step"
-                );
-            } else {
+                let Some(service) = super::federation::build_service(&state, &realm_name) else {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "federation unavailable")
+                        .into_response();
+                };
+                let link_mode = match state.identity.get_realm(&realm).await {
+                    Ok(Some(r)) => r
+                        .config()
+                        .federation_link_mode
+                        .unwrap_or(crate::identity::federation::LinkMode::Confirm),
+                    _ => crate::identity::federation::LinkMode::Confirm,
+                };
+                let external_sub = identity.external_sub.clone();
+                let fed_outcome = match service.resolve_identity(&realm, identity, link_mode, now) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "SAML identity resolution failed");
+                        crate::protocol::audit_log::record(
+                            state.audit.as_ref(),
+                            &CreateAuditEvent {
+                                realm_id: realm.clone(),
+                                actor: "system".to_string(),
+                                action: AuditAction::SamlLoginFailed,
+                                resource_type: "saml".to_string(),
+                                resource_id: assertion.id.clone(),
+                                metadata: Some(serde_json::json!({ "reason": "link" })),
+                            },
+                        );
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "SAML login failed")
+                            .into_response();
+                    }
+                };
+
+                let secure = state.is_secure_request(&headers);
+                let response = super::federation::complete_federation_outcome(
+                    &state,
+                    &headers,
+                    peer_addr,
+                    &realm,
+                    &realm_name,
+                    &bag.idp_id,
+                    fed_outcome,
+                    &return_to,
+                    secure,
+                )
+                .await;
+
+                if issued_session_cookie(&response) {
+                    crate::protocol::audit_log::record(
+                        state.audit.as_ref(),
+                        &CreateAuditEvent {
+                            realm_id: realm.clone(),
+                            actor: external_sub,
+                            action: AuditAction::SamlLoginCompleted,
+                            resource_type: "saml".to_string(),
+                            resource_id: assertion.id.clone(),
+                            metadata: Some(serde_json::json!({ "idp": idp_cfg.name })),
+                        },
+                    );
+                } else if response.status().is_redirection() {
+                    tracing::info!(
+                        assertion_id = %assertion.id,
+                        "SAML assertion accepted; login pending a further step"
+                    );
+                } else {
+                    crate::protocol::audit_log::record(
+                        state.audit.as_ref(),
+                        &CreateAuditEvent {
+                            realm_id: realm.clone(),
+                            actor: "system".to_string(),
+                            action: AuditAction::SamlLoginFailed,
+                            resource_type: "saml".to_string(),
+                            resource_id: assertion.id.clone(),
+                            metadata: Some(serde_json::json!({ "reason": "session" })),
+                        },
+                    );
+                }
+                response
+            }
+            SamlSpOutcome::Rejected { error } => {
+                let reason = match &error {
+                    crate::identity::IdentityError::Saml(ref e) => e.category(),
+                    _ => "parse",
+                };
+                tracing::warn!(%reason, error = %error, "SAML response rejected");
                 crate::protocol::audit_log::record(
                     state.audit.as_ref(),
                     &CreateAuditEvent {
@@ -266,39 +292,22 @@ pub async fn sp_acs(
                         actor: "system".to_string(),
                         action: AuditAction::SamlLoginFailed,
                         resource_type: "saml".to_string(),
-                        resource_id: assertion.id.clone(),
-                        metadata: Some(serde_json::json!({ "reason": "session" })),
+                        resource_id: String::new(),
+                        metadata: Some(serde_json::json!({ "reason": reason })),
                     },
                 );
-            }
-            response
-        }
-        SamlSpOutcome::Rejected { error } => {
-            let reason = match &error {
-                crate::identity::IdentityError::Saml(ref e) => e.category(),
-                _ => "parse",
-            };
-            tracing::warn!(%reason, error = %error, "SAML response rejected");
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: realm.clone(),
-                    actor: "system".to_string(),
-                    action: AuditAction::SamlLoginFailed,
-                    resource_type: "saml".to_string(),
-                    resource_id: String::new(),
-                    metadata: Some(serde_json::json!({ "reason": reason })),
-                },
-            );
-            if matches!(error, IdentityError::Saml(_)) {
-                saml_endpoint_error(&error)
-            } else {
-                saml_refusal(SamlError::Parse {
-                    reason: "SAML response rejected".to_string(),
-                })
+                if matches!(error, IdentityError::Saml(_)) {
+                    saml_endpoint_error(&error)
+                } else {
+                    saml_refusal(SamlError::Parse {
+                        reason: "SAML response rejected".to_string(),
+                    })
+                }
             }
         }
     }
+    .instrument(span)
+    .await
 }
 
 #[derive(Deserialize)]
@@ -314,11 +323,11 @@ pub async fn sp_begin(
     headers: axum::http::HeaderMap,
     Query(q): Query<SpBeginQuery>,
 ) -> Response {
-    let realm = match resolve_realm(&state, &realm_name) {
+    let realm = match resolve_realm(&state, &realm_name).await {
         Some(r) => r,
         None => return saml_endpoint_error(&IdentityError::RealmNotFound),
     };
-    let Ok(Some(idp_cfg)) = state.identity.get_idp_by_name(&realm, &q.idp) else {
+    let Ok(Some(idp_cfg)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
         return saml_refusal(SamlError::UnknownIdp);
     };
     if idp_cfg.kind != IdpKind::Saml {
@@ -357,7 +366,7 @@ pub async fn sp_begin(
         return_to: validated_return_to,
         created_at: now,
     };
-    if state.identity.put_saml_state(&bag).is_err() {
+    if state.identity.put_saml_state(&bag).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "state persist failed").into_response();
     }
 
@@ -390,10 +399,11 @@ pub async fn sp_begin(
     Redirect::to(&url).into_response()
 }
 
-fn resolve_realm(state: &WebState, realm_name: &str) -> Option<RealmId> {
+async fn resolve_realm(state: &WebState, realm_name: &str) -> Option<RealmId> {
     state
         .identity
         .get_realm_by_name(realm_name)
+        .await
         .ok()
         .flatten()
         .map(|r| r.id().clone())

@@ -90,7 +90,7 @@ pub async fn account_applications(
     State(state): State<Arc<WebState>>,
     session: UiSession,
 ) -> Response {
-    let rows = load_consents(&state, &session);
+    let rows = load_consents(&state, &session).await;
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     render(&AccountApplicationsTemplate {
         consents: rows,
@@ -109,7 +109,7 @@ pub async fn account_applications(
 }
 
 pub async fn consents_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let rows = load_consents(&state, &session);
+    let rows = load_consents(&state, &session).await;
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     let mut tmpl = ConsentsIndexTemplate::new(
         &session,
@@ -141,12 +141,16 @@ pub async fn revoke_consent(
         return handlers_common::not_found("Consent not found");
     };
     let client_id = ClientId::new(uuid);
-    match state.identity.revoke_consent(
-        &session.realm_id,
-        &session.user_id,
-        &client_id,
-        &crate::audit::Actor::User(session.user_id.clone()),
-    ) {
+    match state
+        .identity
+        .revoke_consent(
+            &session.realm_id,
+            &session.user_id,
+            &client_id,
+            &crate::audit::Actor::User(session.user_id.clone()),
+        )
+        .await
+    {
         Ok(_) => Redirect::to("/ui/account/applications").into_response(),
         Err(IdentityError::ConsentNotFound) => handlers_common::not_found("Consent not found"),
         Err(e) => {
@@ -167,6 +171,7 @@ pub async fn revoke_all_consents(
     let entries = match state
         .identity
         .list_consents_by_user(&session.realm_id, &session.user_id)
+        .await
     {
         Ok(e) => e,
         Err(e) => {
@@ -183,15 +188,17 @@ pub async fn revoke_all_consents(
                 &entry.record.client_id,
                 &crate::audit::Actor::User(session.user_id.clone()),
             )
+            .await
             .is_ok();
     }
     Redirect::to("/ui/account/applications").into_response()
 }
 
-fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<ConsentRow> {
+async fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<ConsentRow> {
     state
         .identity
         .list_consents_by_user(&session.realm_id, &session.user_id)
+        .await
         .unwrap_or_default()
         .into_iter()
         .map(|e: ConsentListEntry| ConsentRow {

@@ -111,7 +111,7 @@ pub(super) enum Gate {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_authorize_gates(
+pub(super) async fn run_authorize_gates(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -124,14 +124,16 @@ pub(super) fn run_authorize_gates(
     if from <= Gate::RequiredActions {
         if let Some(resp) = super::required_action::required_action_intercept(
             state, realm, user_id, params, secure, now,
-        ) {
+        )
+        .await
+        {
             return resp;
         }
     }
-    consent_gate(state, realm, user_id, params, amr_values, secure, now)
+    consent_gate(state, realm, user_id, params, amr_values, secure, now).await
 }
 
-pub(super) fn mfa_use_gate(
+pub(super) async fn mfa_use_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
     session: &super::auth::UiSession,
@@ -146,12 +148,18 @@ pub(super) fn mfa_use_gate(
         realm,
         &session.user_id,
         Some(&client_id),
-    ) {
+    )
+    .await
+    {
         Ok(false) => return None,
         Ok(true) => {}
         Err(()) => return Some(handlers_common::server_error()),
     }
-    match state.identity.has_second_factor(realm, &session.user_id) {
+    match state
+        .identity
+        .has_second_factor(realm, &session.user_id)
+        .await
+    {
         Ok(false) => return None,
         Ok(true) => {}
         Err(e) => {
@@ -160,7 +168,7 @@ pub(super) fn mfa_use_gate(
         }
     }
 
-    match state.identity.get_client(realm, &params.client_id) {
+    match state.identity.get_client(realm, &params.client_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return Some(handlers_common::bad_request("unknown client")),
         Err(e) => {
@@ -168,7 +176,11 @@ pub(super) fn mfa_use_gate(
             return Some(handlers_common::server_error());
         }
     }
-    if let Err(e) = state.identity.revoke_session(realm, &session.session_id) {
+    if let Err(e) = state
+        .identity
+        .revoke_session(realm, &session.session_id)
+        .await
+    {
         tracing::warn!(error = %e, "authorize: revoking an unproved session failed");
         return Some(handlers_common::server_error());
     }
@@ -177,16 +189,19 @@ pub(super) fn mfa_use_gate(
         state: &params.state,
         response_mode: params.response_mode.as_ref(),
     };
-    Some(authorization_error_redirect(
-        state,
-        realm,
-        &error_return,
-        "login_required",
-        "this application requires a second factor; sign in again",
-    ))
+    Some(
+        authorization_error_redirect(
+            state,
+            realm,
+            &error_return,
+            "login_required",
+            "this application requires a second factor; sign in again",
+        )
+        .await,
+    )
 }
 
-pub(super) fn refuse_if_silent(
+pub(super) async fn refuse_if_silent(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -197,7 +212,7 @@ pub(super) fn refuse_if_silent(
     if params.prompt != "none" {
         return None;
     }
-    match state.identity.get_client(realm, &params.client_id) {
+    match state.identity.get_client(realm, &params.client_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return Some(handlers_common::bad_request("unknown client")),
         Err(e) => {
@@ -214,26 +229,24 @@ pub(super) fn refuse_if_silent(
     if let Err(crate::identity::IdentityError::SilentAuthRateLimited) = state
         .identity
         .check_silent_auth_probe(realm, user_id, &client_id_str, error)
+        .await
     {
-        return Some(authorization_error_redirect(
-            state,
-            realm,
-            &error_return,
-            "login_required",
-            "silent auth rate limit exceeded",
-        ));
+        return Some(
+            authorization_error_redirect(
+                state,
+                realm,
+                &error_return,
+                "login_required",
+                "silent auth rate limit exceeded",
+            )
+            .await,
+        );
     }
-    Some(authorization_error_redirect(
-        state,
-        realm,
-        &error_return,
-        error,
-        description,
-    ))
+    Some(authorization_error_redirect(state, realm, &error_return, error, description).await)
 }
 
 #[allow(clippy::too_many_lines)]
-fn consent_gate(
+async fn consent_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -242,7 +255,7 @@ fn consent_gate(
     secure: bool,
     now: Timestamp,
 ) -> Response {
-    match state.identity.get_client(realm, &params.client_id) {
+    match state.identity.get_client(realm, &params.client_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(e) => {
@@ -257,14 +270,18 @@ fn consent_gate(
         response_mode: params.response_mode.as_ref(),
     };
 
-    let granted = match state.identity.authorization_scopes(
-        realm,
-        user_id,
-        &params.client_id,
-        &params.scope,
-        params.resource.as_deref(),
-        params.organization.as_deref(),
-    ) {
+    let granted = match state
+        .identity
+        .authorization_scopes(
+            realm,
+            user_id,
+            &params.client_id,
+            &params.scope,
+            params.resource.as_deref(),
+            params.organization.as_deref(),
+        )
+        .await
+    {
         Ok(granted) => granted,
         Err(crate::identity::IdentityError::OrganizationAccessDenied) => {
             return authorization_error_redirect(
@@ -273,7 +290,8 @@ fn consent_gate(
                 &error_return,
                 "access_denied",
                 ORGANIZATION_DENIED,
-            );
+            )
+            .await;
         }
         Err(crate::identity::IdentityError::InvalidScope { .. }) => {
             return authorization_error_redirect(
@@ -282,7 +300,8 @@ fn consent_gate(
                 &error_return,
                 "invalid_scope",
                 "a requested scope is not available",
-            );
+            )
+            .await;
         }
         Err(crate::identity::IdentityError::InvalidTarget { .. }) => {
             return handlers_common::bad_request(
@@ -315,6 +334,7 @@ fn consent_gate(
         if let Err(crate::identity::IdentityError::SilentAuthRateLimited) = state
             .identity
             .check_silent_auth_probe(realm, user_id, &client_id_str, outcome)
+            .await
         {
             return authorization_error_redirect(
                 state,
@@ -322,7 +342,8 @@ fn consent_gate(
                 &error_return,
                 "login_required",
                 "silent auth rate limit exceeded",
-            );
+            )
+            .await;
         }
     }
 
@@ -335,7 +356,8 @@ fn consent_gate(
             params,
             &requested_scopes.join(" "),
             amr_values,
-        );
+        )
+        .await;
     }
 
     if silent_only {
@@ -345,7 +367,8 @@ fn consent_gate(
             &error_return,
             "consent_required",
             "user consent required",
-        );
+        )
+        .await;
     }
 
     let pending = PendingAuthorizationRequest {
@@ -370,7 +393,11 @@ fn consent_gate(
         created_at: now,
         expires_at: now.add_micros(CONSENT_TICKET_TTL_SECS * 1_000_000),
     };
-    let ticket = match state.identity.put_pending_authorization(realm, &pending) {
+    let ticket = match state
+        .identity
+        .put_pending_authorization(realm, &pending)
+        .await
+    {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(error = %e, "put_pending_authorization failed");
@@ -383,7 +410,7 @@ fn consent_gate(
     response
 }
 
-pub(super) fn issue_code(
+pub(super) async fn issue_code(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
@@ -407,12 +434,16 @@ pub(super) fn issue_code(
         response_mode: params.response_mode.clone(),
         request: None,
     };
-    match state.identity.authorize_from_session(
-        realm,
-        &request,
-        params.mfa_proof,
-        params.session_id.as_ref(),
-    ) {
+    match state
+        .identity
+        .authorize_from_session(
+            realm,
+            &request,
+            params.mfa_proof,
+            params.session_id.as_ref(),
+        )
+        .await
+    {
         Ok(resp) => {
             let location = build_authorization_redirect(resp.redirect_uri(), &resp);
             Redirect::to(&location).into_response()

@@ -3,10 +3,11 @@ use std::path::Path;
 use crate::abuse::sanitize::sanitize_svg;
 
 use super::branding::{EmailBranding, ResolvedBranding};
+use super::outbound::EmailFlow;
 use super::placeholder;
 use super::stored_templates::{EmailTemplateBody, LocalizedEmailTemplate};
 use super::templates;
-use super::{EmailError, EmailMessage, SharedEmailSender};
+use super::{EmailError, EmailMessage, LinkEmail, OutboundCheck, SharedEmailSender};
 
 pub struct EmailService {
     sender: SharedEmailSender,
@@ -15,6 +16,23 @@ pub struct EmailService {
     default_branding: EmailBranding,
     custom_templates: Option<tera::Tera>,
     default_logo_svg: String,
+}
+
+#[derive(Clone, Copy)]
+enum LinkKind {
+    MagicLink,
+    PasswordReset,
+    Verification,
+}
+
+impl LinkKind {
+    fn flow(self) -> EmailFlow {
+        match self {
+            Self::MagicLink => EmailFlow::MagicLink,
+            Self::PasswordReset => EmailFlow::PasswordReset,
+            Self::Verification => EmailFlow::Verification,
+        }
+    }
 }
 
 impl EmailService {
@@ -80,6 +98,99 @@ impl EmailService {
         };
         msg.to = to.to_string();
         self.sender.send(&msg)
+    }
+
+    pub async fn send_setup_notification_off_thread(
+        self: &std::sync::Arc<Self>,
+        to: String,
+        url: String,
+    ) -> Result<(), EmailError> {
+        let service = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || service.send_setup_notification(&to, &url))
+            .await
+            .unwrap_or_else(|e| {
+                Err(EmailError::Transport {
+                    reason: format!("the email task did not finish: {e}"),
+                })
+            })
+    }
+
+    pub fn send_magic_link_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::MagicLink, check, email);
+    }
+
+    pub fn send_password_reset_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::PasswordReset, check, email);
+    }
+
+    pub fn send_verification_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::Verification, check, email);
+    }
+
+    fn deliver_off_request_path(
+        self: &std::sync::Arc<Self>,
+        kind: LinkKind,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        let service = std::sync::Arc::clone(self);
+        let job = move || service.deliver_link(kind, &check, &email);
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(job);
+            }
+            Err(_) => job(),
+        }
+    }
+
+    fn deliver_link(&self, kind: LinkKind, check: &OutboundCheck, email: &LinkEmail) {
+        if !super::outbound::admit(
+            &check.guards,
+            check.audit.as_ref(),
+            &check.realm_id,
+            &email.recipient,
+            kind.flow(),
+        ) {
+            return;
+        }
+        let send = match kind {
+            LinkKind::MagicLink => Self::send_magic_link_email,
+            LinkKind::PasswordReset => Self::send_password_reset_email,
+            LinkKind::Verification => Self::send_verification_email,
+        };
+        if let Err(e) = send(
+            self,
+            &email.recipient,
+            &email.url,
+            email.branding.as_ref(),
+            email.stored.as_ref(),
+            None,
+        ) {
+            let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
+            match kind {
+                LinkKind::MagicLink => {
+                    tracing::warn!(error = %error, "magic_link: delivery failed");
+                }
+                LinkKind::PasswordReset => {
+                    tracing::warn!(error = %error, "forgot_password: failed to send email");
+                }
+                LinkKind::Verification => {
+                    tracing::warn!(error = %error, "verification email: send failed");
+                }
+            }
+        }
     }
 
     pub fn send_setup_notification(&self, to: &str, url: &str) -> Result<(), EmailError> {

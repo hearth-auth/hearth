@@ -67,8 +67,14 @@ impl From<&UserPermissionGrant> for PermissionGrantDto {
     }
 }
 
-fn realm_admin(headers: &HeaderMap, state: &AppState, write: bool) -> Result<AdminAuth, Response> {
-    let auth = extract_admin_auth(headers, state).map_err(IntoResponse::into_response)?;
+async fn realm_admin(
+    headers: &HeaderMap,
+    state: &AppState,
+    write: bool,
+) -> Result<AdminAuth, Response> {
+    let auth = extract_admin_auth(headers, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
     require_admin_permission(&auth, "hearth.realm.admin").map_err(IntoResponse::into_response)?;
     if write {
         reject_system_realm_write(&auth)?;
@@ -118,7 +124,7 @@ pub(super) async fn admin_assign_group_role(
     Path(id): Path<String>,
     Json(body): Json<AssignGroupRoleBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true) {
+    let auth = match realm_admin(&headers, &state, true).await {
         Ok(a) => a,
         Err(e) => return e,
     };
@@ -136,7 +142,7 @@ pub(super) async fn admin_assign_group_role(
     if let Some(refusal) = role_permission_ceiling_refusal(&state, &auth, &role_id) {
         return refusal;
     }
-    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()) {
+    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -170,7 +176,7 @@ pub(super) async fn admin_list_role_members(
     Path(id): Path<String>,
     Query(pagination): Query<PaginationParams>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false) {
+    let auth = match realm_admin(&headers, &state, false).await {
         Ok(a) => a,
         Err(e) => return e,
     };
@@ -214,7 +220,7 @@ pub(super) async fn admin_list_user_permissions(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false) {
+    let auth = match realm_admin(&headers, &state, false).await {
         Ok(a) => a,
         Err(e) => return e,
     };
@@ -240,7 +246,7 @@ pub(super) async fn admin_grant_user_permission(
     Path(id): Path<String>,
     Json(body): Json<GrantPermissionBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true) {
+    let auth = match realm_admin(&headers, &state, true).await {
         Ok(a) => a,
         Err(e) => return e,
     };
@@ -270,7 +276,7 @@ pub(super) async fn admin_grant_user_permission(
         )
             .into_response();
     }
-    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()) {
+    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -304,7 +310,7 @@ pub(super) async fn admin_revoke_user_permission(
     Path((id, permission)): Path<(String, String)>,
     Query(query): Query<RevokePermissionQuery>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true) {
+    let auth = match realm_admin(&headers, &state, true).await {
         Ok(a) => a,
         Err(e) => return e,
     };
@@ -318,10 +324,10 @@ pub(super) async fn admin_revoke_user_permission(
     let Ok(permission) = Permission::new(&permission) else {
         return bad_request("invalid permission name");
     };
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id) {
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
         return e.into_response();
     }
-    let scope = match resolve_org_scope(&state, &auth, query.org_id.as_deref()) {
+    let scope = match resolve_org_scope(&state, &auth, query.org_id.as_deref()).await {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -348,7 +354,7 @@ pub(super) async fn admin_list_permissions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false) {
+    let auth = match realm_admin(&headers, &state, false).await {
         Ok(a) => a,
         Err(e) => return e,
     };
@@ -373,7 +379,7 @@ pub(super) async fn admin_verify_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false) {
+    let auth = match realm_admin(&headers, &state, false).await {
         Ok(a) => a,
         Err(e) => return e,
     };

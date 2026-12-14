@@ -174,12 +174,17 @@ async fn oidc_discovery(
         )
             .into_response();
     }
-    let doc = state.identity.oidc_discovery();
-    (StatusCode::OK, Json(doc)).into_response()
+    match state.identity.oidc_discovery().await {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
 }
 
 async fn protected_resource_metadata(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let discovery = state.identity.oidc_discovery();
+    let discovery = match state.identity.oidc_discovery().await {
+        Ok(discovery) => discovery,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     let doc = serde_json::json!({
         "resource": discovery.issuer,
         "authorization_servers": [discovery.issuer],
@@ -197,7 +202,7 @@ async fn protected_resource_metadata(State(state): State<Arc<AppState>>) -> impl
         "bearer_methods_supported": ["header"],
         "resource_signing_alg_values_supported": ["EdDSA"],
     });
-    (StatusCode::OK, Json(doc))
+    (StatusCode::OK, Json(doc)).into_response()
 }
 
 async fn jwks(
@@ -215,7 +220,10 @@ async fn jwks(
         )
             .into_response();
     }
-    let doc = state.identity.jwks();
+    let doc = match state.identity.jwks().await {
+        Ok(doc) => doc,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     (
         StatusCode::OK,
         [(
@@ -274,7 +282,7 @@ where
 
 const MAGIC_LINK_GRANT_TYPE: &str = "urn:hearth:grant-type:magic-link";
 
-fn exchange_magic_link(
+async fn exchange_magic_link(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
     token: &str,
@@ -283,8 +291,9 @@ fn exchange_magic_link(
 ) -> Result<serde_json::Value, crate::identity::IdentityError> {
     state
         .identity
-        .check_realm_network_policy(realm_id, client_ip)?;
-    let user_id = state.identity.validate_magic_link(realm_id, token)?;
+        .check_realm_network_policy(realm_id, client_ip)
+        .await?;
+    let user_id = state.identity.validate_magic_link(realm_id, token).await?;
     let user = state
         .identity
         .get_user(realm_id, &user_id)?
@@ -294,19 +303,23 @@ fn exchange_magic_link(
             actions: user.required_actions().to_vec(),
         });
     }
-    let session = state.identity.create_session(
-        realm_id,
-        &user_id,
-        &crate::identity::SessionContext {
-            ip_address: client_ip.map(str::to_string),
-            user_agent_raw: user_agent.map(str::to_string),
-            sign_in: crate::identity::SignInMethod::Inbox,
-            ..crate::identity::SessionContext::default()
-        },
-    )?;
+    let session = state
+        .identity
+        .create_session(
+            realm_id,
+            &user_id,
+            &crate::identity::SessionContext {
+                ip_address: client_ip.map(str::to_string),
+                user_agent_raw: user_agent.map(str::to_string),
+                sign_in: crate::identity::SignInMethod::Inbox,
+                ..crate::identity::SessionContext::default()
+            },
+        )
+        .await?;
     let tokens = state
         .identity
-        .issue_tokens(realm_id, &user_id, session.id())?;
+        .issue_tokens(realm_id, &user_id, session.id())
+        .await?;
     crate::metrics::metrics()
         .tokens_issued_total
         .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "magic_link"])
@@ -632,7 +645,8 @@ async fn verify_endpoint_client_or_assertion(
             body_client_secret,
             assertion_type,
             assertion,
-        );
+        )
+        .await;
     }
     verify_endpoint_client(state, realm_id, headers, body_client_id, body_client_secret).await
 }
@@ -693,6 +707,7 @@ async fn verify_introspection_client(
         assertion_type,
         assertion,
     )
+    .await
 }
 
 async fn verify_revocation_client(
@@ -718,7 +733,8 @@ async fn verify_revocation_client(
             body.client_secret.as_deref(),
             assertion_type,
             assertion,
-        );
+        )
+        .await;
     }
 
     let client_id = verify_endpoint_client(
@@ -729,7 +745,7 @@ async fn verify_revocation_client(
         body.client_secret.as_deref(),
     )
     .await?;
-    match state.identity.get_client(realm_id, &client_id) {
+    match state.identity.get_client(realm_id, &client_id).await {
         Ok(Some(client)) if client.requires_client_assertion() => Err(invalid_client_response()),
         Ok(_) => Ok(client_id),
         Err(e) => Err(identity_error_to_response(&e).into_response()),
@@ -845,7 +861,7 @@ fn screen_presented_assertion<'a>(
     presented.map_err(|_| invalid_client_response())
 }
 
-fn verify_assertion_client(
+async fn verify_assertion_client(
     state: &AppState,
     realm_id: &RealmId,
     headers: &HeaderMap,
@@ -870,6 +886,7 @@ fn verify_assertion_client(
     state
         .identity
         .verify_client_assertion(realm_id, &client_id, assertion)
+        .await
         .map(|()| client_id)
         .map_err(|_| invalid_client_response())
 }
@@ -926,6 +943,7 @@ pub(super) async fn enforce_confidential_client_auth(
                 assertion.assertion_type,
                 assertion.assertion,
             )
+            .await
             .map(|_| ()),
         };
     }
@@ -945,7 +963,7 @@ pub(super) async fn enforce_confidential_client_auth(
         return Ok(());
     };
     let client_id = ClientId::new(uuid);
-    let client = match state.identity.get_client(realm_id, &client_id) {
+    let client = match state.identity.get_client(realm_id, &client_id).await {
         Ok(c) => c,
         Err(e) => return Err(identity_error_to_response(&e).into_response()),
     };
@@ -989,13 +1007,17 @@ pub(super) async fn enforce_confidential_client_auth(
     }
 }
 
-fn cors_origin_for_client(
+async fn cors_origin_for_client(
     state: &AppState,
     realm_id: &RealmId,
     client_id: &ClientId,
     request_origin: &str,
 ) -> Option<axum::http::HeaderValue> {
-    let client = state.identity.get_client(realm_id, client_id).ok()??;
+    let client = state
+        .identity
+        .get_client(realm_id, client_id)
+        .await
+        .ok()??;
     let origin_base = extract_origin_base(request_origin)?;
     let allowed = client.cors_origins().iter().any(|allowed_origin| {
         extract_origin_base(allowed_origin)
@@ -1017,7 +1039,7 @@ fn extract_origin_base(uri: &str) -> Option<String> {
     Some(format!("{}://{host}", &uri[..after_scheme]))
 }
 
-fn apply_cors_to_response(
+async fn apply_cors_to_response(
     resp: &mut Response,
     state: &AppState,
     realm_id: &RealmId,
@@ -1030,7 +1052,8 @@ fn apply_cors_to_response(
     let Ok(origin_str) = origin_val.to_str() else {
         return;
     };
-    if let Some(allow_origin) = cors_origin_for_client(state, realm_id, client_id, origin_str) {
+    if let Some(allow_origin) = cors_origin_for_client(state, realm_id, client_id, origin_str).await
+    {
         let h = resp.headers_mut();
         h.insert(
             axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -1214,7 +1237,7 @@ async fn realm_token_preflight(
     Path(realm_name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(_) => return StatusCode::NO_CONTENT.into_response(),
     };
@@ -1401,7 +1424,7 @@ async fn register_client(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match super::extract_admin_auth(&headers, &state) {
+    let auth = match super::extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -1414,7 +1437,11 @@ async fn register_client(
         Err(resp) => return resp,
     };
 
-    match state.identity.register_client(&auth.realm_id, &request) {
+    match state
+        .identity
+        .register_client(&auth.realm_id, &request)
+        .await
+    {
         Ok(client) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -1469,7 +1496,7 @@ fn resolve_dcr_id_token_alg(requested: Option<&str>) -> Result<String, &'static 
 
 const DCR_INITIAL_ACCESS_PERMISSION: &str = "hearth.clients.admin";
 
-fn require_dcr_initial_access(
+async fn require_dcr_initial_access(
     state: &AppState,
     realm_id: &RealmId,
     claims: &crate::identity::TokenClaims,
@@ -1479,10 +1506,11 @@ fn require_dcr_initial_access(
         .iter()
         .any(|p| p == "hearth.admin" || p == DCR_INITIAL_ACCESS_PERMISSION)
         && crate::protocol::admin_auth::token_client_may_administer(
-            state.identity.as_ref(),
+            &state.identity,
             realm_id,
             claims,
         )
+        .await
         .map_err(|e| super::auth::identity_error_to_response(&e).into_response())?
     {
         return Ok(());
@@ -1509,7 +1537,7 @@ async fn register_client_dynamic(
         Err(e) => return e.into_response(),
     };
 
-    let realm = match state.identity.get_realm(&realm_id) {
+    let realm = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r,
         Ok(None) => {
             return (
@@ -1543,7 +1571,10 @@ async fn register_client_dynamic(
                 Ok(t) => t,
                 Err((status, body)) => return (status, body).into_response(),
             };
-            let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+            let htu = match super::auth::issuer(&state.identity).await {
+                Ok(issuer) => format!("{issuer}{}", uri.path()),
+                Err(response) => return response,
+            };
             let claims = match validate_user_token_with_dpop(
                 &headers,
                 &state,
@@ -1551,7 +1582,9 @@ async fn register_client_dynamic(
                 &token,
                 method.as_str(),
                 &htu,
-            ) {
+            )
+            .await
+            {
                 Ok(claims) => claims,
                 Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
                     return unavailable.into_response();
@@ -1567,7 +1600,7 @@ async fn register_client_dynamic(
                         .into_response();
                 }
             };
-            if let Err(resp) = require_dcr_initial_access(&state, &realm_id, &claims) {
+            if let Err(resp) = require_dcr_initial_access(&state, &realm_id, &claims).await {
                 return resp;
             }
         }
@@ -1614,7 +1647,7 @@ async fn register_client_dynamic(
     let slug = generate_unique_slug(state.clone(), &realm_id, &base_slug).await;
     request.slug = Some(slug);
 
-    match state.identity.register_client(&realm_id, &request) {
+    match state.identity.register_client(&realm_id, &request).await {
         Ok(client) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
@@ -1662,10 +1695,14 @@ async fn generate_unique_slug(state: Arc<AppState>, realm_id: &RealmId, base: &s
         let suffix = uuid::Uuid::new_v4().to_string();
         let candidate = format!("{base}-{}", &suffix[..8]);
 
-        match state.identity.list_clients(
-            realm_id,
-            &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
-        ) {
+        match state
+            .identity
+            .list_clients(
+                realm_id,
+                &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
+            )
+            .await
+        {
             Ok(page) => {
                 let collision = page.items.iter().any(|c| c.slug() == candidate);
                 if !collision {
@@ -1739,7 +1776,7 @@ where
     }
 }
 
-fn non_interactive_authorization_request(
+async fn non_interactive_authorization_request(
     state: &AppState,
     realm_id: &RealmId,
     body: pb::AuthorizationRequest,
@@ -1748,7 +1785,7 @@ fn non_interactive_authorization_request(
     use crate::identity::{AuthorizationRequest, IdentityError};
 
     Ok(if let Some(ref request_uri) = body.request_uri {
-        let stored = match state.identity.consume_par(realm_id, request_uri) {
+        let stored = match state.identity.consume_par(realm_id, request_uri).await {
             Ok(s) => s,
             Err(IdentityError::InvalidPushedAuthorizationRequest) => {
                 return Err((
@@ -1860,20 +1897,26 @@ async fn authorize(
         Err(e) => return e.into_response(),
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let (authenticated_user_id, bearer) = match super::auth::extract_user_session_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(auth) => auth,
         Err(e) => return e.into_response(),
     };
 
     let request =
         match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
+            .await
         {
             Ok(r) => r,
             Err(resp) => return resp,
@@ -1882,6 +1925,7 @@ async fn authorize(
     match state
         .identity
         .authorize_non_interactive(&realm_id, &request, &bearer)
+        .await
     {
         Ok(response) => (
             StatusCode::OK,
@@ -1948,7 +1992,7 @@ async fn realm_pushed_authorization_request(
     headers: HeaderMap,
     JsonOrForm(body): JsonOrForm<HttpParRequest>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -1980,7 +2024,8 @@ async fn verify_par_client(
             body.client_secret.as_deref(),
             assertion_type,
             assertion,
-        );
+        )
+        .await;
     }
 
     let (raw_id, secret) = match resolve_client_credentials(
@@ -2008,7 +2053,7 @@ async fn verify_par_client(
         .map_err(|e| client_auth_refusal(&e));
     }
 
-    match state.identity.get_client(realm_id, &client_id) {
+    match state.identity.get_client(realm_id, &client_id).await {
         Ok(Some(client)) if client.is_public() => Ok(client_id),
         Ok(_) => Err(invalid_client_response()),
         Err(e) => Err(identity_error_to_response(&e).into_response()),
@@ -2071,6 +2116,7 @@ async fn par_handler(
     match state
         .identity
         .push_authorization_request(realm_id, &request)
+        .await
     {
         Ok(resp) => (
             StatusCode::CREATED,
@@ -2103,13 +2149,15 @@ async fn token_exchange(
     let mut resp = token_exchange_impl(Arc::clone(&state), headers.clone(), body, peer_addr).await;
 
     if let (Some(ref realm_id), Some(ref client_id)) = (&maybe_realm_id, &maybe_client_id) {
-        apply_cors_to_response(&mut resp, &state, realm_id, client_id, &headers);
+        apply_cors_to_response(&mut resp, &state, realm_id, client_id, &headers).await;
     }
 
     let now_secs = state.clock.now().as_secs();
-    let nonce = maybe_realm_id
-        .as_ref()
-        .and_then(|rid| state.identity.get_realm_dpop_nonce_secret(rid).ok())
+    let realm_secret = match maybe_realm_id.as_ref() {
+        Some(rid) => state.identity.get_realm_dpop_nonce_secret(rid).await.ok(),
+        None => None,
+    };
+    let nonce = realm_secret
         .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
         .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
     if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
@@ -2162,7 +2210,9 @@ async fn token_exchange_impl(
             body.client_secret.as_deref(),
             body.client_assertion_type.as_deref(),
             body.client_assertion.as_deref(),
-        ) {
+        )
+        .await
+        {
             return resp;
         }
     }
@@ -2170,7 +2220,10 @@ async fn token_exchange_impl(
     let now_secs = state.clock.now().as_secs();
     let dpop_proof: Option<(String, Option<String>)> =
         if let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
-            let expected_htu = state.identity.oidc_discovery().token_endpoint.clone();
+            let expected_htu = match state.identity.oidc_discovery().await {
+                Ok(discovery) => discovery.token_endpoint,
+                Err(e) => return identity_error_to_response(&e).into_response(),
+            };
             match crate::identity::dpop::validate_dpop_proof(
                 proof,
                 "POST",
@@ -2185,6 +2238,7 @@ async fn token_exchange_impl(
                         Some(n) => state
                             .identity
                             .get_realm_dpop_nonce_secret(&realm_id)
+                            .await
                             .ok()
                             .map(|s| crate::identity::dpop::is_valid_dpop_nonce(&s, n, now_secs))
                             .unwrap_or_else(|| state.dpop.is_valid_nonce(n, now_secs)),
@@ -2198,11 +2252,11 @@ async fn token_exchange_impl(
                     let engine_jti = if GRANTS_CHECKING_DPOP_BINDING.contains(&grant_type) {
                         Some(validated.jti)
                     } else {
-                        if let Err(e) = state.identity.check_and_record_dpop_jti(
-                            &realm_id,
-                            &validated.jti,
-                            now_secs,
-                        ) {
+                        if let Err(e) = state
+                            .identity
+                            .check_and_record_dpop_jti(&realm_id, &validated.jti, now_secs)
+                            .await
+                        {
                             return token_error_to_response(&e).into_response();
                         }
                         None
@@ -2262,6 +2316,7 @@ async fn token_exchange_impl(
             match state
                 .identity
                 .exchange_authorization_code(&realm_id, &request)
+                .await
             {
                 Ok(response) => {
                     crate::metrics::metrics()
@@ -2317,13 +2372,17 @@ async fn token_exchange_impl(
                 dpop_jti,
             };
 
-            match state.identity.refresh_tokens_for_resource(
-                &realm_id,
-                &refresh_token,
-                dpop_jkt.as_deref(),
-                Some(&refresh_bind),
-                body.resource.as_deref(),
-            ) {
+            match state
+                .identity
+                .refresh_tokens_for_resource(
+                    &realm_id,
+                    &refresh_token,
+                    dpop_jkt.as_deref(),
+                    Some(&refresh_bind),
+                    body.resource.as_deref(),
+                )
+                .await
+            {
                 Ok(tokens) => {
                     crate::metrics::metrics()
                         .tokens_issued_total
@@ -2433,12 +2492,16 @@ async fn token_exchange_impl(
                 Err(_) => return invalid_client_response(),
             };
 
-            match state.identity.poll_device_token(
-                &realm_id,
-                &device_code,
-                &oauth_client_id,
-                dpop_jkt.as_deref(),
-            ) {
+            match state
+                .identity
+                .poll_device_token(
+                    &realm_id,
+                    &device_code,
+                    &oauth_client_id,
+                    dpop_jkt.as_deref(),
+                )
+                .await
+            {
                 Ok(response) => {
                     crate::metrics::metrics()
                         .tokens_issued_total
@@ -2475,7 +2538,7 @@ async fn token_exchange_impl(
                 scope: body.scope,
                 dpop_jkt: dpop_jkt.clone(),
             };
-            match state.identity.jwt_bearer_token(&realm_id, &request) {
+            match state.identity.jwt_bearer_token(&realm_id, &request).await {
                 Ok(response) => {
                     crate::metrics::metrics()
                         .tokens_issued_total
@@ -2539,7 +2602,11 @@ async fn token_exchange_impl(
                 dpop_jkt: dpop_jkt.clone(),
                 dpop_jti,
             };
-            match state.identity.rfc8693_token_exchange(&realm_id, &request) {
+            match state
+                .identity
+                .rfc8693_token_exchange(&realm_id, &request)
+                .await
+            {
                 Ok(resp) => {
                     crate::metrics::metrics()
                         .tokens_issued_total
@@ -2583,7 +2650,9 @@ async fn token_exchange_impl(
                 &link_token,
                 Some(client_ip.as_str()),
                 user_agent,
-            ) {
+            )
+            .await
+            {
                 Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
                 Err(e) => token_error_to_response(&e).into_response(),
             }
@@ -2631,7 +2700,7 @@ async fn token_revocation(
         revoking_client_id: Some(client_id.clone()),
     };
 
-    let mut resp = match state.identity.revoke_token(&realm_id, &request) {
+    let mut resp = match state.identity.revoke_token(&realm_id, &request).await {
         Ok(()) => {
             crate::metrics::metrics().active_sessions.dec();
             StatusCode::OK.into_response()
@@ -2639,7 +2708,7 @@ async fn token_revocation(
         Err(crate::identity::IdentityError::InvalidToken) => StatusCode::OK.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
-    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers);
+    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
     resp
 }
 
@@ -2675,11 +2744,11 @@ async fn token_introspection(
         introspecting_client_id: Some(client_id.clone()),
     };
 
-    let mut resp = match state.identity.introspect_token(&realm_id, &request) {
+    let mut resp = match state.identity.introspect_token(&realm_id, &request).await {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
-    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers);
+    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
     resp
 }
 
@@ -2706,8 +2775,12 @@ async fn oauth_decide_permission(
         }
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     match validate_user_token_with_dpop(&headers, &state, &realm_id, &token, method.as_str(), &htu)
+        .await
     {
         Ok(_) => {}
         Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
@@ -2745,7 +2818,11 @@ async fn oauth_decide_permission(
         resource,
     };
 
-    match state.identity.decide_token_permission(&realm_id, &request) {
+    match state
+        .identity
+        .decide_token_permission(&realm_id, &request)
+        .await
+    {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
@@ -2797,7 +2874,7 @@ async fn device_authorization(
         scope: body.scope,
     };
 
-    match state.identity.device_authorize(&realm_id, &request) {
+    match state.identity.device_authorize(&realm_id, &request).await {
         Ok(response) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::DeviceAuthorizationResponse::from(
@@ -2832,14 +2909,18 @@ async fn userinfo(
             .into_response();
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     if let Err(e) =
         validate_user_token_with_dpop(&headers, &state, &realm_id, token, method.as_str(), &htu)
+            .await
     {
         return e.into_response();
     }
 
-    match state.identity.userinfo(&realm_id, token) {
+    match state.identity.userinfo(&realm_id, token).await {
         Ok(info) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::UserInfoResponse::from(&info))),
@@ -2873,7 +2954,10 @@ async fn me_permissions(
             .into_response();
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let claims = match validate_user_token_with_dpop(
         &headers,
         &state,
@@ -2881,7 +2965,9 @@ async fn me_permissions(
         token,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -2912,7 +2998,11 @@ async fn me_permissions(
                 )
                     .into_response();
             };
-            match state.identity.get_membership(&realm_id, &org, &user_id) {
+            match state
+                .identity
+                .get_membership(&realm_id, &org, &user_id)
+                .await
+            {
                 Ok(Some(_)) => Some(org),
                 Ok(None) | Err(crate::identity::IdentityError::OrganizationNotFound) => {
                     return (
@@ -2929,15 +3019,21 @@ async fn me_permissions(
         }
     };
 
-    let org_id = state.identity.active_org_context(&realm_id, requested);
+    let org_id = match state
+        .identity
+        .active_org_context(&realm_id, requested)
+        .await
+    {
+        Ok(org_id) => org_id,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     let scope = params.get("scope").cloned();
 
-    let authority = match state.identity.live_token_authority(
-        &realm_id,
-        &claims,
-        org_id.as_ref(),
-        scope.as_deref(),
-    ) {
+    let authority = match state
+        .identity
+        .live_token_authority(&realm_id, &claims, org_id.as_ref(), scope.as_deref())
+        .await
+    {
         Ok(a) => a,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
@@ -2964,18 +3060,27 @@ async fn self_list_consents(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let user_id = match super::auth::extract_first_party_user_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    match state.identity.list_consents_by_user(&realm_id, &user_id) {
+    match state
+        .identity
+        .list_consents_by_user(&realm_id, &user_id)
+        .await
+    {
         Ok(entries) => {
             let body = serde_json::json!({
                 "items": entries.iter().map(|e| serde_json::json!({
@@ -3004,14 +3109,19 @@ async fn self_revoke_consent(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let (user_id, claims) = match super::auth::extract_user_auth_claims(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(auth) => auth,
         Err(e) => return e.into_response(),
     };
@@ -3029,21 +3139,27 @@ async fn self_revoke_consent(
         .is_some_and(|issued_to| issued_to == client_id);
     if !own_consent {
         match crate::protocol::admin_auth::token_client_may_administer(
-            state.identity.as_ref(),
+            &state.identity,
             &realm_id,
             &claims,
-        ) {
+        )
+        .await
+        {
             Ok(true) => {}
             Ok(false) => return super::auth::third_party_token_forbidden().into_response(),
             Err(e) => return super::auth::identity_error_to_response(&e).into_response(),
         }
     }
-    match state.identity.revoke_consent(
-        &realm_id,
-        &user_id,
-        &client_id,
-        &crate::audit::Actor::User(user_id.clone()),
-    ) {
+    match state
+        .identity
+        .revoke_consent(
+            &realm_id,
+            &user_id,
+            &client_id,
+            &crate::audit::Actor::User(user_id.clone()),
+        )
+        .await
+    {
         Ok(_) => (StatusCode::NO_CONTENT, ()).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
@@ -3065,11 +3181,11 @@ async fn realm_oidc_discovery(
         )
             .into_response();
     }
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
-    match state.identity.realm_oidc_discovery(&realm_id) {
+    match state.identity.realm_oidc_discovery(&realm_id).await {
         Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
@@ -3091,11 +3207,11 @@ async fn realm_jwks(
         )
             .into_response();
     }
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
-    match state.identity.realm_jwks(&realm_id) {
+    match state.identity.realm_jwks(&realm_id).await {
         Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
@@ -3128,25 +3244,31 @@ async fn realm_authorize(
             );
         }
     };
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
 
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     let (authenticated_user_id, bearer) = match super::auth::extract_user_session_auth(
         &headers,
         &state,
         &realm_id,
         method.as_str(),
         &htu,
-    ) {
+    )
+    .await
+    {
         Ok(auth) => auth,
         Err(e) => return e.into_response(),
     };
 
     let request =
         match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
+            .await
         {
             Ok(r) => r,
             Err(resp) => return resp,
@@ -3154,6 +3276,7 @@ async fn realm_authorize(
     match state
         .identity
         .authorize_non_interactive(&realm_id, &request, &bearer)
+        .await
     {
         Ok(response) => (
             StatusCode::OK,
@@ -3174,7 +3297,7 @@ async fn realm_token_exchange(
     headers: HeaderMap,
     JsonOrForm(mut body): JsonOrForm<HttpTokenRequest>,
 ) -> Response {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -3215,7 +3338,9 @@ async fn realm_token_exchange(
             body.client_secret.as_deref(),
             body.client_assertion_type.as_deref(),
             body.client_assertion.as_deref(),
-        ) {
+        )
+        .await
+        {
             return resp;
         }
     }
@@ -3223,7 +3348,10 @@ async fn realm_token_exchange(
     let now_secs = state.clock.now().as_secs();
     let dpop_proof: Option<(String, Option<String>)> =
         if let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
-            let base_issuer = state.identity.oidc_discovery().issuer;
+            let base_issuer = match super::auth::issuer(&state.identity).await {
+                Ok(issuer) => issuer,
+                Err(response) => return response,
+            };
             let expected_htu = format!("{base_issuer}/realms/{realm_name}/token");
             match crate::identity::dpop::validate_dpop_proof(
                 proof,
@@ -3239,6 +3367,7 @@ async fn realm_token_exchange(
                         Some(n) => state
                             .identity
                             .get_realm_dpop_nonce_secret(&realm_id)
+                            .await
                             .ok()
                             .map(|s| crate::identity::dpop::is_valid_dpop_nonce(&s, n, now_secs))
                             .unwrap_or_else(|| state.dpop.is_valid_nonce(n, now_secs)),
@@ -3251,6 +3380,7 @@ async fn realm_token_exchange(
                         let current_nonce = state
                             .identity
                             .get_realm_dpop_nonce_secret(&realm_id)
+                            .await
                             .ok()
                             .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
                             .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
@@ -3262,11 +3392,11 @@ async fn realm_token_exchange(
                     let engine_jti = if GRANTS_CHECKING_DPOP_BINDING.contains(&grant_type) {
                         Some(validated.jti)
                     } else {
-                        if let Err(e) = state.identity.check_and_record_dpop_jti(
-                            &realm_id,
-                            &validated.jti,
-                            now_secs,
-                        ) {
+                        if let Err(e) = state
+                            .identity
+                            .check_and_record_dpop_jti(&realm_id, &validated.jti, now_secs)
+                            .await
+                        {
                             return token_error_to_response(&e).into_response();
                         }
                         None
@@ -3322,6 +3452,7 @@ async fn realm_token_exchange(
             match state
                 .identity
                 .exchange_authorization_code(&realm_id, &request)
+                .await
             {
                 Ok(response) => {
                     let mut token_resp = pb::OidcTokenResponse::from(&response);
@@ -3366,13 +3497,17 @@ async fn realm_token_exchange(
                 authenticated_client_id,
                 dpop_jti,
             };
-            match state.identity.refresh_tokens_for_resource(
-                &realm_id,
-                &refresh_token,
-                dpop_jkt.as_deref(),
-                Some(&refresh_bind),
-                body.resource.as_deref(),
-            ) {
+            match state
+                .identity
+                .refresh_tokens_for_resource(
+                    &realm_id,
+                    &refresh_token,
+                    dpop_jkt.as_deref(),
+                    Some(&refresh_bind),
+                    body.resource.as_deref(),
+                )
+                .await
+            {
                 Ok(tokens) => {
                     let resp = pb::OidcTokenResponse {
                         access_token: tokens.access_token().to_string(),
@@ -3461,12 +3596,16 @@ async fn realm_token_exchange(
                 Ok(u) => ClientId::new(u),
                 Err(_) => return invalid_client_response(),
             };
-            match state.identity.poll_device_token(
-                &realm_id,
-                &device_code,
-                &oauth_client_id,
-                dpop_jkt.as_deref(),
-            ) {
+            match state
+                .identity
+                .poll_device_token(
+                    &realm_id,
+                    &device_code,
+                    &oauth_client_id,
+                    dpop_jkt.as_deref(),
+                )
+                .await
+            {
                 Ok(response) => (
                     StatusCode::OK,
                     Json(proto_to_rest_json(&pb::OidcTokenResponse::from(&response))),
@@ -3493,7 +3632,7 @@ async fn realm_token_exchange(
                 scope: body.scope,
                 dpop_jkt: dpop_jkt.clone(),
             };
-            match state.identity.jwt_bearer_token(&realm_id, &request) {
+            match state.identity.jwt_bearer_token(&realm_id, &request).await {
                 Ok(response) => {
                     crate::metrics::metrics()
                         .tokens_issued_total
@@ -3558,7 +3697,11 @@ async fn realm_token_exchange(
                 dpop_jkt: dpop_jkt.clone(),
                 dpop_jti,
             };
-            match state.identity.rfc8693_token_exchange(&realm_id, &request) {
+            match state
+                .identity
+                .rfc8693_token_exchange(&realm_id, &request)
+                .await
+            {
                 Ok(resp) => {
                     crate::metrics::metrics()
                         .tokens_issued_total
@@ -3602,7 +3745,9 @@ async fn realm_token_exchange(
                 &link_token,
                 Some(client_ip.as_str()),
                 user_agent,
-            ) {
+            )
+            .await
+            {
                 Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
                 Err(e) => token_error_to_response(&e).into_response(),
             }
@@ -3620,6 +3765,7 @@ async fn realm_token_exchange(
     let nonce = state
         .identity
         .get_realm_dpop_nonce_secret(&realm_id)
+        .await
         .ok()
         .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
         .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
@@ -3637,7 +3783,7 @@ async fn realm_token_revocation(
     headers: HeaderMap,
     JsonOrForm(body): JsonOrForm<HttpRevocationBody>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -3661,7 +3807,7 @@ async fn realm_token_revocation(
         token_type_hint: body.token_type_hint,
         revoking_client_id: Some(client_id.clone()),
     };
-    let mut resp = match state.identity.revoke_token(&realm_id, &request) {
+    let mut resp = match state.identity.revoke_token(&realm_id, &request).await {
         Ok(()) => {
             crate::metrics::metrics().active_sessions.dec();
             StatusCode::OK.into_response()
@@ -3669,7 +3815,7 @@ async fn realm_token_revocation(
         Err(crate::identity::IdentityError::InvalidToken) => StatusCode::OK.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
-    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers);
+    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
     resp
 }
 
@@ -3680,7 +3826,7 @@ async fn realm_token_introspection(
     headers: HeaderMap,
     JsonOrForm(body): JsonOrForm<HttpIntrospectionBody>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -3704,11 +3850,11 @@ async fn realm_token_introspection(
         token_type_hint: body.token_type_hint,
         introspecting_client_id: Some(client_id.clone()),
     };
-    let mut resp = match state.identity.introspect_token(&realm_id, &request) {
+    let mut resp = match state.identity.introspect_token(&realm_id, &request).await {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
-    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers);
+    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
     resp
 }
 
@@ -3719,7 +3865,7 @@ async fn realm_userinfo(
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -3734,13 +3880,17 @@ async fn realm_userinfo(
         )
             .into_response();
     };
-    let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+    let htu = match super::auth::issuer(&state.identity).await {
+        Ok(issuer) => format!("{issuer}{}", uri.path()),
+        Err(response) => return response,
+    };
     if let Err(e) =
         validate_user_token_with_dpop(&headers, &state, &realm_id, token, method.as_str(), &htu)
+            .await
     {
         return e.into_response();
     }
-    match state.identity.userinfo(&realm_id, token) {
+    match state.identity.userinfo(&realm_id, token).await {
         Ok(info) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::UserInfoResponse::from(&info))),
@@ -3756,7 +3906,7 @@ async fn realm_device_authorization(
     headers: HeaderMap,
     JsonOrForm(body): JsonOrForm<serde_json::Value>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
@@ -3801,7 +3951,7 @@ async fn realm_device_authorization(
             .and_then(|v| v.as_str())
             .map(str::to_string),
     };
-    match state.identity.device_authorize(&realm_id, &request) {
+    match state.identity.device_authorize(&realm_id, &request).await {
         Ok(response) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::DeviceAuthorizationResponse::from(
@@ -3832,11 +3982,11 @@ async fn realm_register_client_dynamic(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name) {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
-    let realm = match state.identity.get_realm(&realm_id) {
+    let realm = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r,
         Ok(None) => {
             return (
@@ -3868,7 +4018,10 @@ async fn realm_register_client_dynamic(
                 Ok(t) => t,
                 Err((status, body)) => return (status, body).into_response(),
             };
-            let htu = format!("{}{}", state.identity.oidc_discovery().issuer, uri.path());
+            let htu = match super::auth::issuer(&state.identity).await {
+                Ok(issuer) => format!("{issuer}{}", uri.path()),
+                Err(response) => return response,
+            };
             let claims = match validate_user_token_with_dpop(
                 &headers,
                 &state,
@@ -3876,7 +4029,9 @@ async fn realm_register_client_dynamic(
                 &token,
                 method.as_str(),
                 &htu,
-            ) {
+            )
+            .await
+            {
                 Ok(claims) => claims,
                 Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
                     return unavailable.into_response();
@@ -3892,7 +4047,7 @@ async fn realm_register_client_dynamic(
                         .into_response();
                 }
             };
-            if let Err(resp) = require_dcr_initial_access(&state, &realm_id, &claims) {
+            if let Err(resp) = require_dcr_initial_access(&state, &realm_id, &claims).await {
                 return resp;
             }
         }
@@ -3942,7 +4097,10 @@ async fn realm_register_client_dynamic(
     let grant_types: Vec<String> = match body.get("grant_types") {
         None | Some(serde_json::Value::Null) => vec!["authorization_code".to_string()],
         Some(serde_json::Value::Array(items)) => {
-            let supported = state.identity.oidc_discovery().grant_types_supported;
+            let supported = match state.identity.oidc_discovery().await {
+                Ok(discovery) => discovery.grant_types_supported,
+                Err(e) => return identity_error_to_response(&e).into_response(),
+            };
             let mut requested = Vec::with_capacity(items.len());
             for item in items {
                 let Some(name) = item.as_str() else {
@@ -4004,7 +4162,7 @@ async fn realm_register_client_dynamic(
         mfa_required: None,
         require_pkce: true,
     };
-    match state.identity.register_client(&realm_id, &request) {
+    match state.identity.register_client(&realm_id, &request).await {
         Ok(client) => {
             let mut resp = serde_json::json!({
                 "client_id": client.client_id().as_uuid().to_string(),

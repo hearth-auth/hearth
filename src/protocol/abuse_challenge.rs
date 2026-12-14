@@ -101,9 +101,8 @@ pub(crate) async fn verify_captcha(
     if guards.captcha_provider().is_none() || token.is_empty() {
         return false;
     }
-    let guards = Arc::clone(guards);
-    let token = token.to_string();
-    tokio::task::spawn_blocking(move || guards.verify_captcha(ip, &token))
+    guards
+        .verify_captcha_off_thread(ip, token.to_string())
         .await
         .unwrap_or(false)
 }

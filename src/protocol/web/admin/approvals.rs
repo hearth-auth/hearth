@@ -204,14 +204,13 @@ pub async fn admin_approvals_queue(
     let status_filter = parse_status_filter(&status_filter_str);
     let cursor = params.cursor.clone();
 
-    let identity = state.identity.clone();
     let now = state.clock.now();
-    let (rows, next_cursor) = match tokio::task::spawn_blocking(move || {
-        identity.list_approval_requests(&realm_id, status_filter, cursor.as_deref(), 25)
-    })
-    .await
+    let (rows, next_cursor) = match state
+        .identity
+        .list_approval_requests(&realm_id, status_filter, cursor.as_deref(), 25)
+        .await
     {
-        Ok(Ok(page)) => {
+        Ok(page) => {
             let rows: Vec<ApprovalRow> = page.items.iter().map(|req| to_row(req, now)).collect();
             (rows, page.next_cursor)
         }
@@ -248,21 +247,15 @@ pub async fn admin_approval_detail(
 
     let identity = state.identity.clone();
     let now = state.clock.now();
-    let result =
-        tokio::task::spawn_blocking(move || identity.get_approval_request(&realm_id, &request_id))
-            .await;
+    let result = identity.get_approval_request(&realm_id, &request_id).await;
 
     let req = match result {
-        Ok(Ok(r)) => r,
-        Ok(Err(IdentityError::ApprovalRequestNotFound)) => {
+        Ok(r) => r,
+        Err(IdentityError::ApprovalRequestNotFound) => {
             return StatusCode::NOT_FOUND.into_response()
         }
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "admin_approval_detail: engine error");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
         Err(e) => {
-            tracing::error!(error = %e, "admin_approval_detail: task panicked");
+            tracing::warn!(error = %e, "admin_approval_detail: engine error");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -303,23 +296,18 @@ pub async fn admin_approval_approve(
         .filter(|&n| n > 0);
 
     let identity = state.identity.clone();
-    match tokio::task::spawn_blocking(move || {
-        identity.approve_approval_request(&realm_id, &request_id, ttl)
-    })
-    .await
+    match identity
+        .approve_approval_request(&realm_id, &request_id, ttl)
+        .await
     {
-        Ok(Ok(_)) => Redirect::to(&format!(
+        Ok(_) => Redirect::to(&format!(
             "/ui/admin/realms/{realm_name}/approvals?flash=approved"
         ))
         .into_response(),
-        Ok(Err(IdentityError::ApprovalRequestNotFound)) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Err(e)) => {
+        Err(IdentityError::ApprovalRequestNotFound) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
             tracing::warn!(error = %e, "admin_approval_approve: engine error");
             StatusCode::UNPROCESSABLE_ENTITY.into_response()
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "admin_approval_approve: task panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
 }
@@ -339,23 +327,18 @@ pub async fn admin_approval_deny(
     let reason = form.reason.filter(|r| !r.trim().is_empty());
 
     let identity = state.identity.clone();
-    match tokio::task::spawn_blocking(move || {
-        identity.deny_approval_request(&realm_id, &request_id, reason)
-    })
-    .await
+    match identity
+        .deny_approval_request(&realm_id, &request_id, reason)
+        .await
     {
-        Ok(Ok(_)) => Redirect::to(&format!(
+        Ok(_) => Redirect::to(&format!(
             "/ui/admin/realms/{realm_name}/approvals?flash=denied"
         ))
         .into_response(),
-        Ok(Err(IdentityError::ApprovalRequestNotFound)) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Err(e)) => {
+        Err(IdentityError::ApprovalRequestNotFound) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
             tracing::warn!(error = %e, "admin_approval_deny: engine error");
             StatusCode::UNPROCESSABLE_ENTITY.into_response()
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "admin_approval_deny: task panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
 }

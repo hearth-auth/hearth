@@ -285,7 +285,7 @@ fn is_htmx_request(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| v == "true")
 }
 
-fn build_role_assignment_rows(
+async fn build_role_assignment_rows(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     user_id: &crate::core::UserId,
@@ -314,6 +314,7 @@ fn build_role_assignment_rows(
                 let org_name = state
                     .identity
                     .get_organization(realm_id, org_id)
+                    .await
                     .ok()
                     .flatten()
                     .map_or_else(|| org_id.as_uuid().to_string(), |o| o.name().to_string());
@@ -351,23 +352,25 @@ fn build_role_inherited_groups(rows: &[UserRoleAssignmentRow]) -> Vec<RoleInheri
         .collect()
 }
 
-fn build_permission_grant_rows(
+async fn build_permission_grant_rows(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     user_id: &crate::core::UserId,
 ) -> Vec<UserPermissionGrantRow> {
-    state
+    let grants = state
         .rbac
         .list_user_permissions(realm_id, user_id)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| {
+        .unwrap_or_default();
+    let mut rows = Vec::with_capacity(grants.len());
+    for g in grants {
+        rows.push({
             let (scope_label, scope_raw) = match &g.scope {
                 crate::rbac::Scope::Realm => ("Realm-wide".to_string(), "realm".to_string()),
                 crate::rbac::Scope::Org { org_id } => {
                     let org_name = state
                         .identity
                         .get_organization(realm_id, org_id)
+                        .await
                         .ok()
                         .flatten()
                         .map_or_else(|| org_id.as_uuid().to_string(), |o| o.name().to_string());
@@ -382,8 +385,9 @@ fn build_permission_grant_rows(
                 scope_label,
                 scope_raw,
             }
-        })
-        .collect()
+        });
+    }
+    rows
 }
 
 fn collect_realm_permissions(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<String> {
@@ -424,10 +428,11 @@ fn collect_org_permissions(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<Str
     set.into_iter().collect()
 }
 
-fn build_available_orgs(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableOrg> {
+async fn build_available_orgs(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableOrg> {
     state
         .identity
         .list_organizations(realm_id, &crate::core::PageRequest::new(0, 200))
+        .await
         .map(|p| p.items)
         .unwrap_or_default()
         .into_iter()

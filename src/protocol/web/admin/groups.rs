@@ -429,9 +429,9 @@ pub async fn admin_group_detail(
         .rbac
         .list_group_assignments(target.id(), &group_id)
         .unwrap_or_default();
-    let role_assignments = role_assignments_raw
-        .iter()
-        .map(|ra| {
+    let mut role_assignments = Vec::with_capacity(role_assignments_raw.len());
+    for ra in &role_assignments_raw {
+        role_assignments.push({
             let role_label = state
                 .rbac
                 .get_role(target.id(), &ra.role_id)
@@ -444,6 +444,7 @@ pub async fn admin_group_detail(
                 RbacScope::Org { org_id } => state
                     .identity
                     .get_organization(target.id(), org_id)
+                    .await
                     .ok()
                     .flatten()
                     .map(|o| format!("Org: {}", o.slug()))
@@ -454,14 +455,15 @@ pub async fn admin_group_detail(
                 role_label,
                 scope_label,
             }
-        })
-        .collect::<Vec<_>>();
+        });
+    }
     let role_count = role_assignments.len();
 
     let available_roles = build_realm_available_roles(&state, target.id());
     let available_orgs: Vec<AvailableOrg> = state
         .identity
         .list_organizations(target.id(), &crate::core::PageRequest::new(0, 200))
+        .await
         .map(|p| {
             p.items
                 .into_iter()
@@ -785,6 +787,7 @@ pub async fn admin_group_member_picker(
         match state
             .identity
             .list_users(target.id(), &params.as_page_request(20))
+            .await
         {
             Ok(p) => {
                 let nc = PaginationParams::next_cursor_from(&p);
@@ -804,6 +807,7 @@ pub async fn admin_group_member_picker(
         match state
             .identity
             .list_users(target.id(), &crate::core::PageRequest::new(0, 200))
+            .await
         {
             Ok(p) => {
                 let needle = query.to_ascii_lowercase();

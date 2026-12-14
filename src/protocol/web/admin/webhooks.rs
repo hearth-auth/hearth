@@ -86,10 +86,8 @@ pub async fn admin_webhooks_list(
         realm_id: target.id().clone(),
         enabled_only: false,
     };
-    let mut subscriptions = tokio::task::spawn_blocking(move || engine.list(&query))
+    let mut subscriptions = crate::webhook::off_thread::list(&engine, query)
         .await
-        .ok()
-        .and_then(|r| r.ok())
         .unwrap_or_default();
     subscriptions.sort_by_key(|s| s.created_at);
 
@@ -432,13 +430,7 @@ pub async fn admin_webhook_create_submit(
         enabled: form.enabled.is_some(),
         event_filters,
     };
-    let result = tokio::task::spawn_blocking(move || engine.create(&req))
-        .await
-        .unwrap_or_else(|e| {
-            Err(WebhookError::Storage {
-                reason: e.to_string(),
-            })
-        });
+    let result = crate::webhook::off_thread::create(&engine, req).await;
 
     match result {
         Ok(_) => axum::response::Redirect::to(&format!(
@@ -476,13 +468,7 @@ pub async fn admin_webhook_delete(
         return super::handlers_common::bad_request(&error);
     }
     let realm_id = target.id().clone();
-    let result = tokio::task::spawn_blocking(move || engine.delete(&realm_id, &wid))
-        .await
-        .unwrap_or_else(|e| {
-            Err(WebhookError::Storage {
-                reason: e.to_string(),
-            })
-        });
+    let result = crate::webhook::off_thread::delete(&engine, realm_id, wid).await;
 
     match result {
         Ok(()) => axum::response::Redirect::to(&format!(
@@ -521,11 +507,7 @@ pub async fn admin_webhook_test(
         Err(resp) => return resp,
     };
     let realm_id = target.id().clone();
-    let Some(sub) = tokio::task::spawn_blocking(move || engine.get(&realm_id, &wid))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-    else {
+    let Ok(sub) = crate::webhook::off_thread::get(&engine, realm_id, wid).await else {
         return super::handlers_common::not_found("Webhook not found");
     };
 
@@ -559,14 +541,7 @@ pub async fn admin_webhook_test_ping(
     axum::Json(body): axum::Json<TestPingBody>,
 ) -> Response {
     let url_to_check = body.url.clone();
-    let ssrf_result =
-        tokio::task::spawn_blocking(move || crate::webhook::ssrf::check_webhook_url(&url_to_check))
-            .await
-            .unwrap_or_else(|_| {
-                Err(crate::webhook::WebhookError::InvalidUrl {
-                    reason: "SSRF check task panicked".to_string(),
-                })
-            });
+    let ssrf_result = crate::webhook::off_thread::check_url(url_to_check).await;
 
     if let Err(e) = ssrf_result {
         return (
@@ -629,11 +604,7 @@ pub async fn admin_webhook_edit_form(
         Err(resp) => return resp,
     };
     let realm_id = target.id().clone();
-    let Some(sub) = tokio::task::spawn_blocking(move || engine.get(&realm_id, &wid))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-    else {
+    let Ok(sub) = crate::webhook::off_thread::get(&engine, realm_id, wid).await else {
         return super::handlers_common::not_found("Webhook not found");
     };
     let subscribed = event_names(&sub.event_filters);
@@ -732,13 +703,7 @@ pub async fn admin_webhook_edit_submit(
     };
     let realm_id = target.id().clone();
     let wid_clone = wid.clone();
-    let result = tokio::task::spawn_blocking(move || engine.update(&realm_id, &wid_clone, &req))
-        .await
-        .unwrap_or_else(|e| {
-            Err(WebhookError::Storage {
-                reason: e.to_string(),
-            })
-        });
+    let result = crate::webhook::off_thread::update(&engine, realm_id, wid_clone, req).await;
 
     match result {
         Ok(_) => axum::response::Redirect::to(&format!(
@@ -772,10 +737,12 @@ fn require_active_realm(target: &TargetRealm) -> Result<(), String> {
 
 async fn check_url(url: &str) -> Result<(), String> {
     let url = url.to_string();
-    match tokio::task::spawn_blocking(move || crate::webhook::ssrf::check_webhook_url(&url)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(format!("Endpoint URL refused: {e}")),
-        Err(_) => Err("The URL check failed. Please try again.".to_string()),
+    match crate::webhook::off_thread::check_url(url).await {
+        Ok(()) => Ok(()),
+        Err(WebhookError::Storage { .. }) => {
+            Err("The URL check failed. Please try again.".to_string())
+        }
+        Err(e) => Err(format!("Endpoint URL refused: {e}")),
     }
 }
 
@@ -802,60 +769,12 @@ async fn fire_test_ping_result(
     secret: Option<&str>,
     now: crate::core::Timestamp,
 ) -> (bool, String) {
-    let url = url.to_string();
-    let secret = secret.map(ToString::to_string);
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = crate::webhook::ssrf::check_webhook_url(&url) {
-            return (false, format!("Blocked: {e}"));
-        }
-
-        let payload = serde_json::json!({
-            "event": "ping",
-            "realm_id": null,
-            "timestamp": now.as_micros(),
-        });
-        let payload_bytes = match serde_json::to_vec(&payload) {
-            Ok(b) => b,
-            Err(e) => return (false, format!("Failed to build payload: {e}")),
-        };
-        let config = ureq::config::Config::builder()
-            .timeout_connect(Some(std::time::Duration::from_secs(5)))
-            .timeout_global(Some(std::time::Duration::from_secs(10)))
-            .https_only(true)
-            .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
-            .build();
-        let agent = crate::webhook::ssrf::ssrf_agent(config);
-        let mut req = agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("User-Agent", "Hearth-Webhook/1.0");
-
-        if let Some(s) = &secret {
-            use hmac::{Hmac, Mac};
-            use sha2::Sha256;
-            type HmacSha256 = Hmac<Sha256>;
-            if let Ok(mut mac) = HmacSha256::new_from_slice(s.as_bytes()) {
-                mac.update(&payload_bytes);
-                let sig = mac.finalize().into_bytes();
-                let sig_hex = hex::encode(sig);
-                req = req.header("X-Hearth-Signature-256", &format!("sha256={sig_hex}"));
-            }
-        }
-
-        match req.send(payload_bytes.as_slice()) {
-            Ok(resp) => {
-                let status = resp.status();
-                if status.is_success() {
-                    (true, format!("HTTP {}", status.as_u16()))
-                } else {
-                    (false, format!("HTTP {}", status.as_u16()))
-                }
-            }
-            Err(e) => (false, format!("Connection error: {e}")),
-        }
-    })
+    crate::webhook::off_thread::send_test_ping(
+        url.to_string(),
+        secret.map(ToString::to_string),
+        now,
+    )
     .await
-    .unwrap_or((false, "Delivery task panicked".to_string()))
 }
 
 #[cfg(test)]

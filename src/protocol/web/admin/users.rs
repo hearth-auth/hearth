@@ -16,7 +16,7 @@ fn html_escape(value: &str) -> String {
     out
 }
 
-fn deliver_password_email(
+async fn deliver_password_email(
     state: &WebState,
     realm_id: &crate::core::RealmId,
     user_id: &crate::core::UserId,
@@ -32,7 +32,7 @@ fn deliver_password_email(
             |b| b.trim_end_matches('/').to_string(),
         );
     send_password_email(
-        state.identity.as_ref(),
+        &state.identity,
         state.email.as_deref(),
         &state.abuse_guards,
         state.audit.as_ref(),
@@ -40,6 +40,7 @@ fn deliver_password_email(
         realm_id,
         user_id,
     )
+    .await
     .map_err(|e| {
         tracing::warn!(
             error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
@@ -118,7 +119,7 @@ impl UserListParams {
     }
 }
 
-fn user_list_page(
+async fn user_list_page(
     state: &WebState,
     realm: &RealmId,
     params: &UserListParams,
@@ -132,13 +133,17 @@ fn user_list_page(
     ]);
     if !search_query.trim().is_empty() {
         let request = params.as_page_request();
-        let page = match state.identity.search_users(
-            realm,
-            &search_query,
-            &request,
-            params.sort_field(),
-            params.sort_dir(),
-        ) {
+        let page = match state
+            .identity
+            .search_users(
+                realm,
+                &search_query,
+                &request,
+                params.sort_field(),
+                params.sort_dir(),
+            )
+            .await
+        {
             Ok(page) => page,
             Err(crate::identity::IdentityError::InvalidInput { reason }) => {
                 let empty: crate::core::PagedResult<User> =
@@ -156,15 +161,18 @@ fn user_list_page(
         return Ok((page.items, pager, None));
     }
     let per_page = params.per_page_validated();
-    let page = state.identity.user_page_by_cursor(
-        realm,
-        params
-            .sort_field()
-            .unwrap_or(crate::identity::search::UserSortField::Email),
-        params.sort_dir(),
-        &params.cursor(),
-        per_page,
-    )?;
+    let page = state
+        .identity
+        .user_page_by_cursor(
+            realm,
+            params
+                .sort_field()
+                .unwrap_or(crate::identity::search::UserSortField::Email),
+            params.sort_dir(),
+            &params.cursor(),
+            per_page,
+        )
+        .await?;
     let pos = if page.has_prev {
         params.pos.unwrap_or(0)
     } else {
@@ -221,7 +229,7 @@ pub async fn admin_users_list(
     let search_query = params.q.clone().unwrap_or_default();
     let realm_name = target.0.name().to_string();
     let user_base_url = format!("/ui/admin/realms/{realm_name}/users");
-    match user_list_page(&state, target.id(), &params, &user_base_url) {
+    match user_list_page(&state, target.id(), &params, &user_base_url).await {
         Ok((users, pagination, flash)) => {
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
@@ -266,7 +274,7 @@ pub async fn admin_admin_users_list(
 ) -> Response {
     let system_realm = crate::identity::keys::system_realm_id();
     let search_query = params.q.clone().unwrap_or_default();
-    match user_list_page(&state, &system_realm, &params, "/ui/admin/admin-users") {
+    match user_list_page(&state, &system_realm, &params, "/ui/admin/admin-users").await {
         Ok((users, pagination, flash)) => {
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
@@ -329,7 +337,12 @@ pub async fn admin_user_create_form(
     RequireAdmin(session): RequireAdmin,
     AxumPath(realm_name): AxumPath<String>,
 ) -> Response {
-    let realm = state.identity.get_realm_by_name(&realm_name).ok().flatten();
+    let realm = state
+        .identity
+        .get_realm_by_name(&realm_name)
+        .await
+        .ok()
+        .flatten();
     let password_policy_hint = realm
         .as_ref()
         .and_then(|r| r.config().password_policy.clone())
@@ -547,30 +560,37 @@ pub async fn admin_user_create_submit(
 
     let is_system = crate::identity::keys::is_system_realm(target.id());
     let create_result = if is_system {
-        state.identity.create_admin_user(&req)
+        state.identity.create_admin_user(&req).await
     } else {
-        state.identity.create_user(target.id(), &req)
+        state.identity.create_user(target.id(), &req).await
     };
 
     match create_result {
         Ok(user) => {
             let pw = CleartextPassword::new(form.password.as_bytes().to_vec());
-            if let Err(e) = state.identity.set_password(target.id(), user.id(), &pw) {
+            if let Err(e) = state
+                .identity
+                .set_password(target.id(), user.id(), pw)
+                .await
+            {
                 tracing::warn!(error = %e, "set initial password after create_user failed");
-                let _ = state.identity.delete_user(target.id(), user.id());
+                let _ = state.identity.delete_user(target.id(), user.id()).await;
                 return render_error(format!("Password error: {e}"));
             }
 
-            let _ = state.identity.update_user(
-                target.id(),
-                user.id(),
-                &UpdateUserRequest {
-                    email: None,
-                    display_name: None,
-                    status: Some(UserStatus::Active),
-                    ..Default::default()
-                },
-            );
+            let _ = state
+                .identity
+                .update_user(
+                    target.id(),
+                    user.id(),
+                    &UpdateUserRequest {
+                        email: None,
+                        display_name: None,
+                        status: Some(UserStatus::Active),
+                        ..Default::default()
+                    },
+                )
+                .await;
 
             if is_system {
                 if let Err(e) = set_user_admin(&state, target.id(), user.id(), true) {
@@ -721,6 +741,7 @@ pub async fn admin_user_detail(
     let raw_sessions = state
         .identity
         .list_sessions_by_user(target.id(), &uid, &crate::core::PageRequest::new(0, 10))
+        .await
         .unwrap_or_default();
     let now_micros = state.clock.now().as_micros();
     let sessions: Vec<UserSessionRow> = raw_sessions
@@ -742,11 +763,13 @@ pub async fn admin_user_detail(
     let mfa_enabled = state
         .identity
         .mfa_enabled(target.id(), &uid)
+        .await
         .unwrap_or(false);
 
     let raw_creds = state
         .identity
         .list_webauthn_credentials(target.id(), &uid)
+        .await
         .unwrap_or_default();
     let webauthn_credentials: Vec<WebAuthnCredRow> = raw_creds
         .iter()
@@ -769,10 +792,15 @@ pub async fn admin_user_detail(
     let memberships = state
         .identity
         .list_user_organizations(target.id(), &uid, None, 50)
+        .await
         .unwrap_or_default();
     let mut org_memberships = Vec::with_capacity(memberships.items.len());
     for m in &memberships.items {
-        let (org_name, org_slug) = match state.identity.get_organization(target.id(), m.org_id()) {
+        let (org_name, org_slug) = match state
+            .identity
+            .get_organization(target.id(), m.org_id())
+            .await
+        {
             Ok(Some(o)) => (o.name().to_string(), o.slug().to_string()),
             _ => ("(unknown)".to_string(), String::new()),
         };
@@ -807,7 +835,7 @@ pub async fn admin_user_detail(
     let updated_at_display = format_ts(user.updated_at());
     let updated_at_iso = super::super::format_ts_iso(user.updated_at());
 
-    let role_assignments = build_role_assignment_rows(&state, target.id(), &uid);
+    let role_assignments = build_role_assignment_rows(&state, target.id(), &uid).await;
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
 
     let available_roles: Vec<AvailableRole> = state
@@ -841,9 +869,9 @@ pub async fn admin_user_detail(
         &serde_json::to_string(&role_perms_map).unwrap_or_else(|_| "{}".to_string()),
     );
 
-    let available_orgs = build_available_orgs(&state, target.id());
+    let available_orgs = build_available_orgs(&state, target.id()).await;
 
-    let extra_permissions = build_permission_grant_rows(&state, target.id(), &uid);
+    let extra_permissions = build_permission_grant_rows(&state, target.id(), &uid).await;
 
     let effective_permissions: Vec<String> = state
         .rbac
@@ -941,7 +969,7 @@ pub async fn admin_user_send_reset(
     };
 
     let user_email = user.email().to_string();
-    let delivery = deliver_password_email(&state, target.id(), &uid);
+    let delivery = deliver_password_email(&state, target.id(), &uid).await;
     match &delivery {
         Ok(_) => {
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin triggered password reset");
@@ -1012,7 +1040,7 @@ pub async fn admin_user_disable_mfa(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
-    match state.identity.disable_mfa(target.id(), &uid) {
+    match state.identity.disable_mfa(target.id(), &uid).await {
         Ok(()) => {
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin disabled MFA");
         }
@@ -1066,12 +1094,10 @@ pub async fn admin_user_reset_mfa_codes(
 
     let realm_id = target.id().clone();
     let identity = state.identity.clone();
-    let result =
-        tokio::task::spawn_blocking(move || identity.regenerate_recovery_codes(&realm_id, &uid))
-            .await;
+    let result = identity.regenerate_recovery_codes(&realm_id, &uid).await;
 
     match result {
-        Ok(Ok(codes)) => {
+        Ok(codes) => {
             tracing::info!(user_id = %uid_str, admin = %crate::identity::email::mask_email_address(&admin_session.user_email), "admin reset MFA recovery codes");
             let tmpl = AdminMfaCodesResetTemplate {
                 codes,
@@ -1091,21 +1117,13 @@ pub async fn admin_user_reset_mfa_codes(
             };
             render(&tmpl)
         }
-        Ok(Err(IdentityError::MfaNotEnabled)) => Redirect::to(&format!(
+        Err(IdentityError::MfaNotEnabled) => Redirect::to(&format!(
             "/ui/admin/realms/{}/users/{user_id}?flash=mfa_not_enabled",
             target.0.name()
         ))
         .into_response(),
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "admin reset_mfa_codes failed");
-            Redirect::to(&format!(
-                "/ui/admin/realms/{}/users/{user_id}?flash=mfa_reset_error",
-                target.0.name()
-            ))
-            .into_response()
-        }
         Err(e) => {
-            tracing::warn!(error = %e, "admin reset_mfa_codes panicked");
+            tracing::warn!(error = %e, "admin reset_mfa_codes failed");
             Redirect::to(&format!(
                 "/ui/admin/realms/{}/users/{user_id}?flash=mfa_reset_error",
                 target.0.name()
@@ -1131,7 +1149,7 @@ pub async fn admin_user_revoke_session(
         Err(_) => return super::handlers_common::not_found("Session not found"),
     };
 
-    match state.identity.revoke_session(target.id(), &sid) {
+    match state.identity.revoke_session(target.id(), &sid).await {
         Ok(()) => {
             tracing::info!(session_id = %session_id, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin revoked session");
         }
@@ -1171,6 +1189,7 @@ pub async fn admin_user_revoke_webauthn(
     match state
         .identity
         .revoke_webauthn_credential(target.id(), &uid, &cred_id_bytes)
+        .await
     {
         Ok(()) => {
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin revoked WebAuthn credential");
@@ -1238,7 +1257,7 @@ pub async fn admin_user_edit_form(
     match state.identity.get_user(target.id(), &uid) {
         Ok(Some(user)) => {
             let is_user_admin = check_user_admin(&state, target.id(), &uid);
-            let org_memberships = resolve_user_org_memberships(&state, target.id(), &uid);
+            let org_memberships = resolve_user_org_memberships(&state, target.id(), &uid).await;
             let form_attributes: Vec<(String, String)> = user
                 .attributes()
                 .iter()
@@ -1388,7 +1407,7 @@ pub async fn admin_user_edit_submit(
         email_otp_enabled: None,
     };
 
-    match state.identity.update_user(target.id(), &uid, &req) {
+    match state.identity.update_user(target.id(), &uid, &req).await {
         Ok(_updated) => {
             let want_admin = form.admin.is_some();
             let has_admin = check_user_admin(&state, target.id(), &uid);
@@ -1419,19 +1438,22 @@ pub async fn admin_user_edit_submit(
             ))
             .into_response()
         }
-        Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => render_edit_error(
-            &state,
-            &session,
-            &target.0,
-            &uid,
-            "A user with that email already exists.",
-            &form,
-        ),
+        Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {
+            render_edit_error(
+                &state,
+                &session,
+                &target.0,
+                &uid,
+                "A user with that email already exists.",
+                &form,
+            )
+            .await
+        }
         Err(IdentityError::InvalidInput { reason }) => {
-            render_edit_error(&state, &session, &target.0, &uid, &reason, &form)
+            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
         }
         Err(IdentityError::InvalidAttribute { reason }) => {
-            render_edit_error(&state, &session, &target.0, &uid, &reason, &form)
+            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
         Err(e) => {
@@ -1444,6 +1466,7 @@ pub async fn admin_user_edit_submit(
                 "Unable to update user right now.",
                 &form,
             )
+            .await
         }
     }
 }
@@ -1470,7 +1493,7 @@ pub async fn admin_user_delete(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
-    match state.identity.delete_user(target.id(), &uid) {
+    match state.identity.delete_user(target.id(), &uid).await {
         Ok(()) => {
             audit_user_event(&state, &session, &target.0, &uid, "delete");
             Redirect::to(&format!("/ui/admin/realms/{}/users", target.0.name())).into_response()
@@ -1492,7 +1515,7 @@ fn parse_user_status(s: &str) -> Option<UserStatus> {
     }
 }
 
-fn render_edit_error(
+async fn render_edit_error(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     target: &Realm,
@@ -1505,7 +1528,7 @@ fn render_edit_error(
     match user {
         Some(ref user) => {
             let is_user_admin = check_user_admin(state, target.id(), uid);
-            let org_memberships = resolve_user_org_memberships(state, target.id(), uid);
+            let org_memberships = resolve_user_org_memberships(state, target.id(), uid).await;
             let form_attributes: Vec<(String, String)> = form
                 .attr_keys
                 .iter()
@@ -1657,7 +1680,7 @@ impl SessionsListParams {
     }
 }
 
-fn resolve_user_org_memberships(
+async fn resolve_user_org_memberships(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     user_id: &crate::core::UserId,
@@ -1665,15 +1688,17 @@ fn resolve_user_org_memberships(
     let memberships = state
         .identity
         .list_user_organizations(realm_id, user_id, None, 50)
+        .await
         .map(|p| p.items)
         .unwrap_or_default();
 
-    memberships
-        .into_iter()
-        .map(|m| {
+    let mut views = Vec::with_capacity(memberships.len());
+    for m in memberships {
+        views.push({
             let org_name = state
                 .identity
                 .get_organization(realm_id, m.org_id())
+                .await
                 .ok()
                 .flatten()
                 .map_or_else(
@@ -1685,8 +1710,9 @@ fn resolve_user_org_memberships(
                 org_id: m.org_id().as_uuid().to_string(),
                 role: m.role(),
             }
-        })
-        .collect()
+        });
+    }
+    views
 }
 
 fn resolve_user_email(
@@ -1702,6 +1728,7 @@ fn resolve_user_email(
         .map_or_else(|| "(unknown)".to_string(), |u| u.email().to_string())
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn admin_sessions_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1722,13 +1749,17 @@ pub async fn admin_sessions_list(
     let row_target_query = String::new();
     let per_page = params.per_page_validated();
 
-    match state.identity.session_page_by_cursor(
-        target.id(),
-        params.sort_dir(),
-        status,
-        &params.cursor(),
-        per_page,
-    ) {
+    match state
+        .identity
+        .session_page_by_cursor(
+            target.id(),
+            params.sort_dir(),
+            status,
+            &params.cursor(),
+            per_page,
+        )
+        .await
+    {
         Ok(page) => {
             let base_url = format!("/ui/admin/realms/{realm_name}/sessions");
             let sort_field_str = match params.sort.as_deref() {
@@ -1855,7 +1886,11 @@ pub async fn admin_session_revoke(
         Err(_) => return super::handlers_common::not_found("Session not found"),
     };
 
-    match state.identity.revoke_session(target.id(), &session_id) {
+    match state
+        .identity
+        .revoke_session(target.id(), &session_id)
+        .await
+    {
         Ok(()) => {
             audit_session_event(&state, &session, &target.0, &session_id, "revoke");
             if htmx.0 {
@@ -1954,6 +1989,7 @@ pub async fn admin_user_consents_list(
     let rows = state
         .identity
         .list_consents_by_user(target_realm.id(), &user_id)
+        .await
         .unwrap_or_default()
         .into_iter()
         .map(|e| AdminConsentRow {
@@ -2008,12 +2044,16 @@ pub async fn admin_user_consent_revoke(
     let user_id = crate::core::UserId::new(uuid_u);
     let client_id = ClientId::new(uuid_c);
 
-    match state.identity.revoke_consent(
-        target_realm.id(),
-        &user_id,
-        &client_id,
-        &crate::audit::Actor::User(session.user_id.clone()),
-    ) {
+    match state
+        .identity
+        .revoke_consent(
+            target_realm.id(),
+            &user_id,
+            &client_id,
+            &crate::audit::Actor::User(session.user_id.clone()),
+        )
+        .await
+    {
         Ok(_) => Redirect::to(&format!(
             "/ui/admin/realms/{}/users/{}/applications",
             target_realm.0.name(),
@@ -2074,7 +2114,7 @@ pub struct RevokePermissionForm {
     scope: String,
 }
 
-pub(super) fn render_roles_tab(
+pub(super) async fn render_roles_tab(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     realm_id: &RealmId,
@@ -2082,7 +2122,7 @@ pub(super) fn render_roles_tab(
     user_id: &crate::core::UserId,
 ) -> Response {
     let user_id_str = user_id.as_uuid().to_string();
-    let role_assignments = build_role_assignment_rows(state, realm_id, user_id);
+    let role_assignments = build_role_assignment_rows(state, realm_id, user_id).await;
     let available_roles: Vec<AvailableRole> = state
         .rbac
         .list_roles(realm_id, None, 200)
@@ -2112,7 +2152,7 @@ pub(super) fn render_roles_tab(
     let role_perms_json = escape_json_for_script(
         &serde_json::to_string(&role_perms_map).unwrap_or_else(|_| "{}".to_string()),
     );
-    let available_orgs = build_available_orgs(state, realm_id);
+    let available_orgs = build_available_orgs(state, realm_id).await;
     render(&UserRolesTabTemplate {
         realm_name: realm_name.to_string(),
         user_id: user_id_str,
@@ -2124,7 +2164,7 @@ pub(super) fn render_roles_tab(
     })
 }
 
-pub(super) fn render_permissions_tab(
+pub(super) async fn render_permissions_tab(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     realm_id: &RealmId,
@@ -2132,8 +2172,8 @@ pub(super) fn render_permissions_tab(
     user_id: &crate::core::UserId,
 ) -> Response {
     let user_id_str = user_id.as_uuid().to_string();
-    let extra_permissions = build_permission_grant_rows(state, realm_id, user_id);
-    let role_assignments = build_role_assignment_rows(state, realm_id, user_id);
+    let extra_permissions = build_permission_grant_rows(state, realm_id, user_id).await;
+    let role_assignments = build_role_assignment_rows(state, realm_id, user_id).await;
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
     let effective_permissions: Vec<String> = state
         .rbac
@@ -2157,7 +2197,7 @@ pub(super) fn render_permissions_tab(
         .into_iter()
         .filter(|p| !role_inherited_set.contains(p.as_str()))
         .collect();
-    let available_orgs = build_available_orgs(state, realm_id);
+    let available_orgs = build_available_orgs(state, realm_id).await;
     render(&UserPermissionsTabTemplate {
         realm_name: realm_name.to_string(),
         user_id: user_id_str,
@@ -2229,7 +2269,7 @@ pub async fn admin_user_assign_role(
                 &form.role_id,
             );
             if is_htmx_request(&headers) {
-                render_roles_tab(&state, &session, target.id(), target.0.name(), &uid)
+                render_roles_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
                 Redirect::to(&format!(
                     "/ui/admin/realms/{realm_name}/users/{user_id}?flash=role_assigned"
@@ -2284,7 +2324,7 @@ pub async fn admin_user_unassign_role(
                 &assignment_id,
             );
             if is_htmx_request(&headers) {
-                render_roles_tab(&state, &session, target.id(), target.0.name(), &uid)
+                render_roles_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
                 Redirect::to(&format!(
                     "/ui/admin/realms/{realm_name}/users/{user_id}?flash=role_unassigned"
@@ -2380,7 +2420,7 @@ pub async fn admin_user_grant_permission(
                 tracing::warn!(error = %e, "permission grant audit append failed");
             }
             if is_htmx_request(&headers) {
-                render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid)
+                render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
                 Redirect::to(&format!(
                     "/ui/admin/realms/{realm_name}/users/{user_id}?flash=permission_granted"
@@ -2467,7 +2507,7 @@ pub async fn admin_user_revoke_permission(
                 tracing::warn!(error = %e, "permission revoke audit append failed");
             }
             if is_htmx_request(&headers) {
-                render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid)
+                render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
                 Redirect::to(&format!(
                     "/ui/admin/realms/{realm_name}/users/{user_id}?flash=permission_revoked"
@@ -2541,7 +2581,7 @@ pub async fn admin_users_bulk_action(
                 email_otp_enabled: None,
             };
             for uid in &user_ids {
-                if let Err(e) = state.identity.update_user(target.id(), uid, &req) {
+                if let Err(e) = state.identity.update_user(target.id(), uid, &req).await {
                     tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk deactivate failed");
                 }
             }
@@ -2555,7 +2595,8 @@ pub async fn admin_users_bulk_action(
             for uid in &user_ids {
                 match state.identity.get_user(target.id(), uid) {
                     Ok(Some(user)) => {
-                        if let Err(reason) = deliver_password_email(&state, target.id(), user.id())
+                        if let Err(reason) =
+                            deliver_password_email(&state, target.id(), user.id()).await
                         {
                             failed += 1;
                             tracing::warn!(reason = %reason, user_id = %uid.as_uuid(), "bulk send_invite failed");
@@ -2867,7 +2908,9 @@ async fn process_csv_import_admitted(
     col_role: String,
 ) -> Result<ImportSummary, CsvImportRefusal> {
     match crate::identity::user_create_gate()
-        .run(move || process_csv_import(&state, &realm_id, &text, &col_email, &col_name, &col_role))
+        .admitted(process_csv_import(
+            &state, &realm_id, &text, &col_email, &col_name, &col_role,
+        ))
         .await
     {
         Ok(summary) => Ok(summary),
@@ -2882,7 +2925,7 @@ async fn process_csv_import_admitted(
 }
 
 #[allow(clippy::too_many_lines)]
-fn process_csv_import(
+async fn process_csv_import(
     state: &Arc<WebState>,
     realm_id: &crate::core::RealmId,
     text: &str,
@@ -2961,6 +3004,7 @@ fn process_csv_import(
                 None,
                 crate::identity::search::SortDir::default(),
             )
+            .await
             .ok()
             .and_then(|mut r| {
                 r.items.retain(|u| u.email().eq_ignore_ascii_case(&email));
@@ -2979,7 +3023,7 @@ fn process_csv_import(
                     required_actions: None,
                     email_otp_enabled: None,
                 };
-                if let Err(e) = state.identity.update_user(realm_id, user.id(), &req) {
+                if let Err(e) = state.identity.update_user(realm_id, user.id(), &req).await {
                     tracing::warn!(
                         error = %e,
                         email = %crate::identity::email::mask_email_address(&email),
@@ -3005,7 +3049,7 @@ fn process_csv_import(
                 last_name: String::new(),
                 attributes: Default::default(),
             };
-            match state.identity.create_user(realm_id, &req) {
+            match state.identity.create_user(realm_id, &req).await {
                 Ok(user) => {
                     assign_role_by_slug(state, realm_id, user.id(), &role_slug);
                     summary.created += 1;
@@ -3244,14 +3288,18 @@ pub async fn admin_api_user_required_actions_patch(
     }
     actions.retain(|a| !remove_actions.contains(a));
 
-    let updated = match state.identity.update_user(
-        target.id(),
-        &uid,
-        &UpdateUserRequest {
-            required_actions: Some(actions),
-            ..Default::default()
-        },
-    ) {
+    let updated = match state
+        .identity
+        .update_user(
+            target.id(),
+            &uid,
+            &UpdateUserRequest {
+                required_actions: Some(actions),
+                ..Default::default()
+            },
+        )
+        .await
+    {
         Ok(u) => u,
         Err(e) => {
             tracing::warn!(error = %e, "update_user failed in required_actions_patch");

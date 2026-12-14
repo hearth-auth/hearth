@@ -102,7 +102,7 @@ fn group_to_scim(
 
 const MEMBER_PAGE: usize = 1000;
 
-fn all_members(
+async fn all_members(
     state: &AppState,
     realm_id: &RealmId,
     org_id: &OrganizationId,
@@ -113,6 +113,7 @@ fn all_members(
         let page = state
             .identity
             .list_members(realm_id, org_id, cursor.as_deref(), MEMBER_PAGE)
+            .await
             .map_err(|e| from_identity_error(&e))?;
         out.extend(page.items);
         match page.next_cursor {
@@ -122,12 +123,13 @@ fn all_members(
     }
 }
 
-fn load_members(
+async fn load_members(
     state: &AppState,
     realm_id: &RealmId,
     org_id: &OrganizationId,
 ) -> Result<Vec<ScimMember>, ScimError> {
-    Ok(all_members(state, realm_id, org_id)?
+    Ok(all_members(state, realm_id, org_id)
+        .await?
         .iter()
         .map(|m| ScimMember {
             value: m.user_id().as_uuid().to_string(),
@@ -211,13 +213,13 @@ fn stale_members(
         .collect()
 }
 
-fn check_member_change(
+async fn check_member_change(
     state: &AppState,
     auth: &ScimAuth,
     org_id: &OrganizationId,
     desired: &[ScimMember],
 ) -> Result<(), ScimError> {
-    let current = all_members(state, &auth.realm_id, org_id)?;
+    let current = all_members(state, &auth.realm_id, org_id).await?;
     let current_ids: std::collections::HashSet<&UserId> = current
         .iter()
         .map(crate::identity::OrganizationMembership::user_id)
@@ -230,12 +232,13 @@ fn check_member_change(
     )?;
     let removed = stale_members(&current, &desired_ids);
     check_users_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &removed,
         &auth.actor_permissions,
     )
+    .await
     .map_err(|e| {
         from_ceiling_error(
             e,
@@ -244,13 +247,13 @@ fn check_member_change(
     })
 }
 
-fn reconcile_members(
+async fn reconcile_members(
     state: &AppState,
     auth: &ScimAuth,
     org_id: &OrganizationId,
     desired: &[ScimMember],
 ) -> Result<(), ScimError> {
-    let current = all_members(state, &auth.realm_id, org_id)?;
+    let current = all_members(state, &auth.realm_id, org_id).await?;
     let current_ids: std::collections::HashSet<UserId> =
         current.iter().map(|m| m.user_id().clone()).collect();
     let desired_ids = desired_member_ids(desired)?;
@@ -259,22 +262,33 @@ fn reconcile_members(
     apply_membership_diff(
         &to_add,
         &to_remove,
-        |id| {
+        |id| async move {
             state
                 .identity
-                .add_member(&auth.realm_id, org_id, id, OrganizationRole::Member)
+                .add_member(&auth.realm_id, org_id, &id, OrganizationRole::Member)
+                .await
                 .map(|_| ())
         },
-        |id| state.identity.remove_member(&auth.realm_id, org_id, id),
+        |id| async move {
+            state
+                .identity
+                .remove_member(&auth.realm_id, org_id, &id)
+                .await
+        },
     )
+    .await
 }
 
-fn apply_membership_diff(
+async fn apply_membership_diff<Add, Remove>(
     to_add: &[UserId],
     to_remove: &[UserId],
-    mut add: impl FnMut(&UserId) -> Result<(), crate::identity::IdentityError>,
-    mut remove: impl FnMut(&UserId) -> Result<(), crate::identity::IdentityError>,
-) -> Result<(), ScimError> {
+    mut add: impl FnMut(UserId) -> Add,
+    mut remove: impl FnMut(UserId) -> Remove,
+) -> Result<(), ScimError>
+where
+    Add: std::future::Future<Output = Result<(), crate::identity::IdentityError>>,
+    Remove: std::future::Future<Output = Result<(), crate::identity::IdentityError>>,
+{
     use crate::identity::IdentityError;
 
     let failed = |step: &str, id: &UserId, e: &IdentityError, added: usize, removed: usize| {
@@ -305,14 +319,14 @@ fn apply_membership_diff(
     };
     let mut added = 0usize;
     for id in to_add {
-        match add(id) {
+        match add(id.clone()).await {
             Ok(()) | Err(IdentityError::AlreadyMember) => added += 1,
             Err(e) => return Err(failed("add", id, &e, added, 0)),
         }
     }
     let mut removed = 0usize;
     for id in to_remove {
-        match remove(id) {
+        match remove(id.clone()).await {
             Ok(()) | Err(IdentityError::NotAMember) => removed += 1,
             Err(e) => return Err(failed("remove", id, &e, added, removed)),
         }
@@ -320,7 +334,7 @@ fn apply_membership_diff(
     Ok(())
 }
 
-fn updated_group_response(
+async fn updated_group_response(
     state: &AppState,
     realm_id: &RealmId,
     org_id: &OrganizationId,
@@ -330,15 +344,17 @@ fn updated_group_response(
     let refreshed = state
         .identity
         .get_organization(realm_id, org_id)
+        .await
         .ok()
         .flatten()
         .unwrap_or(fallback);
     let ext = state
         .identity
         .get_scim_group_external_id(realm_id, org_id)
+        .await
         .ok()
         .flatten();
-    let members = match load_members(state, realm_id, org_id) {
+    let members = match load_members(state, realm_id, org_id).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -353,7 +369,7 @@ pub async fn create_group(
     base: ScimBase,
     Json(body): Json<ScimGroup>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups) {
+    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -362,6 +378,7 @@ pub async fn create_group(
         if let Ok(Some(_)) = state
             .identity
             .find_group_by_scim_external_id(&auth.realm_id, ext)
+            .await
         {
             return ScimError::uniqueness("externalId already provisioned").into_response();
         }
@@ -378,6 +395,7 @@ pub async fn create_group(
         let exists = state
             .identity
             .get_organization_by_slug(&auth.realm_id, &slug)
+            .await
             .map(|o| o.is_some())
             .unwrap_or(false);
         if !exists {
@@ -397,6 +415,7 @@ pub async fn create_group(
     let org = match state
         .identity
         .create_scim_organization(&auth.realm_id, &req)
+        .await
     {
         Ok(o) => o,
         Err(e) => return from_identity_error(&e).into_response(),
@@ -406,12 +425,13 @@ pub async fn create_group(
         if let Err(e) = state
             .identity
             .set_scim_group_external_id(&auth.realm_id, org.id(), ext)
+            .await
         {
             return from_identity_error(&e).into_response();
         }
     }
 
-    if let Err(e) = reconcile_members(&state, &auth, org.id(), &body.members) {
+    if let Err(e) = reconcile_members(&state, &auth, org.id(), &body.members).await {
         return e.into_response();
     }
 
@@ -424,7 +444,7 @@ pub async fn create_group(
         body.external_id.as_deref(),
     );
 
-    let members = match load_members(&state, &auth.realm_id, org.id()) {
+    let members = match load_members(&state, &auth.realm_id, org.id()).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -452,7 +472,7 @@ pub async fn get_group(
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups) {
+    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -460,14 +480,19 @@ pub async fn get_group(
         return ScimError::not_found("group not found").into_response();
     };
     let org_id = OrganizationId::new(uuid);
-    match state.identity.get_organization(&auth.realm_id, &org_id) {
+    match state
+        .identity
+        .get_organization(&auth.realm_id, &org_id)
+        .await
+    {
         Ok(Some(org)) => {
             let ext = state
                 .identity
                 .get_scim_group_external_id(&auth.realm_id, &org_id)
+                .await
                 .ok()
                 .flatten();
-            let members = match load_members(&state, &auth.realm_id, &org_id) {
+            let members = match load_members(&state, &auth.realm_id, &org_id).await {
                 Ok(m) => m,
                 Err(e) => return e.into_response(),
             };
@@ -496,7 +521,7 @@ pub async fn list_groups(
     base: ScimBase,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups) {
+    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -512,8 +537,9 @@ pub async fn list_groups(
     let start = q.start_index.unwrap_or(1).max(1);
     let count = q.count.unwrap_or(100).min(MAX_PAGE_LIMIT as usize);
     let listed = match filter_expr {
-        None => unfiltered_groups(&state, &auth.realm_id, start, count),
+        None => unfiltered_groups(&state, &auth.realm_id, start, count).await,
         Some(expr) => filtered_groups(&state, &auth.realm_id, &expr, &base)
+            .await
             .map(|matches| page_of(matches, start, count)),
     };
     let (total, page) = match listed {
@@ -522,7 +548,7 @@ pub async fn list_groups(
     };
     let mut slice: Vec<ScimGroup> = Vec::with_capacity(page.len());
     for (org, external_id) in page {
-        let members = match load_members(&state, &auth.realm_id, org.id()) {
+        let members = match load_members(&state, &auth.realm_id, org.id()).await {
             Ok(m) => m,
             Err(e) => return e.into_response(),
         };
@@ -533,10 +559,15 @@ pub async fn list_groups(
 
 type GroupRow = (Organization, Option<String>);
 
-fn external_id_of(state: &AppState, realm_id: &RealmId, org: &Organization) -> Option<String> {
+async fn external_id_of(
+    state: &AppState,
+    realm_id: &RealmId,
+    org: &Organization,
+) -> Option<String> {
     state
         .identity
         .get_scim_group_external_id(realm_id, org.id())
+        .await
         .ok()
         .flatten()
 }
@@ -551,7 +582,7 @@ fn page_of(matches: Vec<GroupRow>, start: usize, count: usize) -> (usize, Vec<Gr
     (total, page)
 }
 
-fn unfiltered_groups(
+async fn unfiltered_groups(
     state: &AppState,
     realm_id: &RealmId,
     start: usize,
@@ -562,21 +593,18 @@ fn unfiltered_groups(
     let page = state
         .identity
         .list_organizations(realm_id, &PageRequest::new(offset, limit))
+        .await
         .map_err(|e| from_identity_error(&e))?;
     let total = usize::try_from(page.total).unwrap_or(usize::MAX);
-    let rows = page
-        .items
-        .into_iter()
-        .take(count)
-        .map(|org| {
-            let ext = external_id_of(state, realm_id, &org);
-            (org, ext)
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(page.items.len());
+    for org in page.items.into_iter().take(count) {
+        let ext = external_id_of(state, realm_id, &org).await;
+        rows.push((org, ext));
+    }
     Ok((total, rows))
 }
 
-fn filtered_groups(
+async fn filtered_groups(
     state: &AppState,
     realm_id: &RealmId,
     expr: &FilterExpr,
@@ -586,6 +614,7 @@ fn filtered_groups(
     let realm_groups = state
         .identity
         .list_organizations(realm_id, &PageRequest::new(0, 1))
+        .await
         .map_err(|e| from_identity_error(&e))?
         .total;
     if realm_groups > scan_limit {
@@ -605,13 +634,14 @@ fn filtered_groups(
         let page = state
             .identity
             .list_organizations(realm_id, &PageRequest::new(offset, MAX_PAGE_LIMIT))
+            .await
             .map_err(|e| from_identity_error(&e))?;
         if page.items.is_empty() {
             break;
         }
         offset = offset.saturating_add(page.items.len() as u64);
         for org in page.items {
-            let ext = external_id_of(state, realm_id, &org);
+            let ext = external_id_of(state, realm_id, &org).await;
             let scim = group_to_scim(&org, &[], ext, base);
             if filter::matches_group(expr, &scim) {
                 matches.push((org, scim.external_id));
@@ -628,7 +658,7 @@ pub async fn replace_group(
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     Json(body): Json<ScimGroup>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups) {
+    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -637,7 +667,11 @@ pub async fn replace_group(
     };
     let org_id = OrganizationId::new(uuid);
 
-    let existing = match state.identity.get_organization(&auth.realm_id, &org_id) {
+    let existing = match state
+        .identity
+        .get_organization(&auth.realm_id, &org_id)
+        .await
+    {
         Ok(Some(o)) => o,
         Ok(None) => return ScimError::not_found("group not found").into_response(),
         Err(e) => return from_identity_error(&e).into_response(),
@@ -649,7 +683,7 @@ pub async fn replace_group(
     if let Err(resp) = provisioning_token_may_write(&auth, &existing) {
         return resp;
     }
-    if let Err(e) = check_member_change(&state, &auth, &org_id, &body.members) {
+    if let Err(e) = check_member_change(&state, &auth, &org_id, &body.members).await {
         return e.into_response();
     }
 
@@ -663,6 +697,7 @@ pub async fn replace_group(
     if let Err(e) = state
         .identity
         .update_organization(&auth.realm_id, &org_id, &req)
+        .await
     {
         return from_identity_error(&e).into_response();
     }
@@ -672,6 +707,7 @@ pub async fn replace_group(
             if let Err(e) = state
                 .identity
                 .set_scim_group_external_id(&auth.realm_id, &org_id, ext)
+                .await
             {
                 return from_identity_error(&e).into_response();
             }
@@ -679,11 +715,12 @@ pub async fn replace_group(
         _ => {
             let _ = state
                 .identity
-                .clear_scim_group_external_id(&auth.realm_id, &org_id);
+                .clear_scim_group_external_id(&auth.realm_id, &org_id)
+                .await;
         }
     }
 
-    if let Err(e) = reconcile_members(&state, &auth, &org_id, &body.members) {
+    if let Err(e) = reconcile_members(&state, &auth, &org_id, &body.members).await {
         return e.into_response();
     }
 
@@ -696,7 +733,7 @@ pub async fn replace_group(
         body.external_id.as_deref(),
     );
 
-    updated_group_response(&state, &auth.realm_id, &org_id, existing, &base)
+    updated_group_response(&state, &auth.realm_id, &org_id, existing, &base).await
 }
 
 pub async fn patch_group(
@@ -706,7 +743,7 @@ pub async fn patch_group(
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     Json(body): Json<PatchRequest>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups) {
+    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -721,7 +758,11 @@ pub async fn patch_group(
     };
     let org_id = OrganizationId::new(uuid);
 
-    let existing = match state.identity.get_organization(&auth.realm_id, &org_id) {
+    let existing = match state
+        .identity
+        .get_organization(&auth.realm_id, &org_id)
+        .await
+    {
         Ok(Some(o)) => o,
         Ok(None) => return ScimError::not_found("group not found").into_response(),
         Err(e) => return from_identity_error(&e).into_response(),
@@ -737,9 +778,10 @@ pub async fn patch_group(
     let current_ext = state
         .identity
         .get_scim_group_external_id(&auth.realm_id, &org_id)
+        .await
         .ok()
         .flatten();
-    let members = match load_members(&state, &auth.realm_id, &org_id) {
+    let members = match load_members(&state, &auth.realm_id, &org_id).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -747,7 +789,7 @@ pub async fn patch_group(
     if let Err(e) = apply_group_patch(&mut scim, &body.operations) {
         return e.into_response();
     }
-    if let Err(e) = check_member_change(&state, &auth, &org_id, &scim.members) {
+    if let Err(e) = check_member_change(&state, &auth, &org_id, &scim.members).await {
         return e.into_response();
     }
 
@@ -762,6 +804,7 @@ pub async fn patch_group(
         if let Err(e) = state
             .identity
             .update_organization(&auth.realm_id, &org_id, &req)
+            .await
         {
             return from_identity_error(&e).into_response();
         }
@@ -770,10 +813,10 @@ pub async fn patch_group(
     if scim.external_id != current_ext {
         match scim.external_id.as_deref() {
             Some(ext) if !ext.is_empty() => {
-                if let Err(e) =
-                    state
-                        .identity
-                        .set_scim_group_external_id(&auth.realm_id, &org_id, ext)
+                if let Err(e) = state
+                    .identity
+                    .set_scim_group_external_id(&auth.realm_id, &org_id, ext)
+                    .await
                 {
                     return from_identity_error(&e).into_response();
                 }
@@ -781,12 +824,13 @@ pub async fn patch_group(
             _ => {
                 let _ = state
                     .identity
-                    .clear_scim_group_external_id(&auth.realm_id, &org_id);
+                    .clear_scim_group_external_id(&auth.realm_id, &org_id)
+                    .await;
             }
         }
     }
 
-    if let Err(e) = reconcile_members(&state, &auth, &org_id, &scim.members) {
+    if let Err(e) = reconcile_members(&state, &auth, &org_id, &scim.members).await {
         return e.into_response();
     }
 
@@ -799,7 +843,7 @@ pub async fn patch_group(
         scim.external_id.as_deref(),
     );
 
-    updated_group_response(&state, &auth.realm_id, &org_id, existing, &base)
+    updated_group_response(&state, &auth.realm_id, &org_id, existing, &base).await
 }
 
 pub async fn delete_group(
@@ -807,7 +851,7 @@ pub async fn delete_group(
     headers: HeaderMap,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups) {
+    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -817,7 +861,11 @@ pub async fn delete_group(
     let org_id = OrganizationId::new(uuid);
 
     if auth.provisioning_token || headers.contains_key(axum::http::header::IF_MATCH) {
-        match state.identity.get_organization(&auth.realm_id, &org_id) {
+        match state
+            .identity
+            .get_organization(&auth.realm_id, &org_id)
+            .await
+        {
             Ok(Some(org)) => {
                 if let Err(e) = check_if_match(&headers, &group_version(&org)) {
                     return e.into_response();
@@ -832,19 +880,25 @@ pub async fn delete_group(
     }
 
     if let Err(e) = check_org_admin_ceiling(
-        state.identity.as_ref(),
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
         &org_id,
         &auth.actor_permissions,
-    ) {
+    )
+    .await
+    {
         return from_ceiling_error(
             e,
             "a member of this group holds admin permissions the caller lacks",
         )
         .into_response();
     }
-    match state.identity.delete_organization(&auth.realm_id, &org_id) {
+    match state
+        .identity
+        .delete_organization(&auth.realm_id, &org_id)
+        .await
+    {
         Ok(()) => {
             audit(
                 &state,
@@ -869,26 +923,27 @@ mod tests {
         (0..n).map(|_| UserId::generate()).collect()
     }
 
-    #[test]
-    fn a_failed_removal_fails_the_request_and_reports_progress() {
+    #[tokio::test]
+    async fn a_failed_removal_fails_the_request_and_reports_progress() {
         let (add, remove) = (ids(1), ids(3));
         let mut attempted = Vec::new();
 
         let err = apply_membership_diff(
             &add,
             &remove,
-            |_| Ok(()),
+            |_| std::future::ready(Ok(())),
             |id| {
                 attempted.push(id.clone());
-                if *id == remove[1] {
+                std::future::ready(if id == remove[1] {
                     Err(IdentityError::Internal {
                         reason: "disk full".into(),
                     })
                 } else {
                     Ok(())
-                }
+                })
             },
         )
+        .await
         .expect_err("a failed removal must fail the request");
 
         assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -908,8 +963,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_failed_addition_stops_before_removals() {
+    #[tokio::test]
+    async fn a_failed_addition_stops_before_removals() {
         let (add, remove) = (ids(2), ids(2));
         let mut removals = 0usize;
 
@@ -917,17 +972,18 @@ mod tests {
             &add,
             &remove,
             |id| {
-                if *id == add[0] {
+                std::future::ready(if id == add[0] {
                     Err(IdentityError::UserNotFound)
                 } else {
                     Ok(())
-                }
+                })
             },
             |_| {
                 removals += 1;
-                Ok(())
+                std::future::ready(Ok(()))
             },
         )
+        .await
         .expect_err("a failed addition must fail the request");
 
         assert_eq!(err.status, StatusCode::NOT_FOUND);
@@ -939,8 +995,8 @@ mod tests {
         assert_eq!(removals, 0);
     }
 
-    #[test]
-    fn already_applied_steps_are_benign() {
+    #[tokio::test]
+    async fn already_applied_steps_are_benign() {
         let (add, remove) = (ids(1), ids(1));
 
         let mut calls = 0usize;
@@ -949,10 +1005,11 @@ mod tests {
             &remove,
             |_| {
                 calls += 1;
-                Err(IdentityError::AlreadyMember)
+                std::future::ready(Err(IdentityError::AlreadyMember))
             },
-            |_| Err(IdentityError::NotAMember),
+            |_| std::future::ready(Err(IdentityError::NotAMember)),
         )
+        .await
         .expect("steps a concurrent change already applied are benign");
 
         assert_eq!(calls, 1, "the addition was attempted");

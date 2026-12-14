@@ -23,7 +23,7 @@ async fn create_user(
     headers: HeaderMap,
     Json(body): Json<pb::CreateUserRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -33,16 +33,18 @@ async fn create_user(
 
     let request = crate::identity::CreateUserRequest::from(body);
 
-    let identity = Arc::clone(&state.identity);
+    let identity = state.identity.clone();
     let realm_id = auth.realm_id.clone();
     let admin_actor = auth.user_id.clone();
     let result = match super::run_user_create_admitted(
-        move || {
+        async move {
             let audit_ctx = AuditContext {
                 actor: Actor::User(admin_actor),
                 metadata: Some(serde_json::json!({"via": "user_api"})),
             };
-            identity.create_user_attributed(&realm_id, &request, &audit_ctx)
+            identity
+                .create_user_attributed(&realm_id, &request, &audit_ctx)
+                .await
         },
         |e| {
             tracing::error!(error = %e, "create_user task failed");

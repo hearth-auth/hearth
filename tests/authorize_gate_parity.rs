@@ -1883,7 +1883,8 @@ async fn browser_required_action_check_fails_closed_on_a_lookup_error() {
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
-    );
+    )
+    .await;
     let resp = resp.expect("a lookup error must be refused, not read as \"no actions\"");
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -1911,7 +1912,8 @@ async fn browser_required_action_check_fails_closed_on_a_realm_lookup_error() {
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
-    );
+    )
+    .await;
     let resp =
         resp.expect("a realm lookup error must be refused, not read as \"nothing required\"");
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -1930,6 +1932,7 @@ async fn browser_required_action_check_routes_a_pending_action() {
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
     )
+    .await
     .expect("a pending action intercepts");
     assert_eq!(
         location_of(&resp),
@@ -1951,7 +1954,8 @@ async fn browser_required_action_check_treats_a_missing_user_as_nothing_pending(
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
-    );
+    )
+    .await;
     assert!(
         resp.is_none(),
         "a missing user has no stored actions; got status {:?}",

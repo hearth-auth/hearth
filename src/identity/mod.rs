@@ -1,5 +1,6 @@
 pub mod approval_notifier;
 pub mod audit_prune;
+pub mod backchannel_logout;
 pub mod claims_config;
 pub(crate) mod cleanup;
 pub mod client_auth;
@@ -8,6 +9,7 @@ pub mod dpop;
 pub mod email;
 mod engine;
 pub mod error;
+mod facade;
 pub mod federation;
 pub mod hibp;
 pub mod kdf_gate;
@@ -80,9 +82,10 @@ pub use engine::{
     TokenIssuanceContext,
 };
 pub use error::IdentityError;
+pub use facade::IdentityFacade;
 pub use kdf_gate::{
     admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
-    KdfGateError, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
+    KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
 };
 pub use magic_link::MagicLinkResponse;
 pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfaSetting};
@@ -774,7 +777,7 @@ pub trait IdentityEngine: Send + Sync {
     fn complete_webauthn_authentication(
         &self,
         realm_id: &RealmId,
-        params: &CompleteAuthenticationParams<'_>,
+        params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError>;
 
     fn list_webauthn_credentials(

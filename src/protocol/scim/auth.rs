@@ -32,13 +32,13 @@ pub struct ScimAuth {
     pub provisioning_token: bool,
 }
 
-pub fn authenticate(
+pub async fn authenticate(
     headers: &HeaderMap,
     state: &AppState,
     resource: ScimResource,
 ) -> Result<ScimAuth, ScimError> {
     let realm_id = extract_realm_id(headers)?;
-    let realm = active_realm(state, &realm_id)?;
+    let realm = active_realm(state, &realm_id).await?;
 
     if let Some(expected_hash) = realm.config().scim_bearer_token_hash.as_deref() {
         let token = extract_bearer_token(headers)?;
@@ -53,7 +53,7 @@ pub fn authenticate(
             provisioning_token: true,
         })
     } else {
-        let admin = admin_jwt(headers, state)?;
+        let admin = admin_jwt(headers, state).await?;
         check_scim_rate_limit(state, &realm_id)?;
         let required = resource.required_admin_permission();
         if !grants_admin_permission(&admin.permissions, required) {
@@ -70,9 +70,12 @@ pub fn authenticate(
     }
 }
 
-pub fn authenticate_discovery(headers: &HeaderMap, state: &AppState) -> Result<(), ScimError> {
+pub async fn authenticate_discovery(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<(), ScimError> {
     let realm_id = extract_realm_id(headers)?;
-    let realm = active_realm(state, &realm_id)?;
+    let realm = active_realm(state, &realm_id).await?;
 
     if let Some(expected_hash) = realm.config().scim_bearer_token_hash.as_deref() {
         let token = extract_bearer_token(headers)?;
@@ -80,13 +83,14 @@ pub fn authenticate_discovery(headers: &HeaderMap, state: &AppState) -> Result<(
             return check_scim_rate_limit(state, &realm_id);
         }
     }
-    admin_jwt(headers, state).map(|_| ())
+    admin_jwt(headers, state).await.map(|_| ())
 }
 
-fn active_realm(state: &AppState, realm_id: &RealmId) -> Result<Realm, ScimError> {
+async fn active_realm(state: &AppState, realm_id: &RealmId) -> Result<Realm, ScimError> {
     let realm = state
         .identity
         .get_realm(realm_id)
+        .await
         .map_err(|e| {
             tracing::warn!(error = %e, "SCIM auth realm lookup failed");
             ScimError::internal()
@@ -107,19 +111,21 @@ fn scim_token_matches(expected_hash: &str, token: &str) -> bool {
         .into()
 }
 
-fn admin_jwt(
+async fn admin_jwt(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<crate::protocol::http::AdminAuth, ScimError> {
-    extract_admin_auth(headers, state).map_err(|(status, body)| {
-        let detail = body
-            .0
-            .get("error")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("authentication failed")
-            .to_string();
-        ScimError::new(status, detail)
-    })
+    extract_admin_auth(headers, state)
+        .await
+        .map_err(|(status, body)| {
+            let detail = body
+                .0
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("authentication failed")
+                .to_string();
+            ScimError::new(status, detail)
+        })
 }
 
 fn extract_realm_id(headers: &HeaderMap) -> Result<RealmId, ScimError> {

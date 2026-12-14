@@ -132,7 +132,7 @@ async fn agent_card(
     headers: HeaderMap,
     Query(query): Query<AgentCardQuery>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -163,13 +163,8 @@ async fn agent_card(
         }
     };
 
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || identity.get_agent(&realm_id, &agent_id))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "agent_card spawn_blocking panicked");
-            Err(crate::identity::IdentityError::Storage(Box::new(e)))
-        });
+    let identity = state.identity.clone();
+    let result = identity.get_agent(&realm_id, &agent_id).await;
 
     match result {
         Ok(Some(agent)) => {
@@ -221,7 +216,7 @@ async fn create_agent(
     headers: HeaderMap,
     Json(body): Json<CreateAgentBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -251,15 +246,10 @@ async fn create_agent(
     };
 
     let caller = Some(auth.user_id.clone());
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || {
-        identity.create_agent(&realm_id, &request, caller.as_ref())
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "create_agent spawn_blocking panicked");
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+    let identity = state.identity.clone();
+    let result = identity
+        .create_agent(&realm_id, &request, caller.as_ref())
+        .await;
 
     match result {
         Ok(agent) => (
@@ -295,7 +285,7 @@ async fn list_agents(
     headers: HeaderMap,
     Query(params): Query<ListAgentsParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -344,15 +334,10 @@ async fn list_agents(
     let cursor = params.cursor.clone();
     let limit = params.limit.unwrap_or(100);
 
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || {
-        identity.list_agents(&realm_id, &query, cursor.as_deref(), limit)
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "list_agents spawn_blocking panicked");
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+    let identity = state.identity.clone();
+    let result = identity
+        .list_agents(&realm_id, &query, cursor.as_deref(), limit)
+        .await;
 
     match result {
         Ok(page) => {
@@ -372,7 +357,7 @@ async fn get_agent(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -391,13 +376,8 @@ async fn get_agent(
         }
     };
 
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || identity.get_agent(&realm_id, &agent_id))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "get_agent spawn_blocking panicked");
-            Err(crate::identity::IdentityError::Storage(Box::new(e)))
-        });
+    let identity = state.identity.clone();
+    let result = identity.get_agent(&realm_id, &agent_id).await;
 
     match result {
         Ok(Some(agent)) => (
@@ -430,7 +410,7 @@ async fn update_agent(
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -458,15 +438,10 @@ async fn update_agent(
     };
 
     let caller = Some(auth.user_id.clone());
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || {
-        identity.update_agent(&realm_id, &agent_id, &request, caller.as_ref())
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "update_agent spawn_blocking panicked");
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+    let identity = state.identity.clone();
+    let result = identity
+        .update_agent(&realm_id, &agent_id, &request, caller.as_ref())
+        .await;
 
     match result {
         Ok(agent) => (
@@ -483,7 +458,7 @@ async fn delete_agent(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -503,15 +478,10 @@ async fn delete_agent(
     };
 
     let caller = Some(auth.user_id.clone());
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || {
-        identity.delete_agent(&realm_id, &agent_id, caller.as_ref())
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "delete_agent spawn_blocking panicked");
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+    let identity = state.identity.clone();
+    let result = identity
+        .delete_agent(&realm_id, &agent_id, caller.as_ref())
+        .await;
 
     match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -526,23 +496,13 @@ enum LifecycleTransition {
     Revoke,
 }
 
-impl LifecycleTransition {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Suspend => "suspend",
-            Self::Reactivate => "reactivate",
-            Self::Revoke => "revoke",
-        }
-    }
-}
-
 async fn agent_lifecycle_transition(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     id: &str,
     transition: LifecycleTransition,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(headers, state) {
+    let auth = match extract_admin_auth(headers, state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -562,25 +522,24 @@ async fn agent_lifecycle_transition(
     };
 
     let caller = Some(auth.user_id.clone());
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || match transition {
+    let identity = &state.identity;
+    let result = match transition {
         LifecycleTransition::Suspend => {
-            identity.suspend_agent(&realm_id, &agent_id, caller.as_ref())
+            identity
+                .suspend_agent(&realm_id, &agent_id, caller.as_ref())
+                .await
         }
         LifecycleTransition::Reactivate => {
-            identity.reactivate_agent(&realm_id, &agent_id, caller.as_ref())
+            identity
+                .reactivate_agent(&realm_id, &agent_id, caller.as_ref())
+                .await
         }
-        LifecycleTransition::Revoke => identity.revoke_agent(&realm_id, &agent_id, caller.as_ref()),
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(
-            error = %e,
-            transition = transition.name(),
-            "agent lifecycle transition spawn_blocking panicked"
-        );
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+        LifecycleTransition::Revoke => {
+            identity
+                .revoke_agent(&realm_id, &agent_id, caller.as_ref())
+                .await
+        }
+    };
 
     match result {
         Ok(agent) => (
@@ -628,7 +587,7 @@ async fn create_api_key(
     Path(id): Path<String>,
     Json(body): Json<CreateApiKeyBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -650,15 +609,10 @@ async fn create_api_key(
     let request = CreateAgentApiKeyRequest { label: body.label };
 
     let caller = Some(auth.user_id.clone());
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || {
-        identity.create_agent_api_key(&realm_id, &agent_id, &request, caller.as_ref())
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "create_api_key spawn_blocking panicked");
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+    let identity = state.identity.clone();
+    let result = identity
+        .create_agent_api_key(&realm_id, &agent_id, &request, caller.as_ref())
+        .await;
 
     match result {
         Ok(resp) => {
@@ -677,7 +631,7 @@ async fn list_credentials(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -696,14 +650,8 @@ async fn list_credentials(
         }
     };
 
-    let identity = Arc::clone(&state.identity);
-    let result =
-        tokio::task::spawn_blocking(move || identity.list_agent_credentials(&realm_id, &agent_id))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "list_credentials spawn_blocking panicked");
-                Err(crate::identity::IdentityError::Storage(Box::new(e)))
-            });
+    let identity = state.identity.clone();
+    let result = identity.list_agent_credentials(&realm_id, &agent_id).await;
 
     match result {
         Ok(creds) => {
@@ -719,7 +667,7 @@ async fn revoke_credential(
     headers: HeaderMap,
     Path((id, cred_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state) {
+    let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -749,15 +697,10 @@ async fn revoke_credential(
     };
 
     let caller = Some(auth.user_id.clone());
-    let identity = Arc::clone(&state.identity);
-    let result = tokio::task::spawn_blocking(move || {
-        identity.revoke_agent_credential(&realm_id, &agent_id, &cred_id, caller.as_ref())
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!(error = %e, "revoke_credential spawn_blocking panicked");
-        Err(crate::identity::IdentityError::Storage(Box::new(e)))
-    });
+    let identity = state.identity.clone();
+    let result = identity
+        .revoke_agent_credential(&realm_id, &agent_id, &cred_id, caller.as_ref())
+        .await;
 
     match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

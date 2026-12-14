@@ -213,7 +213,7 @@ pub(crate) fn server_error() -> Response {
     )
 }
 
-pub(crate) fn add_registration_extensions(
+pub(crate) async fn add_registration_extensions(
     state: &super::WebState,
     realm_id: &crate::core::RealmId,
     options: &mut serde_json::Value,
@@ -221,6 +221,7 @@ pub(crate) fn add_registration_extensions(
     let policy = state
         .identity
         .get_realm(realm_id)
+        .await
         .ok()
         .flatten()
         .and_then(|r| r.config().webauthn_attestation.clone());

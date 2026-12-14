@@ -21,13 +21,8 @@ async fn healthz() -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let identity = Arc::clone(&state.identity);
-    let probe = tokio::task::spawn_blocking(move || {
-        (identity.is_storage_healthy(), identity.is_write_fenced())
-    })
-    .await;
-
-    let (healthy, write_fenced) = probe.unwrap_or((false, false));
+    let healthy = state.identity.is_storage_healthy().await.unwrap_or(false);
+    let write_fenced = state.identity.is_write_fenced().await.unwrap_or(false);
 
     if write_fenced {
         return (
