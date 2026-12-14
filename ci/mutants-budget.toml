@@ -45,10 +45,11 @@ files = [
     "src/identity/engine/oauth.rs",
     "src/identity/engine/mod.rs",
     "src/identity/engine/identity_engine.rs",
+    "src/identity/engine/token_claims.rs",
 ]
 re = [
     '^src/identity/(tokens|engine/oauth)\.rs:',
-    '^src/identity/engine/(mod|identity_engine)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
+    '^src/identity/engine/(mod|identity_engine|token_claims)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
 ]
 tests = [
     "tokens",
