@@ -367,7 +367,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn export_realm_id_token_rsa_key_inner(
+    pub(super) fn load_realm_id_token_rsa_key_plaintext(
         &self,
         realm_id: &RealmId,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, IdentityError> {
@@ -387,7 +387,7 @@ impl EmbeddedIdentityEngine {
         )?))
     }
 
-    pub(super) fn import_realm_id_token_rsa_key_inner(
+    pub(super) fn store_realm_id_token_rsa_key_pkcs8(
         &self,
         realm_id: &RealmId,
         pkcs8: &[u8],
@@ -436,7 +436,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn export_retiring_id_token_rsa_keys_inner(
+    pub(super) fn load_retiring_id_token_rsa_key_exports(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<RetiringSigningKeyExport>, IdentityError> {
@@ -472,7 +472,7 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    pub(super) fn import_retiring_id_token_rsa_key_inner(
+    pub(super) fn store_retiring_id_token_rsa_key(
         &self,
         realm_id: &RealmId,
         key: &RetiringSigningKeyExport,
