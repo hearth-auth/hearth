@@ -1,10 +1,11 @@
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{AgentId, InvitationId, OrganizationId, RealmId};
+use crate::core::{AgentId, InvitationId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    AgentOwner, CreateOrganizationRequest, Organization, OrganizationInvitation,
-    OrganizationMembership, OrganizationStatus, UpdateOrganizationRequest,
+    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, Organization,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
+    UpdateOrganizationRequest,
 };
 use crate::identity::{keys, validation};
 
@@ -121,8 +122,8 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn get_organization_inner(
+impl OrganizationEngine for EmbeddedIdentityEngine {
+    fn get_organization(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -144,7 +145,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn get_organization_by_slug_inner(
+    fn get_organization_by_slug(
         &self,
         realm_id: &RealmId,
         slug: &str,
@@ -167,7 +168,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn update_organization_inner(
+    fn update_organization(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -250,7 +251,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(super) fn delete_organization_inner(
+    fn delete_organization(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -399,7 +400,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn list_organizations_inner(
+    fn list_organizations(
         &self,
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
@@ -426,6 +427,112 @@ impl EmbeddedIdentityEngine {
             page.limit,
         ))
     }
-}
 
-impl OrganizationEngine for EmbeddedIdentityEngine {}
+    fn create_scim_organization(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateOrganizationRequest,
+    ) -> Result<Organization, IdentityError> {
+        self.create_organization_impl(realm_id, request, true)
+    }
+
+    fn create_organization(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateOrganizationRequest,
+    ) -> Result<Organization, IdentityError> {
+        self.create_organization_impl(realm_id, request, false)
+    }
+
+    fn add_member(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        role: OrganizationRole,
+    ) -> Result<OrganizationMembership, IdentityError> {
+        self.insert_membership(realm_id, org_id, user_id, role)
+    }
+
+    fn remove_member(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.delete_membership(realm_id, org_id, user_id)
+    }
+
+    fn update_member_role(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        new_role: OrganizationRole,
+    ) -> Result<OrganizationMembership, IdentityError> {
+        self.store_member_role(realm_id, org_id, user_id, new_role)
+    }
+
+    fn get_membership(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<Option<OrganizationMembership>, IdentityError> {
+        self.load_membership(realm_id, org_id, user_id)
+    }
+
+    fn list_members(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<OrganizationMembership>, IdentityError> {
+        self.load_org_members(realm_id, org_id, cursor, limit)
+    }
+
+    fn list_user_organizations(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<OrganizationMembership>, IdentityError> {
+        self.load_user_organizations(realm_id, user_id, cursor, limit)
+    }
+
+    fn create_invitation(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateInvitationRequest,
+    ) -> Result<(OrganizationInvitation, String), IdentityError> {
+        self.store_invitation(realm_id, request)
+    }
+
+    fn accept_invitation(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<OrganizationMembership, IdentityError> {
+        self.redeem_invitation(realm_id, token)
+    }
+
+    fn revoke_invitation(
+        &self,
+        realm_id: &RealmId,
+        invitation_id: &InvitationId,
+    ) -> Result<(), IdentityError> {
+        self.cancel_invitation(realm_id, invitation_id)
+    }
+
+    fn list_invitations(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<OrganizationInvitation>, IdentityError> {
+        self.load_invitations(realm_id, org_id, cursor, limit)
+    }
+}

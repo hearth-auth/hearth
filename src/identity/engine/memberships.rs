@@ -15,7 +15,7 @@ use crate::identity::{keys, validation};
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn add_member_inner(
+    pub(super) fn insert_membership(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -85,7 +85,7 @@ impl EmbeddedIdentityEngine {
         Ok(membership)
     }
 
-    pub(super) fn remove_member_inner(
+    pub(super) fn delete_membership(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -149,7 +149,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn update_member_role_inner(
+    pub(super) fn store_member_role(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -221,7 +221,7 @@ impl EmbeddedIdentityEngine {
         Ok(membership)
     }
 
-    pub(super) fn get_membership_inner(
+    pub(super) fn load_membership(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -244,7 +244,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn list_members_inner(
+    pub(super) fn load_org_members(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -295,7 +295,7 @@ impl EmbeddedIdentityEngine {
         Ok(Page { items, next_cursor })
     }
 
-    pub(super) fn list_user_organizations_inner(
+    pub(super) fn load_user_organizations(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -346,7 +346,7 @@ impl EmbeddedIdentityEngine {
         Ok(Page { items, next_cursor })
     }
 
-    pub(super) fn create_invitation_inner(
+    pub(super) fn store_invitation(
         &self,
         realm_id: &RealmId,
         request: &CreateInvitationRequest,
@@ -455,7 +455,7 @@ impl EmbeddedIdentityEngine {
         Ok((invitation, plaintext_token))
     }
 
-    pub(super) fn accept_invitation_inner(
+    pub(super) fn redeem_invitation(
         &self,
         realm_id: &RealmId,
         token: &str,
@@ -576,7 +576,7 @@ impl EmbeddedIdentityEngine {
         Ok(membership)
     }
 
-    pub(super) fn revoke_invitation_inner(
+    pub(super) fn cancel_invitation(
         &self,
         realm_id: &RealmId,
         invitation_id: &InvitationId,
@@ -637,7 +637,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn list_invitations_inner(
+    pub(super) fn load_invitations(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
