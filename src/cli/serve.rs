@@ -7,9 +7,6 @@ use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
 use hearth::config::{Config, EmailTransport};
-use hearth::identity::email::mailcatcher::{generate_password, MailcatcherState};
-use hearth::identity::email::SharedEmailSender;
-use hearth::identity::onboarding;
 use hearth::identity::onboarding::OnboardingService;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
@@ -26,28 +23,24 @@ use crate::cli::alloc::ArenaCap;
 use crate::cli::alloc::MALLOC_ARENA_CAP;
 #[cfg(test)]
 use crate::cli::args::{Cli, ClusterAction, Commands};
-use crate::cli::config_cmd::build_permission_registry;
 use crate::cli::config_cmd::config_validation_report;
 use crate::cli::config_cmd::effective_config_path;
 use crate::cli::config_cmd::load_config;
 use crate::cli::config_cmd::run_config_reconciliation;
-use crate::cli::email::build_email_sender;
-use crate::cli::email::build_email_service;
 use crate::cli::email::email_transport_label;
-use crate::cli::email::maybe_upgrade_email_transport;
 use crate::cli::startup_panel::collect_storage_stats;
 use crate::cli::startup_panel::dev_endpoints_missing_notice;
 use crate::cli::startup_panel::print_startup_panel;
 use crate::cli::startup_panel::StartupStats;
 use crate::cli::tls::build_tls_acceptor;
 use crate::cli::tls::run_serve_tls;
-use crate::cli::tls::RegistrySwap;
 use crate::report_startup_fatal;
 
 mod background;
 mod guards;
 mod identity;
 mod reconcile;
+mod setup;
 mod storage;
 
 pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
@@ -218,99 +211,7 @@ pub(crate) async fn run_serve(
     let mut engines =
         identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
 
-    let permission_registry: RegistrySwap = Arc::new(hearth::core::SwapCell::from_pointee(
-        build_permission_registry(&config),
-    ));
-
-    let base_url = config.onboarding.base_url.clone().unwrap_or_else(|| {
-        format!(
-            "http://{}:{}",
-            config.server.bind_address, config.server.port
-        )
-    });
-    if config.onboarding.base_url.is_none() {
-        warn!(
-            fallback_url = %base_url,
-            "onboarding.base_url is not configured; setup URL will use the bind address \
-             as a fallback — set onboarding.base_url to the public-facing URL for correct \
-             external links"
-        );
-    }
-
-    if config.email.transport == EmailTransport::Mailcatcher && !config.dev_mode {
-        return Err(
-            "email.transport = mailcatcher is only allowed in dev mode (start with --dev)".into(),
-        );
-    }
-
-    if config.metrics.enabled && config.metrics.bearer_token.is_none() && !config.dev_mode {
-        warn!(
-            "metrics endpoint is enabled without a bearer_token; /metrics is accessible \
-             to any caller that can reach the server. Set metrics.bearer_token in \
-             hearth.yaml or restrict access at the network layer (firewall / private subnet)."
-        );
-    }
-
-    if !config.dev_mode {
-        let sys_realm_id = hearth::core::RealmId::new(uuid::Uuid::nil());
-        if let Ok(Some(sys_realm)) = engines.identity.get_realm(&sys_realm_id) {
-            if sys_realm.config().password_policy.is_none() {
-                warn!(
-                    "no password_policy configured for the system realm; \
-                     the built-in 12-character floor (NIST SP 800-63B) is enforced at runtime but \
-                     an explicit policy (auth.password_policy.min_length) is \
-                     recommended for production hardening"
-                );
-            }
-        }
-    }
-
-    if maybe_upgrade_email_transport(&mut config) {
-        warn!(
-            "dev mode: overriding smtp transport → mailcatcher (no Docker required); \
-             set email.transport = mailcatcher explicitly to silence this warning"
-        );
-    }
-
-    let mailcatcher_state: Option<Arc<MailcatcherState>> =
-        if config.email.transport == EmailTransport::Mailcatcher {
-            let password = std::env::var("HEARTH_MAILCATCHER_PASSWORD")
-                .unwrap_or_else(|_| generate_password());
-            let state = Arc::new(MailcatcherState::new(password));
-            Some(state)
-        } else {
-            None
-        };
-
-    let email_sender: SharedEmailSender =
-        build_email_sender(&config, mailcatcher_state.as_ref(), Arc::clone(&node.clock))?;
-    let email_service = Arc::new(build_email_service(email_sender, &config)?);
-
-    let data_dir: PathBuf = if config.dev_mode {
-        let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
-        storage::resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
-            .unwrap_or_else(|| std::env::temp_dir().join("hearth-dev-onboarding"))
-    } else {
-        PathBuf::from(&config.storage.data_dir)
-    };
-    let setup_token: Option<String> = if config.onboarding.enabled {
-        match onboarding::ensure_setup_token(
-            engines.identity.as_ref(),
-            &data_dir,
-            Some(&base_url),
-            Some(email_service.as_ref()),
-            config.onboarding.notification_email.as_deref(),
-            config.dev_mode,
-        ) {
-            Ok(token) => token,
-            Err(e) => {
-                error!(error = %e, "failed to ensure setup token; onboarding will be unavailable");
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
 
     let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
 
@@ -321,8 +222,8 @@ pub(crate) async fn run_serve(
         OnboardingService::new(
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
-            Arc::clone(&email_service),
-            data_dir.clone(),
+            Arc::clone(&onboarding.email_service),
+            onboarding.data_dir.clone(),
         )
         .with_dev_mode(config.dev_mode),
     );
@@ -355,7 +256,7 @@ pub(crate) async fn run_serve(
         .with_agent_identity(true)
         .with_agent_approval(true)
         .with_agent_advanced(true)
-        .with_email(Some(Arc::clone(&email_service)))
+        .with_email(Some(Arc::clone(&onboarding.email_service)))
         .with_public_base_url(guards.public_base_url.clone())
         .with_abuse_guards(Arc::clone(&guards.abuse_guards))
     } else {
@@ -384,7 +285,7 @@ pub(crate) async fn run_serve(
         .with_agent_identity(config.agent_auth.capabilities.identity)
         .with_agent_approval(config.agent_auth.capabilities.approval)
         .with_agent_advanced(config.agent_auth.capabilities.advanced)
-        .with_email(Some(Arc::clone(&email_service)))
+        .with_email(Some(Arc::clone(&onboarding.email_service)))
         .with_public_base_url(guards.public_base_url.clone())
         .with_abuse_guards(Arc::clone(&guards.abuse_guards))
     };
@@ -406,7 +307,7 @@ pub(crate) async fn run_serve(
         Arc::clone(&audit_chain.audit),
         Arc::clone(&onboarding_service),
         web::CookieSecret::random(),
-        Some(Arc::clone(&email_service)),
+        Some(Arc::clone(&onboarding.email_service)),
         Arc::clone(&node.clock),
     )
     .with_config_warnings(config.config_warnings.clone())
@@ -607,7 +508,7 @@ pub(crate) async fn run_serve(
     );
 
     let mut browser_router = web::router(web_state);
-    if let Some(mc_state) = &mailcatcher_state {
+    if let Some(mc_state) = &onboarding.mailcatcher_state {
         browser_router = browser_router.merge(web::mailcatcher_router(Arc::clone(mc_state)));
     }
     let app_router = http::router_with(Arc::clone(&app_state), browser_router);
@@ -634,15 +535,16 @@ pub(crate) async fn run_serve(
         _ => None,
     };
 
-    let pid_file_path = data_dir.join("hearth.pid");
+    let pid_file_path = onboarding.data_dir.join("hearth.pid");
     std::fs::write(&pid_file_path, std::process::id().to_string())
         .unwrap_or_else(|e| warn!(error = %e, "failed to write PID file"));
 
     if config.observability.log_format != "json" {
-        let mc_info = mailcatcher_state
+        let mc_info = onboarding
+            .mailcatcher_state
             .as_ref()
             .map(|s| (format!("http://{addr}/dev/mail"), s.password.clone()));
-        let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&data_dir);
+        let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&onboarding.data_dir);
         let stats = StartupStats {
             realm_count: config.realms.as_ref().map(|r| r.len()).unwrap_or(0),
             federation_count: config
@@ -669,7 +571,7 @@ pub(crate) async fn run_serve(
         print_startup_panel(
             addr,
             dev,
-            setup_token.as_deref(),
+            onboarding.setup_token.as_deref(),
             mc_info.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
             &stats,
         );
@@ -698,7 +600,7 @@ pub(crate) async fn run_serve(
             shutdown_signal_rx.clone(),
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
-            Arc::clone(&permission_registry),
+            Arc::clone(&engines.permission_registry),
             reload_config_path,
             dev,
             Arc::clone(&reload_notify),
@@ -713,7 +615,7 @@ pub(crate) async fn run_serve(
             let cfg_path = reload_config_path.clone();
             let is_dev = dev;
             let notify = Arc::clone(&reload_notify);
-            let registry = Arc::clone(&permission_registry);
+            let registry = Arc::clone(&engines.permission_registry);
             tokio::spawn(async move {
                 let mut sig =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
