@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -125,6 +126,21 @@ fn canonical_net(addr: IpAddr, prefix: u8) -> Result<IpNet, IpRangeError> {
     IpNet::new(addr, prefix).map_err(|_| IpRangeError::PrefixOutOfRange {
         max: max_prefix(addr),
     })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CidrPolicy {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+impl CidrPolicy {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.deny.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +277,32 @@ mod tests {
             refused("::ffff:192.0.2.0/95"),
             IpRangeError::HostBitsSet { .. }
         ));
+    }
+
+    #[test]
+    fn cidr_policy_keeps_its_wire_shape() {
+        assert_eq!(
+            serde_json::to_string(&CidrPolicy::default()).expect("serialize"),
+            "{}"
+        );
+        let policy = CidrPolicy {
+            allow: vec!["10.0.0.0/8".to_string()],
+            deny: vec!["10.1.2.3/32".to_string()],
+        };
+        assert_eq!(
+            serde_json::to_string(&policy).expect("serialize"),
+            r#"{"allow":["10.0.0.0/8"],"deny":["10.1.2.3/32"]}"#
+        );
+        let parsed: CidrPolicy =
+            serde_json::from_str(r#"{"deny":["192.0.2.0/24"]}"#).expect("deny only parses");
+        assert_eq!(
+            parsed,
+            CidrPolicy {
+                allow: Vec::new(),
+                deny: vec!["192.0.2.0/24".to_string()],
+            }
+        );
+        assert!(CidrPolicy::default().is_empty());
+        assert!(!parsed.is_empty());
     }
 }

@@ -92,9 +92,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use super::{LinkEmail, OutboundCheck};
-    use crate::abuse::runtime::AbuseGuards;
+    use crate::abuse::detector::VolumeShieldConfig;
+    use crate::abuse::runtime::{AbuseGuards, AbuseGuardsConfig};
     use crate::audit::{AuditEngine, EmbeddedAuditEngine};
     use crate::core::{Clock, FakeClock, RealmId, Timestamp};
     use crate::identity::email::{
@@ -165,13 +167,14 @@ mod tests {
     }
 
     fn capped_at_one() -> AbuseGuards {
-        AbuseGuards::from_security(
-            &serde_norway::from_str(
-                "outbound_volume_shield:\n  enabled: true\n  window: 3600s\n  \
-                 email_soft_cap: 1\n  email_hard_cap: 1\n",
-            )
-            .unwrap(),
-        )
+        AbuseGuards::new(AbuseGuardsConfig {
+            volume_shield: Some(VolumeShieldConfig {
+                window: Duration::from_secs(3_600),
+                email_soft_cap: 1,
+                email_hard_cap: 1,
+            }),
+            ..AbuseGuardsConfig::default()
+        })
     }
 
     #[test]

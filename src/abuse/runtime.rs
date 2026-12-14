@@ -3,7 +3,6 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::abuse::backoff::BackoffConfig;
 use crate::abuse::challenge::{
     CaptchaProvider, ChallengeConfig, ChallengeOutcome, IpChallengeStore,
 };
@@ -13,10 +12,7 @@ use crate::abuse::detector::{
     DetectorOutcome, DistributedAttackDetector, OutboundVolumeShield, VolumeShieldConfig,
     VolumeShieldOutcome,
 };
-use crate::abuse::device_approval::{DeviceApprovalConfig, DeviceApprovalGuard};
-use crate::config::SecurityYaml;
-use crate::core::{rate_limit_key, ExpiringMap, LimiterClock};
-use crate::identity::CidrPolicy;
+use crate::core::{rate_limit_key, CidrPolicy, ExpiringMap, LimiterClock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreAuthVerdict {
@@ -55,6 +51,14 @@ pub enum OutboundVerdict {
     Deny { reason: &'static str },
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AbuseGuardsConfig {
+    pub challenge: Option<ChallengeConfig>,
+    pub detector: Option<DetectorConfig>,
+    pub volume_shield: Option<VolumeShieldConfig>,
+    pub agg_cap: Option<CrossRealmAggCapConfig>,
+}
+
 pub struct AbuseGuards {
     challenge: IpChallengeStore,
     detector: DistributedAttackDetector,
@@ -79,23 +83,26 @@ impl Default for AbuseGuards {
 impl AbuseGuards {
     #[must_use]
     pub fn disabled() -> Self {
-        Self {
-            challenge: IpChallengeStore::disabled(),
-            detector: DistributedAttackDetector::disabled(),
-            volume_shield: OutboundVolumeShield::disabled(),
-            agg_cap: CrossRealmAggregationCap::disabled(),
-            captcha: None,
-            audit_limiter: audit_limiter(),
-        }
+        Self::new(AbuseGuardsConfig::default())
     }
 
     #[must_use]
-    pub fn from_security(security: &SecurityYaml) -> Self {
+    pub fn new(config: AbuseGuardsConfig) -> Self {
         Self {
-            challenge: build_challenge(security),
-            detector: build_detector(security),
-            volume_shield: build_volume_shield(security),
-            agg_cap: build_agg_cap(security),
+            challenge: config
+                .challenge
+                .map_or_else(IpChallengeStore::disabled, IpChallengeStore::with_config),
+            detector: config.detector.map_or_else(
+                DistributedAttackDetector::disabled,
+                DistributedAttackDetector::new,
+            ),
+            volume_shield: config
+                .volume_shield
+                .map_or_else(OutboundVolumeShield::disabled, OutboundVolumeShield::new),
+            agg_cap: config.agg_cap.map_or_else(
+                CrossRealmAggregationCap::disabled,
+                CrossRealmAggregationCap::new,
+            ),
             captcha: None,
             audit_limiter: audit_limiter(),
         }
@@ -317,92 +324,6 @@ fn audit_limiter() -> Mutex<ExpiringMap<u64, Instant>> {
     ))
 }
 
-fn build_challenge(security: &SecurityYaml) -> IpChallengeStore {
-    let Some(captcha) = security.captcha.as_ref() else {
-        return IpChallengeStore::disabled();
-    };
-    let Some(threshold) = captcha.challenge_threshold else {
-        return IpChallengeStore::disabled();
-    };
-    IpChallengeStore::with_config(ChallengeConfig {
-        threshold: Some(threshold),
-        window_secs: captcha.window_secs,
-        challenge_ttl_secs: captcha.challenge_ttl_secs,
-    })
-}
-
-fn build_detector(security: &SecurityYaml) -> DistributedAttackDetector {
-    let yaml = &security.distributed_attack_detector;
-    if !yaml.enabled {
-        return DistributedAttackDetector::disabled();
-    }
-    DistributedAttackDetector::new(DetectorConfig {
-        window: parse_window(&yaml.window, Duration::from_secs(300)),
-        username_per_ip_threshold: yaml.username_per_ip_threshold,
-        ip_per_username_threshold: yaml.ip_per_username_threshold,
-    })
-}
-
-#[must_use]
-pub fn build_device_approval_guard(security: &SecurityYaml) -> DeviceApprovalGuard {
-    let yaml = &security.adaptive_backoff;
-    let compiled = BackoffConfig::default();
-    let parsed: Option<Vec<Duration>> = yaml
-        .durations
-        .iter()
-        .map(|text| {
-            crate::config::parse_duration_to_micros(text)
-                .ok()
-                .and_then(|micros| u64::try_from(micros).ok())
-                .filter(|micros| *micros > 0)
-                .map(Duration::from_micros)
-        })
-        .collect();
-    let durations = match parsed {
-        Some(d) if d.is_empty() => compiled.durations.iter().take(1).copied().collect(),
-        Some(d) => d,
-        None => {
-            tracing::warn!(
-                "security.adaptive_backoff.durations has an entry that is not a positive \
-                 duration; using the compiled schedule"
-            );
-            compiled.durations.clone()
-        }
-    };
-    DeviceApprovalGuard::with_config(DeviceApprovalConfig {
-        backoff: BackoffConfig {
-            durations,
-            offense_cooldown: parse_window(&yaml.offense_cooldown, compiled.offense_cooldown),
-        },
-        ..DeviceApprovalConfig::default()
-    })
-}
-
-fn build_volume_shield(security: &SecurityYaml) -> OutboundVolumeShield {
-    let yaml = &security.outbound_volume_shield;
-    if !yaml.enabled {
-        return OutboundVolumeShield::disabled();
-    }
-    OutboundVolumeShield::new(VolumeShieldConfig {
-        window: parse_window(&yaml.window, Duration::from_secs(3_600)),
-        email_soft_cap: yaml.email_soft_cap,
-        email_hard_cap: yaml.email_hard_cap,
-    })
-}
-
-fn build_agg_cap(security: &SecurityYaml) -> CrossRealmAggregationCap {
-    let yaml = &security.cross_realm_aggregation_cap;
-    if !yaml.enabled {
-        return CrossRealmAggregationCap::disabled();
-    }
-    CrossRealmAggregationCap::new(CrossRealmAggCapConfig {
-        window: parse_window(&yaml.window, Duration::from_secs(3_600)),
-        alert_threshold: yaml.alert_threshold,
-        email_realm_soft_cap: yaml.email_realm_soft_cap,
-        email_realm_hard_cap: yaml.email_realm_hard_cap,
-    })
-}
-
 #[must_use]
 pub fn cidr_policy_denies(policy: &CidrPolicy, ip: IpAddr) -> bool {
     !policy.is_empty() && compile_filter(policy).check(ip) == CidrOutcome::Deny
@@ -423,13 +344,6 @@ fn compile_filter(policy: &CidrPolicy) -> CidrFilter {
     CidrFilter::new(parse(&policy.allow), parse(&policy.deny))
 }
 
-fn parse_window(text: &str, default: Duration) -> Duration {
-    crate::config::parse_duration_to_micros(text)
-        .ok()
-        .and_then(|micros| u64::try_from(micros).ok())
-        .map_or(default, Duration::from_micros)
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
@@ -438,80 +352,6 @@ mod tests {
 
     fn ip(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(a, b, c, d))
-    }
-
-    fn security_yaml(body: &str) -> SecurityYaml {
-        serde_norway::from_str(body).expect("security block must parse")
-    }
-
-    #[test]
-    fn every_documented_abuse_security_block_parses() {
-        for (name, body) in [
-            (
-                "distributed_attack_detector",
-                "distributed_attack_detector:\n  window: 300s\n  \
-                 username_per_ip_threshold: 20\n  ip_per_username_threshold: 20\n",
-            ),
-            (
-                "outbound_volume_shield",
-                "outbound_volume_shield:\n  window: 3600s\n  email_soft_cap: 1000\n  \
-                 email_hard_cap: 5000\n",
-            ),
-            (
-                "cross_realm_aggregation_cap",
-                "cross_realm_aggregation_cap:\n  window: 3600s\n  alert_threshold: 3\n  \
-                 email_realm_soft_cap: 5\n  email_realm_hard_cap: 10\n",
-            ),
-            (
-                "adaptive_backoff",
-                "adaptive_backoff:\n  durations: [\"1m\", \"5m\", \"30m\", \"24h\"]\n  \
-                 offense_cooldown: \"7d\"\n",
-            ),
-            (
-                "captcha A-16 knobs",
-                "captcha:\n  provider: turnstile\n  challenge_threshold: 30\n  \
-                 window_secs: 60\n  challenge_ttl_secs: 1800\n",
-            ),
-        ] {
-            let parsed = serde_norway::from_str::<SecurityYaml>(body);
-            assert!(
-                parsed.is_ok(),
-                "documented security.{name} block must parse, got: {:?}",
-                parsed.err()
-            );
-        }
-    }
-
-    #[test]
-    fn distributed_attack_detector_is_constructed_from_config() {
-        let guards = AbuseGuards::from_security(&security_yaml(
-            "distributed_attack_detector:\n  enabled: true\n  window: 300s\n  \
-             username_per_ip_threshold: 3\n  ip_per_username_threshold: 100\n",
-        ));
-        let src = ip(198, 51, 100, 9);
-        for i in 0..3 {
-            let _ = guards.pre_auth_login(Some(src), &format!("u{i}@example.com"), None);
-        }
-        assert!(
-            matches!(
-                guards.pre_auth_login(Some(src), "u9@example.com", None),
-                PreAuthVerdict::Challenge { .. }
-            ),
-            "a spray across the configured username threshold must be challenged"
-        );
-    }
-
-    #[test]
-    fn distributed_attack_detector_is_off_by_default() {
-        let guards = AbuseGuards::from_security(&SecurityYaml::default());
-        let src = ip(198, 51, 100, 10);
-        for i in 0..50 {
-            assert_eq!(
-                guards.pre_auth_login(Some(src), &format!("u{i}@example.com"), None),
-                PreAuthVerdict::Allow,
-                "guards must be fail-open until an operator enables them"
-            );
-        }
     }
 
     #[test]
@@ -573,80 +413,6 @@ mod tests {
         assert!(!cidr_policy_denies(&policy, ip(10, 1, 2, 4)));
     }
 
-    #[test]
-    fn outbound_volume_shield_is_constructed_from_config() {
-        let guards = AbuseGuards::from_security(&security_yaml(
-            "outbound_volume_shield:\n  enabled: true\n  window: 3600s\n  \
-             email_soft_cap: 1\n  email_hard_cap: 2\n",
-        ));
-        assert_eq!(
-            guards.check_outbound_email("realm-a", "one@example.com"),
-            OutboundVerdict::Allow
-        );
-        assert!(matches!(
-            guards.check_outbound_email("realm-a", "two@example.com"),
-            OutboundVerdict::Warn { .. }
-        ));
-        assert!(matches!(
-            guards.check_outbound_email("realm-a", "three@example.com"),
-            OutboundVerdict::Deny { .. }
-        ));
-    }
-
-    #[test]
-    fn cross_realm_aggregation_cap_is_constructed_from_config() {
-        let guards = AbuseGuards::from_security(&security_yaml(
-            "cross_realm_aggregation_cap:\n  enabled: true\n  window: 3600s\n  \
-             alert_threshold: 100\n  email_realm_soft_cap: 100\n  email_realm_hard_cap: 2\n",
-        ));
-        assert_eq!(
-            guards.check_outbound_email("realm-a", "victim@example.com"),
-            OutboundVerdict::Allow
-        );
-        assert_eq!(
-            guards.check_outbound_email("realm-b", "victim@example.com"),
-            OutboundVerdict::Allow,
-            "the cap is `count > threshold`, so two realms is still inside a cap of 2"
-        );
-        assert!(
-            matches!(
-                guards.check_outbound_email("realm-c", "victim@example.com"),
-                OutboundVerdict::Deny { .. }
-            ),
-            "a third realm targeting the same recipient must trip the configured hard cap \
-             even though no single realm exceeded its own A-4 budget"
-        );
-    }
-
-    #[test]
-    fn outbound_guards_are_off_by_default() {
-        let guards = AbuseGuards::from_security(&SecurityYaml::default());
-        for i in 0..200 {
-            assert_eq!(
-                guards.check_outbound_email("realm-a", &format!("u{i}@example.com")),
-                OutboundVerdict::Allow
-            );
-        }
-    }
-
-    #[test]
-    fn captcha_challenge_store_is_constructed_from_config() {
-        let guards = AbuseGuards::from_security(&security_yaml(
-            "captcha:\n  provider: turnstile\n  turnstile:\n    site_key: \"k\"\n  \
-             challenge_threshold: 2\n  window_secs: 60\n  challenge_ttl_secs: 1800\n",
-        ));
-        let src = ip(203, 0, 113, 21);
-        guards.record_login_failure(Some(src));
-        guards.record_login_failure(Some(src));
-        assert!(
-            matches!(
-                guards.pre_auth_login(Some(src), "a@example.com", None),
-                PreAuthVerdict::Challenge { .. }
-            ),
-            "the A-16 threshold must demand a challenge once reached"
-        );
-    }
-
     struct FakeCaptcha;
 
     impl CaptchaProvider for FakeCaptcha {
@@ -660,18 +426,26 @@ mod tests {
     }
 
     fn a16_guards(threshold: u32) -> AbuseGuards {
-        AbuseGuards::from_security(&security_yaml(&format!(
-            "captcha:\n  provider: turnstile\n  challenge_threshold: {threshold}\n  \
-             window_secs: 60\n  challenge_ttl_secs: 1800\n"
-        )))
+        AbuseGuards::new(AbuseGuardsConfig {
+            challenge: Some(ChallengeConfig {
+                threshold: Some(threshold),
+                window_secs: 60,
+                challenge_ttl_secs: 1_800,
+            }),
+            ..AbuseGuardsConfig::default()
+        })
         .with_captcha_provider(Arc::new(FakeCaptcha))
     }
 
     fn a3_guards() -> AbuseGuards {
-        AbuseGuards::from_security(&security_yaml(
-            "distributed_attack_detector:\n  enabled: true\n  window: 300s\n  \
-             username_per_ip_threshold: 1\n  ip_per_username_threshold: 100\n",
-        ))
+        AbuseGuards::new(AbuseGuardsConfig {
+            detector: Some(DetectorConfig {
+                window: Duration::from_secs(300),
+                username_per_ip_threshold: 1,
+                ip_per_username_threshold: 100,
+            }),
+            ..AbuseGuardsConfig::default()
+        })
     }
 
     #[test]
@@ -814,10 +588,20 @@ mod tests {
 
     #[test]
     fn outbound_audit_is_written_once_per_guard_and_realm_per_window() {
-        let guards = AbuseGuards::from_security(&security_yaml(
-            "outbound_volume_shield:\n  enabled: true\n  window: 60s\n\
-             cross_realm_aggregation_cap:\n  enabled: true\n  window: 600s\n",
-        ));
+        let guards = AbuseGuards::new(AbuseGuardsConfig {
+            volume_shield: Some(VolumeShieldConfig {
+                window: Duration::from_secs(60),
+                email_soft_cap: 1_000,
+                email_hard_cap: 5_000,
+            }),
+            agg_cap: Some(CrossRealmAggCapConfig {
+                window: Duration::from_secs(600),
+                alert_threshold: 3,
+                email_realm_soft_cap: 5,
+                email_realm_hard_cap: 10,
+            }),
+            ..AbuseGuardsConfig::default()
+        });
         let t0 = Instant::now();
         assert!(guards.should_audit_outbound_at("realm-a", "a4_email_hard_cap", t0));
         assert!(
@@ -852,18 +636,6 @@ mod tests {
                 t0 + Duration::from_secs(60)
             ),
             "an A-50 guard uses the A-50 window"
-        );
-    }
-
-    #[test]
-    fn parse_window_falls_back_on_garbage() {
-        assert_eq!(
-            parse_window("not-a-duration", Duration::from_secs(300)),
-            Duration::from_secs(300)
-        );
-        assert_eq!(
-            parse_window("300s", Duration::from_secs(1)),
-            Duration::from_secs(300)
         );
     }
 }

@@ -1,3 +1,4 @@
+mod abuse;
 mod custom_css;
 pub mod diff;
 mod env;
@@ -9,6 +10,7 @@ pub mod validate;
 
 pub use crate::cluster::{ClusterConfig, PeerConfig};
 pub use crate::telemetry::{ObservabilityConfig, OtlpConfig, OtlpProtocol};
+pub use abuse::{build_abuse_guards, build_device_approval_guard};
 pub use custom_css::{load_custom_css, CustomCssError, MAX_CUSTOM_CSS_BYTES};
 pub use diff::{compute_diff, ConfigDiff, ConfigSnapshot};
 pub use env::{EnvVarWarning, EnvVarWarningKind};

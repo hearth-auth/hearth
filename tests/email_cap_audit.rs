@@ -6,9 +6,8 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::abuse::runtime::AbuseGuards;
 use hearth::audit::{AuditAction, AuditEngine, AuditEvent, AuditQuery};
-use hearth::config::SecurityYaml;
+use hearth::config::{build_abuse_guards, SecurityYaml};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::onboarding::OnboardingService;
@@ -54,7 +53,7 @@ impl Rig {
     async fn new(security: &str) -> Self {
         let h = common::TestHarness::in_process().await.expect("harness");
         let yaml: SecurityYaml = serde_norway::from_str(security).expect("security block");
-        let guards = Arc::new(AbuseGuards::from_security(&yaml));
+        let guards = Arc::new(build_abuse_guards(&yaml));
         let (tx, webhook_feed) = audit_event_channel();
         let audit = Arc::new(NotifyingAuditEngine::new(h.audit_arc(), tx)) as Arc<dyn AuditEngine>;
         let sent = Arc::new(AtomicUsize::new(0));
