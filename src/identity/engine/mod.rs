@@ -80,10 +80,7 @@ mod user_walk;
 mod users;
 mod webhooks;
 
-use account_email::{
-    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
-    EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
-};
+use account_email::{StoredEmailReservation, EMAIL_RESERVED_MICROS};
 use audit_record::AuditGap;
 use bulk_import::{IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
 pub use config::{IdentityConfig, RateLimitConfig, SessionConfig, TokenIssuanceContext};

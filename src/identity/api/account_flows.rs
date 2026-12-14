@@ -1,1 +1,73 @@
-pub trait AccountFlowEngine: Send + Sync {}
+use crate::core::{RealmId, UserId};
+use crate::identity::{
+    CleartextPassword, IdentityError, MagicLinkResponse, PasswordEmail, PasswordEmailKind,
+    RegisterUserRequest, RegisterUserResponse, User, VerificationOrigin,
+};
+
+pub trait AccountFlowEngine: Send + Sync {
+    fn request_magic_link(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<MagicLinkResponse, IdentityError>;
+
+    fn validate_magic_link(&self, realm_id: &RealmId, token: &str)
+        -> Result<UserId, IdentityError>;
+
+    fn register_user(
+        &self,
+        realm_id: &RealmId,
+        request: &RegisterUserRequest,
+    ) -> Result<RegisterUserResponse, IdentityError>;
+
+    fn request_password_reset(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<Option<String>, IdentityError>;
+
+    fn reset_password_with_token(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        new_password: &CleartextPassword,
+    ) -> Result<UserId, IdentityError>;
+
+    fn request_password_email(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<PasswordEmail, IdentityError>;
+
+    fn password_link_kind(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Option<PasswordEmailKind>, IdentityError>;
+
+    fn issue_email_verification_token(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<String, IdentityError>;
+
+    fn verify_email_token(&self, realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError> {
+        self.verify_email_token_from(realm_id, token, VerificationOrigin::Elsewhere)
+    }
+
+    fn verify_email_token_from(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        origin: VerificationOrigin,
+    ) -> Result<UserId, IdentityError>;
+
+    fn initiate_email_change(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        new_email: &str,
+    ) -> Result<String, IdentityError>;
+
+    fn confirm_email_change(&self, realm_id: &RealmId, token: &str) -> Result<User, IdentityError>;
+}

@@ -151,7 +151,7 @@ impl EmbeddedIdentityEngine {
 
 impl EmbeddedIdentityEngine {
     #[allow(clippy::too_many_lines)]
-    pub(super) fn register_user_inner(
+    pub(super) fn register_user_account(
         &self,
         realm_id: &RealmId,
         request: &RegisterUserRequest,
