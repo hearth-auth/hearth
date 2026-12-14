@@ -1,5 +1,7 @@
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::IdentityEngine as _;
 
 use super::EmbeddedIdentityEngine;
 
@@ -42,5 +44,144 @@ impl EmbeddedIdentityEngine {
         self.storage
             .put(realm_id, resend_key, &bytes)
             .map_err(Self::storage_err)
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn issue_email_otp_inner(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        otp_hmac_key_bytes: &[u8],
+        email_service: &crate::identity::email::EmailService,
+        realm_branding: Option<&crate::identity::email::EmailBranding>,
+        now_unix_ts: u64,
+    ) -> Result<String, IdentityError> {
+        use crate::identity::otp::{self as otp_mod, StoredOtp, OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS};
+
+        self.require_mfa_method(realm_id, "email_otp")?;
+
+        let resend_suffix = otp_mod::recipient_resend_key_suffix(&email.to_ascii_lowercase());
+        self.count_otp_resend(
+            realm_id,
+            &keys::encode_email_resend_count(&resend_suffix),
+            now_unix_ts,
+            IdentityError::RateLimited,
+        )?;
+
+        let (expiry_secs, max_attempts) = match self.get_realm(realm_id) {
+            Ok(Some(realm)) => {
+                let cfg = realm.config();
+                (
+                    cfg.email_otp_expiry_seconds.unwrap_or(OTP_EXPIRY_SECS),
+                    cfg.email_otp_max_attempts.unwrap_or(OTP_MAX_ATTEMPTS),
+                )
+            }
+            _ => (OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS),
+        };
+
+        let rng = ring::rand::SystemRandom::new();
+        let nonce = otp_mod::generate_otp_nonce(&rng)?;
+        let expiry_unix_ts = now_unix_ts.saturating_add(expiry_secs);
+        let (digits, stored) = StoredOtp::create(
+            &rng,
+            otp_hmac_key_bytes,
+            email,
+            expiry_unix_ts,
+            max_attempts,
+        )?;
+
+        let otp_key = keys::encode_email_pending_otp(&nonce);
+        let otp_bytes = serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        self.storage
+            .put(realm_id, &otp_key, &otp_bytes)
+            .map_err(Self::storage_err)?;
+
+        email_service
+            .send_otp_email(email, digits.as_str(), realm_branding)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!(
+                    "email OTP delivery failed: {}",
+                    e.to_string()
+                        .replace(email, &crate::identity::email::mask_email_address(email))
+                ),
+            })?;
+
+        Ok(nonce)
+    }
+
+    pub(super) fn verify_email_otp_inner(
+        &self,
+        realm_id: &RealmId,
+        nonce: &str,
+        email: &str,
+        candidate_code: &str,
+        otp_hmac_key_bytes: &[u8],
+        now_unix_ts: u64,
+    ) -> Result<(), IdentityError> {
+        use crate::identity::otp::StoredOtp;
+
+        self.require_mfa_method(realm_id, "email_otp")?;
+        let otp_key = keys::encode_email_pending_otp(nonce);
+
+        let redemption_lock =
+            self.otp_redemption_lock(&Self::pending_otp_lock_key(realm_id, "email", nonce));
+        // INVARIANT: sync window only — no `.await` between here and return.
+        let _redemption_guard = redemption_lock
+            .lock()
+            .expect("otp redemption lock poisoned");
+
+        let bytes = self
+            .storage
+            .get(realm_id, &otp_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvalidEmailOtp)?;
+
+        let stored: StoredOtp =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if stored.is_expired(now_unix_ts) {
+            let _ = self.storage.delete(realm_id, &otp_key);
+            return Err(IdentityError::InvalidEmailOtp);
+        }
+
+        let Some(slot) = self.claim_guess_slot(
+            realm_id,
+            &keys::encode_guess_slot_prefix("email-otp", nonce),
+            stored.max_attempts,
+            Self::otp_expiry(&stored),
+        )?
+        else {
+            let _ = self.storage.delete(realm_id, &otp_key);
+            return Err(IdentityError::InvalidEmailOtp);
+        };
+
+        let result = stored.verify(candidate_code, email, otp_hmac_key_bytes);
+
+        match result {
+            Ok(()) => {
+                if !self.claim_single_use(
+                    realm_id,
+                    &keys::encode_consumed_otp("email", nonce),
+                    Self::otp_expiry(&stored),
+                )? {
+                    return Err(IdentityError::InvalidEmailOtp);
+                }
+                self.storage
+                    .delete(realm_id, &otp_key)
+                    .map_err(Self::storage_err)?;
+                Ok(())
+            }
+            Err(_) => {
+                if slot >= stored.max_attempts {
+                    let _ = self.storage.delete(realm_id, &otp_key);
+                }
+                Err(IdentityError::InvalidEmailOtp)
+            }
+        }
     }
 }
