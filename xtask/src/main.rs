@@ -1,5 +1,6 @@
 mod blocking;
 mod comments;
+mod layers;
 mod spawns;
 
 use std::fs;
@@ -15,7 +16,8 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- comments check
   cargo run -q -p xtask -- comments strip <path>...
   cargo run -q -p xtask -- spawns check
-  cargo run -q -p xtask -- blocking check";
+  cargo run -q -p xtask -- blocking check
+  cargo run -q -p xtask -- layers check";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -49,6 +51,22 @@ If the facade lacks an engine method, add one line for it to the list in src/ide
 Other blocking work goes through the async method of its owner, outside src/protocol/.
 Not checked: #[cfg(test)] items and test modules, and files outside src/protocol/.";
 
+const LAYER_GUIDANCE: &str = "A module uses only the modules below it in structure/layers
+(https://github.com/hearth-auth/hearth/issues/1017). Every module may use core. A lateral pair such
+as `identity -> rbac` lets the first module use the second, never the reverse.
+To fix a finding:
+  - import the item from a module you may use; the message names one when the item is
+    re-exported there;
+  - move a plain type down into core (or into the lower module that owns it) and re-export it
+    from its old place;
+  - when lower code must call upper code, define a trait in the lower module, implement it in
+    the upper module, and wire the two together in src/main.rs;
+  - move code that assembles several modules up into config.
+Do not add a line to structure/layers.baseline. It lists the violations that predate the check
+and only shrinks: delete its line when you fix one.
+Not checked: #[cfg(test)] items and test modules, src/main.rs and the modules it declares,
+tests/, simulation/, benches/, examples/.";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -57,6 +75,7 @@ fn main() -> ExitCode {
         ["comments", "strip", paths @ ..] if !paths.is_empty() => strip_comments(paths),
         ["spawns", "check"] => check_spawns(),
         ["blocking", "check"] => check_blocking(),
+        ["layers", "check"] => check_layers(),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -186,6 +205,27 @@ fn check_blocking() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     writeln!(out, "\n{count} problem(s).\n\n{BLOCKING_GUIDANCE}").map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn check_layers() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let table = fs::read_to_string(root.join(layers::TABLE))
+        .map_err(|error| format!("{}: {error}", layers::TABLE))?;
+    let baseline = fs::read_to_string(root.join(layers::BASELINE))
+        .map_err(|error| format!("{}: {error}", layers::BASELINE))?;
+    let tracked = rust_files(&root, &[PRODUCTION_CODE])?;
+    let read = |file: &str| fs::read_to_string(root.join(file)).ok();
+    let problems = layers::check(&read, &tracked, &table, &baseline)?;
+    if problems.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut out = io::stdout().lock();
+    for problem in &problems {
+        writeln!(out, "{problem}").map_err(|e| e.to_string())?;
+    }
+    writeln!(out, "\n{} problem(s).\n\n{LAYER_GUIDANCE}", problems.len())
+        .map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 

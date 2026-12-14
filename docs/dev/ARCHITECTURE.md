@@ -19,52 +19,33 @@ Changes to this document require the same review rigor as breaking API changes.
 
 ## 1. Layer Architecture
 
-### 1.1 The Six Modules
+### 1.1 The Modules
 
-Hearth is organized into five architectural layers plus a shared core module:
+Every module declared in `src/lib.rs` sits on one tier of [`structure/layers`](../../structure/layers), the source of truth. `make structure-check` enforces it. Highest tier first:
 
-| Module | Path | Responsibility |
-|--------|------|----------------|
-| **Core** | `src/core/` | Shared types (`UserId`, `RealmId`, `SessionId`, `Timestamp`), error traits, the `Clock` trait, and other foundational types used by every layer. Contains only types and traits — no logic, no state, no I/O. |
-| **Protocol** | `src/protocol/` | Wire format translation: HTTP REST, OIDC, OAuth 2.0, SAML, SCIM, WebAuthn. Thin adapters that translate wire requests into Identity Engine calls and serialize responses. Stateless. |
-| **Identity Engine** | `src/identity/` | Domain logic: users, credentials, sessions, realms, tokens, audit. Orchestrates authentication flows. Enforces the opinionated decisions about supported flows. |
-| **Authorization Engine** | `src/rbac/` | Claims-based RBAC: roles, groups, permissions, role assignments. Resolves a user's effective permissions at token-issue time for embedding in JWT claims. See [openspec/specs/rbac-model/spec.md](../../openspec/specs/rbac-model/spec.md) for the normative model. |
-| **Cluster** | `src/cluster/` | Raft consensus via `openraft`, log replication, leader election, snapshots, membership changes through joint consensus ([§16.5](#165-membership-changes)). Wraps the storage engine — in clustered mode, writes go through Raft before reaching storage. Skipped entirely in single-node mode. |
-| **Storage Engine** | `src/storage/` | WAL, memtable, SSTs, hot/cold tiered storage, indexes, encryption at rest. The leaf layer. Pure data persistence with no knowledge of identity, auth, or authorization concepts. |
+| Tier | Modules | Responsibility |
+|------|---------|----------------|
+| 1 | `protocol` | Wire format translation: HTTP REST, OIDC, OAuth 2.0, SAML, SCIM, WebAuthn. Thin, stateless adapters that translate wire requests into Identity Engine calls and serialize responses. |
+| 2 | `config`, `backup` | `hearth.yaml` types, validation, and the code that assembles the modules below from them; backup and restore. |
+| 3 | `identity`, `rbac` | Identity Engine: users, credentials, sessions, realms, tokens, authentication flows. Authorization Engine: claims-based RBAC, resolved at token-issue time for embedding in JWT claims (normative model: [openspec/specs/rbac-model/spec.md](../../openspec/specs/rbac-model/spec.md)). |
+| 4 | `abuse` | Rate limits and abuse guards. |
+| 5 | `webhook` | Outbound webhooks. |
+| 6 | `audit` | Audit log. |
+| 7 | `cluster` | Raft consensus via `openraft`, log replication, leader election, snapshots, membership changes through joint consensus ([§16.5](#165-membership-changes)). In clustered mode, writes go through Raft before reaching storage. Skipped entirely in single-node mode. |
+| 8 | `storage` | WAL, memtable, SSTs, hot/cold tiered storage, indexes, encryption at rest. Pure data persistence with no knowledge of identity, auth, or authorization concepts. |
+| 9 | `metrics`, `telemetry`, `codec` | Metrics, tracing export, value encoding. |
+| 10 | `core` | Shared types (`UserId`, `RealmId`, `SessionId`, `Timestamp`), error traits, the `Clock` trait. Only types and traits: no logic, no state, no I/O. |
 
 ### 1.2 Dependency Direction
 
-Dependencies flow strictly downward. The dependency graph is:
-
-```
-         core/  ←──────────────── (available to all layers)
-           │
-    ┌──────┴──────┐
-    │  protocol/   │
-    └──────┬──────┘
-           │
-    ┌──────┴──────┐      ┌──────────┐
-    │  identity/   │─────→│  rbac/   │  (lateral: identity calls rbac during token issuance)
-    └──────┬──────┘      └────┬─────┘
-           │                  │
-           └────────┬─────────┘
-                    │
-           ┌────────┴────────┐
-           │    cluster/      │
-           └────────┬────────┘
-                    │
-           ┌────────┴────────┐
-           │    storage/      │
-           └─────────────────┘
-```
-
 **Rules:**
 
-- Every layer MAY depend on `core/`.
-- Dependencies MUST flow downward. No layer MAY import from a layer above it. `storage/` MUST NOT import from `cluster/`, `rbac/`, `identity/`, or `protocol/`. `rbac/` MUST NOT import from `identity/` or `protocol/`.
-- **One lateral exception**: `identity/` MAY call into `rbac/` to resolve a user's effective permissions during token issuance. `rbac/` MUST NOT call into `identity/`.
-- Lateral dependencies within the same layer are permitted but SHOULD be minimized.
-- `src/main.rs` is the binary entry point. It wires layers together and starts the server. It MAY import from any layer.
+- A module MUST use only modules on lower tiers. It MUST NOT use a module on its own tier or a higher one.
+- **One lateral exception**: `identity` MAY use `rbac` to resolve a user's effective permissions during token issuance. `rbac` MUST NOT use `identity`. `structure/layers` lists lateral pairs as `identity -> rbac`.
+- Every module MAY use `core`.
+- `src/main.rs` is the binary entry point. It wires the modules together and starts the server. It MAY use any module.
+- `#[cfg(test)]` items and test modules are not checked. Code behind a wider `cfg`, such as `cfg(any(test, feature = "test-hooks"))`, is.
+- [`structure/layers.baseline`](../../structure/layers.baseline) lists the violations that predate the check. It MUST only shrink.
 
 ### 1.3 Inter-Layer Communication
 
