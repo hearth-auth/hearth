@@ -37,6 +37,7 @@ mod oauth_authorize;
 mod oauth_clients;
 mod oauth_codes;
 mod oauth_device;
+mod oauth_endpoints;
 mod oauth_token;
 mod operator_token;
 mod organizations;
