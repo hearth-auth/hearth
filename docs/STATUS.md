@@ -100,7 +100,7 @@ All transports live in `src/identity/email/`.
 
 | Feature | Status | Location |
 |---------|--------|----------|
-| `hearth migrate keycloak` CLI subcommand | ✅ Shipped | `src/main.rs` |
+| `hearth migrate keycloak` CLI subcommand | ✅ Shipped | `src/cli/migrate.rs` |
 | PBKDF2-SHA256 credential import | ✅ Shipped | `src/identity/migration/credentials.rs` |
 | Realm / user / client import | ✅ Shipped | `src/identity/migration/keycloak.rs` |
 | Integration tests (9 scenarios) | ✅ Shipped | `tests/migration_keycloak.rs` |
