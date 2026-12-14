@@ -6,6 +6,8 @@ src/codec.rs
 src/metrics.rs
 src/telemetry.rs
 src/main.rs
+src/cli.rs
+src/cli
 src/cluster_cli.rs
 src/cluster
 src/rbac

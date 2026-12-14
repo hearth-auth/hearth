@@ -935,7 +935,7 @@ fn walk_routes() -> Vec<FoundRoute> {
 }
 
 fn walk_cli_variants() -> Vec<String> {
-    let src = ["src/main.rs", "src/cluster_cli.rs"]
+    let src = ["src/cli/args.rs", "src/cluster_cli.rs"]
         .map(|file| {
             std::fs::read_to_string(repo_root().join(file))
                 .unwrap_or_else(|e| panic!("read {file}: {e}"))
@@ -1104,7 +1104,7 @@ fn every_cli_subcommand_is_classified() {
     let found: BTreeSet<String> = walk_cli_variants().into_iter().collect();
     assert!(
         found.contains("AdminAction::Token") && found.len() > 20,
-        "the CLI walk found only {found:?}; it no longer reads src/main.rs"
+        "the CLI walk found only {found:?}; it no longer reads src/cli/args.rs"
     );
     let issuing: BTreeSet<String> = CLI_ENTRY_POINTS
         .iter()
