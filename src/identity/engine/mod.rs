@@ -36,6 +36,7 @@ pub(super) mod oauth;
 mod oauth_authorize;
 mod oauth_clients;
 mod oauth_codes;
+mod oauth_device;
 mod operator_token;
 mod organizations;
 mod orphan_audit;
