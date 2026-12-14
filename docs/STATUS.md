@@ -48,7 +48,7 @@
 | Protocol | Status | Notes |
 |----------|--------|-------|
 | OIDC Core 1.0 | ✅ Shipped | Discovery, UserInfo, ID token with nonce (`src/identity/oidc.rs`) |
-| OAuth 2.0 Authorization Code + PKCE | ✅ Shipped | PKCE S256 enforced for public clients (`src/identity/engine/oauth.rs`) |
+| OAuth 2.0 Authorization Code + PKCE | ✅ Shipped | PKCE S256 enforced for public clients (`src/identity/engine/oauth_authorize.rs`) |
 | OAuth 2.0 Client Credentials | ✅ Shipped | `src/identity/engine/oauth.rs` |
 | OAuth 2.0 Device Authorization Grant | ✅ Shipped | `src/identity/engine/oauth.rs` |
 | OAuth 2.0 Token Introspection (RFC 7662) | ✅ Shipped | `src/protocol/http/oauth.rs` |
@@ -68,7 +68,7 @@
 | Risk scoring / adaptive MFA / device fingerprinting | ❌ Removed in 3.0.0 | MFA is a plain policy, never a score (OpenSpec `scope-trim-trusted-core`) |
 | TLS termination (Rustls, TLS 1.3) | ✅ Shipped | HTTP→HTTPS redirect, mTLS (`src/protocol/tls.rs`) |
 | Pushed Authorization Requests (PAR, RFC 9126) | ✅ Shipped | `POST /as/par`, `POST /realms/{realm}/as/par` (`src/protocol/http/oauth.rs`) |
-| JWT Authorization Requests (JAR, RFC 9101) | ✅ Shipped | `verify_jar` consumed on `/authorize` and PAR (`src/identity/engine/oauth.rs`) |
+| JWT Authorization Requests (JAR, RFC 9101) | ✅ Shipped | `verify_jar` consumed on `/authorize` and PAR (`src/identity/engine/oauth_authorize.rs`) |
 | JWT Authorization Response Mode (JARM) | ❌ Removed in 3.0.0 | `response_mode` is `query` or `fragment`; `*.jwt` modes answer `unsupported_response_mode` (OpenSpec `scope-trim-trusted-core`) |
 | RS256 ID tokens | ✅ Shipped | `id_token_signed_response_alg` per client (`RS256`/`EdDSA`; DCR defaults to RS256); per-realm RSA-3072 key, rotated with the realm key, published in the realm JWKS (`src/identity/engine/id_token_keys.rs`). Access tokens stay EdDSA-only |
 | FAPI 2.0 Security Profile | ❌ Removed in 3.0.0 | Use `dpop_bound_access_tokens` for sender-constrained clients (OpenSpec `scope-trim-trusted-core`) |

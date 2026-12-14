@@ -1,0 +1,760 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use ring::rand::SecureRandom;
+
+use crate::core::{ClientId, RealmId, SessionId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::oidc::{
+    ApplicationStatus, AuthorizationRequest, AuthorizationResponse, CodeChallengeMethod,
+    OAuthClient, ResponseMode, StoredAuthorizationCode,
+};
+use crate::identity::tokens::{issued_client_id, parse_issued_client_id, TokenClaims};
+use crate::identity::types::PendingAuthorizationRequest;
+use crate::identity::IdentityEngine;
+
+use super::EmbeddedIdentityEngine;
+use super::CLOCK_SKEW_SECS;
+
+#[allow(clippy::too_many_lines)]
+impl EmbeddedIdentityEngine {
+    pub(crate) fn active_org_context(
+        &self,
+        realm_id: &RealmId,
+        org_id: Option<crate::core::OrganizationId>,
+    ) -> Option<crate::core::OrganizationId> {
+        let org_id = org_id?;
+        match self.get_organization(realm_id, &org_id) {
+            Ok(Some(org)) if org.status() == crate::identity::OrganizationStatus::Active => {
+                Some(org_id)
+            }
+            _ => None,
+        }
+    }
+
+    fn bearer_session_for(
+        claims: &TokenClaims,
+        request: &AuthorizationRequest,
+    ) -> Result<SessionId, IdentityError> {
+        if Self::parse_user_id_claim(claims)? != request.user_id {
+            return Err(IdentityError::InvalidToken);
+        }
+        if let Some(raw) = claims.client_id() {
+            if parse_issued_client_id(raw).as_ref() != Some(&request.client_id) {
+                return Err(IdentityError::ClientMismatch);
+            }
+        }
+        claims
+            .sid
+            .parse::<SessionId>()
+            .map_err(|_| IdentityError::InvalidToken)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn authorize_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &AuthorizationRequest,
+        bearer: Option<&TokenClaims>,
+        browser_proof: crate::identity::MfaProof,
+        browser_session: Option<&SessionId>,
+    ) -> Result<AuthorizationResponse, IdentityError> {
+        use crate::identity::oidc::CodeChallengeMethod as CCM;
+
+        let bearer_session = bearer
+            .map(|claims| Self::bearer_session_for(claims, request))
+            .transpose()?;
+
+        let jar_override;
+        let request = if let Some(ref jar_jwt) = request.request {
+            let jar = self.verify_jar(realm_id, &request.client_id, jar_jwt)?;
+
+            let ccm = jar.code_challenge_method.as_deref().and_then(|m| {
+                if m == "S256" {
+                    Some(CCM::S256)
+                } else {
+                    None
+                }
+            });
+
+            jar_override = AuthorizationRequest {
+                organization: jar.organization.or_else(|| request.organization.clone()),
+                client_id: request.client_id.clone(),
+                redirect_uri: jar
+                    .redirect_uri
+                    .unwrap_or_else(|| request.redirect_uri.clone()),
+                scope: jar.scope.unwrap_or_else(|| request.scope.clone()),
+                state: jar.state.unwrap_or_else(|| request.state.clone()),
+                resource: jar.resource.or_else(|| request.resource.clone()),
+                response_type: jar
+                    .response_type
+                    .unwrap_or_else(|| request.response_type.clone()),
+                user_id: request.user_id.clone(),
+                code_challenge: jar
+                    .code_challenge
+                    .or_else(|| request.code_challenge.clone()),
+                code_challenge_method: ccm.or_else(|| request.code_challenge_method.clone()),
+                nonce: jar.nonce.or_else(|| request.nonce.clone()),
+                amr_values: request.amr_values.clone(),
+                response_mode: match jar.response_mode.as_deref() {
+                    None => request.response_mode.clone(),
+                    Some(mode) => Some(mode.parse::<ResponseMode>().map_err(|()| {
+                        IdentityError::InvalidInput {
+                            reason: "unsupported_response_mode".to_string(),
+                        }
+                    })?),
+                },
+                request: None,
+            };
+            &jar_override
+        } else {
+            request
+        };
+
+        if request.response_type != "code" {
+            return Err(IdentityError::InvalidInput {
+                reason: "response_type must be 'code'".to_string(),
+            });
+        }
+
+        if request.state.is_empty() {
+            return Err(IdentityError::InvalidGrant {
+                reason: "state parameter is required for CSRF protection".to_string(),
+            });
+        }
+
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        if realm.status() != crate::identity::types::RealmStatus::Active {
+            return Err(IdentityError::RealmSuspended);
+        }
+
+        let client_key = keys::encode_oauth_client(&request.client_id);
+        let client_bytes = self
+            .storage
+            .get(realm_id, &client_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvalidClient)?;
+        let client: OAuthClient =
+            serde_json::from_slice(&client_bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        if client.status() != ApplicationStatus::Active {
+            return Err(IdentityError::InvalidClient);
+        }
+        if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
+            return Err(IdentityError::UnsupportedGrantType);
+        }
+        if bearer.is_some_and(|claims| claims.client_id().is_none())
+            && client.trust_level() != crate::identity::oidc::ClientTrustLevel::FirstParty
+        {
+            return Err(IdentityError::ClientMismatch);
+        }
+
+        if !client.redirect_uris().contains(&request.redirect_uri) {
+            return Err(IdentityError::InvalidRedirectUri);
+        }
+
+        if let Some(ref nonce) = request.nonce {
+            let now = self.clock.now();
+            let expires_at_secs =
+                now.as_micros() / 1_000_000 + self.config.oidc.authorization_code_ttl_secs;
+            let key = keys::encode_oidc_nonce(&request.client_id, nonce);
+            let fresh = self
+                .storage
+                .put_if_absent(realm_id, &key, &expires_at_secs.to_le_bytes())
+                .map_err(Self::storage_err)?;
+            if !fresh {
+                let stored_expiry = self
+                    .storage
+                    .get(realm_id, &key)
+                    .map_err(Self::storage_err)?
+                    .and_then(|v| v.as_slice().try_into().ok().map(i64::from_le_bytes));
+                let expired = stored_expiry
+                    .is_some_and(|expires_at| now.as_micros() / 1_000_000 >= expires_at);
+                if !expired {
+                    return Err(IdentityError::InvalidGrant {
+                        reason: "nonce has already been used".to_string(),
+                    });
+                }
+                self.storage
+                    .put(realm_id, &key, &expires_at_secs.to_le_bytes())
+                    .map_err(Self::storage_err)?;
+            }
+        }
+
+        let org_id = request
+            .organization
+            .as_deref()
+            .map(|o| self.resolve_org_parameter(realm_id, &request.user_id, o))
+            .transpose()?;
+
+        self.validate_client_scope_request(&client, &request.scope)?;
+
+        let code_proof = if let Some(session_id) = bearer_session.as_ref() {
+            let proof = self
+                .get_session(realm_id, session_id)?
+                .filter(|s| s.user_id() == &request.user_id)
+                .map_or(crate::identity::MfaProof::None, |s| s.mfa_proof());
+            if !proof.satisfies_mfa_required()
+                && self.effective_mfa_requirement(
+                    realm_id,
+                    &request.user_id,
+                    Some(client.client_id()),
+                )?
+            {
+                return Err(IdentityError::MfaRequired);
+            }
+            proof
+        } else {
+            browser_proof
+        };
+
+        let resource = request
+            .resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?;
+
+        let requested_scopes = super::scope_grant::scope_list(Some(&request.scope));
+        let granted = self.grant_scopes(
+            realm_id,
+            &super::scope_grant::ScopeGrant {
+                user_id: Some(&request.user_id),
+                client: Some(&client),
+                requested: &requested_scopes,
+                resource: resource.as_ref(),
+                org_id: org_id.as_ref(),
+                mode: crate::rbac::ScopeMode::Request,
+                narrowed: false,
+                issuing: false,
+            },
+        )?;
+        let granted_scope = granted.granted_scopes.join(" ");
+
+        if bearer_session.is_some()
+            && self.consent_state(
+                realm_id,
+                &client,
+                &crate::identity::types::ConsentKey {
+                    user_id: request.user_id.clone(),
+                    client_id: request.client_id.clone(),
+                    org_id: org_id.clone(),
+                    resource: resource.clone(),
+                },
+                &granted.granted_scopes,
+            )? == crate::identity::types::ConsentState::Missing
+        {
+            return Err(IdentityError::ConsentRequired);
+        }
+
+        if request.code_challenge.is_none() && client.pkce_required() {
+            return Err(IdentityError::InvalidInput {
+                reason: "PKCE is required (code_challenge with S256 must be supplied)".to_string(),
+            });
+        }
+        if request.code_challenge.is_some()
+            && !matches!(
+                request.code_challenge_method,
+                Some(CodeChallengeMethod::S256)
+            )
+        {
+            return Err(IdentityError::InvalidInput {
+                reason: "code_challenge requires code_challenge_method=S256".to_string(),
+            });
+        }
+        if request.code_challenge.is_none() && request.code_challenge_method.is_some() {
+            return Err(IdentityError::InvalidInput {
+                reason: "code_challenge_method requires code_challenge to be present".to_string(),
+            });
+        }
+
+        let rng = ring::rand::SystemRandom::new();
+        let mut code_bytes = [0u8; 32];
+        rng.fill(&mut code_bytes)
+            .map_err(|_| IdentityError::SigningError {
+                reason: "failed to generate random bytes for authorization code".to_string(),
+            })?;
+        let raw_code = URL_SAFE_NO_PAD.encode(code_bytes);
+
+        let code_hash = Self::sha256_hex(raw_code.as_bytes());
+
+        let now = self.clock.now();
+        let ttl_micros = self.config.oidc.authorization_code_ttl_secs * 1_000_000;
+        let expires_at = now.add_micros(ttl_micros);
+
+        let (authorizing_session_id, auth_time) = match (bearer_session, browser_session) {
+            (Some(sid), _) => (Some(sid), None),
+            (None, Some(sid)) => self
+                .get_session(realm_id, sid)?
+                .filter(|s| s.user_id() == &request.user_id)
+                .map_or((None, None), |s| {
+                    (Some(s.id().clone()), Some(s.created_at()))
+                }),
+            (None, None) => (None, None),
+        };
+
+        let stored_code = StoredAuthorizationCode {
+            code_hash: code_hash.clone(),
+            client_id: request.client_id.clone(),
+            user_id: request.user_id.clone(),
+            redirect_uri: request.redirect_uri.clone(),
+            scope: granted_scope,
+            code_challenge: request.code_challenge.clone(),
+            code_challenge_method: request.code_challenge_method.clone(),
+            created_at: now,
+            expires_at,
+            nonce: request.nonce.clone(),
+            resource: resource.as_ref().map(|r| r.as_str().to_string()),
+            amr_values: request.amr_values.clone(),
+            mfa_proof: code_proof,
+            scope_narrowed: granted.scope_narrowed,
+            org_id,
+            authorizing_session_id,
+            issued_session_id: None,
+            auth_time,
+        };
+
+        let code_key = keys::encode_oauth_code(&code_hash);
+        let code_bytes =
+            serde_json::to_vec(&stored_code).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &code_key, &code_bytes)
+            .map_err(Self::storage_err)?;
+
+        let issuer = self.realm_issuer_url(realm_id);
+        let response_mode = ResponseMode::effective(request.response_mode.as_ref());
+
+        Ok(AuthorizationResponse::new(
+            raw_code,
+            request.state.clone(),
+            issuer,
+            request.redirect_uri.clone(),
+        )
+        .with_response_mode(response_mode))
+    }
+
+    pub(super) fn verify_jar_inner(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        request_jwt: &str,
+    ) -> Result<crate::identity::oidc::JarClaims, IdentityError> {
+        use crate::identity::oidc::JarClaims;
+
+        #[derive(serde::Deserialize)]
+        struct JarHeader {
+            alg: String,
+            #[serde(default)]
+            kid: Option<String>,
+        }
+
+        let parts: Vec<&str> = request_jwt.split('.').collect();
+        if parts.len() != 3 {
+            return Err(IdentityError::InvalidJar {
+                reason: "malformed JWT".to_string(),
+            });
+        }
+
+        let header_bytes =
+            URL_SAFE_NO_PAD
+                .decode(parts[0])
+                .map_err(|_| IdentityError::InvalidJar {
+                    reason: "invalid JWT header encoding".to_string(),
+                })?;
+        let header: JarHeader =
+            serde_json::from_slice(&header_bytes).map_err(|_| IdentityError::InvalidJar {
+                reason: "invalid JWT header".to_string(),
+            })?;
+        let alg = header.alg.as_str();
+        if alg.eq_ignore_ascii_case("none") {
+            return Err(IdentityError::InvalidJar {
+                reason: "alg:none is not permitted in signed request objects".to_string(),
+            });
+        }
+        if alg != "EdDSA" && alg != "RS256" && alg != "ES256" && alg != "PS256" {
+            return Err(IdentityError::InvalidJar {
+                reason: format!(
+                    "unsupported algorithm '{alg}'; supported: RS256, PS256, ES256, EdDSA"
+                ),
+            });
+        }
+
+        let client_key = keys::encode_oauth_client(client_id);
+        let client_bytes = self
+            .storage
+            .get(realm_id, &client_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvalidClient)?;
+        let client: OAuthClient =
+            serde_json::from_slice(&client_bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        let jwks_json = client.jwks().ok_or_else(|| IdentityError::InvalidJar {
+            reason: "client has no registered jwks for JAR verification".to_string(),
+        })?;
+
+        super::client_jwks::verify_with_client_jwks(
+            [parts[0], parts[1], parts[2]],
+            alg,
+            header.kid.as_deref(),
+            jwks_json,
+            super::client_jwks::JAR_ALGS,
+        )
+        .map_err(|reason| IdentityError::InvalidJar { reason })?;
+
+        let claims_bytes =
+            URL_SAFE_NO_PAD
+                .decode(parts[1])
+                .map_err(|_| IdentityError::InvalidJar {
+                    reason: "invalid claims encoding".to_string(),
+                })?;
+        let claims: JarClaims =
+            serde_json::from_slice(&claims_bytes).map_err(|_| IdentityError::InvalidJar {
+                reason: "invalid claims payload".to_string(),
+            })?;
+
+        let issued = issued_client_id(client_id);
+        if claims.iss != issued {
+            return Err(IdentityError::InvalidJar {
+                reason: "iss claim must equal the client_id".to_string(),
+            });
+        }
+        if claims.client_id.as_deref().is_some_and(|cid| cid != issued) {
+            return Err(IdentityError::InvalidJar {
+                reason: "client_id in JAR claims does not match the request".to_string(),
+            });
+        }
+
+        let expected_aud = self.realm_issuer_url(realm_id);
+        let aud_ok = match &claims.aud {
+            crate::identity::tokens::Audience::Single(s) => s == &expected_aud,
+            crate::identity::tokens::Audience::Multi(v) => v.iter().any(|a| a == &expected_aud),
+        };
+        if !aud_ok {
+            return Err(IdentityError::InvalidJar {
+                reason: "aud claim does not include the authorization server issuer".to_string(),
+            });
+        }
+
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        if now_secs >= claims.exp {
+            return Err(IdentityError::InvalidJar {
+                reason: "request object has expired".to_string(),
+            });
+        }
+
+        if let Some(nbf) = claims.nbf {
+            if now_secs < nbf {
+                return Err(IdentityError::InvalidJar {
+                    reason: "request object is not yet valid (nbf)".to_string(),
+                });
+            }
+        }
+
+        let jti = claims
+            .jti
+            .as_deref()
+            .ok_or_else(|| IdentityError::InvalidJar {
+                reason: "jti claim is required in signed request objects".to_string(),
+            })?;
+        let jti_key = keys::encode_jar_jti(jti);
+        let jar_jti_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
+        let fresh = self
+            .storage
+            .put_if_absent(realm_id, &jti_key, &jar_jti_expires_at.to_le_bytes())
+            .map_err(Self::storage_err)?;
+        if !fresh {
+            return Err(IdentityError::InvalidJar {
+                reason: "jti has already been used (replay)".to_string(),
+            });
+        }
+
+        Ok(claims)
+    }
+
+    pub(super) fn push_authorization_request_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::PushedAuthorizationRequest,
+    ) -> Result<crate::identity::oidc::PushedAuthorizationResponse, IdentityError> {
+        use crate::identity::keys;
+        use crate::identity::oidc::{CodeChallengeMethod, StoredPushedAuthorizationRequest};
+
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        if realm.status() != crate::identity::types::RealmStatus::Active {
+            return Err(IdentityError::RealmSuspended);
+        }
+
+        let (
+            effective_redirect_uri,
+            effective_scope,
+            effective_state,
+            effective_resource,
+            effective_response_type,
+            effective_code_challenge,
+            effective_code_challenge_method,
+            effective_nonce,
+            effective_response_mode,
+            effective_prompt,
+            effective_organization,
+        ) = if let Some(ref jar_jwt) = request.request {
+            let jar = self.verify_jar(realm_id, &request.client_id, jar_jwt)?;
+            let ccm = jar.code_challenge_method.as_deref().and_then(|m| {
+                if m == "S256" {
+                    Some(CodeChallengeMethod::S256)
+                } else {
+                    None
+                }
+            });
+            (
+                jar.redirect_uri
+                    .unwrap_or_else(|| request.redirect_uri.clone()),
+                jar.scope.unwrap_or_else(|| request.scope.clone()),
+                jar.state.unwrap_or_else(|| request.state.clone()),
+                jar.resource.or_else(|| request.resource.clone()),
+                jar.response_type
+                    .unwrap_or_else(|| request.response_type.clone()),
+                jar.code_challenge
+                    .or_else(|| request.code_challenge.clone()),
+                ccm.or_else(|| request.code_challenge_method.clone()),
+                jar.nonce.or_else(|| request.nonce.clone()),
+                jar.response_mode.or_else(|| request.response_mode.clone()),
+                jar.prompt.or_else(|| request.prompt.clone()),
+                jar.organization.or_else(|| request.organization.clone()),
+            )
+        } else {
+            (
+                request.redirect_uri.clone(),
+                request.scope.clone(),
+                request.state.clone(),
+                request.resource.clone(),
+                request.response_type.clone(),
+                request.code_challenge.clone(),
+                request.code_challenge_method.clone(),
+                request.nonce.clone(),
+                request.response_mode.clone(),
+                request.prompt.clone(),
+                request.organization.clone(),
+            )
+        };
+
+        if effective_response_type != "code" {
+            return Err(IdentityError::InvalidInput {
+                reason: "response_type must be 'code'".to_string(),
+            });
+        }
+        if effective_state.is_empty() {
+            return Err(IdentityError::InvalidInput {
+                reason: "state must not be empty".to_string(),
+            });
+        }
+
+        let client = self
+            .get_client(realm_id, &request.client_id)?
+            .ok_or(IdentityError::ClientNotFound)?;
+        Self::refuse_inactive_client(&client)?;
+
+        if !client.redirect_uris().contains(&effective_redirect_uri) {
+            return Err(IdentityError::InvalidRedirectUri);
+        }
+
+        if effective_code_challenge.is_none() && client.pkce_required() {
+            return Err(IdentityError::InvalidInput {
+                reason: "PKCE is required (code_challenge with S256 must be supplied)".to_string(),
+            });
+        }
+        if effective_code_challenge.is_some()
+            && !matches!(
+                effective_code_challenge_method,
+                Some(CodeChallengeMethod::S256)
+            )
+        {
+            return Err(IdentityError::InvalidInput {
+                reason: "code_challenge requires code_challenge_method=S256".to_string(),
+            });
+        }
+
+        let effective_resource = effective_resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?
+            .map(|r| r.as_str().to_string());
+
+        let now = self.clock.now();
+        let ttl_secs: i64 = 90;
+        let expires_at = now.add_micros(ttl_secs * 1_000_000);
+        let request_uri_id = crate::core::random_secret_hex();
+
+        let stored = StoredPushedAuthorizationRequest {
+            request_uri_id: request_uri_id.clone(),
+            client_id: request.client_id.clone(),
+            redirect_uri: effective_redirect_uri,
+            scope: effective_scope,
+            state: effective_state,
+            resource: effective_resource,
+            response_type: effective_response_type,
+            code_challenge: effective_code_challenge,
+            code_challenge_method: effective_code_challenge_method,
+            nonce: effective_nonce,
+            response_mode: effective_response_mode,
+            prompt: effective_prompt.filter(|p| !p.is_empty()),
+            organization: effective_organization.filter(|o| !o.is_empty()),
+            created_at: now,
+            expires_at,
+        };
+
+        let key = keys::encode_par_request(&request_uri_id);
+        let value = serde_json::to_vec(&stored).map_err(|e| IdentityError::Internal {
+            reason: format!("failed to serialize PAR request: {e}"),
+        })?;
+        self.storage
+            .put(realm_id, &key, &value)
+            .map_err(Self::storage_err)?;
+
+        Ok(crate::identity::oidc::PushedAuthorizationResponse {
+            request_uri: format!("urn:ietf:params:oauth:request_uri:{request_uri_id}"),
+            expires_in: ttl_secs,
+        })
+    }
+
+    pub(super) fn consume_par_inner(
+        &self,
+        realm_id: &RealmId,
+        request_uri: &str,
+    ) -> Result<crate::identity::oidc::StoredPushedAuthorizationRequest, IdentityError> {
+        use crate::identity::keys;
+
+        const URN_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
+        let request_uri_id = request_uri
+            .strip_prefix(URN_PREFIX)
+            .ok_or(IdentityError::InvalidPushedAuthorizationRequest)?;
+
+        let key = keys::encode_par_request(request_uri_id);
+        let lock = self.code_exchange_lock(&format!("par:{request_uri_id}"));
+        // INVARIANT: guard held only across the sync read-check-claim below; no .await in scope.
+        let _consume_guard = lock.lock().expect("code_exchange_lock poisoned");
+        let raw = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvalidPushedAuthorizationRequest)?;
+
+        let stored: crate::identity::oidc::StoredPushedAuthorizationRequest =
+            serde_json::from_slice(&raw).map_err(|e| IdentityError::Internal {
+                reason: format!("failed to deserialize PAR request: {e}"),
+            })?;
+
+        let now = self.clock.now();
+        if now >= stored.expires_at {
+            return Err(IdentityError::InvalidPushedAuthorizationRequest);
+        }
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_par(request_uri_id),
+            stored.expires_at,
+        )? {
+            return Err(IdentityError::InvalidPushedAuthorizationRequest);
+        }
+
+        Ok(stored)
+    }
+
+    pub(super) fn put_pending_authorization_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &PendingAuthorizationRequest,
+    ) -> Result<String, IdentityError> {
+        let ticket = crate::core::random_secret_hex();
+        let key = keys::encode_pending_auth_key(&ticket);
+        let bytes = serde_json::to_vec(request).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        self.storage
+            .put(realm_id, &key, &bytes)
+            .map_err(Self::storage_err)?;
+        Ok(ticket)
+    }
+
+    pub(super) fn get_pending_authorization_inner(
+        &self,
+        realm_id: &RealmId,
+        ticket: &str,
+    ) -> Result<Option<PendingAuthorizationRequest>, IdentityError> {
+        let key = keys::encode_pending_auth_key(ticket);
+        let Some(bytes) = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(None);
+        };
+        let pending: PendingAuthorizationRequest =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        if self.clock.now().as_micros() >= pending.expires_at.as_micros() {
+            return Err(IdentityError::ConsentTicketExpired);
+        }
+        Ok(Some(pending))
+    }
+
+    pub(super) fn take_pending_authorization_inner(
+        &self,
+        realm_id: &RealmId,
+        ticket: &str,
+    ) -> Result<PendingAuthorizationRequest, IdentityError> {
+        let pending: PendingAuthorizationRequest = self.take_single_use_row(
+            realm_id,
+            &keys::encode_pending_auth_key(ticket),
+            &keys::encode_consumed_pending_auth(&Self::sha256_hex(ticket.as_bytes())),
+            || IdentityError::ConsentTicketNotFound,
+            |p: &PendingAuthorizationRequest| p.expires_at,
+        )?;
+        if self.clock.now().as_micros() >= pending.expires_at.as_micros() {
+            return Err(IdentityError::ConsentTicketExpired);
+        }
+        Ok(pending)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn issue_authorization_code_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_id: &ClientId,
+        redirect_uri: &str,
+        scope: &str,
+        state: &str,
+        code_challenge: Option<String>,
+        code_challenge_method: Option<CodeChallengeMethod>,
+        nonce: Option<String>,
+        amr_values: Vec<String>,
+        response_mode: Option<crate::identity::oidc::ResponseMode>,
+        jar_request: Option<String>,
+    ) -> Result<AuthorizationResponse, IdentityError> {
+        let request = AuthorizationRequest {
+            organization: None,
+            client_id: client_id.clone(),
+            redirect_uri: redirect_uri.to_string(),
+            scope: scope.to_string(),
+            state: state.to_string(),
+            resource: None,
+            response_type: "code".to_string(),
+            user_id: user_id.clone(),
+            code_challenge,
+            code_challenge_method,
+            nonce,
+            amr_values,
+            response_mode,
+            request: jar_request,
+        };
+        self.authorize(realm_id, &request)
+    }
+}
