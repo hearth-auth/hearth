@@ -7,7 +7,7 @@ use crate::identity::types::User;
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn set_scim_external_id_inner(
+    pub(super) fn store_scim_external_id(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -57,7 +57,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn clear_scim_external_id_inner(
+    pub(super) fn remove_scim_external_id(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -83,7 +83,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn get_scim_external_id_inner(
+    pub(super) fn load_scim_external_id(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -102,7 +102,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(s.to_string()))
     }
 
-    pub(super) fn find_user_by_scim_external_id_inner(
+    pub(super) fn lookup_user_by_scim_external_id(
         &self,
         realm_id: &RealmId,
         external_id: &str,
@@ -126,7 +126,7 @@ impl EmbeddedIdentityEngine {
         self.get_user(realm_id, &user_id)
     }
 
-    pub(super) fn set_scim_group_external_id_inner(
+    pub(super) fn store_scim_group_external_id(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -176,7 +176,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn clear_scim_group_external_id_inner(
+    pub(super) fn remove_scim_group_external_id(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -202,7 +202,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn get_scim_group_external_id_inner(
+    pub(super) fn load_scim_group_external_id(
         &self,
         realm_id: &RealmId,
         org_id: &OrganizationId,
@@ -221,7 +221,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(s.to_string()))
     }
 
-    pub(super) fn find_group_by_scim_external_id_inner(
+    pub(super) fn lookup_group_by_scim_external_id(
         &self,
         realm_id: &RealmId,
         external_id: &str,
