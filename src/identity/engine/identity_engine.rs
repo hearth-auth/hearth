@@ -12,12 +12,11 @@ use crate::identity::oidc::RefreshBindContext;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
 use crate::identity::types::{
-    Agent, AgentCredential, BulkResult, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
-    CreateAgentApiKeyRequest, CreateAgentApiKeyResponse, CreateAgentRequest,
-    CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest, DemoSeedOutcome,
-    DemoSeedSpec, ListAgentsQuery, Organization, OrganizationInvitation, OrganizationMembership,
-    OrganizationRole, Page, RealmStatus, Session, SessionContext, UpdateAgentRequest,
-    UpdateOrganizationRequest, UpdateUserRequest, User, UserStatus,
+    Agent, AgentCredential, BulkResult, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
+    CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest,
+    DemoSeedOutcome, DemoSeedSpec, ListAgentsQuery, Organization, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, Page, RealmStatus, Session, SessionContext,
+    UpdateAgentRequest, UpdateOrganizationRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::validation;
 use crate::storage::StorageEngine;
@@ -576,49 +575,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<Vec<BulkResult<()>>, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.bulk_disable_users_inner(realm_id, user_ids)
-    }
-
-    fn get_consent(
-        &self,
-        realm_id: &RealmId,
-        key: &ConsentKey,
-    ) -> Result<Option<ConsentRecord>, IdentityError> {
-        self.get_consent_inner(realm_id, key)
-    }
-
-    fn list_consents_by_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<ConsentListEntry>, IdentityError> {
-        self.list_consents_by_user_inner(realm_id, user_id)
-    }
-
-    fn grant_consent(
-        &self,
-        realm_id: &RealmId,
-        grant: &ConsentGrant,
-    ) -> Result<ConsentRecord, IdentityError> {
-        self.grant_consent_inner(realm_id, grant)
-    }
-
-    fn revoke_consent(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: &crate::core::ClientId,
-        actor: &crate::audit::Actor,
-    ) -> Result<usize, IdentityError> {
-        self.revoke_consent_inner(realm_id, user_id, client_id, actor)
-    }
-
-    fn revoke_all_consents_for_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<usize, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.revoke_all_consents_for_user_inner(realm_id, user_id)
     }
 
     fn import_system_realm_signing_key(
