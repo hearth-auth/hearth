@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{RealmId, UserId};
+use crate::core::{OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
+use crate::identity::types::User;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -46,8 +49,8 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn register_idp_inner(
+impl FederationEngine for EmbeddedIdentityEngine {
+    fn register_idp(
         &self,
         config: &crate::identity::federation::IdpConfig,
     ) -> Result<(), IdentityError> {
@@ -67,7 +70,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn get_idp_inner(
+    fn get_idp(
         &self,
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
@@ -87,7 +90,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(cfg))
     }
 
-    pub(super) fn get_idp_by_name_inner(
+    fn get_idp_by_name(
         &self,
         realm_id: &RealmId,
         name: &str,
@@ -110,7 +113,7 @@ impl EmbeddedIdentityEngine {
         Ok(None)
     }
 
-    pub(super) fn list_idps_inner(
+    fn list_idps(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<crate::identity::federation::IdpConfig>, IdentityError> {
@@ -131,7 +134,7 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    pub(super) fn delete_idp_inner(
+    fn delete_idp(
         &self,
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
@@ -170,7 +173,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn put_federation_state_inner(
+    fn put_federation_state(
         &self,
         bag: &crate::identity::federation::StateBag,
     ) -> Result<(), IdentityError> {
@@ -183,7 +186,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn take_federation_state_inner(
+    fn take_federation_state(
         &self,
         realm_id: &RealmId,
         state_token: &str,
@@ -201,7 +204,7 @@ impl EmbeddedIdentityEngine {
         Ok(bag)
     }
 
-    pub(super) fn put_confirm_link_ticket_inner(
+    fn put_confirm_link_ticket(
         &self,
         ticket: &crate::identity::federation::ConfirmLinkTicket,
     ) -> Result<(), IdentityError> {
@@ -214,7 +217,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn take_confirm_link_ticket_inner(
+    fn take_confirm_link_ticket(
         &self,
         realm_id: &RealmId,
         ticket: &str,
@@ -232,7 +235,7 @@ impl EmbeddedIdentityEngine {
         Ok(t)
     }
 
-    pub(super) fn get_confirm_link_ticket_inner(
+    fn get_confirm_link_ticket(
         &self,
         realm_id: &RealmId,
         ticket: &str,
@@ -252,7 +255,7 @@ impl EmbeddedIdentityEngine {
         Ok(t)
     }
 
-    pub(super) fn link_external_identity_inner(
+    fn link_external_identity(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -290,7 +293,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn unlink_external_identity_inner(
+    fn unlink_external_identity(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -322,7 +325,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn find_user_by_external_identity_inner(
+    fn find_user_by_external_identity(
         &self,
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
@@ -346,7 +349,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(UserId::new(uuid::Uuid::from_bytes(b))))
     }
 
-    pub(super) fn list_external_identities_for_user_inner(
+    fn list_external_identities_for_user(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -375,6 +378,103 @@ impl EmbeddedIdentityEngine {
         }
         Ok(out)
     }
-}
 
-impl FederationEngine for EmbeddedIdentityEngine {}
+    fn get_or_create_saml_signing_key(
+        &self,
+        realm_id: &RealmId,
+        issuer_cn: &str,
+    ) -> Result<Arc<crate::identity::tokens::RsaSigningKey>, IdentityError> {
+        self.load_or_create_saml_signing_key(realm_id, issuer_cn)
+    }
+
+    fn put_saml_state(
+        &self,
+        bag: &crate::identity::federation::saml::SamlStateBag,
+    ) -> Result<(), IdentityError> {
+        self.store_saml_state(bag)
+    }
+
+    fn take_saml_state(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<crate::identity::federation::saml::SamlStateBag, IdentityError> {
+        self.redeem_saml_state(realm_id, token)
+    }
+
+    fn mark_saml_assertion_consumed(
+        &self,
+        realm_id: &RealmId,
+        idp_id: &crate::core::IdpId,
+        assertion_id: &str,
+        expires_at_secs: i64,
+    ) -> Result<(), IdentityError> {
+        self.claim_saml_assertion_id(realm_id, idp_id, assertion_id, expires_at_secs)
+    }
+
+    fn set_scim_external_id(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        external_id: &str,
+    ) -> Result<(), IdentityError> {
+        self.store_scim_external_id(realm_id, user_id, external_id)
+    }
+
+    fn clear_scim_external_id(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.remove_scim_external_id(realm_id, user_id)
+    }
+
+    fn get_scim_external_id(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<String>, IdentityError> {
+        self.load_scim_external_id(realm_id, user_id)
+    }
+
+    fn find_user_by_scim_external_id(
+        &self,
+        realm_id: &RealmId,
+        external_id: &str,
+    ) -> Result<Option<User>, IdentityError> {
+        self.lookup_user_by_scim_external_id(realm_id, external_id)
+    }
+
+    fn set_scim_group_external_id(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        external_id: &str,
+    ) -> Result<(), IdentityError> {
+        self.store_scim_group_external_id(realm_id, org_id, external_id)
+    }
+
+    fn clear_scim_group_external_id(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        self.remove_scim_group_external_id(realm_id, org_id)
+    }
+
+    fn get_scim_group_external_id(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<Option<String>, IdentityError> {
+        self.load_scim_group_external_id(realm_id, org_id)
+    }
+
+    fn find_group_by_scim_external_id(
+        &self,
+        realm_id: &RealmId,
+        external_id: &str,
+    ) -> Result<Option<crate::identity::Organization>, IdentityError> {
+        self.lookup_group_by_scim_external_id(realm_id, external_id)
+    }
+}

@@ -74,7 +74,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn get_or_create_saml_signing_key_inner(
+    pub(super) fn load_or_create_saml_signing_key(
         &self,
         realm_id: &RealmId,
         issuer_cn: &str,
@@ -138,7 +138,7 @@ impl EmbeddedIdentityEngine {
         Ok(arc)
     }
 
-    pub(super) fn put_saml_state_inner(
+    pub(super) fn store_saml_state(
         &self,
         bag: &crate::identity::federation::saml::SamlStateBag,
     ) -> Result<(), IdentityError> {
@@ -175,7 +175,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn take_saml_state_inner(
+    pub(super) fn redeem_saml_state(
         &self,
         realm_id: &RealmId,
         token: &str,
@@ -197,7 +197,7 @@ impl EmbeddedIdentityEngine {
         Ok(bag)
     }
 
-    pub(super) fn mark_saml_assertion_consumed_inner(
+    pub(super) fn claim_saml_assertion_id(
         &self,
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
