@@ -289,8 +289,8 @@ pub(super) fn classify_phc_algorithm(
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn login_lockout_remaining_inner(
+impl CredentialEngine for EmbeddedIdentityEngine {
+    fn login_lockout_remaining(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -306,7 +306,7 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    pub(super) fn verify_password_inner(
+    fn verify_password(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -384,7 +384,7 @@ impl EmbeddedIdentityEngine {
         Ok(matches)
     }
 
-    pub(super) fn has_password_credential_inner(
+    fn has_password_credential(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -403,7 +403,7 @@ impl EmbeddedIdentityEngine {
             .is_some())
     }
 
-    pub(super) fn change_password_inner(
+    fn change_password(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -432,7 +432,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn complete_required_password_update_inner(
+    fn complete_required_password_update(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -462,6 +462,38 @@ impl EmbeddedIdentityEngine {
         }
         result
     }
-}
 
-impl CredentialEngine for EmbeddedIdentityEngine {}
+    fn set_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        let history_depth = self.vet_new_password(realm_id, user_id, password)?;
+        self.store_vetted_password(realm_id, user_id, password, history_depth)
+    }
+
+    fn dummy_verify_password(&self, password: &CleartextPassword) {
+        let _ = credentials::verify_hash(password, &self.dummy_hash);
+    }
+
+    fn dummy_verify_password_for_realm(&self, realm_id: &RealmId, password: &CleartextPassword) {
+        self.dummy_verify_for_realm(realm_id, password);
+    }
+
+    fn check_ip_login_rate_limit(&self, realm_id: &RealmId, ip: &str) -> Result<(), IdentityError> {
+        self.enforce_ip_login_limit(realm_id, ip)
+    }
+
+    fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {
+        self.track_ip_login_failure(realm_id, ip);
+    }
+
+    fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64 {
+        let micros = self.ip_login_retry_after_micros(realm_id, ip);
+        if micros <= 0 {
+            return 0;
+        }
+        (micros as u64).div_ceil(1_000_000)
+    }
+}
