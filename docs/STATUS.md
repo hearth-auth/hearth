@@ -59,7 +59,7 @@
 | DPoP-bound clients (`dpop_bound_access_tokens`, RFC 9449 §5.2) | ✅ Shipped | The client must send a DPoP proof on every token request (`src/identity/engine/oauth.rs`) |
 | ROPC password grant (`grant_type=password`) | ❌ Removed in 3.0.0 | Clients that list `password` are refused (OpenSpec `scope-trim-trusted-core`) |
 | Step-up MFA grant | ❌ Removed in 3.0.0 | OpenSpec `scope-trim-trusted-core` |
-| MFA policy (required by default) | ✅ Shipped | One resolver, `effective_mfa_requirement` (`src/identity/engine/identity_engine.rs`, `src/identity/mfa_policy.rs`). A realm can opt out with `mfa_required: false`; startup then warns |
+| MFA policy (required by default) | ✅ Shipped | One resolver, `effective_mfa_requirement` (`src/identity/engine/realms.rs`, `src/identity/mfa_policy.rs`). A realm can opt out with `mfa_required: false`; startup then warns |
 | Organization MFA requirement | ✅ Shipped | Org `mfa_required` tightens the realm policy, never loosens it (`src/identity/types/org.rs`) |
 | TOTP + recovery codes | ✅ Shipped | Enrollment and recovery codes (`src/identity/totp.rs`); single-use codes and brute-force lockout (`src/identity/engine/mfa_single_use.rs`). Satisfies MFA |
 | WebAuthn / Passkeys | ✅ Shipped | Registration, authentication, multi-credential (`src/identity/webauthn.rs`). Satisfies MFA |
