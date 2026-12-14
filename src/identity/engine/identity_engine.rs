@@ -16,7 +16,6 @@ use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
 use crate::identity::oidc::RefreshBindContext;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
-use crate::identity::totp::TotpEnrollment;
 use crate::identity::types::{
     Agent, AgentCredential, BulkResult, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
     CreateAgentApiKeyRequest, CreateAgentApiKeyResponse, CreateAgentRequest,
@@ -27,10 +26,6 @@ use crate::identity::types::{
     UserStatus,
 };
 use crate::identity::validation;
-use crate::identity::webauthn::{
-    self, AuthenticationOptions, CompleteAuthenticationParams, RegistrationOptions,
-    WebAuthnAuthResult, WebAuthnCredentialInfo,
-};
 use crate::storage::StorageEngine;
 
 use super::retired_keys::KeyFamily;
@@ -261,10 +256,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, Some(audit_ctx))
-    }
-
-    fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration {
-        self.mfa_lockout_remaining_inner(realm_id, user_id)
     }
 
     fn create_session(
@@ -526,234 +517,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
     fn jwks(&self) -> JwksDocument {
         self.jwks_inner()
-    }
-
-    #[cfg(feature = "dev-endpoints")]
-    fn dev_totp_secret(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Option<String>, IdentityError> {
-        self.dev_totp_secret_inner(realm_id, user_id)
-    }
-
-    fn enroll_totp(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<TotpEnrollment, IdentityError> {
-        self.enroll_totp_inner(realm_id, user_id)
-    }
-
-    fn verify_totp_enrollment(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        code: &str,
-    ) -> Result<(), IdentityError> {
-        self.verify_totp_enrollment_inner(realm_id, user_id, code)
-    }
-
-    fn verify_totp(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        code: &str,
-    ) -> Result<(), IdentityError> {
-        self.verify_totp_inner(realm_id, user_id, code)
-    }
-
-    fn verify_recovery_code(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        code: &str,
-    ) -> Result<(), IdentityError> {
-        self.verify_recovery_code_inner(realm_id, user_id, code)
-    }
-
-    fn disable_mfa(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        self.disable_mfa_inner(realm_id, user_id)
-    }
-
-    fn mfa_enabled(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError> {
-        self.mfa_enabled_inner(realm_id, user_id)
-    }
-
-    fn has_second_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
-        Ok(self.held_second_factors(realm_id, user_id)?.any())
-    }
-
-    fn has_passkey_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
-        Ok(self.held_second_factors(realm_id, user_id)?.webauthn)
-    }
-
-    fn check_second_factor_budget(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        self.check_mfa_rate_limit(realm_id, user_id)
-    }
-
-    fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId) {
-        self.record_mfa_failed_attempt(realm_id, user_id);
-    }
-
-    fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId) {
-        self.clear_mfa_attempts(realm_id, user_id);
-    }
-
-    fn burn_mfa_nonce(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-        exp_secs: u64,
-    ) -> Result<(), IdentityError> {
-        self.burn_mfa_nonce_inner(realm_id, nonce, exp_secs)
-    }
-
-    fn is_mfa_nonce_burned(&self, realm_id: &RealmId, nonce: &str) -> Result<bool, IdentityError> {
-        self.is_mfa_nonce_burned_inner(realm_id, nonce)
-    }
-
-    fn redeem_mfa_nonce(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-        exp_secs: u64,
-    ) -> Result<bool, IdentityError> {
-        self.redeem_mfa_nonce_inner(realm_id, nonce, exp_secs)
-    }
-
-    fn load_pending_recovery_codes(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Option<Vec<String>>, IdentityError> {
-        self.load_pending_recovery_codes_inner(realm_id, user_id)
-    }
-
-    fn load_pending_totp_secret(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Option<String>, IdentityError> {
-        self.load_pending_totp_secret_inner(realm_id, user_id)
-    }
-
-    fn regenerate_recovery_codes(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<String>, IdentityError> {
-        self.regenerate_recovery_codes_inner(realm_id, user_id)
-    }
-
-    fn start_webauthn_registration(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        options: &RegistrationOptions,
-    ) -> Result<Vec<u8>, IdentityError> {
-        self.start_webauthn_registration_inner(realm_id, user_id, options)
-    }
-
-    fn complete_webauthn_registration(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_data_json: &[u8],
-        attestation_object: &[u8],
-        origin: &str,
-        discoverable: bool,
-        client_extensions: &webauthn::ClientExtensionResults,
-    ) -> Result<WebAuthnCredentialInfo, IdentityError> {
-        let require_uv = self.realm_requires_user_verification(realm_id);
-        self.complete_webauthn_registration_inner(
-            realm_id,
-            user_id,
-            client_data_json,
-            attestation_object,
-            origin,
-            discoverable,
-            client_extensions,
-            require_uv,
-        )
-    }
-
-    fn complete_webauthn_registration_user_verified(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_data_json: &[u8],
-        attestation_object: &[u8],
-        origin: &str,
-        discoverable: bool,
-        client_extensions: &webauthn::ClientExtensionResults,
-    ) -> Result<WebAuthnCredentialInfo, IdentityError> {
-        self.complete_webauthn_registration_inner(
-            realm_id,
-            user_id,
-            client_data_json,
-            attestation_object,
-            origin,
-            discoverable,
-            client_extensions,
-            true,
-        )
-    }
-
-    fn start_webauthn_authentication(
-        &self,
-        realm_id: &RealmId,
-        user_id: Option<&UserId>,
-        options: &AuthenticationOptions,
-    ) -> Result<Vec<u8>, IdentityError> {
-        self.start_webauthn_authentication_inner(realm_id, user_id, options)
-    }
-
-    fn complete_webauthn_authentication(
-        &self,
-        realm_id: &RealmId,
-        params: CompleteAuthenticationParams<'_>,
-    ) -> Result<WebAuthnAuthResult, IdentityError> {
-        self.complete_webauthn_authentication_inner(realm_id, params)
-    }
-
-    fn list_webauthn_credentials(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError> {
-        self.list_webauthn_credentials_inner(realm_id, user_id)
-    }
-
-    fn revoke_webauthn_credential(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        credential_id: &[u8],
-    ) -> Result<(), IdentityError> {
-        self.revoke_webauthn_credential_inner(realm_id, user_id, credential_id)
-    }
-
-    fn rename_webauthn_credential(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        credential_id: &[u8],
-        name: &str,
-    ) -> Result<(), IdentityError> {
-        self.rename_webauthn_credential_inner(realm_id, user_id, credential_id, name)
     }
 
     fn request_magic_link(
@@ -1981,44 +1744,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(Some(Arc::new(EmbeddedIdentityEngine::read_view(
             self, storage, rbac, audit,
         )?)))
-    }
-
-    fn issue_email_otp(
-        &self,
-        realm_id: &RealmId,
-        email: &str,
-        otp_hmac_key_bytes: &[u8],
-        email_service: &crate::identity::email::EmailService,
-        realm_branding: Option<&crate::identity::email::EmailBranding>,
-        now_unix_ts: u64,
-    ) -> Result<String, IdentityError> {
-        self.issue_email_otp_inner(
-            realm_id,
-            email,
-            otp_hmac_key_bytes,
-            email_service,
-            realm_branding,
-            now_unix_ts,
-        )
-    }
-
-    fn verify_email_otp(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-        email: &str,
-        candidate_code: &str,
-        otp_hmac_key_bytes: &[u8],
-        now_unix_ts: u64,
-    ) -> Result<(), IdentityError> {
-        self.verify_email_otp_inner(
-            realm_id,
-            nonce,
-            email,
-            candidate_code,
-            otp_hmac_key_bytes,
-            now_unix_ts,
-        )
     }
 
     fn sv_list_deltas(

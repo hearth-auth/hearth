@@ -31,7 +31,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    pub(super) fn complete_webauthn_registration_inner(
+    pub(super) fn register_webauthn_credential(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -141,7 +141,7 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn start_webauthn_registration_inner(
+    pub(super) fn webauthn_registration_options(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -168,7 +168,7 @@ impl EmbeddedIdentityEngine {
         Ok(challenge)
     }
 
-    pub(super) fn start_webauthn_authentication_inner(
+    pub(super) fn webauthn_authentication_options(
         &self,
         realm_id: &RealmId,
         user_id: Option<&UserId>,
@@ -196,7 +196,7 @@ impl EmbeddedIdentityEngine {
         Ok(challenge)
     }
 
-    pub(super) fn complete_webauthn_authentication_inner(
+    pub(super) fn verify_webauthn_assertion(
         &self,
         realm_id: &RealmId,
         params: CompleteAuthenticationParams<'_>,
@@ -305,7 +305,7 @@ impl EmbeddedIdentityEngine {
         Ok(result)
     }
 
-    pub(super) fn list_webauthn_credentials_inner(
+    pub(super) fn load_webauthn_credentials(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -339,7 +339,7 @@ impl EmbeddedIdentityEngine {
         Ok(results)
     }
 
-    pub(super) fn revoke_webauthn_credential_inner(
+    pub(super) fn remove_webauthn_credential(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -390,7 +390,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn rename_webauthn_credential_inner(
+    pub(super) fn store_webauthn_credential_name(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
