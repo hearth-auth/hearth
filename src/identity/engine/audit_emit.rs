@@ -1,5 +1,7 @@
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{RealmId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::types::Realm;
 
 use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
@@ -63,5 +65,41 @@ impl EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )
         .unwrap_or_else(AuditGap::already_failing);
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn audit_realm_mfa_change(
+        &self,
+        realm_id: &RealmId,
+        audit_ctx: Option<&AuditContext>,
+        previous: bool,
+        realm: &Realm,
+    ) -> Result<(), IdentityError> {
+        let now = crate::identity::realm_requires_mfa(realm.config());
+        if now == previous {
+            return Ok(());
+        }
+        self.record_mfa_requirement_changed(realm_id, audit_ctx.map(|c| &c.actor), previous, now)
+    }
+
+    pub(super) fn record_mfa_requirement_changed(
+        &self,
+        realm_id: &RealmId,
+        actor: Option<&crate::audit::Actor>,
+        old: bool,
+        new: bool,
+    ) -> Result<(), IdentityError> {
+        let ctx = AuditContext {
+            actor: actor.cloned().unwrap_or(crate::audit::Actor::System),
+            metadata: Some(AuditMetadata::of(&audit_metadata::Change { old, new })),
+        };
+        Ok(self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::MfaRequirementChanged,
+            "realm",
+            &realm_id.as_uuid().to_string(),
+        )?)
     }
 }

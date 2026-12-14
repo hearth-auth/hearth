@@ -1,0 +1,713 @@
+use std::collections::BTreeMap;
+
+use crate::audit::{AuditAction, AuditContext};
+use crate::core::{AgentId, RealmId, SessionId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::types::{
+    AgentOwner, CreateUserRequest, OrganizationMembership, UpdateUserRequest, User, UserStatus,
+};
+use crate::identity::webauthn::StoredWebAuthnCredential;
+use crate::identity::{keys, validation, IdentityEngine};
+
+use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn check_user_creation(
+        &self,
+        realm_id: &RealmId,
+        operation: &'static str,
+    ) -> Result<(), IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected { operation });
+        }
+        self.require_active_realm(realm_id)?;
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(quotas) = &realm.config().quotas {
+                if let Some(max) = quotas.max_users {
+                    let prefix = keys::user_id_scan_prefix();
+                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn create_user_with_status(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        status: UserStatus,
+        audit_ctx: Option<&AuditContext>,
+    ) -> Result<User, IdentityError> {
+        self.create_user_record(realm_id, request, status, false, audit_ctx)
+    }
+
+    pub(super) fn create_user_record(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        status: UserStatus,
+        email_verified: bool,
+        audit_ctx: Option<&AuditContext>,
+    ) -> Result<User, IdentityError> {
+        let email = validation::validate_email(&request.email)?;
+        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
+        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
+        let display_name = if request.display_name.trim().is_empty() {
+            let synthesized = format!("{} {}", first_name, last_name).trim().to_string();
+            if synthesized.is_empty() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "Display name or first/last name is required".to_string(),
+                });
+            }
+            validation::validate_display_name(&synthesized)?
+        } else {
+            validation::validate_display_name(&request.display_name)?
+        };
+
+        let email_key = keys::encode_user_email(&email);
+        let existing = self
+            .storage
+            .get(realm_id, &email_key)
+            .map_err(Self::storage_err)?;
+        if existing.is_some() {
+            return Err(IdentityError::DuplicateEmail);
+        }
+
+        let reserved_key = keys::encode_email_reserved(&email);
+        if let Some(bytes) = self
+            .storage
+            .get(realm_id, &reserved_key)
+            .map_err(Self::storage_err)?
+        {
+            if let Ok(reservation) = serde_json::from_slice::<StoredEmailReservation>(&bytes) {
+                let now = self.clock.now().as_micros();
+                if now - reservation.reserved_at_micros < EMAIL_RESERVED_MICROS {
+                    return Err(IdentityError::EmailReserved);
+                }
+                let _ = self.storage.delete(realm_id, &reserved_key);
+            }
+        }
+
+        let user_id = UserId::generate();
+        let now = self.clock.now();
+
+        let realm_config = self
+            .get_realm(realm_id)?
+            .map(|r| r.config().clone())
+            .unwrap_or_default();
+
+        let required_actions = realm_config.default_required_actions.clone();
+
+        let mut user = User::new(
+            user_id.clone(),
+            email.clone(),
+            display_name,
+            first_name,
+            last_name,
+            status,
+            required_actions,
+            now,
+            now,
+        );
+
+        {
+            let user_attr_defs = realm_config
+                .attribute_definitions
+                .as_ref()
+                .map(|d| &d.users);
+            validation::validate_attributes(
+                &request.attributes,
+                user_attr_defs.map(Vec::as_slice),
+            )?;
+            if !request.attributes.is_empty() {
+                user.set_attributes(request.attributes.clone());
+            }
+        }
+        if email_verified {
+            user.set_email_verified(true);
+        }
+
+        let user_bytes = Self::serialize_user(&user)?;
+        let user_id_bytes = keys::encode_user_id_value(&user_id);
+        let id_key = keys::encode_user_id(&user_id);
+        let mut entries = vec![(email_key, user_id_bytes), (id_key, user_bytes)];
+        entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
+        self.storage
+            .put_batch(realm_id, &entries)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            audit_ctx,
+            AuditAction::UserCreated,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(user)
+    }
+
+    pub(super) fn validate_user_attributes(
+        attributes: &BTreeMap<String, String>,
+    ) -> Result<(), IdentityError> {
+        const MAX_TOTAL: usize = 16 * 1024;
+        const MAX_VALUE: usize = 1024;
+        const MAX_KEY_LEN: usize = 64;
+        let mut total = 0usize;
+        for (k, v) in attributes {
+            if k.is_empty() {
+                return Err(IdentityError::InvalidAttribute {
+                    reason: "attribute key must not be empty".to_string(),
+                });
+            }
+            if k.len() > MAX_KEY_LEN {
+                return Err(IdentityError::InvalidAttribute {
+                    reason: format!("attribute key '{k}' exceeds {MAX_KEY_LEN} chars"),
+                });
+            }
+            if !k
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+            {
+                return Err(IdentityError::InvalidAttribute {
+                    reason: format!("attribute key '{k}' contains invalid characters"),
+                });
+            }
+            if v.len() > MAX_VALUE {
+                return Err(IdentityError::InvalidAttribute {
+                    reason: format!("attribute value for '{k}' exceeds {MAX_VALUE} bytes"),
+                });
+            }
+            total += k.len() + v.len();
+            if total > MAX_TOTAL {
+                return Err(IdentityError::InvalidAttribute {
+                    reason: "total attributes size exceeds 16 KiB".to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn serialize_user(user: &User) -> Result<Vec<u8>, IdentityError> {
+        crate::codec::encode(&user.to_storage_record())
+            .map_err(|reason| IdentityError::Serialization { reason })
+    }
+
+    pub(super) fn deserialize_user(bytes: &[u8]) -> Result<User, IdentityError> {
+        crate::codec::decode::<crate::identity::types::user::UserStorageRecord>(bytes)
+            .map(User::from_storage_record)
+            .map_err(|reason| IdentityError::Serialization { reason })
+    }
+
+    pub(super) fn write_user_record(
+        &self,
+        realm_id: &RealmId,
+        before: Option<&User>,
+        user: &User,
+        record: (Vec<u8>, Vec<u8>),
+    ) -> Result<(), IdentityError> {
+        let (mut puts, deletes) = crate::identity::user_index::index_writes(before, Some(user));
+        puts.push(record);
+        self.storage
+            .write_batch(realm_id, &puts, &deletes)
+            .map_err(Self::storage_err)
+    }
+
+    pub(super) fn sorted_user_page(
+        &self,
+        realm_id: &RealmId,
+        field: crate::identity::search::UserSortField,
+        dir: crate::identity::search::SortDir,
+        page: &crate::core::PageRequest,
+    ) -> Result<Vec<User>, IdentityError> {
+        use crate::identity::user_index;
+
+        let limit = page.limit.clamp(1, crate::core::MAX_PAGE_LIMIT);
+        let prefix = user_index::index_prefix(field, dir);
+        let mut items: Vec<User> = Vec::new();
+        let mut position = page.offset;
+        while (items.len() as u64) < u64::from(limit) {
+            #[allow(clippy::cast_possible_truncation)]
+            let want = limit - items.len() as u32;
+            let walk_cap = position.saturating_add(u64::from(want));
+            let (entries, _) = self
+                .storage
+                .scan_prefix_paged(realm_id, &prefix, position, want, walk_cap)
+                .map_err(Self::storage_err)?;
+            for entry in &entries {
+                let Some(user_id) = user_index::entry_user_id(field, dir, &entry.key, &entry.value)
+                else {
+                    continue;
+                };
+                let Some(bytes) = self
+                    .storage
+                    .get(realm_id, &keys::encode_user_id(&user_id))
+                    .map_err(Self::storage_err)?
+                else {
+                    continue;
+                };
+                let user = Self::deserialize_user(&bytes)?;
+                if user_index::index_key(&user, field, dir) == entry.key {
+                    items.push(user);
+                }
+            }
+            if entries.len() < want as usize {
+                break;
+            }
+            position = position.saturating_add(entries.len() as u64);
+        }
+        Ok(items)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn update_user_impl(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+        audit_ctx: Option<&AuditContext>,
+    ) -> Result<User, IdentityError> {
+        self.require_active_realm(realm_id)?;
+
+        let mut user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        let before = user.clone();
+
+        let old_email = user.email().to_string();
+        let mut email_changed = false;
+
+        if let Some(ref new_email) = request.email {
+            let normalized = validation::validate_email(new_email)?;
+
+            if normalized != old_email {
+                let new_email_key = keys::encode_user_email(&normalized);
+                let existing = self
+                    .storage
+                    .get(realm_id, &new_email_key)
+                    .map_err(Self::storage_err)?;
+                if existing.is_some() {
+                    return Err(IdentityError::DuplicateEmail);
+                }
+
+                let old_email_key = keys::encode_user_email(&old_email);
+                self.storage
+                    .delete(realm_id, &old_email_key)
+                    .map_err(Self::storage_err)?;
+
+                let user_id_bytes = keys::encode_user_id_value(user_id);
+                self.storage
+                    .put(realm_id, &new_email_key, &user_id_bytes)
+                    .map_err(Self::storage_err)?;
+
+                user.set_email(normalized);
+                user.set_email_verified(false);
+                email_changed = true;
+            }
+        }
+
+        if let Some(ref new_name) = request.display_name {
+            let normalized = validation::validate_display_name(new_name)?;
+            user.set_display_name(normalized);
+        }
+
+        if let Some(ref new_first) = request.first_name {
+            let normalized = validation::validate_name_part(new_first, "First name")?;
+            user.set_first_name(normalized);
+        }
+
+        if let Some(ref new_last) = request.last_name {
+            let normalized = validation::validate_name_part(new_last, "Last name")?;
+            user.set_last_name(normalized);
+        }
+
+        let status_disabled = if let Some(new_status) = request.status {
+            user.set_status(new_status);
+            new_status == crate::identity::types::UserStatus::Disabled
+        } else {
+            false
+        };
+
+        if let Some(attributes) = &request.attributes {
+            let user_attr_defs = self
+                .get_realm(realm_id)?
+                .and_then(|r| r.config().attribute_definitions.clone())
+                .map(|d| d.users);
+            validation::validate_attributes(attributes, user_attr_defs.as_deref())?;
+            user.set_attributes(attributes.clone());
+        }
+
+        if let Some(actions) = request.required_actions.clone() {
+            user.set_required_actions(actions);
+        }
+
+        if let Some(enabled) = request.email_otp_enabled {
+            user.set_email_otp_enabled(enabled);
+        }
+
+        user.set_updated_at(self.clock.now());
+
+        let user_bytes = Self::serialize_user(&user)?;
+        let id_key = keys::encode_user_id(user_id);
+        self.write_user_record(realm_id, Some(&before), &user, (id_key, user_bytes))?;
+
+        self.record_audit(
+            realm_id,
+            audit_ctx,
+            AuditAction::UserUpdated,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        if email_changed {
+            if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
+                tracing::warn!(
+                    user_id = %user_id.as_uuid(),
+                    error = %e,
+                    "revoke_all_user_sessions failed on email change"
+                );
+            }
+        }
+
+        if status_disabled {
+            let _revoked = self
+                .revoke_all_user_sessions(realm_id, user_id, None)
+                .map_err(|e| {
+                    tracing::error!(
+                        user_id = %user_id.as_uuid(),
+                        error = %e,
+                        "revoke_all_user_sessions failed on user disable; \
+                         reporting the disable as failed"
+                    );
+                    e
+                })?;
+        }
+
+        Ok(user)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn delete_user_impl(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        audit_ctx: Option<&AuditContext>,
+    ) -> Result<(), IdentityError> {
+        let Some(user) = self.get_user(realm_id, user_id)? else {
+            let mut found_any = self.cascade_user_rows(realm_id, user_id)?;
+            found_any |= self.delete_ra_generation(realm_id, user_id)?;
+            if found_any {
+                self.sweep_orphaned_email_index(realm_id, user_id)?;
+            }
+            return Err(IdentityError::UserNotFound);
+        };
+
+        self.cascade_user_rows(realm_id, user_id)?;
+
+        let now_micros = self.clock.now().as_micros();
+        let reservation = StoredEmailReservation {
+            reserved_at_micros: now_micros,
+        };
+        let reserved_bytes =
+            serde_json::to_vec(&reservation).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        let (index_puts, index_deletes) =
+            crate::identity::user_index::index_writes(Some(&user), None);
+        self.storage
+            .write_batch(
+                realm_id,
+                &std::iter::once((keys::encode_email_reserved(user.email()), reserved_bytes))
+                    .chain(index_puts)
+                    .collect::<Vec<_>>(),
+                &[
+                    keys::encode_user_id(user_id),
+                    keys::encode_user_email(user.email()),
+                    keys::encode_ra_generation(user_id),
+                ]
+                .into_iter()
+                .chain(index_deletes)
+                .collect::<Vec<_>>(),
+            )
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            audit_ctx,
+            AuditAction::UserDeleted,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(())
+    }
+
+    pub(super) fn cascade_user_rows(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let mut found_any = self.cascade_user_credentials(realm_id, user_id)?;
+        found_any |= self.cascade_user_sessions_and_memberships(realm_id, user_id)?;
+        found_any |= self.cascade_user_links(realm_id, user_id)?;
+        Ok(found_any)
+    }
+
+    pub(super) fn cascade_user_credentials(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let mut found_any = false;
+
+        let cred_key = keys::encode_credential_key(user_id);
+        if self
+            .storage
+            .get(realm_id, &cred_key)
+            .map_err(Self::storage_err)?
+            .is_some()
+        {
+            found_any = true;
+        }
+        self.storage
+            .delete(realm_id, &cred_key)
+            .map_err(Self::storage_err)?;
+
+        for key in [
+            keys::encode_credential_history_key(user_id),
+            keys::encode_password_reset_watermark(user_id),
+        ] {
+            if self
+                .storage
+                .get(realm_id, &key)
+                .map_err(Self::storage_err)?
+                .is_some()
+            {
+                found_any = true;
+            }
+            self.storage
+                .delete(realm_id, &key)
+                .map_err(Self::storage_err)?;
+        }
+
+        let mfa_key = keys::encode_mfa_totp_key(user_id);
+        self.storage
+            .delete(realm_id, &mfa_key)
+            .map_err(Self::storage_err)?;
+
+        let webauthn_prefix = keys::encode_webauthn_credentials_prefix(user_id);
+        let webauthn_end = keys::prefix_end(&webauthn_prefix);
+        let webauthn_entries = self
+            .storage
+            .scan(realm_id, &webauthn_prefix, &webauthn_end)
+            .map_err(Self::storage_err)?;
+
+        found_any |= !webauthn_entries.is_empty();
+        for entry in &webauthn_entries {
+            if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&entry.value) {
+                if stored.discoverable {
+                    let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
+                    self.storage
+                        .delete(realm_id, &disc_key)
+                        .map_err(Self::storage_err)?;
+                }
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+
+        Ok(found_any)
+    }
+
+    pub(super) fn cascade_user_sessions_and_memberships(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let mut found_any = false;
+
+        let session_prefix = keys::encode_user_sessions_prefix(user_id);
+        let session_end = keys::prefix_end(&session_prefix);
+        let session_entries = self
+            .storage
+            .scan(realm_id, &session_prefix, &session_end)
+            .map_err(Self::storage_err)?;
+
+        found_any |= !session_entries.is_empty();
+        for entry in &session_entries {
+            let key_str =
+                std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if let Some(session_uuid_str) = key_str.rsplit(':').next() {
+                if let Ok(uuid) = uuid::Uuid::parse_str(session_uuid_str) {
+                    let session_id = SessionId::new(uuid);
+                    let mut doomed = vec![
+                        keys::encode_session_id(&session_id),
+                        keys::encode_live_session(&session_id),
+                    ];
+                    if let Some(session) = self.load_session_raw(realm_id, &session_id)? {
+                        doomed.extend(keys::session_created_keys(
+                            &session_id,
+                            session.created_at(),
+                        ));
+                    }
+                    self.storage
+                        .write_batch(realm_id, &[], &doomed)
+                        .map_err(Self::storage_err)?;
+                    self.session_cache_invalidate(realm_id, &session_id);
+                }
+            }
+
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+        if !session_entries.is_empty() {
+            self.bump_control_epoch();
+        }
+
+        let org_membership_prefix = keys::membership_by_user_prefix(user_id);
+        let org_membership_end = keys::prefix_end(&org_membership_prefix);
+        let org_memberships = self
+            .storage
+            .scan(realm_id, &org_membership_prefix, &org_membership_end)
+            .map_err(Self::storage_err)?;
+
+        found_any |= !org_memberships.is_empty();
+        for entry in &org_memberships {
+            if let Ok(membership) = serde_json::from_slice::<OrganizationMembership>(&entry.value) {
+                let fwd_key = keys::encode_membership_by_org(membership.org_id(), user_id);
+                self.storage
+                    .delete(realm_id, &fwd_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+
+        let consent_prefix = keys::encode_consent_prefix_for_user(user_id);
+        let consent_end = keys::prefix_end(&consent_prefix);
+        let consent_entries = self
+            .storage
+            .scan(realm_id, &consent_prefix, &consent_end)
+            .map_err(Self::storage_err)?;
+        found_any |= !consent_entries.is_empty();
+        for entry in &consent_entries {
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+
+        Ok(found_any)
+    }
+
+    pub(super) fn cascade_user_links(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let mut found_any = false;
+
+        let fed_fwd_prefix = keys::encode_federation_ext_fwd_prefix_for_user(user_id);
+        let fed_fwd_end = keys::prefix_end(&fed_fwd_prefix);
+        let fed_fwd_entries = self
+            .storage
+            .scan(realm_id, &fed_fwd_prefix, &fed_fwd_end)
+            .map_err(Self::storage_err)?;
+        found_any |= !fed_fwd_entries.is_empty();
+        for entry in &fed_fwd_entries {
+            let key_str = std::str::from_utf8(&entry.key).unwrap_or("");
+            if let Some(idp_uuid_str) = key_str.rsplit(':').next() {
+                if let Ok(idp_uuid) = uuid::Uuid::parse_str(idp_uuid_str) {
+                    let idp_id = crate::core::IdpId::new(idp_uuid);
+                    let external_sub = std::str::from_utf8(&entry.value).unwrap_or("");
+                    if !external_sub.is_empty() {
+                        let reverse_key = keys::encode_federation_ext_key(&idp_id, external_sub);
+                        self.storage
+                            .delete(realm_id, &reverse_key)
+                            .map_err(Self::storage_err)?;
+                    }
+                }
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+
+        let scim_fwd_key = keys::encode_scim_ext_user_fwd_key(user_id);
+        if let Some(ext_bytes) = self
+            .storage
+            .get(realm_id, &scim_fwd_key)
+            .map_err(Self::storage_err)?
+        {
+            found_any = true;
+            if let Ok(ext_str) = std::str::from_utf8(&ext_bytes) {
+                let reverse_key = keys::encode_scim_ext_user_key(ext_str);
+                self.storage
+                    .delete(realm_id, &reverse_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &scim_fwd_key)
+                .map_err(Self::storage_err)?;
+        }
+
+        self.rbac
+            .purge_user_from_realm(realm_id, user_id)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("rbac cascade failed during delete_user: {e}"),
+            })?;
+
+        {
+            let owner = AgentOwner::User(user_id.clone());
+            let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
+            let end = keys::prefix_end(&prefix);
+            if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
+                found_any |= !entries.is_empty();
+                for entry in &entries {
+                    if let Ok(key_str) = std::str::from_utf8(&entry.key) {
+                        if let Some(uuid_str) = key_str.rsplit(':').next() {
+                            if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
+                                let aid = AgentId::new(uuid);
+                                let _ = <Self as IdentityEngine>::delete_agent(
+                                    self, realm_id, &aid, None,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(found_any)
+    }
+
+    pub(super) fn sweep_orphaned_email_index(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        let prefix = keys::user_email_scan_prefix();
+        let end = keys::prefix_end(&prefix);
+        let entries = self
+            .storage
+            .scan(realm_id, &prefix, &end)
+            .map_err(Self::storage_err)?;
+        let raw = keys::encode_user_id_value(user_id);
+        let legacy = user_id.as_uuid().to_string();
+        for entry in &entries {
+            let matches =
+                entry.value == raw || std::str::from_utf8(&entry.value).is_ok_and(|v| v == legacy);
+            if matches {
+                self.storage
+                    .delete(realm_id, &entry.key)
+                    .map_err(Self::storage_err)?;
+            }
+        }
+        Ok(())
+    }
+}
