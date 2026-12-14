@@ -3,13 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
-use hearth::config::{Config, EmailTransport};
-use hearth::identity::onboarding::OnboardingService;
-use hearth::protocol::http::AppState;
-use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
 
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
@@ -40,6 +35,7 @@ mod background;
 mod guards;
 mod identity;
 mod reconcile;
+mod router;
 mod setup;
 mod storage;
 
@@ -218,300 +214,19 @@ pub(crate) async fn run_serve(
     let audit_chain =
         background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
 
-    let onboarding_service = Arc::new(
-        OnboardingService::new(
-            Arc::clone(&engines.identity),
-            Arc::clone(&engines.rbac),
-            Arc::clone(&onboarding.email_service),
-            onboarding.data_dir.clone(),
-        )
-        .with_dev_mode(config.dev_mode),
-    );
-
     let guards = guards::build_guards(&config)?;
 
-    let app_state = if config.dev_mode {
-        AppState::new_dev(
-            Arc::clone(&engines.identity),
-            Arc::clone(&engines.rbac),
-            Arc::clone(&audit_chain.audit),
-            Arc::clone(&node.clock),
-        )
-        .with_webhook(Arc::clone(&audit_chain.webhook_engine))
-        .with_metrics_enabled(config.metrics.enabled)
-        .with_metrics_bearer_token(config.metrics.bearer_token.clone())
-        .with_trusted_proxies(guards.trusted_proxies.clone())
-        .with_dpop_nonce_secret(guards.dpop_nonce_secret)
-        .with_jwks_rate_limiter(Arc::clone(&guards.jwks_rate_limiter))
-        .with_allowed_hosts(guards.allowed_hosts.clone())
-        .with_request_shaper(Arc::clone(&guards.request_shaper))
-        .with_rate_limits(
-            guards.rate_limits.admin,
-            guards.rate_limits.token,
-            guards.rate_limits.export,
-        )
-        .with_rate_limiters_disabled(guards.load_test_unthrottled)
-        .with_backup_verify_key(guards.backup_verify_key)
-        .with_backup_marker_dir(Some(node.config.data_dir.clone()))
-        .with_agent_identity(true)
-        .with_agent_approval(true)
-        .with_agent_advanced(true)
-        .with_email(Some(Arc::clone(&onboarding.email_service)))
-        .with_public_base_url(guards.public_base_url.clone())
-        .with_abuse_guards(Arc::clone(&guards.abuse_guards))
-    } else {
-        AppState::new(
-            Arc::clone(&engines.identity),
-            Arc::clone(&engines.rbac),
-            Arc::clone(&audit_chain.audit),
-            Arc::clone(&node.clock),
-        )
-        .with_webhook(Arc::clone(&audit_chain.webhook_engine))
-        .with_metrics_enabled(config.metrics.enabled)
-        .with_metrics_bearer_token(config.metrics.bearer_token.clone())
-        .with_trusted_proxies(guards.trusted_proxies.clone())
-        .with_dpop_nonce_secret(guards.dpop_nonce_secret)
-        .with_jwks_rate_limiter(Arc::clone(&guards.jwks_rate_limiter))
-        .with_allowed_hosts(guards.allowed_hosts)
-        .with_request_shaper(Arc::clone(&guards.request_shaper))
-        .with_rate_limits(
-            guards.rate_limits.admin,
-            guards.rate_limits.token,
-            guards.rate_limits.export,
-        )
-        .with_rate_limiters_disabled(guards.load_test_unthrottled)
-        .with_backup_verify_key(guards.backup_verify_key)
-        .with_backup_marker_dir(Some(node.config.data_dir.clone()))
-        .with_agent_identity(config.agent_auth.capabilities.identity)
-        .with_agent_approval(config.agent_auth.capabilities.approval)
-        .with_agent_advanced(config.agent_auth.capabilities.advanced)
-        .with_email(Some(Arc::clone(&onboarding.email_service)))
-        .with_public_base_url(guards.public_base_url.clone())
-        .with_abuse_guards(Arc::clone(&guards.abuse_guards))
-    };
-    let app_state = Arc::new(if config.cluster.is_some() {
-        app_state.with_cluster(Arc::clone(&node.cluster))
-    } else {
-        app_state
-    });
-
-    let addr: SocketAddr = format!("{}:{}", config.server.bind_address, config.server.port)
-        .parse()
-        .map_err(|e| format!("invalid bind address: {e}"))?;
-
-    let (web_logo_url, custom_logo) = resolve_web_logo(&config);
-
-    let mut web_state = WebState::new(
-        Arc::clone(&engines.identity),
-        Arc::clone(&engines.rbac),
-        Arc::clone(&audit_chain.audit),
-        Arc::clone(&onboarding_service),
-        web::CookieSecret::random(),
-        Some(Arc::clone(&onboarding.email_service)),
-        Arc::clone(&node.clock),
-    )
-    .with_config_warnings(config.config_warnings.clone())
-    .with_orphaned_realms(reconciled.orphaned_realms)
-    .with_migration_records(reconciled.migration_records)
-    .with_email_log_transport(config.email.transport == EmailTransport::Log)
-    .with_product_name(config.branding.product_name_or_default().to_string())
-    .with_logo_url(web_logo_url)
-    .with_default_realm(config.server.default_realm.clone())
-    .with_config(Arc::new(config.clone()))
-    .with_webhook(Arc::clone(&audit_chain.webhook_engine))
-    .with_abuse_guards(Arc::clone(&guards.abuse_guards))
-    .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
-        &config.security,
-    )))
-    .with_dev_mode(config.dev_mode);
-
-    if !guards.trusted_proxies.is_empty() {
-        info!(
-            count = guards.trusted_proxies.len(),
-            "loaded trusted_proxies"
-        );
-    }
-    web_state = web_state.with_trusted_proxies(guards.trusted_proxies);
-
-    if let Some((bytes, content_type)) = custom_logo {
-        web_state = web_state.with_custom_logo(bytes, content_type);
-    }
-
-    if let Some(assets_dir) = config.server.assets_dir.as_ref() {
-        let path = assets_dir.join("app.css");
-        match std::fs::read(&path) {
-            Ok(bytes) => match web::assert_bytes_sane(&bytes) {
-                Ok(()) => {
-                    info!(
-                        path = %path.display(),
-                        bytes = bytes.len(),
-                        "loaded admin UI CSS from server.assets_dir; restart-to-reload is active"
-                    );
-                    web_state = web_state.with_app_css(bytes);
-                }
-                Err(reason) => {
-                    warn!(
-                        path = %path.display(),
-                        reason,
-                        "server.assets_dir/app.css failed sanity check; serving embedded fallback"
-                    );
-                }
-            },
-            Err(e) => {
-                warn!(
-                    path = %path.display(),
-                    error = %e,
-                    "could not read server.assets_dir/app.css; serving embedded fallback"
-                );
-            }
-        }
-    }
-
-    let named_theme = config.branding.theme.as_deref().unwrap_or("ember");
-    let theme_base_css = web::themes::theme_css(named_theme);
-    let global_custom_css = config
-        .branding
-        .custom_css
-        .as_deref()
-        .map(|path| {
-            hearth::config::load_custom_css(path).unwrap_or_else(|e| {
-                warn!(path = %path, error = %e, "refusing branding.custom_css");
-                String::new()
-            })
-        })
-        .unwrap_or_default();
-    if !global_custom_css.is_empty() {
-        info!(
-            path = %config.branding.custom_css.as_deref().unwrap_or(""),
-            bytes = global_custom_css.len(),
-            "loaded branding.custom_css"
-        );
-    }
-    let global_theme_css = format!("{theme_base_css}\n{global_custom_css}");
-
-    let mut realm_themes: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    let mut realm_product_names: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for (realm_name, realm_yaml) in config.realms.iter().flatten() {
-        let web_cfg = match realm_yaml.web.as_ref() {
-            Some(w) if w.theme.is_some() || w.custom_css.is_some() || w.product_name.is_some() => w,
-            _ => continue,
-        };
-        let realm = match engines.identity.get_realm_by_name(realm_name) {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                warn!(name = %realm_name, "realm not found in storage, skipping per-realm web overrides");
-                continue;
-            }
-            Err(e) => {
-                warn!(name = %realm_name, error = %e, "failed to look up realm for web overrides");
-                continue;
-            }
-        };
-        let realm_uuid = realm.id().as_uuid().to_string();
-        if let Some(name) = web_cfg.product_name.as_deref() {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                realm_product_names.insert(realm_uuid.clone(), trimmed.to_string());
-            }
-        }
-        let base = web_cfg.theme.as_deref().map_or("", web::themes::theme_css);
-        let custom = web_cfg
-            .custom_css
-            .as_deref()
-            .map(|path| {
-                hearth::config::load_custom_css(path).unwrap_or_else(|e| {
-                    warn!(path = %path, name = %realm_name, error = %e, "refusing realm custom CSS");
-                    String::new()
-                })
-            })
-            .unwrap_or_default();
-        if !custom.is_empty() {
-            info!(
-                realm = %realm_name,
-                path = %web_cfg.custom_css.as_deref().unwrap_or(""),
-                bytes = custom.len(),
-                "loaded realm custom CSS"
-            );
-        }
-        let combined = format!("{base}\n{custom}");
-        if !combined.trim().is_empty() {
-            realm_themes.insert(realm_uuid, combined);
-        }
-    }
-
-    let reload_notify = Arc::new(Notify::new());
-
-    let reload_config_path: Option<PathBuf> =
-        config_path.as_deref().map(PathBuf::from).or_else(|| {
-            let default = PathBuf::from("hearth.yaml");
-            if default.exists() {
-                Some(default)
-            } else {
-                None
-            }
-        });
-
-    web_state = web_state
-        .with_theme_css(global_theme_css)
-        .with_realm_themes(realm_themes)
-        .with_realm_product_names(realm_product_names)
-        .with_reload_notify(Arc::clone(&reload_notify))
-        .with_tls_enabled(config.server.tls_cert_path.is_some())
-        .with_trust_forwarded_proto(config.server.trust_forwarded_proto);
-
-    let tls_active = config.server.tls_cert_path.is_some();
-    if !config.dev_mode && !tls_active && !config.server.trust_forwarded_proto {
-        error!(
-            "Session cookies will be issued without the Secure attribute. \
-             Set `server.tls_cert_path` for direct TLS, or set \
-             `server.trust_forwarded_proto = true` when behind a TLS-terminating \
-             reverse proxy. Running without either in production exposes session \
-             cookies to interception."
-        );
-    }
-
-    if let Some(ref cfg_path) = reload_config_path {
-        web_state = web_state.with_config_path(cfg_path.clone());
-    }
-
-    if let Some(provider) = guards.captcha_provider {
-        web_state = web_state.with_captcha_provider(provider);
-    }
-
-    if !http::limits::init_server_limits(http::limits::ServerLimits {
-        request_timeout: Duration::from_secs(config.operational.request_timeout_secs),
-        max_connections: config.operational.max_connections,
-        queue_depth: config.operational.queue_depth,
-        http2_max_concurrent_streams: config.security.http2.max_concurrent_streams,
-        http2_max_pending_reset_streams: config.security.http2.max_pending_reset_streams,
-        header_read_timeout: Duration::from_secs(config.operational.header_read_timeout_secs),
-        tls_handshake_timeout: Duration::from_secs(config.operational.tls_handshake_timeout_secs),
-        max_connections_per_ip: config.operational.max_connections_per_ip,
-        per_ip_exempt: app_state.trusted_proxies.clone(),
-        http2_keepalive_interval: (config.operational.http2_keepalive_interval_secs > 0)
-            .then(|| Duration::from_secs(config.operational.http2_keepalive_interval_secs)),
-    }) {
-        warn!("server limits were already installed; the first installation stands");
-    }
-    info!(
-        request_timeout_secs = config.operational.request_timeout_secs,
-        max_connections = config.operational.max_connections,
-        queue_depth = config.operational.queue_depth,
-        header_read_timeout_secs = config.operational.header_read_timeout_secs,
-        tls_handshake_timeout_secs = config.operational.tls_handshake_timeout_secs,
-        max_connections_per_ip = config.operational.max_connections_per_ip,
-        http2_max_concurrent_streams = config.security.http2.max_concurrent_streams,
-        http2_max_pending_reset_streams = config.security.http2.max_pending_reset_streams,
-        "operational + HTTP/2 limits installed"
-    );
-
-    let mut browser_router = web::router(web_state);
-    if let Some(mc_state) = &onboarding.mailcatcher_state {
-        browser_router = browser_router.merge(web::mailcatcher_router(Arc::clone(mc_state)));
-    }
-    let app_router = http::router_with(Arc::clone(&app_state), browser_router);
+    let rate_limiters_disabled = guards.load_test_unthrottled;
+    let protocol = router::build_router(
+        &config,
+        config_path.as_deref(),
+        &node,
+        &engines,
+        &audit_chain,
+        reconciled,
+        guards,
+        &onboarding,
+    )?;
 
     let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
     {
@@ -540,10 +255,12 @@ pub(crate) async fn run_serve(
         .unwrap_or_else(|e| warn!(error = %e, "failed to write PID file"));
 
     if config.observability.log_format != "json" {
-        let mc_info = onboarding
-            .mailcatcher_state
-            .as_ref()
-            .map(|s| (format!("http://{addr}/dev/mail"), s.password.clone()));
+        let mc_info = onboarding.mailcatcher_state.as_ref().map(|s| {
+            (
+                format!("http://{}/dev/mail", protocol.addr),
+                s.password.clone(),
+            )
+        });
         let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&onboarding.data_dir);
         let stats = StartupStats {
             realm_count: config.realms.as_ref().map(|r| r.len()).unwrap_or(0),
@@ -566,10 +283,10 @@ pub(crate) async fn run_serve(
             sst_count,
             data_dir_bytes,
             startup_ms: u64::try_from(serve_start.elapsed().as_millis()).unwrap_or(u64::MAX),
-            rate_limiters_disabled: guards.load_test_unthrottled,
+            rate_limiters_disabled,
         };
         print_startup_panel(
-            addr,
+            protocol.addr,
             dev,
             onboarding.setup_token.as_deref(),
             mc_info.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
@@ -593,17 +310,17 @@ pub(crate) async fn run_serve(
 
     if let Some(tls) = tls {
         let tls_drain_incomplete = run_serve_tls(
-            addr,
+            protocol.addr,
             &config,
-            app_router,
+            protocol.app_router,
             tls,
             shutdown_signal_rx.clone(),
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
             Arc::clone(&engines.permission_registry),
-            reload_config_path,
+            protocol.reload_config_path,
             dev,
-            Arc::clone(&reload_notify),
+            Arc::clone(&protocol.reload_notify),
         )
         .await?;
         drain_incomplete = tls_drain_incomplete;
@@ -612,9 +329,9 @@ pub(crate) async fn run_serve(
         {
             let engine = Arc::clone(&engines.identity);
             let rbac = Arc::clone(&engines.rbac);
-            let cfg_path = reload_config_path.clone();
+            let cfg_path = protocol.reload_config_path.clone();
             let is_dev = dev;
-            let notify = Arc::clone(&reload_notify);
+            let notify = Arc::clone(&protocol.reload_notify);
             let registry = Arc::clone(&engines.permission_registry);
             tokio::spawn(async move {
                 let mut sig =
@@ -643,7 +360,7 @@ pub(crate) async fn run_serve(
         let shutdown = shutdown_requested(shutdown_signal_rx.clone());
         let deadline_rx = shutdown_signal_rx.clone();
         tokio::select! {
-            result = http::serve_router(addr, app_router, shutdown) => {
+            result = http::serve_router(protocol.addr, protocol.app_router, shutdown) => {
                 result?;
             }
             () = async {
@@ -741,54 +458,6 @@ fn shared_drain_deadline(
 ) -> tokio::time::Instant {
     let fired_at = *signal.borrow();
     fired_at.unwrap_or_else(tokio::time::Instant::now) + drain
-}
-
-fn resolve_web_logo(config: &Config) -> (String, Option<(Vec<u8>, &'static str)>) {
-    let Some(logo_url) = config.branding.logo_url.as_deref() else {
-        return (web::DEFAULT_LOGO_URL.to_string(), None);
-    };
-
-    if !is_local_logo_path(logo_url) {
-        return (logo_url.to_string(), None);
-    }
-
-    let path = std::path::Path::new(logo_url);
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let content_type = mime_for_logo(path);
-            info!(
-                path = %path.display(),
-                content_type,
-                size = bytes.len(),
-                "loaded custom logo from local file"
-            );
-            (
-                "/ui/static/custom-logo".to_string(),
-                Some((bytes, content_type)),
-            )
-        }
-        Err(e) => {
-            warn!(
-                path = %path.display(),
-                error = %e,
-                "failed to load custom logo file, falling back to default"
-            );
-            (web::DEFAULT_LOGO_URL.to_string(), None)
-        }
-    }
-}
-
-fn is_local_logo_path(s: &str) -> bool {
-    !s.starts_with("http://") && !s.starts_with("https://") && !s.starts_with("/ui/static/")
-}
-
-fn mime_for_logo(path: &std::path::Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(e) if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
-        Some(e) if e.eq_ignore_ascii_case("png") => "image/png",
-        Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "image/jpeg",
-        _ => "application/octet-stream",
-    }
 }
 
 #[cfg(test)]
