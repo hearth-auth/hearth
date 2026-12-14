@@ -29,6 +29,7 @@ mod id_token_keys;
 mod identity_engine;
 mod lock_keys;
 mod magic_links;
+mod memberships;
 mod mfa;
 mod mfa_single_use;
 pub(super) mod oauth;
