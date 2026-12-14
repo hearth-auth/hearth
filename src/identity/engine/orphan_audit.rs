@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::audit::{Actor, AuditAction, AuditContext};
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{RealmId, Timestamp};
 use crate::rbac::{OrphanKind, OrphanRef};
 
@@ -74,10 +74,12 @@ impl EmbeddedIdentityEngine {
             );
             let ctx = AuditContext {
                 actor: Actor::System,
-                metadata: Some(serde_json::json!({
-                    "kind": kind_label(orphan.kind),
-                    "reference": orphan.reference,
-                })),
+                metadata: Some(AuditMetadata::of(
+                    &super::audit_metadata::OrphanedReference {
+                        kind: kind_label(orphan.kind),
+                        reference: &orphan.reference,
+                    },
+                )),
             };
             self.record_audit(
                 realm_id,

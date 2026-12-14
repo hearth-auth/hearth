@@ -294,7 +294,9 @@ pub async fn passkey_complete(
         action: AuditAction::RequiredActionCompleted,
         resource_type: "user".to_string(),
         resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "action_type": "ENROLL_MFA", "factor": "passkey" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "action_type": "ENROLL_MFA", "factor": "passkey" }),
+        )),
     }) {
         tracing::warn!(error = %e, "ra passkey_complete: audit append failed");
     }

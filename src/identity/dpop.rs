@@ -30,7 +30,7 @@ struct DPopHeader {
     alg: String,
     jwk: DPopJwk,
     #[serde(rename = "d")]
-    private_key_d: Option<serde_json::Value>,
+    private_key_d: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]

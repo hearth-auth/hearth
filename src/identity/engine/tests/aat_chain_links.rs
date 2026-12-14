@@ -9,7 +9,7 @@ fn tool(name: &str, actions: &[&str]) -> AatToolPermission {
     AatToolPermission {
         tool: name.to_string(),
         actions: actions.iter().copied().map(str::to_string).collect(),
-        constraints: serde_json::Value::Null,
+        constraints: crate::identity::types::AatConstraints::Unconstrained,
     }
 }
 

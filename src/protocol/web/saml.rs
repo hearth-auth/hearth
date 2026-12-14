@@ -189,7 +189,9 @@ pub async fn sp_acs(
                             action: AuditAction::SamlLoginFailed,
                             resource_type: "saml".to_string(),
                             resource_id: assertion.id.clone(),
-                            metadata: Some(serde_json::json!({ "reason": "replay" })),
+                            metadata: Some(crate::audit::AuditMetadata::of(
+                                &serde_json::json!({ "reason": "replay" }),
+                            )),
                         },
                     );
                     return saml_refusal(SamlError::Replay);
@@ -225,7 +227,9 @@ pub async fn sp_acs(
                                 action: AuditAction::SamlLoginFailed,
                                 resource_type: "saml".to_string(),
                                 resource_id: assertion.id.clone(),
-                                metadata: Some(serde_json::json!({ "reason": "link" })),
+                                metadata: Some(crate::audit::AuditMetadata::of(
+                                    &serde_json::json!({ "reason": "link" }),
+                                )),
                             },
                         );
                         return (StatusCode::INTERNAL_SERVER_ERROR, "SAML login failed")
@@ -256,7 +260,9 @@ pub async fn sp_acs(
                             action: AuditAction::SamlLoginCompleted,
                             resource_type: "saml".to_string(),
                             resource_id: assertion.id.clone(),
-                            metadata: Some(serde_json::json!({ "idp": idp_cfg.name })),
+                            metadata: Some(crate::audit::AuditMetadata::of(
+                                &serde_json::json!({ "idp": idp_cfg.name }),
+                            )),
                         },
                     );
                 } else if response.status().is_redirection() {
@@ -273,7 +279,9 @@ pub async fn sp_acs(
                             action: AuditAction::SamlLoginFailed,
                             resource_type: "saml".to_string(),
                             resource_id: assertion.id.clone(),
-                            metadata: Some(serde_json::json!({ "reason": "session" })),
+                            metadata: Some(crate::audit::AuditMetadata::of(
+                                &serde_json::json!({ "reason": "session" }),
+                            )),
                         },
                     );
                 }
@@ -293,7 +301,9 @@ pub async fn sp_acs(
                         action: AuditAction::SamlLoginFailed,
                         resource_type: "saml".to_string(),
                         resource_id: String::new(),
-                        metadata: Some(serde_json::json!({ "reason": reason })),
+                        metadata: Some(crate::audit::AuditMetadata::of(
+                            &serde_json::json!({ "reason": reason }),
+                        )),
                     },
                 );
                 if matches!(error, IdentityError::Saml(_)) {
@@ -392,7 +402,9 @@ pub async fn sp_begin(
             action: AuditAction::SamlLoginInitiated,
             resource_type: "saml".to_string(),
             resource_id: req_id,
-            metadata: Some(serde_json::json!({ "idp": idp_cfg.name })),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "idp": idp_cfg.name }),
+            )),
         },
     );
 

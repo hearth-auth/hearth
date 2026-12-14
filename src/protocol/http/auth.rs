@@ -366,7 +366,7 @@ pub(crate) fn emit_export_watermark(
             action: crate::audit::AuditAction::RealmExportWatermarked,
             resource_type: "export".to_string(),
             resource_id: export_id.to_string(),
-            metadata: Some(metadata),
+            metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
         },
     );
 }

@@ -179,7 +179,7 @@ fn claims_with(iss: &str, aud: serde_json::Value, exp: i64, nonce: &str) -> IdTo
     IdTokenClaims {
         iss: iss.to_string(),
         sub: "ext-sub".to_string(),
-        aud: Some(aud),
+        aud: Some(serde_json::from_value(aud).expect("audience")),
         azp: None,
         nbf: None,
         exp,

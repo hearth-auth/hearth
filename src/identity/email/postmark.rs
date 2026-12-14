@@ -1,3 +1,5 @@
+use serde::Serialize;
+
 use super::http::{HttpRequest, HttpTransport};
 use super::{reject_crlf, ApiKey, EmailError, EmailMessage, EmailSender};
 
@@ -28,17 +30,27 @@ impl<H: HttpTransport> std::fmt::Debug for PostmarkEmailSender<H> {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct PostmarkPayload<'a> {
+    from: &'a str,
+    html_body: &'a str,
+    subject: &'a str,
+    text_body: &'a str,
+    to: &'a str,
+}
+
 impl<H: HttpTransport> EmailSender for PostmarkEmailSender<H> {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         reject_crlf("recipient", &message.to)?;
 
-        let payload = serde_json::json!({
-            "From": self.from,
-            "To": message.to,
-            "Subject": message.subject,
-            "TextBody": message.text_body,
-            "HtmlBody": message.html_body,
-        });
+        let payload = PostmarkPayload {
+            from: &self.from,
+            html_body: &message.html_body,
+            subject: &message.subject,
+            text_body: &message.text_body,
+            to: &message.to,
+        };
 
         let body = serde_json::to_vec(&payload).map_err(|e| EmailError::InvalidInput {
             reason: format!("failed to serialize Postmark payload: {e}"),
@@ -120,6 +132,27 @@ mod tests {
             text_body: "Click here".to_string(),
             html_body: "<p>Click here</p>".to_string(),
         }
+    }
+
+    #[test]
+    fn the_payload_bytes_match_the_provider_json_written_by_hand() {
+        let stub = StubHttpTransport::success();
+        let sender = test_sender(stub);
+        let message = test_message();
+        sender.send(&message).expect("send should succeed");
+
+        let expected = serde_json::json!({
+            "From": "auth@example.com",
+            "To": message.to,
+            "Subject": message.subject,
+            "TextBody": message.text_body,
+            "HtmlBody": message.html_body,
+        });
+        let requests = sender.transport.requests();
+        assert_eq!(
+            String::from_utf8(requests[0].body.clone()).expect("utf8"),
+            expected.to_string()
+        );
     }
 
     #[test]

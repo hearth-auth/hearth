@@ -63,10 +63,10 @@ fn audit_log_pruned_event_survives_prune() {
             action: AuditAction::AuditLogPruned,
             resource_type: "audit_log".to_string(),
             resource_id: realm.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(hearth::audit::AuditMetadata::of(&serde_json::json!({
                 "cutoff_micros": cutoff.as_micros(),
                 "retention_days": 30_u32,
-            })),
+            }))),
         })
         .expect("append prune sentinel");
 

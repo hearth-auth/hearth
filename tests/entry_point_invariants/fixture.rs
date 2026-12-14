@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +71,7 @@ impl PreTokenWebhookTransport for SwitchHook {
             })
         } else {
             Ok(PreTokenWebhookResponse {
-                extra_claims: BTreeMap::new(),
+                extra_claims: hearth::core::CustomClaims::new(),
             })
         }
     }

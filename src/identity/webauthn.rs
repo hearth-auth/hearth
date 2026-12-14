@@ -80,7 +80,7 @@ impl WebAuthnCredentialInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct StoredWebAuthnCredential {
+pub struct StoredWebAuthnCredential {
     pub credential_id_b64: String,
     pub cose_public_key_b64: String,
     pub algorithm: i64,

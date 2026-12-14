@@ -4,7 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-use crate::core::Timestamp;
+use crate::core::{ClaimValue, CustomClaims, Timestamp};
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::http::{FedHttpRequest, FedHttpResponse, FederationHttpTransport};
 use crate::identity::federation::state::pkce_s256_challenge;
@@ -50,7 +50,7 @@ pub struct IdTokenClaims {
     pub iss: String,
     pub sub: String,
     #[serde(default)]
-    pub aud: Option<serde_json::Value>,
+    pub aud: Option<IdpAudience>,
     #[serde(default)]
     pub nbf: Option<i64>,
     pub exp: i64,
@@ -218,10 +218,12 @@ fn exchange_code(
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    let mut payload_json: serde_json::Value = serde_json::from_slice(&payload_bytes)
+    let mut payload: CustomClaims = serde_json::from_slice(&payload_bytes)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    apply_claim_mappings(&mut payload_json, cfg);
-    let claims: IdTokenClaims = serde_json::from_value(payload_json)
+    apply_claim_mappings(&mut payload, cfg);
+    let mapped = serde_json::to_vec(&payload)
+        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
+    let claims: IdTokenClaims = serde_json::from_slice(&mapped)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
     verify_id_token_claims(&claims, cfg, state, now.as_secs())?;
 
@@ -347,10 +349,10 @@ pub fn verify_id_token_claims(
     if claims.iss != cfg.issuer {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
-    if !audience_contains(&claims.aud, &cfg.client_id) {
+    if !audience_contains(claims.aud.as_ref(), &cfg.client_id) {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
-    verify_azp(&claims.aud, claims.azp.as_deref(), &cfg.client_id)?;
+    verify_azp(claims.aud.as_ref(), claims.azp.as_deref(), &cfg.client_id)?;
     let leeway = i64::from(cfg.leeway_seconds);
     if claims.exp + leeway < now_unix_secs {
         return Err(IdentityError::FederationTokenVerificationFailed);
@@ -368,11 +370,11 @@ pub fn verify_id_token_claims(
 }
 
 pub(crate) fn verify_azp(
-    aud: &Option<serde_json::Value>,
+    aud: Option<&IdpAudience>,
     azp: Option<&str>,
     client_id: &str,
 ) -> Result<(), IdentityError> {
-    let multi_valued = matches!(aud, Some(serde_json::Value::Array(xs)) if xs.len() > 1);
+    let multi_valued = matches!(aud, Some(IdpAudience::Many(entries)) if entries.len() > 1);
     match azp {
         Some(p) if p == client_id => Ok(()),
         Some(_) => Err(IdentityError::FederationTokenVerificationFailed),
@@ -381,26 +383,35 @@ pub(crate) fn verify_azp(
     }
 }
 
-fn audience_contains(aud: &Option<serde_json::Value>, client_id: &str) -> bool {
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum IdpAudience {
+    One(String),
+    Many(Vec<AudienceEntry>),
+    Other(ClaimValue),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum AudienceEntry {
+    Text(String),
+    Other(ClaimValue),
+}
+
+pub(crate) fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> bool {
     match aud {
-        Some(serde_json::Value::String(s)) => s == client_id,
-        Some(serde_json::Value::Array(xs)) => xs
+        Some(IdpAudience::One(aud)) => aud == client_id,
+        Some(IdpAudience::Many(entries)) => entries
             .iter()
-            .any(|v| v.as_str().map(|s| s == client_id).unwrap_or(false)),
-        _ => false,
+            .any(|entry| matches!(entry, AudienceEntry::Text(aud) if aud == client_id)),
+        Some(IdpAudience::Other(_)) | None => false,
     }
 }
 
-fn apply_claim_mappings(payload: &mut serde_json::Value, cfg: &IdpConfig) {
-    if cfg.claim_mappings.is_empty() {
-        return;
-    }
-    let Some(obj) = payload.as_object_mut() else {
-        return;
-    };
+fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
     for (target, source) in &cfg.claim_mappings {
-        if let Some(val) = obj.get(source.as_str()).cloned() {
-            obj.insert(target.clone(), val);
+        if let Some(value) = payload.get(source).cloned() {
+            payload.insert(target.clone(), value);
         }
     }
 }
@@ -485,7 +496,7 @@ mod tests {
         IdTokenClaims {
             iss: "https://accounts.google.com".to_string(),
             sub: "ext-sub-123".to_string(),
-            aud: Some(serde_json::Value::String("client-abc".to_string())),
+            aud: Some(IdpAudience::One("client-abc".to_string())),
             azp: None,
             nbf: None,
             exp: now + 600,
@@ -513,7 +524,7 @@ mod tests {
         let cfg = sample_config();
         let state = sample_state("n1", "v1");
         let mut claims = sample_claims("n1", 1_000);
-        claims.aud = Some(serde_json::json!(["client-abc", "other-rp"]));
+        claims.aud = Some(audience(serde_json::json!(["client-abc", "other-rp"])));
         claims.azp = Some("other-rp".to_string());
         assert!(
             matches!(
@@ -529,7 +540,7 @@ mod tests {
         let cfg = sample_config();
         let state = sample_state("n1", "v1");
         let mut claims = sample_claims("n1", 1_000);
-        claims.aud = Some(serde_json::json!(["client-abc", "other-rp"]));
+        claims.aud = Some(audience(serde_json::json!(["client-abc", "other-rp"])));
         claims.azp = None;
         assert!(matches!(
             verify_id_token_claims(&claims, &cfg, &state, 1_000),
@@ -542,7 +553,7 @@ mod tests {
         let cfg = sample_config();
         let state = sample_state("n1", "v1");
         let mut claims = sample_claims("n1", 1_000);
-        claims.aud = Some(serde_json::json!(["client-abc", "other-rp"]));
+        claims.aud = Some(audience(serde_json::json!(["client-abc", "other-rp"])));
         claims.azp = Some("client-abc".to_string());
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_000).is_ok());
     }
@@ -564,7 +575,7 @@ mod tests {
         let cfg = sample_config();
         let state = sample_state("n1", "v1");
         let mut claims = sample_claims("n1", 1_000);
-        claims.aud = Some(serde_json::json!(["client-abc"]));
+        claims.aud = Some(audience(serde_json::json!(["client-abc"])));
         claims.azp = None;
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_000).is_ok());
     }
@@ -724,7 +735,7 @@ mod tests {
         let cfg = sample_config();
         let state = sample_state("nnn", "vvv");
         let mut claims = sample_claims("nnn", 1_700_000_000);
-        claims.aud = Some(serde_json::Value::String("other-client".to_string()));
+        claims.aud = Some(IdpAudience::One("other-client".to_string()));
         assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
@@ -733,7 +744,7 @@ mod tests {
         let cfg = sample_config();
         let state = sample_state("nnn", "vvv");
         let mut claims = sample_claims("nnn", 1_700_000_000);
-        claims.aud = Some(serde_json::json!(["other", "client-abc"]));
+        claims.aud = Some(audience(serde_json::json!(["other", "client-abc"])));
         claims.azp = Some("client-abc".to_string());
         verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).expect("aud array ok");
     }
@@ -904,15 +915,15 @@ mod tests {
         let mut cfg = sample_config();
         cfg.claim_mappings
             .insert("email".to_string(), "upn".to_string());
-        let mut payload = serde_json::json!({
+        let mut payload = claims_object(serde_json::json!({
             "iss": "https://accounts.google.com",
             "sub": "ext-1",
             "upn": "alice@corp.example",
             "exp": 9_999_999_999i64,
-        });
+        }));
         apply_claim_mappings(&mut payload, &cfg);
-        assert_eq!(payload["email"], "alice@corp.example");
-        assert_eq!(payload["upn"], "alice@corp.example");
+        assert_eq!(payload.text("email"), Some("alice@corp.example"));
+        assert_eq!(payload.text("upn"), Some("alice@corp.example"));
     }
 
     #[test]
@@ -920,37 +931,72 @@ mod tests {
         let mut cfg = sample_config();
         cfg.claim_mappings
             .insert("email".to_string(), "upn".to_string());
-        let mut payload = serde_json::json!({ "sub": "ext-1" });
+        let mut payload = claims_object(serde_json::json!({ "sub": "ext-1" }));
         apply_claim_mappings(&mut payload, &cfg);
-        assert!(payload.get("email").is_none());
+        assert!(!payload.contains("email"));
     }
 
     #[test]
     fn apply_claim_mappings_is_no_op_when_mappings_empty() {
         let cfg = sample_config();
-        let mut payload = serde_json::json!({ "email": "original@example.com" });
+        let mut payload = claims_object(serde_json::json!({ "email": "original@example.com" }));
         apply_claim_mappings(&mut payload, &cfg);
-        assert_eq!(payload["email"], "original@example.com");
+        assert_eq!(payload.text("email"), Some("original@example.com"));
     }
 
     #[test]
     fn audience_contains_string_and_array_forms() {
-        assert!(audience_contains(
-            &Some(serde_json::Value::String("abc".to_string())),
-            "abc"
-        ));
+        let one = audience(serde_json::json!("abc"));
+        assert!(audience_contains(Some(&one), "abc"));
+        assert!(!audience_contains(Some(&one), "def"));
+        let many = audience(serde_json::json!(["x", "abc"]));
+        assert!(audience_contains(Some(&many), "abc"));
         assert!(!audience_contains(
-            &Some(serde_json::Value::String("abc".to_string())),
-            "def"
-        ));
-        assert!(audience_contains(
-            &Some(serde_json::json!(["x", "abc"])),
+            Some(&audience(serde_json::json!(["x", "y"]))),
             "abc"
         ));
+        assert!(!audience_contains(None, "abc"));
+    }
+
+    #[test]
+    fn an_audience_of_any_json_shape_parses_and_round_trips() {
+        for json in [r#""abc""#, r#"["abc",5,null]"#, "5", r#"{"a":1}"#] {
+            let aud: IdpAudience = serde_json::from_str(json).expect("audience");
+            assert_eq!(serde_json::to_string(&aud).expect("serialize"), json);
+        }
+        let mixed = audience(serde_json::json!(["abc", 5]));
+        assert!(audience_contains(Some(&mixed), "abc"));
         assert!(!audience_contains(
-            &Some(serde_json::json!(["x", "y"])),
-            "abc"
+            Some(&audience(serde_json::json!(5))),
+            "5"
         ));
-        assert!(!audience_contains(&None, "abc"));
+    }
+
+    #[test]
+    fn mapped_claims_reach_the_typed_id_token_claims() {
+        let mut cfg = sample_config();
+        cfg.claim_mappings
+            .insert("email".to_string(), "upn".to_string());
+        let mut payload = claims_object(serde_json::json!({
+            "iss": "https://issuer",
+            "sub": "ext-1",
+            "aud": ["client-abc", "other"],
+            "exp": 10,
+            "upn": "alice@corp.example",
+        }));
+        apply_claim_mappings(&mut payload, &cfg);
+        let claims: IdTokenClaims =
+            serde_json::from_slice(&serde_json::to_vec(&payload).expect("serialize"))
+                .expect("typed claims");
+        assert_eq!(claims.email.as_deref(), Some("alice@corp.example"));
+        assert!(audience_contains(claims.aud.as_ref(), "client-abc"));
+    }
+
+    fn audience(value: serde_json::Value) -> IdpAudience {
+        serde_json::from_value(value).expect("audience")
+    }
+
+    fn claims_object(value: serde_json::Value) -> CustomClaims {
+        serde_json::from_value(value).expect("claims object")
     }
 }

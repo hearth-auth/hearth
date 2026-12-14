@@ -134,9 +134,9 @@ pub use types::{
     UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
-    AatClaims, AatResponse, AatToolPermission, Agent, AgentCredential, AgentCredentialKind,
-    AgentExport, AgentOwner, AgentStatus, ApprovalRequest, ApprovalRequestResponse,
-    ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentApiKeyRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,
+    AgentCredentialKind, AgentExport, AgentOwner, AgentStatus, ApprovalRequest,
+    ApprovalRequestResponse, ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentApiKeyRequest,
     CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,

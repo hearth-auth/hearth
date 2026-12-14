@@ -459,7 +459,7 @@ mod tests {
             groups: Vec::new(),
             org_groups: Vec::new(),
             permissions: Vec::new(),
-            custom: std::collections::BTreeMap::new(),
+            custom: crate::core::CustomClaims::new(),
             act: None,
             amr: Vec::new(),
             sv: None,

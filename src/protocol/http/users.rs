@@ -40,7 +40,9 @@ async fn create_user(
         async move {
             let audit_ctx = AuditContext {
                 actor: Actor::User(admin_actor),
-                metadata: Some(serde_json::json!({"via": "user_api"})),
+                metadata: Some(crate::audit::AuditMetadata::of(
+                    &serde_json::json!({"via": "user_api"}),
+                )),
             };
             identity
                 .create_user_attributed(&realm_id, &request, &audit_ctx)

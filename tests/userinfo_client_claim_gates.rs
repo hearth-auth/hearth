@@ -23,7 +23,7 @@ fn setup(h: &common::TestHarness) -> (RealmId, UserId) {
                     mappings: vec![ClaimMapping {
                         claim: "employee_id".into(),
                         source: ClaimSource::Constant {
-                            value: serde_json::json!("E-1001"),
+                            value: hearth::core::ClaimValue::text("E-1001"),
                         },
                         include_in_access_token: false,
                         include_in_id_token: false,
@@ -131,15 +131,15 @@ async fn userinfo_withholds_first_party_only_claims_from_a_third_party_client() 
     let first = access_token_for(&h, &realm, &user, ClientTrustLevel::FirstParty);
     let first = h.identity().userinfo(&realm, &first).expect("userinfo");
     assert_eq!(
-        first.custom.get("employee_id"),
-        Some(&serde_json::json!("E-1001")),
+        first.custom.text("employee_id"),
+        Some("E-1001"),
         "control: a first-party client receives the first_party_only claim"
     );
 
     let third = access_token_for(&h, &realm, &user, ClientTrustLevel::ThirdParty);
     let third = h.identity().userinfo(&realm, &third).expect("userinfo");
     assert!(
-        !third.custom.contains_key("employee_id"),
+        !third.custom.contains("employee_id"),
         "a first_party_only claim must not reach a third-party client through \
          userinfo; got {:?}",
         third.custom

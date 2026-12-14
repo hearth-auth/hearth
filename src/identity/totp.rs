@@ -72,7 +72,7 @@ impl TotpSecret {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct StoredMfaState {
+pub struct StoredMfaState {
     pub secret_base32: String,
     pub enabled: bool,
     pub recovery_code_hashes: Vec<Option<String>>,

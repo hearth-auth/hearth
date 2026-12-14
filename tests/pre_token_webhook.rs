@@ -133,7 +133,10 @@ impl PreTokenWebhookTransport for FixedClaimsTransport {
     ) -> Result<PreTokenWebhookResponse, PreTokenWebhookError> {
         *self.call_count.lock().expect("lock") += 1;
         Ok(PreTokenWebhookResponse {
-            extra_claims: self.claims.clone(),
+            extra_claims: serde_json::from_value(
+                serde_json::to_value(&self.claims).expect("claims"),
+            )
+            .expect("claims object"),
         })
     }
 }
@@ -468,7 +471,7 @@ async fn webhook_request_contains_expected_context() {
         ) -> Result<PreTokenWebhookResponse, PreTokenWebhookError> {
             *self.last_body.lock().expect("lock") = Some(body.to_vec());
             Ok(PreTokenWebhookResponse {
-                extra_claims: BTreeMap::new(),
+                extra_claims: hearth::core::CustomClaims::new(),
             })
         }
     }
@@ -542,7 +545,7 @@ async fn webhook_hmac_sig_forwarded_to_transport_when_secret_configured() {
             *self.captured_sig.lock().expect("lock") = hmac_sig.map(str::to_string);
             *self.captured_body.lock().expect("lock") = Some(body.to_vec());
             Ok(PreTokenWebhookResponse {
-                extra_claims: BTreeMap::new(),
+                extra_claims: hearth::core::CustomClaims::new(),
             })
         }
     }

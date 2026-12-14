@@ -1,0 +1,187 @@
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub(super) struct Change<T> {
+    pub old: T,
+    pub new: T,
+}
+
+#[derive(Serialize)]
+pub(super) struct IpAttempts<'a> {
+    pub ip: &'a str,
+    pub attempt_count: u32,
+}
+
+#[derive(Serialize)]
+pub(super) struct SessionPolicyEviction<'a> {
+    pub user_id: String,
+    pub session_id: String,
+    pub reason: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct LoginAttempts {
+    pub attempt_count: u32,
+}
+
+#[derive(Serialize)]
+pub(super) struct LoginLockout {
+    pub attempt_count: u32,
+    pub lockout_duration_micros: i64,
+}
+
+#[derive(Serialize)]
+pub(super) struct MfaFailure<'a> {
+    pub stage: &'static str,
+    pub factor: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct RealmStatusChange {
+    pub previous_status: &'static str,
+    pub status: &'static str,
+}
+
+#[derive(Serialize)]
+pub(super) struct SessionsRevoked {
+    pub user_id: String,
+    pub count: u32,
+}
+
+#[derive(Serialize)]
+pub(super) struct ClientOrigin<'a> {
+    pub ip: Option<&'a str>,
+    pub ua: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct SilentAuthProbe<'a> {
+    pub user_id: String,
+    pub client_id: &'a str,
+    pub outcome: &'a str,
+    pub probe_count: u32,
+}
+
+#[derive(Serialize)]
+pub(super) struct InvitationCreated<'a> {
+    pub org_id: String,
+    pub email: &'a str,
+    pub role: String,
+    pub expires_at_micros: i64,
+}
+
+#[derive(Serialize)]
+pub(super) struct InvitationAccepted {
+    pub org_id: String,
+    pub role: String,
+    pub user_id: String,
+    pub user_created: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct InvitationRole {
+    pub org_id: String,
+    pub role: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct AbuseSignal {
+    pub signal: &'static str,
+}
+
+#[derive(Serialize)]
+pub(super) struct CleanupCounts {
+    pub auth_codes_deleted: u64,
+    pub device_codes_deleted: u64,
+    pub pending_tickets_deleted: u64,
+    pub grant_families_deleted: u64,
+    pub rate_trackers_pruned: u64,
+    pub sessions_evicted: u64,
+    pub sessions_deleted: u64,
+    pub errors: u64,
+}
+
+#[derive(Serialize)]
+pub(super) struct ResourceServerRegistered<'a> {
+    pub resource_id: String,
+    pub resource_uri: &'a str,
+    pub display_name: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct ResourceServerRemoved<'a> {
+    pub resource_id: String,
+    pub resource_uri: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct TokenExchanged<'a> {
+    pub actor: &'a str,
+    pub on_behalf_of: &'a str,
+    pub delegation_chain: Vec<String>,
+    pub delegation_depth: usize,
+    pub effective_scope: &'a str,
+    pub token_jti: &'a str,
+    pub dpop_jkt: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct UserReason {
+    pub user_id: String,
+    pub reason: &'static str,
+}
+
+#[derive(Serialize)]
+pub(super) struct SessionLimitReached {
+    pub user_id: String,
+    pub evicted: u32,
+    pub policy: &'static str,
+    pub limit: u32,
+}
+
+#[derive(Serialize)]
+pub(super) struct NoFields {}
+
+#[derive(Serialize)]
+pub(super) struct OrphanedReference<'a> {
+    pub kind: &'static str,
+    pub reference: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct DelegationRevoked<'a> {
+    pub delegation_id: &'a str,
+    pub actor_sub: &'a str,
+    pub via: &'a str,
+    pub parent_delegation_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct GrantedVia<T> {
+    pub granted_via: T,
+}
+
+#[derive(Serialize)]
+pub(super) struct ConsentRow<'a> {
+    pub client_id: String,
+    pub context_oid: Option<String>,
+    pub resource_uri: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ConsentRevoked<'a> {
+    pub client_id: String,
+    pub target_user: String,
+    pub context_oid: Option<String>,
+    pub resource_uri: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct OperatorTokenIssued {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console_session_id: Option<String>,
+    pub issued_via: &'static str,
+    pub operator_user_id: String,
+    pub ttl_secs: u64,
+    pub jti: Option<String>,
+}

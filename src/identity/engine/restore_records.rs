@@ -4,7 +4,7 @@ use base64::Engine as _;
 use crate::core::{ImportOutcome, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::totp::{self, StoredMfaState};
+use crate::identity::totp;
 use crate::identity::types::{
     AgentExport, ConsentExport, FederationLinkExport, ImportRecords, MfaFactorExport, Organization,
     OrganizationInvitation, OrganizationMembership, RevocationExport, ScimMappingExport,
@@ -239,21 +239,18 @@ impl EmbeddedIdentityEngine {
                 if exists && !overwrite {
                     return Ok(Staged::Skipped);
                 }
-                let state: StoredMfaState =
-                    serde_json::from_value(state.clone()).map_err(|e| serialization(&e))?;
                 if !self.mfa_dek_is_cached(realm_id) {
                     pipeline.settle();
                 }
                 let dek = self.get_or_create_realm_mfa_dek(realm_id)?;
-                let bytes = totp::serialize_mfa_state(&state, &dek)?;
+                let bytes = totp::serialize_mfa_state(state, &dek)?;
                 Ok(Staged::rows(vec![(key, bytes)], exists))
             }
             MfaFactorExport::Passkey {
                 user_id,
                 credential,
             } => {
-                let stored: crate::identity::webauthn::StoredWebAuthnCredential =
-                    serde_json::from_value(credential.clone()).map_err(|e| serialization(&e))?;
+                let stored = credential;
                 if URL_SAFE_NO_PAD
                     .decode(stored.credential_id_b64.as_bytes())
                     .is_err()

@@ -25,7 +25,7 @@ fn setup(h: &common::TestHarness) -> (RealmId, UserId) {
                     mappings: vec![ClaimMapping {
                         claim: "portal_tier".into(),
                         source: ClaimSource::Constant {
-                            value: serde_json::json!("gold"),
+                            value: hearth::core::ClaimValue::text("gold"),
                         },
                         include_in_access_token: false,
                         include_in_id_token: false,
@@ -131,7 +131,7 @@ async fn slug_gates_match_managed_clients_only() {
     let token = access_token_for(&h, &realm, &user);
     let info = h.identity().userinfo(&realm, &token).expect("userinfo");
     assert!(
-        !info.custom.contains_key("portal_tier"),
+        !info.custom.contains("portal_tier"),
         "a self-registered client must not pass a managed client's gate"
     );
 }

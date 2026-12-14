@@ -681,7 +681,10 @@ impl AuditEngine for EmbeddedAuditEngine {
                 resource_type: request.resource_type.clone(),
                 resource_id: request.resource_id.clone(),
                 timestamp,
-                metadata: request.metadata.clone(),
+                metadata: request
+                    .metadata
+                    .clone()
+                    .map(crate::audit::AuditMetadata::into_json),
                 integrity_hash: String::new(),
             };
 
@@ -1685,7 +1688,9 @@ mod tests {
             action: AuditAction::UserCreated,
             resource_type: "user".to_string(),
             resource_id: "user_xyz".to_string(),
-            metadata: Some(serde_json::json!({"ip": "10.0.0.1"})),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({"ip": "10.0.0.1"}),
+            )),
         };
 
         let event = engine.append(&request).expect("append");
@@ -3580,9 +3585,9 @@ mod bounded_read_tests {
                     action: AuditAction::UserUpdated,
                     resource_type: "user".to_string(),
                     resource_id: format!("u-{i}"),
-                    metadata: Some(serde_json::json!({
+                    metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                         "tool": if i % 3 == 0 { "deploy" } else { "other" }
-                    })),
+                    }))),
                 })
                 .expect("append");
         }

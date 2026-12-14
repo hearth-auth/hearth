@@ -929,7 +929,9 @@ fn audit_federation_completed(
             action: AuditAction::FederationLoginCompleted,
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({ "linked_this_request": linked_this_request })),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "linked_this_request": linked_this_request }),
+            )),
         },
     );
 }
@@ -949,7 +951,9 @@ fn audit_federation_linked(
             action: AuditAction::FederationAccountLinked,
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({ "mode": mode })),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "mode": mode }),
+            )),
         },
     );
 }
@@ -983,7 +987,9 @@ pub(crate) fn audit_federation_unlinked(
             action: AuditAction::FederationAccountUnlinked,
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({ "via": via })),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": via }),
+            )),
         },
     );
 }

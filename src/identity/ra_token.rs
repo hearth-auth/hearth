@@ -251,8 +251,14 @@ pub fn extract_realm_unchecked(token: &str) -> Option<String> {
         return None;
     }
     let claims_bytes = URL_SAFE_NO_PAD.decode(parts[1]).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&claims_bytes).ok()?;
-    v.get("realm")?.as_str().map(str::to_string)
+    #[derive(Deserialize)]
+    struct RealmClaim {
+        #[serde(default)]
+        realm: Option<String>,
+    }
+    serde_json::from_slice::<RealmClaim>(&claims_bytes)
+        .ok()?
+        .realm
 }
 
 #[must_use]

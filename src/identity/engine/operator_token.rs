@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use crate::audit::{Actor, CreateAuditEvent};
+use crate::audit::{Actor, AuditMetadata, CreateAuditEvent};
 use crate::core::{ClientId, SessionId, UserId};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
@@ -128,19 +128,20 @@ impl EmbeddedIdentityEngine {
         index.extend(Self::session_created_index_puts(&session));
         self.persist_session_with(&realm_id, &session, index)?;
 
-        let (actor, mut metadata) = match issuer {
-            OperatorTokenIssuer::HostCli => (Actor::System.label(), serde_json::json!({})),
+        let (actor, console_session_id) = match issuer {
+            OperatorTokenIssuer::HostCli => (Actor::System.label(), None),
             OperatorTokenIssuer::Console { console_session_id } => (
                 Actor::User(user_id.clone()).label(),
-                serde_json::json!({
-                    "console_session_id": console_session_id.as_uuid().to_string(),
-                }),
+                Some(console_session_id.as_uuid().to_string()),
             ),
         };
-        metadata["issued_via"] = serde_json::json!(issuer.issued_via());
-        metadata["operator_user_id"] = serde_json::json!(user_id.as_uuid().to_string());
-        metadata["ttl_secs"] = serde_json::json!(ttl.as_secs());
-        metadata["jti"] = serde_json::json!(jti);
+        let metadata = AuditMetadata::of(&super::audit_metadata::OperatorTokenIssued {
+            console_session_id,
+            issued_via: issuer.issued_via(),
+            operator_user_id: user_id.as_uuid().to_string(),
+            ttl_secs: ttl.as_secs(),
+            jti: jti.clone(),
+        });
         let event = CreateAuditEvent {
             realm_id: realm_id.clone(),
             actor,

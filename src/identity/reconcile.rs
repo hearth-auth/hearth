@@ -1690,6 +1690,13 @@ pub fn config_refresh_ttl_secs(config: &Config) -> u64 {
 }
 
 #[must_use]
+#[derive(serde::Serialize)]
+struct ConfigKeyRotation {
+    action: &'static str,
+    grace_period_secs: u64,
+    source: &'static str,
+}
+
 pub fn config_rotation_grace_secs(config: &Config) -> u64 {
     let refresh_ttl = config_refresh_ttl_secs(config);
     match duration_secs(config.token.signing_key_rotation_grace_period.as_deref()) {
@@ -1735,10 +1742,10 @@ fn apply_signing_key_rotation(
         action: crate::audit::AuditAction::RealmUpdated,
         resource_type: "realm".to_string(),
         resource_id: realm.id().as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
-            "action": "rotate_signing_key",
-            "grace_period_secs": grace_period_secs,
-            "source": "config",
+        metadata: Some(crate::audit::AuditMetadata::of(&ConfigKeyRotation {
+            action: "rotate_signing_key",
+            grace_period_secs,
+            source: "config",
         })),
     }) {
         warn!(realm = realm_name, error = %e, "config-driven signing key rotation: audit append failed");

@@ -133,7 +133,7 @@ fn audit(
             action,
             resource_type: "user".to_string(),
             resource_id: user_id.as_uuid().to_string(),
-            metadata: Some(metadata),
+            metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
         },
     );
 }

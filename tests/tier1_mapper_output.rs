@@ -16,7 +16,9 @@ const VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 fn constant(claim: &str, value: serde_json::Value) -> ClaimMapping {
     ClaimMapping {
         claim: claim.into(),
-        source: ClaimSource::Constant { value },
+        source: ClaimSource::Constant {
+            value: serde_json::from_value(value).expect("claim value"),
+        },
         include_in_access_token: true,
         include_in_id_token: true,
         include_in_userinfo: true,

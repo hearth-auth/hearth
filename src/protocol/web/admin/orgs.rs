@@ -1981,7 +1981,7 @@ fn audit_org_event_with(
         action,
         resource_type: "organization".to_string(),
         resource_id: org_id.as_uuid().to_string(),
-        metadata: Some(metadata),
+        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
     }) {
         tracing::warn!(error = %e, "org admin audit append failed");
     }

@@ -239,7 +239,9 @@ fn audit_user_event(
         action,
         resource_type: "user".to_string(),
         resource_id: target_user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "via": "ui" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "via": "ui" }),
+        )),
     }) {
         tracing::warn!(error = %e, "user admin audit append failed");
     }
@@ -267,12 +269,12 @@ fn audit_role_event(
         action,
         resource_type: "user".to_string(),
         resource_id: target_user_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "via": "ui",
             "object_type": object_type,
             "object_id": object_id,
             "role": role,
-        })),
+        }))),
     }) {
         tracing::warn!(error = %e, "role audit append failed");
     }

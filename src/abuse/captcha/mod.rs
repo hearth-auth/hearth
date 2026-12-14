@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::abuse::challenge::CaptchaProvider;
@@ -35,6 +35,13 @@ impl TurnstileConfig {
             verify_url: TURNSTILE_VERIFY_URL.to_string(),
         }
     }
+}
+
+#[derive(Serialize)]
+struct TurnstileVerifyRequest<'a> {
+    remoteip: String,
+    response: &'a str,
+    secret: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -87,11 +94,11 @@ impl CaptchaProvider for TurnstileCaptchaProvider {
             return false;
         }
 
-        let body = serde_json::json!({
-            "secret":   self.secret_key,
-            "response": token,
-            "remoteip": ip.to_string(),
-        });
+        let body = TurnstileVerifyRequest {
+            remoteip: ip.to_string(),
+            response: token,
+            secret: &self.secret_key,
+        };
 
         let agent = ureq::Agent::new_with_config(turnstile_agent_config());
         let result = agent

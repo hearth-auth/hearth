@@ -4,8 +4,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 
-use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{ClientId, RealmId, SessionId, Uri, UserId};
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
+use crate::core::{ClaimValue, ClientId, CustomClaims, RealmId, SessionId, Uri, UserId};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
@@ -735,8 +735,8 @@ impl EmbeddedIdentityEngine {
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
         if let Some(auth_time) = stored_code.auth_time {
             id_custom.insert(
-                "auth_time".to_string(),
-                serde_json::Value::from(auth_time.as_micros().div_euclid(1_000_000)),
+                "auth_time",
+                ClaimValue::number(auth_time.as_micros().div_euclid(1_000_000)),
             );
         }
 
@@ -1170,7 +1170,7 @@ impl EmbeddedIdentityEngine {
                 .map(|jkt| crate::identity::tokens::CnfClaim {
                     jkt: jkt.to_string(),
                 }),
-            custom: std::collections::BTreeMap::new(),
+            custom: CustomClaims::new(),
             sv: None,
         };
 
@@ -1333,7 +1333,7 @@ impl EmbeddedIdentityEngine {
                 .map(|jkt| crate::identity::tokens::CnfClaim {
                     jkt: jkt.to_string(),
                 }),
-            custom: std::collections::BTreeMap::new(),
+            custom: CustomClaims::new(),
             sv: None,
         };
 
@@ -2066,7 +2066,7 @@ impl EmbeddedIdentityEngine {
                     act: None,
                     amr: Vec::new(),
                     cnf: None,
-                    custom: std::collections::BTreeMap::new(),
+                    custom: CustomClaims::new(),
                     sv: None,
                 };
                 let id_token = id_token_signer.sign(&id_token_claims).map_err(|e| {
@@ -2908,7 +2908,7 @@ impl EmbeddedIdentityEngine {
                     reason: format!("rbac resolve failed: {e}"),
                 },
             })?;
-        let (_roles, _groups, _permissions, custom) = self.apply_claim_profile(
+        let (_roles, _groups, _permissions, mut custom) = self.apply_claim_profile(
             realm_id,
             &user,
             client.as_ref().unwrap_or(&empty_client),
@@ -2918,21 +2918,16 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::UserInfo,
         );
 
-        let email = custom
-            .get("email")
-            .and_then(|value| value.as_str().map(str::to_string));
+        let email = custom.text("email").map(str::to_string);
+        let name = custom.text("name").map(str::to_string);
+        custom.retain(|key| key != "email" && key != "name");
         let email_verified = email.as_ref().map(|_| user.email_verified());
         Ok(crate::identity::oidc::UserInfoResponse {
             sub: claims.sub.clone(),
             email,
             email_verified,
-            name: custom
-                .get("name")
-                .and_then(|value| value.as_str().map(str::to_string)),
-            custom: custom
-                .into_iter()
-                .filter(|(key, _)| key != "email" && key != "name")
-                .collect(),
+            name,
+            custom,
         })
     }
 
@@ -4144,12 +4139,14 @@ impl EmbeddedIdentityEngine {
             realm_id,
             Some(&AuditContext {
                 actor: Actor::System,
-                metadata: Some(serde_json::json!({
-                    "delegation_id": grant.delegation_id,
-                    "actor_sub": grant.actor_sub,
-                    "via": via,
-                    "parent_delegation_id": parent_delegation,
-                })),
+                metadata: Some(AuditMetadata::of(
+                    &super::audit_metadata::DelegationRevoked {
+                        delegation_id: &grant.delegation_id,
+                        actor_sub: &grant.actor_sub,
+                        via,
+                        parent_delegation_id: parent_delegation,
+                    },
+                )),
             }),
             AuditAction::AgentTokenRevoked,
             "delegation",

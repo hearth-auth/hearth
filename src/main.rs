@@ -5417,7 +5417,7 @@ fn purge_orphaned_row(
             action,
             resource_type: resource_type.to_string(),
             resource_id,
-            metadata: Some(metadata),
+            metadata: Some(hearth::audit::AuditMetadata::of(&metadata)),
         })
         .map_err(|e| format!("deleted, but the audit event failed: {e}"))?;
     Ok(())

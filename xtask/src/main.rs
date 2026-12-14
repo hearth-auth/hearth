@@ -1,5 +1,6 @@
 mod blocking;
 mod comments;
+mod json_values;
 mod layers;
 mod spawns;
 
@@ -10,6 +11,8 @@ use std::process::{Command, ExitCode};
 
 const ENFORCED_PATHS: &str = "structure/comments.paths";
 const SPAWN_OWNERS: &str = "structure/spawn.owners";
+const JSON_PATHS: &str = "structure/json-value.paths";
+const JSON_OWNERS: &str = "structure/json-value.owners";
 const PRODUCTION_CODE: &str = "src";
 
 const USAGE: &str = "usage:
@@ -17,7 +20,8 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- comments strip <path>...
   cargo run -q -p xtask -- spawns check
   cargo run -q -p xtask -- blocking check
-  cargo run -q -p xtask -- layers check";
+  cargo run -q -p xtask -- layers check
+  cargo run -q -p xtask -- json check";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -66,6 +70,20 @@ Do not add a line to structure/layers.baseline. It lists the violations that pre
 and only shrinks: delete its line when you fix one.
 Not checked: #[cfg(test)] items and test modules, src/main.rs and the modules it declares,
 tests/, simulation/, benches/, examples/.";
+const JSON_GUIDANCE: &str =
+    "Code in the paths listed in structure/json-value.paths never handles untyped JSON: no
+serde_json::Value, serde_json::Map, json!, to_value or from_value
+(https://github.com/hearth-auth/hearth/issues/1017). Pick the type by what the JSON is:
+  - JSON with a known shape (OIDC, OAuth, IdP and provider responses, webhook payloads, stored
+    records, Hearth's own API bodies): a struct or enum with #[derive(Serialize, Deserialize)].
+    A field that takes several JSON shapes is an #[serde(untagged)] enum.
+  - Claims whose names or values an operator, a webhook or a caller chooses: CustomClaims and
+    ClaimValue in src/core/claims.rs (hearth::core).
+  - Audit metadata: a #[derive(Serialize)] struct passed to AuditMetadata::of
+    (src/audit/context.rs); add fields with AuditMetadata::with.
+Only the files listed in structure/json-value.owners may hold untyped JSON; add one only in a
+reviewed change.
+Not checked: #[cfg(test)] items and test modules, tests/, and paths not listed.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -76,6 +94,7 @@ fn main() -> ExitCode {
         ["spawns", "check"] => check_spawns(),
         ["blocking", "check"] => check_blocking(),
         ["layers", "check"] => check_layers(),
+        ["json", "check"] => check_json_values(),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -226,6 +245,72 @@ fn check_layers() -> Result<ExitCode, String> {
     }
     writeln!(out, "\n{} problem(s).\n\n{LAYER_GUIDANCE}", problems.len())
         .map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn list_file(root: &Path, name: &str) -> Result<Vec<String>, String> {
+    let text = fs::read_to_string(root.join(name)).map_err(|error| format!("{name}: {error}"))?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn check_json_values() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let paths = list_file(&root, JSON_PATHS)?;
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let owners = list_file(&root, JSON_OWNERS)?;
+    let owners: Vec<&str> = owners.iter().map(String::as_str).collect();
+    let mut scans = Vec::new();
+    for file in rust_files(&root, &paths)? {
+        let scan = json_values::scan(&read(&root, &file)?);
+        scans.push((file, scan));
+    }
+    let test_paths: Vec<String> = scans
+        .iter()
+        .flat_map(|(file, scan)| spawns::test_paths(file, &scan.test_modules))
+        .collect();
+    let test_paths: Vec<&str> = test_paths.iter().map(String::as_str).collect();
+    let mut out = io::stdout().lock();
+    let mut count = 0;
+    for path in &paths {
+        if !scans.iter().any(|(file, _)| spawns::listed(file, &[path])) {
+            count += 1;
+            writeln!(out, "{JSON_PATHS}: {path} names no Rust file").map_err(|e| e.to_string())?;
+        }
+    }
+    for owner in &owners {
+        if !scans.iter().any(|(file, _)| file == owner) {
+            count += 1;
+            writeln!(
+                out,
+                "{JSON_OWNERS}: {owner} names no Rust file under the paths in {JSON_PATHS}"
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    for (file, scan) in &scans {
+        if owners.contains(&file.as_str()) || spawns::listed(file, &test_paths) {
+            continue;
+        }
+        for finding in &scan.findings {
+            count += 1;
+            writeln!(
+                out,
+                "{file}:{}: {} is untyped JSON; derive Serialize/Deserialize on a type, or use \
+                 CustomClaims (src/core/claims.rs) or AuditMetadata (src/audit/context.rs)",
+                finding.line, finding.form
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if count == 0 {
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(out, "\n{count} problem(s).\n\n{JSON_GUIDANCE}").map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 

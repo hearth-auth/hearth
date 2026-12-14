@@ -1805,10 +1805,10 @@ async fn login_finish(
                 action: crate::audit::AuditAction::LoginFailed,
                 resource_type: "credential".to_string(),
                 resource_id: "unknown".to_string(),
-                metadata: Some(serde_json::json!({
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                     "reason": "unknown_account",
                     "ip": client_ip,
-                })),
+                }))),
             },
         );
         state.abuse_guards.record_login_failure(guard_ip);

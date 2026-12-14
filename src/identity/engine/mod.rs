@@ -6,12 +6,15 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 use secrecy::ExposeSecret;
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::audit::{Actor, AuditAction, AuditContext, AuditEngine, CreateAuditEvent};
+use crate::audit::{
+    Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata, CreateAuditEvent,
+};
 use crate::core::{
-    AgentCredentialId, AgentId, ClientId, Clock, EpochCell, ImportOutcome, InvitationId,
-    OrganizationId, RealmId, SessionId, Timestamp, UserId, WebhookId,
+    AgentCredentialId, AgentId, ClientId, Clock, CustomClaims, EpochCell, ImportOutcome,
+    InvitationId, OrganizationId, RealmId, SessionId, Timestamp, UserId, WebhookId,
 };
 use crate::identity::claims_config::{
     resolve_claims_for_target, ClaimEvaluationContext, ClaimTarget,
@@ -131,11 +134,11 @@ pub(crate) fn validate_claim_payload(
         });
     }
 
-    let payload = serde_json::json!({
-        "roles": roles,
-        "groups": groups,
-        "permissions": permissions,
-    });
+    let payload = ClaimPayloadSize {
+        roles,
+        groups,
+        permissions,
+    };
     let bytes = serde_json::to_vec(&payload).map_err(|e| IdentityError::Internal {
         reason: format!("token size serialization failed: {e}"),
     })?;
@@ -291,6 +294,7 @@ use crate::storage::StorageEngine;
 pub(super) mod aat;
 mod advisory_lock;
 pub(super) mod approval;
+mod audit_metadata;
 mod audit_record;
 pub(crate) mod client_jwks;
 mod consent;
@@ -447,11 +451,39 @@ fn remaining_lockout(
 
 const FAILURE_MEMORY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
+#[derive(Serialize, Deserialize)]
+struct RateTrackerBlob {
+    failed_count: u64,
+    last_failure_micros: i64,
+}
+
+#[derive(Deserialize)]
+struct RateTrackerLastFailure {
+    last_failure_micros: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PasswordResetWatermark {
+    #[serde(default)]
+    at_micros: i64,
+}
+
+#[derive(Serialize)]
+struct ClaimPayloadSize<'a> {
+    roles: &'a [String],
+    groups: &'a [String],
+    permissions: &'a [String],
+}
+
+#[derive(Deserialize)]
+struct ClientDataChallenge {
+    #[serde(default)]
+    challenge: Option<String>,
+}
+
 fn parse_blob(value: &[u8]) -> Option<(u32, i64)> {
-    let blob = serde_json::from_slice::<serde_json::Value>(value).ok()?;
-    let failed_count = blob["failed_count"].as_u64().map(|v| v as u32)?;
-    let last_failure_micros = blob["last_failure_micros"].as_i64()?;
-    Some((failed_count, last_failure_micros))
+    let blob = serde_json::from_slice::<RateTrackerBlob>(value).ok()?;
+    Some((blob.failed_count as u32, blob.last_failure_micros))
 }
 
 fn failure_count_is_forgotten(
@@ -679,16 +711,6 @@ impl EmbeddedIdentityEngine {
             .unwrap_or_default()
     }
 
-    fn claim_vector(value: Option<&serde_json::Value>) -> Vec<String> {
-        match value {
-            Some(serde_json::Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     fn apply_claim_profile(
         &self,
         realm_id: &RealmId,
@@ -698,12 +720,7 @@ impl EmbeddedIdentityEngine {
         granted_scopes: &BTreeSet<String>,
         oid: Option<&str>,
         target: ClaimTarget,
-    ) -> (
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        BTreeMap<String, serde_json::Value>,
-    ) {
+    ) -> (Vec<String>, Vec<String>, Vec<String>, CustomClaims) {
         let permissions: Vec<String> = resolved
             .permissions
             .iter()
@@ -720,12 +737,12 @@ impl EmbeddedIdentityEngine {
             oid,
         };
         let mut claims = resolve_claims_for_target(target, &overrides, &ctx);
-        let roles = Self::claim_vector(claims.get("roles"));
-        let groups = Self::claim_vector(claims.get("groups"));
-        let permissions = Self::claim_vector(claims.get("permissions"));
+        let roles = claims.texts("roles");
+        let groups = claims.texts("groups");
+        let permissions = claims.texts("permissions");
         claims.remove("roles");
         claims.remove("groups");
-        claims.retain(|name, _| !crate::rbac::registry::TIER1_CLAIMS.contains(&name.as_str()));
+        claims.retain(|name| !crate::rbac::registry::TIER1_CLAIMS.contains(&name));
         (roles, groups, permissions, claims)
     }
 
@@ -740,8 +757,8 @@ impl EmbeddedIdentityEngine {
         existing_roles: &[String],
         existing_groups: &[String],
         existing_permissions: &[String],
-        existing_custom: &BTreeMap<String, serde_json::Value>,
-    ) -> Result<BTreeMap<String, serde_json::Value>, IdentityError> {
+        existing_custom: &CustomClaims,
+    ) -> Result<CustomClaims, IdentityError> {
         use crate::identity::pre_token_webhook::{ExistingClaims, PreTokenWebhookRequest};
         use crate::identity::types::PreTokenWebhookErrorPolicy;
 
@@ -752,7 +769,7 @@ impl EmbeddedIdentityEngine {
             .cloned()
         {
             Some(c) => c,
-            None => return Ok(BTreeMap::new()),
+            None => return Ok(CustomClaims::new()),
         };
 
         let request = PreTokenWebhookRequest {
@@ -786,7 +803,7 @@ impl EmbeddedIdentityEngine {
                         error = %e,
                         "pre-token webhook failed (fail_open): issuing token without extra claims"
                     );
-                    Ok(BTreeMap::new())
+                    Ok(CustomClaims::new())
                 }
                 PreTokenWebhookErrorPolicy::FailClosed => {
                     Err(IdentityError::PreTokenWebhookFailed {
@@ -866,7 +883,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let ctx = AuditContext {
             actor: actor.cloned().unwrap_or(crate::audit::Actor::System),
-            metadata: Some(serde_json::json!({ "old": old, "new": new })),
+            metadata: Some(AuditMetadata::of(&audit_metadata::Change { old, new })),
         };
         Ok(self.record_audit(
             realm_id,
@@ -1647,10 +1664,10 @@ impl EmbeddedIdentityEngine {
         drop(trackers);
 
         let wal_key = keys::encode_attempt_tracker(user_id);
-        let blob = serde_json::json!({
-            "failed_count": count,
-            "last_failure_micros": last,
-        });
+        let blob = RateTrackerBlob {
+            failed_count: u64::from(count),
+            last_failure_micros: last,
+        };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
@@ -1800,10 +1817,10 @@ impl EmbeddedIdentityEngine {
         };
 
         let wal_key = keys::encode_ip_login_tracker(ip);
-        let blob = serde_json::json!({
-            "failed_count": new_count,
-            "last_failure_micros": now,
-        });
+        let blob = RateTrackerBlob {
+            failed_count: u64::from(new_count),
+            last_failure_micros: now,
+        };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
@@ -1813,7 +1830,10 @@ impl EmbeddedIdentityEngine {
         if new_count == self.config.rate_limit.ip_max_attempts {
             let ctx = AuditContext {
                 actor: Actor::Anonymous,
-                metadata: Some(serde_json::json!({ "ip": ip, "attempt_count": new_count })),
+                metadata: Some(AuditMetadata::of(&audit_metadata::IpAttempts {
+                    ip,
+                    attempt_count: new_count,
+                })),
             };
             self.record_audit(
                 realm_id,
@@ -1841,12 +1861,11 @@ impl EmbeddedIdentityEngine {
             return Ok(());
         }
         let key = keys::encode_password_reset_watermark(user_id);
-        let bytes =
-            serde_json::to_vec(&serde_json::json!({ "at_micros": at_micros })).map_err(|e| {
-                IdentityError::Serialization {
-                    reason: e.to_string(),
-                }
-            })?;
+        let bytes = serde_json::to_vec(&PasswordResetWatermark { at_micros }).map_err(|e| {
+            IdentityError::Serialization {
+                reason: e.to_string(),
+            }
+        })?;
         self.storage
             .put(realm_id, &key, &bytes)
             .map_err(Self::storage_err)
@@ -1865,14 +1884,11 @@ impl EmbeddedIdentityEngine {
         else {
             return Ok(0);
         };
-        let value: serde_json::Value =
+        let watermark: PasswordResetWatermark =
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        Ok(value
-            .get("at_micros")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0))
+        Ok(watermark.at_micros)
     }
 
     fn count_otp_resend(
@@ -2056,10 +2072,10 @@ impl EmbeddedIdentityEngine {
             tracker.failed_count
         };
         let wal_key = keys::encode_mfa_tracker(user_id);
-        let blob = serde_json::json!({
-            "failed_count": new_count,
-            "last_failure_micros": now,
-        });
+        let blob = RateTrackerBlob {
+            failed_count: u64::from(new_count),
+            last_failure_micros: now,
+        };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
@@ -2128,10 +2144,10 @@ impl EmbeddedIdentityEngine {
             tracker.failed_count
         };
         let wal_key = keys::encode_magic_link_rl_tracker(email);
-        let blob = serde_json::json!({
-            "failed_count": new_count,
-            "last_failure_micros": now,
-        });
+        let blob = RateTrackerBlob {
+            failed_count: u64::from(new_count),
+            last_failure_micros: now,
+        };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
@@ -2189,10 +2205,10 @@ impl EmbeddedIdentityEngine {
             tracker.failed_count
         };
         let wal_key = keys::encode_password_reset_rl_tracker(email);
-        let blob = serde_json::json!({
-            "failed_count": new_count,
-            "last_failure_micros": now,
-        });
+        let blob = RateTrackerBlob {
+            failed_count: u64::from(new_count),
+            last_failure_micros: now,
+        };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
@@ -2346,10 +2362,10 @@ impl EmbeddedIdentityEngine {
             tracker.failed_count
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
-        let blob = serde_json::json!({
-            "failed_count": new_count,
-            "last_failure_micros": now,
-        });
+        let blob = RateTrackerBlob {
+            failed_count: u64::from(new_count),
+            last_failure_micros: now,
+        };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
@@ -3574,10 +3590,10 @@ impl EmbeddedIdentityEngine {
         }
         let ctx = crate::audit::context::AuditContext {
             actor: crate::audit::context::Actor::System,
-            metadata: Some(serde_json::json!({
-                "user_id": evicted.user_id().as_uuid().to_string(),
-                "session_id": evicted.id().as_uuid().to_string(),
-                "reason": reason,
+            metadata: Some(AuditMetadata::of(&audit_metadata::SessionPolicyEviction {
+                user_id: evicted.user_id().as_uuid().to_string(),
+                session_id: evicted.id().as_uuid().to_string(),
+                reason,
             })),
         };
         self.record_audit(
@@ -4676,7 +4692,9 @@ impl EmbeddedIdentityEngine {
 
         let failed_ctx = AuditContext {
             actor: Actor::Anonymous,
-            metadata: Some(serde_json::json!({ "attempt_count": attempt_count })),
+            metadata: Some(AuditMetadata::of(&audit_metadata::LoginAttempts {
+                attempt_count,
+            })),
         };
         self.record_audit(
             realm_id,
@@ -4690,9 +4708,9 @@ impl EmbeddedIdentityEngine {
         if attempt_count >= max_attempts {
             let locked_ctx = AuditContext {
                 actor: Actor::Anonymous,
-                metadata: Some(serde_json::json!({
-                    "attempt_count": attempt_count,
-                    "lockout_duration_micros": lockout_micros,
+                metadata: Some(AuditMetadata::of(&audit_metadata::LoginLockout {
+                    attempt_count,
+                    lockout_duration_micros: lockout_micros,
                 })),
             };
             self.record_audit(
@@ -4709,7 +4727,10 @@ impl EmbeddedIdentityEngine {
     fn emit_mfa_failed_audit(&self, realm_id: &RealmId, user_id: &UserId, factor: &str) {
         let ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(serde_json::json!({ "stage": "mfa", "factor": factor })),
+            metadata: Some(AuditMetadata::of(&audit_metadata::MfaFailure {
+                stage: "mfa",
+                factor,
+            })),
         };
         self.record_audit(
             realm_id,
@@ -4983,18 +5004,17 @@ impl EmbeddedIdentityEngine {
     ) -> Result<WebAuthnCredentialInfo, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "webauthn")?;
-        let client_data: serde_json::Value =
+        let client_data: ClientDataChallenge =
             serde_json::from_slice(client_data_json).map_err(|e| {
                 IdentityError::WebAuthnRegistrationFailed {
                     reason: format!("invalid clientDataJSON: {e}"),
                 }
             })?;
-        let challenge_b64 = client_data
-            .get("challenge")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| IdentityError::WebAuthnRegistrationFailed {
+        let challenge_b64 = client_data.challenge.as_deref().ok_or_else(|| {
+            IdentityError::WebAuthnRegistrationFailed {
                 reason: "missing challenge in clientDataJSON".to_string(),
-            })?;
+            }
+        })?;
 
         let pending = self
             .webauthn_challenges
@@ -5871,16 +5891,12 @@ impl EmbeddedIdentityEngine {
             let mut metadata = ctx
                 .metadata
                 .clone()
-                .unwrap_or_else(|| serde_json::json!({}));
-            if let (Some(status), Some(map)) = (request.status, metadata.as_object_mut()) {
-                map.insert(
-                    "previous_status".to_string(),
-                    serde_json::Value::from(realm_status_label(previous_status)),
-                );
-                map.insert(
-                    "status".to_string(),
-                    serde_json::Value::from(realm_status_label(status)),
-                );
+                .unwrap_or_else(|| AuditMetadata::of(&audit_metadata::NoFields {}));
+            if let Some(status) = request.status {
+                metadata = metadata.with(&audit_metadata::RealmStatusChange {
+                    previous_status: realm_status_label(previous_status),
+                    status: realm_status_label(status),
+                });
             }
             AuditContext {
                 actor: ctx.actor.clone(),
@@ -7082,9 +7098,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         if revoked > 0 {
             let ctx = AuditContext {
                 actor: Actor::User(user_id.clone()),
-                metadata: Some(serde_json::json!({
-                    "user_id": user_id.as_uuid().to_string(),
-                    "count": revoked,
+                metadata: Some(AuditMetadata::of(&audit_metadata::SessionsRevoked {
+                    user_id: user_id.as_uuid().to_string(),
+                    count: revoked,
                 })),
             };
             self.record_audit(
@@ -7264,9 +7280,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let token_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(serde_json::json!({
-                "ip": session.ip_address(),
-                "ua": session.user_agent_raw(),
+            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+                ip: session.ip_address(),
+                ua: session.user_agent_raw(),
             })),
         };
         self.record_audit(
@@ -8410,18 +8426,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         let user_handle = params.user_handle;
         let origin = params.origin;
 
-        let client_data: serde_json::Value =
+        let client_data: ClientDataChallenge =
             serde_json::from_slice(client_data_json).map_err(|e| {
                 IdentityError::WebAuthnAuthenticationFailed {
                     reason: format!("invalid clientDataJSON: {e}"),
                 }
             })?;
-        let challenge_b64 = client_data
-            .get("challenge")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| IdentityError::WebAuthnAuthenticationFailed {
+        let challenge_b64 = client_data.challenge.as_deref().ok_or_else(|| {
+            IdentityError::WebAuthnAuthenticationFailed {
                 reason: "missing challenge in clientDataJSON".to_string(),
-            })?;
+            }
+        })?;
 
         let pending = self
             .webauthn_challenges
@@ -9441,11 +9456,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(serde_json::json!({
-                "user_id": user_id.as_uuid().to_string(),
-                "client_id": client_id,
-                "outcome": outcome,
-                "probe_count": tracker.count,
+            metadata: Some(AuditMetadata::of(&audit_metadata::SilentAuthProbe {
+                user_id: user_id.as_uuid().to_string(),
+                client_id,
+                outcome,
+                probe_count: tracker.count,
             })),
         };
         self.record_audit(
@@ -10397,7 +10412,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         if mfa != previous_mfa {
             let ctx = AuditContext {
                 actor: crate::audit::Actor::System,
-                metadata: Some(serde_json::json!({ "old": previous_mfa, "new": mfa })),
+                metadata: Some(AuditMetadata::of(&audit_metadata::Change {
+                    old: previous_mfa,
+                    new: mfa,
+                })),
             };
             self.record_audit(
                 realm_id,
@@ -11557,11 +11575,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let ctx = AuditContext {
             actor: Actor::User(request.invited_by.clone()),
-            metadata: Some(serde_json::json!({
-                "org_id": request.org_id.as_uuid().to_string(),
-                "email": email,
-                "role": format!("{:?}", request.role),
-                "expires_at_micros": expires_at.as_micros(),
+            metadata: Some(AuditMetadata::of(&audit_metadata::InvitationCreated {
+                org_id: request.org_id.as_uuid().to_string(),
+                email: &email,
+                role: format!("{:?}", request.role),
+                expires_at_micros: expires_at.as_micros(),
             })),
         };
         self.record_audit(
@@ -11678,11 +11696,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let ctx = AuditContext {
             actor: Actor::User(user.id().clone()),
-            metadata: Some(serde_json::json!({
-                "org_id": invitation.org_id().as_uuid().to_string(),
-                "role": format!("{:?}", invitation.role()),
-                "user_id": user.id().as_uuid().to_string(),
-                "user_created": user_created,
+            metadata: Some(AuditMetadata::of(&audit_metadata::InvitationAccepted {
+                org_id: invitation.org_id().as_uuid().to_string(),
+                role: format!("{:?}", invitation.role()),
+                user_id: user.id().as_uuid().to_string(),
+                user_created,
             })),
         };
         self.record_audit(
@@ -11741,9 +11759,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let ctx = AuditContext {
             actor: Actor::System,
-            metadata: Some(serde_json::json!({
-                "org_id": invitation.org_id().as_uuid().to_string(),
-                "role": format!("{:?}", invitation.role()),
+            metadata: Some(AuditMetadata::of(&audit_metadata::InvitationRole {
+                org_id: invitation.org_id().as_uuid().to_string(),
+                role: format!("{:?}", invitation.role()),
             })),
         };
         self.record_audit(
@@ -13174,7 +13192,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 if triggered_suspension {
                     let ctx = crate::audit::AuditContext {
                         actor: crate::audit::Actor::System,
-                        metadata: Some(serde_json::json!({ "signal": "agent_rate_limit" })),
+                        metadata: Some(AuditMetadata::of(&audit_metadata::AbuseSignal {
+                            signal: "agent_rate_limit",
+                        })),
                     };
                     if let Err(e) = self.suspend_agent_audited(realm_id, agent_id, Some(&ctx)) {
                         tracing::error!(
@@ -13310,10 +13330,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 continue;
             };
             for entry in entries {
-                let Ok(blob) = serde_json::from_slice::<serde_json::Value>(&entry.value) else {
-                    continue;
-                };
-                let Some(last_micros) = blob["last_failure_micros"].as_i64() else {
+                let Ok(RateTrackerLastFailure {
+                    last_failure_micros: last_micros,
+                }) = serde_json::from_slice(&entry.value)
+                else {
                     continue;
                 };
                 if now - last_micros >= *cutoff_age {
@@ -13384,15 +13404,15 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .prune_idle(std::time::Instant::now());
 
         if stats.total_deleted() > 0 {
-            let metadata = Some(serde_json::json!({
-                "auth_codes_deleted": stats.auth_codes_deleted,
-                "device_codes_deleted": stats.device_codes_deleted,
-                "pending_tickets_deleted": stats.pending_tickets_deleted,
-                "grant_families_deleted": stats.grant_families_deleted,
-                "rate_trackers_pruned": stats.rate_trackers_pruned,
-                "sessions_evicted": stats.sessions_evicted,
-                "sessions_deleted": stats.sessions_deleted,
-                "errors": stats.errors,
+            let metadata = Some(AuditMetadata::of(&audit_metadata::CleanupCounts {
+                auth_codes_deleted: stats.auth_codes_deleted,
+                device_codes_deleted: stats.device_codes_deleted,
+                pending_tickets_deleted: stats.pending_tickets_deleted,
+                grant_families_deleted: stats.grant_families_deleted,
+                rate_trackers_pruned: stats.rate_trackers_pruned,
+                sessions_evicted: stats.sessions_evicted,
+                sessions_deleted: stats.sessions_deleted,
+                errors: stats.errors,
             }));
             let ctx = crate::audit::context::AuditContext {
                 actor: crate::audit::context::Actor::System,
@@ -13626,9 +13646,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         use crate::identity::MfaFactorExport;
         use std::ops::ControlFlow;
 
-        let serde_err = |e: serde_json::Error| IdentityError::Serialization {
-            reason: e.to_string(),
-        };
         let mut failure = None;
         let mut stopped = false;
 
@@ -13643,16 +13660,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                 return ControlFlow::Continue(());
             };
             let user_id = UserId::new(uuid);
-            let factor = self.load_mfa_state(realm_id, &user_id).and_then(|state| {
-                state
-                    .map(|state| {
-                        Ok(MfaFactorExport::Totp {
-                            user_id,
-                            state: serde_json::to_value(&state).map_err(serde_err)?,
-                        })
-                    })
-                    .transpose()
-            });
+            let factor = self
+                .load_mfa_state(realm_id, &user_id)
+                .map(|state| state.map(|state| MfaFactorExport::Totp { user_id, state }));
             match factor {
                 Ok(None) => ControlFlow::Continue(()),
                 Ok(Some(factor)) => {
@@ -13692,16 +13702,10 @@ impl IdentityEngine for EmbeddedIdentityEngine {
                         return ControlFlow::Continue(());
                     }
                 };
-            match serde_json::to_value(&stored) {
-                Ok(credential) => visit(MfaFactorExport::Passkey {
-                    user_id: UserId::new(uuid),
-                    credential,
-                }),
-                Err(e) => {
-                    failure = Some(serde_err(e));
-                    ControlFlow::Break(())
-                }
-            }
+            visit(MfaFactorExport::Passkey {
+                user_id: UserId::new(uuid),
+                credential: stored,
+            })
         })?;
         failure.map_or(Ok(()), Err)
     }
@@ -14113,11 +14117,13 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         let ctx = AuditContext {
             actor: Actor::System,
-            metadata: Some(serde_json::json!({
-                "resource_id": id.as_uuid().to_string(),
-                "resource_uri": canonical.as_str(),
-                "display_name": request.display_name,
-            })),
+            metadata: Some(AuditMetadata::of(
+                &audit_metadata::ResourceServerRegistered {
+                    resource_id: id.as_uuid().to_string(),
+                    resource_uri: canonical.as_str(),
+                    display_name: &request.display_name,
+                },
+            )),
         };
         self.record_audit(
             realm_id,
@@ -14252,9 +14258,9 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         let ctx = AuditContext {
             actor: Actor::System,
-            metadata: Some(serde_json::json!({
-                "resource_id": resource_id.as_uuid().to_string(),
-                "resource_uri": resource.resource_uri,
+            metadata: Some(AuditMetadata::of(&audit_metadata::ResourceServerRemoved {
+                resource_id: resource_id.as_uuid().to_string(),
+                resource_uri: &resource.resource_uri,
             })),
         };
         self.record_audit(
@@ -14591,17 +14597,17 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
         let audit_ctx = AuditContext {
             actor: Actor::System,
-            metadata: Some(serde_json::json!({
-                "actor": actor_sub,
-                "on_behalf_of": subject_claims.sub,
-                "delegation_chain": crate::identity::tokens::delegation_chain(
+            metadata: Some(AuditMetadata::of(&audit_metadata::TokenExchanged {
+                actor: &actor_sub,
+                on_behalf_of: &subject_claims.sub,
+                delegation_chain: crate::identity::tokens::delegation_chain(
                     &subject_claims.sub,
                     issued_claims.act.as_ref(),
                 ),
-                "delegation_depth": new_depth,
-                "effective_scope": effective_scope,
-                "token_jti": jti,
-                "dpop_jkt": request.dpop_jkt,
+                delegation_depth: new_depth,
+                effective_scope: &effective_scope,
+                token_jti: &jti,
+                dpop_jkt: request.dpop_jkt.as_deref(),
             })),
         };
         self.record_audit(
@@ -14994,9 +15000,9 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
             let ctx = AuditContext {
                 actor: Actor::System,
-                metadata: Some(serde_json::json!({
-                    "user_id": user_id.as_uuid().to_string(),
-                    "reason": "email_verified_outside_federated_login_browser",
+                metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
+                    user_id: user_id.as_uuid().to_string(),
+                    reason: "email_verified_outside_federated_login_browser",
                 })),
             };
             self.record_audit(
@@ -15131,12 +15137,14 @@ impl EmbeddedIdentityEngine {
                         SessionLimitPolicy::RejectNew => {
                             let ctx = AuditContext {
                                 actor: Actor::User(user_id.clone()),
-                                metadata: Some(serde_json::json!({
-                                    "user_id": user_id.as_uuid().to_string(),
-                                    "evicted": 0u32,
-                                    "policy": "reject_new",
-                                    "limit": limit,
-                                })),
+                                metadata: Some(AuditMetadata::of(
+                                    &audit_metadata::SessionLimitReached {
+                                        user_id: user_id.as_uuid().to_string(),
+                                        evicted: 0,
+                                        policy: "reject_new",
+                                        limit,
+                                    },
+                                )),
                             };
                             self.record_audit(
                                 realm_id,
@@ -15170,11 +15178,11 @@ impl EmbeddedIdentityEngine {
 
                     let ctx = AuditContext {
                         actor: Actor::User(user_id.clone()),
-                        metadata: Some(serde_json::json!({
-                            "user_id": user_id.as_uuid().to_string(),
-                            "evicted": evicted,
-                            "policy": "evict_oldest",
-                            "limit": limit,
+                        metadata: Some(AuditMetadata::of(&audit_metadata::SessionLimitReached {
+                            user_id: user_id.as_uuid().to_string(),
+                            evicted,
+                            policy: "evict_oldest",
+                            limit,
                         })),
                     };
                     self.record_audit(
@@ -15231,9 +15239,9 @@ impl EmbeddedIdentityEngine {
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(serde_json::json!({
-                "ip": context.ip_address,
-                "ua": context.user_agent_raw,
+            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+                ip: context.ip_address.as_deref(),
+                ua: context.user_agent_raw.as_deref(),
             })),
         };
         let audit_request = CreateAuditEvent {

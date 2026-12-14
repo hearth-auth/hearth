@@ -71,16 +71,23 @@ pub async fn send_test_ping(url: String, secret: Option<String>, now: Timestamp)
         .unwrap_or((false, "Delivery task panicked".to_string()))
 }
 
+#[derive(serde::Serialize)]
+struct PingPayload {
+    event: &'static str,
+    realm_id: Option<String>,
+    timestamp: i64,
+}
+
 fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) {
     if let Err(e) = super::ssrf::check_webhook_url(url) {
         return (false, format!("Blocked: {e}"));
     }
 
-    let payload = serde_json::json!({
-        "event": "ping",
-        "realm_id": null,
-        "timestamp": now.as_micros(),
-    });
+    let payload = PingPayload {
+        event: "ping",
+        realm_id: None,
+        timestamp: now.as_micros(),
+    };
     let payload_bytes = match serde_json::to_vec(&payload) {
         Ok(b) => b,
         Err(e) => return (false, format!("Failed to build payload: {e}")),

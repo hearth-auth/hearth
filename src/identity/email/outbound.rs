@@ -1,5 +1,5 @@
 use crate::abuse::runtime::{AbuseGuards, OutboundVerdict};
-use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
+use crate::audit::{AuditAction, AuditEngine, AuditMetadata, CreateAuditEvent};
 use crate::core::RealmId;
 
 pub struct OutboundCheck {
@@ -32,6 +32,13 @@ impl EmailFlow {
             Self::PasswordEmail => "password_email",
         }
     }
+}
+
+#[derive(serde::Serialize)]
+struct OutboundGuardHit {
+    guard: &'static str,
+    flow: &'static str,
+    sent: bool,
 }
 
 pub(crate) fn admit(
@@ -69,10 +76,10 @@ pub(crate) fn admit(
                 action: AuditAction::AbuseDetected,
                 resource_type: "email".to_string(),
                 resource_id: flow.as_str().to_string(),
-                metadata: Some(serde_json::json!({
-                    "guard": guard,
-                    "flow": flow.as_str(),
-                    "sent": sent,
+                metadata: Some(AuditMetadata::of(&OutboundGuardHit {
+                    guard,
+                    flow: flow.as_str(),
+                    sent,
                 })),
             },
         );

@@ -185,7 +185,9 @@ fn audit_app_event(
         action,
         resource_type: "client".to_string(),
         resource_id: client_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "via": "ui" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "via": "ui" }),
+        )),
     }) {
         tracing::warn!(error = %e, "app admin audit append failed");
     }

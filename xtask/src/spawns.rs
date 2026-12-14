@@ -79,6 +79,24 @@ pub fn scan_names(source: &str, names: &[&str]) -> Scan {
     }
 }
 
+pub fn scan_with(
+    source: &str,
+    find: impl Fn(&[(TokenKind, &str)], usize) -> Option<(String, usize)>,
+) -> Scan {
+    let code = Code::new(source);
+    let (whole_file, tests) = code.test_items();
+    let test_modules = code.test_modules(whole_file, &tests);
+    let findings = if whole_file {
+        Vec::new()
+    } else {
+        code.found_by(&tests, find)
+    };
+    Scan {
+        findings,
+        test_modules,
+    }
+}
+
 pub fn listed(path: &str, entries: &[&str]) -> bool {
     entries.iter().any(|entry| {
         let entry = entry.trim_end_matches('/');
@@ -314,6 +332,33 @@ impl<'a> Code<'a> {
                 }
             }
             index = next;
+        }
+        findings
+    }
+
+    fn found_by(
+        &self,
+        tests: &[Range<usize>],
+        find: impl Fn(&[(TokenKind, &str)], usize) -> Option<(String, usize)>,
+    ) -> Vec<Finding> {
+        let tokens: Vec<(TokenKind, &str)> = self.tokens.iter().map(|t| (t.kind, t.text)).collect();
+        let mut findings: Vec<Finding> = Vec::new();
+        let mut index = 0;
+        while index < tokens.len() {
+            if let Some(item) = tests.iter().find(|item| item.contains(&index)) {
+                index = item.end;
+                continue;
+            }
+            match find(&tokens, index) {
+                Some((form, next)) => {
+                    let line = self.line(index);
+                    if findings.last().is_none_or(|last| last.line != line) {
+                        findings.push(Finding { line, form });
+                    }
+                    index = next.max(index + 1);
+                }
+                None => index += 1,
+            }
         }
         findings
     }

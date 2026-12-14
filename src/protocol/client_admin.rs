@@ -38,10 +38,10 @@ pub(crate) async fn regenerate_client_secret(
             action: AuditAction::ClientUpdated,
             resource_type: "client".to_string(),
             resource_id: client_id.as_uuid().to_string(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                 "via": via,
                 "change": "client_secret_regenerated",
-            })),
+            }))),
         },
     );
     let mut record = pb::OAuthClient::from(&client);

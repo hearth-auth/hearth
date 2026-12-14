@@ -108,11 +108,11 @@ fn audit_permission_change(
         action,
         resource_type: "user".to_string(),
         resource_id: target.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "via": "api",
             "permission": permission,
             "scope": scope,
-        })),
+        }))),
     }) {
         tracing::warn!(error = %e, "permission change audit append failed");
     }

@@ -266,7 +266,9 @@ fn audit_realm_event(
         action,
         resource_type: "realm".to_string(),
         resource_id: realm_id.as_uuid().to_string(),
-        metadata: Some(serde_json::json!({ "via": "ui" })),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "via": "ui" }),
+        )),
     }) {
         tracing::warn!(error = %e, "realm admin audit append failed");
     }
@@ -1160,10 +1162,10 @@ pub async fn admin_audit_export(
             action: crate::audit::AuditAction::RealmExportWatermarked,
             resource_type: "export".to_string(),
             resource_id: export_id.clone(),
-            metadata: Some(serde_json::json!({
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                 "export_id": export_id,
                 "export_type": "audit",
-            })),
+            }))),
         },
     );
 
@@ -1330,10 +1332,10 @@ pub async fn admin_api_audit_prune(
         action: crate::audit::AuditAction::AuditLogPruned,
         resource_type: "audit_log".to_string(),
         resource_id: target.id().as_uuid().to_string(),
-        metadata: Some(serde_json::json!({
+        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
             "cutoff_micros": cutoff.as_micros(),
             "retention_days": config.retention_days,
-        })),
+        }))),
     };
     if let Err(e) = state.audit.append(&prune_event) {
         tracing::warn!(error = %e, "audit prune: failed to record prune event");

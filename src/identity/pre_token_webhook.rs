@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
+
+use crate::core::CustomClaims;
 
 pub const RESERVED_CLAIM_KEYS: &[&str] = &[
     "sub",
@@ -65,13 +66,13 @@ pub struct ExistingClaims {
     pub groups: Vec<String>,
     pub permissions: Vec<String>,
     #[serde(default)]
-    pub custom: BTreeMap<String, serde_json::Value>,
+    pub custom: CustomClaims,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PreTokenWebhookResponse {
     #[serde(default)]
-    pub extra_claims: BTreeMap<String, serde_json::Value>,
+    pub extra_claims: CustomClaims,
 }
 
 pub trait PreTokenWebhookTransport: Send + Sync {
@@ -179,7 +180,7 @@ impl PreTokenWebhookClient {
         timeout_ms: u64,
         hmac_secret: Option<&str>,
         request: &PreTokenWebhookRequest,
-    ) -> Result<BTreeMap<String, serde_json::Value>, PreTokenWebhookError> {
+    ) -> Result<CustomClaims, PreTokenWebhookError> {
         let body = serde_json::to_vec(request).map_err(|e| PreTokenWebhookError::ParseError {
             reason: format!("failed to serialize request: {e}"),
         })?;
@@ -199,94 +200,106 @@ impl PreTokenWebhookClient {
             .transport
             .fire(url, timeout_ms, &body, hmac_sig.as_deref())?;
 
-        let safe_claims: BTreeMap<String, serde_json::Value> = resp
-            .extra_claims
-            .into_iter()
-            .filter(|(key, _)| {
-                let reserved = RESERVED_CLAIM_KEYS.contains(&key.as_str());
-                if reserved {
-                    warn!(
-                        claim_key = %key,
-                        "pre-token webhook attempted to override reserved JWT claim; dropping"
-                    );
-                }
-                !reserved
-            })
-            .collect();
+        let mut safe_claims = resp.extra_claims;
+        safe_claims.retain(|key| {
+            let reserved = RESERVED_CLAIM_KEYS.contains(&key);
+            if reserved {
+                warn!(
+                    claim_key = %key,
+                    "pre-token webhook attempted to override reserved JWT claim; dropping"
+                );
+            }
+            !reserved
+        });
 
         Ok(safe_claims)
     }
 }
 
-pub fn merge_extra_claims(
-    mut base: BTreeMap<String, serde_json::Value>,
-    extra: BTreeMap<String, serde_json::Value>,
-) -> BTreeMap<String, serde_json::Value> {
-    for (key, value) in extra {
-        if !RESERVED_CLAIM_KEYS.contains(&key.as_str()) {
-            base.insert(key, value);
-        }
-    }
+pub fn merge_extra_claims(mut base: CustomClaims, mut extra: CustomClaims) -> CustomClaims {
+    extra.retain(|key| !RESERVED_CLAIM_KEYS.contains(&key));
+    base.extend(extra);
     base
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn claims(value: serde_json::Value) -> CustomClaims {
+        serde_json::from_value(value).expect("claims object")
+    }
+
+    fn json_of(claims: &CustomClaims) -> serde_json::Value {
+        serde_json::to_value(claims).expect("serialize")
+    }
 
     #[test]
     fn merge_extra_claims_adds_non_reserved() {
-        let base = BTreeMap::new();
-        let mut extra = BTreeMap::new();
-        extra.insert("tenant_id".to_string(), serde_json::json!("acme"));
-        extra.insert("tier".to_string(), serde_json::json!("pro"));
-
-        let merged = merge_extra_claims(base, extra);
-        assert_eq!(merged["tenant_id"], serde_json::json!("acme"));
-        assert_eq!(merged["tier"], serde_json::json!("pro"));
+        let merged = merge_extra_claims(
+            CustomClaims::new(),
+            claims(json!({"tenant_id": "acme", "tier": "pro"})),
+        );
+        assert_eq!(
+            json_of(&merged),
+            json!({"tenant_id": "acme", "tier": "pro"})
+        );
     }
 
     #[test]
     fn merge_extra_claims_drops_reserved_sub() {
-        let base = BTreeMap::new();
-        let mut extra = BTreeMap::new();
-        extra.insert("sub".to_string(), serde_json::json!("evil"));
-        extra.insert("legitimate".to_string(), serde_json::json!(true));
-
-        let merged = merge_extra_claims(base, extra);
-        assert!(!merged.contains_key("sub"), "sub must not be overridable");
-        assert_eq!(merged["legitimate"], serde_json::json!(true));
+        let merged = merge_extra_claims(
+            CustomClaims::new(),
+            claims(json!({"sub": "evil", "legitimate": true})),
+        );
+        assert!(!merged.contains("sub"), "sub must not be overridable");
+        assert_eq!(json_of(&merged), json!({"legitimate": true}));
     }
 
     #[test]
     fn merge_extra_claims_drops_all_reserved_keys() {
-        let base = BTreeMap::new();
-        let mut extra = BTreeMap::new();
+        let mut extra = serde_json::Map::new();
         for key in RESERVED_CLAIM_KEYS {
-            extra.insert((*key).to_string(), serde_json::json!("injected"));
+            extra.insert((*key).to_string(), json!("injected"));
         }
-        extra.insert("custom_ok".to_string(), serde_json::json!(42));
+        extra.insert("custom_ok".to_string(), json!(42));
 
-        let merged = merge_extra_claims(base, extra);
+        let merged = merge_extra_claims(CustomClaims::new(), claims(extra.into()));
         for key in RESERVED_CLAIM_KEYS {
             assert!(
-                !merged.contains_key(*key),
+                !merged.contains(key),
                 "reserved key '{key}' should have been dropped"
             );
         }
-        assert_eq!(merged["custom_ok"], serde_json::json!(42));
+        assert_eq!(json_of(&merged), json!({"custom_ok": 42}));
     }
 
     #[test]
     fn merge_extra_claims_does_not_overwrite_existing_base_claims() {
-        let mut base = BTreeMap::new();
-        base.insert("existing".to_string(), serde_json::json!("original"));
-        let mut extra = BTreeMap::new();
-        extra.insert("existing".to_string(), serde_json::json!("overwrite"));
-        extra.insert("new".to_string(), serde_json::json!("value"));
+        let merged = merge_extra_claims(
+            claims(json!({"existing": "original"})),
+            claims(json!({"existing": "overwrite", "new": "value"})),
+        );
+        assert_eq!(
+            json_of(&merged),
+            json!({"existing": "overwrite", "new": "value"})
+        );
+    }
 
-        let merged = merge_extra_claims(base, extra);
-        assert_eq!(merged["existing"], serde_json::json!("overwrite"));
-        assert_eq!(merged["new"], serde_json::json!("value"));
+    #[test]
+    fn a_webhook_response_carries_extra_claims_of_any_json_shape() {
+        let response: PreTokenWebhookResponse = serde_json::from_str(
+            r#"{"extra_claims":{"tier":"pro","limits":{"max":3},"tags":["a"]}}"#,
+        )
+        .expect("parse");
+        assert_eq!(response.extra_claims.text("tier"), Some("pro"));
+        assert_eq!(
+            json_of(&response.extra_claims),
+            json!({"tier": "pro", "limits": {"max": 3}, "tags": ["a"]})
+        );
+        assert!(
+            serde_json::from_str::<PreTokenWebhookResponse>(r#"{"extra_claims":[1]}"#).is_err()
+        );
     }
 }
