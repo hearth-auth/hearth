@@ -9,7 +9,7 @@ use crate::identity::types::{
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation, IdentityEngine};
 
-use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
+use super::{user_search, EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn check_user_creation(
@@ -709,5 +709,118 @@ impl EmbeddedIdentityEngine {
             }
         }
         Ok(())
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn provision_federated_user_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        email_verified: bool,
+    ) -> Result<User, IdentityError> {
+        self.check_user_creation(realm_id, "provision_federated_user")?;
+        let status = if email_verified {
+            self.config.default_status
+        } else {
+            UserStatus::PendingVerification
+        };
+        self.create_user_record(realm_id, request, status, email_verified, None)
+    }
+
+    pub(super) fn create_user_attributed_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        audit_ctx: &AuditContext,
+    ) -> Result<User, IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "create_user_attributed",
+            });
+        }
+        self.require_active_realm(realm_id)?;
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(quotas) = &realm.config().quotas {
+                if let Some(max) = quotas.max_users {
+                    let prefix = keys::user_id_scan_prefix();
+                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
+                }
+            }
+        }
+        self.create_user_with_status(
+            realm_id,
+            request,
+            self.config.default_status,
+            Some(audit_ctx),
+        )
+    }
+
+    pub(super) fn list_users_inner(
+        &self,
+        realm_id: &RealmId,
+        page: &crate::core::PageRequest,
+    ) -> Result<crate::core::PagedResult<User>, IdentityError> {
+        let prefix = keys::user_id_scan_prefix();
+        let walk_cap = page.offset.saturating_add(u64::from(page.limit)).max(1);
+        let (entries, _) = self
+            .storage
+            .scan_prefix_paged(realm_id, &prefix, page.offset, page.limit, walk_cap)
+            .map_err(Self::storage_err)?;
+        let total = self
+            .storage
+            .count_prefix(realm_id, &prefix, 0)
+            .map_err(Self::storage_err)?;
+
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let user: User = Self::deserialize_user(&entry.value)?;
+            items.push(user);
+        }
+
+        Ok(crate::core::PagedResult::new(
+            items,
+            total,
+            page.offset,
+            page.limit,
+        ))
+    }
+
+    pub(super) fn search_users_inner(
+        &self,
+        realm_id: &RealmId,
+        query: &str,
+        page: &crate::core::PageRequest,
+        sort_field: Option<crate::identity::search::UserSortField>,
+        sort_dir: crate::identity::search::SortDir,
+    ) -> Result<crate::core::PagedResult<User>, IdentityError> {
+        use crate::identity::search::{SortDir, UserSortField};
+
+        let (field, dir) = match sort_field {
+            Some(field) => (field, sort_dir),
+            None => (UserSortField::Email, SortDir::Asc),
+        };
+        if let Some(found) = self.search_users_indexed(
+            realm_id,
+            query,
+            page,
+            field,
+            dir,
+            user_search::IN_MEMORY_SORT_MAX,
+        )? {
+            return Ok(found);
+        }
+
+        let items = self.sorted_user_page(realm_id, field, dir, page)?;
+        let total = self
+            .storage
+            .count_prefix(realm_id, &keys::user_id_scan_prefix(), 0)
+            .map_err(Self::storage_err)?;
+        Ok(crate::core::PagedResult::new(
+            items,
+            total,
+            page.offset,
+            page.limit,
+        ))
     }
 }

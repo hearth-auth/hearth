@@ -1,10 +1,12 @@
-use crate::core::{RealmId, UserId};
+use crate::audit::AuditAction;
+use crate::core::{RealmId, Timestamp, UserId};
+use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link::{
     self, PasswordLinkPurpose, StoredPasswordReset, PASSWORD_RESET_EXPIRY_MICROS,
     SET_PASSWORD_EXPIRY_MICROS,
 };
-use crate::identity::{keys, IdentityEngine};
+use crate::identity::{keys, validation, IdentityEngine};
 
 use super::{AttemptTracker, EmbeddedIdentityEngine, PasswordResetWatermark, RateTrackerBlob};
 
@@ -183,5 +185,201 @@ impl EmbeddedIdentityEngine {
         }
         let age = self.clock.now().as_micros() - stored.created_at_micros;
         Ok(age <= self.password_link_ttl_micros(realm_id, stored.purpose))
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn request_password_reset_inner(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<Option<String>, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let normalized = validation::validate_email(email)?;
+
+        self.check_password_reset_rate_limit(realm_id, &normalized)?;
+
+        let Some(user) = self.get_user_by_email(realm_id, &normalized)? else {
+            self.record_password_reset_request(realm_id, &normalized);
+            return Ok(None);
+        };
+
+        let token =
+            self.issue_password_link(realm_id, user.id(), &normalized, PasswordLinkPurpose::Reset)?;
+
+        Ok(Some(token))
+    }
+
+    pub(super) fn request_password_email_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<crate::identity::PasswordEmail, IdentityError> {
+        use crate::identity::{PasswordEmail, PasswordEmailKind};
+
+        self.require_active_realm(realm_id)?;
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        self.check_allowed_auth_method(realm_id, "password")?;
+        let normalized = validation::validate_email(user.email())?;
+        self.check_password_reset_rate_limit(realm_id, &normalized)?;
+
+        let has_password = self
+            .storage
+            .get(realm_id, &keys::encode_credential_key(user_id))
+            .map_err(Self::storage_err)?
+            .is_some();
+        let (kind, purpose) = if has_password {
+            (PasswordEmailKind::Reset, PasswordLinkPurpose::Reset)
+        } else {
+            (PasswordEmailKind::Setup, PasswordLinkPurpose::Setup)
+        };
+        let token = self.issue_password_link(realm_id, user_id, &normalized, purpose)?;
+        Ok(PasswordEmail {
+            kind,
+            email: user.email().to_string(),
+            token,
+        })
+    }
+
+    pub(super) fn password_link_kind_inner(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Option<crate::identity::PasswordEmailKind>, IdentityError> {
+        use crate::identity::PasswordEmailKind;
+
+        let key = keys::encode_password_reset_token(&Self::sha256_hex(token.as_bytes()));
+        let Some(bytes) = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(None);
+        };
+        let stored: StoredPasswordReset =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        if !self.password_link_is_live(realm_id, &stored)? {
+            return Ok(None);
+        }
+        Ok(Some(match stored.purpose {
+            PasswordLinkPurpose::Reset => PasswordEmailKind::Reset,
+            PasswordLinkPurpose::Setup => PasswordEmailKind::Setup,
+        }))
+    }
+
+    pub(super) fn reset_password_with_token_inner(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        new_password: &CleartextPassword,
+    ) -> Result<UserId, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let token_hash = Self::sha256_hex(token.as_bytes());
+        let key = keys::encode_password_reset_token(&token_hash);
+
+        let lock = self.token_redemption_lock(&token_hash);
+        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+
+        let bytes = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::PasswordResetTokenInvalid)?;
+
+        let mut stored: StoredPasswordReset =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        if stored.used {
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+
+        let uuid =
+            uuid::Uuid::parse_str(&stored.user_id).map_err(|e| IdentityError::Serialization {
+                reason: format!("invalid stored user_id: {e}"),
+            })?;
+        let user_id = UserId::new(uuid);
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)? {
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+
+        let current_email = self
+            .get_user(realm_id, &user_id)?
+            .ok_or(IdentityError::PasswordResetTokenInvalid)?
+            .email()
+            .to_string();
+        if !current_email.eq_ignore_ascii_case(&stored.email) {
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+
+        let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose);
+        let now = self.clock.now().as_micros();
+        if now - stored.created_at_micros > expiry_micros {
+            self.storage
+                .delete(realm_id, &key)
+                .map_err(Self::storage_err)?;
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+
+        let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
+
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_password_reset(&token_hash),
+            Timestamp::from_micros(stored.created_at_micros.saturating_add(expiry_micros)),
+        )? {
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+        self.store_vetted_password(realm_id, &user_id, new_password, history_depth)?;
+
+        stored.used = true;
+        let updated_bytes =
+            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+
+        {
+            let mut offset = 0u64;
+            let batch = crate::core::MAX_PAGE_LIMIT;
+            loop {
+                let page = self.list_sessions_by_user(
+                    realm_id,
+                    &user_id,
+                    &crate::core::PageRequest::new(offset, batch),
+                )?;
+                let n = page.items.len() as u64;
+                for session in &page.items {
+                    if let Err(e) = self.revoke_session(realm_id, session.id()) {
+                        tracing::warn!(
+                            session_id = %session.id(),
+                            error = %e,
+                            "reset_password: failed to revoke session"
+                        );
+                    }
+                }
+                if n == 0 || offset + n >= page.total {
+                    break;
+                }
+                offset += n;
+            }
+        }
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialChanged,
+            "credential",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(user_id)
     }
 }

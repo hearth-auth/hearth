@@ -1,12 +1,12 @@
 use secrecy::ExposeSecret;
 
 use crate::audit::AuditAction;
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::{keys, validation, IdentityEngine};
 
-use super::{AuditGap, EmbeddedIdentityEngine};
+use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn refuse_breached_password(
@@ -285,5 +285,180 @@ pub(super) fn classify_phc_algorithm(
         Some(PasswordAlgorithm::Pbkdf2Sha256)
     } else {
         None
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn login_lockout_remaining_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Option<std::time::Duration> {
+        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
+        let trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let tracker = trackers.get(&Self::tracker_key(realm_id, user_id))?;
+        remaining_lockout(
+            tracker,
+            max_attempts,
+            lockout_micros,
+            self.clock.now().as_micros(),
+        )
+    }
+
+    pub(super) fn verify_password_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<bool, IdentityError> {
+        self.check_allowed_auth_method(realm_id, "password")?;
+
+        if let Err(locked) = self.check_rate_limit(realm_id, user_id) {
+            self.dummy_verify_for_realm(realm_id, password);
+            return Err(locked);
+        }
+
+        let user = self.get_user(realm_id, user_id)?;
+        if user.is_none() {
+            self.dummy_verify_for_realm(realm_id, password);
+            let count = self.record_failed_attempt(realm_id, user_id);
+            self.emit_login_failed_audit(realm_id, user_id, count);
+            return Err(IdentityError::InvalidCredential {
+                reason: "verification failed".to_string(),
+            });
+        }
+
+        let cred_key = keys::encode_credential_key(user_id);
+        let cred_bytes = self
+            .storage
+            .get(realm_id, &cred_key)
+            .map_err(Self::storage_err)?;
+
+        let Some(cred_bytes) = cred_bytes else {
+            self.dummy_verify_for_realm(realm_id, password);
+            let count = self.record_failed_attempt(realm_id, user_id);
+            self.emit_login_failed_audit(realm_id, user_id, count);
+            return Err(IdentityError::InvalidCredential {
+                reason: "verification failed".to_string(),
+            });
+        };
+
+        let cred = Self::deserialize_credential(&cred_bytes)?;
+        let credential_cfg = self.credential_config_for_realm(realm_id)?;
+        let (matches, needs_pepper_rehash) =
+            credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
+
+        if matches {
+            self.clear_attempts(realm_id, user_id);
+
+            let max_age_days = self
+                .password_policy_for_realm(realm_id)?
+                .and_then(|p| p.max_age_days);
+            if let Some(days) = max_age_days {
+                let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
+                let now = self.clock.now().as_micros();
+                if now - cred.created_at > max_age_micros {
+                    return Err(IdentityError::PasswordExpired);
+                }
+            }
+
+            let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
+            let needs_param_rehash = !needs_algo_upgrade
+                && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
+
+            if needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash {
+                let now = self.clock.now().as_micros();
+                let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
+                upgraded.created_at = cred.created_at;
+                let upgraded_bytes = Self::serialize_credential(&upgraded)?;
+                self.storage
+                    .put(realm_id, &cred_key, &upgraded_bytes)
+                    .map_err(Self::storage_err)?;
+            }
+        } else {
+            let count = self.record_failed_attempt(realm_id, user_id);
+            self.emit_login_failed_audit(realm_id, user_id, count);
+        }
+
+        Ok(matches)
+    }
+
+    pub(super) fn has_password_credential_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        if self
+            .check_allowed_auth_method(realm_id, "password")
+            .is_err()
+        {
+            return Ok(false);
+        }
+        let cred_key = keys::encode_credential_key(user_id);
+        Ok(self
+            .storage
+            .get(realm_id, &cred_key)
+            .map_err(Self::storage_err)?
+            .is_some())
+    }
+
+    pub(super) fn change_password_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        old_password: &CleartextPassword,
+        new_password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        let matches = self.verify_password(realm_id, user_id, old_password)?;
+        if !matches {
+            return Err(IdentityError::InvalidCredential {
+                reason: "old password does not match".to_string(),
+            });
+        }
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialChanged,
+            "credential",
+            &user_id.as_uuid().to_string(),
+        )?;
+        self.set_password(realm_id, user_id, new_password)?;
+        let retention = self.sv_retention_secs(realm_id);
+        if let Err(e) = self.bump_user_sv_inner(realm_id, user_id, retention) {
+            tracing::warn!(realm=%realm_id, user=%user_id.as_uuid(), error=%e, "sv bump on password change failed");
+        }
+        Ok(())
+    }
+
+    pub(super) fn complete_required_password_update_inner(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        ra_session_token: &str,
+        ra_expires_at: Timestamp,
+        current_password: &CleartextPassword,
+        new_password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        use sha2::Digest as _;
+        let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
+        let marker = keys::encode_consumed_ra_password(&token_hash);
+        let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
+        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
+            return Err(IdentityError::InvalidToken);
+        }
+        let result = match self.change_password(realm_id, user_id, current_password, new_password) {
+            Err(IdentityError::CredentialNotFound) => {
+                self.set_password(realm_id, user_id, new_password)
+            }
+            other => other,
+        };
+        if result.is_err() {
+            if let Err(e) = self.storage.delete(realm_id, &marker) {
+                tracing::warn!(error = %e, "failed to release a refused UPDATE_PASSWORD claim");
+            }
+        }
+        result
     }
 }
