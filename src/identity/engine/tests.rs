@@ -1,7 +1,16 @@
 use super::*;
 use crate::audit::EmbeddedAuditEngine;
 use crate::core::{FakeClock, Timestamp};
+use crate::identity::federation::saml::SamlError;
 use crate::identity::hibp::{HibpError, HibpTransport};
+use crate::identity::magic_link::StoredMagicLink;
+use crate::identity::oidc::{
+    AuthorizationRequest, CodeChallengeMethod, RegisterClientRequest, TokenExchangeRequest,
+};
+use crate::identity::types::{
+    CreateRealmRequest, DemoSeedSpec, OrganizationRole, RegisterUserRequest,
+    RetiringSigningKeyExport, UpdateOrganizationRequest,
+};
 use crate::identity::RealmConfig;
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
