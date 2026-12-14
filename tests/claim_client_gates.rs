@@ -3,9 +3,9 @@
 mod common;
 
 use base64::Engine as _;
+use hearth::config::reconcile::deterministic_client_id;
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
-use hearth::identity::reconcile::deterministic_client_id;
 use hearth::identity::{
     AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
     CreateUserRequest, RealmConfig, RegisterClientRequest, TokenExchangeRequest,

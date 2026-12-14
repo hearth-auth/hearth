@@ -2,9 +2,9 @@
 
 mod common;
 
+use hearth::config::reconcile::reconcile_realms;
 use hearth::config::Config;
 use hearth::core::{ClientId, RealmId};
-use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::{
     ClientTrustLevel, CreateUserRequest, RegisterClientRequest, Rfc8693Request, SessionContext,
     TokenIntrospectionRequest, TokenIssuanceContext,

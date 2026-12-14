@@ -247,7 +247,7 @@ fn a_client_slug_defaults_to_its_yaml_key() {
         .expect("gate");
     assert_eq!(
         gate,
-        vec![hearth::identity::reconcile::deterministic_client_id(
+        vec![hearth::config::reconcile::deterministic_client_id(
             "acme",
             "customer-portal"
         )],

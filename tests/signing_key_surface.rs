@@ -5,11 +5,11 @@ mod common;
 use std::sync::Arc;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
+use hearth::config::reconcile::apply_diff;
 use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
 use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::key_encryption::StorageKek;
-use hearth::identity::reconcile::apply_diff;
 use hearth::identity::{
     CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
     RealmConfig,
@@ -206,8 +206,8 @@ async fn config_driven_rotation_emits_an_audit_event() {
 #[test]
 fn config_driven_rotation_grace_covers_the_refresh_token_lifetime() {
     let config = hearth::config::Config::default();
-    let grace = hearth::identity::reconcile::config_rotation_grace_secs(&config);
-    let refresh_ttl = hearth::identity::reconcile::config_refresh_ttl_secs(&config);
+    let grace = hearth::config::reconcile::config_rotation_grace_secs(&config);
+    let refresh_ttl = hearth::config::reconcile::config_refresh_ttl_secs(&config);
 
     assert!(
         grace >= refresh_ttl,
@@ -220,7 +220,7 @@ fn an_explicit_rotation_grace_is_honoured_verbatim() {
     let mut config = hearth::config::Config::default();
     config.token.signing_key_rotation_grace_period = Some("1h".to_string());
     assert_eq!(
-        hearth::identity::reconcile::config_rotation_grace_secs(&config),
+        hearth::config::reconcile::config_rotation_grace_secs(&config),
         3_600
     );
 }

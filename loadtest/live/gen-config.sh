@@ -231,7 +231,7 @@ EOF
 } > "$out/server/hearth.yaml"
 
 # Client IDs of YAML-declared applications: UUID v5 of "<realm>/<key>" in
-# Hearth's application namespace (src/identity/reconcile.rs, APP_NAMESPACE).
+# Hearth's application namespace (src/config/reconcile.rs, APP_NAMESPACE).
 # $1: the client key; $2: the realm (default: realm 1).
 client_id() {
   python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("8b074e8c-3e6a-5a8e-961d-8f2baae71bf4"), sys.argv[1]))' "${2:-$realm}/$1"

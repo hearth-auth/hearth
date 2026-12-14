@@ -147,7 +147,7 @@ cargo run --release -- serve --dev \
 Log lines to look for:
 
 ```
-INFO hearth::identity::reconcile: reconciled federation connector realm="demo" idp="upstream"
+INFO hearth::config::reconcile: reconciled federation connector realm="demo" idp="upstream"
 INFO hearth::protocol::http: HTTP server listening local_addr=127.0.0.1:8420
 ```
 

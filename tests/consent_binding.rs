@@ -5,9 +5,9 @@ mod common;
 use std::collections::BTreeSet;
 
 use hearth::audit::{Actor, AuditAction, AuditQuery};
+use hearth::config::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::config::Config;
 use hearth::core::{ClientId, OrganizationId, RealmId, Uri, UserId};
-use hearth::identity::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, ConsentGrant, ConsentKey, ConsentState,
     ConsentSurface, CreateOrganizationRequest, CreateUserRequest, IdentityError, OrganizationRole,

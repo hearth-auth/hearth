@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{Config, RealmYamlConfig};
 use hearth::core::RealmId;
-use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::{CreateUserRequest, RealmStatus, SessionContext, UpdateRealmRequest};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};

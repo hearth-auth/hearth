@@ -7,10 +7,10 @@ mod poll;
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
+use hearth::config::reconcile::{apply_diff, save_snapshot};
 use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
 use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
-use hearth::identity::reconcile::{apply_diff, save_snapshot};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
     IdentityConfig, IdentityEngine, RealmConfig, RealmStatus, SessionContext, UpdateRealmRequest,
@@ -239,7 +239,7 @@ async fn snapshot_rotate_flag_cleared_after_apply_diff() {
     let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
     save_snapshot(harness.storage(), &snap).unwrap();
 
-    let saved_snap = hearth::identity::reconcile::load_snapshot(harness.storage())
+    let saved_snap = hearth::config::reconcile::load_snapshot(harness.storage())
         .unwrap()
         .unwrap();
     let diffs2 = compute_diff(&saved_snap, &config);

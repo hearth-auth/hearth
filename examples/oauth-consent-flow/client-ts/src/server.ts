@@ -58,7 +58,7 @@ const REDIRECT_URI = `${CLIENT_BASE_URL}/callback`;
 /**
  * Namespace UUID used by Hearth's YAML reconciler to derive deterministic
  * OAuth client IDs from `(realm_name, app_key)`. Must match the constant
- * in `src/identity/reconcile.rs::APP_NAMESPACE` — that file is the spec.
+ * in `src/config/reconcile.rs::APP_NAMESPACE` — that file is the spec.
  */
 const HEARTH_APP_NAMESPACE = "8b074e8c-3e6a-5a8e-961d-8f2baae71bf4";
 

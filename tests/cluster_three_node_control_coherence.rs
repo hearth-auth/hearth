@@ -1451,7 +1451,7 @@ async fn a_cluster_seeded_from_one_offline_restored_directory_serves_it_on_every
         ..hearth::config::Config::default()
     };
     let leader = cluster.leader();
-    hearth::identity::reconcile::reconcile_realms(
+    hearth::config::reconcile::reconcile_realms(
         leader.identity.as_ref(),
         leader.rbac.as_ref(),
         &config,

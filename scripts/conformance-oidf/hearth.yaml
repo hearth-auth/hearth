@@ -37,7 +37,7 @@ realms:
         mode: open
     applications:
       # The Basic OP plan uses two static clients. Their client IDs are
-      # derived from "<realm>/<slug>" (src/identity/reconcile.rs,
+      # derived from "<realm>/<slug>" (src/config/reconcile.rs,
       # deterministic_client_id); plans/basic.json names them.
       oidf-client:
         name: "OIDF conformance client 1"

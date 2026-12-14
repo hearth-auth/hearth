@@ -6,9 +6,9 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditQuery};
+use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{Config, RealmYamlConfig};
 use hearth::core::{RealmId, UserId};
-use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, IdentityError, RealmStatus, SessionContext,
     UpdateRealmRequest,
