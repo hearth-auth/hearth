@@ -3,6 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use hearth::audit::AuditRetentionConfig;
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, IdentityError, RealmConfig,
     RealmQuotaConfig, RegisterClientRequest, SessionContext, User,
@@ -802,9 +803,8 @@ fn a24_the_user_quota_counts_keys_without_reading_values() {
         audit,
     )
     .expect("identity engine");
-    let realm = hearth::identity::IdentityEngine::create_realm(
-        &identity,
-        &CreateRealmRequest {
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
             name: "quota-keys".to_string(),
             config: Some(RealmConfig {
                 quotas: Some(RealmQuotaConfig {
@@ -813,15 +813,13 @@ fn a24_the_user_quota_counts_keys_without_reading_values() {
                 }),
                 ..RealmConfig::default()
             }),
-        },
-    )
-    .expect("create realm")
-    .id()
-    .clone();
+        })
+        .expect("create realm")
+        .id()
+        .clone();
 
     let create = |n: u32| {
-        hearth::identity::IdentityEngine::create_user(
-            &identity,
+        identity.create_user(
             &realm,
             &CreateUserRequest {
                 email: unique_email(&format!("k{n}")),

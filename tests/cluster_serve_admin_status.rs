@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
 };
@@ -179,15 +180,13 @@ fn seed_operator(data_dir: &Path) {
         .get_role_by_name(&sys, "realm.admin")
         .expect("look up realm.admin")
         .expect("realm.admin seeded");
-    let user = hearth::identity::IdentityEngine::create_admin_user(
-        &identity,
-        &CreateUserRequest {
+    let user = identity
+        .create_admin_user(&CreateUserRequest {
             email: OPERATOR.into(),
             display_name: "Operator".into(),
             ..Default::default()
-        },
-    )
-    .expect("operator account");
+        })
+        .expect("operator account");
     rbac.assign_role(
         &sys,
         &AssignRoleRequest {

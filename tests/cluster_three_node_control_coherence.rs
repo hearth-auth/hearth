@@ -12,10 +12,11 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults};
 use hearth::config::{ClusterConfig, PeerConfig};
 use hearth::core::{Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RealmStatus,
-    SessionContext, UpdateRealmRequest,
+    EmbeddedIdentityEngine, IdentityConfig, RealmConfig, RealmStatus, SessionContext,
+    UpdateRealmRequest,
 };
 use hearth::rbac::{
     AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, RbacEngine, RoleId,

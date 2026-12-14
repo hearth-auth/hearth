@@ -8,9 +8,10 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, SessionContext,
+    IdentityConfig, SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -89,7 +90,7 @@ fn setup_admin(rig: &Rig) -> (RealmId, String) {
         )
         .expect("create admin");
 
-    use hearth::identity::IdentityEngine;
+    use hearth::identity::prelude::*;
     rig.authz.seed_realm(realm.id()).expect("seed");
     let admin_role = rig
         .authz

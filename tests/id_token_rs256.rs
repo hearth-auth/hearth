@@ -12,11 +12,12 @@ use base64::Engine as _;
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::core::{ClientId, Clock, FakeClock, RealmId, SessionId, Timestamp};
 use hearth::identity::oidc::RpLogoutRequest;
+use hearth::identity::prelude::*;
 use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, CreateRealmRequest, CreateUserRequest,
     CredentialConfig, DcrPolicy, EmbeddedIdentityEngine, IdTokenSigningAlg, IdentityConfig,
-    IdentityEngine, IdentityError, OidcTokenResponse, RealmConfig, RegisterClientRequest,
-    TokenExchangeRequest, TokenIntrospectionRequest, TokenRevocationRequest, UpdateClientRequest,
+    IdentityError, OidcTokenResponse, RealmConfig, RegisterClientRequest, TokenExchangeRequest,
+    TokenIntrospectionRequest, TokenRevocationRequest, UpdateClientRequest,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::EmbeddedRbacEngine;

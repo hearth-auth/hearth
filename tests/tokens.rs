@@ -488,7 +488,8 @@ async fn engine_with_fake_clock() -> (
 
 #[tokio::test]
 async fn validate_token_rejects_expired_access_token() {
-    use hearth::identity::{IdentityEngine, SessionContext};
+    use hearth::identity::prelude::*;
+    use hearth::identity::SessionContext;
 
     let (engine, clock, _tmp) = engine_with_fake_clock().await;
     let realm = make_realm(&engine);

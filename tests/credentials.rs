@@ -378,9 +378,10 @@ async fn history_depth_prevents_reuse() {
 async fn password_expiry_enforced() {
     use hearth::audit::EmbeddedAuditEngine;
     use hearth::core::{FakeClock, Timestamp};
+    use hearth::identity::prelude::*;
     use hearth::identity::{
         CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
-        IdentityEngine, PasswordPolicy, RealmConfig, RegistrationPolicy,
+        PasswordPolicy, RealmConfig, RegistrationPolicy,
     };
     use hearth::rbac::EmbeddedRbacEngine;
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
