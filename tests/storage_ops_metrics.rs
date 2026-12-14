@@ -157,7 +157,7 @@ fn the_data_dir_free_space_is_read_at_each_scrape() {
 
 #[test]
 fn the_backup_time_gauge_reads_the_markers_at_each_scrape() {
-    use hearth::backup::marker::{record_success, BackupSource};
+    use hearth::backup::marker::{record_success, BackupSource, BackupStatusCollector};
     const ONLINE: &str = "hearth_backup_last_success_timestamp_seconds{source=\"online\"}";
     const OFFLINE: &str = "hearth_backup_last_success_timestamp_seconds{source=\"offline\"}";
 
@@ -168,7 +168,9 @@ fn the_backup_time_gauge_reads_the_markers_at_each_scrape() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     metrics()
-        .export_backup_status(dir.path().to_path_buf())
+        .register(Box::new(BackupStatusCollector::new(
+            dir.path().to_path_buf(),
+        )))
         .expect("first install");
 
     let rendered = metrics().render();
@@ -187,7 +189,9 @@ fn the_backup_time_gauge_reads_the_markers_at_each_scrape() {
 
     assert!(
         metrics()
-            .export_backup_status(dir.path().to_path_buf())
+            .register(Box::new(BackupStatusCollector::new(
+                dir.path().to_path_buf()
+            )))
             .is_err(),
         "a second install must fail, not export the gauge twice"
     );
