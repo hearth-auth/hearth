@@ -548,3 +548,19 @@ fn attestation_policy_violation_has_no_source() {
     };
     assert!(err.source().is_none());
 }
+
+#[test]
+fn a_key_envelope_error_becomes_a_signing_error_with_its_reason() {
+    let err = IdentityError::from(crate::storage::kek::KeyEnvelopeError::Decryption);
+    let IdentityError::SigningError { reason } = &err else {
+        panic!("expected SigningError, got {err:?}");
+    };
+    assert_eq!(
+        reason,
+        "HKEY decryption failed — wrong key_encryption_key or corrupted WAL entry"
+    );
+    assert_eq!(
+        err.to_string(),
+        crate::storage::kek::KeyEnvelopeError::Decryption.to_string()
+    );
+}
