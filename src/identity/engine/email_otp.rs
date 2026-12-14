@@ -48,7 +48,7 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn issue_email_otp_inner(
+    pub(super) fn send_email_otp(
         &self,
         realm_id: &RealmId,
         email: &str,
@@ -112,7 +112,7 @@ impl EmbeddedIdentityEngine {
         Ok(nonce)
     }
 
-    pub(super) fn verify_email_otp_inner(
+    pub(super) fn redeem_email_otp(
         &self,
         realm_id: &RealmId,
         nonce: &str,

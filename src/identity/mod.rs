@@ -293,8 +293,6 @@ pub trait IdentityEngine:
         audit_ctx: &AuditContext,
     ) -> Result<(), IdentityError>;
 
-    fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration;
-
     fn create_session(
         &self,
         realm_id: &RealmId,
@@ -395,163 +393,6 @@ pub trait IdentityEngine:
     ) -> Result<TokenPair, IdentityError>;
 
     fn jwks(&self) -> JwksDocument;
-
-    fn enroll_totp(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<TotpEnrollment, IdentityError>;
-
-    #[cfg(feature = "dev-endpoints")]
-    fn dev_totp_secret(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Option<String>, IdentityError>;
-
-    fn verify_totp_enrollment(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        code: &str,
-    ) -> Result<(), IdentityError>;
-
-    fn verify_totp(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        code: &str,
-    ) -> Result<(), IdentityError>;
-
-    fn verify_recovery_code(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        code: &str,
-    ) -> Result<(), IdentityError>;
-
-    fn disable_mfa(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
-
-    fn mfa_enabled(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
-
-    fn has_second_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError>;
-
-    fn check_second_factor_budget(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError>;
-
-    fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId);
-
-    fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId);
-
-    fn has_passkey_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError>;
-
-    fn burn_mfa_nonce(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-        exp_secs: u64,
-    ) -> Result<(), IdentityError>;
-
-    fn is_mfa_nonce_burned(&self, realm_id: &RealmId, nonce: &str) -> Result<bool, IdentityError>;
-
-    fn redeem_mfa_nonce(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-        exp_secs: u64,
-    ) -> Result<bool, IdentityError>;
-
-    fn regenerate_recovery_codes(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<String>, IdentityError>;
-
-    fn load_pending_recovery_codes(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Option<Vec<String>>, IdentityError>;
-
-    fn load_pending_totp_secret(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Option<String>, IdentityError>;
-
-    fn start_webauthn_registration(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        options: &RegistrationOptions,
-    ) -> Result<Vec<u8>, IdentityError>;
-
-    fn complete_webauthn_registration(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_data_json: &[u8],
-        attestation_object: &[u8],
-        origin: &str,
-        discoverable: bool,
-        client_extensions: &ClientExtensionResults,
-    ) -> Result<WebAuthnCredentialInfo, IdentityError>;
-
-    fn complete_webauthn_registration_user_verified(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_data_json: &[u8],
-        attestation_object: &[u8],
-        origin: &str,
-        discoverable: bool,
-        client_extensions: &ClientExtensionResults,
-    ) -> Result<WebAuthnCredentialInfo, IdentityError>;
-
-    fn start_webauthn_authentication(
-        &self,
-        realm_id: &RealmId,
-        user_id: Option<&UserId>,
-        options: &AuthenticationOptions,
-    ) -> Result<Vec<u8>, IdentityError>;
-
-    fn complete_webauthn_authentication(
-        &self,
-        realm_id: &RealmId,
-        params: CompleteAuthenticationParams<'_>,
-    ) -> Result<WebAuthnAuthResult, IdentityError>;
-
-    fn list_webauthn_credentials(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
-
-    fn revoke_webauthn_credential(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        credential_id: &[u8],
-    ) -> Result<(), IdentityError>;
-
-    fn rename_webauthn_credential(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        credential_id: &[u8],
-        name: &str,
-    ) -> Result<(), IdentityError>;
 
     fn request_magic_link(
         &self,
@@ -993,26 +834,6 @@ pub trait IdentityEngine:
     ) -> Result<Option<std::sync::Arc<dyn IdentityEngine>>, IdentityError> {
         Ok(None)
     }
-
-    fn issue_email_otp(
-        &self,
-        realm_id: &RealmId,
-        email: &str,
-        otp_hmac_key_bytes: &[u8],
-        email_service: &email::EmailService,
-        realm_branding: Option<&email::EmailBranding>,
-        now_unix_ts: u64,
-    ) -> Result<String, IdentityError>;
-
-    fn verify_email_otp(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-        email: &str,
-        candidate_code: &str,
-        otp_hmac_key_bytes: &[u8],
-        now_unix_ts: u64,
-    ) -> Result<(), IdentityError>;
 
     fn sv_list_deltas(
         &self,

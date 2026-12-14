@@ -7,6 +7,10 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::totp::{self, RecoveryCodes, StoredMfaState, TotpEnrollment, TotpSecret};
+use crate::identity::webauthn::{
+    self, AuthenticationOptions, CompleteAuthenticationParams, RegistrationOptions,
+    WebAuthnAuthResult, WebAuthnCredentialInfo,
+};
 
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
@@ -256,9 +260,9 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
+impl MfaEngine for EmbeddedIdentityEngine {
     #[cfg(feature = "dev-endpoints")]
-    pub(super) fn dev_totp_secret_inner(
+    fn dev_totp_secret(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -269,7 +273,7 @@ impl EmbeddedIdentityEngine {
             .map(|state| state.secret_base32.clone()))
     }
 
-    pub(super) fn enroll_totp_inner(
+    fn enroll_totp(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -321,7 +325,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::cast_sign_loss)]
-    pub(super) fn verify_totp_enrollment_inner(
+    fn verify_totp_enrollment(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -393,7 +397,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::cast_sign_loss)]
-    pub(super) fn verify_totp_inner(
+    fn verify_totp(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -454,7 +458,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn verify_recovery_code_inner(
+    fn verify_recovery_code(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -518,11 +522,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn disable_mfa_inner(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
+    fn disable_mfa(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         let state = self.load_mfa_state(realm_id, user_id)?;
         match state {
             Some(s) if s.enabled => {
@@ -554,18 +554,14 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn mfa_enabled_inner(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
+    fn mfa_enabled(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError> {
         match self.load_mfa_state(realm_id, user_id)? {
             Some(state) => Ok(state.enabled),
             None => Ok(false),
         }
     }
 
-    pub(super) fn burn_mfa_nonce_inner(
+    fn burn_mfa_nonce(
         &self,
         realm_id: &RealmId,
         nonce: &str,
@@ -577,11 +573,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn is_mfa_nonce_burned_inner(
-        &self,
-        realm_id: &RealmId,
-        nonce: &str,
-    ) -> Result<bool, IdentityError> {
+    fn is_mfa_nonce_burned(&self, realm_id: &RealmId, nonce: &str) -> Result<bool, IdentityError> {
         let key = keys::encode_mfa_nonce_key(nonce);
         let result = self
             .storage
@@ -590,7 +582,7 @@ impl EmbeddedIdentityEngine {
         Ok(result.is_some())
     }
 
-    pub(super) fn redeem_mfa_nonce_inner(
+    fn redeem_mfa_nonce(
         &self,
         realm_id: &RealmId,
         nonce: &str,
@@ -604,7 +596,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn load_pending_recovery_codes_inner(
+    fn load_pending_recovery_codes(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -615,7 +607,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn load_pending_totp_secret_inner(
+    fn load_pending_totp_secret(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -626,7 +618,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn regenerate_recovery_codes_inner(
+    fn regenerate_recovery_codes(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -659,11 +651,7 @@ impl EmbeddedIdentityEngine {
         Ok(codes)
     }
 
-    pub(super) fn mfa_lockout_remaining_inner(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> std::time::Duration {
+    fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration {
         let now = self.clock.now().as_micros();
         let tracker = {
             let trackers = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
@@ -679,6 +667,172 @@ impl EmbeddedIdentityEngine {
         );
         tracker.map_or(window, |t| t.max(window))
     }
-}
 
-impl MfaEngine for EmbeddedIdentityEngine {}
+    fn has_second_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        Ok(self.held_second_factors(realm_id, user_id)?.any())
+    }
+
+    fn check_second_factor_budget(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.check_mfa_rate_limit(realm_id, user_id)
+    }
+
+    fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId) {
+        self.record_mfa_failed_attempt(realm_id, user_id);
+    }
+
+    fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId) {
+        self.clear_mfa_attempts(realm_id, user_id);
+    }
+
+    fn has_passkey_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        Ok(self.held_second_factors(realm_id, user_id)?.webauthn)
+    }
+
+    fn start_webauthn_registration(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        options: &RegistrationOptions,
+    ) -> Result<Vec<u8>, IdentityError> {
+        self.webauthn_registration_options(realm_id, user_id, options)
+    }
+
+    fn complete_webauthn_registration(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_data_json: &[u8],
+        attestation_object: &[u8],
+        origin: &str,
+        discoverable: bool,
+        client_extensions: &webauthn::ClientExtensionResults,
+    ) -> Result<WebAuthnCredentialInfo, IdentityError> {
+        let require_uv = self.realm_requires_user_verification(realm_id);
+        self.register_webauthn_credential(
+            realm_id,
+            user_id,
+            client_data_json,
+            attestation_object,
+            origin,
+            discoverable,
+            client_extensions,
+            require_uv,
+        )
+    }
+
+    fn complete_webauthn_registration_user_verified(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_data_json: &[u8],
+        attestation_object: &[u8],
+        origin: &str,
+        discoverable: bool,
+        client_extensions: &webauthn::ClientExtensionResults,
+    ) -> Result<WebAuthnCredentialInfo, IdentityError> {
+        self.register_webauthn_credential(
+            realm_id,
+            user_id,
+            client_data_json,
+            attestation_object,
+            origin,
+            discoverable,
+            client_extensions,
+            true,
+        )
+    }
+
+    fn start_webauthn_authentication(
+        &self,
+        realm_id: &RealmId,
+        user_id: Option<&UserId>,
+        options: &AuthenticationOptions,
+    ) -> Result<Vec<u8>, IdentityError> {
+        self.webauthn_authentication_options(realm_id, user_id, options)
+    }
+
+    fn complete_webauthn_authentication(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.verify_webauthn_assertion(realm_id, params)
+    }
+
+    fn list_webauthn_credentials(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError> {
+        self.load_webauthn_credentials(realm_id, user_id)
+    }
+
+    fn revoke_webauthn_credential(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.remove_webauthn_credential(realm_id, user_id, credential_id)
+    }
+
+    fn rename_webauthn_credential(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+        name: &str,
+    ) -> Result<(), IdentityError> {
+        self.store_webauthn_credential_name(realm_id, user_id, credential_id, name)
+    }
+
+    fn issue_email_otp(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        otp_hmac_key_bytes: &[u8],
+        email_service: &crate::identity::email::EmailService,
+        realm_branding: Option<&crate::identity::email::EmailBranding>,
+        now_unix_ts: u64,
+    ) -> Result<String, IdentityError> {
+        self.send_email_otp(
+            realm_id,
+            email,
+            otp_hmac_key_bytes,
+            email_service,
+            realm_branding,
+            now_unix_ts,
+        )
+    }
+
+    fn verify_email_otp(
+        &self,
+        realm_id: &RealmId,
+        nonce: &str,
+        email: &str,
+        candidate_code: &str,
+        otp_hmac_key_bytes: &[u8],
+        now_unix_ts: u64,
+    ) -> Result<(), IdentityError> {
+        self.redeem_email_otp(
+            realm_id,
+            nonce,
+            email,
+            candidate_code,
+            otp_hmac_key_bytes,
+            now_unix_ts,
+        )
+    }
+}
