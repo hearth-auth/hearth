@@ -2441,7 +2441,7 @@ async fn run_serve(
     });
 
     let captcha_provider = build_captcha_provider(&config.security);
-    let mut guards = hearth::abuse::runtime::AbuseGuards::from_security(&config.security);
+    let mut guards = hearth::config::build_abuse_guards(&config.security);
     if let Some(provider) = captcha_provider.as_ref() {
         guards = guards.with_captcha_provider(Arc::clone(provider));
     }
@@ -2536,9 +2536,9 @@ async fn run_serve(
     .with_config(Arc::new(config.clone()))
     .with_webhook(Arc::clone(&webhook_engine))
     .with_abuse_guards(Arc::clone(&abuse_guards))
-    .with_device_approval_guard(Arc::new(
-        hearth::abuse::runtime::build_device_approval_guard(&config.security),
-    ))
+    .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
+        &config.security,
+    )))
     .with_dev_mode(config.dev_mode);
 
     if !api_trusted_proxies.is_empty() {

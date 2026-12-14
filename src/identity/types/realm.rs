@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 
+pub use crate::core::CidrPolicy;
 use crate::core::{RealmId, Timestamp};
 use crate::identity::claims_config::ClaimProfile;
 use crate::identity::email::stored_templates::LocalizedEmailTemplate;
@@ -310,21 +311,6 @@ pub enum SessionLimitPolicy {
     #[default]
     RejectNew,
     EvictOldest,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CidrPolicy {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub deny: Vec<String>,
-}
-
-impl CidrPolicy {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.allow.is_empty() && self.deny.is_empty()
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
