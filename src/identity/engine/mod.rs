@@ -33,6 +33,7 @@ mod memberships;
 mod mfa;
 mod mfa_single_use;
 pub(super) mod oauth;
+mod oauth_clients;
 mod oauth_codes;
 mod operator_token;
 mod organizations;
