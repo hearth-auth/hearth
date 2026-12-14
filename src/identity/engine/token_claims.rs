@@ -8,8 +8,9 @@ use crate::identity::claims_config::{
 };
 use crate::identity::error::IdentityError;
 use crate::identity::oidc::OAuthClient;
+use crate::identity::prelude::*;
 use crate::identity::types::User;
-use crate::identity::{validation, IdentityEngine};
+use crate::identity::validation;
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
 
 use super::EmbeddedIdentityEngine;

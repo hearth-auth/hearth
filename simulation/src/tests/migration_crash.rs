@@ -6,8 +6,9 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::migration::cross_realm::{
     execute_cross_realm_migration, CrossRealmMigrateOptions,
 };
+use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};

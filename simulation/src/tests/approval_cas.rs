@@ -4,10 +4,11 @@ use std::thread;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{AgentId, Clock, FakeClock, RealmId, Timestamp};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     AgentOwner, ApprovalRequestStatus, CreateAgentRequest, CreateApprovalRequestInput,
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine,
+    IdentityConfig,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 

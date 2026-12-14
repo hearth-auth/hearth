@@ -12,9 +12,9 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::operator_token::{
     OperatorToken, OperatorTokenIssuer, OPERATOR_TOKEN_MAX_TTL, OPERATOR_TOKEN_MIN_TTL,
 };
+use crate::identity::prelude::*;
 use crate::identity::tokens::{IssueTokenRequest, TokenConfig};
 use crate::identity::types::{Session, SessionContext, UserStatus};
-use crate::identity::IdentityEngine;
 
 use super::{validate_claim_payload, EmbeddedIdentityEngine};
 

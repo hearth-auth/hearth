@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use crate::core::{ClientId, RealmId};
 use crate::identity::oidc::{ClientCredentialsRequest, ClientCredentialsResponse};
-use crate::identity::{IdentityEngine, IdentityError, IdentityFacade, KdfGateError};
+use crate::identity::prelude::*;
+use crate::identity::{IdentityError, IdentityFacade, KdfGateError};
 
 pub const CLIENT_ASSERTION_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";

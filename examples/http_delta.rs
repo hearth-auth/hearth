@@ -19,10 +19,11 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{ClientId, Clock, RealmId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, GeneratedClientSecret, IdentityConfig, IdentityEngine,
-    RegisterClientRequest, SessionContext, TokenIntrospectionRequest,
+    EmbeddedIdentityEngine, GeneratedClientSecret, IdentityConfig, RegisterClientRequest,
+    SessionContext, TokenIntrospectionRequest,
 };
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::{CookieSecret, WebState};

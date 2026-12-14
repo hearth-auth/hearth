@@ -9,11 +9,11 @@ use crate::identity::oidc::{
     BackchannelTarget, FrontchannelTarget, OAuthClient, OidcDiscoveryDocument, RpLogoutRequest,
     RpLogoutResult, StoredGrantFamily,
 };
+use crate::identity::prelude::*;
 use crate::identity::tokens::{
     issued_client_id, parse_issued_client_id, Audience, LogoutTokenClaims, TokenClaims,
 };
 use crate::identity::validation;
-use crate::identity::IdentityEngine;
 use crate::rbac::error::RbacError;
 
 use super::EmbeddedIdentityEngine;

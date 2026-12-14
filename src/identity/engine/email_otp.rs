@@ -1,7 +1,7 @@
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::IdentityEngine as _;
+use crate::identity::prelude::*;
 
 use super::EmbeddedIdentityEngine;
 

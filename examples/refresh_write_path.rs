@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{ClusterEngine, ClusterStorageAdapter};
 use hearth::core::{Clock, RealmId, SystemClock, UserId};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, IdentityError, SessionContext,
+    IdentityConfig, IdentityError, SessionContext,
 };
 use hearth::storage::fs::FileBacking;
 use hearth::storage::{

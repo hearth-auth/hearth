@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use crate::audit::{AuditAction, AuditContext};
 use crate::core::{AgentId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, CreateUserRequest, OrganizationMembership, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::webauthn::StoredWebAuthnCredential;
-use crate::identity::{keys, validation, IdentityEngine};
+use crate::identity::{keys, validation};
 
 use super::{user_search, EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
@@ -673,9 +674,7 @@ impl EmbeddedIdentityEngine {
                         if let Some(uuid_str) = key_str.rsplit(':').next() {
                             if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
                                 let aid = AgentId::new(uuid);
-                                let _ = <Self as IdentityEngine>::delete_agent(
-                                    self, realm_id, &aid, None,
-                                );
+                                let _ = self.delete_agent(realm_id, &aid, None);
                             }
                         }
                     }

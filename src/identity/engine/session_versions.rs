@@ -1,6 +1,6 @@
 use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
-use crate::identity::IdentityEngine;
+use crate::identity::prelude::*;
 
 use super::EmbeddedIdentityEngine;
 

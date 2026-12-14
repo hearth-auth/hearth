@@ -23,7 +23,9 @@ pub mod oidc;
 pub mod onboarding;
 pub mod operator_token;
 pub(crate) mod otp;
+mod paging;
 pub mod pre_token_webhook;
+pub mod prelude;
 pub mod ra_token;
 pub mod search;
 pub(crate) mod search_index;
@@ -103,6 +105,7 @@ pub use operator_token::{
     OperatorToken, OperatorTokenIssuer, OPERATOR_TOKEN_DEFAULT_TTL, OPERATOR_TOKEN_MAX_TTL,
     OPERATOR_TOKEN_MIN_TTL,
 };
+pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
 pub use session_version::{SessionVersionStore, SvDeltaEntry, SvDeltaResponse, SvSnapshotResponse};
 pub use step_up::{
     has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
@@ -161,22 +164,6 @@ use crate::core::{
     AgentId, ClientId, ImportOutcome, InvitationId, OrganizationId, PageRequest, PagedResult,
     RealmId, ResourceServerId, SessionId, Timestamp, UserId, WebhookId,
 };
-
-#[must_use]
-pub fn credential_scan_prefix_for_migration() -> Vec<u8> {
-    crate::identity::keys::credential_scan_prefix()
-}
-
-pub const MAX_PAGE_SIZE: usize = crate::abuse::MAX_PAGE_SIZE;
-
-pub fn cap_page_size(limit: usize) -> Result<usize, IdentityError> {
-    if limit > MAX_PAGE_SIZE {
-        return Err(IdentityError::InvalidInput {
-            reason: format!("page size {limit} exceeds maximum {MAX_PAGE_SIZE}"),
-        });
-    }
-    Ok(limit)
-}
 
 pub trait IdentityEngine: Send + Sync {
     fn create_realm(&self, request: &CreateRealmRequest) -> Result<Realm, IdentityError>;

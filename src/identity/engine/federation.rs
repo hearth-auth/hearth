@@ -1,7 +1,8 @@
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
-use crate::identity::{keys, IdentityEngine};
+use crate::identity::keys;
+use crate::identity::prelude::*;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 

@@ -2,10 +2,30 @@ use crate::spawns::{self, Scan};
 
 pub const CHECKED: &str = "src/protocol";
 
-const BANNED: [&str; 2] = ["spawn_blocking", "IdentityEngine"];
+pub const ENGINE_TRAITS: &str = "src/identity/api";
 
-pub fn scan(source: &str) -> Scan {
-    spawns::scan_names(source, &BANNED)
+const BANNED: [&str; 3] = ["spawn_blocking", "IdentityEngine", "identity::prelude"];
+
+pub fn banned(api_sources: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = BANNED.iter().map(|name| (*name).to_owned()).collect();
+    for line in api_sources.iter().flat_map(|source| source.lines()) {
+        let Some(rest) = line.trim_start().strip_prefix("pub trait ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+pub fn scan(source: &str, banned: &[String]) -> Scan {
+    let names: Vec<&str> = banned.iter().map(String::as_str).collect();
+    spawns::scan_names(source, &names)
 }
 
 pub fn checked(path: &str) -> bool {
@@ -14,14 +34,25 @@ pub fn checked(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked, scan};
+    use super::{banned, checked, scan};
+
+    const API: &str = "pub trait RealmEngine: Send + Sync {}\n\n\
+                       pub trait UserEngine: Send + Sync {\n    fn get_user(&self);\n}\n";
 
     fn lines(source: &str) -> Vec<usize> {
-        scan(source).findings.iter().map(|f| f.line).collect()
+        scan(source, &banned(&[API]))
+            .findings
+            .iter()
+            .map(|f| f.line)
+            .collect()
     }
 
     fn forms(source: &str) -> Vec<String> {
-        scan(source).findings.into_iter().map(|f| f.form).collect()
+        scan(source, &banned(&[API]))
+            .findings
+            .into_iter()
+            .map(|f| f.form)
+            .collect()
     }
 
     const NONE: Vec<usize> = Vec::new();
@@ -74,10 +105,66 @@ mod tests {
     }
 
     #[test]
+    fn flags_every_engine_trait_that_the_api_files_declare() {
+        let source = "use crate::identity::{RealmEngine, User};\n\
+                      fn a(e: &dyn UserEngine) {}\n\
+                      fn b(e: &dyn crate::identity::api::RealmEngine) {}\n";
+        assert_eq!(lines(source), vec![1, 2, 3]);
+        assert_eq!(
+            forms(source),
+            vec![
+                "RealmEngine",
+                "UserEngine",
+                "crate::identity::api::RealmEngine"
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_the_fixed_names_and_each_declared_trait_once() {
+        assert_eq!(
+            banned(&[API, "pub trait RealmEngine {}\n"]),
+            vec![
+                "spawn_blocking",
+                "IdentityEngine",
+                "identity::prelude",
+                "RealmEngine",
+                "UserEngine",
+            ]
+        );
+    }
+
+    #[test]
+    fn flags_an_import_of_the_identity_prelude() {
+        let source = "use crate::identity::prelude::*;\n\
+                      use hearth::identity::{prelude::*, User};\n\
+                      use crate::identity::{self, keys::{a, b}, prelude};\n";
+        assert_eq!(lines(source), vec![1, 2, 3]);
+        assert_eq!(
+            forms(source),
+            vec![
+                "crate::identity::prelude",
+                "identity::prelude",
+                "identity::prelude",
+            ]
+        );
+    }
+
+    #[test]
+    fn allows_a_prelude_of_another_module() {
+        let source = "use std::io::prelude::*;\n\
+                      use crate::identity::keys::{prelude, b};\n\
+                      fn a() { let prelude = 1; f(x, prelude); }\n\
+                      struct S { prelude: u8 }\n";
+        assert_eq!(lines(source), NONE);
+    }
+
+    #[test]
     fn allows_names_that_only_contain_a_banned_name() {
         let source = "fn a() {\n\
                       let x = my_spawn_blocking_helper();\n\
                       let y = IdentityEngineConfig::default();\n\
+                      let z = UserEngineConfig::default();\n\
                       std::thread::spawn(move || b());\n\
                       tokio::task::block_in_place(|| b());\n\
                       }\n";
@@ -117,7 +204,7 @@ mod tests {
 
     #[test]
     fn reports_out_of_line_test_modules() {
-        let modules = scan("#[cfg(test)]\nmod tests;\n").test_modules;
+        let modules = scan("#[cfg(test)]\nmod tests;\n", &banned(&[])).test_modules;
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].name, "tests");
     }

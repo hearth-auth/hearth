@@ -3,8 +3,9 @@ use x509_parser::parse_x509_certificate;
 
 use crate::audit::AuditAction;
 use crate::core::{AgentId, RealmId};
+use crate::identity::prelude::*;
 use crate::identity::types::{RegisterSpiffeIdRequest, SpiffeIdentityMapping};
-use crate::identity::{keys, IdentityEngine, IdentityError};
+use crate::identity::{keys, IdentityError};
 
 use super::EmbeddedIdentityEngine;
 
@@ -19,7 +20,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<SpiffeIdentityMapping, IdentityError> {
         let (trust_domain, _agent_uuid) = parse_spiffe_id(&request.spiffe_id)?;
 
-        let agent = IdentityEngine::get_agent(self, realm_id, &request.agent_id)?
+        let agent = self
+            .get_agent(realm_id, &request.agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
         if agent.status() != crate::identity::AgentStatus::Active {
             return Err(IdentityError::AgentRevoked);

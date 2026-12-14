@@ -4,9 +4,9 @@ use criterion::{criterion_group, criterion_main, Criterion};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     verify_token_signature, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig,
-    IdentityEngine,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 

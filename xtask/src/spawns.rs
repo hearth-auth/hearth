@@ -371,18 +371,67 @@ impl<'a> Code<'a> {
                 index = item.end;
                 continue;
             }
-            if self.tokens[index].ident_in(names) {
+            if let Some(form) = self.named(index, names) {
                 let line = self.line(index);
                 if findings.last().is_none_or(|last| last.line != line) {
-                    findings.push(Finding {
-                        line,
-                        form: self.path_to(index),
-                    });
+                    findings.push(Finding { line, form });
                 }
             }
             index += 1;
         }
         findings
+    }
+
+    fn named(&self, index: usize, names: &[&str]) -> Option<String> {
+        let token = &self.tokens[index];
+        if !token.is(TokenKind::Ident) {
+            return None;
+        }
+        names.iter().find_map(|name| match name.rsplit_once("::") {
+            None => (token.text == *name).then(|| self.path_to(index)),
+            Some((parent, last)) if token.text == last => {
+                if self.after_colons(index) {
+                    (index >= 3 && self.tokens[index - 3].ident(parent))
+                        .then(|| self.path_to(index))
+                } else {
+                    self.in_use_tree_of(index, parent)
+                        .then(|| (*name).to_owned())
+                }
+            }
+            Some(_) => None,
+        })
+    }
+
+    fn after_colons(&self, index: usize) -> bool {
+        index >= 2
+            && self.tokens[index - 1].is(TokenKind::Colon)
+            && self.tokens[index - 2].is(TokenKind::Colon)
+    }
+
+    fn in_use_tree_of(&self, index: usize, parent: &str) -> bool {
+        if index == 0
+            || !matches!(
+                self.tokens[index - 1].kind,
+                TokenKind::OpenBrace | TokenKind::Comma
+            )
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut at = index;
+        while at > 0 {
+            at -= 1;
+            match self.tokens[at].kind {
+                TokenKind::CloseBrace => depth += 1,
+                TokenKind::OpenBrace if depth > 0 => depth -= 1,
+                TokenKind::OpenBrace => {
+                    return self.after_colons(at) && at >= 3 && self.tokens[at - 3].ident(parent)
+                }
+                TokenKind::Semi => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn path_to(&self, index: usize) -> String {

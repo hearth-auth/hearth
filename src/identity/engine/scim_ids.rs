@@ -1,8 +1,8 @@
 use crate::core::{OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::types::User;
-use crate::identity::IdentityEngine as _;
 
 use super::EmbeddedIdentityEngine;
 

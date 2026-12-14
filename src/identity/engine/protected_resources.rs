@@ -4,11 +4,11 @@ use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::types::{
     ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
     UpdateProtectedResourceRequest,
 };
-use crate::identity::IdentityEngine as _;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 

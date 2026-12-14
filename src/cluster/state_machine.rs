@@ -2298,10 +2298,10 @@ mod tests {
     async fn applied_revjti_put_reaches_follower_projection() {
         use crate::audit::{AuditEngine, EmbeddedAuditEngine};
         use crate::core::{Clock, FakeClock, Timestamp};
+        use crate::identity::prelude::*;
         use crate::identity::{
             decode_claims_unverified, ClientCredentialsRequest, CreateRealmRequest,
-            CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-            RegisterClientRequest,
+            CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, RegisterClientRequest,
         };
         use crate::rbac::RbacEngine as _;
 

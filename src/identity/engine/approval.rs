@@ -1,11 +1,11 @@
 use crate::audit::AuditAction;
 use crate::core::{AgentId, ClaimValue, CustomClaims};
 use crate::identity::approval_notifier;
+use crate::identity::prelude::*;
 use crate::identity::types::{
     ApprovalRequest, ApprovalRequestResponse, ApprovalRequestStatus, ApprovalWebhookPayload,
     CapabilityTokenInfo, CreateApprovalRequestInput, Page,
 };
-use crate::identity::IdentityEngine as _;
 use crate::identity::{keys, IdentityError};
 
 use super::EmbeddedIdentityEngine;

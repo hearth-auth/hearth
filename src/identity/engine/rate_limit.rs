@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::types::Realm;
-use crate::identity::{keys, IdentityEngine};
 
 use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 

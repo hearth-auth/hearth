@@ -13,7 +13,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::AuditEngine;
 use crate::core::{ExportVisitor, RealmId};
-use crate::identity::{CredentialExport, IdentityEngine, User};
+use crate::identity::prelude::*;
+use crate::identity::{CredentialExport, User};
 use crate::rbac::RbacEngine;
 use crate::webhook::{WebhookEngine, WebhookQuery};
 

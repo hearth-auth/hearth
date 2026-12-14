@@ -5,7 +5,8 @@ use crate::identity::types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, DeriveAatRequest, IssueAatRequest,
 };
 
-use crate::identity::{keys, IdentityEngine, IdentityError};
+use crate::identity::prelude::*;
+use crate::identity::{keys, IdentityError};
 
 use super::EmbeddedIdentityEngine;
 
@@ -19,7 +20,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &IssueAatRequest,
     ) -> Result<AatResponse, IdentityError> {
-        let agent = IdentityEngine::get_agent(self, realm_id, &request.agent_id)?
+        let agent = self
+            .get_agent(realm_id, &request.agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
         if agent.status() != crate::identity::AgentStatus::Active {
             return Err(IdentityError::AgentRevoked);
@@ -38,7 +40,8 @@ impl EmbeddedIdentityEngine {
         let exp = now_secs + ttl;
 
         let jti = uuid::Uuid::new_v4().to_string();
-        let issuer = IdentityEngine::realm_oidc_discovery(self, realm_id)
+        let issuer = self
+            .realm_oidc_discovery(realm_id)
             .map(|d| d.issuer)
             .unwrap_or_else(|_| format!("hearth:{}", realm_id.as_uuid()));
 
@@ -271,7 +274,8 @@ fn require_active_subject_agent(
     let raw = sub.strip_prefix("agt_").unwrap_or(sub);
     let uuid = uuid::Uuid::parse_str(raw).map_err(|_| IdentityError::AgentNotFound)?;
     let agent_id = crate::core::AgentId::new(uuid);
-    let agent = IdentityEngine::get_agent(engine, realm_id, &agent_id)?
+    let agent = engine
+        .get_agent(realm_id, &agent_id)?
         .ok_or(IdentityError::AgentNotFound)?;
     if agent.status() == crate::identity::AgentStatus::Active {
         Ok(())

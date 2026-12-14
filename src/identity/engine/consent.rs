@@ -7,11 +7,11 @@ use crate::identity::claims_config::released_claim_targets;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, StoredGrantFamily};
+use crate::identity::prelude::*;
 use crate::identity::types::{
     canonicalize_scopes, ConsentDisclosure, ConsentGrant, ConsentKey, ConsentListEntry,
     ConsentRecord, ConsentState,
 };
-use crate::identity::IdentityEngine as _;
 
 use super::EmbeddedIdentityEngine;
 

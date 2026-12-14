@@ -22,7 +22,7 @@ use crate::identity::types::{
     SessionLimitPolicy, UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, User,
     UserStatus,
 };
-use crate::identity::{credentials, tokens, IdentityEngine, RealmConfig};
+use crate::identity::{credentials, prelude::*, tokens, RealmConfig};
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;

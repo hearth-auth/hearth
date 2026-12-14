@@ -47,7 +47,8 @@ spawn_blocking and std::thread::spawn.";
 
 const BLOCKING_GUIDANCE: &str =
     "Protocol code (src/protocol/) never runs work on the blocking pool itself and never touches the
-synchronous IdentityEngine (https://github.com/hearth-auth/hearth/issues/1017).
+synchronous IdentityEngine, its domain traits (src/identity/api/) or the identity prelude
+(https://github.com/hearth-auth/hearth/issues/1017).
 Call the identity engine through IdentityFacade (src/identity/facade.rs), the `identity` field of
 AppState and WebState, and .await the call: it runs the engine method on the blocking pool and
 turns a panic into an IdentityError. validate_token, get_session, get_user and get_user_by_email
@@ -205,9 +206,14 @@ fn check_spawns() -> Result<ExitCode, String> {
 
 fn check_blocking() -> Result<ExitCode, String> {
     let root = repo_root()?;
+    let api = rust_files(&root, &[blocking::ENGINE_TRAITS])?
+        .iter()
+        .map(|file| read(&root, file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let banned = blocking::banned(&api.iter().map(String::as_str).collect::<Vec<_>>());
     let mut scans = Vec::new();
     for file in rust_files(&root, &[PRODUCTION_CODE])? {
-        let scan = blocking::scan(&read(&root, &file)?);
+        let scan = blocking::scan(&read(&root, &file)?, &banned);
         scans.push((file, scan));
     }
     let test_paths: Vec<String> = scans

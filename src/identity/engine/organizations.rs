@@ -1,11 +1,12 @@
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
 use crate::core::{AgentId, InvitationId, OrganizationId, RealmId};
 use crate::identity::error::IdentityError;
+use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, CreateOrganizationRequest, Organization, OrganizationInvitation,
     OrganizationMembership, OrganizationStatus, UpdateOrganizationRequest,
 };
-use crate::identity::{keys, validation, IdentityEngine};
+use crate::identity::{keys, validation};
 
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
@@ -368,9 +369,7 @@ impl EmbeddedIdentityEngine {
                         if let Some(uuid_str) = key_str.rsplit(':').next() {
                             if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
                                 let aid = AgentId::new(uuid);
-                                let _ = <Self as IdentityEngine>::delete_agent(
-                                    self, realm_id, &aid, None,
-                                );
+                                let _ = self.delete_agent(realm_id, &aid, None);
                             }
                         }
                     }
