@@ -156,7 +156,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.max_act_chain_depth",
-        "src/identity/engine/agents.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/cli/serve/identity.rs",
+        "src/identity/engine/agents.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/identity/engine/token_exchange.rs (actor chain depth), src/cli/serve/identity.rs",
     ),
     key(
         "security.outbound_volume_shield.email_hard_cap",

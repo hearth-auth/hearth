@@ -5,7 +5,8 @@ use zeroize::Zeroizing;
 use crate::core::{ImportOutcome, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::tokens::SigningKey;
+use crate::identity::tokens::{self, JwksDocument, SigningKey};
+use crate::identity::IdentityEngine as _;
 use crate::storage::StorageEngine;
 
 use super::{EmbeddedIdentityEngine, KeyFamily};
@@ -261,5 +262,158 @@ impl EmbeddedIdentityEngine {
             }
         }
         purged
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn realm_jwks_inner(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<JwksDocument, IdentityError> {
+        self.sync_realm_key_epoch(realm_id);
+        let active_key = self.get_or_load_realm_signing_key(realm_id)?;
+        let mut jwks = active_key.to_jwks();
+
+        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        for entry in self.get_or_load_realm_retiring_keys(realm_id).iter() {
+            if entry.deadline_secs <= now_secs {
+                continue;
+            }
+            jwks.keys.extend(entry.key.to_jwks().keys);
+        }
+
+        jwks.keys.extend(self.realm_id_token_rsa_jwks(realm_id));
+
+        Ok(jwks)
+    }
+
+    pub(super) fn rotate_realm_signing_key_inner(
+        &self,
+        realm_id: &RealmId,
+        grace_period_secs: u64,
+    ) -> Result<(), IdentityError> {
+        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+
+        let sys_realm = keys::system_realm_id();
+        let old_key = self.get_or_load_realm_signing_key(realm_id)?;
+        let old_key_id = old_key.key_id().to_string();
+        let old_pkcs8 = Zeroizing::new(old_key.pkcs8_bytes().to_vec());
+
+        let (old_rsa, rsa_present) = match self.load_realm_id_token_rsa_key(realm_id) {
+            Ok(Some(key)) => (Some(key), true),
+            Ok(None) => (None, false),
+            Err(e) => {
+                tracing::error!(
+                    realm = %realm_id.as_uuid(),
+                    error = %e,
+                    "RS256 ID-token key could not be loaded; rotation replaces it with no \
+                     grace window"
+                );
+                (None, true)
+            }
+        };
+        let new_rsa = if rsa_present {
+            Some(tokens::RsaIdTokenSigningKey::generate()?)
+        } else {
+            None
+        };
+
+        let new_key = SigningKey::generate()?;
+        let new_pkcs8 = Zeroizing::new(new_key.pkcs8_bytes().to_vec());
+        let kek = self
+            .config
+            .key_encryption_key
+            .as_ref()
+            .map(|k| k.as_bytes());
+        let new_stored = crate::identity::key_encryption::wrap_key(&new_pkcs8, kek)?;
+
+        let mut puts: Vec<(Vec<u8>, Vec<u8>)> =
+            vec![(keys::encode_realm_signing_key(realm_id), new_stored)];
+        let mut deletes: Vec<Vec<u8>> = Vec::new();
+
+        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let revoking = grace_period_secs == 0;
+        let cutoff = if revoking { None } else { Some(now_secs) };
+        let purge = self.retiring_rows_to_purge(realm_id, KeyFamily::Ed25519, cutoff)?;
+        let purged = purge.rows.len();
+        deletes.extend(purge.rows);
+        let mut retired = purge.kids;
+        retired.push(old_key_id.clone());
+        puts.extend(Self::retired_record_puts(
+            realm_id,
+            KeyFamily::Ed25519,
+            &retired,
+            now_secs,
+        ));
+
+        let deadline_secs = now_secs.saturating_add(grace_period_secs);
+        if !revoking {
+            let old_stored = crate::identity::key_encryption::wrap_key(&old_pkcs8, kek)?;
+            puts.push((
+                keys::encode_realm_retiring_key(realm_id, deadline_secs, &old_key_id),
+                old_stored,
+            ));
+        }
+
+        let rsa_rotation = self.plan_realm_id_token_rsa_rotation(
+            realm_id,
+            old_rsa.as_deref(),
+            new_rsa.as_ref(),
+            now_secs,
+            deadline_secs,
+            revoking,
+            &mut puts,
+            &mut deletes,
+        )?;
+
+        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(realm_id);
+        puts.push(epoch_entry);
+        self.storage
+            .write_batch(&sys_realm, &puts, &deletes)
+            .map_err(Self::storage_err)?;
+        self.evict_realm_key_caches_locked(realm_id, epoch);
+
+        let (rsa_old_kid, rsa_new_kid) = match &rsa_rotation {
+            Some((old, new)) => (old.clone().unwrap_or_default(), new.clone()),
+            None => (String::new(), String::new()),
+        };
+        tracing::info!(
+            realm = %realm_id.as_uuid(),
+            old_kid = %old_key_id,
+            new_kid = %new_key.key_id(),
+            rs256_old_kid = %rsa_old_kid,
+            rs256_new_kid = %rsa_new_kid,
+            grace_period_secs,
+            deadline_secs,
+            purged_retiring_keys = purged,
+            outcome = if revoking {
+                "every retired key for this realm is revoked"
+            } else {
+                "old key enters its grace period"
+            },
+            "signing key rotated"
+        );
+
+        Ok(())
+    }
+
+    pub(super) fn jwks_inner(&self) -> JwksDocument {
+        let mut keys = vec![self.signing_key.to_jwk()];
+        let sys_realm = keys::system_realm_id();
+        match self.realm_jwks(&sys_realm) {
+            Ok(realm_doc) => {
+                let seen: std::collections::HashSet<String> =
+                    keys.iter().map(|k| k.kid.clone()).collect();
+                for k in realm_doc.keys {
+                    if !seen.contains(&k.kid) {
+                        keys.push(k);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "failed to include system-realm key in global JWKS");
+            }
+        }
+        JwksDocument { keys }
     }
 }
