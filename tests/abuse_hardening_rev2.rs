@@ -172,7 +172,7 @@ fn a31_custom_leeway_120s_rejects_one_past_boundary() {
 
 #[test]
 fn a31_leeway_caps_at_300s_in_reconcile() {
-    use hearth::identity::reconcile::cap_federation_leeway;
+    use hearth::config::reconcile::cap_federation_leeway;
 
     assert_eq!(
         cap_federation_leeway(Some(301)),

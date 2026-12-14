@@ -4,8 +4,8 @@ mod common;
 
 use std::collections::HashMap;
 
+use hearth::config::reconcile::{detect_orphaned_realms, load_orphaned_realms, reconcile_realms};
 use hearth::config::{Config, RealmYamlConfig};
-use hearth::identity::reconcile::{detect_orphaned_realms, load_orphaned_realms, reconcile_realms};
 use hearth::identity::{CreateUserRequest, RealmStatus};
 
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {

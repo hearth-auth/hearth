@@ -4,8 +4,8 @@ mod common;
 
 use std::collections::HashMap;
 
+use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{AuthConfig, Config, RealmYamlConfig};
-use hearth::identity::reconcile::reconcile_realms;
 use hearth::identity::{CreateRealmRequest, RealmConfig, RealmStatus};
 
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {

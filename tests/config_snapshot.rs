@@ -2,13 +2,13 @@
 
 mod common;
 
+use hearth::config::reconcile::{apply_diff, load_snapshot, save_snapshot};
 use hearth::config::{
     compute_diff, ConfigDiff, ConfigSnapshot, EmailTransport, GroupYamlConfig,
     OrganizationYamlConfig, RealmAuthYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig,
     RoleYamlConfig,
 };
 use hearth::core::{Clock, SystemClock};
-use hearth::identity::reconcile::{apply_diff, load_snapshot, save_snapshot};
 
 fn base_config() -> hearth::config::Config {
     let mut c = hearth::config::Config::default();

@@ -23,7 +23,7 @@ import re
 import sys
 import uuid
 
-# src/identity/reconcile.rs APP_NAMESPACE: a YAML application's client_id is
+# src/config/reconcile.rs APP_NAMESPACE: a YAML application's client_id is
 # UUIDv5(APP_NAMESPACE, "<realm>/<slug>").
 APP_NAMESPACE = uuid.UUID(bytes=bytes([
     0x8B, 0x07, 0x4E, 0x8C, 0x3E, 0x6A, 0x5A, 0x8E,

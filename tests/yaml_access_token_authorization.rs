@@ -8,9 +8,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use hearth::config::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::config::Config;
 use hearth::core::{ClientId, RealmId};
-use hearth::identity::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::identity::{
     AccessTokenAuthorization, CreateUserRequest, IdentityError, OAuthClient, SessionContext,
     TokenIssuanceContext, UpdateClientRequest,

@@ -1738,7 +1738,7 @@ impl RealmYamlConfig {
         let mut ids = std::collections::HashMap::new();
         for (slug, mut keys) in by_slug {
             if let [key] = keys.as_slice() {
-                let id = crate::identity::reconcile::deterministic_client_id(realm_name, key);
+                let id = crate::config::reconcile::deterministic_client_id(realm_name, key);
                 ids.insert(slug, id);
             } else {
                 keys.sort();

@@ -73,7 +73,7 @@ See [`sdks/typescript/src/client.ts`](../../../sdks/typescript/src/client.ts).
 
 Hearth derives OAuth client UUIDs from `(realm_name, app_key)` using
 **UUID v5** with a well-known namespace (see
-`src/identity/reconcile.rs::APP_NAMESPACE`). The same namespace
+`src/config/reconcile.rs::APP_NAMESPACE`). The same namespace
 constant is duplicated in `src/server.ts::HEARTH_APP_NAMESPACE` — any
 change to that constant on the Hearth side must be reflected here.
 
