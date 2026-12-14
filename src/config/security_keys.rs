@@ -290,7 +290,7 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.passkey_requires_mfa",
-        "src/config/types.rs -> src/protocol/web/handlers.rs",
+        "src/config/types.rs -> src/protocol/web/handlers/passkey_login.rs",
     ),
     key(
         "auth.session_max_concurrent",
@@ -320,7 +320,7 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.webauthn_user_verification",
-        "src/config/types.rs -> src/protocol/web/handlers.rs",
+        "src/config/types.rs -> src/protocol/web/handlers/passkey_login.rs",
     ),
 ];
 

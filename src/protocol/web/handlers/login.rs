@@ -23,7 +23,7 @@ use super::super::auth::{
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
-use super::guard_ip_of;
+use super::passkey_login::guard_ip_of;
 use super::realm_resolution::{resolve_for_source, PreAuthRealm, RealmSource};
 use super::register::registration_enabled;
 
