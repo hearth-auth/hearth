@@ -50,6 +50,7 @@ mod required_actions;
 mod restore_records;
 mod retired_keys;
 mod saml;
+mod scim_ids;
 mod scim_paging;
 mod scope_grant;
 mod search_merge;
