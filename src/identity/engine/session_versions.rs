@@ -50,3 +50,55 @@ impl crate::rbac::SvBumper for EmbeddedIdentityEngine {
         }
     }
 }
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn sv_list_deltas_inner(
+        &self,
+        realm_id: &RealmId,
+        since: u64,
+        limit: usize,
+    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
+        let enabled = self
+            .get_realm(realm_id)
+            .ok()
+            .flatten()
+            .map(|r| r.config().session_version.enabled)
+            .unwrap_or(false);
+        if !enabled {
+            return Err(IdentityError::SessionVersionDisabled);
+        }
+        self.sv_store.list_deltas(realm_id, since, limit)
+    }
+
+    pub(super) fn sv_bump_session_inner(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<u64, IdentityError> {
+        let retention = self.sv_retention_secs(realm_id);
+        let enabled = self
+            .get_realm(realm_id)
+            .ok()
+            .flatten()
+            .map(|r| r.config().session_version.enabled)
+            .unwrap_or(false);
+        if !enabled {
+            return Err(IdentityError::SessionVersionDisabled);
+        }
+        self.sv_store.bump(realm_id, session_id, retention)
+    }
+
+    pub(super) fn sv_bump_all_inner(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
+        let retention = self.sv_retention_secs(realm_id);
+        let enabled = self
+            .get_realm(realm_id)
+            .ok()
+            .flatten()
+            .map(|r| r.config().session_version.enabled)
+            .unwrap_or(false);
+        if !enabled {
+            return Err(IdentityError::SessionVersionDisabled);
+        }
+        self.sv_store.bump_all(realm_id, retention)
+    }
+}
