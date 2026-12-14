@@ -4696,7 +4696,9 @@ dependencies = [
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "proc-macro2",
  "ra-ap-rustc_lexer",
+ "syn 2.0.117",
 ]
 
 [[package]]

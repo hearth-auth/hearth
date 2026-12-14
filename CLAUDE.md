@@ -83,21 +83,26 @@ Generated proto code lives at `src/protocol/generated/` (gitignored, produced by
 
 ### Layer Structure
 
-Six modules with strict downward dependency flow:
+Every module in `src/lib.rs` sits on one tier of `structure/layers` (the source of truth, checked by `make structure-check`), highest first:
 
-| Layer | Path | Role |
-|-------|------|------|
-| Core | `src/core/` | Shared types and traits only. No logic, no state, no I/O. |
-| Protocol | `src/protocol/` | Wire adapters (REST, OIDC, SAML, SCIM). Stateless, thin. |
-| Identity | `src/identity/` | Domain logic. Users, credentials, sessions, realms, tokens. |
-| RBAC | `src/rbac/` | Claims-based RBAC. Resolves effective permissions for JWT claims. |
-| Cluster | `src/cluster/` | Raft consensus via `openraft`. Invisible in single-node mode. |
-| Storage | `src/storage/` | WAL, memtable, SSTs, tiered storage. Leaf layer. |
+| Tier | Modules | Role |
+|------|---------|------|
+| 1 | `protocol` | Wire adapters (REST, OIDC, SAML, SCIM). Stateless, thin. |
+| 2 | `config`, `backup` | `hearth.yaml` types and validation, assembly of the modules below; backup and restore. |
+| 3 | `identity`, `rbac` | Domain logic (users, credentials, sessions, realms, tokens); claims-based RBAC. |
+| 4 | `abuse` | Rate limits and abuse guards. |
+| 5 | `webhook` | Outbound webhooks. |
+| 6 | `audit` | Audit log. |
+| 7 | `cluster` | Raft consensus via `openraft`. Invisible in single-node mode. |
+| 8 | `storage` | WAL, memtable, SSTs, tiered storage. |
+| 9 | `metrics`, `telemetry`, `codec` | Metrics, tracing export, value encoding. |
+| 10 | `core` | Shared types and traits only. No logic, no state, no I/O. |
 
 **Rules:**
-- Dependencies flow strictly downward. No layer imports from above.
-- One lateral exception: `identity/` may call `rbac/` during token issuance. Never the reverse.
-- Every layer may depend on `core/`.
+- A module uses only modules on lower tiers. Not its own tier, not a higher one.
+- One lateral exception: `identity` may use `rbac` during token issuance. Never the reverse.
+- Every module may use `core`. `src/main.rs` wires the modules together and may use any of them. `#[cfg(test)]` code is not checked.
+- `structure/layers.baseline` lists the violations that predate the check. It only shrinks: never add a line.
 - `mod.rs` contains ONLY trait definitions, re-exports, and module declarations. No implementation.
 - Internal types default to private. `pub(crate)` where necessary.
 
