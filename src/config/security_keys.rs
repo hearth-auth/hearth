@@ -156,7 +156,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.max_act_chain_depth",
-        "src/identity/engine/agents.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/cli/serve.rs",
+        "src/identity/engine/agents.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/cli/serve/identity.rs",
     ),
     key(
         "security.outbound_volume_shield.email_hard_cap",
@@ -216,19 +216,19 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.rate_limiting.login_per_account.lockout_seconds",
-        "src/cli/serve.rs (account lockout policy)",
+        "src/cli/serve/identity.rs (account lockout policy)",
     ),
     key(
         "security.rate_limiting.login_per_account.max_failures",
-        "src/cli/serve.rs (account lockout policy)",
+        "src/cli/serve/identity.rs (account lockout policy)",
     ),
     key(
         "security.rate_limiting.login_per_ip.max_attempts",
-        "src/cli/serve.rs (per-IP login limiter)",
+        "src/cli/serve/identity.rs (per-IP login limiter)",
     ),
     key(
         "security.rate_limiting.login_per_ip.window_seconds",
-        "src/cli/serve.rs (per-IP login limiter)",
+        "src/cli/serve/identity.rs (per-IP login limiter)",
     ),
     key(
         "security.rate_limiting.token_per_minute",
@@ -242,7 +242,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.slug_cooldown_days",
-        "src/identity/keys.rs (slug reservation key TTL), src/cli/serve.rs",
+        "src/identity/keys.rs (slug reservation key TTL), src/cli/serve/identity.rs",
     ),
     key("security.tls.crl_paths", "src/protocol/tls.rs"),
     key(
@@ -273,11 +273,11 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.password_memory_cost",
-        "src/config/types.rs -> src/cli/serve.rs (base_credential_config)",
+        "src/config/types.rs -> src/cli/serve/identity.rs (base_credential_config)",
     ),
     key(
         "auth.password_time_cost",
-        "src/config/types.rs -> src/cli/serve.rs (base_credential_config)",
+        "src/config/types.rs -> src/cli/serve/identity.rs (base_credential_config)",
     ),
     key(
         "auth.mfa_required",

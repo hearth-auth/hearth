@@ -1,0 +1,286 @@
+use std::sync::Arc;
+
+use tracing::{info, warn};
+
+use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::config::{Config, GlobalRateLimitYaml};
+use hearth::identity::{
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
+};
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
+use hearth::storage::StorageEngine;
+
+use super::storage::NodeStorage;
+use crate::cli::engines::oidc_config_from;
+use crate::cli::engines::token_config_from;
+use crate::cli::keys::resolve_previous_kek;
+use crate::cli::keys::resolve_storage_kek;
+
+pub(super) struct Engines<'a> {
+    pub(super) identity: Arc<dyn IdentityEngine>,
+    pub(super) rbac: Arc<dyn RbacEngine>,
+    pub(super) audit: Arc<dyn AuditEngine>,
+    pub(super) audit_kek: Option<[u8; 32]>,
+    pub(super) cleanup_enabled: bool,
+    pub(super) cleanup_interval_secs: u64,
+    pub(super) window: StartUpWindow<'a>,
+}
+
+pub(super) async fn load_identity<'a>(
+    config: &Config,
+    node: &NodeStorage,
+    joined: &'a dyn Fn() -> bool,
+    add_command: Option<&'a str>,
+) -> Result<Engines<'a>, Box<dyn std::error::Error>> {
+    let identity_config = identity_config(config, node)?;
+
+    let cleanup_enabled = identity_config.cleanup.enabled;
+    let cleanup_interval_secs = identity_config.cleanup.interval_secs;
+    let audit_kek: Option<[u8; 32]> = identity_config
+        .key_encryption_key
+        .as_ref()
+        .map(|k| *k.as_bytes());
+
+    let raw_rbac_engine = Arc::new(EmbeddedRbacEngine::new(
+        Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&node.clock),
+    ));
+    let rbac_engine: Arc<dyn RbacEngine> = Arc::clone(&raw_rbac_engine) as Arc<dyn RbacEngine>;
+
+    let audit_engine: Arc<dyn AuditEngine> = Arc::new(
+        EmbeddedAuditEngine::new(
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
+        )
+        .with_kek(audit_kek)
+        .with_known_realms_only(),
+    );
+
+    let mut window = match (config.cluster.as_ref(), add_command) {
+        (Some(_), Some(add_command)) => StartUpWindow::join(add_command, joined),
+        (Some(_), None) => StartUpWindow::cold_start(std::time::Duration::from_secs(120)),
+        (None, _) => StartUpWindow::local(),
+    };
+
+    let mut identity_started = std::time::Instant::now();
+    let raw_identity_engine = Arc::new(
+        window
+            .run(&node.storage, || {
+                identity_started = std::time::Instant::now();
+                EmbeddedIdentityEngine::with_rbac(
+                    Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+                    Arc::clone(&node.clock),
+                    identity_config.clone(),
+                    Arc::clone(&rbac_engine),
+                    Arc::clone(&audit_engine),
+                )
+            })
+            .await?,
+    );
+    drop(identity_config);
+    info!(
+        elapsed_ms = identity_started.elapsed().as_millis(),
+        "identity engine loaded"
+    );
+    raw_rbac_engine.init_sv_bumper(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>);
+    node.cluster.set_replicated_write_observer(
+        Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
+    );
+
+    Ok(Engines {
+        identity: raw_identity_engine,
+        rbac: rbac_engine,
+        audit: audit_engine,
+        audit_kek,
+        cleanup_enabled,
+        cleanup_interval_secs,
+        window,
+    })
+}
+
+fn identity_config(
+    config: &Config,
+    node: &NodeStorage,
+) -> Result<IdentityConfig, Box<dyn std::error::Error>> {
+    let oidc_config = oidc_config_from(config);
+    let token_config = token_config_from(config);
+    let rate_limit_config = rate_limit_config(config.security.rate_limiting.as_ref());
+
+    let reserved_slugs: Vec<String> = config
+        .security
+        .reserved_slugs
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let slug_cooldown_secs = u64::from(config.security.slug_cooldown_days) * 86_400;
+
+    let storage_kek: Option<hearth::identity::key_encryption::StorageKek> =
+        resolve_storage_kek(config.security.key_encryption_key.as_deref())?;
+    node.cluster.set_signing_key_probe(Arc::new(
+        hearth::identity::signing_key_probe::GlobalSigningKeyProbe::new(storage_kek.clone()),
+    ));
+
+    let previous_kek = resolve_previous_kek(storage_kek.as_ref())?;
+    if previous_kek.is_some() && config.cluster.is_some() {
+        return Err(format!(
+            "{} is set, but a KEK rotation is supported on a single node only",
+            hearth::identity::kek_rotation::PREVIOUS_KEK_ENV
+        )
+        .into());
+    }
+    if let Some(kek) = storage_kek.as_ref() {
+        let check_started = std::time::Instant::now();
+        hearth::identity::kek_rotation::rotate_key_encryption_key(
+            &node.storage,
+            kek,
+            previous_kek.as_ref(),
+        )?;
+        info!(
+            elapsed_ms = check_started.elapsed().as_millis(),
+            "stored keys checked against HEARTH_KEK"
+        );
+    }
+
+    let pepper = config.security.resolve_pepper()?;
+    if let Some(pepper) = pepper.as_ref() {
+        info!(
+            active_version = pepper.active_version,
+            rotating = pepper.previous_version.is_some(),
+            "argon2 pepper enabled from security.password.pepper"
+        );
+    }
+
+    install_admission_gates(config);
+
+    let base_credential = config.base_credential_config(pepper);
+    info!(
+        memory_cost_kib = base_credential.memory_cost_kib,
+        time_cost = base_credential.time_cost,
+        "argon2id base parameters resolved from auth.password_*"
+    );
+    let identity_config = IdentityConfig {
+        credential: base_credential,
+        oidc: oidc_config,
+        token: token_config,
+        rate_limit: rate_limit_config,
+        reserved_slugs,
+        slug_cooldown_secs,
+        max_act_chain_depth: config.security.max_act_chain_depth,
+        key_encryption_key: storage_kek,
+        ..IdentityConfig::default()
+    };
+
+    let cred = &identity_config.credential;
+    if cred.meets_owasp_floor() {
+        info!(
+            argon2_memory_kib = cred.memory_cost_kib,
+            argon2_time_cost = cred.time_cost,
+            argon2_parallelism = cred.parallelism,
+            "Argon2id password hashing parameters"
+        );
+    } else {
+        warn!(
+            argon2_memory_kib = cred.memory_cost_kib,
+            argon2_time_cost = cred.time_cost,
+            owasp_min_memory_kib_t2 = hearth::identity::OWASP_ARGON2_MIN_MEMORY_KIB_T2,
+            owasp_min_memory_kib_t1 = hearth::identity::OWASP_ARGON2_MIN_MEMORY_KIB_T1,
+            "Argon2id parameters are below the OWASP Password Storage Cheat Sheet floor; \
+             a stolen credential store is materially cheaper to crack offline"
+        );
+    }
+
+    Ok(identity_config)
+}
+
+fn install_admission_gates(config: &Config) {
+    let kdf_gate_cfg = config.security.resolve_kdf_gate();
+    hearth::identity::init_gate(kdf_gate_cfg);
+    info!(
+        max_in_flight = kdf_gate_cfg.max_in_flight,
+        max_queue_wait_ms = kdf_gate_cfg.max_queue_wait.as_millis() as u64,
+        "kdf admission gate installed from security.password.kdf"
+    );
+
+    let user_create_gate_cfg = config.operational.user_create.resolve();
+    hearth::identity::init_user_create_gate(user_create_gate_cfg);
+    info!(
+        max_in_flight = user_create_gate_cfg.max_in_flight,
+        max_queue_wait_ms = config.operational.user_create.max_queue_wait_ms,
+        "user-create admission gate installed from operational.user_create"
+    );
+
+    let kdf_admin_gate_cfg = config.security.resolve_admin_kdf_gate();
+    hearth::identity::init_admin_gate(kdf_admin_gate_cfg);
+    info!(
+        admin_max_in_flight = kdf_admin_gate_cfg.max_in_flight,
+        "kdf admin-reserved admission gate installed from security.password.kdf"
+    );
+}
+
+fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitConfig {
+    let defaults = RateLimitConfig::default();
+    let rl = rate_limiting;
+    RateLimitConfig {
+        max_failed_attempts: rl
+            .and_then(|r| r.login_per_account.as_ref())
+            .and_then(|a| a.max_failures)
+            .unwrap_or(defaults.max_failed_attempts),
+        lockout_duration_micros: rl
+            .and_then(|r| r.login_per_account.as_ref())
+            .and_then(|a| a.lockout_seconds)
+            .map(|s| s as i64 * 1_000_000)
+            .unwrap_or(defaults.lockout_duration_micros),
+        ip_max_attempts: rl
+            .and_then(|r| r.login_per_ip.as_ref())
+            .and_then(|i| i.max_attempts)
+            .unwrap_or(defaults.ip_max_attempts),
+        ip_window_micros: rl
+            .and_then(|r| r.login_per_ip.as_ref())
+            .and_then(|i| i.window_seconds)
+            .map(|s| s as i64 * 1_000_000)
+            .unwrap_or(defaults.ip_window_micros),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hearth::config::{AccountRateLimitYaml, GlobalRateLimitYaml, IpRateLimitYaml};
+    use hearth::identity::RateLimitConfig;
+
+    use super::*;
+
+    #[test]
+    fn an_unset_rate_limiting_section_keeps_the_identity_defaults() {
+        let defaults = RateLimitConfig::default();
+        for section in [None, Some(&GlobalRateLimitYaml::default())] {
+            let config = rate_limit_config(section);
+            assert_eq!(config.max_failed_attempts, defaults.max_failed_attempts);
+            assert_eq!(
+                config.lockout_duration_micros,
+                defaults.lockout_duration_micros
+            );
+            assert_eq!(config.ip_max_attempts, defaults.ip_max_attempts);
+            assert_eq!(config.ip_window_micros, defaults.ip_window_micros);
+        }
+    }
+
+    #[test]
+    fn the_login_limits_come_from_hearth_yaml_in_microseconds() {
+        let section = GlobalRateLimitYaml {
+            login_per_account: Some(AccountRateLimitYaml {
+                max_failures: Some(3),
+                lockout_seconds: Some(90),
+            }),
+            login_per_ip: Some(IpRateLimitYaml {
+                max_attempts: Some(40),
+                window_seconds: Some(15),
+            }),
+            ..GlobalRateLimitYaml::default()
+        };
+        let config = rate_limit_config(Some(&section));
+        assert_eq!(config.max_failed_attempts, 3);
+        assert_eq!(config.lockout_duration_micros, 90_000_000);
+        assert_eq!(config.ip_max_attempts, 40);
+        assert_eq!(config.ip_window_micros, 15_000_000);
+    }
+}
