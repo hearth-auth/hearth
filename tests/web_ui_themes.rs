@@ -494,7 +494,7 @@ async fn custom_css_import_rule_is_dropped_from_served_theme() {
         "@import url(https://evil.example/x.css);\n:root { --ht-accent: red; }\n",
     )
     .expect("write css");
-    let css = web::themes::load_custom_css(&path.to_string_lossy())
+    let css = hearth::config::load_custom_css(&path.to_string_lossy())
         .expect("a stylesheet with an @import rule must still load");
 
     let app = web::router(minimal_web_state().with_theme_css(css));
