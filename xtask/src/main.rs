@@ -1,7 +1,7 @@
 mod blocking;
 mod comments;
-mod layers;
 mod json_values;
+mod layers;
 mod spawns;
 
 use std::fs;
@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- comments strip <path>...
   cargo run -q -p xtask -- spawns check
   cargo run -q -p xtask -- blocking check
-  cargo run -q -p xtask -- layers check";
+  cargo run -q -p xtask -- layers check
   cargo run -q -p xtask -- json check";
 
 const GUIDANCE: &str =
