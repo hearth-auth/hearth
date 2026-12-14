@@ -43,7 +43,7 @@ Every module declared in `src/lib.rs` sits on one tier of [`structure/layers`](.
 - A module MUST use only modules on lower tiers. It MUST NOT use a module on its own tier or a higher one.
 - **One lateral exception**: `identity` MAY use `rbac` to resolve a user's effective permissions during token issuance. `rbac` MUST NOT use `identity`. `structure/layers` lists lateral pairs as `identity -> rbac`.
 - Every module MAY use `core`.
-- `src/main.rs` is the binary entry point. It wires the modules together and starts the server. It MAY use any module.
+- `src/main.rs` is the binary entry point, and `src/cli/` holds its commands. They wire the modules together and start the server. They MAY use any module.
 - `#[cfg(test)]` items and test modules are not checked. Code behind a wider `cfg`, such as `cfg(any(test, feature = "test-hooks"))`, is.
 
 ### 1.3 Inter-Layer Communication
@@ -632,6 +632,7 @@ hearth/
 │       └── oidc/               # RFC-mirroring .proto for OIDC/OAuth2
 ├── src/
 │   ├── main.rs                 # Binary entry point
+│   ├── cli/                    # The binary's commands (serve, backup, config, ...)
 │   ├── core/                   # Shared types, traits, error foundations
 │   ├── protocol/               # Wire format adapters (REST, OIDC, SAML, SCIM)
 │   ├── identity/               # Domain logic (users, credentials, sessions, realms)

@@ -63,11 +63,11 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.backup.export_rate_limit",
-        "src/main.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
+        "src/cli/serve.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
     ),
     secret(
         "security.backup.verify_key",
-        "src/main.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
+        "src/cli/serve.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
     ),
     key(
         "security.captcha.challenge_threshold",
@@ -79,7 +79,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.captcha.provider",
-        "src/abuse/captcha/mod.rs, src/main.rs",
+        "src/abuse/captcha/mod.rs, src/cli/serve.rs",
     ),
     key(
         "security.captcha.window_secs",
@@ -135,7 +135,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     secret(
         "security.dpop_nonce_secret",
-        "src/main.rs (DPoP nonce HMAC key)",
+        "src/cli/serve.rs (DPoP nonce HMAC key)",
     ),
     key(
         "security.http2.max_concurrent_streams",
@@ -147,16 +147,16 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.jwks_rps_limit",
-        "src/protocol/admin_auth.rs (JwksRateLimiter), src/main.rs",
+        "src/protocol/admin_auth.rs (JwksRateLimiter), src/cli/serve.rs",
     ),
     secret("security.key_encryption_key", "src/storage/kek.rs"),
     key(
         "security.load_test_unthrottled",
-        "src/main.rs (loopback-gated)",
+        "src/cli/serve.rs (loopback-gated)",
     ),
     key(
         "security.max_act_chain_depth",
-        "src/identity/engine/agents.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/main.rs",
+        "src/identity/engine/agents.rs, src/identity/engine/identity_engine.rs (act-chain ceiling), src/cli/serve.rs",
     ),
     key(
         "security.outbound_volume_shield.email_hard_cap",
@@ -212,27 +212,27 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.rate_limiting.admin_per_minute",
-        "src/protocol/admin_auth.rs (AdminRateLimiter), src/main.rs",
+        "src/protocol/admin_auth.rs (AdminRateLimiter), src/cli/serve.rs",
     ),
     key(
         "security.rate_limiting.login_per_account.lockout_seconds",
-        "src/main.rs (account lockout policy)",
+        "src/cli/serve.rs (account lockout policy)",
     ),
     key(
         "security.rate_limiting.login_per_account.max_failures",
-        "src/main.rs (account lockout policy)",
+        "src/cli/serve.rs (account lockout policy)",
     ),
     key(
         "security.rate_limiting.login_per_ip.max_attempts",
-        "src/main.rs (per-IP login limiter)",
+        "src/cli/serve.rs (per-IP login limiter)",
     ),
     key(
         "security.rate_limiting.login_per_ip.window_seconds",
-        "src/main.rs (per-IP login limiter)",
+        "src/cli/serve.rs (per-IP login limiter)",
     ),
     key(
         "security.rate_limiting.token_per_minute",
-        "src/protocol/admin_auth.rs (TokenRateLimiter), src/main.rs",
+        "src/protocol/admin_auth.rs (TokenRateLimiter), src/cli/serve.rs",
     ),
     key("security.request_shaper.ip_rps", "src/abuse/shaper.rs"),
     key("security.request_shaper.realm_rps", "src/abuse/shaper.rs"),
@@ -242,7 +242,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.slug_cooldown_days",
-        "src/identity/keys.rs (slug reservation key TTL), src/main.rs",
+        "src/identity/keys.rs (slug reservation key TTL), src/cli/serve.rs",
     ),
     key("security.tls.crl_paths", "src/protocol/tls.rs"),
     key(
@@ -273,11 +273,11 @@ const AUTH_KEYS: &[SecurityKey] = &[
     ),
     key(
         "auth.password_memory_cost",
-        "src/config/types.rs -> src/main.rs (base_credential_config)",
+        "src/config/types.rs -> src/cli/serve.rs (base_credential_config)",
     ),
     key(
         "auth.password_time_cost",
-        "src/config/types.rs -> src/main.rs (base_credential_config)",
+        "src/config/types.rs -> src/cli/serve.rs (base_credential_config)",
     ),
     key(
         "auth.mfa_required",

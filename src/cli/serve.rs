@@ -1,0 +1,2556 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tracing::{debug, error, info, warn};
+
+use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::config::{Config, EmailTransport, StorageSection};
+use hearth::core::{Clock, SystemClock};
+use hearth::identity::email::mailcatcher::{generate_password, MailcatcherState};
+use hearth::identity::email::SharedEmailSender;
+use hearth::identity::onboarding::OnboardingService;
+use hearth::identity::{
+    onboarding, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig,
+    StartUpWindow,
+};
+use hearth::protocol::admin_auth::JwksRateLimiter;
+use hearth::protocol::http::AppState;
+use hearth::protocol::web::WebState;
+use hearth::protocol::{http, web};
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
+use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
+
+#[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
+use crate::cli::alloc::jemalloc_stats;
+#[cfg(all(
+    feature = "heap-profile",
+    not(any(target_env = "msvc", hearth_system_allocator))
+))]
+use crate::cli::alloc::start_heap_profile_dumps;
+use crate::cli::alloc::ArenaCap;
+use crate::cli::alloc::MALLOC_ARENA_CAP;
+#[cfg(test)]
+use crate::cli::args::{Cli, ClusterAction, Commands};
+use crate::cli::config_cmd::build_permission_registry;
+use crate::cli::config_cmd::config_validation_report;
+use crate::cli::config_cmd::effective_config_path;
+use crate::cli::config_cmd::load_config;
+use crate::cli::config_cmd::run_config_reconciliation;
+use crate::cli::email::build_email_sender;
+use crate::cli::email::build_email_service;
+use crate::cli::email::email_transport_label;
+use crate::cli::email::maybe_upgrade_email_transport;
+use crate::cli::engines::oidc_config_from;
+use crate::cli::engines::token_config_from;
+use crate::cli::keys::resolve_previous_kek;
+use crate::cli::keys::resolve_storage_kek;
+use crate::cli::rbac::log_orphaned_references;
+use crate::cli::startup_panel::collect_storage_stats;
+use crate::cli::startup_panel::dev_endpoints_missing_notice;
+use crate::cli::startup_panel::log_verbose_startup_diagnostics;
+use crate::cli::startup_panel::print_startup_panel;
+use crate::cli::startup_panel::StartupStats;
+use crate::cli::tls::build_tls_acceptor;
+use crate::cli::tls::run_serve_tls;
+use crate::cli::tls::RegistrySwap;
+use crate::report_startup_fatal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadtestUnthrottle {
+    Off,
+    Enabled,
+    RefusedNonLoopback,
+    RefusedNotDev,
+}
+
+fn bind_is_loopback(bind: &str) -> bool {
+    if let Ok(addr) = bind.parse::<std::net::SocketAddr>() {
+        return addr.ip().is_loopback();
+    }
+    if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    let host = bind.rsplit_once(':').map_or(bind, |(h, _)| h);
+    host.eq_ignore_ascii_case("localhost")
+}
+
+fn split_bind_override(bind: &str) -> (String, Option<u16>) {
+    match bind.parse::<SocketAddr>() {
+        Ok(sock) => (sock.ip().to_string(), Some(sock.port())),
+        Err(_) => (bind.to_string(), None),
+    }
+}
+
+fn loadtest_unthrottle_decision(enabled: bool, dev: bool, http_bind: &str) -> LoadtestUnthrottle {
+    if !enabled {
+        return LoadtestUnthrottle::Off;
+    }
+    if !dev {
+        return LoadtestUnthrottle::RefusedNotDev;
+    }
+    if bind_is_loopback(http_bind) {
+        LoadtestUnthrottle::Enabled
+    } else {
+        LoadtestUnthrottle::RefusedNonLoopback
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DevBindCheck {
+    NotDev,
+    Ok,
+    RefusedNonLoopback,
+}
+
+fn dev_mode_bind_check(dev: bool, http_bind: &str) -> DevBindCheck {
+    if !dev {
+        return DevBindCheck::NotDev;
+    }
+    if bind_is_loopback(http_bind) {
+        DevBindCheck::Ok
+    } else {
+        DevBindCheck::RefusedNonLoopback
+    }
+}
+
+const SEARCH_MERGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+const SEARCH_MERGE_BATCH: usize = 1_024;
+
+const SEARCH_MERGE_IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn pace_search_merges<Run, Fut>(stopped: impl Fn() -> bool, mut run: Run)
+where
+    Run: FnMut() -> Fut,
+    Fut: std::future::Future<Output = usize>,
+{
+    let mut wait = SEARCH_MERGE_INTERVAL;
+    loop {
+        if stopped() {
+            break;
+        }
+        let applied = run().await;
+        wait = next_search_merge_wait(wait, applied);
+        tokio::time::sleep(wait).await;
+    }
+}
+
+fn next_search_merge_wait(previous: std::time::Duration, applied: usize) -> std::time::Duration {
+    if applied >= SEARCH_MERGE_BATCH {
+        SEARCH_MERGE_INTERVAL
+    } else {
+        previous
+            .saturating_mul(2)
+            .clamp(SEARCH_MERGE_INTERVAL, SEARCH_MERGE_IDLE_MAX)
+    }
+}
+
+fn merge_search_backlog<E: std::fmt::Display>(
+    realms: &[hearth::core::RealmId],
+    batch: usize,
+    stop: &dyn Fn() -> bool,
+    mut merge: impl FnMut(&hearth::core::RealmId, usize) -> Result<usize, E>,
+) -> usize {
+    let mut applied = 0usize;
+    for realm in realms {
+        loop {
+            if stop() {
+                return applied;
+            }
+            match merge(realm, batch) {
+                Ok(n) => {
+                    applied += n;
+                    if n < batch {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    warn!(error = %e, "search_merge: merge failed, retrying next tick");
+                    break;
+                }
+            }
+        }
+    }
+    applied
+}
+
+const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect: \
+     (1) Argon2 parameters weakened to fast_for_testing (256 KiB / 1 iter); \
+     (2) CSRF cookie enforcement bypassed on pre-auth forms; \
+     (3) the first-run setup URL is logged with its full setup token. \
+     DO NOT expose this server on a non-loopback address.";
+
+const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
+
+fn open_node_storage(
+    storage_config: &StorageConfig,
+    clustered: bool,
+) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
+    if clustered {
+        hearth::cluster::state_machine::open_storage(
+            storage_config.clone(),
+            Arc::new(hearth::storage::RealFs),
+        )
+    } else {
+        EmbeddedStorageEngine::open(storage_config.clone())
+    }
+}
+
+fn mark_production_data_dir(data_dir: &std::path::Path) -> Result<(), String> {
+    let marker = data_dir.join(PRODUCTION_DATA_DIR_MARKER);
+    if marker.exists() {
+        return Ok(());
+    }
+    std::fs::write(
+        &marker,
+        "This data directory is used by a production `hearth serve`.\n\
+         `hearth serve --dev` refuses to open it: dev mode writes without fsync and\n\
+         hashes passwords with test-strength Argon2 parameters.\n",
+    )
+    .map_err(|e| format!("failed to write {}: {e}", marker.display()))
+}
+
+fn refuse_production_data_dir_in_dev(data_dir: &std::path::Path) -> Result<(), String> {
+    let marker = data_dir.join(PRODUCTION_DATA_DIR_MARKER);
+    if marker.exists() {
+        return Err(format!(
+            "refusing to start in --dev mode on {}: it holds {PRODUCTION_DATA_DIR_MARKER}, so a \
+             production server uses it, and dev mode writes without fsync and hashes passwords \
+             with test-strength parameters. Point --dev at a different storage.data_dir (or \
+             HEARTH_DEV_DATA_DIR). To debug production data under --dev, copy the directory and \
+             delete {PRODUCTION_DATA_DIR_MARKER} from the copy.",
+            data_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_dev_data_dir(env_override: Option<&str>, config_data_dir: &str) -> Option<PathBuf> {
+    if let Some(dir) = env_override.map(str::trim).filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let config_data_dir = config_data_dir.trim();
+    if !config_data_dir.is_empty() && config_data_dir != StorageSection::DEFAULT_DATA_DIR {
+        return Some(PathBuf::from(config_data_dir));
+    }
+    None
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn run_serve(
+    dev: bool,
+    config_path: Option<PathBuf>,
+    port_override: Option<u16>,
+    bind_override: Option<String>,
+    verbose: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = match load_config(dev, config_path.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            if let Some(path) = effective_config_path(config_path.as_deref()) {
+                if let Err(report) = config_validation_report(&path, dev) {
+                    report_startup_fatal(report.trim_end());
+                }
+            }
+            return Err(e);
+        }
+    };
+    let serve_start = std::time::Instant::now();
+
+    if let Some(bind) = bind_override {
+        let (host, embedded_port) = split_bind_override(&bind);
+        config.server.bind_address = host;
+        if let Some(p) = embedded_port {
+            config.server.port = p;
+        }
+    }
+    if let Some(port) = port_override {
+        config.server.port = port;
+    }
+
+    if verbose && config.observability.log_level.as_str() != "trace" {
+        config.observability.log_level = "debug".to_string();
+    }
+
+    if !config.config_warnings.is_empty() {
+        let n = config.config_warnings.len();
+        if n > 3 {
+            let preview = config.config_warnings[..3]
+                .iter()
+                .map(|w| w.var_name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            report_startup_fatal(&format!(
+                "[hearth] {n} env-var config warnings; vars: {preview} and {} more",
+                n - 3
+            ));
+        } else {
+            let inline = config
+                .config_warnings
+                .iter()
+                .map(|w| format!("{} ({})", w.var_name, w.kind_label()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            report_startup_fatal(&format!("[hearth] config warnings: {inline}"));
+        }
+    }
+
+    config.observability.dev_mode = config.dev_mode;
+    let _tracing_guard = hearth::telemetry::init(&config.observability);
+
+    if !config.config_warnings.is_empty() {
+        let vars = config
+            .config_warnings
+            .iter()
+            .map(|w| w.var_name.as_str())
+            .collect::<Vec<_>>();
+        warn!(vars = ?vars, "config references unset or empty environment variables");
+    }
+
+    for warning in hearth::config::deferred_server_warnings(&config.server) {
+        warn!("{warning}");
+    }
+    if let Some(warning) = config
+        .cluster
+        .as_ref()
+        .and_then(hearth::config::cluster_join_existing_warning)
+    {
+        warn!("{warning}");
+    }
+
+    info!(
+        dev_mode = config.dev_mode,
+        port = config.server.port,
+        bind = %config.server.bind_address,
+        "Hearth identity server starting"
+    );
+    match MALLOC_ARENA_CAP.get() {
+        Some(ArenaCap::Capped(arenas)) => info!(arenas, "glibc malloc arenas capped"),
+        Some(ArenaCap::Operator) => {
+            info!("glibc malloc arena limit left to the operator's environment");
+        }
+        Some(ArenaCap::Refused) => {
+            warn!(
+                "glibc refused the malloc arena cap; resident memory can grow far past live heap"
+            );
+        }
+        None => {}
+    }
+    #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
+    if let Err(e) = hearth::metrics::metrics().export_allocator_stats(jemalloc_stats) {
+        warn!(error = %e, "the allocator's memory figures are not on /metrics");
+    }
+    #[cfg(all(
+        feature = "heap-profile",
+        not(any(target_env = "msvc", hearth_system_allocator))
+    ))]
+    start_heap_profile_dumps();
+
+    if config.dev_mode {
+        error!("{DEV_MODE_BANNER}");
+    }
+    if !config.dev_mode
+        && config.email.transport == hearth::config::EmailTransport::Log
+        && config.email.allow_log_transport_in_production
+    {
+        warn!(
+            "email.transport = log with email.allow_log_transport_in_production: true — \
+             NO email is delivered: password resets (including the admin console's), \
+             magic links, verification and invitation mail are all dropped"
+        );
+    }
+    if let Some(notice) =
+        dev_endpoints_missing_notice(config.dev_mode, cfg!(feature = "dev-endpoints"))
+    {
+        warn!("{notice}");
+    }
+
+    match web::assert_app_css_sane() {
+        Ok(()) => {}
+        Err(reason) => {
+            error!(reason, "admin UI CSS bundle looks broken");
+            #[cfg(debug_assertions)]
+            {
+                return Err(reason.into());
+            }
+        }
+    }
+
+    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+
+    let (inner_storage, app_storage_config): (Arc<EmbeddedStorageEngine>, StorageConfig) = if config
+        .dev_mode
+    {
+        let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
+        let data_path =
+            match resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir) {
+                Some(dir) => {
+                    refuse_production_data_dir_in_dev(&dir)?;
+                    dir
+                }
+                None => {
+                    let temp_dir = tempfile::tempdir()?;
+                    temp_dir.keep()
+                }
+            };
+        info!(path = %data_path.display(), "using data directory (dev mode)");
+        let mut storage_config = StorageConfig::dev(data_path);
+        if config.storage.fsync_enabled(true) {
+            storage_config.wal_config.sync_mode = hearth::storage::wal::SyncMode::EveryWrite;
+            info!("storage.fsync: true honoured in dev mode — WAL uses SyncMode::EveryWrite");
+        }
+        if let Some(cap) = config.storage.hot_tier_capacity {
+            storage_config.set_hot_tier_capacity(cap);
+            info!(
+                capacity = cap,
+                "hot tier capacity overridden from config (dev mode)"
+            );
+        }
+        storage_config.compaction = CompactionConfig {
+            enabled: config.storage.compaction.enabled,
+            interval_secs: config.storage.compaction.interval_secs,
+            min_sst_count: config.storage.compaction.min_sst_count,
+            max_sst_count: config.storage.compaction.max_sst_count,
+            merge_min: config.storage.compaction.merge_min,
+        };
+        storage_config.block_cache_bytes = config.storage.block_cache_bytes;
+        storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
+        storage_config.clock = Arc::clone(&clock);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
+        (engine, storage_config)
+    } else {
+        let hot_tier_capacity = config.storage.hot_tier_capacity.unwrap_or_else(|| {
+            let cap = hearth::storage::auto_size::auto_size_hot_tier_capacity(
+                config.storage.hot_tier_max_memory,
+            );
+            info!(
+                capacity = cap,
+                memory_budget = ?config.storage.hot_tier_max_memory,
+                "hot tier auto-sized",
+            );
+            cap
+        });
+
+        debug_assert!(
+            config.storage.fsync_enabled(false),
+            "config validation must reject storage.fsync: false outside dev mode"
+        );
+        let mut storage_config = StorageConfig::production(
+            PathBuf::from(&config.storage.data_dir),
+            config.storage.wal_max_size_bytes,
+            config.storage.memtable_flush_bytes,
+            hot_tier_capacity,
+        );
+        storage_config.compaction = CompactionConfig {
+            enabled: config.storage.compaction.enabled,
+            interval_secs: config.storage.compaction.interval_secs,
+            min_sst_count: config.storage.compaction.min_sst_count,
+            max_sst_count: config.storage.compaction.max_sst_count,
+            merge_min: config.storage.compaction.merge_min,
+        };
+        storage_config.block_cache_bytes = config.storage.block_cache_bytes;
+        storage_config.set_hot_tier_per_realm_metrics(config.storage.hot_tier_per_realm_metrics);
+        storage_config.clock = Arc::clone(&clock);
+        let engine = Arc::new(open_node_storage(
+            &storage_config,
+            config.cluster.is_some(),
+        )?);
+        mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
+        (engine, storage_config)
+    };
+    if let Err(e) =
+        hearth::metrics::metrics().export_data_dir_space(app_storage_config.data_dir.clone())
+    {
+        warn!(error = %e, "the data directory's free space is not on /metrics");
+    }
+    if let Err(e) = hearth::metrics::metrics().register(Box::new(
+        hearth::backup::marker::BackupStatusCollector::new(app_storage_config.data_dir.clone()),
+    )) {
+        warn!(error = %e, "the last backup time is not on /metrics");
+    }
+
+    let (shutdown_signal_tx, shutdown_signal_rx) =
+        tokio::sync::watch::channel::<Option<tokio::time::Instant>>(None);
+    let mut raft_server: Option<tokio::task::JoinHandle<()>> = None;
+    let cluster_engine: Arc<hearth::cluster::ClusterEngine> =
+        if let Some(cluster_cfg) = &config.cluster {
+            match hearth::cluster::ClusterEngine::build_clustered(
+                Arc::clone(&inner_storage),
+                cluster_cfg,
+                &app_storage_config,
+            )
+            .await
+            {
+                Ok(engine) => {
+                    let engine = Arc::new(engine);
+                    let rx = shutdown_signal_rx.clone();
+                    let handle = spawn_peer_server(cluster_cfg, Arc::clone(&engine), rx).await?;
+                    raft_server = Some(handle);
+                    warn!(
+                        node_id = cluster_cfg.node_id,
+                        peer_address = %cluster_cfg.peer_address,
+                        "EXPERIMENTAL: Raft cluster mode active. Multi-node clustering is NOT \
+                         production-supported — a node that loses contact with the leader can \
+                         still serve stale reads, and cluster membership cannot be changed \
+                         after bootstrap. The supported production topology is single-node: \
+                         omit the `cluster:` section. See docs/dev/CONSISTENCY.md and \
+                         docs/guides/clustering.md."
+                    );
+                    engine
+                }
+                Err(e) => {
+                    report_startup_fatal(&format!(
+                        "Raft ClusterEngine init failed (cluster section is present — \
+                         single-node fallback is not permitted): {e}"
+                    ));
+                    return Err(e.into());
+                }
+            }
+        } else {
+            Arc::new(hearth::cluster::ClusterEngine::single_node(Arc::clone(
+                &inner_storage,
+            )))
+        };
+
+    let start_up_reads = cluster_engine.start_up_reads();
+
+    let storage: Arc<dyn StorageEngine> = Arc::new(
+        hearth::cluster::ClusterStorageAdapter::with_max_writes_in_flight(
+            Arc::clone(&cluster_engine),
+            config.storage.max_writes_in_flight,
+        ),
+    );
+
+    let oidc_config = oidc_config_from(&config);
+    let token_config = token_config_from(&config);
+
+    let rate_limit_config = {
+        let defaults = RateLimitConfig::default();
+        let rl = config.security.rate_limiting.as_ref();
+        RateLimitConfig {
+            max_failed_attempts: rl
+                .and_then(|r| r.login_per_account.as_ref())
+                .and_then(|a| a.max_failures)
+                .unwrap_or(defaults.max_failed_attempts),
+            lockout_duration_micros: rl
+                .and_then(|r| r.login_per_account.as_ref())
+                .and_then(|a| a.lockout_seconds)
+                .map(|s| s as i64 * 1_000_000)
+                .unwrap_or(defaults.lockout_duration_micros),
+            ip_max_attempts: rl
+                .and_then(|r| r.login_per_ip.as_ref())
+                .and_then(|i| i.max_attempts)
+                .unwrap_or(defaults.ip_max_attempts),
+            ip_window_micros: rl
+                .and_then(|r| r.login_per_ip.as_ref())
+                .and_then(|i| i.window_seconds)
+                .map(|s| s as i64 * 1_000_000)
+                .unwrap_or(defaults.ip_window_micros),
+        }
+    };
+
+    let reserved_slugs: Vec<String> = config
+        .security
+        .reserved_slugs
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let slug_cooldown_secs = u64::from(config.security.slug_cooldown_days) * 86_400;
+
+    let storage_kek: Option<hearth::identity::key_encryption::StorageKek> =
+        resolve_storage_kek(config.security.key_encryption_key.as_deref())?;
+    cluster_engine.set_signing_key_probe(Arc::new(
+        hearth::identity::signing_key_probe::GlobalSigningKeyProbe::new(storage_kek.clone()),
+    ));
+
+    let audit_kek: Option<[u8; 32]> = storage_kek.as_ref().map(|k| *k.as_bytes());
+
+    let previous_kek = resolve_previous_kek(storage_kek.as_ref())?;
+    if previous_kek.is_some() && config.cluster.is_some() {
+        return Err(format!(
+            "{} is set, but a KEK rotation is supported on a single node only",
+            hearth::identity::kek_rotation::PREVIOUS_KEK_ENV
+        )
+        .into());
+    }
+    if let Some(kek) = storage_kek.as_ref() {
+        let check_started = std::time::Instant::now();
+        hearth::identity::kek_rotation::rotate_key_encryption_key(
+            &storage,
+            kek,
+            previous_kek.as_ref(),
+        )?;
+        info!(
+            elapsed_ms = check_started.elapsed().as_millis(),
+            "stored keys checked against HEARTH_KEK"
+        );
+    }
+
+    let pepper = config.security.resolve_pepper()?;
+    if let Some(pepper) = pepper.as_ref() {
+        info!(
+            active_version = pepper.active_version,
+            rotating = pepper.previous_version.is_some(),
+            "argon2 pepper enabled from security.password.pepper"
+        );
+    }
+
+    let kdf_gate_cfg = config.security.resolve_kdf_gate();
+    hearth::identity::init_gate(kdf_gate_cfg);
+    info!(
+        max_in_flight = kdf_gate_cfg.max_in_flight,
+        max_queue_wait_ms = kdf_gate_cfg.max_queue_wait.as_millis() as u64,
+        "kdf admission gate installed from security.password.kdf"
+    );
+
+    let user_create_gate_cfg = config.operational.user_create.resolve();
+    hearth::identity::init_user_create_gate(user_create_gate_cfg);
+    info!(
+        max_in_flight = user_create_gate_cfg.max_in_flight,
+        max_queue_wait_ms = config.operational.user_create.max_queue_wait_ms,
+        "user-create admission gate installed from operational.user_create"
+    );
+
+    let kdf_admin_gate_cfg = config.security.resolve_admin_kdf_gate();
+    hearth::identity::init_admin_gate(kdf_admin_gate_cfg);
+    info!(
+        admin_max_in_flight = kdf_admin_gate_cfg.max_in_flight,
+        "kdf admin-reserved admission gate installed from security.password.kdf"
+    );
+
+    let base_credential = config.base_credential_config(pepper);
+    info!(
+        memory_cost_kib = base_credential.memory_cost_kib,
+        time_cost = base_credential.time_cost,
+        "argon2id base parameters resolved from auth.password_*"
+    );
+    let identity_config = if config.dev_mode {
+        IdentityConfig {
+            credential: base_credential,
+            oidc: oidc_config,
+            token: token_config,
+            rate_limit: rate_limit_config,
+            reserved_slugs: reserved_slugs.clone(),
+            slug_cooldown_secs,
+            max_act_chain_depth: config.security.max_act_chain_depth,
+            key_encryption_key: storage_kek.clone(),
+            ..IdentityConfig::default()
+        }
+    } else {
+        IdentityConfig {
+            credential: base_credential,
+            oidc: oidc_config,
+            token: token_config,
+            rate_limit: rate_limit_config,
+            reserved_slugs: reserved_slugs.clone(),
+            slug_cooldown_secs,
+            max_act_chain_depth: config.security.max_act_chain_depth,
+            key_encryption_key: storage_kek,
+            ..IdentityConfig::default()
+        }
+    };
+
+    {
+        let cred = &identity_config.credential;
+        if cred.meets_owasp_floor() {
+            info!(
+                argon2_memory_kib = cred.memory_cost_kib,
+                argon2_time_cost = cred.time_cost,
+                argon2_parallelism = cred.parallelism,
+                "Argon2id password hashing parameters"
+            );
+        } else {
+            warn!(
+                argon2_memory_kib = cred.memory_cost_kib,
+                argon2_time_cost = cred.time_cost,
+                owasp_min_memory_kib_t2 = hearth::identity::OWASP_ARGON2_MIN_MEMORY_KIB_T2,
+                owasp_min_memory_kib_t1 = hearth::identity::OWASP_ARGON2_MIN_MEMORY_KIB_T1,
+                "Argon2id parameters are below the OWASP Password Storage Cheat Sheet floor; \
+                 a stolen credential store is materially cheaper to crack offline"
+            );
+        }
+    }
+
+    let cleanup_enabled = identity_config.cleanup.enabled;
+    let cleanup_interval_secs = identity_config.cleanup.interval_secs;
+
+    let raw_rbac_engine = Arc::new(EmbeddedRbacEngine::new(
+        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&clock),
+    ));
+    let rbac_engine: Arc<dyn RbacEngine> = Arc::clone(&raw_rbac_engine) as Arc<dyn RbacEngine>;
+
+    let audit_engine: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
+        EmbeddedAuditEngine::new(
+            Arc::clone(&storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&clock),
+        )
+        .with_kek(audit_kek)
+        .with_known_realms_only(),
+    );
+
+    let joined = || cluster_engine.joined();
+    let add_command = config
+        .cluster
+        .as_ref()
+        .filter(|c| c.join_existing)
+        .map(join_add_command);
+    let mut window = match (config.cluster.as_ref(), add_command.as_deref()) {
+        (Some(_), Some(add_command)) => StartUpWindow::join(add_command, &joined),
+        (Some(_), None) => StartUpWindow::cold_start(std::time::Duration::from_secs(120)),
+        (None, _) => StartUpWindow::local(),
+    };
+
+    let mut identity_started = std::time::Instant::now();
+    let raw_identity_engine = Arc::new(
+        window
+            .run(&storage, || {
+                identity_started = std::time::Instant::now();
+                EmbeddedIdentityEngine::with_rbac(
+                    Arc::clone(&storage) as Arc<dyn StorageEngine>,
+                    Arc::clone(&clock),
+                    identity_config.clone(),
+                    Arc::clone(&rbac_engine),
+                    Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
+                )
+            })
+            .await?,
+    );
+    drop(identity_config);
+    info!(
+        elapsed_ms = identity_started.elapsed().as_millis(),
+        "identity engine loaded"
+    );
+    raw_rbac_engine.init_sv_bumper(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>);
+    cluster_engine.set_replicated_write_observer(
+        Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
+    );
+    let identity_engine: Arc<dyn IdentityEngine> = raw_identity_engine;
+
+    let permission_registry: RegistrySwap = Arc::new(hearth::core::SwapCell::from_pointee(
+        build_permission_registry(&config),
+    ));
+
+    let base_url = config.onboarding.base_url.clone().unwrap_or_else(|| {
+        format!(
+            "http://{}:{}",
+            config.server.bind_address, config.server.port
+        )
+    });
+    if config.onboarding.base_url.is_none() {
+        warn!(
+            fallback_url = %base_url,
+            "onboarding.base_url is not configured; setup URL will use the bind address \
+             as a fallback — set onboarding.base_url to the public-facing URL for correct \
+             external links"
+        );
+    }
+
+    if config.email.transport == EmailTransport::Mailcatcher && !config.dev_mode {
+        return Err(
+            "email.transport = mailcatcher is only allowed in dev mode (start with --dev)".into(),
+        );
+    }
+
+    if config.metrics.enabled && config.metrics.bearer_token.is_none() && !config.dev_mode {
+        warn!(
+            "metrics endpoint is enabled without a bearer_token; /metrics is accessible \
+             to any caller that can reach the server. Set metrics.bearer_token in \
+             hearth.yaml or restrict access at the network layer (firewall / private subnet)."
+        );
+    }
+
+    if !config.dev_mode {
+        let sys_realm_id = hearth::core::RealmId::new(uuid::Uuid::nil());
+        if let Ok(Some(sys_realm)) = identity_engine.get_realm(&sys_realm_id) {
+            if sys_realm.config().password_policy.is_none() {
+                warn!(
+                    "no password_policy configured for the system realm; \
+                     the built-in 12-character floor (NIST SP 800-63B) is enforced at runtime but \
+                     an explicit policy (auth.password_policy.min_length) is \
+                     recommended for production hardening"
+                );
+            }
+        }
+    }
+
+    if maybe_upgrade_email_transport(&mut config) {
+        warn!(
+            "dev mode: overriding smtp transport → mailcatcher (no Docker required); \
+             set email.transport = mailcatcher explicitly to silence this warning"
+        );
+    }
+
+    let mailcatcher_state: Option<Arc<MailcatcherState>> =
+        if config.email.transport == EmailTransport::Mailcatcher {
+            let password = std::env::var("HEARTH_MAILCATCHER_PASSWORD")
+                .unwrap_or_else(|_| generate_password());
+            let state = Arc::new(MailcatcherState::new(password));
+            Some(state)
+        } else {
+            None
+        };
+
+    let email_sender: SharedEmailSender =
+        build_email_sender(&config, mailcatcher_state.as_ref(), Arc::clone(&clock))?;
+    let email_service = Arc::new(build_email_service(email_sender, &config)?);
+
+    let data_dir: PathBuf = if config.dev_mode {
+        let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
+        resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
+            .unwrap_or_else(|| std::env::temp_dir().join("hearth-dev-onboarding"))
+    } else {
+        PathBuf::from(&config.storage.data_dir)
+    };
+    let setup_token: Option<String> = if config.onboarding.enabled {
+        match onboarding::ensure_setup_token(
+            identity_engine.as_ref(),
+            &data_dir,
+            Some(&base_url),
+            Some(email_service.as_ref()),
+            config.onboarding.notification_email.as_deref(),
+            config.dev_mode,
+        ) {
+            Ok(token) => token,
+            Err(e) => {
+                error!(error = %e, "failed to ensure setup token; onboarding will be unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let prev_snapshot = match hearth::config::reconcile::load_snapshot(storage.as_ref()) {
+        Ok(snap) => snap,
+        Err(e) => {
+            error!(error = %e, "failed to load config snapshot; treating as first startup");
+            None
+        }
+    };
+
+    let baseline = prev_snapshot.clone().unwrap_or_else(|| {
+        hearth::config::ConfigSnapshot::from_config(&hearth::config::Config::default(), clock.now())
+    });
+    let config_diffs = hearth::config::compute_diff(&baseline, &config);
+    if !config_diffs.is_empty() {
+        info!(
+            count = config_diffs.len(),
+            "config diff detected on startup"
+        );
+    }
+
+    let _consumed_rotations = match hearth::config::reconcile::apply_diff(
+        &config_diffs,
+        &config,
+        identity_engine.as_ref(),
+        rbac_engine.as_ref(),
+        audit_engine.as_ref(),
+    ) {
+        Ok(rotated) => rotated,
+        Err(e) => {
+            error!(error = %e, "config diff application failed");
+            Vec::new()
+        }
+    };
+
+    match hearth::config::reconcile::reconcile_realms(
+        identity_engine.as_ref(),
+        rbac_engine.as_ref(),
+        &config,
+    ) {
+        Ok(report) => {
+            if !report.created.is_empty()
+                || !report.archived.is_empty()
+                || !report.updated.is_empty()
+                || !report.unarchived.is_empty()
+            {
+                info!(
+                    created = report.created.len(),
+                    updated = report.updated.len(),
+                    archived = report.archived.len(),
+                    unarchived = report.unarchived.len(),
+                    "realm reconciliation complete"
+                );
+            }
+        }
+        Err(e) => {
+            error!(error = %e, "realm reconciliation failed");
+        }
+    }
+
+    window
+        .run(&storage, || {
+            identity_engine.apply_system_realm_mfa_required(true)
+        })
+        .await
+        .map_err(|e| format!("could not apply the system realm MFA policy: {e}"))?;
+    match hearth::identity::realms_with_mfa_off(identity_engine.as_ref()) {
+        Ok(off) if !off.is_empty() => warn!(
+            realms = %off.join(", "),
+            "MFA is NOT required in these realms: a stolen password alone signs a user in. \
+             Remove `mfa_required: false` from hearth.yaml to require a second factor."
+        ),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
+    }
+
+    hearth::config::reconcile::reconcile_rbac_seeds(identity_engine.as_ref(), rbac_engine.as_ref());
+
+    let current_snapshot = hearth::config::ConfigSnapshot::from_config(&config, clock.now());
+    match hearth::config::reconcile::save_snapshot(storage.as_ref(), &current_snapshot) {
+        Ok(()) => {}
+        Err(e) => {
+            error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
+        }
+    }
+
+    if config.demo.enabled {
+        let ie = Arc::clone(&identity_engine);
+        let demo_config = config.clone();
+        tokio::task::spawn_blocking(move || {
+            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
+        });
+    }
+
+    if let Some(realms_cfg) = config.realms.as_ref() {
+        for (dst_slug, realm_cfg) in realms_cfg {
+            let (src_slug, move_semantics) = match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
+                (Some(src), _) => (src.as_str(), true),
+                (None, Some(src)) => (src.as_str(), false),
+                (None, None) => continue,
+            };
+
+            let dst_realm = match identity_engine.get_realm_by_name(dst_slug) {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    error!(realm_name = %dst_slug, "cross-realm migration: destination realm not found after reconciliation");
+                    continue;
+                }
+                Err(e) => {
+                    error!(error = %e, "cross-realm migration: destination realm lookup failed");
+                    continue;
+                }
+            };
+            let src_realm = match identity_engine.get_realm_by_name(src_slug) {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    warn!(
+                        src_slug,
+                        "cross-realm migration: source realm not found; skipping"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    error!(error = %e, "cross-realm migration: source realm lookup failed");
+                    continue;
+                }
+            };
+
+            let migrate_cfg = realm_cfg.migrate.clone().unwrap_or_default();
+            let opts = hearth::identity::migration::cross_realm::CrossRealmMigrateOptions {
+                move_semantics,
+                users: migrate_cfg.users,
+                orgs: migrate_cfg.orgs,
+                on_conflict: migrate_cfg.on_conflict,
+            };
+
+            let now = hearth::config::reconcile::format_unix_secs_rfc3339(
+                u64::try_from(clock.now().as_secs()).unwrap_or_default(),
+            );
+            match hearth::identity::migration::cross_realm::execute_cross_realm_migration(
+                identity_engine.as_ref(),
+                rbac_engine.as_ref(),
+                storage.as_ref(),
+                src_realm.id(),
+                dst_realm.id(),
+                src_slug,
+                &opts,
+            ) {
+                Ok(report) => {
+                    info!(
+                        src_slug,
+                        dst_realm = %dst_slug,
+                        migrated = report.migrated,
+                        skipped = report.skipped,
+                        role_assignments_translated = report.role_assignments_translated,
+                        "cross-realm migration complete"
+                    );
+                    let status = if report.skipped > 0 {
+                        hearth::config::reconcile::MigrationHistoryStatus::CompletedWithSkips
+                    } else {
+                        hearth::config::reconcile::MigrationHistoryStatus::Completed
+                    };
+                    hearth::config::reconcile::write_migration_history(
+                        storage.as_ref(),
+                        &hearth::config::reconcile::MigrationHistoryRecord {
+                            source_slug: src_slug.to_string(),
+                            destination_slug: dst_slug.clone(),
+                            move_semantics,
+                            users_migrated: report.migrated,
+                            users_skipped: report.skipped,
+                            role_assignments_translated: report.role_assignments_translated,
+                            completed_at: now,
+                            status,
+                            conflict_emails: Vec::new(),
+                        },
+                    );
+                }
+                Err(conflict_err) => {
+                    error!(error = %conflict_err, "cross-realm migration conflict; refusing to start");
+                    hearth::config::reconcile::write_migration_history(
+                        storage.as_ref(),
+                        &hearth::config::reconcile::MigrationHistoryRecord {
+                            source_slug: src_slug.to_string(),
+                            destination_slug: dst_slug.clone(),
+                            move_semantics,
+                            users_migrated: 0,
+                            users_skipped: 0,
+                            role_assignments_translated: 0,
+                            completed_at: now,
+                            status: hearth::config::reconcile::MigrationHistoryStatus::Failed,
+                            conflict_emails: conflict_err.emails.clone(),
+                        },
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
+    log_orphaned_references(identity_engine.as_ref(), rbac_engine.as_ref(), &config);
+
+    let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
+        identity_engine.as_ref(),
+        &config,
+        storage.as_ref(),
+        clock.now(),
+    );
+
+    for legacy in
+        hearth::identity::find_system_sourced_cross_realm_policies(identity_engine.as_ref())
+    {
+        tracing::warn!(
+            realm_id = %legacy.target_realm_id.as_uuid(),
+            realm_name = %legacy.target_realm_name,
+            policy_id = %legacy.policy_id,
+            allowed_capabilities = ?legacy.allowed_capabilities,
+            "cross-realm trust policy names the system realm as its source in a \
+             tenant realm. It gates what the platform operator may do inside that \
+             realm and predates the guard that would now refuse to write it. \
+             Review it, and if it was not intended delete it with DELETE \
+             /admin/realms/<realm_id>/cross-realm-policies/<policy_id>."
+        );
+    }
+
+    let migration_records = hearth::config::reconcile::load_migration_records(storage.as_ref());
+
+    if verbose {
+        log_verbose_startup_diagnostics(&config, identity_engine.as_ref());
+    }
+
+    if let Some(name) = config.server.default_realm.as_deref() {
+        match window
+            .run(&storage, || identity_engine.get_realm_by_name(name))
+            .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                error!(
+                    realm_name = %name,
+                    "server.default_realm names a realm that does not exist; refusing to start"
+                );
+                std::process::exit(1);
+            }
+            Err(e) => {
+                error!(error = %e, "server.default_realm lookup failed");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if cleanup_enabled && cleanup_interval_secs > 0 {
+        let engine = Arc::clone(&identity_engine);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(cleanup_interval_secs));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let engine = Arc::clone(&engine);
+                let sweep = tokio::task::spawn_blocking(move || {
+                    let batch = hearth::core::MAX_PAGE_LIMIT;
+                    let mut offset = 0u64;
+                    loop {
+                        let page = match engine
+                            .list_realms(&hearth::core::PageRequest::new(offset, batch))
+                        {
+                            Ok(p) => p,
+                            Err(e) => {
+                                error!(error = %e, "cleanup: realm enumeration failed, retrying next tick");
+                                break;
+                            }
+                        };
+                        let n = page.items.len() as u64;
+                        for realm in &page.items {
+                            match engine.sweep_expired(realm.id()) {
+                                Ok(stats) => {
+                                    if stats.total_deleted() > 0 {
+                                        info!(
+                                            realm = %realm.name(),
+                                            auth_codes = stats.auth_codes_deleted,
+                                            device_codes = stats.device_codes_deleted,
+                                            pending_tickets = stats.pending_tickets_deleted,
+                                            grant_families = stats.grant_families_deleted,
+                                            saml_states = stats.saml_states_deleted,
+                                            saml_assertions = stats.saml_assertions_deleted,
+                                            revoked_jtis = stats.revoked_jtis_deleted,
+                                            session_family_rows = stats.session_family_rows_deleted,
+                                            session_parent_rows = stats.session_parent_rows_deleted,
+                                            sessions = stats.sessions_deleted,
+                                            consumed_markers = stats.consumed_markers_deleted,
+                                            total = stats.total_deleted(),
+                                            rate_trackers_pruned = stats.rate_trackers_pruned,
+                                            errors = stats.errors,
+                                            "cleanup: swept expired entities",
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        realm = %realm.name(),
+                                        error = %e,
+                                        "cleanup: sweep failed for realm",
+                                    );
+                                }
+                            }
+                        }
+                        if n == 0 || offset + n >= page.total {
+                            break;
+                        }
+                        offset += n;
+                    }
+                });
+                if let Err(e) = sweep.await {
+                    error!(error = %e, "cleanup: sweep task failed, retrying next tick");
+                }
+            }
+        });
+    }
+
+    if cleanup_enabled && cleanup_interval_secs > 0 {
+        let outbox_engine = Arc::clone(&identity_engine);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(cleanup_interval_secs));
+            loop {
+                interval.tick().await;
+                let engine = Arc::clone(&outbox_engine);
+                let joined = tokio::task::spawn_blocking(move || {
+                    let batch = hearth::core::MAX_PAGE_LIMIT;
+                    let mut offset = 0u64;
+                    let (mut delivered, mut remaining) = (0u64, 0u64);
+                    loop {
+                        let page =
+                            match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
+                            {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    warn!(error = %e, "approval_outbox: realm enumeration failed, retrying next tick");
+                                    break;
+                                }
+                            };
+                        let n = page.items.len() as u64;
+                        for realm in &page.items {
+                            let (d, r) = engine.flush_approval_webhook_outbox(realm.id());
+                            delivered += d;
+                            remaining += r;
+                        }
+                        if n == 0 || offset + n >= page.total {
+                            break;
+                        }
+                        offset += n;
+                    }
+                    (delivered, remaining)
+                })
+                .await;
+                match joined {
+                    Ok((delivered, remaining)) if delivered > 0 || remaining > 0 => {
+                        info!(
+                            delivered,
+                            remaining, "approval_outbox: redelivered pending approval webhooks",
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        warn!(error = %e, "approval_outbox: flush task panicked, retrying next tick");
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let merge_engine = Arc::clone(&identity_engine);
+        let merge_shutdown = shutdown_signal_rx.clone();
+        let stop_shutdown = shutdown_signal_rx.clone();
+        tokio::spawn(pace_search_merges(
+            move || stop_shutdown.borrow().is_some(),
+            move || {
+                let engine = Arc::clone(&merge_engine);
+                let shutdown = merge_shutdown.clone();
+                async move {
+                    let joined = tokio::task::spawn_blocking(move || {
+                        let mut realms = vec![hearth::core::RealmId::new(uuid::Uuid::nil())];
+                        let batch = hearth::core::MAX_PAGE_LIMIT;
+                        let mut offset = 0u64;
+                        loop {
+                            let page =
+                                match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
+                                {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        warn!(error = %e, "search_merge: realm enumeration failed, retrying next tick");
+                                        break;
+                                    }
+                                };
+                            let n = page.items.len() as u64;
+                            realms.extend(page.items.iter().map(|r| r.id().clone()));
+                            if n == 0 || offset + n >= page.total {
+                                break;
+                            }
+                            offset += n;
+                        }
+                        merge_search_backlog(
+                            &realms,
+                            SEARCH_MERGE_BATCH,
+                            &|| shutdown.borrow().is_some(),
+                            |realm, batch| engine.merge_search_index(realm, batch),
+                        )
+                    })
+                    .await;
+                    match joined {
+                        Ok(applied) => {
+                            if applied > 0 {
+                                debug!(applied, "search_merge: applied search index writes");
+                            }
+                            applied
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "search_merge: merge task panicked, retrying next tick");
+                            0
+                        }
+                    }
+                }
+            },
+        ));
+    }
+
+    let periodic_enabled =
+        config.storage.compaction.enabled && config.storage.compaction.interval_secs > 0;
+    let partial_enabled =
+        config.storage.compaction.enabled && config.storage.compaction.max_sst_count > 0;
+    if periodic_enabled || partial_enabled {
+        let storage_engine = Arc::clone(&inner_storage);
+        let interval_secs = config.storage.compaction.interval_secs;
+        let min_sst_count = config.storage.compaction.min_sst_count;
+        let compaction_notify = inner_storage.compaction_notify();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(if periodic_enabled {
+                interval_secs
+            } else {
+                1
+            }));
+            interval.tick().await;
+            loop {
+                #[derive(Clone, Copy)]
+                enum Wake {
+                    Periodic,
+                    Partial,
+                }
+                let wake = tokio::select! {
+                    _ = interval.tick(), if periodic_enabled => Wake::Periodic,
+                    () = compaction_notify.notified(), if partial_enabled => Wake::Partial,
+                };
+                let engine = Arc::clone(&storage_engine);
+                let result = match wake {
+                    Wake::Periodic => {
+                        tokio::task::spawn_blocking(move || engine.compact_ssts(min_sst_count))
+                            .await
+                    }
+                    Wake::Partial => {
+                        tokio::task::spawn_blocking(move || engine.compact_partial()).await
+                    }
+                };
+                match (wake, result) {
+                    (Wake::Periodic, Ok(Ok(n))) if n > 0 => {
+                        info!(merged = n, "background SST compaction complete");
+                    }
+                    (Wake::Partial, Ok(Ok(n))) if n > 0 => {
+                        info!(merged = n, "partial SST compaction complete");
+                    }
+                    (_, Ok(Err(e))) => {
+                        warn!(error = %e, "background SST compaction failed");
+                    }
+                    (_, Err(join_err)) => {
+                        warn!(error = %join_err, "compaction task panicked");
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    let webhook_engine: Arc<dyn hearth::webhook::WebhookEngine> =
+        Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
+            Arc::clone(&storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&clock),
+        ));
+    let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
+
+    let raw_audit: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
+        EmbeddedAuditEngine::new(
+            Arc::clone(&storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&clock),
+        )
+        .with_kek(audit_kek)
+        .with_known_realms_only(),
+    );
+    let audit_engine: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
+        hearth::webhook::NotifyingAuditEngine::new(Arc::clone(&raw_audit), webhook_tx),
+    );
+
+    tokio::spawn(hearth::identity::audit_prune::run_audit_pruner(
+        Arc::clone(&raw_audit),
+        Arc::clone(&identity_engine),
+        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&clock),
+        hearth::identity::audit_prune::PruneSchedule::default(),
+    ));
+
+    let onboarding_service = Arc::new(
+        OnboardingService::new(
+            Arc::clone(&identity_engine),
+            Arc::clone(&rbac_engine),
+            Arc::clone(&email_service),
+            data_dir.clone(),
+        )
+        .with_dev_mode(config.dev_mode),
+    );
+
+    let api_trusted_proxies = hearth::core::TrustedProxies::parse(&config.server.trusted_proxies)
+        .map_err(|e| {
+        error!(error = %e, "invalid server.trusted_proxies entry; refusing to start");
+        e
+    })?;
+
+    let dpop_nonce_secret: [u8; 32] = {
+        let raw = config
+            .security
+            .dpop_nonce_secret
+            .as_deref()
+            .unwrap_or("auto");
+        if raw == "auto" {
+            use ring::rand::SecureRandom as _;
+            let rng = ring::rand::SystemRandom::new();
+            let mut bytes = [0u8; 32];
+            rng.fill(&mut bytes)
+                .map_err(|_| "failed to generate dpop_nonce_secret: ring CSPRNG error")?;
+            info!("dpop_nonce_secret: auto-generated (ephemeral; configure security.dpop_nonce_secret for persistence)");
+            bytes
+        } else {
+            if raw.len() != 64 {
+                return Err(format!(
+                    "security.dpop_nonce_secret must be 64 hex chars (32 bytes) or \"auto\", got {} chars",
+                    raw.len()
+                ).into());
+            }
+            let mut bytes = [0u8; 32];
+            for (i, chunk) in raw.as_bytes().chunks(2).enumerate() {
+                let hex = std::str::from_utf8(chunk)
+                    .map_err(|_| "security.dpop_nonce_secret contains non-UTF8 bytes")?;
+                bytes[i] = u8::from_str_radix(hex, 16).map_err(|_| {
+                    format!("security.dpop_nonce_secret: invalid hex byte '{hex}' at position {i}")
+                })?;
+            }
+            bytes
+        }
+    };
+    assert_ne!(
+        dpop_nonce_secret,
+        [0u8; 32],
+        "dpop_nonce_secret must not be the zero key — use \"auto\" or supply a real 32-byte hex secret"
+    );
+
+    let jwks_rate_limiter = if config.dev_mode {
+        Arc::new(JwksRateLimiter::disabled())
+    } else {
+        Arc::new(JwksRateLimiter::with_rps_limit(
+            config.security.jwks_rps_limit,
+        ))
+    };
+
+    let bind = config.server.bind_address.trim();
+    if let DevBindCheck::RefusedNonLoopback = dev_mode_bind_check(config.dev_mode, bind) {
+        error!(
+            bind_address = %bind,
+            "dev mode refused: the bind address must be loopback (HEA-1980). \
+             --dev enables unauthenticated endpoints (/dev/seed-session, /admin/bootstrap) \
+             and weakened Argon2 parameters — exposing them on a routable interface \
+             is a critical security risk. Use --bind 127.0.0.1 or --bind ::1."
+        );
+        return Err("dev mode: refusing to start with non-loopback bind address".into());
+    }
+
+    let load_test_unthrottled = match loadtest_unthrottle_decision(
+        config.security.load_test_unthrottled.unwrap_or(false),
+        config.dev_mode,
+        bind,
+    ) {
+        LoadtestUnthrottle::Off => false,
+        LoadtestUnthrottle::Enabled => {
+            tracing::warn!(
+                bind_address = %bind,
+                "security.load_test_unthrottled=true — ALL request-rate limiters \
+                 (token endpoint, admin API, export, request shaper) are DISABLED. \
+                 Load-test-only mode; never enable on a production bind."
+            );
+            hearth::metrics::metrics().mark_rate_limiters_disabled("load_test");
+            true
+        }
+        LoadtestUnthrottle::RefusedNonLoopback => {
+            tracing::error!(
+                bind_address = %bind,
+                "security.load_test_unthrottled=true refused: the bind address must be \
+                 loopback; rate limiters remain ENABLED. Bind to 127.0.0.1 or ::1 to \
+                 run an unthrottled load test."
+            );
+            false
+        }
+        LoadtestUnthrottle::RefusedNotDev => {
+            tracing::error!(
+                bind_address = %bind,
+                "security.load_test_unthrottled=true refused: only permitted in \
+                 --dev mode; rate limiters remain ENABLED. A loopback bind can \
+                 still be internet-reachable behind a reverse proxy, so unthrottled \
+                 load testing is dev-only."
+            );
+            false
+        }
+    };
+
+    let request_shaper = Arc::new(if load_test_unthrottled {
+        hearth::abuse::shaper::RequestShaper::disabled()
+    } else {
+        match config.security.request_shaper.as_ref() {
+            Some(cfg) => hearth::abuse::shaper::RequestShaper::with_config(
+                hearth::abuse::shaper::ShaperConfig::from_operator(cfg.ip_rps, cfg.realm_rps),
+            ),
+            None => hearth::abuse::shaper::RequestShaper::new(),
+        }
+    });
+
+    let admin_rate_limit = config
+        .security
+        .rate_limiting
+        .as_ref()
+        .and_then(|rl| rl.admin_per_minute);
+    let token_rate_limit = config
+        .security
+        .rate_limiting
+        .as_ref()
+        .and_then(|rl| rl.token_per_minute);
+    let export_rate_limit = config.security.backup.export_rate_limit;
+    for (key, value) in [
+        ("security.rate_limiting.admin_per_minute", admin_rate_limit),
+        ("security.rate_limiting.token_per_minute", token_rate_limit),
+        ("security.backup.export_rate_limit", export_rate_limit),
+    ] {
+        match value {
+            Some(0) => {
+                tracing::warn!(
+                    config_key = key,
+                    "request-rate limiter DISABLED by config (limit 0) — this removes an \
+                     abuse cap. Load-test use only; never set 0 on a production bind."
+                );
+                hearth::metrics::metrics().mark_rate_limiters_disabled("config_zero");
+            }
+            Some(limit) => info!(config_key = key, limit, "request-rate limit overridden"),
+            None => {}
+        }
+    }
+
+    let allowed_hosts = config.effective_allowed_hosts();
+    info!(
+        count = allowed_hosts.len(),
+        configured = !config.security.allowed_hosts.is_empty(),
+        "host allowlist active"
+    );
+
+    let backup_verify_key = match config.security.backup.verify_key_bytes() {
+        Ok(k) => k,
+        Err(reason) => {
+            report_startup_fatal(&format!("security.backup.verify_key: {reason}"));
+            return Err(reason.into());
+        }
+    };
+    if backup_verify_key.is_some() {
+        info!("backup restore signature verification ENABLED (security.backup.verify_key)");
+    }
+
+    let public_base_url = config.onboarding.base_url.clone().unwrap_or_else(|| {
+        let host = match config.server.bind_address.as_str() {
+            "0.0.0.0" | "::" | "[::]" => "localhost",
+            h => h,
+        };
+        let scheme = if config.server.tls_cert_path.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{host}:{}", config.server.port)
+    });
+
+    let captcha_provider = build_captcha_provider(&config.security);
+    let mut guards = hearth::config::build_abuse_guards(&config.security);
+    if let Some(provider) = captcha_provider.as_ref() {
+        guards = guards.with_captcha_provider(Arc::clone(provider));
+    }
+    let abuse_guards = Arc::new(guards);
+    info!(
+        distributed_attack_detector = config.security.distributed_attack_detector.enabled,
+        outbound_volume_shield = config.security.outbound_volume_shield.enabled,
+        cross_realm_aggregation_cap = config.security.cross_realm_aggregation_cap.enabled,
+        captcha_provider = captcha_provider.is_some(),
+        "abuse-prevention guards installed"
+    );
+
+    let app_state = if config.dev_mode {
+        AppState::new_dev(
+            Arc::clone(&identity_engine),
+            Arc::clone(&rbac_engine),
+            Arc::clone(&audit_engine),
+            Arc::clone(&clock),
+        )
+        .with_webhook(Arc::clone(&webhook_engine))
+        .with_metrics_enabled(config.metrics.enabled)
+        .with_metrics_bearer_token(config.metrics.bearer_token.clone())
+        .with_trusted_proxies(api_trusted_proxies.clone())
+        .with_dpop_nonce_secret(dpop_nonce_secret)
+        .with_jwks_rate_limiter(Arc::clone(&jwks_rate_limiter))
+        .with_allowed_hosts(allowed_hosts.clone())
+        .with_request_shaper(Arc::clone(&request_shaper))
+        .with_rate_limits(admin_rate_limit, token_rate_limit, export_rate_limit)
+        .with_rate_limiters_disabled(load_test_unthrottled)
+        .with_backup_verify_key(backup_verify_key)
+        .with_backup_marker_dir(Some(app_storage_config.data_dir.clone()))
+        .with_agent_identity(true)
+        .with_agent_approval(true)
+        .with_agent_advanced(true)
+        .with_email(Some(Arc::clone(&email_service)))
+        .with_public_base_url(public_base_url.clone())
+        .with_abuse_guards(Arc::clone(&abuse_guards))
+    } else {
+        AppState::new(
+            Arc::clone(&identity_engine),
+            Arc::clone(&rbac_engine),
+            Arc::clone(&audit_engine),
+            Arc::clone(&clock),
+        )
+        .with_webhook(Arc::clone(&webhook_engine))
+        .with_metrics_enabled(config.metrics.enabled)
+        .with_metrics_bearer_token(config.metrics.bearer_token.clone())
+        .with_trusted_proxies(api_trusted_proxies.clone())
+        .with_dpop_nonce_secret(dpop_nonce_secret)
+        .with_jwks_rate_limiter(Arc::clone(&jwks_rate_limiter))
+        .with_allowed_hosts(allowed_hosts)
+        .with_request_shaper(Arc::clone(&request_shaper))
+        .with_rate_limits(admin_rate_limit, token_rate_limit, export_rate_limit)
+        .with_rate_limiters_disabled(load_test_unthrottled)
+        .with_backup_verify_key(backup_verify_key)
+        .with_backup_marker_dir(Some(app_storage_config.data_dir.clone()))
+        .with_agent_identity(config.agent_auth.capabilities.identity)
+        .with_agent_approval(config.agent_auth.capabilities.approval)
+        .with_agent_advanced(config.agent_auth.capabilities.advanced)
+        .with_email(Some(Arc::clone(&email_service)))
+        .with_public_base_url(public_base_url.clone())
+        .with_abuse_guards(Arc::clone(&abuse_guards))
+    };
+    let app_state = Arc::new(if config.cluster.is_some() {
+        app_state.with_cluster(Arc::clone(&cluster_engine))
+    } else {
+        app_state
+    });
+
+    let addr: SocketAddr = format!("{}:{}", config.server.bind_address, config.server.port)
+        .parse()
+        .map_err(|e| format!("invalid bind address: {e}"))?;
+
+    let (web_logo_url, custom_logo) = resolve_web_logo(&config);
+
+    let mut web_state = WebState::new(
+        Arc::clone(&identity_engine),
+        Arc::clone(&rbac_engine),
+        Arc::clone(&audit_engine),
+        Arc::clone(&onboarding_service),
+        web::CookieSecret::random(),
+        Some(Arc::clone(&email_service)),
+        Arc::clone(&clock),
+    )
+    .with_config_warnings(config.config_warnings.clone())
+    .with_orphaned_realms(orphaned_realms)
+    .with_migration_records(migration_records)
+    .with_email_log_transport(config.email.transport == EmailTransport::Log)
+    .with_product_name(config.branding.product_name_or_default().to_string())
+    .with_logo_url(web_logo_url)
+    .with_default_realm(config.server.default_realm.clone())
+    .with_config(Arc::new(config.clone()))
+    .with_webhook(Arc::clone(&webhook_engine))
+    .with_abuse_guards(Arc::clone(&abuse_guards))
+    .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
+        &config.security,
+    )))
+    .with_dev_mode(config.dev_mode);
+
+    if !api_trusted_proxies.is_empty() {
+        info!(count = api_trusted_proxies.len(), "loaded trusted_proxies");
+    }
+    web_state = web_state.with_trusted_proxies(api_trusted_proxies);
+
+    if let Some((bytes, content_type)) = custom_logo {
+        web_state = web_state.with_custom_logo(bytes, content_type);
+    }
+
+    if let Some(assets_dir) = config.server.assets_dir.as_ref() {
+        let path = assets_dir.join("app.css");
+        match std::fs::read(&path) {
+            Ok(bytes) => match web::assert_bytes_sane(&bytes) {
+                Ok(()) => {
+                    info!(
+                        path = %path.display(),
+                        bytes = bytes.len(),
+                        "loaded admin UI CSS from server.assets_dir; restart-to-reload is active"
+                    );
+                    web_state = web_state.with_app_css(bytes);
+                }
+                Err(reason) => {
+                    warn!(
+                        path = %path.display(),
+                        reason,
+                        "server.assets_dir/app.css failed sanity check; serving embedded fallback"
+                    );
+                }
+            },
+            Err(e) => {
+                warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "could not read server.assets_dir/app.css; serving embedded fallback"
+                );
+            }
+        }
+    }
+
+    let named_theme = config.branding.theme.as_deref().unwrap_or("ember");
+    let theme_base_css = web::themes::theme_css(named_theme);
+    let global_custom_css = config
+        .branding
+        .custom_css
+        .as_deref()
+        .map(|path| {
+            hearth::config::load_custom_css(path).unwrap_or_else(|e| {
+                warn!(path = %path, error = %e, "refusing branding.custom_css");
+                String::new()
+            })
+        })
+        .unwrap_or_default();
+    if !global_custom_css.is_empty() {
+        info!(
+            path = %config.branding.custom_css.as_deref().unwrap_or(""),
+            bytes = global_custom_css.len(),
+            "loaded branding.custom_css"
+        );
+    }
+    let global_theme_css = format!("{theme_base_css}\n{global_custom_css}");
+
+    let mut realm_themes: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut realm_product_names: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for (realm_name, realm_yaml) in config.realms.iter().flatten() {
+        let web_cfg = match realm_yaml.web.as_ref() {
+            Some(w) if w.theme.is_some() || w.custom_css.is_some() || w.product_name.is_some() => w,
+            _ => continue,
+        };
+        let realm = match identity_engine.get_realm_by_name(realm_name) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                warn!(name = %realm_name, "realm not found in storage, skipping per-realm web overrides");
+                continue;
+            }
+            Err(e) => {
+                warn!(name = %realm_name, error = %e, "failed to look up realm for web overrides");
+                continue;
+            }
+        };
+        let realm_uuid = realm.id().as_uuid().to_string();
+        if let Some(name) = web_cfg.product_name.as_deref() {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                realm_product_names.insert(realm_uuid.clone(), trimmed.to_string());
+            }
+        }
+        let base = web_cfg.theme.as_deref().map_or("", web::themes::theme_css);
+        let custom = web_cfg
+            .custom_css
+            .as_deref()
+            .map(|path| {
+                hearth::config::load_custom_css(path).unwrap_or_else(|e| {
+                    warn!(path = %path, name = %realm_name, error = %e, "refusing realm custom CSS");
+                    String::new()
+                })
+            })
+            .unwrap_or_default();
+        if !custom.is_empty() {
+            info!(
+                realm = %realm_name,
+                path = %web_cfg.custom_css.as_deref().unwrap_or(""),
+                bytes = custom.len(),
+                "loaded realm custom CSS"
+            );
+        }
+        let combined = format!("{base}\n{custom}");
+        if !combined.trim().is_empty() {
+            realm_themes.insert(realm_uuid, combined);
+        }
+    }
+
+    let reload_notify = Arc::new(Notify::new());
+
+    let reload_config_path: Option<PathBuf> =
+        config_path.as_deref().map(PathBuf::from).or_else(|| {
+            let default = PathBuf::from("hearth.yaml");
+            if default.exists() {
+                Some(default)
+            } else {
+                None
+            }
+        });
+
+    web_state = web_state
+        .with_theme_css(global_theme_css)
+        .with_realm_themes(realm_themes)
+        .with_realm_product_names(realm_product_names)
+        .with_reload_notify(Arc::clone(&reload_notify))
+        .with_tls_enabled(config.server.tls_cert_path.is_some())
+        .with_trust_forwarded_proto(config.server.trust_forwarded_proto);
+
+    let tls_active = config.server.tls_cert_path.is_some();
+    if !config.dev_mode && !tls_active && !config.server.trust_forwarded_proto {
+        error!(
+            "Session cookies will be issued without the Secure attribute. \
+             Set `server.tls_cert_path` for direct TLS, or set \
+             `server.trust_forwarded_proto = true` when behind a TLS-terminating \
+             reverse proxy. Running without either in production exposes session \
+             cookies to interception."
+        );
+    }
+
+    if let Some(ref cfg_path) = reload_config_path {
+        web_state = web_state.with_config_path(cfg_path.clone());
+    }
+
+    if let Some(provider) = captcha_provider {
+        web_state = web_state.with_captcha_provider(provider);
+    }
+
+    if !http::limits::init_server_limits(http::limits::ServerLimits {
+        request_timeout: Duration::from_secs(config.operational.request_timeout_secs),
+        max_connections: config.operational.max_connections,
+        queue_depth: config.operational.queue_depth,
+        http2_max_concurrent_streams: config.security.http2.max_concurrent_streams,
+        http2_max_pending_reset_streams: config.security.http2.max_pending_reset_streams,
+        header_read_timeout: Duration::from_secs(config.operational.header_read_timeout_secs),
+        tls_handshake_timeout: Duration::from_secs(config.operational.tls_handshake_timeout_secs),
+        max_connections_per_ip: config.operational.max_connections_per_ip,
+        per_ip_exempt: app_state.trusted_proxies.clone(),
+        http2_keepalive_interval: (config.operational.http2_keepalive_interval_secs > 0)
+            .then(|| Duration::from_secs(config.operational.http2_keepalive_interval_secs)),
+    }) {
+        warn!("server limits were already installed; the first installation stands");
+    }
+    info!(
+        request_timeout_secs = config.operational.request_timeout_secs,
+        max_connections = config.operational.max_connections,
+        queue_depth = config.operational.queue_depth,
+        header_read_timeout_secs = config.operational.header_read_timeout_secs,
+        tls_handshake_timeout_secs = config.operational.tls_handshake_timeout_secs,
+        max_connections_per_ip = config.operational.max_connections_per_ip,
+        http2_max_concurrent_streams = config.security.http2.max_concurrent_streams,
+        http2_max_pending_reset_streams = config.security.http2.max_pending_reset_streams,
+        "operational + HTTP/2 limits installed"
+    );
+
+    let mut browser_router = web::router(web_state);
+    if let Some(mc_state) = &mailcatcher_state {
+        browser_router = browser_router.merge(web::mailcatcher_router(Arc::clone(mc_state)));
+    }
+    let app_router = http::router_with(Arc::clone(&app_state), browser_router);
+
+    let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
+    {
+        let wh_engine = Arc::clone(&webhook_engine);
+        let wh_clock = Arc::clone(&clock);
+        tokio::spawn(async move {
+            hearth::webhook::dispatcher::run_dispatcher(
+                wh_engine,
+                wh_clock,
+                webhook_rx,
+                wh_shutdown_rx,
+            )
+            .await;
+        });
+    }
+
+    let tls = match (&config.server.tls_cert_path, &config.server.tls_key_path) {
+        (Some(cert_path), Some(key_path)) => {
+            Some(build_tls_acceptor(&config, cert_path, key_path)?)
+        }
+        _ => None,
+    };
+
+    let pid_file_path = data_dir.join("hearth.pid");
+    std::fs::write(&pid_file_path, std::process::id().to_string())
+        .unwrap_or_else(|e| warn!(error = %e, "failed to write PID file"));
+
+    if config.observability.log_format != "json" {
+        let mc_info = mailcatcher_state
+            .as_ref()
+            .map(|s| (format!("http://{addr}/dev/mail"), s.password.clone()));
+        let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&data_dir);
+        let stats = StartupStats {
+            realm_count: config.realms.as_ref().map(|r| r.len()).unwrap_or(0),
+            federation_count: config
+                .realms
+                .as_ref()
+                .map(|realms| {
+                    realms
+                        .values()
+                        .filter_map(|r| r.federation.as_ref())
+                        .map(|f| f.providers.len())
+                        .sum()
+                })
+                .unwrap_or(0),
+            email_transport: email_transport_label(config.email.transport),
+            tls: config.server.tls_cert_path.is_some(),
+            oidc_issuer: config.oidc.issuer.clone(),
+            cluster_peers: config.cluster.as_ref().map(|c| c.peers.len()),
+            wal_size,
+            sst_count,
+            data_dir_bytes,
+            startup_ms: u64::try_from(serve_start.elapsed().as_millis()).unwrap_or(u64::MAX),
+            rate_limiters_disabled: load_test_unthrottled,
+        };
+        print_startup_panel(
+            addr,
+            dev,
+            setup_token.as_deref(),
+            mc_info.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+            &stats,
+        );
+    }
+
+    drop(start_up_reads);
+
+    let mut drain_incomplete = false;
+
+    let drain_secs = config.operational.shutdown_timeout_secs;
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        info!(
+            drain_deadline_secs = drain_secs,
+            "shutdown signal received, draining in-flight requests on every listener"
+        );
+        let _ = shutdown_signal_tx.send(Some(tokio::time::Instant::now()));
+    });
+
+    if let Some(tls) = tls {
+        let tls_drain_incomplete = run_serve_tls(
+            addr,
+            &config,
+            app_router,
+            tls,
+            shutdown_signal_rx.clone(),
+            Arc::clone(&identity_engine),
+            Arc::clone(&rbac_engine),
+            Arc::clone(&permission_registry),
+            reload_config_path,
+            dev,
+            Arc::clone(&reload_notify),
+        )
+        .await?;
+        drain_incomplete = tls_drain_incomplete;
+    } else {
+        #[cfg(unix)]
+        {
+            let engine = Arc::clone(&identity_engine);
+            let rbac = Arc::clone(&rbac_engine);
+            let cfg_path = reload_config_path.clone();
+            let is_dev = dev;
+            let notify = Arc::clone(&reload_notify);
+            let registry = Arc::clone(&permission_registry);
+            tokio::spawn(async move {
+                let mut sig =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+                        .expect("failed to register SIGHUP handler");
+                loop {
+                    tokio::select! {
+                        _sig = sig.recv() => {
+                            info!("SIGHUP received, reloading configuration");
+                        }
+                        () = notify.notified() => {
+                            info!("programmatic reload triggered");
+                        }
+                    }
+                    run_config_reconciliation(
+                        engine.as_ref(),
+                        rbac.as_ref(),
+                        cfg_path.as_deref(),
+                        is_dev,
+                        &registry,
+                    );
+                }
+            });
+        }
+
+        let shutdown = shutdown_requested(shutdown_signal_rx.clone());
+        let deadline_rx = shutdown_signal_rx.clone();
+        tokio::select! {
+            result = http::serve_router(addr, app_router, shutdown) => {
+                result?;
+            }
+            () = async {
+                shutdown_requested(deadline_rx).await;
+                tokio::time::sleep(Duration::from_secs(drain_secs)).await;
+            } => {
+                warn!(
+                    drain_deadline_secs = drain_secs,
+                    "graceful drain deadline exceeded, forcing shutdown"
+                );
+                drain_incomplete = true;
+            }
+        }
+    }
+
+    let deadline = shared_drain_deadline(&shutdown_signal_rx, Duration::from_secs(drain_secs));
+    for (listener, handle) in [("Raft peer", raft_server)] {
+        let Some(handle) = handle else { continue };
+        if tokio::time::timeout_at(deadline, handle).await.is_err() {
+            warn!(
+                listener,
+                drain_deadline_secs = drain_secs,
+                "graceful drain deadline exceeded, forcing shutdown"
+            );
+            drain_incomplete = true;
+        }
+    }
+    cluster_engine.shutdown().await;
+
+    let _ = wh_shutdown_tx.send(());
+
+    match storage.flush_memtable() {
+        Ok(()) => info!("memtable flushed on shutdown"),
+        Err(e) => {
+            warn!(
+                error = %e,
+                "memtable flush on shutdown failed; the WAL still holds every acknowledged write"
+            );
+        }
+    }
+
+    let _ = std::fs::remove_file(&pid_file_path);
+
+    if drain_incomplete {
+        error!("Hearth server stopped with an incomplete drain");
+        return Err("graceful drain did not complete within the shutdown timeout".into());
+    }
+
+    info!("Hearth server stopped");
+    Ok(())
+}
+
+fn build_captcha_provider(
+    security: &hearth::config::SecurityYaml,
+) -> Option<Arc<dyn hearth::abuse::challenge::CaptchaProvider>> {
+    use hearth::abuse::captcha::{TurnstileCaptchaProvider, TurnstileConfig};
+    use hearth::config::CaptchaProviderKind;
+
+    let captcha_cfg = security.captcha.as_ref()?;
+    match captcha_cfg.provider {
+        CaptchaProviderKind::Turnstile => {
+            let Some(ts) = captcha_cfg.turnstile.as_ref() else {
+                warn!(
+                    "security.captcha.provider = turnstile but no \
+                     security.captcha.turnstile section found — captcha disabled; \
+                     a challenged sign-in is answered with a timed lockout"
+                );
+                return None;
+            };
+            let secret_key = std::env::var("HEARTH_TURNSTILE_SECRET_KEY")
+                .ok()
+                .or_else(|| ts.secret_key.clone())
+                .unwrap_or_default();
+            if secret_key.is_empty() {
+                warn!(
+                    "security.captcha.turnstile: no secret_key configured and \
+                     HEARTH_TURNSTILE_SECRET_KEY is unset — Turnstile will reject all tokens"
+                );
+            }
+            let cfg = if let Some(ref url) = ts.verify_url {
+                TurnstileConfig {
+                    site_key: ts.site_key.clone(),
+                    secret_key,
+                    verify_url: url.clone(),
+                }
+            } else {
+                TurnstileConfig::new(ts.site_key.clone(), secret_key)
+            };
+            info!(site_key = %ts.site_key, "CAPTCHA: Cloudflare Turnstile enabled");
+            Some(Arc::new(TurnstileCaptchaProvider::new(cfg)))
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn wait_for_shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => {
+            result.expect("failed to install SIGINT handler");
+        }
+        _ = sigterm.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_shutdown_signal() {
+    tokio::signal::ctrl_c()
+        .await
+        .expect("failed to install SIGINT handler");
+}
+
+pub(crate) async fn shutdown_requested(
+    mut signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
+) {
+    let _ = signal.wait_for(Option::is_some).await;
+}
+
+fn join_add_command(cluster: &hearth::config::ClusterConfig) -> String {
+    let address = match cluster.peer_address.parse::<std::net::SocketAddr>() {
+        Ok(bound) if bound.ip().is_unspecified() => {
+            format!("<this node's routable IP>:{}", bound.port())
+        }
+        _ => cluster.peer_address.clone(),
+    };
+    format!(
+        "hearth cluster members add --node-id {} --address {address} --url <a member's base URL> \
+         --token-env <VAR>",
+        cluster.node_id
+    )
+}
+
+async fn spawn_peer_server(
+    cluster_cfg: &hearth::config::ClusterConfig,
+    engine: Arc<hearth::cluster::ClusterEngine>,
+    shutdown: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
+) -> Result<tokio::task::JoinHandle<()>, Box<dyn std::error::Error>> {
+    let peer_server = match hearth::cluster::PeerServer::bind(cluster_cfg).await {
+        Ok(peer_server) => peer_server,
+        Err(e) => {
+            report_startup_fatal(&format!("Raft peer gRPC server cannot start: {e}"));
+            return Err(e);
+        }
+    };
+    let shutdown = shutdown_requested(shutdown);
+    Ok(tokio::spawn(async move {
+        if let Err(e) = peer_server.serve_with_shutdown(engine, shutdown).await {
+            error!(error = %e, "Raft peer gRPC server terminated");
+        }
+    }))
+}
+
+fn shared_drain_deadline(
+    signal: &tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
+    drain: Duration,
+) -> tokio::time::Instant {
+    let fired_at = *signal.borrow();
+    fired_at.unwrap_or_else(tokio::time::Instant::now) + drain
+}
+
+fn resolve_web_logo(config: &Config) -> (String, Option<(Vec<u8>, &'static str)>) {
+    let Some(logo_url) = config.branding.logo_url.as_deref() else {
+        return (web::DEFAULT_LOGO_URL.to_string(), None);
+    };
+
+    if !is_local_logo_path(logo_url) {
+        return (logo_url.to_string(), None);
+    }
+
+    let path = std::path::Path::new(logo_url);
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let content_type = mime_for_logo(path);
+            info!(
+                path = %path.display(),
+                content_type,
+                size = bytes.len(),
+                "loaded custom logo from local file"
+            );
+            (
+                "/ui/static/custom-logo".to_string(),
+                Some((bytes, content_type)),
+            )
+        }
+        Err(e) => {
+            warn!(
+                path = %path.display(),
+                error = %e,
+                "failed to load custom logo file, falling back to default"
+            );
+            (web::DEFAULT_LOGO_URL.to_string(), None)
+        }
+    }
+}
+
+fn is_local_logo_path(s: &str) -> bool {
+    !s.starts_with("http://") && !s.starts_with("https://") && !s.starts_with("/ui/static/")
+}
+
+fn mime_for_logo(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
+        Some(e) if e.eq_ignore_ascii_case("png") => "image/png",
+        Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    use crate::cli::config_cmd::tests::cluster_config_with_peers;
+
+    mod search_merge_run {
+        use super::super::merge_search_backlog;
+        use hearth::core::RealmId;
+        use std::cell::Cell;
+
+        const BATCH: usize = 4;
+
+        fn realms(n: u128) -> Vec<RealmId> {
+            (1..=n)
+                .map(|i| RealmId::new(uuid::Uuid::from_u128(i)))
+                .collect()
+        }
+
+        #[test]
+        fn a_run_applies_the_whole_backlog_of_every_realm() {
+            let left = std::cell::RefCell::new(vec![9usize, 3]);
+            let all = realms(2);
+            let applied = merge_search_backlog(
+                &all,
+                BATCH,
+                &|| false,
+                |realm, batch| -> Result<usize, String> {
+                    let k = usize::from(realm != &all[0]);
+                    let mut left = left.borrow_mut();
+                    let n = left[k].min(batch);
+                    left[k] -= n;
+                    Ok(n)
+                },
+            );
+            assert_eq!(applied, 12);
+            assert_eq!(*left.borrow(), vec![0, 0]);
+        }
+
+        #[test]
+        fn a_shutdown_stops_the_run_after_the_batch_in_progress() {
+            let calls = Cell::new(0usize);
+            let applied = merge_search_backlog(
+                &realms(2),
+                BATCH,
+                &|| calls.get() >= 3,
+                |_, batch| -> Result<usize, String> {
+                    calls.set(calls.get() + 1);
+                    Ok(batch)
+                },
+            );
+            assert_eq!(calls.get(), 3);
+            assert_eq!(applied, 3 * BATCH);
+        }
+
+        #[test]
+        fn a_failed_merge_moves_to_the_next_realm() {
+            let calls = Cell::new(0usize);
+            let applied = merge_search_backlog(&realms(2), BATCH, &|| false, |realm, _| {
+                calls.set(calls.get() + 1);
+                if realm.as_uuid().as_u128() == 1 {
+                    Err("storage error".to_string())
+                } else {
+                    Ok(2)
+                }
+            });
+            assert_eq!(calls.get(), 2);
+            assert_eq!(applied, 2);
+        }
+    }
+
+    mod search_merge_pacing {
+        use super::super::{pace_search_merges, SEARCH_MERGE_BATCH};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        async fn runs_in(span: Duration, applied: impl Fn(usize) -> usize + 'static) -> usize {
+            let runs = Rc::new(Cell::new(0usize));
+            let counted = Rc::clone(&runs);
+            let pacer = pace_search_merges(
+                || false,
+                move || {
+                    let i = counted.get();
+                    counted.set(i + 1);
+                    let n = applied(i);
+                    async move { n }
+                },
+            );
+            let ended = tokio::time::timeout(span, pacer).await;
+            assert!(ended.is_err(), "the pacer must run until it is stopped");
+            runs.get()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_idle_merger_runs_about_once_a_minute() {
+            let runs = runs_in(Duration::from_secs(600), |_| 0).await;
+            assert!(
+                (10..=20).contains(&runs),
+                "an idle merger ran {runs} times in 10 minutes"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_trickle_of_writes_is_merged_about_once_a_minute() {
+            let runs = runs_in(Duration::from_secs(600), |_| 3).await;
+            assert!(
+                (10..=20).contains(&runs),
+                "a merger with a small backlog ran {runs} times in 10 minutes"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_backlog_is_merged_every_second() {
+            let runs = runs_in(Duration::from_secs(60), |_| SEARCH_MERGE_BATCH).await;
+            assert!(
+                runs >= 58,
+                "a merger with a backlog ran {runs} times in 60 s"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_backlog_after_an_idle_time_is_merged_every_second_again() {
+            let runs = runs_in(Duration::from_secs(20 * 60), |i| {
+                if i < 20 {
+                    0
+                } else {
+                    SEARCH_MERGE_BATCH
+                }
+            })
+            .await;
+            assert!(
+                runs >= 79,
+                "a merger ran {runs} times in 20 minutes with a backlog in the last ones"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_stop_ends_the_pacer_before_the_next_run() {
+            let runs = Rc::new(Cell::new(0usize));
+            let counted = Rc::clone(&runs);
+            let seen = Rc::clone(&runs);
+            let pacer = pace_search_merges(
+                move || seen.get() >= 3,
+                move || {
+                    counted.set(counted.get() + 1);
+                    async { 0 }
+                },
+            );
+            tokio::time::timeout(Duration::from_secs(3_600), pacer)
+                .await
+                .expect("the pacer ends when stopped");
+            assert_eq!(runs.get(), 3);
+        }
+    }
+
+    #[test]
+    fn the_join_add_command_names_the_node_and_its_address() {
+        let mut cluster = cluster_config_with_peers(0);
+        cluster.node_id = 4;
+        cluster.peer_address = "10.0.0.4:8421".to_string();
+        assert_eq!(
+            super::join_add_command(&cluster),
+            "hearth cluster members add --node-id 4 --address 10.0.0.4:8421 \
+             --url <a member's base URL> --token-env <VAR>"
+        );
+        cluster.peer_address = "0.0.0.0:8421".to_string();
+        assert!(
+            super::join_add_command(&cluster).contains("--address <this node's routable IP>:8421 ")
+        );
+    }
+
+    #[test]
+    fn the_join_add_command_is_a_cluster_members_add_call() {
+        let mut cluster = cluster_config_with_peers(0);
+        cluster.node_id = 4;
+        cluster.peer_address = "10.0.0.4:8421".to_string();
+        let command = super::join_add_command(&cluster)
+            .replace("<a member's base URL>", "https://10.0.0.1:8443")
+            .replace("<VAR>", "SYSTEM_TOKEN");
+        let cli = super::Cli::try_parse_from(command.split_whitespace())
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+        let super::Commands::Cluster {
+            action: super::ClusterAction::Members { action },
+        } = cli.command
+        else {
+            panic!("{command} is not `hearth cluster members`");
+        };
+        let crate::cluster_cli::MembersAction::Add {
+            node_id,
+            address,
+            add_wait,
+            endpoint,
+        } = action
+        else {
+            panic!("{command} is not an add");
+        };
+        assert_eq!((node_id, address.as_str()), (4, "10.0.0.4:8421"));
+        assert_eq!(
+            add_wait,
+            Duration::from_secs(300),
+            "--add-wait defaults to 5 min"
+        );
+        assert_eq!(endpoint.url, "https://10.0.0.1:8443");
+        assert_eq!(endpoint.token_env, "SYSTEM_TOKEN");
+        assert_eq!(endpoint.ca_cert, None);
+    }
+
+    #[test]
+    fn unthrottle_off_when_flag_unset() {
+        assert_eq!(
+            loadtest_unthrottle_decision(false, true, "127.0.0.1"),
+            LoadtestUnthrottle::Off
+        );
+    }
+
+    #[test]
+    fn unthrottle_enabled_on_loopback_binds() {
+        for bind in ["127.0.0.1", "127.0.0.53", "::1", "localhost", "LOCALHOST"] {
+            assert_eq!(
+                loadtest_unthrottle_decision(true, true, bind),
+                LoadtestUnthrottle::Enabled,
+                "{bind} must be treated as loopback"
+            );
+        }
+    }
+
+    #[test]
+    fn unthrottle_refused_on_non_loopback_binds() {
+        for bind in ["0.0.0.0", "::", "10.0.0.5", "192.168.1.10", "example.com"] {
+            assert_eq!(
+                loadtest_unthrottle_decision(true, true, bind),
+                LoadtestUnthrottle::RefusedNonLoopback,
+                "{bind} must refuse the unthrottle escape hatch"
+            );
+        }
+    }
+
+    #[test]
+    fn unthrottle_refused_when_not_dev() {
+        assert_eq!(
+            loadtest_unthrottle_decision(true, false, "127.0.0.1"),
+            LoadtestUnthrottle::RefusedNotDev
+        );
+        assert_eq!(
+            loadtest_unthrottle_decision(true, false, "0.0.0.0"),
+            LoadtestUnthrottle::RefusedNotDev
+        );
+    }
+
+    #[test]
+    fn dev_data_dir_env_override_wins() {
+        assert_eq!(
+            resolve_dev_data_dir(Some("/srv/env"), "./data/config"),
+            Some(PathBuf::from("/srv/env"))
+        );
+    }
+
+    #[test]
+    fn dev_data_dir_honors_non_default_config() {
+        assert_eq!(
+            resolve_dev_data_dir(None, "./data/tier-miss"),
+            Some(PathBuf::from("./data/tier-miss"))
+        );
+    }
+
+    #[test]
+    fn dev_data_dir_default_config_is_ephemeral() {
+        assert_eq!(
+            resolve_dev_data_dir(None, StorageSection::DEFAULT_DATA_DIR),
+            None
+        );
+    }
+
+    #[test]
+    fn dev_data_dir_blank_env_falls_through_to_config() {
+        assert_eq!(
+            resolve_dev_data_dir(Some("   "), "./data/tier-miss"),
+            Some(PathBuf::from("./data/tier-miss"))
+        );
+        assert_eq!(
+            resolve_dev_data_dir(Some(""), StorageSection::DEFAULT_DATA_DIR),
+            None
+        );
+    }
+
+    #[test]
+    fn dev_bind_check_not_dev_always_ok() {
+        for bind in ["0.0.0.0", "::", "10.0.0.5", "127.0.0.1"] {
+            assert_eq!(
+                dev_mode_bind_check(false, bind),
+                DevBindCheck::NotDev,
+                "non-dev mode must not be refused for bind {bind}"
+            );
+        }
+    }
+
+    #[test]
+    fn dev_bind_check_dev_loopback_http() {
+        for bind in [
+            "127.0.0.1",
+            "::1",
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.53",
+            "127.0.0.1:8420",
+            "[::1]:8420",
+            "localhost:8420",
+        ] {
+            assert_eq!(
+                dev_mode_bind_check(true, bind),
+                DevBindCheck::Ok,
+                "{bind} is loopback and must be allowed in dev mode"
+            );
+        }
+    }
+
+    #[test]
+    fn dev_bind_check_refused_non_loopback_http() {
+        for bind in [
+            "0.0.0.0",
+            "::",
+            "10.0.0.5",
+            "192.168.1.10",
+            "example.com",
+            "0.0.0.0:8420",
+            "192.168.1.10:8420",
+            "garbage",
+        ] {
+            assert_eq!(
+                dev_mode_bind_check(true, bind),
+                DevBindCheck::RefusedNonLoopback,
+                "dev mode with http bind {bind} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn dev_bind_check_refused_cli_override_non_loopback() {
+        assert_eq!(
+            dev_mode_bind_check(true, "0.0.0.0"),
+            DevBindCheck::RefusedNonLoopback,
+            "--dev --bind 0.0.0.0 must be refused at startup"
+        );
+        assert_eq!(
+            dev_mode_bind_check(true, "::"),
+            DevBindCheck::RefusedNonLoopback,
+            "--dev --bind :: must be refused at startup"
+        );
+    }
+
+    #[test]
+    fn bind_is_loopback_covers_host_and_host_port_forms() {
+        for accept in [
+            "127.0.0.1",
+            "::1",
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.53",
+            "127.0.0.1:8420",
+            "[::1]:8420",
+            "localhost:8420",
+            "127.0.0.1:0",
+        ] {
+            assert!(bind_is_loopback(accept), "{accept} must be loopback");
+        }
+        for refuse in [
+            "0.0.0.0",
+            "::",
+            "10.0.0.5",
+            "192.168.1.10",
+            "0.0.0.0:8420",
+            "[::]:8420",
+            "example.com",
+            "example.com:80",
+            "garbage",
+            "",
+        ] {
+            assert!(!bind_is_loopback(refuse), "{refuse} must not be loopback");
+        }
+    }
+
+    #[test]
+    fn split_bind_override_peels_embedded_port() {
+        assert_eq!(
+            split_bind_override("127.0.0.1:8422"),
+            ("127.0.0.1".to_string(), Some(8422))
+        );
+        assert_eq!(
+            split_bind_override("[::1]:8422"),
+            ("::1".to_string(), Some(8422))
+        );
+        assert_eq!(
+            split_bind_override("0.0.0.0:8422"),
+            ("0.0.0.0".to_string(), Some(8422))
+        );
+        for host in ["127.0.0.1", "::1", "localhost", "0.0.0.0"] {
+            assert_eq!(split_bind_override(host), (host.to_string(), None));
+        }
+    }
+
+    #[test]
+    fn dev_mode_banner_says_the_setup_token_is_logged_in_full() {
+        assert!(
+            !DEV_MODE_BANNER.contains("truncated"),
+            "the banner must not claim the setup token is truncated: {DEV_MODE_BANNER}"
+        );
+        assert!(
+            DEV_MODE_BANNER.contains("full"),
+            "the banner must say the setup URL is logged with the full token: {DEV_MODE_BANNER}"
+        );
+    }
+}

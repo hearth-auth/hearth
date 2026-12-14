@@ -1,4 +1,4 @@
-src/main.rs
+src/cli/serve.rs
 src/cli/tls.rs
 src/cluster/
 src/protocol/http/serve.rs

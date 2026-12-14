@@ -15,7 +15,7 @@ use hearth::protocol::tls::{
 use hearth::rbac::RbacEngine;
 
 use crate::cli::config_cmd::run_config_reconciliation;
-use crate::shutdown_requested;
+use crate::cli::serve::shutdown_requested;
 
 pub(crate) fn build_tls_acceptor(
     config: &Config,
