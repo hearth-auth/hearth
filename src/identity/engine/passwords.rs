@@ -4,7 +4,8 @@ use crate::audit::AuditAction;
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
-use crate::identity::{keys, validation, IdentityEngine};
+use crate::identity::prelude::*;
+use crate::identity::{keys, validation};
 
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 

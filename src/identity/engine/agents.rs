@@ -6,12 +6,13 @@ use zeroize::Zeroize;
 use crate::audit::{AuditAction, AuditMetadata};
 use crate::core::{AgentCredentialId, AgentId, RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::types::{
     Agent, AgentCredential, AgentCredentialKind, AgentOwner, AgentStatus, CreateAgentApiKeyRequest,
     CreateAgentApiKeyResponse, CreateAgentRequest, ListAgentsQuery, Page, PlaintextApiKey,
     UpdateAgentRequest,
 };
-use crate::identity::{keys, IdentityEngine};
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -41,7 +42,8 @@ impl EmbeddedIdentityEngine {
         audit_ctx: Option<&crate::audit::AuditContext>,
     ) -> Result<Agent, IdentityError> {
         self.require_active_realm(realm_id)?;
-        let mut agent = IdentityEngine::get_agent(self, realm_id, agent_id)?
+        let mut agent = self
+            .get_agent(realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
 
         if agent.status() == AgentStatus::Revoked {
@@ -816,7 +818,8 @@ impl EmbeddedIdentityEngine {
             RateDecision::Allow => {}
         }
 
-        let agent = IdentityEngine::get_agent(self, realm_id, agent_id)?
+        let agent = self
+            .get_agent(realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
         if agent.status() != AgentStatus::Active {
             return Err(IdentityError::AgentRevoked);

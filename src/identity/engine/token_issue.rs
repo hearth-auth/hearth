@@ -6,9 +6,9 @@ use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, RefreshBindContext};
+use crate::identity::prelude::*;
 use crate::identity::tokens::{IssueTokenRequest, TokenConfig, TokenPair};
 use crate::identity::types::OrganizationStatus;
-use crate::identity::IdentityEngine as _;
 
 use super::{
     audit_metadata, scope_grant, validate_claim_payload, EmbeddedIdentityEngine,

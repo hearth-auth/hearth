@@ -7,8 +7,8 @@ use crate::core::{ClientId, CustomClaims, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
+use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
-use crate::identity::IdentityEngine;
 
 use super::EmbeddedIdentityEngine;
 

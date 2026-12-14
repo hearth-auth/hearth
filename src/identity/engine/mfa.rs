@@ -4,8 +4,9 @@ use zeroize::Zeroizing;
 use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::totp::{self, RecoveryCodes, StoredMfaState, TotpEnrollment, TotpSecret};
-use crate::identity::{keys, IdentityEngine};
 
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 

@@ -7,8 +7,9 @@ use criterion::{black_box, criterion_group, Criterion};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock, Uri};
+use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig,
     RegisterProtectedResourceRequest, SessionContext, TokenIssuanceContext,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};

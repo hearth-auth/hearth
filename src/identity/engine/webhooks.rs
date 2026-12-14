@@ -1,6 +1,7 @@
 use crate::core::{RealmId, WebhookId};
 use crate::identity::error::IdentityError;
-use crate::identity::{keys, IdentityEngine};
+use crate::identity::keys;
+use crate::identity::prelude::*;
 
 use super::EmbeddedIdentityEngine;
 

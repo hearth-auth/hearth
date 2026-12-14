@@ -4,9 +4,10 @@ use std::time::{Duration, Instant};
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, SystemClock};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     AgentOwner, CreateAgentApiKeyRequest, CreateAgentRequest, CreateRealmRequest,
-    CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 

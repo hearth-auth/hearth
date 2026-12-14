@@ -233,7 +233,8 @@ test-quality:
 
 ## Comment ban, doc comments included (#1017), in the paths listed in structure/comments.paths,
 ## tokio tasks only in the owner files listed in structure/spawn.owners, no blocking pool
-## or IdentityEngine in src/protocol/ (the async IdentityFacade owns them), no untyped JSON
+## or IdentityEngine, its domain traits (src/identity/api/) and identity::prelude in
+## src/protocol/ (the async IdentityFacade owns them), no untyped JSON
 ## (serde_json::Value, json!) in the paths listed in structure/json-value.paths, and every module
 ## uses only the modules below it in structure/layers.
 structure-check:

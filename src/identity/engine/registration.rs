@@ -3,11 +3,12 @@ use crate::core::{RealmId, UserId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
+use crate::identity::prelude::*;
 use crate::identity::types::{
     CreateUserRequest, InvitationStatus, OrganizationInvitation, RealmStatus, RegisterUserRequest,
     RegisterUserResponse, RegistrationPolicy, UserStatus,
 };
-use crate::identity::{keys, validation, IdentityEngine};
+use crate::identity::{keys, validation};
 
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 

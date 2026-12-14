@@ -1,9 +1,9 @@
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{AgentId, Clock, FakeClock, RealmId, Timestamp};
+use hearth::identity::prelude::*;
 use hearth::identity::{
     AgentOwner, CreateAgentRequest, CreateRealmRequest, CreateTransactionTokenRequest,
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    IdentityError,
+    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use std::sync::Arc;

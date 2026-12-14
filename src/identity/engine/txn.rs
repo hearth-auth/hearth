@@ -1,10 +1,11 @@
 use crate::audit::AuditAction;
 use crate::core::RealmId;
+use crate::identity::prelude::*;
 use crate::identity::tokens::verify_jwt_typed;
 use crate::identity::types::{
     CreateTransactionTokenRequest, TransactionTokenClaims, TransactionTokenResponse,
 };
-use crate::identity::{keys, IdentityEngine, IdentityError};
+use crate::identity::{keys, IdentityError};
 
 use super::EmbeddedIdentityEngine;
 
@@ -22,12 +23,14 @@ impl EmbeddedIdentityEngine {
 
         let used_key = keys::encode_txn_token_used(&request.txn_id);
 
-        let req_agent = IdentityEngine::get_agent(self, realm_id, &request.requesting_agent_id)?
+        let req_agent = self
+            .get_agent(realm_id, &request.requesting_agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
         if req_agent.status() != crate::identity::AgentStatus::Active {
             return Err(IdentityError::AgentRevoked);
         }
-        let tgt_agent = IdentityEngine::get_agent(self, realm_id, &request.target_agent_id)?
+        let tgt_agent = self
+            .get_agent(realm_id, &request.target_agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
         if tgt_agent.status() != crate::identity::AgentStatus::Active {
             return Err(IdentityError::AgentRevoked);
@@ -38,7 +41,8 @@ impl EmbeddedIdentityEngine {
         let exp = now_secs + TXN_TOKEN_TTL_SECS;
 
         let jti = uuid::Uuid::new_v4().to_string();
-        let issuer = IdentityEngine::realm_oidc_discovery(self, realm_id)
+        let issuer = self
+            .realm_oidc_discovery(realm_id)
             .map(|d| d.issuer)
             .unwrap_or_else(|_| format!("hearth:{}", realm_id.as_uuid()));
 

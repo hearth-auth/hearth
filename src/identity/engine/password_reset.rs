@@ -6,7 +6,8 @@ use crate::identity::magic_link::{
     self, PasswordLinkPurpose, StoredPasswordReset, PASSWORD_RESET_EXPIRY_MICROS,
     SET_PASSWORD_EXPIRY_MICROS,
 };
-use crate::identity::{keys, validation, IdentityEngine};
+use crate::identity::prelude::*;
+use crate::identity::{keys, validation};
 
 use super::{AttemptTracker, EmbeddedIdentityEngine, PasswordResetWatermark, RateTrackerBlob};
 

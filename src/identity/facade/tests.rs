@@ -7,9 +7,8 @@ use super::{off_thread, IdentityFacade, FACADE_METHODS};
 use crate::audit::{AuditEngine, EmbeddedAuditEngine};
 use crate::core::{Clock, FakeClock, RealmId, Timestamp};
 use crate::identity::credentials::CredentialConfig;
-use crate::identity::{
-    CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
-};
+use crate::identity::prelude::*;
+use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityError};
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
@@ -28,15 +27,81 @@ const NOT_ON_FACADE: &[&str] = &[
 ];
 
 fn trait_methods() -> BTreeSet<String> {
-    let source = include_str!("../mod.rs");
-    let start = source.find("pub trait IdentityEngine").unwrap();
-    let body = &source[start..];
-    let end = body.find("\n}\n").unwrap();
-    body[..end]
-        .lines()
-        .filter_map(|line| line.strip_prefix("    fn "))
-        .map(|rest| rest.split(['(', '<']).next().unwrap().to_owned())
-        .collect()
+    let identity = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/identity");
+    let mut files = vec![identity.join("mod.rs")];
+    if let Ok(entries) = std::fs::read_dir(identity.join("api")) {
+        let mut api: Vec<_> = entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            .collect();
+        api.sort();
+        files.extend(api);
+    }
+    let mut methods = BTreeSet::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        for name in methods_of_traits(&source) {
+            assert!(methods.insert(name.clone()), "{name} is declared twice");
+        }
+    }
+    methods
+}
+
+fn methods_of_traits(source: &str) -> Vec<String> {
+    let mut methods = Vec::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("pub trait ") {
+            continue;
+        }
+        let mut header = line.trim_end();
+        while !header.ends_with('{') && !header.ends_with("{}") {
+            match lines.next() {
+                Some(next) => header = next.trim_end(),
+                None => return methods,
+            }
+        }
+        if header.ends_with("{}") {
+            continue;
+        }
+        for line in lines.by_ref() {
+            if line == "}" {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("    fn ") {
+                methods.push(rest.split(['(', '<']).next().unwrap().to_owned());
+            }
+        }
+    }
+    methods
+}
+
+#[test]
+fn every_public_trait_of_a_file_gives_its_methods() {
+    let source = "pub trait RealmEngine: Send + Sync {}\n\
+                  \n\
+                  trait Private {\n    fn hidden(&self);\n}\n\
+                  \n\
+                  pub trait UserEngine: Send + Sync {\n\
+                  \x20   fn get_user(&self) -> u8;\n\
+                  \n\
+                  \x20   fn count<T>(&self) -> u64 {\n\
+                  \x20       0\n\
+                  \x20   }\n\
+                  }\n\
+                  \n\
+                  pub trait IdentityEngine:\n\
+                  \x20   RealmEngine\n\
+                  \x20   + UserEngine\n\
+                  {\n\
+                  \x20   fn create_realm(&self);\n\
+                  }\n\
+                  \n\
+                  pub trait Empty: Send {}\n";
+    assert_eq!(
+        methods_of_traits(source),
+        vec!["get_user", "count", "create_realm"]
+    );
 }
 
 fn engine() -> (tempfile::TempDir, Arc<dyn IdentityEngine>, RealmId) {

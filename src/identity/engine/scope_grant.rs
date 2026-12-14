@@ -1,7 +1,8 @@
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 use crate::identity::oidc::OAuthClient;
+use crate::identity::prelude::*;
 use crate::identity::types::{AuthorizationScopes, ConsentKey};
-use crate::identity::{ClientTrustLevel, IdentityEngine as _, IdentityError};
+use crate::identity::{ClientTrustLevel, IdentityError};
 use crate::rbac::{RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
 
 use super::EmbeddedIdentityEngine;

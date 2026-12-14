@@ -1,7 +1,8 @@
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
+use crate::identity::keys;
 use crate::identity::magic_link::MAGIC_LINK_EXPIRY_MICROS;
-use crate::identity::{keys, IdentityEngine};
+use crate::identity::prelude::*;
 
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 

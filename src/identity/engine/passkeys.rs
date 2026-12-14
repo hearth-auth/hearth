@@ -5,12 +5,13 @@ use serde::Deserialize;
 use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CeremonyType, CompleteAuthenticationParams,
     PendingWebAuthnChallenge, RegistrationOptions, StoredWebAuthnCredential, WebAuthnAuthResult,
     WebAuthnCredentialInfo,
 };
-use crate::identity::{keys, IdentityEngine};
 
 use super::EmbeddedIdentityEngine;
 
