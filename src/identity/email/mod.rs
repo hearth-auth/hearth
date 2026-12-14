@@ -12,6 +12,7 @@ pub(crate) mod service;
 mod smtp;
 pub(crate) mod stored_templates;
 pub(crate) mod templates;
+pub mod transport;
 
 use std::fmt;
 use std::sync::Arc;
