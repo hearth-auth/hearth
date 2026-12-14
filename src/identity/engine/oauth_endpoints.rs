@@ -1,0 +1,916 @@
+use std::collections::BTreeSet;
+
+use crate::audit::AuditAction;
+use crate::core::{ClientId, RealmId, SessionId, Uri};
+use crate::identity::claims_config::ClaimTarget;
+use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::oidc::{
+    BackchannelTarget, FrontchannelTarget, OAuthClient, OidcDiscoveryDocument, RpLogoutRequest,
+    RpLogoutResult, StoredGrantFamily,
+};
+use crate::identity::tokens::{
+    issued_client_id, parse_issued_client_id, Audience, LogoutTokenClaims, TokenClaims,
+};
+use crate::identity::validation;
+use crate::identity::IdentityEngine;
+use crate::rbac::error::RbacError;
+
+use super::EmbeddedIdentityEngine;
+use super::CLOCK_SKEW_SECS;
+
+fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
+    if let Some(raw) = claims.client_id() {
+        return parse_issued_client_id(raw).map(|c| issued_client_id(&c));
+    }
+    if claims.sid == "none" {
+        return claims
+            .sub
+            .strip_prefix("client_")
+            .and_then(parse_issued_client_id)
+            .map(|c| issued_client_id(&c));
+    }
+    None
+}
+
+#[allow(clippy::too_many_lines)]
+impl EmbeddedIdentityEngine {
+    pub(super) fn oidc_discovery_inner(&self) -> OidcDiscoveryDocument {
+        self.build_discovery_document(&self.config.oidc.issuer.clone())
+    }
+
+    pub(super) fn realm_oidc_discovery_inner(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<OidcDiscoveryDocument, IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        let issuer = format!("{}/realms/{}", self.config.oidc.issuer, realm.name());
+        Ok(self.build_discovery_document(&issuer))
+    }
+
+    fn audit_token_reference(claims: &TokenClaims, token: &str) -> String {
+        if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
+            return format!("jti:{jti}");
+        }
+        use sha2::{Digest, Sha256};
+        let digest = hex::encode(Sha256::digest(token.as_bytes()));
+        format!("sha256:{}", digest.get(..16).unwrap_or(digest.as_str()))
+    }
+
+    fn token_issued_to_client(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        client: &crate::core::ClientId,
+    ) -> Result<bool, IdentityError> {
+        if let Some(act) = claims.act.as_ref() {
+            return Ok(parse_issued_client_id(&act.sub).as_ref() == Some(client));
+        }
+        if let Some(azp) = claims.azp.as_deref() {
+            return Ok(parse_issued_client_id(azp).as_ref() == Some(client));
+        }
+        if let Some(ref fid) = claims.fid {
+            let family_key = keys::encode_grant_family(fid);
+            let Some(bytes) = self
+                .storage
+                .get(realm_id, &family_key)
+                .map_err(Self::storage_err)?
+            else {
+                return Ok(false);
+            };
+            let family: StoredGrantFamily =
+                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            return Ok(family.client_id.as_ref() == Some(client));
+        }
+        if claims.sid == "none" {
+            return Ok(crate::core::TokenSubject::parse(&claims.sub)
+                == Some(crate::core::TokenSubject::Client(client.clone())));
+        }
+        Ok(false)
+    }
+
+    pub(super) fn revoke_token_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::TokenRevocationRequest,
+    ) -> Result<(), IdentityError> {
+        let Ok(claims) = self.verify_realm_issued_id_token(realm_id, &request.token) else {
+            return Ok(());
+        };
+
+        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
+            return Ok(());
+        }
+
+        if let Some(revoking) = request.revoking_client_id.as_ref() {
+            if !self.token_issued_to_client(realm_id, &claims, revoking)? {
+                tracing::debug!(
+                    realm_id = %realm_id,
+                    "revocation ignored: token was not issued to the revoking client"
+                );
+                return Ok(());
+            }
+        }
+
+        match claims.token_type.as_str() {
+            "access" | "id_token" => {
+                if claims.sid != "none" && claims.act.is_none() {
+                    let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
+                    if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
+                        let session_id = SessionId::new(uuid);
+                        match self.revoke_session(realm_id, &session_id) {
+                            Ok(()) | Err(IdentityError::SessionNotFound) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
+                } else if let Some(ref jti) = claims.jti {
+                    let jti_key = keys::encode_revoked_jti(jti);
+                    self.storage
+                        .put(realm_id, &jti_key, &claims.exp.to_le_bytes())
+                        .map_err(Self::storage_err)?;
+                    self.insert_revoked_jti_cache(realm_id, jti, claims.exp);
+                }
+            }
+            "refresh" => {
+                if let Some(ref fid) = claims.fid {
+                    let family_key = keys::encode_grant_family(fid);
+                    let lock = self.grant_family_lock(realm_id, fid);
+                    // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
+                    let _guard = lock.lock().map_err(|_| IdentityError::Internal {
+                        reason: "grant family lock poisoned".to_string(),
+                    })?;
+                    if let Some(family_bytes) = self
+                        .storage
+                        .get(realm_id, &family_key)
+                        .map_err(Self::storage_err)?
+                    {
+                        let mut family: StoredGrantFamily = serde_json::from_slice(&family_bytes)
+                            .map_err(|e| {
+                            IdentityError::Serialization {
+                                reason: e.to_string(),
+                            }
+                        })?;
+                        self.mark_grant_family_revoked(realm_id, &family)?;
+                        family.revoked = true;
+                        let updated = serde_json::to_vec(&family).map_err(|e| {
+                            IdentityError::Serialization {
+                                reason: e.to_string(),
+                            }
+                        })?;
+                        self.storage
+                            .put(realm_id, &family_key, &updated)
+                            .map_err(Self::storage_err)?;
+                    }
+                }
+                if claims.sid != "none" {
+                    let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
+                    if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
+                        let session_id = SessionId::new(uuid);
+                        match self.revoke_session(realm_id, &session_id) {
+                            Ok(()) | Err(IdentityError::SessionNotFound) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let token_ref = Self::audit_token_reference(&claims, &request.token);
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::SessionRevoked,
+            "token",
+            &token_ref,
+        )?;
+
+        Ok(())
+    }
+
+    pub(super) fn introspect_token_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::TokenIntrospectionRequest,
+    ) -> Result<crate::identity::oidc::IntrospectionResponse, IdentityError> {
+        use crate::identity::oidc::IntrospectionResponse;
+
+        let Ok(claims) = self.verify_token_signature_for_realm(realm_id, &request.token) else {
+            return Ok(IntrospectionResponse::inactive());
+        };
+
+        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
+            return Ok(IntrospectionResponse::inactive());
+        }
+
+        if claims.token_type != "access" {
+            return Ok(IntrospectionResponse::inactive());
+        }
+
+        let caller_is_resource_server = match request.introspecting_client_id {
+            Some(ref cid) => self.is_resource_server_for_audience(realm_id, cid, &claims)?,
+            None => false,
+        };
+
+        if !claims.aud.contains(&self.config.token.audience) && !caller_is_resource_server {
+            return Ok(IntrospectionResponse::inactive());
+        }
+
+        if let Some(cid) = request
+            .introspecting_client_id
+            .as_ref()
+            .filter(|_| !caller_is_resource_server)
+        {
+            let issued = issued_client_id(cid);
+            if let Some(token_azp) = claims.azp.as_deref() {
+                if token_azp != issued && !claims.aud.contains(issued.as_str()) {
+                    return Ok(IntrospectionResponse::inactive());
+                }
+            } else if claims.sid == "none" {
+                let own = crate::core::TokenSubject::parse(&claims.sub)
+                    == Some(crate::core::TokenSubject::Client(cid.clone()));
+                if !own && !claims.aud.contains(issued.as_str()) {
+                    return Ok(IntrospectionResponse::inactive());
+                }
+            } else if !claims.aud.contains(issued.as_str())
+                && !self.may_introspect_unbound_user_token(realm_id, cid, &claims)?
+            {
+                return Ok(IntrospectionResponse::inactive());
+            }
+        }
+
+        let now = self.clock.now();
+        let now_secs = now.as_micros() / 1_000_000;
+        if now_secs >= claims.exp {
+            return Ok(IntrospectionResponse::inactive());
+        }
+        if claims.iat > now_secs + CLOCK_SKEW_SECS {
+            return Ok(IntrospectionResponse::inactive());
+        }
+        if claims.iat > claims.exp {
+            return Ok(IntrospectionResponse::inactive());
+        }
+        if let Some(nbf) = claims.nbf {
+            if now_secs < nbf - CLOCK_SKEW_SECS {
+                return Ok(IntrospectionResponse::inactive());
+            }
+        }
+
+        if self.is_token_jti_revoked(realm_id, &claims) {
+            return Ok(IntrospectionResponse::inactive());
+        }
+        if self.is_audience_cut_off(realm_id, &claims) {
+            return Ok(IntrospectionResponse::inactive());
+        }
+        if claims.sid != "none" {
+            let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
+            if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
+                let session_id = SessionId::new(uuid);
+                if self.get_session(realm_id, &session_id)?.is_none() {
+                    return Ok(IntrospectionResponse::inactive());
+                }
+            }
+        }
+
+        use crate::identity::oidc::AccessTokenAuthorization;
+        let authz_mode = request
+            .introspecting_client_id
+            .as_ref()
+            .and_then(|cid| self.get_client(realm_id, cid).ok().flatten())
+            .map(|c| c.access_token_authorization())
+            .unwrap_or(AccessTokenAuthorization::Embedded);
+
+        let live = if authz_mode == AccessTokenAuthorization::Embedded {
+            crate::identity::oidc::LiveTokenAuthority::default()
+        } else {
+            let org_id: Option<crate::core::OrganizationId> = self.active_org_context(
+                realm_id,
+                claims.oid.as_deref().and_then(|o| {
+                    uuid::Uuid::parse_str(o.strip_prefix("org_").unwrap_or(o))
+                        .ok()
+                        .map(crate::core::OrganizationId::new)
+                }),
+            );
+            self.live_token_authority_inner(realm_id, &claims, org_id.as_ref(), None)
+                .unwrap_or_default()
+        };
+
+        let introspected_client = token_client_for_introspection(&claims);
+        Ok(IntrospectionResponse {
+            active: true,
+            scope: claims.scope,
+            client_id: introspected_client,
+            sub: Some(claims.sub),
+            exp: Some(claims.exp),
+            iat: Some(claims.iat),
+            nbf: claims.nbf,
+            token_type: Some(claims.token_type),
+            iss: Some(claims.iss),
+            aud: Some(claims.aud.base().to_string()),
+            mode: Some(authz_mode),
+            permissions: live.permissions,
+            roles: live.roles,
+            groups: live.groups,
+        })
+    }
+
+    fn is_resource_server_for_audience(
+        &self,
+        realm_id: &RealmId,
+        caller: &ClientId,
+        claims: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        let named: &[String] = match &claims.aud {
+            Audience::Single(a) => std::slice::from_ref(a),
+            Audience::Multi(list) => list,
+        };
+        for aud in named {
+            if *aud == self.config.token.audience {
+                continue;
+            }
+            let Ok(canonical) = Uri::try_from(aud.clone()) else {
+                continue;
+            };
+            let Some(id_bytes) = self
+                .storage
+                .get(
+                    realm_id,
+                    &keys::encode_resource_server_uri_index(canonical.as_str()),
+                )
+                .map_err(Self::storage_err)?
+            else {
+                continue;
+            };
+            let Ok(id) = uuid::Uuid::from_slice(&id_bytes) else {
+                continue;
+            };
+            let Some(bytes) = self
+                .storage
+                .get(
+                    realm_id,
+                    &keys::encode_resource_server_id(&crate::core::ResourceServerId::new(id)),
+                )
+                .map_err(Self::storage_err)?
+            else {
+                continue;
+            };
+            let resource: crate::identity::ProtectedResource = serde_json::from_slice(&bytes)
+                .map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if resource.introspection_client_id.as_ref() == Some(caller) {
+                return Ok(self
+                    .get_client(realm_id, caller)?
+                    .is_some_and(|c| Self::refuse_inactive_client(&c).is_ok()));
+            }
+        }
+        Ok(false)
+    }
+
+    fn may_introspect_unbound_user_token(
+        &self,
+        realm_id: &RealmId,
+        caller: &ClientId,
+        claims: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        use crate::identity::oidc::AccessTokenAuthorization;
+        let Some(client) = self.get_client(realm_id, caller)? else {
+            return Ok(false);
+        };
+        if Self::refuse_inactive_client(&client).is_err() {
+            return Ok(false);
+        }
+        if client.access_token_authorization() != AccessTokenAuthorization::Embedded {
+            return Ok(true);
+        }
+        if let Some(act) = claims.act.as_ref() {
+            if parse_issued_client_id(&act.sub).as_ref() == Some(caller) {
+                return Ok(true);
+            }
+        }
+        let Some(fid) = claims.fid.as_deref() else {
+            return Ok(false);
+        };
+        let Some(bytes) = self
+            .storage
+            .get(realm_id, &keys::encode_grant_family(fid))
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(false);
+        };
+        let family: StoredGrantFamily =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        Ok(family.client_id.as_ref() == Some(caller))
+    }
+
+    pub(super) fn decide_token_permission_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::DecidePermissionRequest,
+    ) -> Result<crate::identity::oidc::DecidePermissionResponse, IdentityError> {
+        use crate::identity::oidc::DecidePermissionResponse;
+        const DENY: DecidePermissionResponse = DecidePermissionResponse { allowed: false };
+
+        let Ok(claims) = self.validate_token(realm_id, &request.token) else {
+            return Ok(DENY);
+        };
+
+        if let Some(resource) = request.resource.as_deref() {
+            let Ok(resource) = Uri::try_from(resource.to_string()) else {
+                return Ok(DENY);
+            };
+            if !claims.aud.contains(resource.as_str()) {
+                return Ok(DENY);
+            }
+        }
+
+        let Ok(permission) = crate::rbac::Permission::new(&request.permission) else {
+            return Ok(DENY);
+        };
+
+        let parse_org = |o: &str| {
+            uuid::Uuid::parse_str(o.strip_prefix("org_").unwrap_or(o))
+                .ok()
+                .map(crate::core::OrganizationId::new)
+        };
+        let token_org = claims.oid.as_deref().and_then(parse_org);
+        if let Some(requested) = request.organization_id.as_deref() {
+            let requested = parse_org(requested);
+            if requested.is_none() || requested != token_org {
+                return Ok(DENY);
+            }
+        }
+        let org_id = self.active_org_context(realm_id, token_org);
+
+        let Ok(authority) =
+            self.live_token_authority_inner(realm_id, &claims, org_id.as_ref(), None)
+        else {
+            return Ok(DENY);
+        };
+        Ok(DecidePermissionResponse {
+            allowed: authority
+                .permissions
+                .iter()
+                .any(|p| p.as_str() == permission.as_str()),
+        })
+    }
+
+    pub(super) fn live_token_authority_inner(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        org_id: Option<&crate::core::OrganizationId>,
+        narrow_scope: Option<&str>,
+    ) -> Result<crate::identity::oidc::LiveTokenAuthority, IdentityError> {
+        use crate::identity::oidc::LiveTokenAuthority;
+
+        let rbac_err = |e: RbacError| match e {
+            RbacError::TokenSizeExceeded {
+                limit,
+                limit_value,
+                actual,
+            } => IdentityError::TokenTooLarge {
+                limit: format!("access_token_{limit}"),
+                limit_value,
+                actual,
+            },
+            e => IdentityError::Internal {
+                reason: format!("rbac resolve failed: {e}"),
+            },
+        };
+
+        let Ok(user_id) = Self::parse_user_id_claim(claims) else {
+            return Ok(LiveTokenAuthority::default());
+        };
+        let Some(user) = self.get_user(realm_id, &user_id)? else {
+            return Ok(LiveTokenAuthority::default());
+        };
+
+        let issued_to = match claims.client_id() {
+            None => None,
+            Some(raw) => {
+                let Some(client_id) = parse_issued_client_id(raw) else {
+                    return Ok(LiveTokenAuthority::default());
+                };
+                match self.get_client(realm_id, &client_id)? {
+                    Some(client) => Some(client),
+                    None => return Ok(LiveTokenAuthority::default()),
+                }
+            }
+        };
+        let sentinel = OAuthClient::new(
+            ClientId::generate(),
+            "session".to_string(),
+            Vec::new(),
+            self.clock.now(),
+        );
+        let client = issued_to.as_ref().unwrap_or(&sentinel);
+
+        let token_scopes = super::scope_grant::scope_list(claims.scope.as_deref());
+        let token_resource = claims
+            .aud
+            .resource()
+            .and_then(|r| Uri::try_from(r.to_string()).ok());
+        let mut resolved = match self.grant_scopes(
+            realm_id,
+            &super::scope_grant::ScopeGrant {
+                user_id: Some(&user_id),
+                client: issued_to.as_ref(),
+                requested: &token_scopes,
+                resource: token_resource.as_ref(),
+                org_id,
+                mode: crate::rbac::ScopeMode::Reissue,
+                narrowed: self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
+                issuing: true,
+            },
+        ) {
+            Ok(resolved) => resolved,
+            Err(IdentityError::InvalidGrant { .. }) => return Ok(LiveTokenAuthority::default()),
+            Err(e) => return Err(e),
+        };
+        if let Some(narrow) = narrow_scope {
+            let admitted: BTreeSet<crate::rbac::Permission> = self
+                .rbac
+                .resolve_permissions(&user_id, realm_id, org_id, Some(narrow))
+                .map_err(rbac_err)?
+                .permissions
+                .into_iter()
+                .collect();
+            resolved.permissions.retain(|p| admitted.contains(p));
+        }
+
+        let granted_scopes: BTreeSet<String> = resolved.granted_scopes.iter().cloned().collect();
+        let (mut roles, mut groups, mut permissions, _custom) = self.apply_claim_profile(
+            realm_id,
+            &user,
+            client,
+            &resolved,
+            &granted_scopes,
+            claims.oid.as_deref(),
+            ClaimTarget::AccessToken,
+        );
+
+        if claims.act.is_some() {
+            permissions.retain(|p| claims.permissions.contains(p));
+            roles.clear();
+            groups.clear();
+        }
+
+        Ok(LiveTokenAuthority {
+            roles,
+            groups,
+            permissions,
+        })
+    }
+
+    fn userinfo_client(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<Option<OAuthClient>, IdentityError> {
+        let named: Option<ClientId> = if let Some(raw) = claims.client_id() {
+            Some(parse_issued_client_id(raw).ok_or(IdentityError::InvalidToken)?)
+        } else if let Some(fid) = claims.fid.as_deref() {
+            self.storage
+                .get(realm_id, &keys::encode_grant_family(fid))
+                .map_err(Self::storage_err)?
+                .and_then(|bytes| serde_json::from_slice::<StoredGrantFamily>(&bytes).ok())
+                .and_then(|family| family.client_id)
+        } else {
+            None
+        };
+        let Some(client_id) = named else {
+            return Ok(None);
+        };
+        if let Some(client) = self.get_client(realm_id, &client_id)? {
+            return Ok(Some(client));
+        }
+        let mut orphan = OAuthClient::new(
+            client_id,
+            "unknown".to_string(),
+            Vec::new(),
+            self.clock.now(),
+        );
+        orphan.set_trust_level(crate::identity::ClientTrustLevel::ThirdParty);
+        Ok(Some(orphan))
+    }
+
+    pub(super) fn userinfo_inner(
+        &self,
+        realm_id: &RealmId,
+        access_token: &str,
+    ) -> Result<crate::identity::oidc::UserInfoResponse, IdentityError> {
+        let claims = self.validate_token(realm_id, access_token)?;
+
+        if claims.token_type != "access" {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        let user_id = Self::parse_user_id_claim(&claims)?;
+
+        let user = self
+            .get_user(realm_id, &user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+
+        let scope_set: BTreeSet<String> = claims
+            .scope
+            .as_deref()
+            .unwrap_or("openid")
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let client = self.userinfo_client(realm_id, &claims)?;
+        let empty_client = OAuthClient::new(
+            ClientId::generate(),
+            "userinfo".to_string(),
+            Vec::new(),
+            self.clock.now(),
+        );
+        let resolved = self
+            .rbac
+            .resolve_permissions(&user_id, realm_id, None, None)
+            .map_err(|e| match e {
+                RbacError::TokenSizeExceeded {
+                    limit,
+                    limit_value,
+                    actual,
+                } => IdentityError::TokenTooLarge {
+                    limit: format!("userinfo_{limit}"),
+                    limit_value,
+                    actual,
+                },
+                e => IdentityError::Internal {
+                    reason: format!("rbac resolve failed: {e}"),
+                },
+            })?;
+        let (_roles, _groups, _permissions, mut custom) = self.apply_claim_profile(
+            realm_id,
+            &user,
+            client.as_ref().unwrap_or(&empty_client),
+            &resolved,
+            &scope_set,
+            claims.oid.as_deref(),
+            ClaimTarget::UserInfo,
+        );
+
+        let email = custom.text("email").map(str::to_string);
+        let name = custom.text("name").map(str::to_string);
+        custom.retain(|key| key != "email" && key != "name");
+        let email_verified = email.as_ref().map(|_| user.email_verified());
+        Ok(crate::identity::oidc::UserInfoResponse {
+            sub: claims.sub.clone(),
+            email,
+            email_verified,
+            name,
+            custom,
+        })
+    }
+
+    fn logout_hint_client(claims: &TokenClaims) -> Option<ClientId> {
+        let raw = match (&claims.azp, &claims.aud) {
+            (Some(azp), _) => azp.as_str(),
+            (None, Audience::Single(aud)) => aud.as_str(),
+            (None, Audience::Multi(list)) if list.len() == 1 => list[0].as_str(),
+            (None, Audience::Multi(_)) => return None,
+        };
+        parse_issued_client_id(raw)
+    }
+
+    pub(super) fn link_token_session(
+        &self,
+        realm_id: &RealmId,
+        token_session: &SessionId,
+        authorizing: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let root = self
+            .session_parent(realm_id, authorizing)?
+            .unwrap_or_else(|| authorizing.clone());
+        self.storage
+            .put(
+                realm_id,
+                &keys::encode_session_parent(token_session),
+                root.as_uuid().to_string().as_bytes(),
+            )
+            .map_err(Self::storage_err)
+    }
+
+    fn session_parent(
+        &self,
+        realm_id: &RealmId,
+        token_session: &SessionId,
+    ) -> Result<Option<SessionId>, IdentityError> {
+        let bytes = self
+            .storage
+            .get(realm_id, &keys::encode_session_parent(token_session))
+            .map_err(Self::storage_err)?;
+        Ok(bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .map(SessionId::new))
+    }
+
+    pub(super) fn initiate_logout_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &RpLogoutRequest,
+    ) -> Result<RpLogoutResult, IdentityError> {
+        let (session_id, user_id, hint_client) = if let Some(hint) = &request.id_token_hint {
+            let claims = self.verify_realm_issued_id_token(realm_id, hint)?;
+            if let Some(ref client_id) = request.client_id {
+                if !claims.aud.contains(issued_client_id(client_id).as_str()) {
+                    return Err(IdentityError::ClientMismatch);
+                }
+            }
+            let sid = Self::parse_session_id_claim(&claims)?.ok_or(IdentityError::InvalidToken)?;
+            let uid = Self::parse_user_id_claim(&claims)?;
+            (sid, uid, Self::logout_hint_client(&claims))
+        } else if let Some(sid) = &request.session_id {
+            let session = self
+                .get_session(realm_id, sid)?
+                .ok_or(IdentityError::SessionNotFound)?;
+            (sid.clone(), session.user_id().clone(), None)
+        } else {
+            return Err(IdentityError::InvalidToken);
+        };
+
+        match self.revoke_session(realm_id, &session_id) {
+            Ok(()) | Err(IdentityError::SessionNotFound) => {}
+            Err(e) => return Err(e),
+        }
+        if let Some(parent) = self.session_parent(realm_id, &session_id)? {
+            match self.revoke_session(realm_id, &parent) {
+                Ok(()) | Err(IdentityError::SessionNotFound) => {}
+                Err(e) => return Err(e),
+            }
+            self.storage
+                .delete(realm_id, &keys::encode_session_parent(&session_id))
+                .map_err(Self::storage_err)?;
+        }
+
+        let sfam_prefix = keys::encode_session_grant_family_prefix(&session_id);
+        let sfam_end = keys::prefix_end(&sfam_prefix);
+
+        let mut backchannel_targets: Vec<BackchannelTarget> = Vec::new();
+        let mut frontchannel_targets: Vec<FrontchannelTarget> = Vec::new();
+
+        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
+            let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
+            let issuer = self.realm_issuer_url(realm_id);
+            let now = self.clock.now();
+            let iat = now.as_micros() / 1_000_000;
+
+            let mut seen_client_ids = std::collections::HashSet::new();
+
+            for entry in &entries {
+                let family_id = match std::str::from_utf8(&entry.key[sfam_prefix.len()..]) {
+                    Ok(s) if !s.is_empty() => s,
+                    _ => continue,
+                };
+
+                let family_key = keys::encode_grant_family(family_id);
+                let fam = match self.storage.get(realm_id, &family_key) {
+                    Ok(Some(bytes)) => match serde_json::from_slice::<StoredGrantFamily>(&bytes) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    },
+                    _ => continue,
+                };
+
+                let client_id = match fam.client_id {
+                    Some(id) => id,
+                    None => continue,
+                };
+
+                if !seen_client_ids.insert(client_id.clone()) {
+                    continue;
+                }
+
+                let client_key = keys::encode_oauth_client(&client_id);
+                let client = match self.storage.get(realm_id, &client_key) {
+                    Ok(Some(bytes)) => match serde_json::from_slice::<OAuthClient>(&bytes) {
+                        Ok(c) => c,
+                        Err(_) => continue,
+                    },
+                    _ => continue,
+                };
+
+                if let Some(bcl_uri) = client
+                    .backchannel_logout_uri()
+                    .filter(|u| validation::is_allowed_backchannel_logout_uri(u))
+                {
+                    let jti = uuid::Uuid::new_v4().to_string();
+                    let logout_claims = LogoutTokenClaims::new(
+                        issuer.clone(),
+                        user_id.to_string(),
+                        Audience::single(issued_client_id(&client_id)),
+                        session_id.to_string(),
+                        jti,
+                        iat,
+                    );
+                    if let Ok(token) = signing_key.issue_logout_token(&logout_claims) {
+                        backchannel_targets.push(BackchannelTarget {
+                            uri: bcl_uri.to_string(),
+                            logout_token: token,
+                        });
+                    }
+                }
+
+                if let Some(fcl_uri) = client
+                    .frontchannel_logout_uri()
+                    .filter(|u| validation::is_allowed_frontchannel_logout_uri(u))
+                {
+                    frontchannel_targets.push(FrontchannelTarget {
+                        uri: fcl_uri.to_string(),
+                        client_id: client_id.clone(),
+                    });
+                }
+            }
+        }
+
+        let post_logout_redirect_uri = request.post_logout_redirect_uri.as_ref().and_then(|uri| {
+            let Some(cid) = request.client_id.as_ref().or(hint_client.as_ref()) else {
+                tracing::debug!("end_session: no client named; post-logout redirect dropped");
+                return None;
+            };
+            let registered = matches!(
+                self.storage.get(realm_id, &keys::encode_oauth_client(cid)),
+                Ok(Some(bytes)) if serde_json::from_slice::<OAuthClient>(&bytes)
+                    .is_ok_and(|c| c.post_logout_redirect_uris().contains(uri))
+            );
+            if !registered {
+                tracing::debug!("end_session: post-logout redirect not registered; dropped");
+            }
+            registered.then(|| uri.clone())
+        });
+
+        Ok(RpLogoutResult {
+            issuer: self.realm_issuer_url(realm_id),
+            user_id,
+            session_id,
+            backchannel_targets,
+            frontchannel_targets,
+            post_logout_redirect_uri,
+            state: request.state.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod logout_hint_tests {
+    use super::*;
+
+    fn hint(aud: serde_json::Value, azp: Option<&str>) -> TokenClaims {
+        let mut claims = serde_json::json!({
+            "sub": "user", "iss": "https://hearth.test", "aud": aud, "exp": 0, "iat": 0,
+            "sid": "session", "tid": "realm", "token_type": "id",
+        });
+        if let Some(azp) = azp {
+            claims["azp"] = azp.into();
+        }
+        serde_json::from_value(claims).expect("token claims")
+    }
+
+    #[test]
+    fn the_hint_names_its_client() {
+        let client = ClientId::generate();
+        let id = issued_client_id(&client);
+        assert_eq!(
+            EmbeddedIdentityEngine::logout_hint_client(&hint(id.clone().into(), Some(&id))),
+            Some(client.clone()),
+            "azp names the client"
+        );
+        assert_eq!(
+            EmbeddedIdentityEngine::logout_hint_client(&hint(id.clone().into(), None)),
+            Some(client.clone()),
+            "without azp, a single aud names the client"
+        );
+        assert_eq!(
+            EmbeddedIdentityEngine::logout_hint_client(&hint(serde_json::json!([id]), None)),
+            Some(client),
+            "a one-value aud array names the client too"
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_hint_names_no_client() {
+        let a = issued_client_id(&ClientId::generate());
+        let b = issued_client_id(&ClientId::generate());
+        assert_eq!(
+            EmbeddedIdentityEngine::logout_hint_client(&hint(serde_json::json!([a, b]), None)),
+            None,
+            "several audiences and no azp name no client"
+        );
+        assert_eq!(
+            EmbeddedIdentityEngine::logout_hint_client(&hint("hearth".into(), None)),
+            None,
+            "an aud that is not a client ID names no client"
+        );
+    }
+}
