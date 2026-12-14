@@ -4,9 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Notify;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
-use hearth::audit::EmbeddedAuditEngine;
 use hearth::config::{Config, EmailTransport};
 use hearth::identity::email::mailcatcher::{generate_password, MailcatcherState};
 use hearth::identity::email::SharedEmailSender;
@@ -16,7 +15,6 @@ use hearth::protocol::admin_auth::JwksRateLimiter;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
-use hearth::storage::StorageEngine;
 
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 use crate::cli::alloc::jemalloc_stats;
@@ -47,6 +45,7 @@ use crate::cli::tls::run_serve_tls;
 use crate::cli::tls::RegistrySwap;
 use crate::report_startup_fatal;
 
+mod background;
 mod identity;
 mod reconcile;
 mod storage;
@@ -109,67 +108,6 @@ fn dev_mode_bind_check(dev: bool, http_bind: &str) -> DevBindCheck {
     } else {
         DevBindCheck::RefusedNonLoopback
     }
-}
-
-const SEARCH_MERGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-
-const SEARCH_MERGE_BATCH: usize = 1_024;
-
-const SEARCH_MERGE_IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
-
-async fn pace_search_merges<Run, Fut>(stopped: impl Fn() -> bool, mut run: Run)
-where
-    Run: FnMut() -> Fut,
-    Fut: std::future::Future<Output = usize>,
-{
-    let mut wait = SEARCH_MERGE_INTERVAL;
-    loop {
-        if stopped() {
-            break;
-        }
-        let applied = run().await;
-        wait = next_search_merge_wait(wait, applied);
-        tokio::time::sleep(wait).await;
-    }
-}
-
-fn next_search_merge_wait(previous: std::time::Duration, applied: usize) -> std::time::Duration {
-    if applied >= SEARCH_MERGE_BATCH {
-        SEARCH_MERGE_INTERVAL
-    } else {
-        previous
-            .saturating_mul(2)
-            .clamp(SEARCH_MERGE_INTERVAL, SEARCH_MERGE_IDLE_MAX)
-    }
-}
-
-fn merge_search_backlog<E: std::fmt::Display>(
-    realms: &[hearth::core::RealmId],
-    batch: usize,
-    stop: &dyn Fn() -> bool,
-    mut merge: impl FnMut(&hearth::core::RealmId, usize) -> Result<usize, E>,
-) -> usize {
-    let mut applied = 0usize;
-    for realm in realms {
-        loop {
-            if stop() {
-                return applied;
-            }
-            match merge(realm, batch) {
-                Ok(n) => {
-                    applied += n;
-                    if n < batch {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    warn!(error = %e, "search_merge: merge failed, retrying next tick");
-                    break;
-                }
-            }
-        }
-    }
-    applied
 }
 
 const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect: \
@@ -427,264 +365,8 @@ pub(crate) async fn run_serve(
 
     let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
 
-    if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
-        let engine = Arc::clone(&engines.identity);
-        tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(Duration::from_secs(engines.cleanup_interval_secs));
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                let engine = Arc::clone(&engine);
-                let sweep = tokio::task::spawn_blocking(move || {
-                    let batch = hearth::core::MAX_PAGE_LIMIT;
-                    let mut offset = 0u64;
-                    loop {
-                        let page = match engine
-                            .list_realms(&hearth::core::PageRequest::new(offset, batch))
-                        {
-                            Ok(p) => p,
-                            Err(e) => {
-                                error!(error = %e, "cleanup: realm enumeration failed, retrying next tick");
-                                break;
-                            }
-                        };
-                        let n = page.items.len() as u64;
-                        for realm in &page.items {
-                            match engine.sweep_expired(realm.id()) {
-                                Ok(stats) => {
-                                    if stats.total_deleted() > 0 {
-                                        info!(
-                                            realm = %realm.name(),
-                                            auth_codes = stats.auth_codes_deleted,
-                                            device_codes = stats.device_codes_deleted,
-                                            pending_tickets = stats.pending_tickets_deleted,
-                                            grant_families = stats.grant_families_deleted,
-                                            saml_states = stats.saml_states_deleted,
-                                            saml_assertions = stats.saml_assertions_deleted,
-                                            revoked_jtis = stats.revoked_jtis_deleted,
-                                            session_family_rows = stats.session_family_rows_deleted,
-                                            session_parent_rows = stats.session_parent_rows_deleted,
-                                            sessions = stats.sessions_deleted,
-                                            consumed_markers = stats.consumed_markers_deleted,
-                                            total = stats.total_deleted(),
-                                            rate_trackers_pruned = stats.rate_trackers_pruned,
-                                            errors = stats.errors,
-                                            "cleanup: swept expired entities",
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!(
-                                        realm = %realm.name(),
-                                        error = %e,
-                                        "cleanup: sweep failed for realm",
-                                    );
-                                }
-                            }
-                        }
-                        if n == 0 || offset + n >= page.total {
-                            break;
-                        }
-                        offset += n;
-                    }
-                });
-                if let Err(e) = sweep.await {
-                    error!(error = %e, "cleanup: sweep task failed, retrying next tick");
-                }
-            }
-        });
-    }
-
-    if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
-        let outbox_engine = Arc::clone(&engines.identity);
-        tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(Duration::from_secs(engines.cleanup_interval_secs));
-            loop {
-                interval.tick().await;
-                let engine = Arc::clone(&outbox_engine);
-                let joined = tokio::task::spawn_blocking(move || {
-                    let batch = hearth::core::MAX_PAGE_LIMIT;
-                    let mut offset = 0u64;
-                    let (mut delivered, mut remaining) = (0u64, 0u64);
-                    loop {
-                        let page =
-                            match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
-                            {
-                                Ok(p) => p,
-                                Err(e) => {
-                                    warn!(error = %e, "approval_outbox: realm enumeration failed, retrying next tick");
-                                    break;
-                                }
-                            };
-                        let n = page.items.len() as u64;
-                        for realm in &page.items {
-                            let (d, r) = engine.flush_approval_webhook_outbox(realm.id());
-                            delivered += d;
-                            remaining += r;
-                        }
-                        if n == 0 || offset + n >= page.total {
-                            break;
-                        }
-                        offset += n;
-                    }
-                    (delivered, remaining)
-                })
-                .await;
-                match joined {
-                    Ok((delivered, remaining)) if delivered > 0 || remaining > 0 => {
-                        info!(
-                            delivered,
-                            remaining, "approval_outbox: redelivered pending approval webhooks",
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        warn!(error = %e, "approval_outbox: flush task panicked, retrying next tick");
-                    }
-                }
-            }
-        });
-    }
-
-    {
-        let merge_engine = Arc::clone(&engines.identity);
-        let merge_shutdown = shutdown_signal_rx.clone();
-        let stop_shutdown = shutdown_signal_rx.clone();
-        tokio::spawn(pace_search_merges(
-            move || stop_shutdown.borrow().is_some(),
-            move || {
-                let engine = Arc::clone(&merge_engine);
-                let shutdown = merge_shutdown.clone();
-                async move {
-                    let joined = tokio::task::spawn_blocking(move || {
-                        let mut realms = vec![hearth::core::RealmId::new(uuid::Uuid::nil())];
-                        let batch = hearth::core::MAX_PAGE_LIMIT;
-                        let mut offset = 0u64;
-                        loop {
-                            let page =
-                                match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
-                                {
-                                    Ok(p) => p,
-                                    Err(e) => {
-                                        warn!(error = %e, "search_merge: realm enumeration failed, retrying next tick");
-                                        break;
-                                    }
-                                };
-                            let n = page.items.len() as u64;
-                            realms.extend(page.items.iter().map(|r| r.id().clone()));
-                            if n == 0 || offset + n >= page.total {
-                                break;
-                            }
-                            offset += n;
-                        }
-                        merge_search_backlog(
-                            &realms,
-                            SEARCH_MERGE_BATCH,
-                            &|| shutdown.borrow().is_some(),
-                            |realm, batch| engine.merge_search_index(realm, batch),
-                        )
-                    })
-                    .await;
-                    match joined {
-                        Ok(applied) => {
-                            if applied > 0 {
-                                debug!(applied, "search_merge: applied search index writes");
-                            }
-                            applied
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "search_merge: merge task panicked, retrying next tick");
-                            0
-                        }
-                    }
-                }
-            },
-        ));
-    }
-
-    let periodic_enabled =
-        config.storage.compaction.enabled && config.storage.compaction.interval_secs > 0;
-    let partial_enabled =
-        config.storage.compaction.enabled && config.storage.compaction.max_sst_count > 0;
-    if periodic_enabled || partial_enabled {
-        let storage_engine = Arc::clone(&node.inner);
-        let interval_secs = config.storage.compaction.interval_secs;
-        let min_sst_count = config.storage.compaction.min_sst_count;
-        let compaction_notify = node.inner.compaction_notify();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(if periodic_enabled {
-                interval_secs
-            } else {
-                1
-            }));
-            interval.tick().await;
-            loop {
-                #[derive(Clone, Copy)]
-                enum Wake {
-                    Periodic,
-                    Partial,
-                }
-                let wake = tokio::select! {
-                    _ = interval.tick(), if periodic_enabled => Wake::Periodic,
-                    () = compaction_notify.notified(), if partial_enabled => Wake::Partial,
-                };
-                let engine = Arc::clone(&storage_engine);
-                let result = match wake {
-                    Wake::Periodic => {
-                        tokio::task::spawn_blocking(move || engine.compact_ssts(min_sst_count))
-                            .await
-                    }
-                    Wake::Partial => {
-                        tokio::task::spawn_blocking(move || engine.compact_partial()).await
-                    }
-                };
-                match (wake, result) {
-                    (Wake::Periodic, Ok(Ok(n))) if n > 0 => {
-                        info!(merged = n, "background SST compaction complete");
-                    }
-                    (Wake::Partial, Ok(Ok(n))) if n > 0 => {
-                        info!(merged = n, "partial SST compaction complete");
-                    }
-                    (_, Ok(Err(e))) => {
-                        warn!(error = %e, "background SST compaction failed");
-                    }
-                    (_, Err(join_err)) => {
-                        warn!(error = %join_err, "compaction task panicked");
-                    }
-                    _ => {}
-                }
-            }
-        });
-    }
-
-    let webhook_engine: Arc<dyn hearth::webhook::WebhookEngine> =
-        Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
-            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&node.clock),
-        ));
-    let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
-
-    let raw_audit: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
-        EmbeddedAuditEngine::new(
-            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&node.clock),
-        )
-        .with_kek(engines.audit_kek)
-        .with_known_realms_only(),
-    );
-    let audit_engine: Arc<dyn hearth::audit::AuditEngine> = Arc::new(
-        hearth::webhook::NotifyingAuditEngine::new(Arc::clone(&raw_audit), webhook_tx),
-    );
-
-    tokio::spawn(hearth::identity::audit_prune::run_audit_pruner(
-        Arc::clone(&raw_audit),
-        Arc::clone(&engines.identity),
-        Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-        Arc::clone(&node.clock),
-        hearth::identity::audit_prune::PruneSchedule::default(),
-    ));
+    let audit_chain =
+        background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
 
     let onboarding_service = Arc::new(
         OnboardingService::new(
@@ -887,10 +569,10 @@ pub(crate) async fn run_serve(
         AppState::new_dev(
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
-            Arc::clone(&audit_engine),
+            Arc::clone(&audit_chain.audit),
             Arc::clone(&node.clock),
         )
-        .with_webhook(Arc::clone(&webhook_engine))
+        .with_webhook(Arc::clone(&audit_chain.webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
         .with_metrics_bearer_token(config.metrics.bearer_token.clone())
         .with_trusted_proxies(api_trusted_proxies.clone())
@@ -912,10 +594,10 @@ pub(crate) async fn run_serve(
         AppState::new(
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
-            Arc::clone(&audit_engine),
+            Arc::clone(&audit_chain.audit),
             Arc::clone(&node.clock),
         )
-        .with_webhook(Arc::clone(&webhook_engine))
+        .with_webhook(Arc::clone(&audit_chain.webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
         .with_metrics_bearer_token(config.metrics.bearer_token.clone())
         .with_trusted_proxies(api_trusted_proxies.clone())
@@ -949,7 +631,7 @@ pub(crate) async fn run_serve(
     let mut web_state = WebState::new(
         Arc::clone(&engines.identity),
         Arc::clone(&engines.rbac),
-        Arc::clone(&audit_engine),
+        Arc::clone(&audit_chain.audit),
         Arc::clone(&onboarding_service),
         web::CookieSecret::random(),
         Some(Arc::clone(&email_service)),
@@ -963,7 +645,7 @@ pub(crate) async fn run_serve(
     .with_logo_url(web_logo_url)
     .with_default_realm(config.server.default_realm.clone())
     .with_config(Arc::new(config.clone()))
-    .with_webhook(Arc::clone(&webhook_engine))
+    .with_webhook(Arc::clone(&audit_chain.webhook_engine))
     .with_abuse_guards(Arc::clone(&abuse_guards))
     .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
         &config.security,
@@ -1157,13 +839,13 @@ pub(crate) async fn run_serve(
 
     let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
     {
-        let wh_engine = Arc::clone(&webhook_engine);
+        let wh_engine = Arc::clone(&audit_chain.webhook_engine);
         let wh_clock = Arc::clone(&node.clock);
         tokio::spawn(async move {
             hearth::webhook::dispatcher::run_dispatcher(
                 wh_engine,
                 wh_clock,
-                webhook_rx,
+                audit_chain.webhook_rx,
                 wh_shutdown_rx,
             )
             .await;
@@ -1480,156 +1162,6 @@ mod tests {
     use clap::Parser;
 
     use crate::cli::config_cmd::tests::cluster_config_with_peers;
-
-    mod search_merge_run {
-        use super::super::merge_search_backlog;
-        use hearth::core::RealmId;
-        use std::cell::Cell;
-
-        const BATCH: usize = 4;
-
-        fn realms(n: u128) -> Vec<RealmId> {
-            (1..=n)
-                .map(|i| RealmId::new(uuid::Uuid::from_u128(i)))
-                .collect()
-        }
-
-        #[test]
-        fn a_run_applies_the_whole_backlog_of_every_realm() {
-            let left = std::cell::RefCell::new(vec![9usize, 3]);
-            let all = realms(2);
-            let applied = merge_search_backlog(
-                &all,
-                BATCH,
-                &|| false,
-                |realm, batch| -> Result<usize, String> {
-                    let k = usize::from(realm != &all[0]);
-                    let mut left = left.borrow_mut();
-                    let n = left[k].min(batch);
-                    left[k] -= n;
-                    Ok(n)
-                },
-            );
-            assert_eq!(applied, 12);
-            assert_eq!(*left.borrow(), vec![0, 0]);
-        }
-
-        #[test]
-        fn a_shutdown_stops_the_run_after_the_batch_in_progress() {
-            let calls = Cell::new(0usize);
-            let applied = merge_search_backlog(
-                &realms(2),
-                BATCH,
-                &|| calls.get() >= 3,
-                |_, batch| -> Result<usize, String> {
-                    calls.set(calls.get() + 1);
-                    Ok(batch)
-                },
-            );
-            assert_eq!(calls.get(), 3);
-            assert_eq!(applied, 3 * BATCH);
-        }
-
-        #[test]
-        fn a_failed_merge_moves_to_the_next_realm() {
-            let calls = Cell::new(0usize);
-            let applied = merge_search_backlog(&realms(2), BATCH, &|| false, |realm, _| {
-                calls.set(calls.get() + 1);
-                if realm.as_uuid().as_u128() == 1 {
-                    Err("storage error".to_string())
-                } else {
-                    Ok(2)
-                }
-            });
-            assert_eq!(calls.get(), 2);
-            assert_eq!(applied, 2);
-        }
-    }
-
-    mod search_merge_pacing {
-        use super::super::{pace_search_merges, SEARCH_MERGE_BATCH};
-        use std::cell::Cell;
-        use std::rc::Rc;
-        use std::time::Duration;
-
-        async fn runs_in(span: Duration, applied: impl Fn(usize) -> usize + 'static) -> usize {
-            let runs = Rc::new(Cell::new(0usize));
-            let counted = Rc::clone(&runs);
-            let pacer = pace_search_merges(
-                || false,
-                move || {
-                    let i = counted.get();
-                    counted.set(i + 1);
-                    let n = applied(i);
-                    async move { n }
-                },
-            );
-            let ended = tokio::time::timeout(span, pacer).await;
-            assert!(ended.is_err(), "the pacer must run until it is stopped");
-            runs.get()
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn an_idle_merger_runs_about_once_a_minute() {
-            let runs = runs_in(Duration::from_secs(600), |_| 0).await;
-            assert!(
-                (10..=20).contains(&runs),
-                "an idle merger ran {runs} times in 10 minutes"
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_trickle_of_writes_is_merged_about_once_a_minute() {
-            let runs = runs_in(Duration::from_secs(600), |_| 3).await;
-            assert!(
-                (10..=20).contains(&runs),
-                "a merger with a small backlog ran {runs} times in 10 minutes"
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_backlog_is_merged_every_second() {
-            let runs = runs_in(Duration::from_secs(60), |_| SEARCH_MERGE_BATCH).await;
-            assert!(
-                runs >= 58,
-                "a merger with a backlog ran {runs} times in 60 s"
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_backlog_after_an_idle_time_is_merged_every_second_again() {
-            let runs = runs_in(Duration::from_secs(20 * 60), |i| {
-                if i < 20 {
-                    0
-                } else {
-                    SEARCH_MERGE_BATCH
-                }
-            })
-            .await;
-            assert!(
-                runs >= 79,
-                "a merger ran {runs} times in 20 minutes with a backlog in the last ones"
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_stop_ends_the_pacer_before_the_next_run() {
-            let runs = Rc::new(Cell::new(0usize));
-            let counted = Rc::clone(&runs);
-            let seen = Rc::clone(&runs);
-            let pacer = pace_search_merges(
-                move || seen.get() >= 3,
-                move || {
-                    counted.set(counted.get() + 1);
-                    async { 0 }
-                },
-            );
-            tokio::time::timeout(Duration::from_secs(3_600), pacer)
-                .await
-                .expect("the pacer ends when stopped");
-            assert_eq!(runs.get(), 3);
-        }
-    }
 
     #[test]
     fn the_join_add_command_names_the_node_and_its_address() {
