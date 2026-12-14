@@ -1,4 +1,5 @@
 src/cli/serve.rs
+src/cli/serve/storage.rs
 src/cli/tls.rs
 src/cluster/
 src/protocol/http/serve.rs
