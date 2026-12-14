@@ -10,5 +10,6 @@ pub use auth0::{
     Auth0OrganizationMember, Auth0PasswordHash, Auth0PasswordHashValue, Auth0Role, Auth0Tenant,
     Auth0User,
 };
+pub use cross_realm::MigrateConflictPolicy;
 pub use error::MigrationError;
 pub use keycloak::{ImportOptions, KeycloakImporter, KeycloakRealmExport};
