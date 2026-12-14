@@ -1,73 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::core::{ClaimValue, ClientId, CustomClaims, Timestamp};
+use crate::core::{ClaimValue, CustomClaims};
+
+pub use crate::core::{CanonicalUserField, ClaimMapping, ClaimProfile, ClaimSource};
 use crate::identity::oidc::{ClientTrustLevel, OAuthClient};
 use crate::identity::User;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CanonicalUserField {
-    Email,
-    DisplayName,
-    FirstName,
-    LastName,
-    PreferredUsername,
-    Nickname,
-    Picture,
-    Website,
-    Gender,
-    Birthdate,
-    Locale,
-    Zoneinfo,
-    PhoneNumber,
-    Address,
-    UpdatedAt,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case")]
-pub enum ClaimSource {
-    RolesFromAssignments,
-    GroupsFromMemberships,
-    EffectivePermissions,
-    OrgContext,
-    CanonicalUserField { field: CanonicalUserField },
-    UserAttribute { attribute: String },
-    RoleSubset { prefix: String },
-    Constant { value: ClaimValue },
-    Omit,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ClaimMapping {
-    pub claim: String,
-    pub source: ClaimSource,
-    #[serde(default = "default_true")]
-    pub include_in_access_token: bool,
-    #[serde(default = "default_true")]
-    pub include_in_id_token: bool,
-    #[serde(default)]
-    pub include_in_userinfo: bool,
-    #[serde(default)]
-    pub first_party_only: bool,
-    #[serde(default)]
-    pub required_scopes: Option<Vec<String>>,
-    #[serde(default)]
-    pub allowed_clients: Option<Vec<ClientId>>,
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ClaimProfile {
-    #[serde(default)]
-    pub mappings: Vec<ClaimMapping>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<Timestamp>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ClaimTarget {

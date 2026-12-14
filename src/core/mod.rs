@@ -1,4 +1,6 @@
+mod claim_profile;
 mod claims;
+mod client_trust;
 mod epoch_cell;
 mod error;
 mod ip_range;
@@ -12,7 +14,9 @@ mod time;
 mod trusted_proxy;
 mod types;
 
+pub use claim_profile::{CanonicalUserField, ClaimMapping, ClaimProfile, ClaimSource};
 pub use claims::{ClaimValue, CustomClaims};
+pub use client_trust::ClientTrustLevel;
 pub use epoch_cell::{EpochCell, EpochCellOption, EpochGuard};
 pub use error::CoreError;
 pub use ip_range::{IpRange, IpRangeError};
