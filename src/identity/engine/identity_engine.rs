@@ -6,8 +6,8 @@ use ring::rand::SecureRandom;
 
 use crate::audit::{AuditAction, AuditContext, AuditEngine, AuditMetadata};
 use crate::core::{
-    AgentCredentialId, AgentId, ClientId, ImportOutcome, InvitationId, OrganizationId, RealmId,
-    SessionId, Timestamp, UserId, WebhookId,
+    AgentCredentialId, AgentId, ImportOutcome, InvitationId, OrganizationId, RealmId, SessionId,
+    Timestamp, UserId, WebhookId,
 };
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
@@ -682,65 +682,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.jwt_bearer_token_inner(realm_id, request)
-    }
-
-    fn device_authorize(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::DeviceAuthorizationRequest,
-    ) -> Result<crate::identity::oidc::DeviceAuthorizationResponse, IdentityError> {
-        self.device_authorize_inner(realm_id, request)
-    }
-
-    fn approve_device(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        self.approve_device_inner(
-            realm_id,
-            user_code,
-            user_id,
-            crate::identity::MfaProof::None,
-        )
-    }
-
-    fn approve_device_from_session(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
-    ) -> Result<(), IdentityError> {
-        self.approve_device_inner(realm_id, user_code, user_id, mfa_proof)
-    }
-
-    fn pending_device_authorization(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-    ) -> Result<Option<crate::identity::oidc::PendingDeviceAuthorization>, IdentityError> {
-        self.pending_device_authorization_inner(realm_id, user_code)
-    }
-
-    fn deny_device(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        self.deny_device_inner(realm_id, user_code, user_id)
-    }
-
-    fn poll_device_token(
-        &self,
-        realm_id: &RealmId,
-        device_code: &str,
-        client_id: &ClientId,
-        dpop_jkt: Option<&str>,
-    ) -> Result<OidcTokenResponse, IdentityError> {
-        self.poll_device_token_inner(realm_id, device_code, client_id, dpop_jkt)
     }
 
     fn revoke_token(
