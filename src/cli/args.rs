@@ -1,0 +1,482 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+use crate::cluster_cli;
+
+#[derive(Parser)]
+#[command(name = "hearth", version, about)]
+pub(crate) struct Cli {
+    #[command(subcommand)]
+    pub(crate) command: Commands,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Commands {
+    #[command(about = "Start the Hearth identity server")]
+    Serve {
+        #[arg(
+            long,
+            help = "Enable development mode (in-memory storage, relaxed security, debug logging)"
+        )]
+        dev: bool,
+
+        #[arg(long, short, help = "Path to configuration file (YAML)")]
+        config: Option<PathBuf>,
+
+        #[arg(long, help = "Port to listen on (overrides config file)")]
+        port: Option<u16>,
+
+        #[arg(long, help = "Address to bind to (overrides config file)")]
+        bind: Option<String>,
+
+        #[arg(
+            long,
+            short = 'v',
+            help = "Print debug-level startup diagnostics: resolved config, HTTP route groups, realm names, and Ed25519 key fingerprints. Sets log level to debug for the startup phase only (respects existing log level for steady-state)"
+        )]
+        verbose: bool,
+    },
+    #[command(about = "Manage realms")]
+    Realm {
+        #[command(subcommand)]
+        action: RealmAction,
+    },
+    #[command(about = "Manage OAuth 2.0 applications (clients)")]
+    App {
+        #[command(subcommand)]
+        action: AppAction,
+    },
+    #[command(about = "Import data from another identity provider")]
+    Migrate {
+        #[command(subcommand)]
+        source: MigrateSource,
+    },
+    #[command(about = "Configuration management commands")]
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    #[command(about = "RBAC maintenance commands")]
+    Rbac {
+        #[command(subcommand)]
+        action: RbacAction,
+    },
+    #[command(about = "Create, restore, and inspect backup archives")]
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+    #[command(
+        about = "Operator tools that run on the host, against a stopped node's data directory"
+    )]
+    Admin {
+        #[command(subcommand)]
+        action: AdminAction,
+    },
+    #[command(about = "Operate a running cluster through a member's admin API")]
+    Cluster {
+        #[command(subcommand)]
+        action: ClusterAction,
+    },
+    #[command(
+        about = "Print a shell completion script to stdout",
+        long_about = "Print a shell completion script to stdout.\n\nPipe the output to your shell's completions directory. Example: `hearth completions zsh > ~/.zsh/completions/_hearth`"
+    )]
+    Completions {
+        #[arg(help = "Shell to generate completions for")]
+        shell: clap_complete::Shell,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ClusterAction {
+    #[command(
+        about = "Show and change the cluster's members (`/admin/cluster/members`): add a learner, promote it, remove a member, or replace a dead voter"
+    )]
+    Members {
+        #[command(subcommand)]
+        action: cluster_cli::MembersAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AdminAction {
+    #[command(
+        about = "Print a short-lived system-realm admin token for an operator account",
+        long_about = "Print a short-lived system-realm admin token for an operator account.\n\nFor runbooks that need `$SYSTEM_TOKEN` (the realm and cluster admin API) in production, where `POST /admin/bootstrap` does not exist: `SYSTEM_TOKEN=$(hearth admin token --config /etc/hearth/hearth.yaml --user ops@example.com)`. The token is written to stdout and nowhere else; logs go to stderr. Its issuance is recorded in the system realm's audit trail.\n\nThe command opens the data directory itself, so `hearth serve` must be stopped on this node while it runs; start it again afterwards and use the token within `--ttl`. On a cluster node the session and audit record it writes would exist on that node alone, outside Raft, so a data directory holding `raft.db` is refused unless `--sole-cluster-node` says why that is safe."
+    )]
+    Token {
+        #[arg(
+            long,
+            help = "Email of the operator account in the system realm. It must hold `hearth.admin` (the `realm.admin` role)"
+        )]
+        user: String,
+
+        #[arg(
+            long,
+            default_value = "15m",
+            help = "Token lifetime, `<n>s`, `<n>m` or `<n>h`, from 1m to 1h"
+        )]
+        ttl: String,
+
+        #[arg(
+            long,
+            help = "Path to the data directory. Defaults to `storage.data_dir` from `--config`, else `data`"
+        )]
+        data_dir: Option<PathBuf>,
+
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `storage.data_dir` and `security.key_encryption_key`. `HEARTH_KEK` takes precedence for the key"
+        )]
+        config: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "Accept a cluster node's data directory. Only for a node that next starts as its cluster's ONLY member, with every other node rejoining empty and receiving a snapshot of this store (the disaster-recovery rebuild). Anywhere else the session and audit record exist on this node alone and fork the replicated audit chain"
+        )]
+        sole_cluster_node: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum BackupAction {
+    #[command(about = "Export all realm data to a `.hearth-backup` archive")]
+    Create {
+        #[arg(
+            long,
+            short,
+            help = "Output path for the archive",
+            long_help = "Output path for the archive.\n\nDefaults to `./hearth-backup-<timestamp>.hearth-backup` in the current directory."
+        )]
+        output: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "Restrict export to this realm (by name or UUID)",
+            long_help = "Restrict export to this realm (by name or UUID).\n\nWhen omitted, all realms are exported."
+        )]
+        realm: Option<String>,
+
+        #[arg(long, help = "Include audit events in the export (may be very large)")]
+        include_audit: bool,
+
+        #[arg(
+            long,
+            help = "Protect the signing-key DEK with a passphrase (prompted interactively)",
+            long_help = "Protect the signing-key DEK with a passphrase (prompted interactively).\n\nWhen set, the DEK stored in `manifest.json` is AES-256-GCM encrypted with a key derived from the passphrase via Argon2id. Without the passphrase the signing keys inside the archive cannot be decrypted."
+        )]
+        encrypt: bool,
+
+        #[arg(
+            long,
+            value_name = "KEY_FILE",
+            help = "Sign the archive's manifest with this Ed25519 private key (PEM, PKCS#8 — as written by `hearth backup keygen`)",
+            long_help = "Sign the archive's manifest with this Ed25519 private key (PEM, PKCS#8 — as written by `hearth backup keygen`).\n\nOutside dev mode a restore requires a signature that verifies against `security.backup.verify_key` (A-30). Without this flag the archive is unsigned and must be signed with `hearth backup sign` before it can be restored in production."
+        )]
+        sign_key: Option<PathBuf>,
+
+        #[arg(long, default_value = "data", help = "Path to the data directory")]
+        data_dir: PathBuf,
+
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`",
+            long_help = "Path to `hearth.yaml`, read for `security.key_encryption_key`.\n\nNeeded whenever the data directory's signing keys are encrypted at rest, which production requires. `HEARTH_KEK` takes precedence and makes this flag unnecessary (task 26.21)."
+        )]
+        config: Option<PathBuf>,
+    },
+    #[command(about = "Restore realm data from a `.hearth-backup` archive")]
+    Restore {
+        #[arg(long, short, help = "Path to the archive to restore")]
+        input: PathBuf,
+
+        #[arg(
+            long,
+            help = "Restore only this realm (by archive slug)",
+            long_help = "Restore only this realm (by archive slug).\n\nWhen omitted, all realms in the archive are restored."
+        )]
+        realm: Option<String>,
+
+        #[arg(long, default_value = "skip", value_parser = ["skip", "overwrite", "merge"], help = "Conflict resolution strategy", long_help = "Conflict resolution strategy.\n\n`skip` (default) — keep existing records unchanged. `overwrite` — delete and re-import conflicting records. `merge` — equivalent to `skip` in this version. Any other value is refused.")]
+        mode: String,
+
+        #[arg(long, help = "Parse and report without writing any data")]
+        dry_run: bool,
+
+        #[arg(
+            long,
+            help = "Skip the SHA-256 integrity check restore now runs before it writes",
+            long_help = "Skip the SHA-256 integrity check restore now runs before it writes.\n\nRestore verifies the archive against `manifest.json` first — the same check `hearth backup verify` runs — and refuses an archive whose contents do not match, whose files are missing, or which carries a member the manifest does not list. It used to do none of that, so an archive `verify` rejected restored cleanly (audit re-run 23.5, B-7). Pass this only when re-reading a very large archive is genuinely too expensive and it has already been verified out of band; a corrupt archive will then be applied without warning.\n\nRefused whenever a verify key is configured (`--verify-key` or `security.backup.verify_key`): the signature covers only `manifest.json`, and the archive's members are authenticated only by the checksums this flag skips. A signed restore therefore always verifies every member. The flag is usable only together with `--allow-unsigned`, when nothing is being authenticated anyway."
+        )]
+        skip_verify: bool,
+
+        #[arg(
+            long,
+            help = "Proceed even when the archive carries no restorable signing key",
+            long_help = "Proceed even when the archive carries no restorable signing key.\n\nBy default restore REFUSES an archive with no usable signing key (unencrypted, pre-signing-key export, or opened without the DEK), because restoring would generate a fresh key and invalidate every JWT and session issued before the backup. Pass this flag to accept a freshly generated key and restore anyway (HEA-2168)."
+        )]
+        allow_missing_signing_key: bool,
+
+        #[arg(
+            long,
+            help = "With `--mode overwrite`, also replace the system realm's LIVE signing key with the archived one",
+            long_help = "With `--mode overwrite`, also replace the system realm's LIVE signing key with the archived one.\n\nOverwrite alone replaces a live system realm's operator accounts but keeps its signing key: every live operator token is signed with it, and replacing it signs every operator out. Pass this to replace it too. A system realm with no operator (a rebuilt, empty data directory) takes the archived key without it. A key the target's system realm has rotated away from is refused either way."
+        )]
+        replace_system_signing_key: bool,
+
+        #[arg(
+            long,
+            value_name = "BASE64URL",
+            help = "Base64url Ed25519 public key the archive's manifest must be signed with. Overrides `security.backup.verify_key` from `--config`"
+        )]
+        verify_key: Option<String>,
+
+        #[arg(
+            long,
+            help = "Restore even though no verify key is configured, so the archive's origin is NOT authenticated",
+            long_help = "Restore even though no verify key is configured, so the archive's origin is NOT authenticated.\n\nBy default restore REFUSES unless the archive's manifest carries a signature that verifies against `--verify-key` or `security.backup.verify_key` (A-30): encryption and checksums do not prove who wrote an archive. Pass this only for an archive whose origin you have verified out of band. It never overrides a verify key that IS configured — an unsigned or badly signed archive is still refused then."
+        )]
+        allow_unsigned: bool,
+
+        #[arg(long, default_value = "data", help = "Path to the data directory")]
+        data_dir: PathBuf,
+
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key` and `security.backup.verify_key`",
+            long_help = "Path to `hearth.yaml`, read for `security.key_encryption_key` and `security.backup.verify_key`.\n\nNeeded whenever the data directory's signing keys are encrypted at rest, which production requires. `HEARTH_KEK` takes precedence and makes this flag unnecessary for the key-encryption key (task 26.21)."
+        )]
+        config: Option<PathBuf>,
+    },
+    #[command(
+        about = "Sign an existing archive's manifest with an Ed25519 private key",
+        long_about = "Sign an existing archive's manifest with an Ed25519 private key.\n\nUse this for archives produced without `--sign-key`, including every archive downloaded from `POST /admin/backup` (the server holds no signing key). The archive's checksums are verified first, but that proves only that the archive is internally consistent, not where it came from: anyone who rewrote a member can rewrite its checksum in the unsigned manifest too. Signing vouches for the archive's origin, so sign only archives you produced yourself and moved over a trusted channel into a directory nobody else can write."
+    )]
+    Sign {
+        #[arg(long, short, help = "Path to the archive to sign")]
+        input: PathBuf,
+
+        #[arg(
+            long,
+            value_name = "KEY_FILE",
+            help = "Ed25519 private key (PEM, PKCS#8) — as written by `backup keygen`"
+        )]
+        key_file: PathBuf,
+
+        #[arg(
+            long,
+            short,
+            help = "Where to write the signed archive. Defaults to replacing `--input`"
+        )]
+        output: Option<PathBuf>,
+    },
+    #[command(
+        about = "Generate an Ed25519 key pair for signing backup archives",
+        long_about = "Generate an Ed25519 key pair for signing backup archives.\n\nWrites the private key (PEM, PKCS#8, mode 0600) to `--output` and prints the public key to set as `security.backup.verify_key`. Keep the private key off the servers that restore; they need only the public key."
+    )]
+    Keygen {
+        #[arg(
+            long,
+            short,
+            help = "Where to write the private key. Refuses to overwrite a file"
+        )]
+        output: PathBuf,
+    },
+    #[command(
+        about = "Verify archive integrity by recomputing SHA-256 checksums",
+        long_about = "Verify archive integrity by recomputing SHA-256 checksums.\n\nExits 0 on success, 3 if any checksum does not match."
+    )]
+    Verify {
+        #[arg(long, short, help = "Path to the archive to verify")]
+        input: PathBuf,
+    },
+    #[command(
+        about = "Print the archive manifest as a human-readable table",
+        long_about = "Print the archive manifest as a human-readable table.\n\nDoes not decompress entity files."
+    )]
+    Inspect {
+        #[arg(long, short, help = "Path to the archive to inspect")]
+        input: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MigrateSource {
+    #[command(about = "Import a Keycloak realm export (JSON)")]
+    Keycloak {
+        #[arg(long, help = "Path to a Keycloak realm export file (JSON)")]
+        file: PathBuf,
+
+        #[arg(
+            long,
+            help = "Data directory of the target Hearth store. Required unless `--dry-run` is set; the store will be created if it does not exist"
+        )]
+        data_dir: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "Optional realm UUID to import into. When omitted, the realm `id` field from the export is used; if that is also missing or malformed, a fresh UUID is generated"
+        )]
+        realm: Option<String>,
+
+        #[arg(
+            long,
+            help = "Validate the export and print the report without writing any data. `--data-dir` is not required in this mode"
+        )]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Import an Auth0 tenant bundle (JSON)",
+        long_about = "Import an Auth0 tenant bundle (JSON).\n\nThe bundle is assembled by a separate tool (see `examples/auth0-migration-bundler/`) from the Auth0 Management API."
+    )]
+    Auth0 {
+        #[arg(long, help = "Path to an Auth0 bundle file (JSON)")]
+        file: PathBuf,
+
+        #[arg(
+            long,
+            help = "Data directory of the target Hearth store. Required unless `--dry-run` is set; the store will be created if it does not exist"
+        )]
+        data_dir: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "Optional realm UUID to import into. When omitted, the bundle's `tenant.id` is used (if a valid UUID); otherwise a fresh UUID is generated"
+        )]
+        realm: Option<String>,
+
+        #[arg(
+            long,
+            help = "Validate the bundle and print the report without writing any data. `--data-dir` is not required in this mode"
+        )]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Audit and report on credentials that need Argon2 pepper rotation",
+        long_about = "Audit and report on credentials that need Argon2 pepper rotation.\n\nAfter adding or rotating `security.password.pepper` in `hearth.yaml`, run this command to see how many credentials still carry an older (or absent) pepper version.  Actual re-hashing is performed lazily on each user's next successful login — no passwords are modified here.\n\nExit codes: 0 = all credentials current, 1 = rotation pending, 2 = error opening the data store."
+    )]
+    RotatePepper {
+        #[arg(long, help = "Data directory of the Hearth store to audit")]
+        data_dir: PathBuf,
+
+        #[arg(long, help = "Only report totals without listing per-realm details")]
+        summary_only: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum RealmAction {
+    #[command(about = "Create a new realm (generates a UUID)")]
+    Create,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ConfigAction {
+    #[command(
+        about = "Trigger a hot-reload of configuration",
+        long_about = "Trigger a hot-reload of configuration.\n\nSends SIGHUP to the running Hearth process, or hits the admin reload endpoint if `--url` is provided."
+    )]
+    Reload {
+        #[arg(
+            long,
+            help = "URL of the running Hearth server (e.g. `https://127.0.0.1:8443`). When provided, triggers reload via POST /admin/api/config/reload. When omitted, sends SIGHUP to the running process via PID file"
+        )]
+        url: Option<String>,
+
+        #[arg(
+            long,
+            help = "Path to the PID file (default: `data_dir/hearth.pid`). Only used when `--url` is not provided"
+        )]
+        pid_file: Option<PathBuf>,
+    },
+    #[command(
+        about = "Validate a configuration file without starting the server",
+        long_about = "Validate a configuration file without starting the server.\n\nParses YAML and validates every realm's permission registry (permission names, role cross-references, bundle names, claim-profile tier enforcement). Exits 1 on any error."
+    )]
+    Validate {
+        #[arg(
+            default_value = "hearth.yaml",
+            help = "Path to configuration file. Defaults to hearth.yaml"
+        )]
+        file: PathBuf,
+    },
+    #[command(
+        about = "Print a complete, annotated example hearth.yaml to stdout",
+        long_about = "Print a complete, annotated example hearth.yaml to stdout.\n\nThe output is the same file shipped as `hearth.example.yaml` in the repository and is guaranteed to parse as valid configuration. Redirect it or use `--output` to bootstrap a new config file."
+    )]
+    Example {
+        #[arg(long, short, help = "Write the example to this path instead of stdout")]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum RbacAction {
+    #[command(
+        about = "List or purge orphaned runtime references (role/permission IDs that no longer exist in the registry)"
+    )]
+    Orphans {
+        #[command(subcommand)]
+        action: OrphansAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum OrphansAction {
+    #[command(about = "List orphaned references across all realms (or a specific realm)")]
+    List {
+        #[arg(long, help = "Restrict scan to a single realm by UUID or name")]
+        realm: Option<String>,
+        #[arg(
+            long,
+            default_value = "data",
+            help = "Path to the data directory. Defaults to `data/`"
+        )]
+        data_dir: PathBuf,
+    },
+    #[command(about = "Purge orphaned references")]
+    Purge {
+        #[arg(long, help = "Restrict purge to a single realm by UUID or name")]
+        realm: Option<String>,
+        #[arg(
+            long,
+            default_value = "data",
+            help = "Path to the data directory. Defaults to `data/`"
+        )]
+        data_dir: PathBuf,
+        #[arg(long, help = "Print what would be deleted without writing any changes")]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AppAction {
+    #[command(about = "Register a new OAuth 2.0 client against a running Hearth server")]
+    Create {
+        #[arg(
+            long,
+            help = "URL of the running Hearth server (e.g. `http://127.0.0.1:8080`)"
+        )]
+        server: String,
+
+        #[arg(long, help = "Realm UUID to register the application under")]
+        realm_id: String,
+
+        #[arg(long, help = "Human-readable name for the application")]
+        name: String,
+
+        #[arg(long, help = "OAuth 2.0 redirect URI for the application")]
+        redirect_uri: String,
+
+        #[arg(
+            long,
+            help = "Admin bearer token carrying `hearth.clients.admin` (or `hearth.admin`). Client registration is a privileged operation; obtain a token via `POST /admin/bootstrap` in dev mode"
+        )]
+        token: String,
+    },
+}
